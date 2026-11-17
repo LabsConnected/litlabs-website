@@ -33,7 +33,7 @@ export interface WorkspaceShape {
   packageManager: string | null;
   /** owner/repo when a GitHub repository is connected. Optional. */
   githubFullName: string | null;
-  sourceType: "github" | "blank" | "template" | "managed" | "upload" | null;
+  sourceType: "github" | "blank" | "template" | "managed" | "upload" | "local" | null;
   /**
    * Whether the workspace has a Git repository. Managed projects do.
    * Defaults to true when omitted: a provisioned LiTT workspace is

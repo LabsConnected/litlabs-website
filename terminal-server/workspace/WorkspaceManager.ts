@@ -10,6 +10,7 @@ import {
 } from "./welcome-screen";
 import { writeScaffoldManifest } from "./scaffold";
 import { writeFileAtomic } from "./atomic-write";
+import { resolveAuthorizedLocalWorkspacePath } from "../local-paths";
 
 /**
  * The sandbox binding for a workspace (Phase 2 lifecycle, design
@@ -51,6 +52,13 @@ export interface WorkspaceDescriptor {
   ready: boolean;
   /** Phase 2 lifecycle binding. Absent = no sandbox for this workspace. */
   sandbox?: WorkspaceSandboxBinding;
+  /**
+   * Local Project Bridge: when false, mutating operations (file
+   * writes/deletes, exec, preview start) on this workspace are denied.
+   * Absent/true = allowed (all non-local workspaces). Set only by
+   * prepareLocalWorkspace and the local-write-grant endpoint.
+   */
+  writeEnabled?: boolean;
 }
 
 export interface PrepareInput {
@@ -481,6 +489,22 @@ export async function prepareWorkspace(
   return descriptor;
 }
 
+/**
+ * Local Project Bridge: flip the write gate on an existing descriptor
+ * (used by the internal local-write-grant endpoint after the Next.js
+ * layer persists the user's grant decision). Persists the registry.
+ */
+export function setWorkspaceWriteEnabled(
+  workspaceId: string,
+  enabled: boolean,
+): WorkspaceDescriptor | null {
+  const descriptor = workspaces.get(workspaceId);
+  if (!descriptor) return null;
+  descriptor.writeEnabled = enabled;
+  persistWorkspaces();
+  return descriptor;
+}
+
 export function listWorkspaces(userId: string): WorkspaceDescriptor[] {
   return Array.from(workspaces.values()).filter((workspace) => workspace.userId === userId);
 }
@@ -740,6 +764,78 @@ export async function prepareStaticWorkspace(input: {
     branch: DEFAULT_BRANCH,
     commitSha: STATIC_WORKSPACE_COMMIT_SHA,
     ready: true,
+  };
+
+  workspaces.set(workspaceId, descriptor);
+  persistWorkspaces();
+  return descriptor;
+}
+
+/**
+ * Prepare a LOCAL workspace — bind a user-owned folder on this device
+ * in place. Local Project Bridge.
+ *
+ * Unlike every other prepare path this NEVER creates directories,
+ * writes template files, or mutates the folder: the user's repository
+ * (including its .git, remotes, branches and config) is used exactly
+ * as found. The path is re-validated against this server's own
+ * authorized-roots allowlist — the caller-supplied localPath is an
+ * untrusted hint, never authority.
+ *
+ * Git metadata is read-only best-effort: when .git exists we report
+ * the real branch/HEAD so Studio shows truthful state, but we never
+ * run ensureGitRepository (which would addConfig/init/commit inside
+ * the user's repo). When git is unavailable or the folder has no
+ * repo, the descriptor carries the static sentinel values — file
+ * operations are unaffected either way.
+ *
+ * writeEnabled mirrors the project's explicit write grant: false
+ * denies file writes/deletes, exec and preview start at the route
+ * layer until the grant endpoint re-enables it.
+ *
+ * Idempotent: the workspaceId is deterministic (local-<projectId>) so
+ * re-binding after a restart re-registers the same descriptor and the
+ * registry (.workspaces.json) survives restarts.
+ */
+export async function prepareLocalWorkspace(input: {
+  userId: string;
+  projectId: string;
+  localPath: string;
+  localWriteGranted?: boolean;
+  existingWorkspaceId?: string | null;
+}): Promise<WorkspaceDescriptor> {
+  const root = resolveAuthorizedLocalWorkspacePath(input.localPath);
+
+  let branch = DEFAULT_BRANCH;
+  let commitSha = STATIC_WORKSPACE_COMMIT_SHA;
+  if (existsSync(join(root, ".git"))) {
+    try {
+      // Read-only probes only — no init, no config writes, no commits.
+      const git: SimpleGit = simpleGit(root);
+      const status = await git.status();
+      branch = status.current || DEFAULT_BRANCH;
+      commitSha = (await git.revparse("HEAD")).trim() || commitSha;
+    } catch {
+      // Git blocked (host-exec guard) or repo mid-operation: keep the
+      // sentinel values; file operations still work.
+    }
+  }
+
+  const workspaceId =
+    input.existingWorkspaceId || `local-${input.projectId}`;
+
+  const descriptor: WorkspaceDescriptor = {
+    workspaceId,
+    userId: input.userId,
+    projectId: input.projectId,
+    root,
+    branch,
+    commitSha,
+    ready: true,
+    // Fail closed: only an explicit grant enables mutations. The Next
+    // layer always sends the project's stored grant; an absent flag
+    // (older client, manual call) means read-only.
+    writeEnabled: input.localWriteGranted === true,
   };
 
   workspaces.set(workspaceId, descriptor);

@@ -34,7 +34,7 @@ import ProjectStatusBadge from "./ProjectStatusBadge";
 export type ProjectCardData = {
   id: string;
   name: string;
-  sourceType: "github" | "blank" | "template";
+  sourceType: "github" | "blank" | "template" | "local";
   githubFullName: string | null;
   githubBranch: string | null;
   workspaceBranch?: string | null;
@@ -73,6 +73,7 @@ interface ProjectCardProps {
 
 function typeLine(project: ProjectCardData): string {
   if (project.githubFullName) return project.githubFullName;
+  if (project.sourceType === "local") return "Local folder";
   return project.sourceType === "blank" ? "LiTT project" : "Template project";
 }
 

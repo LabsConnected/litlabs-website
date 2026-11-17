@@ -28,7 +28,7 @@ import type { CanonicalProject, ProjectSourceType, WorkspaceStatus } from "./typ
 import { extractEmbeddedErrorCode, HOST_EXECUTION_DISABLED_CODE } from "../host-execution-guard";
 
 /** Who owns the durable source. */
-export type ProjectSourceKind = "managed" | "github";
+export type ProjectSourceKind = "managed" | "github" | "local";
 
 /**
  * Provisioning state of the source, independent of runtime/agent state.
@@ -111,6 +111,10 @@ export function resolveSourceKind(project: {
   sourceType: ProjectSourceType | string | null;
   githubFullName: string | null;
 }): ProjectSourceKind {
+  // Local projects are device-bound user folders — neither LiTT-managed
+  // nor GitHub-mirrored. Check before the GitHub fallthrough so a local
+  // row can never be misreported as repo-backed.
+  if (project.sourceType === "local") return "local";
   // A connected GitHub repository makes the project GitHub-backed
   // regardless of how the row was originally created, so a managed
   // project that is later published to GitHub reports truthfully.
@@ -199,7 +203,7 @@ export function describeProjectSource(project: CanonicalProject): ProjectSourceV
 
   return {
     kind,
-    label: kind === "managed" ? "LiTT Managed" : "GitHub",
+    label: kind === "managed" ? "LiTT Managed" : kind === "local" ? "Local folder" : "GitHub",
     status,
     versionControl: gitInitialized ? "git" : "none",
     gitInitialized,
@@ -208,7 +212,10 @@ export function describeProjectSource(project: CanonicalProject): ProjectSourceV
     githubRepository: project.githubFullName ?? null,
     workspaceId: project.workspaceId,
     workspaceStatus: project.workspaceStatus,
-    writable: ready,
+    // Local projects are read-only until the user grants write access;
+    // the terminal-server write gate enforces the same rule at runtime.
+    writable:
+      ready && (kind !== "local" || project.localWriteGranted === true),
     error: status === "error" ? (project.workspaceError ?? "Source provisioning failed") : null,
   };
 }
@@ -245,7 +252,14 @@ export function formatSourceSummary(source: {
   if (source.status === "unavailable") return "Repo workspace unavailable";
 
   const parts: string[] = [];
-  parts.push(source.githubRepository ?? (source.kind === "github" ? "GitHub" : "LiTT Managed"));
+  parts.push(
+    source.githubRepository ??
+      (source.kind === "github"
+        ? "GitHub"
+        : source.kind === "local"
+          ? "Local folder"
+          : "LiTT Managed"),
+  );
   if (source.versionControl === "git") parts.push("Git");
   if (source.branch) parts.push(source.branch);
   return parts.join(" · ");

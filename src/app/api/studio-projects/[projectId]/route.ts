@@ -4,6 +4,7 @@ import {
   getProject,
   deleteProject,
   renameProject,
+  setLocalProjectWriteGrant,
 } from "@/lib/projects/project-repository";
 import { validateProjectName } from "@/lib/projects/project-name";
 
@@ -78,7 +79,29 @@ export async function PATCH(
   const { userId } = await auth(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { projectId } = await params;
-  const body = await request.json().catch(() => null) as { name?: unknown } | null;
+  const body = await request.json().catch(() => null) as { name?: unknown; localWriteGranted?: unknown } | null;
+
+  // Local-project write grant: an explicit, per-project permission
+  // toggle for device-bound folders. Independent of rename — a body
+  // may carry either or both.
+  if (typeof body?.localWriteGranted === "boolean") {
+    const grantedProject = await setLocalProjectWriteGrant(
+      projectId,
+      userId,
+      body.localWriteGranted,
+    );
+    if (!grantedProject) {
+      return NextResponse.json(
+        { error: "Local project not found" },
+        { status: 404 },
+      );
+    }
+    if (body.name === undefined) {
+      return NextResponse.json({ project: grantedProject });
+    }
+    // Fall through to rename when both fields are present.
+  }
+
   const name = typeof body?.name === "string" ? body.name : "";
   const nameError = validateProjectName(name);
   if (nameError) return NextResponse.json({ error: nameError }, { status: 400 });

@@ -582,6 +582,28 @@ export async function provisionWorkspaceForProject(
         githubToken,
         ...adoption,
       });
+    } else if (provisioningProject.sourceType === "local") {
+      // Local Project Bridge: bind the user-owned folder in place on
+      // the paired device. The terminal server re-validates the path
+      // against its own authorized-roots allowlist — the DB value is
+      // an adoption hint, never trusted blindly.
+      if (!provisioningProject.localPath) {
+        await updateProjectWorkspace(projectId, userId, {
+          workspaceStatus: "failed",
+          workspaceError: "Local project has no bound path",
+          workspaceProvisioningToken: null,
+          expectedProvisioningToken: provisioningToken,
+        });
+        throw new Error("Local project has no bound path");
+      }
+      result = await prepareWorkspaceInternal({
+        sourceType: "local",
+        userId,
+        projectId,
+        localPath: provisioningProject.localPath,
+        localWriteGranted: provisioningProject.localWriteGranted === true,
+        ...adoption,
+      });
     } else {
       await updateProjectWorkspace(projectId, userId, {
         workspaceStatus: "failed",

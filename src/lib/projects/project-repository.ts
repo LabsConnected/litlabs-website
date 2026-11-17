@@ -26,6 +26,7 @@ import {
   type CanonicalProject,
   type CreateBlankProjectInput,
   type CreateGithubProjectInput,
+  type CreateLocalProjectInput,
   type ProjectListResult,
   type ProjectTemplateId,
 } from "./types";
@@ -752,6 +753,149 @@ export async function listProjects(userId: string): Promise<ProjectListResult> {
     .map(legacyRowToCanonical);
 
   return { projects: canonical, legacyOnly };
+}
+
+/**
+ * Create a LOCAL project bound to a user-owned folder on a paired
+ * device. The path must already be canonicalized and authorized by
+ * resolveAuthorizedLocalPath(); this function only persists it.
+ * The workspace is bound in place by the terminal server at
+ * provisioning time — the folder is never copied or relocated, and
+ * its own Git repository (if any) is preserved untouched.
+ */
+export async function createLocalProject(
+  input: CreateLocalProjectInput,
+): Promise<CanonicalProject> {
+  const name = normalizeProjectName(input.name);
+  const slug = `${slugify(name) || "project"}-local`;
+
+  const idempotencyKey =
+    typeof input.idempotencyKey === "string" && input.idempotencyKey.trim()
+      ? input.idempotencyKey.trim()
+      : null;
+  if (idempotencyKey) {
+    const { data: existing, error: keyError } = await supabaseAdmin
+      .from(TABLE)
+      .select("*")
+      .eq("user_id", input.userId)
+      .eq("idempotency_key", idempotencyKey)
+      .maybeSingle();
+    if (keyError) {
+      throw new Error(`Failed to check create idempotency: ${keyError.message}`);
+    }
+    if (existing) {
+      return rowToCanonical(existing as StudioProjectRow);
+    }
+  }
+
+  const writeGranted = input.writeGranted === true;
+  const insert: Record<string, unknown> = {
+    user_id: input.userId,
+    name,
+    slug,
+    source_type: "local",
+    access_mode: input.accessMode ?? "private",
+    is_system: false,
+    template_id: null,
+    github_installation_id: null,
+    github_repository_id: null,
+    github_owner: null,
+    github_repo: null,
+    github_full_name: null,
+    github_default_branch: null,
+    github_branch: null,
+    framework: null,
+    package_manager: null,
+    root_directory: ".",
+    development_command: null,
+    build_command: null,
+    test_command: null,
+    install_command: null,
+    workspace_status: "not_prepared",
+    runtime_status: "stopped",
+    local_path: input.localPath,
+    local_device_id: input.localDeviceId,
+    local_write_granted: writeGranted,
+    local_write_granted_at: writeGranted ? new Date().toISOString() : null,
+  };
+  if (idempotencyKey) {
+    insert.idempotency_key = idempotencyKey;
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from(TABLE)
+    .insert(insert)
+    .select()
+    .single();
+
+  if (error || !data) {
+    if (idempotencyKey && (error as { code?: string } | null)?.code === "23505") {
+      const { data: existing } = await supabaseAdmin
+        .from(TABLE)
+        .select("*")
+        .eq("user_id", input.userId)
+        .eq("idempotency_key", idempotencyKey)
+        .maybeSingle();
+      if (existing) {
+        return rowToCanonical(existing as StudioProjectRow);
+      }
+    }
+    throw new Error(`Failed to create local project: ${error?.message ?? "unknown error"}`);
+  }
+
+  return rowToCanonical(data as StudioProjectRow);
+}
+
+/**
+ * Toggle the explicit write/exec grant on a local project.
+ * Only meaningful for source_type 'local'; returns the updated project.
+ */
+export async function setLocalProjectWriteGrant(
+  projectId: string,
+  userId: string,
+  granted: boolean,
+): Promise<CanonicalProject | null> {
+  const project = await getProject(projectId, userId);
+  if (!project || project.sourceType !== "local") return null;
+
+  const { data, error } = await supabaseAdmin
+    .from(TABLE)
+    .update({
+      local_write_granted: granted,
+      local_write_granted_at: granted ? new Date().toISOString() : null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", projectId)
+    .eq("user_id", userId)
+    .select()
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to update local write grant: ${error.message}`);
+  }
+  const updated = data ? rowToCanonical(data as StudioProjectRow) : null;
+
+  // Mirror the grant onto the live terminal-server descriptor so the
+  // write gate takes effect immediately. Best-effort: the DB row is
+  // the source of truth and the next workspace prepare re-syncs it.
+  if (updated?.workspaceId) {
+    try {
+      const { setLocalWorkspaceWriteGrantInternal } = await import(
+        "@/lib/terminal-internal-client"
+      );
+      await setLocalWorkspaceWriteGrantInternal(
+        updated.workspaceId,
+        userId,
+        granted,
+      );
+    } catch (syncErr) {
+      console.warn(
+        `[local-projects] write-grant sync to terminal failed for ${projectId}:`,
+        syncErr instanceof Error ? syncErr.message : syncErr,
+      );
+    }
+  }
+  return updated;
 }
 
 /**

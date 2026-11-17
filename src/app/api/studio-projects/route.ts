@@ -4,11 +4,17 @@ import { getInstallationOctokit } from "@/lib/github-app";
 import {
   createBlankProject,
   createGithubProject,
+  createLocalProject,
   findReusableEmptyBlankProject,
   listProjects,
   ProjectConflictError,
   PROJECT_TEMPLATES,
 } from "@/lib/projects/project-repository";
+import {
+  LocalPathError,
+  resolveAuthorizedLocalPath,
+} from "@/lib/projects/local-paths";
+import { getActivePairedDevice } from "@/lib/projects/local-devices";
 import { supabaseAdmin } from "@/lib/supabase";
 import { isHostExecutionPermitted } from "@/lib/host-execution-guard";
 import { isSandboxExecutionAvailable } from "@/lib/terminal-internal-client";
@@ -266,8 +272,80 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    if (sourceType === "local") {
+      // Local Project Bridge: bind a user-owned folder on a paired
+      // device. The path is canonicalized and must live inside an
+      // operator-authorized root; the device must be paired to THIS
+      // user — X-Internal-Service-Key authenticates the service hop,
+      // never the user/device relationship.
+      const rawPath = typeof body.path === "string" ? body.path : "";
+      const deviceId = typeof body.deviceId === "string" ? body.deviceId.trim() : "";
+
+      if (!deviceId) {
+        return NextResponse.json(
+          { error: "deviceId is required — pair a device via POST /api/local-devices first" },
+          { status: 400 },
+        );
+      }
+
+      let localPath: string;
+      try {
+        localPath = resolveAuthorizedLocalPath(rawPath);
+      } catch (pathErr) {
+        if (pathErr instanceof LocalPathError) {
+          const status =
+            pathErr.code === "NO_AUTHORIZED_ROOTS" ? 503 :
+            pathErr.code === "OUTSIDE_AUTHORIZED_ROOTS" ? 403 : 400;
+          return NextResponse.json(
+            { error: pathErr.message, code: pathErr.code },
+            { status },
+          );
+        }
+        throw pathErr;
+      }
+
+      const device = await getActivePairedDevice(userId, deviceId);
+      if (!device) {
+        return NextResponse.json(
+          { error: "Device is not paired to this account" },
+          { status: 403 },
+        );
+      }
+
+      const project = await createLocalProject({
+        userId,
+        name,
+        localPath,
+        localDeviceId: device.id,
+        accessMode: body.accessMode === "shared" ? "shared" : "private",
+        writeGranted: body.writeAccess === true,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+
+      // Bind the workspace in place on the paired device. The folder
+      // is never copied; its own Git repository is preserved. Runs via
+      // after() like managed creates so the response isn't parked on
+      // the terminal-server prepare budget; failures leave
+      // workspace_status=failed for first-open retry.
+      after(() =>
+        provisionWorkspaceForProject(project.id, userId).catch(
+          (provisionErr) => {
+            console.error(
+              `[studio-projects] local workspace binding failed for ${project.id}:`,
+              provisionErr instanceof Error ? provisionErr.message : provisionErr,
+            );
+          },
+        ),
+      );
+      const refreshed = await getProject(project.id, userId);
+      return NextResponse.json(
+        { project: refreshed ?? project },
+        { status: 201 },
+      );
+    }
+
     return NextResponse.json(
-      { error: `sourceType must be "blank", "managed" or "github"` },
+      { error: `sourceType must be "blank", "managed", "github" or "local"` },
       { status: 400 },
     );
   } catch (err) {

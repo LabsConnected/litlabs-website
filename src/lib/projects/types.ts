@@ -7,7 +7,7 @@
  * to by new code.
  */
 
-export type ProjectSourceType = "github" | "blank" | "template";
+export type ProjectSourceType = "github" | "blank" | "template" | "local";
 export type ProjectAccessMode = "private" | "shared";
 export type WorkspaceStatus =
   | "not_prepared"
@@ -55,6 +55,15 @@ export interface CanonicalProject {
   workspacePreparedAt: string | null;
   /** Opaque fencing token held by the current provisioning attempt. */
   workspaceProvisioningToken: string | null;
+
+  // Local-project bridge fields (sourceType === "local" only)
+  /** Canonical absolute path of the user-owned folder on the paired device. */
+  localPath: string | null;
+  /** Paired device (local_devices.id) this project is bound to. */
+  localDeviceId: string | null;
+  /** Explicit per-project grant for writes/command execution. */
+  localWriteGranted: boolean;
+  localWriteGrantedAt: string | null;
 
   // Runtime fields
   runtimeStatus: RuntimeStatus;
@@ -116,6 +125,11 @@ export interface StudioProjectRow {
   workspace_type: string | null;
   /** Added by 20261018000000. Optional: a pre-migration DB omits it. */
   idempotency_key?: string | null;
+  /** Added by 20261121000000. Optional: a pre-migration DB omits it. */
+  local_path?: string | null;
+  local_device_id?: string | null;
+  local_write_granted?: boolean | null;
+  local_write_granted_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -170,6 +184,10 @@ export function rowToCanonical(row: StudioProjectRow): CanonicalProject {
     workspaceError: row.workspace_error,
     workspacePreparedAt: row.workspace_prepared_at,
     workspaceProvisioningToken: row.workspace_provisioning_token ?? null,
+    localPath: row.local_path ?? null,
+    localDeviceId: row.local_device_id ?? null,
+    localWriteGranted: row.local_write_granted ?? false,
+    localWriteGrantedAt: row.local_write_granted_at ?? null,
     runtimeStatus: row.runtime_status,
     previewUrl: row.preview_url,
     runtimeError: row.runtime_error,
@@ -211,6 +229,10 @@ export function legacyRowToCanonical(row: LegacyProjectRow): CanonicalProject {
     workspaceError: null,
     workspacePreparedAt: null,
     workspaceProvisioningToken: null,
+    localPath: null,
+    localDeviceId: null,
+    localWriteGranted: false,
+    localWriteGrantedAt: null,
     runtimeStatus: "stopped",
     previewUrl: null,
     runtimeError: null,
@@ -260,7 +282,21 @@ export interface CreateGithubProjectInput {
   accessMode?: ProjectAccessMode;
 }
 
-export type CreateProjectInput = CreateBlankProjectInput | CreateGithubProjectInput;
+/** Input for creating a local (device-bound) project. */
+export interface CreateLocalProjectInput {
+  userId: string;
+  name: string;
+  /** Canonical absolute path, already validated against authorized roots. */
+  localPath: string;
+  /** Paired local_devices.id this project binds to. */
+  localDeviceId: string;
+  accessMode?: ProjectAccessMode;
+  /** Explicit write/exec grant captured at registration time. */
+  writeGranted?: boolean;
+  idempotencyKey?: string;
+}
+
+export type CreateProjectInput = CreateBlankProjectInput | CreateGithubProjectInput | CreateLocalProjectInput;
 
 /** Result of a project operation. */
 export interface ProjectResult {

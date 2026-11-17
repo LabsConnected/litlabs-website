@@ -54,11 +54,11 @@ export interface ProjectRuntimeState {
   /** The workspace's real Git branch. Managed projects report "main". */
   branch: string | null;
   /** How the project source was created (raw stored value) */
-  sourceType: "github" | "upload" | "template" | "blank" | "managed" | null;
+  sourceType: "github" | "upload" | "template" | "blank" | "managed" | "local" | null;
 
   // ─── Source model (Git != GitHub) ────────────────────────────────
-  /** Who owns the durable source: LiTT ("managed") or GitHub. */
-  sourceKind: "managed" | "github" | null;
+  /** Who owns the durable source: LiTT ("managed"), GitHub, or a paired-device folder ("local"). */
+  sourceKind: "managed" | "github" | "local" | null;
   /** Display label for the source: "LiTT Managed" or "GitHub". */
   sourceLabel: string | null;
   /**

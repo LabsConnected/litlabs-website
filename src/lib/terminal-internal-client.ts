@@ -120,7 +120,8 @@ export async function prepareWorkspaceInternal(
   body:
     | ({ sourceType: "github"; userId: string; projectId: string; installationId: number; owner: string; repo: string; branch: string; githubToken?: string | null; commitSha?: string | null } & WorkspaceAdoptionHints)
     | ({ sourceType: "managed"; userId: string; projectId: string; templateId: string } & WorkspaceAdoptionHints)
-    | ({ sourceType: "static"; userId: string; projectId: string; templateId: string } & WorkspaceAdoptionHints),
+    | ({ sourceType: "static"; userId: string; projectId: string; templateId: string } & WorkspaceAdoptionHints)
+    | ({ sourceType: "local"; userId: string; projectId: string; localPath: string; localWriteGranted?: boolean } & WorkspaceAdoptionHints),
 ): Promise<WorkspacePrepareResponse> {
   const key = INTERNAL_KEY();
   if (key.length < 32) {
@@ -162,6 +163,41 @@ export async function prepareWorkspaceInternal(
   }
 
   return (await resp.json()) as WorkspacePrepareResponse;
+}
+
+/**
+ * Local Project Bridge: mirror the user's write grant onto the
+ * terminal-server workspace descriptor. Best-effort — the DB row is
+ * the source of truth and the next prepare re-syncs; a failure here
+ * is logged by the caller, never fatal to the grant update.
+ */
+export async function setLocalWorkspaceWriteGrantInternal(
+  workspaceId: string,
+  userId: string,
+  granted: boolean,
+): Promise<void> {
+  const key = INTERNAL_KEY();
+  if (key.length < 32) {
+    throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
+  }
+  const url = `${TERMINAL_BASE()}/internal/workspace/${encodeURIComponent(workspaceId)}/local-write-grant`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Service-Key": key,
+      },
+      body: JSON.stringify({ userId, granted }),
+    },
+    TERMINAL_TIMEOUTS.getWorkspace,
+    "POST /internal/workspace/{id}/local-write-grant",
+  );
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => "Unknown error");
+    throw new Error(`Local write-grant sync failed (${resp.status}): ${text}`);
+  }
 }
 
 /**

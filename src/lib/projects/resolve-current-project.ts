@@ -18,7 +18,7 @@ export interface CurrentProject {
   projectId: string;
   projectName: string;
   source: "studio_projects" | "projects";
-  sourceType: "github" | "blank" | "template";
+  sourceType: "github" | "blank" | "template" | "local";
   repositoryFullName: string | null;
   repositoryOwner: string | null;
   repositoryName: string | null;

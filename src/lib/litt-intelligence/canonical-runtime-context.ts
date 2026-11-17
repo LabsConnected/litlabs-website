@@ -55,7 +55,7 @@ export interface CanonicalRuntimeContext {
   executionMode: "plan" | "act" | "auto";
   model: string | null;
   provider: string | null;
-  sourceType: "github" | "blank" | "template" | "upload" | null;
+  sourceType: "github" | "blank" | "template" | "upload" | "local" | null;
   /** Workspace capability shape — drives not-applicable classification. */
   workspaceShape?: WorkspaceShape | null;
   /**

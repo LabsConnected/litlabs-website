@@ -46,6 +46,8 @@ import {
   prepareWorkspace,
   prepareManagedWorkspace,
   prepareStaticWorkspace,
+  prepareLocalWorkspace,
+  setWorkspaceWriteEnabled,
   getWorkspace,
   listWorkspaces,
   registerSandboxPrepareHandler,
@@ -376,6 +378,27 @@ function forwardWsFileChange(workspaceId: string, change: ForwardFileChange): vo
 const PTY_RESUME_GRACE_MS = Number(process.env.PTY_RESUME_GRACE_MS) > 0
   ? Number(process.env.PTY_RESUME_GRACE_MS)
   : 120_000;
+
+/**
+ * Local Project Bridge write gate. Local workspaces carry an explicit
+ * per-project grant (writeEnabled on the descriptor); when it is
+ * false, mutations — file writes/deletes, exec, preview start — are
+ * denied with a truthful 403. Reads are unaffected. Non-local
+ * workspaces have no flag and are never gated here.
+ */
+function localWriteDenied(
+  workspace: WorkspaceDescriptor | undefined,
+  res: Response,
+): boolean {
+  if (workspace && workspace.writeEnabled === false) {
+    res.status(403).json({
+      error: "Write access has not been granted for this local project",
+      code: "LOCAL_WRITE_NOT_GRANTED",
+    });
+    return true;
+  }
+  return false;
+}
 
 app.get("/health/live", (_req, res) => {
   res.json({
@@ -1070,8 +1093,37 @@ app.post("/internal/workspace/prepare", requireInternalServiceAuth, async (req: 
         existingRoot,
         existingWorkspaceId,
       });
+    } else if (sourceType === "local") {
+      // Local Project Bridge: bind a user-owned folder in place.
+      // The path is re-validated against THIS server's authorized
+      // roots — the caller's value is an untrusted hint. The folder
+      // and its Git repository are never copied or mutated.
+      const localPath = String(body.localPath || "");
+      if (!localPath) {
+        res.status(400).json({ error: "Missing required field: localPath" });
+        return;
+      }
+      try {
+        descriptor = await prepareLocalWorkspace({
+          userId,
+          projectId,
+          localPath,
+          localWriteGranted: body.localWriteGranted === true,
+          existingWorkspaceId,
+        });
+      } catch (pathErr) {
+        const code = (pathErr as { code?: string }).code;
+        const status =
+          code === "NO_AUTHORIZED_ROOTS" ? 503 :
+          code === "OUTSIDE_AUTHORIZED_ROOTS" ? 403 : 400;
+        res.status(status).json({
+          error: pathErr instanceof Error ? pathErr.message : "Invalid localPath",
+          code: code ?? "LOCAL_PATH_INVALID",
+        });
+        return;
+      }
     } else {
-      res.status(400).json({ error: `sourceType must be "github", "blank", "template", "managed" or "static"` });
+      res.status(400).json({ error: `sourceType must be "github", "blank", "template", "managed", "static" or "local"` });
       return;
     }
 
@@ -1123,6 +1175,42 @@ app.get("/internal/workspace/:workspaceId", requireInternalServiceAuth, (req: Au
     branch: ws.branch,
     commitSha: ws.commitSha,
     ready: ws.ready,
+  });
+});
+
+/**
+ * POST /internal/workspace/:workspaceId/local-write-grant
+ * Local Project Bridge: sync the user's explicit write grant onto the
+ * workspace descriptor. Called by the Next.js layer after it persists
+ * local_write_granted on the project row — the DB stays the source of
+ * truth; this endpoint only mirrors it into the runtime gate. Verifies
+ * userId ownership like every other internal workspace route.
+ * Body: { userId, granted: boolean }
+ */
+app.post("/internal/workspace/:workspaceId/local-write-grant", requireInternalServiceAuth, (req: AuthenticatedRequest, res: Response) => {
+  const workspaceId = req.params.workspaceId;
+  const userId = String(req.body?.userId || "");
+  const granted = req.body?.granted === true;
+
+  if (!userId) {
+    res.status(400).json({ error: "Missing userId" });
+    return;
+  }
+
+  const ws = getWorkspace(workspaceId);
+  if (!ws) {
+    res.status(404).json({ error: "Workspace not found" });
+    return;
+  }
+  if (ws.userId !== userId) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
+  const updated = setWorkspaceWriteEnabled(workspaceId, granted);
+  res.json({
+    workspaceId,
+    writeEnabled: updated?.writeEnabled === true,
   });
 });
 
@@ -1187,6 +1275,7 @@ app.post("/internal/workspace/:workspaceId/exec", requireInternalServiceAuth, as
     res.status(403).json({ error: "Forbidden" });
     return;
   }
+  if (localWriteDenied(ws, res)) return;
   if (!ws.ready) {
     res.status(409).json({ error: "Workspace not ready" });
     return;
@@ -1337,6 +1426,7 @@ app.post("/internal/workspace/:workspaceId/preview/start", requireInternalServic
     res.status(403).json({ error: "Forbidden" });
     return;
   }
+  if (localWriteDenied(ws, res)) return;
   if (!ws.ready) {
     res.status(409).json({ error: "Workspace not ready" });
     return;
@@ -1376,6 +1466,8 @@ app.post("/internal/workspace/:workspaceId/preview/ensure-env", requireInternalS
     res.status(400).json({ error: "Missing userId" });
     return;
   }
+
+  if (localWriteDenied(getWorkspace(workspaceId), res)) return;
 
   try {
     const { restarted, runtime } = await ensurePreviewEnv(workspaceId, userId, projectEnv);
@@ -1476,6 +1568,7 @@ app.post("/internal/workspace/:workspaceId/preview/restart", requireInternalServ
     res.status(403).json({ error: "Forbidden" });
     return;
   }
+  if (localWriteDenied(ws, res)) return;
 
   try {
     const runtime = await restartPreview(workspaceId, projectEnv);
@@ -1737,6 +1830,7 @@ app.post("/ws-files/read", (req: AuthenticatedRequest, res) => {
 });
 
 app.post("/ws-files/write", async (req: AuthenticatedRequest, res) => {
+  if (localWriteDenied(getWorkspace(req.workspaceId ?? ""), res)) return;
   const filePath = String(req.body.path || "");
   const content = String(req.body.content || "");
   const encoding = String(req.body.encoding || "utf-8");
@@ -1828,6 +1922,7 @@ app.post("/ws-files/write", async (req: AuthenticatedRequest, res) => {
 });
 
 app.post("/ws-files/delete", (req: AuthenticatedRequest, res) => {
+  if (localWriteDenied(getWorkspace(req.workspaceId ?? ""), res)) return;
   const filePath = String(req.body.path || "");
   if (!filePath || filePath === ".") {
     return res.status(400).json({ error: "Refusing to delete workspace root" });
@@ -1844,6 +1939,7 @@ app.post("/ws-files/delete", (req: AuthenticatedRequest, res) => {
 });
 
 app.post("/ws-files/mkdir", (req: AuthenticatedRequest, res) => {
+  if (localWriteDenied(getWorkspace(req.workspaceId ?? ""), res)) return;
   const filePath = String(req.body.path || "");
   if (!filePath || filePath === ".") {
     return res.status(400).json({ error: "Folder path is required" });
@@ -1860,6 +1956,7 @@ app.post("/ws-files/mkdir", (req: AuthenticatedRequest, res) => {
 });
 
 app.post("/ws-files/rename", (req: AuthenticatedRequest, res) => {
+  if (localWriteDenied(getWorkspace(req.workspaceId ?? ""), res)) return;
   const filePath = String(req.body.path || "");
   const newPath = String(req.body.newPath || "");
   if (!filePath || !newPath || filePath === "." || newPath === ".") {

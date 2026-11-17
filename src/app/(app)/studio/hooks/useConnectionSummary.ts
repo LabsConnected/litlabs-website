@@ -33,9 +33,9 @@ export interface ConnectionCapabilities {
   projectName: string | null;
   defaultBranch: string | null;
   activeBranch: string | null;
-  sourceType: "github" | "blank" | "template" | "managed" | "upload" | null;
-  /** Who owns the durable source: LiTT ("managed") or GitHub. */
-  sourceKind: "managed" | "github" | null;
+  sourceType: "github" | "blank" | "template" | "managed" | "upload" | "local" | null;
+  /** Who owns the durable source: LiTT ("managed"), GitHub, or a paired-device folder ("local"). */
+  sourceKind: "managed" | "github" | "local" | null;
   /** "LiTT Managed" or "GitHub" — what the project card should show. */
   sourceLabel: string | null;
   /** Provisioning state of the source, separate from agent execution. */

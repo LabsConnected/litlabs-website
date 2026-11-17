@@ -279,7 +279,7 @@ export default function StudioPreviewPanel({
   branch: string | null;
   workspaceStatus: string | null;
   /** Who owns the durable source: LiTT ("managed") or GitHub. */
-  sourceKind?: "managed" | "github" | null;
+  sourceKind?: "managed" | "github" | "local" | null;
   /** Provisioning state of the source itself. */
   sourceStatus?: "provisioning" | "ready" | "error" | "needs_setup" | "unavailable" | null;
   /** Whether the workspace has a Git repository. Managed projects do. */
