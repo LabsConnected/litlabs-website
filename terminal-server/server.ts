@@ -48,6 +48,8 @@ import {
   prepareStaticWorkspace,
   prepareLocalWorkspace,
   setWorkspaceWriteEnabled,
+  setWorkspaceExecEnabled,
+  setWorkspaceDeviceAccessRevoked,
   getWorkspace,
   listWorkspaces,
   registerSandboxPrepareHandler,
@@ -63,6 +65,10 @@ import {
   type ForwardFileChange,
 } from "./sandbox/workspace-executor";
 import { checkExpectedSha256 } from "./workspace/cas";
+import { writeFileAtomic } from "./workspace/atomic-write";
+import { localWorkspaceRootIntact } from "./local-paths";
+import { getDeviceIdentity, signDeviceNonce } from "./device-identity";
+import { discoverLocalProjects } from "./local-discovery";
 import { evaluateWorkspaceRoot } from "./workspace/durability";
 import {
   startPreview,
@@ -394,6 +400,69 @@ function localWriteDenied(
     res.status(403).json({
       error: "Write access has not been granted for this local project",
       code: "LOCAL_WRITE_NOT_GRANTED",
+    });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Local Project Bridge command-execution gate. Separate from the write
+ * gate: exec and preview start/ensure-env/restart require the explicit
+ * exec grant. Fail closed — a localManaged descriptor with no execEnabled
+ * flag (legacy registry entry) is denied.
+ */
+function localExecDenied(
+  workspace: WorkspaceDescriptor | undefined,
+  res: Response,
+): boolean {
+  if (workspace?.localManaged === true && workspace.execEnabled !== true) {
+    res.status(403).json({
+      error: "Command execution has not been granted for this local project",
+      code: "LOCAL_EXEC_NOT_GRANTED",
+    });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Local Project Bridge device-revocation gate. When the paired device
+ * row is revoked, Next.js pushes deviceAccessRevoked onto the descriptor
+ * and EVERY operation — reads included — fails closed until pairing is
+ * restored. This is what makes revocation immediate for direct
+ * /ws-files calls that never pass through Next.js.
+ */
+function localDeviceAccessDenied(
+  workspace: WorkspaceDescriptor | undefined,
+  res: Response,
+): boolean {
+  if (workspace?.deviceAccessRevoked === true) {
+    res.status(403).json({
+      error: "The device paired to this local project has been revoked",
+      code: "DEVICE_REVOKED",
+    });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Local Project Bridge root-integrity gate. A device-bound workspace's
+ * root was canonicalized at bind time; if the folder or an ancestor is
+ * later swapped for a junction/symlink — or falls out of the authorized
+ * roots — every file and exec operation must fail closed instead of
+ * following the swap. Applies to reads too: a swapped root is an
+ * escape, not a permission question. Non-local workspaces pass.
+ */
+function localRootIntactOrDeny(
+  workspace: WorkspaceDescriptor | undefined,
+  res: Response,
+): boolean {
+  if (workspace?.localManaged === true && !localWorkspaceRootIntact(workspace.root)) {
+    res.status(403).json({
+      error: "Local project folder changed or is no longer inside the authorized roots",
+      code: "LOCAL_ROOT_CHANGED",
     });
     return true;
   }
@@ -1109,6 +1178,7 @@ app.post("/internal/workspace/prepare", requireInternalServiceAuth, async (req: 
           projectId,
           localPath,
           localWriteGranted: body.localWriteGranted === true,
+          localExecGranted: body.localExecGranted === true,
           existingWorkspaceId,
         });
       } catch (pathErr) {
@@ -1179,18 +1249,34 @@ app.get("/internal/workspace/:workspaceId", requireInternalServiceAuth, (req: Au
 });
 
 /**
+ * GET /internal/local-discovery
+ * Local Project Bridge: read-only listing of candidate project folders
+ * inside this device's authorized local workspace roots. Service-key
+ * auth only — the Next.js layer decides which signed-in user may see
+ * the result. Returns canonical paths; registration re-validates.
+ */
+app.get("/internal/local-discovery", requireInternalServiceAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json(discoverLocalProjects());
+});
+
+/**
  * POST /internal/workspace/:workspaceId/local-write-grant
  * Local Project Bridge: sync the user's explicit write grant onto the
  * workspace descriptor. Called by the Next.js layer after it persists
  * local_write_granted on the project row — the DB stays the source of
  * truth; this endpoint only mirrors it into the runtime gate. Verifies
  * userId ownership like every other internal workspace route.
- * Body: { userId, granted: boolean }
+ * Body: { userId, granted: boolean, execGranted?: boolean }
+ * `granted` mirrors local_write_granted (file mutations); `execGranted`
+ * mirrors local_exec_granted (command execution + preview lifecycle).
+ * Omitting execGranted leaves the current exec flag untouched so older
+ * callers never accidentally widen or narrow it.
  */
 app.post("/internal/workspace/:workspaceId/local-write-grant", requireInternalServiceAuth, (req: AuthenticatedRequest, res: Response) => {
   const workspaceId = req.params.workspaceId;
   const userId = String(req.body?.userId || "");
   const granted = req.body?.granted === true;
+  const execGranted = typeof req.body?.execGranted === "boolean" ? req.body.execGranted : undefined;
 
   if (!userId) {
     res.status(400).json({ error: "Missing userId" });
@@ -1208,10 +1294,81 @@ app.post("/internal/workspace/:workspaceId/local-write-grant", requireInternalSe
   }
 
   const updated = setWorkspaceWriteEnabled(workspaceId, granted);
+  if (execGranted !== undefined) {
+    setWorkspaceExecEnabled(workspaceId, execGranted);
+  }
   res.json({
     workspaceId,
     writeEnabled: updated?.writeEnabled === true,
+    execEnabled: getWorkspace(workspaceId)?.execEnabled === true,
   });
+});
+
+/**
+ * POST /internal/workspace/:workspaceId/local-device-access
+ * Local Project Bridge: push paired-device revocation state onto the
+ * descriptor. Called by the Next.js layer when a local_devices row is
+ * revoked or re-paired. While revoked, EVERY operation on the workspace
+ * — reads included — fails closed with DEVICE_REVOKED, which is what
+ * makes revocation immediate for direct /ws-files calls that bypass
+ * Next.js. Verifies userId ownership like every internal route.
+ * Body: { userId, revoked: boolean }
+ */
+app.post("/internal/workspace/:workspaceId/local-device-access", requireInternalServiceAuth, (req: AuthenticatedRequest, res: Response) => {
+  const workspaceId = req.params.workspaceId;
+  const userId = String(req.body?.userId || "");
+  const revoked = req.body?.revoked === true;
+
+  if (!userId) {
+    res.status(400).json({ error: "Missing userId" });
+    return;
+  }
+
+  const ws = getWorkspace(workspaceId);
+  if (!ws) {
+    res.status(404).json({ error: "Workspace not found" });
+    return;
+  }
+  if (ws.userId !== userId) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+
+  const updated = setWorkspaceDeviceAccessRevoked(workspaceId, revoked);
+  res.json({
+    workspaceId,
+    deviceAccessRevoked: updated?.deviceAccessRevoked === true,
+  });
+});
+
+/**
+ * GET /internal/device-identity
+ * Local Project Bridge: this device's cryptographic identity — an
+ * Ed25519 keypair generated on first use and persisted under the
+ * workspace root. fingerprint = sha256("litt-local-device:" + publicKey),
+ * unique per install and underivable from the service URL. Service-key
+ * auth only; the Next.js pairing flow verifies proof-of-possession via
+ * POST /internal/device-identity/sign before storing the fingerprint.
+ */
+app.get("/internal/device-identity", requireInternalServiceAuth, (_req: AuthenticatedRequest, res: Response) => {
+  const identity = getDeviceIdentity(WORKSPACE_ROOT);
+  res.json({ fingerprint: identity.fingerprint, publicKey: identity.publicKeyPem });
+});
+
+/**
+ * POST /internal/device-identity/sign
+ * Body: { nonce: string } → { signature: base64 }. The device signs the
+ * nonce with its private key; pairing verifies it against the public
+ * key, proving the responder holds the keypair the fingerprint commits
+ * to. Nonce is capped to keep signatures cheap and unambiguous.
+ */
+app.post("/internal/device-identity/sign", requireInternalServiceAuth, (req: AuthenticatedRequest, res: Response) => {
+  const nonce = typeof req.body?.nonce === "string" ? req.body.nonce : "";
+  if (!nonce || nonce.length > 512) {
+    res.status(400).json({ error: "Missing or oversized nonce" });
+    return;
+  }
+  res.json({ signature: signDeviceNonce(WORKSPACE_ROOT, nonce) });
 });
 
 /**
@@ -1275,7 +1432,9 @@ app.post("/internal/workspace/:workspaceId/exec", requireInternalServiceAuth, as
     res.status(403).json({ error: "Forbidden" });
     return;
   }
-  if (localWriteDenied(ws, res)) return;
+  if (localRootIntactOrDeny(ws, res)) return;
+  if (localDeviceAccessDenied(ws, res)) return;
+  if (localExecDenied(ws, res)) return;
   if (!ws.ready) {
     res.status(409).json({ error: "Workspace not ready" });
     return;
@@ -1426,7 +1585,9 @@ app.post("/internal/workspace/:workspaceId/preview/start", requireInternalServic
     res.status(403).json({ error: "Forbidden" });
     return;
   }
-  if (localWriteDenied(ws, res)) return;
+  if (localRootIntactOrDeny(ws, res)) return;
+  if (localDeviceAccessDenied(ws, res)) return;
+  if (localExecDenied(ws, res)) return;
   if (!ws.ready) {
     res.status(409).json({ error: "Workspace not ready" });
     return;
@@ -1467,7 +1628,10 @@ app.post("/internal/workspace/:workspaceId/preview/ensure-env", requireInternalS
     return;
   }
 
-  if (localWriteDenied(getWorkspace(workspaceId), res)) return;
+  const ensureEnvWs = getWorkspace(workspaceId);
+  if (localRootIntactOrDeny(ensureEnvWs, res)) return;
+  if (localDeviceAccessDenied(ensureEnvWs, res)) return;
+  if (localExecDenied(ensureEnvWs, res)) return;
 
   try {
     const { restarted, runtime } = await ensurePreviewEnv(workspaceId, userId, projectEnv);
@@ -1568,7 +1732,9 @@ app.post("/internal/workspace/:workspaceId/preview/restart", requireInternalServ
     res.status(403).json({ error: "Forbidden" });
     return;
   }
-  if (localWriteDenied(ws, res)) return;
+  if (localRootIntactOrDeny(ws, res)) return;
+  if (localDeviceAccessDenied(ws, res)) return;
+  if (localExecDenied(ws, res)) return;
 
   try {
     const runtime = await restartPreview(workspaceId, projectEnv);
@@ -1773,6 +1939,8 @@ function requireWorkspaceAuth(req: AuthenticatedRequest, res: Response, next: Ne
       res.status(409).json({ error: "Workspace not ready" });
       return;
     }
+    if (localRootIntactOrDeny(ws, res)) return;
+    if (localDeviceAccessDenied(ws, res)) return;
     req.workspaceId = workspaceId;
     req.workspaceRoot = ws.root;
     next();
@@ -1888,13 +2056,15 @@ app.post("/ws-files/write", async (req: AuthenticatedRequest, res) => {
         scaffoldErr instanceof Error ? scaffoldErr.message : scaffoldErr,
       );
     }
-    mkdirSync(resolve(target, ".."), { recursive: true });
+    // Atomic replace: write to a sibling temp file + rename so a crash
+    // mid-write can never leave the user's file truncated or half-written.
+    // writeFileAtomic creates parent directories itself.
     if (sizeCheck.binary) {
       // Binary file write — used by the "Use asset in project" feature to
       // save generated images/audio/video into the project workspace.
-      writeFileSync(target, sizeCheck.binary);
+      writeFileAtomic(target, sizeCheck.binary);
     } else {
-      writeFileSync(target, content, "utf-8");
+      writeFileAtomic(target, content);
     }
     // Forward into a live sandbox (Phase 2 lifecycle): the volume
     // write succeeded, so the sandbox must learn about it — the

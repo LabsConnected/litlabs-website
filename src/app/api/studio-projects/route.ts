@@ -319,6 +319,8 @@ export async function POST(request: NextRequest) {
         localDeviceId: device.id,
         accessMode: body.accessMode === "shared" ? "shared" : "private",
         writeGranted: body.writeAccess === true,
+        execGranted: body.execAccess === true,
+        aiConsented: body.aiAccess === true,
         ...(idempotencyKey ? { idempotencyKey } : {}),
       });
 

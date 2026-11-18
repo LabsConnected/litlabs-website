@@ -39,7 +39,7 @@ import { randomBytes } from "crypto";
  * Creates parent directories as needed. On any failure the destination is
  * left exactly as it was and the temporary file is removed.
  */
-export function writeFileAtomic(target: string, content: string): void {
+export function writeFileAtomic(target: string, content: string | Buffer | Uint8Array): void {
   const dir = dirname(target);
   mkdirSync(dir, { recursive: true });
 
@@ -54,7 +54,10 @@ export function writeFileAtomic(target: string, content: string): void {
   try {
     // "wx" fails if the temp name somehow exists rather than clobbering it.
     fd = openSync(tmp, "wx");
-    const buffer = Buffer.from(content, "utf-8");
+    const buffer =
+      typeof content === "string"
+        ? Buffer.from(content, "utf-8")
+        : Buffer.from(content);
     writeSync(fd, buffer, 0, buffer.length, 0);
     // Flush to disk before the rename makes the new content reachable.
     fsyncSync(fd);

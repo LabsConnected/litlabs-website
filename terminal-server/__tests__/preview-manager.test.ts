@@ -275,6 +275,7 @@ describe("PreviewManager — resolvePackageManager", () => {
 import {
   startPreview,
   stopPreview,
+  stopPreviewAndWait,
   restartPreview,
   getPreviewStatus,
   PreviewError,
@@ -949,12 +950,25 @@ describe("PreviewManager — project env injection and restart-on-change", () =>
     mockedGetWorkspace.mockReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     process.env = origEnv;
     try {
-      stopPreview("ws-reuse");
+      // Wait for the spawned tree to actually exit before removing the
+      // workspace dir — on Windows a live child holds cwd=tmpRoot and
+      // rmSync fails EBUSY.
+      await stopPreviewAndWait("ws-reuse");
     } catch {
       // ignore cleanup errors
+    }
+    // Windows releases a dead child's cwd handle a beat after its exit
+    // event — retry briefly instead of failing on a transient EBUSY.
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        rmSync(tmpRoot, { recursive: true, force: true });
+        return;
+      } catch {
+        await new Promise((r) => setTimeout(r, 200));
+      }
     }
     rmSync(tmpRoot, { recursive: true, force: true });
   });

@@ -14,10 +14,13 @@ import {
   rmSync,
   existsSync,
   readFileSync,
+  renameSync,
+  symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { trustedLocalStubs } from "./helpers/trusted-local-env";
+import { localWorkspaceRootIntact } from "../local-paths";
 
 let mod: typeof import("../workspace/WorkspaceManager");
 let root: string;
@@ -87,6 +90,7 @@ describe("prepareLocalWorkspace", () => {
     });
     expect(ws.workspaceId).toBe(`local-${PROJECT}`);
     expect(mod.getWorkspace(ws.workspaceId)?.root).toBe(ws.root);
+    expect(ws.localManaged).toBe(true);
   });
 
   it("rejects paths outside the authorized roots", async () => {
@@ -153,5 +157,111 @@ describe("writeEnabled gate", () => {
 
   it("returns null for unknown workspaces", () => {
     expect(mod.setWorkspaceWriteEnabled("ws-nope", true)).toBeNull();
+  });
+});
+
+describe("execEnabled + deviceAccessRevoked gates", () => {
+  it("exec grant is independent of the write grant", async () => {
+    const ws = await mod.prepareLocalWorkspace({
+      userId: USER,
+      projectId: PROJECT,
+      localPath: join(allowed, "chatterbox"),
+      localWriteGranted: true,
+      // localExecGranted intentionally absent → exec stays denied.
+    });
+    const descriptor = mod.getWorkspace(ws.workspaceId);
+    expect(descriptor?.writeEnabled).toBe(true);
+    expect(descriptor?.execEnabled).toBe(false);
+
+    const updated = mod.setWorkspaceExecEnabled(ws.workspaceId, true);
+    expect(updated?.execEnabled).toBe(true);
+    expect(updated?.writeEnabled).toBe(true);
+  });
+
+  it("device-access revocation flag persists across re-prepare", async () => {
+    const ws = await mod.prepareLocalWorkspace({
+      userId: USER,
+      projectId: PROJECT,
+      localPath: join(allowed, "chatterbox"),
+    });
+    mod.setWorkspaceDeviceAccessRevoked(ws.workspaceId, true);
+    expect(mod.getWorkspace(ws.workspaceId)?.deviceAccessRevoked).toBe(true);
+
+    // A racing re-prepare must not silently reopen the workspace.
+    const rePrepared = await mod.prepareLocalWorkspace({
+      userId: USER,
+      projectId: PROJECT,
+      localPath: join(allowed, "chatterbox"),
+      existingWorkspaceId: ws.workspaceId,
+    });
+    expect(rePrepared.deviceAccessRevoked).toBe(true);
+    expect(mod.getWorkspace(ws.workspaceId)?.deviceAccessRevoked).toBe(true);
+
+    mod.setWorkspaceDeviceAccessRevoked(ws.workspaceId, false);
+    expect(mod.getWorkspace(ws.workspaceId)?.deviceAccessRevoked).toBe(false);
+  });
+});
+
+describe("localWorkspaceRootIntact — path-replacement races", () => {
+  it("passes for a normally bound root", async () => {
+    const target = join(allowed, "chatterbox");
+    const ws = await mod.prepareLocalWorkspace({
+      userId: USER,
+      projectId: PROJECT,
+      localPath: target,
+      localWriteGranted: true,
+    });
+    expect(localWorkspaceRootIntact(ws.root)).toBe(true);
+  });
+
+  it("fails closed when the bound folder is swapped for a junction", async () => {
+    const target = join(allowed, "chatterbox");
+    const ws = await mod.prepareLocalWorkspace({
+      userId: USER,
+      projectId: PROJECT,
+      localPath: target,
+      localWriteGranted: true,
+    });
+    // Simulate the replacement race: move the real folder aside and
+    // drop a junction at the same path pointing outside the roots.
+    const outsideTarget = join(denied, "now-outside");
+    mkdirSync(outsideTarget, { recursive: true });
+    const parked = `${target}.parked`;
+    renameSync(target, parked);
+    try {
+      symlinkSync(outsideTarget, target, "junction");
+    } catch {
+      renameSync(parked, target);
+      return; // junctions need privileges on some setups — skip
+    }
+    expect(localWorkspaceRootIntact(ws.root)).toBe(false);
+    // Restore for afterEach cleanup.
+    rmSync(target, { force: true });
+    renameSync(parked, target);
+  });
+
+  it("fails closed when the bound folder is deleted", async () => {
+    const target = join(allowed, "chatterbox");
+    const ws = await mod.prepareLocalWorkspace({
+      userId: USER,
+      projectId: PROJECT,
+      localPath: target,
+      localWriteGranted: true,
+    });
+    rmSync(target, { recursive: true, force: true });
+    expect(localWorkspaceRootIntact(ws.root)).toBe(false);
+    mkdirSync(target, { recursive: true });
+  });
+
+  it("fails closed when authorized roots are removed from env", async () => {
+    const target = join(allowed, "chatterbox");
+    const ws = await mod.prepareLocalWorkspace({
+      userId: USER,
+      projectId: PROJECT,
+      localPath: target,
+      localWriteGranted: true,
+    });
+    vi.stubEnv("LITT_LOCAL_WORKSPACE_ROOTS", "");
+    expect(localWorkspaceRootIntact(ws.root)).toBe(false);
   });
 });

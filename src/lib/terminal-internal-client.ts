@@ -121,7 +121,7 @@ export async function prepareWorkspaceInternal(
     | ({ sourceType: "github"; userId: string; projectId: string; installationId: number; owner: string; repo: string; branch: string; githubToken?: string | null; commitSha?: string | null } & WorkspaceAdoptionHints)
     | ({ sourceType: "managed"; userId: string; projectId: string; templateId: string } & WorkspaceAdoptionHints)
     | ({ sourceType: "static"; userId: string; projectId: string; templateId: string } & WorkspaceAdoptionHints)
-    | ({ sourceType: "local"; userId: string; projectId: string; localPath: string; localWriteGranted?: boolean } & WorkspaceAdoptionHints),
+    | ({ sourceType: "local"; userId: string; projectId: string; localPath: string; localWriteGranted?: boolean; localExecGranted?: boolean } & WorkspaceAdoptionHints),
 ): Promise<WorkspacePrepareResponse> {
   const key = INTERNAL_KEY();
   if (key.length < 32) {
@@ -171,10 +171,10 @@ export async function prepareWorkspaceInternal(
  * the source of truth and the next prepare re-syncs; a failure here
  * is logged by the caller, never fatal to the grant update.
  */
-export async function setLocalWorkspaceWriteGrantInternal(
+export async function setLocalWorkspaceGrantsInternal(
   workspaceId: string,
   userId: string,
-  granted: boolean,
+  grants: { writeGranted: boolean; execGranted?: boolean },
 ): Promise<void> {
   const key = INTERNAL_KEY();
   if (key.length < 32) {
@@ -189,15 +189,160 @@ export async function setLocalWorkspaceWriteGrantInternal(
         "Content-Type": "application/json",
         "X-Internal-Service-Key": key,
       },
-      body: JSON.stringify({ userId, granted }),
+      body: JSON.stringify({ userId, granted: grants.writeGranted, execGranted: grants.execGranted }),
     },
     TERMINAL_TIMEOUTS.getWorkspace,
     "POST /internal/workspace/{id}/local-write-grant",
   );
   if (!resp.ok) {
     const text = await resp.text().catch(() => "Unknown error");
-    throw new Error(`Local write-grant sync failed (${resp.status}): ${text}`);
+    throw new Error(`Local grant sync failed (${resp.status}): ${text}`);
   }
+}
+
+/**
+ * Local Project Bridge: push device-pairing revocation (or restoration)
+ * onto a bound workspace descriptor so direct /ws-files calls — which
+ * do not pass through Next.js — fail closed immediately instead of
+ * waiting for the next grant sync. Best-effort; the DB row remains
+ * the source of truth.
+ */
+export async function setLocalWorkspaceDeviceAccessInternal(
+  workspaceId: string,
+  userId: string,
+  revoked: boolean,
+): Promise<void> {
+  const key = INTERNAL_KEY();
+  if (key.length < 32) {
+    throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
+  }
+  const url = `${TERMINAL_BASE()}/internal/workspace/${encodeURIComponent(workspaceId)}/local-device-access`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Service-Key": key,
+      },
+      body: JSON.stringify({ userId, revoked }),
+    },
+    TERMINAL_TIMEOUTS.getWorkspace,
+    "POST /internal/workspace/{id}/local-device-access",
+  );
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => "Unknown error");
+    throw new Error(`Local device-access sync failed (${resp.status}): ${text}`);
+  }
+}
+
+export interface LocalDeviceIdentity {
+  /** sha256("litt-local-device:" + publicKeyPem) — stable per install. */
+  fingerprint: string;
+  /** Ed25519 public key, SPKI PEM. */
+  publicKey: string;
+}
+
+/**
+ * Fetch the terminal-server's cryptographic device identity. The
+ * fingerprint is derived from a keypair that lives on the device —
+ * unlike the old URL hash it cannot be computed by anyone who merely
+ * knows the service URL, and it survives URL/port changes.
+ */
+export async function getLocalDeviceIdentityInternal(): Promise<LocalDeviceIdentity> {
+  const key = INTERNAL_KEY();
+  if (key.length < 32) {
+    throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
+  }
+  const url = `${TERMINAL_BASE()}/internal/device-identity`;
+  const resp = await fetchWithTimeout(
+    url,
+    { headers: { "X-Internal-Service-Key": key } },
+    TERMINAL_TIMEOUTS.getWorkspace,
+    "GET /internal/device-identity",
+  );
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => "Unknown error");
+    throw new Error(`Device identity fetch failed (${resp.status}): ${text}`);
+  }
+  const data = (await resp.json()) as { fingerprint?: string; publicKey?: string };
+  if (!data.fingerprint || !data.publicKey) {
+    throw new Error("Device identity response missing fingerprint/publicKey");
+  }
+  return { fingerprint: data.fingerprint, publicKey: data.publicKey };
+}
+
+/**
+ * Ask the device to sign a nonce with its private key. Pairing verifies
+ * the signature against the fetched public key — proof that the device
+ * answering is the holder of the keypair the fingerprint commits to.
+ */
+export async function signLocalDeviceNonceInternal(nonce: string): Promise<string> {
+  const key = INTERNAL_KEY();
+  if (key.length < 32) {
+    throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
+  }
+  const url = `${TERMINAL_BASE()}/internal/device-identity/sign`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Service-Key": key,
+      },
+      body: JSON.stringify({ nonce }),
+    },
+    TERMINAL_TIMEOUTS.getWorkspace,
+    "POST /internal/device-identity/sign",
+  );
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => "Unknown error");
+    throw new Error(`Device nonce signing failed (${resp.status}): ${text}`);
+  }
+  const data = (await resp.json()) as { signature?: string };
+  if (!data.signature) {
+    throw new Error("Device sign response missing signature");
+  }
+  return data.signature;
+}
+
+export interface LocalDiscoveryProject {
+  path: string;
+  name: string;
+  hasGit: boolean;
+  hasPackageJson: boolean;
+  projectish: boolean;
+}
+
+export interface LocalDiscoveryResponse {
+  roots: string[];
+  projects: LocalDiscoveryProject[];
+  disabled?: boolean;
+}
+
+/**
+ * Local Project Bridge: ask the paired device for candidate project
+ * folders inside its authorized roots. Read-only; registration still
+ * re-validates every submitted path.
+ */
+export async function discoverLocalProjectsInternal(): Promise<LocalDiscoveryResponse> {
+  const key = INTERNAL_KEY();
+  if (key.length < 32) {
+    throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
+  }
+  const url = `${TERMINAL_BASE()}/internal/local-discovery`;
+  const resp = await fetchWithTimeout(
+    url,
+    { method: "GET", headers: { "X-Internal-Service-Key": key } },
+    TERMINAL_TIMEOUTS.getWorkspace,
+    "GET /internal/local-discovery",
+  );
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => "Unknown error");
+    throw new Error(`Local discovery failed (${resp.status}): ${text}`);
+  }
+  return (await resp.json()) as LocalDiscoveryResponse;
 }
 
 /**

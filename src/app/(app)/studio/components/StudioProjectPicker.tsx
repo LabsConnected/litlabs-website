@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Folder, Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Folder, FolderSync, Pencil, Plus, Trash2 } from "lucide-react";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { isManagedSourceType } from "@/lib/projects/project-source";
 import ProjectNameDialog from "./ProjectNameDialog";
+import LocalProjectConnect from "./LocalProjectConnect";
 
 interface ProjectOption {
   id: string;
@@ -50,6 +51,7 @@ export default function StudioProjectPicker({
   const [renameProject, setRenameProject] = useState<ProjectOption | null>(null);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
+  const [localConnectOpen, setLocalConnectOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const [triggerRect, setTriggerRect] = useState<DOMRect | null>(null);
 
@@ -223,6 +225,7 @@ export default function StudioProjectPicker({
               onConfirmDelete={(project) => { void handleDeleteProject(project); }}
               onCreateProject={onCreateProject ? () => { setOpen(false); onCreateProject(); } : undefined}
               onRequestRename={(project) => { setOpen(false); setRenameError(null); setRenameProject(project); }}
+              onConnectLocal={() => { setOpen(false); setLocalConnectOpen(true); }}
             />,
             document.body,
           )}
@@ -238,6 +241,16 @@ export default function StudioProjectPicker({
         error={renameError}
         onCancel={() => { if (!renaming) setRenameProject(null); }}
         onSubmit={handleRenameProject}
+      />
+      <LocalProjectConnect
+        open={localConnectOpen}
+        onClose={() => setLocalConnectOpen(false)}
+        onCreated={(newProjectId) => {
+          // Refresh the cached list so the new local project appears,
+          // then select it — the same flow a managed create takes.
+          setProjects([]);
+          onSelect(newProjectId);
+        }}
       />
     </div>
   );
@@ -267,6 +280,7 @@ function ProjectPickerMenu({
   onConfirmDelete,
   onCreateProject,
   onRequestRename,
+  onConnectLocal,
 }: {
   rect: DOMRect | null;
   loading: boolean;
@@ -282,6 +296,7 @@ function ProjectPickerMenu({
   onConfirmDelete: (project: ProjectOption) => void;
   onCreateProject?: () => void;
   onRequestRename: (project: ProjectOption) => void;
+  onConnectLocal?: () => void;
 }) {
   // Search filter (audit ART-20261111-082: with many projects and
   // truncated names, finding one was scroll-and-squint). Local to the
@@ -402,7 +417,7 @@ function ProjectPickerMenu({
               >
                 <Folder size={13} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate text-[12px] font-bold">{project.name}</span>
-                <span className="shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>{isManagedSourceType(project.sourceType ?? null) ? "LiTT Managed" : "GitHub"}</span>
+                <span className="shrink-0 text-[11px]" style={{ color: "var(--text-muted)" }}>{project.sourceType === "local" ? "Local folder" : isManagedSourceType(project.sourceType ?? null) ? "LiTT Managed" : "GitHub"}</span>
               </button>
               {project.id === projectId && !project.legacy && (
                 <button type="button" onClick={() => onRequestRename(project)} aria-label={`Rename project ${project.name}`} title={`Rename project ${project.name}`} className="mr-0.5 shrink-0 rounded-md p-1.5 opacity-60 transition hover:bg-black/5 hover:opacity-100 focus-visible:opacity-100" style={{ color: "var(--text-muted)" }}>
@@ -440,6 +455,18 @@ function ProjectPickerMenu({
             <span className="text-[12px] font-bold">New project</span>
           </button>
         </>
+      )}
+      {onConnectLocal && (
+        <button
+          type="button"
+          onClick={onConnectLocal}
+          className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 text-left transition hover:bg-black/5"
+          style={{ color: "var(--litt-primary)" }}
+          data-testid="connect-local-folder"
+        >
+          <FolderSync size={13} className="shrink-0" />
+          <span className="text-[12px] font-bold">Connect local folder</span>
+        </button>
       )}
     </div>
   );

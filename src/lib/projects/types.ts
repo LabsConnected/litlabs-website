@@ -61,9 +61,15 @@ export interface CanonicalProject {
   localPath: string | null;
   /** Paired device (local_devices.id) this project is bound to. */
   localDeviceId: string | null;
-  /** Explicit per-project grant for writes/command execution. */
+  /** Explicit per-project grant for file writes (not command execution). */
   localWriteGranted: boolean;
   localWriteGrantedAt: string | null;
+  /** Explicit consent to send file contents to AI providers. */
+  localAiConsented: boolean;
+  localAiConsentedAt: string | null;
+  /** Explicit per-project grant for command execution and preview start. */
+  localExecGranted: boolean;
+  localExecGrantedAt: string | null;
 
   // Runtime fields
   runtimeStatus: RuntimeStatus;
@@ -130,6 +136,12 @@ export interface StudioProjectRow {
   local_device_id?: string | null;
   local_write_granted?: boolean | null;
   local_write_granted_at?: string | null;
+  /** Added by 20261122000000. Optional: a pre-migration DB omits it. */
+  local_ai_consented?: boolean | null;
+  local_ai_consented_at?: string | null;
+  /** Added by 20261123000000. Optional: a pre-migration DB omits it. */
+  local_exec_granted?: boolean | null;
+  local_exec_granted_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -188,6 +200,10 @@ export function rowToCanonical(row: StudioProjectRow): CanonicalProject {
     localDeviceId: row.local_device_id ?? null,
     localWriteGranted: row.local_write_granted ?? false,
     localWriteGrantedAt: row.local_write_granted_at ?? null,
+    localAiConsented: row.local_ai_consented ?? false,
+    localAiConsentedAt: row.local_ai_consented_at ?? null,
+    localExecGranted: row.local_exec_granted ?? false,
+    localExecGrantedAt: row.local_exec_granted_at ?? null,
     runtimeStatus: row.runtime_status,
     previewUrl: row.preview_url,
     runtimeError: row.runtime_error,
@@ -233,6 +249,10 @@ export function legacyRowToCanonical(row: LegacyProjectRow): CanonicalProject {
     localDeviceId: null,
     localWriteGranted: false,
     localWriteGrantedAt: null,
+    localAiConsented: false,
+    localAiConsentedAt: null,
+    localExecGranted: false,
+    localExecGrantedAt: null,
     runtimeStatus: "stopped",
     previewUrl: null,
     runtimeError: null,
@@ -291,8 +311,12 @@ export interface CreateLocalProjectInput {
   /** Paired local_devices.id this project binds to. */
   localDeviceId: string;
   accessMode?: ProjectAccessMode;
-  /** Explicit write/exec grant captured at registration time. */
+  /** Explicit write grant captured at registration time (file mutations). */
   writeGranted?: boolean;
+  /** Explicit command-execution/preview grant captured at registration time. */
+  execGranted?: boolean;
+  /** Explicit consent to send file contents to AI providers. */
+  aiConsented?: boolean;
   idempotencyKey?: string;
 }
 

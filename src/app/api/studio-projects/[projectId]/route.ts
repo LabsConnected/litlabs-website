@@ -5,6 +5,8 @@ import {
   deleteProject,
   renameProject,
   setLocalProjectWriteGrant,
+  setLocalProjectExecGrant,
+  setLocalProjectAiConsent,
 } from "@/lib/projects/project-repository";
 import { validateProjectName } from "@/lib/projects/project-name";
 
@@ -79,7 +81,48 @@ export async function PATCH(
   const { userId } = await auth(request);
   if (!userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const { projectId } = await params;
-  const body = await request.json().catch(() => null) as { name?: unknown; localWriteGranted?: unknown } | null;
+  const body = await request.json().catch(() => null) as { name?: unknown; localWriteGranted?: unknown; localExecGranted?: unknown; localAiConsented?: unknown } | null;
+
+  // Local-project AI consent: explicit per-project permission to send
+  // file contents to AI providers. Independent of write grant and
+  // rename — a body may carry any combination.
+  if (typeof body?.localAiConsented === "boolean") {
+    const consentedProject = await setLocalProjectAiConsent(
+      projectId,
+      userId,
+      body.localAiConsented,
+    );
+    if (!consentedProject) {
+      return NextResponse.json(
+        { error: "Local project not found" },
+        { status: 404 },
+      );
+    }
+    if (body.name === undefined && body.localWriteGranted === undefined && body.localExecGranted === undefined) {
+      return NextResponse.json({ project: consentedProject });
+    }
+    // Fall through when combined with other fields.
+  }
+
+  // Local-project exec grant: explicit permission for command execution
+  // and preview lifecycle, separate from file writes.
+  if (typeof body?.localExecGranted === "boolean") {
+    const execProject = await setLocalProjectExecGrant(
+      projectId,
+      userId,
+      body.localExecGranted,
+    );
+    if (!execProject) {
+      return NextResponse.json(
+        { error: "Local project not found" },
+        { status: 404 },
+      );
+    }
+    if (body.name === undefined && body.localWriteGranted === undefined) {
+      return NextResponse.json({ project: execProject });
+    }
+    // Fall through when combined with other fields.
+  }
 
   // Local-project write grant: an explicit, per-project permission
   // toggle for device-bound folders. Independent of rename — a body

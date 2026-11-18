@@ -789,6 +789,8 @@ export async function createLocalProject(
   }
 
   const writeGranted = input.writeGranted === true;
+  const execGranted = input.execGranted === true;
+  const aiConsented = input.aiConsented === true;
   const insert: Record<string, unknown> = {
     user_id: input.userId,
     name,
@@ -817,6 +819,10 @@ export async function createLocalProject(
     local_device_id: input.localDeviceId,
     local_write_granted: writeGranted,
     local_write_granted_at: writeGranted ? new Date().toISOString() : null,
+    local_exec_granted: execGranted,
+    local_exec_granted_at: execGranted ? new Date().toISOString() : null,
+    local_ai_consented: aiConsented,
+    local_ai_consented_at: aiConsented ? new Date().toISOString() : null,
   };
   if (idempotencyKey) {
     insert.idempotency_key = idempotencyKey;
@@ -880,14 +886,13 @@ export async function setLocalProjectWriteGrant(
   // the source of truth and the next workspace prepare re-syncs it.
   if (updated?.workspaceId) {
     try {
-      const { setLocalWorkspaceWriteGrantInternal } = await import(
+      const { setLocalWorkspaceGrantsInternal } = await import(
         "@/lib/terminal-internal-client"
       );
-      await setLocalWorkspaceWriteGrantInternal(
-        updated.workspaceId,
-        userId,
-        granted,
-      );
+      await setLocalWorkspaceGrantsInternal(updated.workspaceId, userId, {
+        writeGranted: granted,
+        execGranted: updated.localExecGranted === true,
+      });
     } catch (syncErr) {
       console.warn(
         `[local-projects] write-grant sync to terminal failed for ${projectId}:`,
@@ -896,6 +901,89 @@ export async function setLocalProjectWriteGrant(
     }
   }
   return updated;
+}
+
+/**
+ * Toggle the explicit command-execution/preview grant on a local
+ * project. Independent of the file-write grant: exec can mutate files
+ * through the shell, so granting exec without write is permitted but
+ * the UI must present exec as the broader permission. Only meaningful
+ * for source_type 'local'.
+ */
+export async function setLocalProjectExecGrant(
+  projectId: string,
+  userId: string,
+  granted: boolean,
+): Promise<CanonicalProject | null> {
+  const project = await getProject(projectId, userId);
+  if (!project || project.sourceType !== "local") return null;
+
+  const { data, error } = await supabaseAdmin
+    .from(TABLE)
+    .update({
+      local_exec_granted: granted,
+      local_exec_granted_at: granted ? new Date().toISOString() : null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", projectId)
+    .eq("user_id", userId)
+    .select()
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to update local exec grant: ${error.message}`);
+  }
+  const updated = data ? rowToCanonical(data as StudioProjectRow) : null;
+
+  if (updated?.workspaceId) {
+    try {
+      const { setLocalWorkspaceGrantsInternal } = await import(
+        "@/lib/terminal-internal-client"
+      );
+      await setLocalWorkspaceGrantsInternal(updated.workspaceId, userId, {
+        writeGranted: updated.localWriteGranted === true,
+        execGranted: granted,
+      });
+    } catch (syncErr) {
+      console.warn(
+        `[local-projects] exec-grant sync to terminal failed for ${projectId}:`,
+        syncErr instanceof Error ? syncErr.message : syncErr,
+      );
+    }
+  }
+  return updated;
+}
+
+/**
+ * Toggle the explicit AI-provider consent on a local project. When
+ * false, the workspace transport refuses file-content reads for this
+ * project so no device-bound file content can reach a model provider.
+ * Only meaningful for source_type 'local'.
+ */
+export async function setLocalProjectAiConsent(
+  projectId: string,
+  userId: string,
+  consented: boolean,
+): Promise<CanonicalProject | null> {
+  const project = await getProject(projectId, userId);
+  if (!project || project.sourceType !== "local") return null;
+
+  const { data, error } = await supabaseAdmin
+    .from(TABLE)
+    .update({
+      local_ai_consented: consented,
+      local_ai_consented_at: consented ? new Date().toISOString() : null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", projectId)
+    .eq("user_id", userId)
+    .select()
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(`Failed to update local AI consent: ${error.message}`);
+  }
+  return data ? rowToCanonical(data as StudioProjectRow) : null;
 }
 
 /**
@@ -1476,6 +1564,21 @@ export async function verifyProjectWorkspace(
       "Workspace root missing",
       "WORKSPACE_ROOT_MISSING",
     );
+  }
+  // Device-revocation check: a local project is only usable while its
+  // paired device row is owned by this user and not revoked. This runs
+  // on every verification (transport creation, project tools, AI
+  // paths), so revocation takes effect on the next operation rather
+  // than only at registration time.
+  if (project.sourceType === "local" && project.localDeviceId) {
+    const { getActivePairedDevice } = await import("./local-devices");
+    const device = await getActivePairedDevice(userId, project.localDeviceId);
+    if (!device) {
+      throw new ProjectVerificationError(
+        "The device paired to this local project has been revoked",
+        "DEVICE_REVOKED",
+      );
+    }
   }
   return {
     project,

@@ -70,6 +70,8 @@ import {
 import { executeBrowserJob } from "@/lib/browser-job-executor";
 import { TerminalNotConfiguredError } from "@/lib/terminal-config";
 import { getTerminalServerUrl } from "@/lib/terminal-url";
+import { createTerminalToken } from "@/lib/terminal-auth";
+import { redactLocalSecrets } from "@/lib/projects/local-secret-filter";
 
 // ─── Helpers ────────────────────────────────────────────────────
 
@@ -91,6 +93,50 @@ export function internalHeaders(): Record<string, string> {
     "Content-Type": "application/json",
     "X-Internal-Service-Key": process.env.TERMINAL_INTERNAL_SERVICE_KEY ?? "",
   };
+}
+
+// ─── Local Project Bridge: /ws-files (JWT) file ops ──────────────
+// Device-bound local workspaces must not reach files through the
+// exec fallback: reads would bypass AI consent + secret redaction,
+// and mutations would require the exec grant instead of the write
+// grant. For source_type "local" projects every file operation goes
+// through the same /ws-files surface the Studio transport uses —
+// JWT-authed, root-integrity checked, write-gated server-side.
+
+export interface LocalFileContext {
+  /** Project's explicit AI-provider consent flag. */
+  aiConsented: boolean;
+}
+
+export function localFileContext(project: { sourceType: string; localAiConsented: boolean }): LocalFileContext | null {
+  return project.sourceType === "local" ? { aiConsented: project.localAiConsented === true } : null;
+}
+
+function localWsHeaders(workspaceId: string, userId: string): Record<string, string> {
+  const { token } = createTerminalToken(userId, { workspaceId });
+  return {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${token}`,
+    "X-Workspace-Id": workspaceId,
+  };
+}
+
+async function wsFilesRequest(
+  workspaceId: string,
+  userId: string,
+  path: string,
+  init?: { method?: string; body?: unknown },
+): Promise<Response> {
+  const method = init?.method ?? "GET";
+  const url =
+    method === "GET"
+      ? `${TERMINAL_BASE()}/ws-files?path=${encodeURIComponent(path)}`
+      : `${TERMINAL_BASE()}/ws-files${path}`;
+  return fetch(url, {
+    method,
+    headers: localWsHeaders(workspaceId, userId),
+    body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+  });
 }
 
 export async function runWorkspaceCommand(
@@ -115,12 +161,25 @@ export async function runWorkspaceCommand(
   return payload ?? {};
 }
 
-/** List files in a workspace directory. Falls back to `ls` via exec. */
-async function workspaceListFiles(
+/** List files in a workspace directory. Local projects use /ws-files; others fall back to `ls` via exec. */
+export async function workspaceListFiles(
   workspaceId: string,
   userId: string,
   path: string,
+  localCtx?: LocalFileContext | null,
 ): Promise<Array<{ name: string; type: "file" | "directory"; size?: number }>> {
+  if (localCtx) {
+    const resp = await wsFilesRequest(workspaceId, userId, path);
+    if (!resp.ok) {
+      const err = await resp.text().catch(() => "");
+      throw new Error(`listFiles failed (${resp.status}): ${err}`);
+    }
+    const data = (await resp.json()) as { entries?: Array<{ name: string; type: string }> };
+    return (data.entries ?? []).map((e) => ({
+      name: e.name,
+      type: e.type === "folder" || e.type === "directory" ? ("directory" as const) : ("file" as const),
+    }));
+  }
   const resp = await fetch(
     `${TERMINAL_BASE()}/internal/workspace/${workspaceId}/files?path=${encodeURIComponent(path)}`,
     { headers: internalHeaders() },
@@ -138,12 +197,32 @@ async function workspaceListFiles(
   });
 }
 
-/** Read a file from the workspace. Falls back to `cat` via exec. */
-async function workspaceReadFile(
+/** Read a file from the workspace. Local projects use /ws-files (consent + redaction); others fall back to `cat` via exec. */
+export async function workspaceReadFile(
   workspaceId: string,
   userId: string,
   path: string,
+  localCtx?: LocalFileContext | null,
 ): Promise<string> {
+  if (localCtx) {
+    if (!localCtx.aiConsented) {
+      throw new Error(
+        `AI access is not consented for this local project ("${path}"). ` +
+          "Enable AI access on the project to let LiTT read its files.",
+      );
+    }
+    const resp = await wsFilesRequest(workspaceId, userId, "/read", {
+      method: "POST",
+      body: { path, encoding: "utf-8" },
+    });
+    if (!resp.ok) {
+      const err = await resp.text().catch(() => "");
+      throw new Error(`readFile failed (${resp.status}): ${err}`);
+    }
+    const data = (await resp.json()) as { content?: string };
+    if (typeof data.content !== "string") throw new Error(`readFile returned no content for "${path}"`);
+    return redactLocalSecrets(data.content).text;
+  }
   const resp = await fetch(
     `${TERMINAL_BASE()}/internal/workspace/${workspaceId}/files/read?path=${encodeURIComponent(path)}`,
     { headers: internalHeaders() },
@@ -161,13 +240,25 @@ async function workspaceReadFile(
   return result.stdout ?? "";
 }
 
-/** Write a file to the workspace. Falls back to exec with base64. */
-async function workspaceWriteFile(
+/** Write a file to the workspace. Local projects use /ws-files/write (write grant); others fall back to exec with base64. */
+export async function workspaceWriteFile(
   workspaceId: string,
   userId: string,
   path: string,
   content: string,
+  localCtx?: LocalFileContext | null,
 ): Promise<void> {
+  if (localCtx) {
+    const resp = await wsFilesRequest(workspaceId, userId, "/write", {
+      method: "POST",
+      body: { path, content },
+    });
+    if (!resp.ok) {
+      const err = await resp.text().catch(() => "");
+      throw new Error(`writeFile failed (${resp.status}): ${err}`);
+    }
+    return;
+  }
   const resp = await fetch(
     `${TERMINAL_BASE()}/internal/workspace/${workspaceId}/files/write`,
     { method: "POST", headers: internalHeaders(), body: JSON.stringify({ path, content }) },
@@ -181,28 +272,64 @@ async function workspaceWriteFile(
   if (result.exitCode !== 0) throw new Error(result.stderr || `Failed to write ${path}`);
 }
 
-/** Delete a file or directory. */
+/** Delete a file or directory. Local projects use /ws-files/delete (write grant). */
 export async function workspaceDeleteFile(
   workspaceId: string, userId: string, path: string,
+  localCtx?: LocalFileContext | null,
 ): Promise<void> {
+  if (localCtx) {
+    const resp = await wsFilesRequest(workspaceId, userId, "/delete", {
+      method: "POST",
+      body: { path },
+    });
+    if (!resp.ok) {
+      const err = await resp.text().catch(() => "");
+      throw new Error(`deleteFile failed (${resp.status}): ${err}`);
+    }
+    return;
+  }
   const safePath = path.replace(/'/g, "'\\''");
   const result = await runWorkspaceCommand(workspaceId, userId, `rm -rf -- '${safePath}'`);
   if (result.exitCode !== 0) throw new Error(result.stderr || `Failed to delete ${path}`);
 }
 
-/** Create a directory (mkdir -p). */
+/** Create a directory (mkdir -p). Local projects use /ws-files/mkdir (write grant). */
 export async function workspaceMkdir(
   workspaceId: string, userId: string, path: string,
+  localCtx?: LocalFileContext | null,
 ): Promise<void> {
+  if (localCtx) {
+    const resp = await wsFilesRequest(workspaceId, userId, "/mkdir", {
+      method: "POST",
+      body: { path },
+    });
+    if (!resp.ok) {
+      const err = await resp.text().catch(() => "");
+      throw new Error(`mkdir failed (${resp.status}): ${err}`);
+    }
+    return;
+  }
   const safePath = path.replace(/'/g, "'\\''");
   const result = await runWorkspaceCommand(workspaceId, userId, `mkdir -p -- '${safePath}'`);
   if (result.exitCode !== 0) throw new Error(result.stderr || `Failed to create directory ${path}`);
 }
 
-/** Rename or move a file/directory. */
+/** Rename or move a file/directory. Local projects use /ws-files/rename (write grant). */
 export async function workspaceRename(
   workspaceId: string, userId: string, oldPath: string, newPath: string,
+  localCtx?: LocalFileContext | null,
 ): Promise<void> {
+  if (localCtx) {
+    const resp = await wsFilesRequest(workspaceId, userId, "/rename", {
+      method: "POST",
+      body: { path: oldPath, newPath },
+    });
+    if (!resp.ok) {
+      const err = await resp.text().catch(() => "");
+      throw new Error(`rename failed (${resp.status}): ${err}`);
+    }
+    return;
+  }
   const safeOld = oldPath.replace(/'/g, "'\\''");
   const safeNew = newPath.replace(/'/g, "'\\''");
   const result = await runWorkspaceCommand(workspaceId, userId, `mv -- '${safeOld}' '${safeNew}'`);
@@ -320,7 +447,7 @@ export const toolInspectProjectFiles: ToolHandler = async (userId, args) => {
   if (path !== "." && !isSafeWorkspacePath(path)) return fail("Invalid or blocked workspace path.");
 
   try {
-    const entries = await workspaceListFiles(workspaceId, userId, path);
+    const entries = await workspaceListFiles(workspaceId, userId, path, localFileContext(project));
     return ok(projectId, `Listed ${entries.length} entries at "${path}".`, {
       path,
       entries,
@@ -349,7 +476,7 @@ export const toolReadFile: ToolHandler = async (userId, args) => {
   }
 
   try {
-    const content = await workspaceReadFile(workspaceId, userId, path);
+    const content = await workspaceReadFile(workspaceId, userId, path, localFileContext(project));
     return ok(projectId, `Read ${content.length} characters from "${path}".`, {
       path,
       content,
@@ -385,7 +512,7 @@ export const toolEditFile: ToolHandler = async (userId, args) => {
   let wroteOk = false;
   let writeError = "";
   try {
-    await workspaceWriteFile(workspaceId, userId, path, content);
+    await workspaceWriteFile(workspaceId, userId, path, content, localFileContext(project));
     wroteOk = true;
   } catch (err) {
     writeError = err instanceof Error ? err.message : "Unknown write error";

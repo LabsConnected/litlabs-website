@@ -1,26 +1,40 @@
 /**
  * Local Project Bridge — device pairing.
  *
- * A "device" is the local terminal-server instance this deployment is
- * configured to reach (resolveTerminalInternalUrl). Pairing is an
- * explicit, per-user, revocable act: the server derives the device
- * fingerprint itself from the configured terminal URL — a client can
- * never pair an arbitrary fingerprint — and stores it in
- * local_devices. Project registration and workspace binding require a
- * paired, non-revoked device owned by the same user.
+ * A "device" is the local terminal-server installation this deployment
+ * is configured to reach. Identity is cryptographic: the terminal
+ * server holds a persistent Ed25519 keypair and the pairing fingerprint
+ * is sha256("litt-local-device:" + publicKeyPem). It is unique per
+ * install, cannot be derived from the service URL, and survives URL or
+ * port changes.
+ *
+ * Pairing is an explicit, per-user, revocable act. The server fetches
+ * the device identity over the internal service channel, then proves
+ * possession by asking the device to sign a random nonce and verifying
+ * the signature against the advertised public key — a client can never
+ * pair an arbitrary fingerprint. Revocation is pushed to every bound
+ * workspace descriptor so direct /ws-files calls fail closed
+ * immediately, not just future registrations.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, verify as cryptoVerify } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase";
 import { resolveTerminalInternalUrl } from "@/lib/terminal-url";
+import {
+  getLocalDeviceIdentityInternal,
+  setLocalWorkspaceDeviceAccessInternal,
+  signLocalDeviceNonceInternal,
+} from "@/lib/terminal-internal-client";
 
 const TABLE = "local_devices";
+const PROJECTS_TABLE = "studio_projects";
 
 export interface LocalDevice {
   id: string;
   userId: string;
   name: string;
   fingerprint: string;
+  publicKey: string | null;
   pairedAt: string;
   lastSeenAt: string | null;
   revokedAt: string | null;
@@ -31,6 +45,7 @@ interface LocalDeviceRow {
   user_id: string;
   name: string;
   fingerprint: string;
+  public_key?: string | null;
   paired_at: string;
   last_seen_at: string | null;
   revoked_at: string | null;
@@ -42,19 +57,11 @@ function rowToDevice(row: LocalDeviceRow): LocalDevice {
     userId: row.user_id,
     name: row.name,
     fingerprint: row.fingerprint,
+    publicKey: row.public_key ?? null,
     pairedAt: row.paired_at,
     lastSeenAt: row.last_seen_at,
     revokedAt: row.revoked_at,
   };
-}
-
-/**
- * Fingerprint of the configured terminal-server instance. Derived
- * server-side from the internal URL — never accepted from a client.
- */
-export function localDeviceFingerprint(): string {
-  const { url } = resolveTerminalInternalUrl();
-  return createHash("sha256").update(`litt-local-device:${url}`).digest("hex");
 }
 
 /** Human-friendly label for the configured terminal instance. */
@@ -67,12 +74,73 @@ export function localDeviceDefaultName(): string {
   }
 }
 
-/** Pair (or re-pair) the configured terminal instance for a user. */
+/**
+ * Resolve the configured device's cryptographic identity and prove
+ * possession: fetch {fingerprint, publicKey}, ask the device to sign a
+ * fresh nonce, and verify the signature against that public key. The
+ * fingerprint is sha256 over the public key — a MITM or a different
+ * terminal-server install produces a different keypair and fails here.
+ */
+async function resolveDeviceIdentity(): Promise<{ fingerprint: string; publicKey: string }> {
+  const identity = await getLocalDeviceIdentityInternal();
+  const nonce = randomBytes(24).toString("base64url");
+  const signature = await signLocalDeviceNonceInternal(nonce);
+  const ok = cryptoVerify(
+    null,
+    Buffer.from(nonce, "utf-8"),
+    identity.publicKey,
+    Buffer.from(signature, "base64"),
+  );
+  if (!ok) {
+    throw new Error("Device identity proof failed — the terminal server could not prove possession of its keypair");
+  }
+  // Belt-and-braces: the advertised fingerprint must be the hash of the
+  // advertised public key, not an arbitrary string.
+  const expected = createHash("sha256")
+    .update(`litt-local-device:${identity.publicKey}`)
+    .digest("hex");
+  if (identity.fingerprint !== expected) {
+    throw new Error("Device identity fingerprint does not match its public key");
+  }
+  return { fingerprint: identity.fingerprint, publicKey: identity.publicKey };
+}
+
+/**
+ * Push device-access state onto every local workspace bound to a device
+ * row. Best-effort per project: the DB row is the source of truth and
+ * the next verifyProjectWorkspace call re-checks it; this push is what
+ * closes the gap for direct /ws-files calls that bypass Next.js.
+ */
+async function pushDeviceAccessToBoundWorkspaces(
+  deviceId: string,
+  userId: string,
+  revoked: boolean,
+): Promise<void> {
+  const { data, error } = await supabaseAdmin
+    .from(PROJECTS_TABLE)
+    .select("id, workspace_id")
+    .eq("local_device_id", deviceId)
+    .eq("source_type", "local")
+    .not("workspace_id", "is", null);
+  if (error || !data) return;
+  for (const row of data as Array<{ id: string; workspace_id: string }>) {
+    try {
+      await setLocalWorkspaceDeviceAccessInternal(row.workspace_id, userId, revoked);
+    } catch (pushErr) {
+      console.warn(
+        `[local-devices] device-access push failed for workspace ${row.workspace_id}:`,
+        pushErr instanceof Error ? pushErr.message : pushErr,
+      );
+    }
+  }
+}
+
+/** Pair (or re-pair) the configured terminal device for a user. */
 export async function pairLocalDevice(
   userId: string,
   name?: string,
 ): Promise<LocalDevice> {
-  const fingerprint = localDeviceFingerprint();
+  const { fingerprint, publicKey } = await resolveDeviceIdentity();
   const deviceName = (name ?? "").trim() || localDeviceDefaultName();
 
   const { data: existing } = await supabaseAdmin
@@ -84,11 +152,12 @@ export async function pairLocalDevice(
 
   if (existing) {
     // Re-pairing a revoked device restores it; a live pairing just
-    // refreshes the display name and last_seen.
+    // refreshes the display name, key, and last_seen.
     const { data, error } = await supabaseAdmin
       .from(TABLE)
       .update({
         name: deviceName,
+        public_key: publicKey,
         revoked_at: null,
         last_seen_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -99,7 +168,10 @@ export async function pairLocalDevice(
     if (error || !data) {
       throw new Error(`Failed to re-pair device: ${error?.message ?? "unknown"}`);
     }
-    return rowToDevice(data as LocalDeviceRow);
+    const device = rowToDevice(data as LocalDeviceRow);
+    // Restore access on any workspaces still flagged revoked.
+    await pushDeviceAccessToBoundWorkspaces(device.id, userId, false);
+    return device;
   }
 
   const { data, error } = await supabaseAdmin
@@ -108,6 +180,7 @@ export async function pairLocalDevice(
       user_id: userId,
       name: deviceName,
       fingerprint,
+      public_key: publicKey,
       last_seen_at: new Date().toISOString(),
     })
     .select()
@@ -146,15 +219,19 @@ export async function revokeLocalDevice(
   if (error) {
     throw new Error(`Failed to revoke device: ${error.message}`);
   }
-  return !!data;
+  if (!data) return false;
+  // Immediate enforcement: flag every bound workspace descriptor so
+  // direct /ws-files calls fail closed now, not at next registration.
+  await pushDeviceAccessToBoundWorkspaces(deviceId, userId, true);
+  return true;
 }
 
 /**
  * Verify a device id belongs to this user and is not revoked.
  * Returns the device row or null. This is the pairing check used by
- * local project registration — X-Internal-Service-Key alone is never
- * sufficient because it authenticates the service, not the user/device
- * relationship.
+ * local project registration and workspace verification —
+ * X-Internal-Service-Key alone is never sufficient because it
+ * authenticates the service, not the user/device relationship.
  */
 export async function getActivePairedDevice(
   userId: string,

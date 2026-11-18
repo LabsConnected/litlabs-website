@@ -59,6 +59,30 @@ export interface WorkspaceDescriptor {
    * prepareLocalWorkspace and the local-write-grant endpoint.
    */
   writeEnabled?: boolean;
+  /**
+   * Local Project Bridge: command-execution grant, separate from
+   * writeEnabled. When false, /internal exec and preview
+   * start/ensure-env/restart are denied while file writes may still be
+   * allowed (and vice versa). Absent on legacy descriptors = denied for
+   * localManaged workspaces (fail closed); non-local workspaces ignore it.
+   */
+  execEnabled?: boolean;
+  /**
+   * Local Project Bridge: set when the paired device row was revoked.
+   * Every workspace operation — reads included — fails closed until the
+   * Next layer pushes device-access restoration. This is what makes
+   * revocation immediate for direct /ws-files calls that never pass
+   * through Next.js.
+   */
+  deviceAccessRevoked?: boolean;
+  /**
+   * Local Project Bridge: marks a device-bound workspace whose root is
+   * a user-owned folder outside TERMINAL_WORKSPACE_ROOT. Every file/exec
+   * operation re-verifies the root still canonicalizes to the stored
+   * path inside the authorized roots — a post-bind junction/symlink
+   * swap or root replacement fails closed instead of escaping.
+   */
+  localManaged?: boolean;
 }
 
 export interface PrepareInput {
@@ -505,6 +529,36 @@ export function setWorkspaceWriteEnabled(
   return descriptor;
 }
 
+/**
+ * Local Project Bridge: flip the command-execution gate (used by the
+ * internal local-write-grant endpoint alongside the write grant).
+ */
+export function setWorkspaceExecEnabled(
+  workspaceId: string,
+  enabled: boolean,
+): WorkspaceDescriptor | null {
+  const descriptor = workspaces.get(workspaceId);
+  if (!descriptor) return null;
+  descriptor.execEnabled = enabled;
+  persistWorkspaces();
+  return descriptor;
+}
+
+/**
+ * Local Project Bridge: mark/unmark device-access revocation on a
+ * descriptor (paired-device revoke/restore pushed from Next.js).
+ */
+export function setWorkspaceDeviceAccessRevoked(
+  workspaceId: string,
+  revoked: boolean,
+): WorkspaceDescriptor | null {
+  const descriptor = workspaces.get(workspaceId);
+  if (!descriptor) return null;
+  descriptor.deviceAccessRevoked = revoked;
+  persistWorkspaces();
+  return descriptor;
+}
+
 export function listWorkspaces(userId: string): WorkspaceDescriptor[] {
   return Array.from(workspaces.values()).filter((workspace) => workspace.userId === userId);
 }
@@ -802,6 +856,7 @@ export async function prepareLocalWorkspace(input: {
   projectId: string;
   localPath: string;
   localWriteGranted?: boolean;
+  localExecGranted?: boolean;
   existingWorkspaceId?: string | null;
 }): Promise<WorkspaceDescriptor> {
   const root = resolveAuthorizedLocalWorkspacePath(input.localPath);
@@ -824,6 +879,12 @@ export async function prepareLocalWorkspace(input: {
   const workspaceId =
     input.existingWorkspaceId || `local-${input.projectId}`;
 
+  // Re-prepare must not silently clear a device-revocation flag pushed
+  // by the Next layer — carry it forward so a racing prepare cannot
+  // reopen a revoked device's workspace.
+  const prior = workspaces.get(workspaceId);
+  const deviceAccessRevoked = prior?.deviceAccessRevoked === true;
+
   const descriptor: WorkspaceDescriptor = {
     workspaceId,
     userId: input.userId,
@@ -836,6 +897,9 @@ export async function prepareLocalWorkspace(input: {
     // layer always sends the project's stored grant; an absent flag
     // (older client, manual call) means read-only.
     writeEnabled: input.localWriteGranted === true,
+    execEnabled: input.localExecGranted === true,
+    deviceAccessRevoked: deviceAccessRevoked || undefined,
+    localManaged: true,
   };
 
   workspaces.set(workspaceId, descriptor);

@@ -107,3 +107,34 @@ export function resolveAuthorizedLocalWorkspacePath(
 
   return resolved;
 }
+
+/**
+ * Post-bind integrity check for local workspaces. The descriptor's
+ * `root` was canonicalized at prepare time; if the folder (or any
+ * ancestor) is later replaced by a junction/symlink — or the
+ * authorized-roots configuration changes — realpath(root) no longer
+ * matches the stored canonical path or fails root validation, and
+ * every file/exec operation must fail closed rather than follow the
+ * swap outside the authorized roots.
+ *
+ * Returns true only when the stored root still resolves to itself AND
+ * still validates inside the authorized roots. Non-local callers never
+ * invoke this (guarded by descriptor.localManaged).
+ */
+export function localWorkspaceRootIntact(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  try {
+    const now = realpathSync(root);
+    const same =
+      process.platform === "win32"
+        ? now.toLowerCase() === root.toLowerCase()
+        : now === root;
+    if (!same) return false;
+    resolveAuthorizedLocalWorkspacePath(now, env);
+    return true;
+  } catch {
+    return false;
+  }
+}

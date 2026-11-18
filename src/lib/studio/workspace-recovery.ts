@@ -596,12 +596,28 @@ export async function provisionWorkspaceForProject(
         });
         throw new Error("Local project has no bound path");
       }
+      // Device must still be paired and unrevoked — provisioning is a
+      // privileged bind, not just a read.
+      if (provisioningProject.localDeviceId) {
+        const { getActivePairedDevice } = await import("@/lib/projects/local-devices");
+        const device = await getActivePairedDevice(userId, provisioningProject.localDeviceId);
+        if (!device) {
+          await updateProjectWorkspace(projectId, userId, {
+            workspaceStatus: "failed",
+            workspaceError: "The device paired to this local project has been revoked",
+            workspaceProvisioningToken: null,
+            expectedProvisioningToken: provisioningToken,
+          });
+          throw new Error("The device paired to this local project has been revoked");
+        }
+      }
       result = await prepareWorkspaceInternal({
         sourceType: "local",
         userId,
         projectId,
         localPath: provisioningProject.localPath,
         localWriteGranted: provisioningProject.localWriteGranted === true,
+        localExecGranted: provisioningProject.localExecGranted === true,
         ...adoption,
       });
     } else {

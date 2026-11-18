@@ -144,6 +144,20 @@ describe("POST /api/studio-projects sourceType=local", () => {
     );
   });
 
+  it("captures execAccess independently of writeAccess", async () => {
+    await POST(req({
+      sourceType: "local",
+      name: "CHATTERBOX X",
+      path: projectDir,
+      deviceId: DEVICE_ID,
+      writeAccess: false,
+      execAccess: true,
+    }));
+    expect(mockCreateLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ writeGranted: false, execGranted: true }),
+    );
+  });
+
   it("rejects when deviceId is missing", async () => {
     const res = await POST(req({
       sourceType: "local",

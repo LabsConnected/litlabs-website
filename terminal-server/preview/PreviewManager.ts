@@ -19,10 +19,10 @@
  * for the logs endpoint.
  */
 
-import { execFile, spawn, type ChildProcess } from "child_process";
+import { execFile, spawn, spawnSync, type ChildProcess } from "child_process";
 import { createHash } from "crypto";
 import { existsSync, readFileSync, statSync } from "fs";
-import { createServer as createTcpServer } from "net";
+import { createServer as createTcpServer, connect } from "net";
 import { delimiter as PATH_DELIMITER, dirname, join, resolve } from "path";
 import { promisify } from "util";
 import { parse as parseDotenv } from "dotenv";
@@ -197,6 +197,7 @@ export type PreviewErrorCode =
   | "preview_dev_server_failed"
   | "preview_workspace_not_found"
   | "preview_port_never_ready"
+  | "preview_port_owned_by_other_process"
   | "preview_spawn_error"
   | "preview_no_free_port"
   | "preview_port_conflict"
@@ -262,6 +263,28 @@ export function isPortFree(port: number, host: string): Promise<boolean> {
 }
 
 /**
+ * True when a TCP connect to `host:port` succeeds — i.e. SOMETHING is
+ * listening there, regardless of which address family or wildcard bind
+ * it used. This is the truthful "is a squatter answering" test: on
+ * Windows a `:::port` dual-stack listener can coexist with a successful
+ * 127.0.0.1 bind test yet still receive the IPv4 traffic the proxy
+ * sends, so bind-probing alone is not sufficient.
+ */
+export function isPortReachable(port: number, host: string, timeoutMs = 500): Promise<boolean> {
+  return new Promise((resolvePromise) => {
+    const socket = connect({ host, port });
+    const done = (reachable: boolean) => {
+      socket.destroy();
+      resolvePromise(reachable);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => done(true));
+    socket.once("timeout", () => done(false));
+    socket.once("error", () => done(false));
+  });
+}
+
+/**
  * Poll until `port` accepts a bind on `host` — i.e. no process owns it —
  * up to timeoutMs. Returns false while still occupied.
  */
@@ -290,10 +313,20 @@ async function waitForPortFree(
  * process, which is how a dead port could read "Preview ready" while
  * serving "Cannot GET /".
  */
-export async function allocateFreePort(): Promise<number> {
+export async function allocateFreePort(
+  range?: { start: number; end: number },
+): Promise<number> {
   const bindHost = previewBindHost();
-  for (let port = PORT_RANGE_START; port <= PORT_RANGE_END; port++) {
+  const start = range?.start ?? PORT_RANGE_START;
+  const end = range?.end ?? PORT_RANGE_END;
+  for (let port = start; port <= end; port++) {
     if (usedPorts.has(port)) continue;
+    // A port is unsafe if anything ANSWERS on the addresses the probe
+    // and proxy use — a `:::port` dual-stack squatter on Windows passes
+    // a 127.0.0.1 bind test yet still receives the IPv4 traffic.
+    // Connect-probe both loopback families before trusting the bind.
+    if (await isPortReachable(port, "127.0.0.1")) continue;
+    if (await isPortReachable(port, "::1")) continue;
     // The child binds `bindHost`; the probe and proxy reach the server
     // via 127.0.0.1. A squatter on either interface makes the port
     // unsafe to hand out — skip it.
@@ -304,7 +337,7 @@ export async function allocateFreePort(): Promise<number> {
   }
   throw new PreviewError(
     "preview_no_free_port",
-    `No free preview ports available in range ${PORT_RANGE_START}-${PORT_RANGE_END}`,
+    `No free preview ports available in range ${start}-${end}`,
   );
 }
 
@@ -826,15 +859,32 @@ async function installWorkspaceDependencies(
   const resolvedExecutable = lookupExecutable(executable, childPath, process.platform === "win32") ?? executable;
   assertHostExecutionPermitted("preview.install");
   try {
-    await execFileAsync(resolvedExecutable, args, {
-      cwd: root,
-      env,
-      timeout: 300_000,
-      maxBuffer: 8 * 1024 * 1024,
-      shell: process.platform === "win32"
-        ? (process.env.ComSpec ?? process.env.COMSPEC ?? `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\cmd.exe`)
-        : false,
-    });
+    if (process.platform === "win32") {
+      // execFile(shell:true) does not quote the executable path, so a
+      // resolved binary under "C:\Program Files\..." breaks cmd.exe
+      // ('C:\Program' is not recognized), and Node's default argv
+      // escaping mangles pre-quoted command lines. Run cmd.exe
+      // explicitly with windowsVerbatimArguments so the quoted command
+      // string reaches it intact.
+      const comspec = process.env.ComSpec ?? process.env.COMSPEC ?? `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\cmd.exe`;
+      // cmd /s /c strips one outer quote pair — wrap the whole command
+      // in an extra pair so the executable path keeps its own quotes.
+      const commandLine = `""${resolvedExecutable}" ${args.map((a) => `"${a}"`).join(" ")}"`;
+      await execFileAsync(comspec, ["/d", "/s", "/c", commandLine], {
+        cwd: root,
+        env,
+        timeout: 300_000,
+        maxBuffer: 8 * 1024 * 1024,
+        windowsVerbatimArguments: true,
+      });
+    } else {
+      await execFileAsync(resolvedExecutable, args, {
+        cwd: root,
+        env,
+        timeout: 300_000,
+        maxBuffer: 8 * 1024 * 1024,
+      });
+    }
   } catch (error) {
     const failure = error as { code?: number | string; message?: string; stdout?: string; stderr?: string };
     const command = `${resolvedExecutable} ${args.join(" ")}`;
@@ -909,7 +959,11 @@ function detectFramework(root: string): FrameworkInfo {
     // preview always binds to the port we probe for health checks.
     // `--turbopack` is added explicitly to match the default Next.js 16 dev
     // experience; older Next.js versions ignore unknown flags gracefully.
-    const nextBin = `${packageManager} exec next`;
+    // `npm exec` parses `--port`/`--hostname` as its own flags and
+    // rejects the trailing values — it needs an explicit `--` separator
+    // (pnpm/yarn/bun pass args through). Without it the command exits
+    // immediately and the preview can never become ready.
+    const nextBin = packageManager === "npm" ? "npm exec -- next" : `${packageManager} exec next`;
     return {
       framework: "nextjs",
       command: `${nextBin} dev --port $PORT --hostname ${previewBindHost()}`,
@@ -955,24 +1009,76 @@ interface HealthProbeResult {
   bodySnippet: string | null;
   /** The process answered, but the preview entry route returned 404. */
   rootRouteMissing: boolean;
+  /** Something answered 2xx but it is not the framework we spawned. */
+  foreignRuntime: boolean;
+}
+
+/**
+ * Framework-specific runtime identity markers. A generic 200 (e.g. a
+ * health endpoint returning the two bytes "ok") must never prove a
+ * preview is ready — an unrelated process can own the port and answer
+ * every probe while the real dev server failed to bind or died.
+ * Returns true when the response carries evidence of the expected
+ * framework; frameworks without a reliable marker return true
+ * (fail-open only where verification is impossible).
+ */
+export function previewIdentityMatches(
+  framework: string | undefined,
+  headers: Headers,
+  body: string,
+): boolean {
+  switch (framework) {
+    case "nextjs": {
+      const poweredBy = headers.get("x-powered-by") ?? "";
+      if (/next\.js/i.test(poweredBy)) return true;
+      // App router streams __next_f pushes; pages router emits /_next/ asset URLs.
+      return body.includes("__next_f") || body.includes("/_next/");
+    }
+    case "vite":
+      return (
+        body.includes("@vite/client") ||
+        body.includes("/@vite/") ||
+        body.includes("/__vite")
+      );
+    case "static": {
+      // `serve` advertises itself; a bare directory listing is also
+      // acceptable evidence for a static root.
+      const poweredBy = headers.get("x-powered-by") ?? "";
+      return /serve/i.test(poweredBy) || body.includes("<html") || body.includes("<!DOCTYPE");
+    }
+    default:
+      // node/unknown/custom dev servers have no reliable fingerprint —
+      // the entry-route and process-liveness checks remain the guard.
+      return true;
+  }
 }
 
 export async function probeHealth(
   port: number | (() => number),
   timeoutMs: number,
+  framework?: string,
 ): Promise<HealthProbeResult> {
   // Accept a resolver so the probe follows a port the dev server moved
   // to (adoptBoundPort) instead of polling the squatter that took the
   // allocated port.
   const currentPort = () => (typeof port === "function" ? port() : port);
   const deadline = Date.now() + timeoutMs;
+  let sawForeignRuntime = false;
   while (Date.now() < deadline) {
     try {
       const resp = await fetch(`http://127.0.0.1:${currentPort()}/`, {
         signal: AbortSignal.timeout(3000),
       });
       if (resp.ok) {
-        return { healthy: true, authConfigError: false, status: resp.status, bodySnippet: null, rootRouteMissing: false };
+        // Read enough of the body to fingerprint the runtime — a bare
+        // status code cannot distinguish our dev server from a squatter.
+        const body = (await resp.text().catch(() => "")).slice(0, 16384);
+        if (!previewIdentityMatches(framework, resp.headers, body)) {
+          sawForeignRuntime = true;
+          await new Promise((resolve) => setTimeout(resolve, HEALTH_PROBE_INTERVAL_MS));
+          continue;
+        }
+        return { healthy: true, authConfigError: false, status: resp.status, bodySnippet: null, rootRouteMissing: false, foreignRuntime: false };
       }
       if (resp.status === 404) {
         // A running process is not a usable website preview when its root
@@ -984,6 +1090,7 @@ export async function probeHealth(
           status: resp.status,
           bodySnippet: "The preview server returned 404 for /. A website preview must serve its entry route at /.",
           rootRouteMissing: true,
+          foreignRuntime: false,
         };
       }
       // 5xx — server booted but something is broken. Capture the body
@@ -999,6 +1106,7 @@ export async function probeHealth(
             status: resp.status,
             bodySnippet,
             rootRouteMissing: false,
+            foreignRuntime: false,
           };
         }
       }
@@ -1007,7 +1115,14 @@ export async function probeHealth(
     }
     await new Promise((resolve) => setTimeout(resolve, HEALTH_PROBE_INTERVAL_MS));
   }
-  return { healthy: false, authConfigError: false, status: null, bodySnippet: null, rootRouteMissing: false };
+  return {
+    healthy: false,
+    authConfigError: false,
+    status: null,
+    bodySnippet: null,
+    rootRouteMissing: false,
+    foreignRuntime: sawForeignRuntime,
+  };
 }
 
 /**
@@ -1611,11 +1726,16 @@ export async function startPreview(input: PreviewStartInput): Promise<PreviewRun
 
   runtimes.set(workspaceId, runtime);
 
-  // Parse command into shell + args
+  // Parse command into shell + args. On Windows use cmd.exe, not
+  // powershell: package managers resolve to *.ps1 shims there whose
+  // $LASTEXITCODE handling crashes under non-interactive spawn, and
+  // every generated dev command is already cmd-compatible.
   const isWin = process.platform === "win32";
-  const shell = isWin ? "powershell.exe" : "bash";
+  const shell = isWin
+    ? (process.env.ComSpec ?? process.env.COMSPEC ?? `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\cmd.exe`)
+    : "bash";
   const shellArgs = isWin
-    ? ["-NoProfile", "-Command", actualCommand]
+    ? ["/d", "/s", "/c", actualCommand]
     : ["-c", actualCommand];
 
   pushLog(runtime, `[preview] Starting ${detected.framework} on port ${port}: ${actualCommand}`);
@@ -1634,7 +1754,12 @@ export async function startPreview(input: PreviewStartInput): Promise<PreviewRun
     cwd: ws.root,
     env,
     stdio: ["ignore", "pipe", "pipe"],
-    detached: true,
+    // detached gives the child its own process group so stopPreview can
+    // kill the whole tree — but on Windows a detached powershell.exe
+    // exits immediately with code 0 and no output (no console). Keep
+    // the child attached on win32; stopPreview's group-kill already
+    // falls back to proc.kill there.
+    detached: process.platform !== "win32",
   });
 
   runtime.process = child;
@@ -1697,7 +1822,7 @@ export async function startPreview(input: PreviewStartInput): Promise<PreviewRun
   // Health probe in background — don't block the response. The resolver
   // follows runtime.port so a dev server that announced a different
   // bound port (auto-increment) is probed where it actually listens.
-  probeHealth(() => runtime.port, HEALTH_PROBE_TIMEOUT_MS)
+  probeHealth(() => runtime.port, HEALTH_PROBE_TIMEOUT_MS, detected.framework)
     .then((result) => {
       runtime.lastHealthCheck = Date.now();
       if (result.healthy && runtime.status === "starting") {
@@ -1733,6 +1858,17 @@ export async function startPreview(input: PreviewStartInput): Promise<PreviewRun
         if (result.bodySnippet) {
           pushLog(runtime, `[preview] ${result.bodySnippet.slice(0, 500)}`);
         }
+      } else if (!result.healthy && result.foreignRuntime && runtime.status === "starting") {
+        // Something answered 2xx on the port but it is not the framework
+        // we spawned — another process owns it. Never report ready.
+        runtime.status = "failed";
+        runtime.errorCode = "preview_port_owned_by_other_process";
+        runtime.error =
+          `Port ${runtime.port} is owned by another process that does not ` +
+          `serve a ${detected.framework} app. The preview dev server could ` +
+          "not bind its allocated port and exited. Free the port or restart " +
+          "preview to allocate a fresh one.";
+        pushLog(runtime, `[preview] Port ${runtime.port} answered with a foreign runtime — not marking ready`);
       } else if (!result.healthy && runtime.status === "starting") {
         runtime.status = "failed";
         runtime.errorCode = "preview_port_never_ready";
@@ -1768,19 +1904,36 @@ export function stopPreview(workspaceId: string): void {
   if (rt.process) {
     const proc = rt.process;
     const pid = proc.pid;
-    try {
-      // Kill the entire process group (negative PID) so child processes
-      // (pnpm → next dev) are also terminated.
-      if (pid) process.kill(-pid, "SIGTERM");
-    } catch {
-      try { proc.kill("SIGTERM"); } catch {}
+    if (process.platform === "win32" && pid) {
+      // The preview child is cmd.exe → npm → node; killing only the
+      // shell orphans the dev server holding the port. taskkill /T
+      // terminates the whole tree — and only OUR spawned tree, never
+      // an unrelated process.
+      try {
+        // Synchronous so callers (and test cleanup) can rely on the
+        // tree being gone before they touch the workspace directory.
+        spawnSync(
+          "taskkill",
+          ["/pid", String(pid), "/T", "/F"],
+          { timeout: 10_000, stdio: "ignore" },
+        );
+      } catch {}
+      rt.process = null;
+    } else {
+      try {
+        // Kill the entire process group (negative PID) so child processes
+        // (pnpm → next dev) are also terminated.
+        if (pid) process.kill(-pid, "SIGTERM");
+      } catch {
+        try { proc.kill("SIGTERM"); } catch {}
+      }
+      // Force kill after 5s
+      setTimeout(() => {
+        try { if (pid) process.kill(-pid, "SIGKILL"); } catch {}
+        try { proc.kill("SIGKILL"); } catch {}
+      }, 5000);
+      rt.process = null;
     }
-    // Force kill after 5s
-    setTimeout(() => {
-      try { if (pid) process.kill(-pid, "SIGKILL"); } catch {}
-      try { proc.kill("SIGKILL"); } catch {}
-    }, 5000);
-    rt.process = null;
   }
   releasePort(rt.port);
   pushLog(rt, "[preview] Stopped");
@@ -1816,13 +1969,24 @@ export async function stopPreviewAndWait(workspaceId: string): Promise<void> {
       }, 5000);
       setTimeout(resolve, 7000);
     });
-    try {
-      // Kill the entire process group (negative PID) so child processes
-      // (pnpm → next dev) are also terminated, not just the shell.
-      if (pid) process.kill(-pid, "SIGTERM");
-    } catch {
-      // Fallback: kill just the process
-      try { proc.kill("SIGTERM"); } catch {}
+    if (process.platform === "win32" && pid) {
+      // cmd.exe → npm → node tree: kill the whole tree synchronously,
+      // scoped to our spawned PID only.
+      try {
+        spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], {
+          timeout: 10_000,
+          stdio: "ignore",
+        });
+      } catch {}
+    } else {
+      try {
+        // Kill the entire process group (negative PID) so child processes
+        // (pnpm → next dev) are also terminated, not just the shell.
+        if (pid) process.kill(-pid, "SIGTERM");
+      } catch {
+        // Fallback: kill just the process
+        try { proc.kill("SIGTERM"); } catch {}
+      }
     }
     rt.process = null;
     await exitPromise;
@@ -1942,6 +2106,19 @@ export async function verifyPreviewHealth(workspaceId: string): Promise<boolean>
       signal: AbortSignal.timeout(3000),
     });
     if (resp.ok) {
+      // Identity check: a 200 alone is not proof — another process can
+      // own the port and answer every probe. Require framework markers
+      // before declaring the runtime healthy.
+      const body = (await resp.text().catch(() => "")).slice(0, 16384);
+      if (!previewIdentityMatches(rt.framework, resp.headers, body)) {
+        rt.status = "failed";
+        rt.errorCode = "preview_port_owned_by_other_process";
+        rt.error =
+          `Port ${rt.port} is answering but does not serve a ${rt.framework} ` +
+          "app — another process owns it. Restart preview to allocate a fresh port.";
+        pushLog(rt, `[preview] Live health check hit a foreign runtime on port ${rt.port}`);
+        return false;
+      }
       rt.lastHealthCheck = Date.now();
       return true;
     }

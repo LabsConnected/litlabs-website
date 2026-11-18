@@ -26,6 +26,7 @@ import {
   workspaceMkdir,
   workspaceRename,
   workspaceApplyPatch,
+  localFileContext,
   type ToolHandler,
 } from "@/lib/project-tools/registry";
 import { fetch as undiciFetch, type Response as UndiciResponse } from "undici";
@@ -176,7 +177,7 @@ export const toolDeleteFile: ToolHandler = async (userId, args) => {
   }
 
   try {
-    await workspaceDeleteFile(workspaceId, userId, path);
+    await workspaceDeleteFile(workspaceId, userId, path, localFileContext(project));
     await logFileOperation({ userId, projectId, workspaceId, action: "delete", path, contentLength: 0, source: "system", ok: true }).catch(() => {});
     return ok(projectId, `Deleted ${path}.`, { path });
   } catch (err) {
@@ -202,7 +203,7 @@ export const toolCreateDirectory: ToolHandler = async (userId, args) => {
   }
 
   try {
-    await workspaceMkdir(workspaceId, userId, path);
+    await workspaceMkdir(workspaceId, userId, path, localFileContext(project));
     return ok(projectId, `Created directory ${path}.`, { path });
   } catch (err) {
     return fail(err instanceof Error ? err.message : `Failed to create directory ${path}.`);
@@ -228,7 +229,7 @@ export const toolRenameFile: ToolHandler = async (userId, args) => {
   }
 
   try {
-    await workspaceRename(workspaceId, userId, oldPath, newPath);
+    await workspaceRename(workspaceId, userId, oldPath, newPath, localFileContext(project));
     return ok(projectId, `Renamed ${oldPath} to ${newPath}.`, { oldPath, newPath });
   } catch (err) {
     return fail(err instanceof Error ? err.message : `Failed to rename ${oldPath}.`);

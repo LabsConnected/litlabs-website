@@ -14,6 +14,7 @@
 
 import "server-only";
 
+import { createHash } from "node:crypto";
 import { createTerminalToken } from "@/lib/terminal-auth";
 import { isCanonicalBase64 } from "@/lib/deployments/user-deployment";
 import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
@@ -21,6 +22,7 @@ import { createWorkspaceCheckpoint } from "@/lib/missions/workspace-checkpoint";
 import { requireTerminalBaseUrl } from "@/lib/terminal-config";
 import { unquoteGitPath } from "./workspace-change-producer";
 import { applyPatchesToContent } from "./apply-patch-content";
+import { redactLocalSecrets } from "@/lib/projects/local-secret-filter";
 
 // ─── Types ────────────────────────────────────────────────────────
 
@@ -246,6 +248,13 @@ export async function createWorkspaceTransport(
 
   const verified = await verifyProjectWorkspace(projectId, userId);
   const { workspaceId, workspaceRoot } = verified;
+  // Local Project Bridge: device-bound folders carry an explicit AI
+  // consent flag. File-content reads through this transport are what
+  // feed model context, so they are the enforcement point — without
+  // consent they fail closed; with consent, secret-looking content is
+  // redacted before it can reach a provider.
+  const localManaged = verified.project?.sourceType === "local";
+  const localAiConsented = verified.project?.localAiConsented === true;
 
   const transport = new WorkspaceTransportImpl(
     projectId,
@@ -253,6 +262,8 @@ export async function createWorkspaceTransport(
     workspaceId,
     workspaceRoot,
     opts?.operationId,
+    localManaged,
+    localAiConsented,
   );
 
   // Honest reachability: verifyProjectWorkspace() only checks the DB row —
@@ -339,6 +350,9 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
     public readonly workspaceId: string,
     public readonly workspaceRoot: string,
     public readonly operationId?: string,
+    /** Local Project Bridge: device-bound folder — AI consent + redaction apply. */
+    private readonly localManaged: boolean = false,
+    private readonly localAiConsented: boolean = false,
   ) {}
 
   /** Set by createWorkspaceTransport() from the reachability probe. */
@@ -486,7 +500,8 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
   private async readWorkspaceFile(
     path: string,
     encoding: "utf-8" | "base64",
-  ): Promise<{ content: string; size: number }> {
+    opts?: { forInternalEdit?: boolean },
+  ): Promise<{ content: string; size: number; sha256?: string }> {
     const resp = await fetch(`${terminalBase()}/ws-files/read`, {
       method: "POST",
       headers: this.wsFileHeaders,
@@ -498,6 +513,14 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
       throw new Error(`readFile failed (${resp.status}): ${err}`);
     }
     const data = (await resp.json()) as { content: string; size: number; encoding?: string };
+    // Revision hash on the RAW content, before any redaction — this is
+    // the same utf-8 basis terminal-server/workspace/cas.ts verifies,
+    // so a compare-and-swap write can prove the file did not change
+    // between this read and the write.
+    const sha256 =
+      encoding === "utf-8"
+        ? createHash("sha256").update(data.content, "utf-8").digest("hex")
+        : undefined;
     if (encoding === "base64") {
       // The response must prove the bytes were actually base64-encoded —
       // a terminal build that ignores the parameter returns a utf-8
@@ -509,7 +532,22 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
         );
       }
     }
-    return data;
+    if (this.localManaged) {
+      // AI-provider consent gate: file content from a device-bound
+      // folder may only flow toward a model when the user explicitly
+      // consented on the project. This transport's reads are the
+      // model-context path, so the gate lives here — fail closed.
+      if (!this.localAiConsented) {
+        throw new Error(
+          `AI access is not consented for this local project ("${path}"). ` +
+            "Enable AI access on the project to let LiTT read its files.",
+        );
+      }
+      if (encoding === "utf-8" && !opts?.forInternalEdit) {
+        data.content = redactLocalSecrets(data.content).text;
+      }
+    }
+    return { ...data, sha256 };
   }
 
   async writeFile(path: string, content: string): Promise<{ saved: boolean }> {
@@ -837,10 +875,34 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
   // ── Patch (read → search/replace → write) ──
 
   async applyPatch(path: string, patches: PatchOperation[]): Promise<{ applied: boolean }> {
-    const { content } = await this.readFile(path);
+    // forInternalEdit: the patch is computed and written server-side —
+    // raw content never enters model context through this call, so the
+    // secret redaction applied to model-facing reads must NOT run here.
+    // Patching redacted text and writing it back would destroy secrets.
+    const { content, sha256 } = await this.readWorkspaceFile(path, "utf-8", {
+      forInternalEdit: true,
+    });
     const { updated } = applyPatchesToContent(path, content, patches);
     if (updated === content) return { applied: true };
-    await this.writeFile(path, updated);
+    // Compare-and-swap: pin the revision we read so a concurrent user
+    // or agent edit between read and write surfaces as a truthful
+    // conflict instead of silently clobbering their change.
+    try {
+      await this.postWsFileWrite(
+        { path, content: updated, ...(sha256 ? { expectedSha256: sha256 } : {}) },
+        FILE_OP_TIMEOUT_MS,
+        "writeFile",
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes("409") || message.includes("REVISION_CONFLICT")) {
+        throw new Error(
+          `Revision conflict on "${path}": the file changed while the patch was being applied. ` +
+            "Re-read the file and retry the edit.",
+        );
+      }
+      throw err;
+    }
     return { applied: true };
   }
 
