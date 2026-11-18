@@ -18,7 +18,7 @@
 
 import { test, expect, type Browser, type BrowserContext } from "@playwright/test";
 import { clerk, clerkSetup, setupClerkTestingToken } from "@clerk/testing/playwright";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 const BASE = process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:3100";
