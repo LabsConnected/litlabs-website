@@ -1,0 +1,8 @@
+{
+  "repoRoot": "C:\\LiTT\\Worktrees\\local-project-bridge",
+  "relayUrl": "wss://bridge.example.com",
+  "terminalUrl": "http://127.0.0.1:4001",
+  "deviceName": "DESKTOP-NAME",
+  "keyRoot": "C:\\Users\\<you>\\.litt-bridge\\keys",
+  "pairingCode": null
+}

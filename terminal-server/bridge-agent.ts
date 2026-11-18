@@ -11,6 +11,9 @@
  *     --terminal http://127.0.0.1:4299 \
  *     --key-root "C:\\path\\to\\keydir"
  *
+ * Customer installs use --config <file> (see bridge-agent/install.ps1)
+ * so the pairing code travels via config/env, never the process list.
+ *
  * Auth: the agent proves possession of the device Ed25519 keypair
  * (device-identity.ts, same .litt-device-key.json format the
  * terminal-server uses) by signing the relay-issued nonce. The relay
@@ -29,6 +32,9 @@
  */
 
 import { connect as netConnect, type Socket } from "node:net";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { getDeviceIdentity, signDeviceNonce } from "./device-identity";
 
 const TERMINAL_PORT_DEFAULT = 4001;
@@ -39,6 +45,27 @@ interface AgentConfig {
   deviceName: string;
   terminalBase: string;
   keyRoot: string;
+  /** Optional JSON config file — lowest precedence, never contains secrets. */
+  configPath?: string;
+}
+
+interface FileConfig {
+  relayUrl?: string;
+  pairingCode?: string;
+  deviceName?: string;
+  terminalUrl?: string;
+  keyRoot?: string;
+}
+
+function loadFileConfig(path: string | undefined): FileConfig {
+  if (!path || !existsSync(path)) return {};
+  try {
+    // PowerShell's `Set-Content -Encoding UTF8` emits a BOM — strip it.
+    const raw = readFileSync(path, "utf-8").replace(/^﻿/, "");
+    return JSON.parse(raw) as FileConfig;
+  } catch {
+    return {};
+  }
 }
 
 function parseArgs(argv: string[]): AgentConfig {
@@ -46,17 +73,45 @@ function parseArgs(argv: string[]): AgentConfig {
     const i = argv.indexOf(flag);
     return i >= 0 ? argv[i + 1] : undefined;
   };
-  const relayUrl = get("--relay") ?? process.env.BRIDGE_RELAY_URL ?? "";
-  if (!relayUrl) throw new Error("--relay <ws(s)://host> is required (or BRIDGE_RELAY_URL)");
-  const terminalBase = (get("--terminal") ?? process.env.BRIDGE_TERMINAL_URL ?? "http://127.0.0.1:4001").replace(/\/+$/, "");
-  const keyRoot = get("--key-root") ?? process.env.BRIDGE_KEY_ROOT ?? process.cwd();
+  const configPath = get("--config") ?? process.env.BRIDGE_AGENT_CONFIG;
+  const file = loadFileConfig(configPath);
+  const relayUrl =
+    get("--relay") ?? process.env.BRIDGE_RELAY_URL ?? file.relayUrl ?? "";
+  if (!relayUrl) throw new Error("--relay <ws(s)://host> is required (or BRIDGE_RELAY_URL / config relayUrl)");
+  const terminalBase = (
+    get("--terminal") ??
+    process.env.BRIDGE_TERMINAL_URL ??
+    file.terminalUrl ??
+    "http://127.0.0.1:4001"
+  ).replace(/\/+$/, "");
+  const keyRoot = get("--key-root") ?? process.env.BRIDGE_KEY_ROOT ?? file.keyRoot ?? process.cwd();
   return {
     relayUrl,
-    pairingCode: get("--code") ?? process.env.BRIDGE_PAIRING_CODE,
-    deviceName: get("--name") ?? process.env.BRIDGE_DEVICE_NAME ?? "local-pc",
+    pairingCode: get("--code") ?? process.env.BRIDGE_PAIRING_CODE ?? file.pairingCode,
+    deviceName: get("--name") ?? process.env.BRIDGE_DEVICE_NAME ?? file.deviceName ?? "local-pc",
     terminalBase,
     keyRoot,
+    configPath,
   };
+}
+
+/**
+ * Local status file for `litt-bridge status` — state only, never
+ * credentials. Written next to the device keys so uninstall can keep
+ * or remove it together with them.
+ */
+function statusFileFor(keyRoot: string): string {
+  return join(keyRoot, ".litt-bridge-status.json");
+}
+
+function writeStatus(keyRoot: string, state: Record<string, unknown>): void {
+  try {
+    const file = statusFileFor(keyRoot);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ ...state, ts: new Date().toISOString() }, null, 2));
+  } catch {
+    /* status is best-effort */
+  }
 }
 
 function wsUrlForRelay(relayUrl: string): string {
@@ -156,10 +211,20 @@ function handleStreamOpen(
 
 async function runAgent(cfg: AgentConfig): Promise<void> {
   const identity = getDeviceIdentity(cfg.keyRoot);
+  const fingerprint = createHash("sha256")
+    .update(`litt-local-device:${identity.publicKeyPem}`)
+    .digest("hex");
   let backoff = 1_000;
+  let attempt = 0;
+  let heartbeat: NodeJS.Timeout | null = null;
+
+  const status = (state: string) =>
+    writeStatus(cfg.keyRoot, { state, fingerprint, deviceName: cfg.deviceName, attempt });
 
   // eslint-disable-next-line no-constant-condition
   while (true) {
+    attempt += 1;
+    status(attempt === 1 ? "connecting" : "reconnecting");
     const wsUrl = new URL(wsUrlForRelay(cfg.relayUrl));
     if (cfg.pairingCode) wsUrl.searchParams.set("code", cfg.pairingCode);
     if (cfg.deviceName) wsUrl.searchParams.set("name", cfg.deviceName);
@@ -204,6 +269,10 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
         case "ready": {
           authenticated = true;
           backoff = 1_000;
+          status("connected");
+          if (heartbeat) clearInterval(heartbeat);
+          heartbeat = setInterval(() => status("connected"), 30_000);
+          heartbeat.unref?.();
           console.log(`[bridge-agent] connected to relay as ${msg.fingerprint}`);
           break;
         }
@@ -250,9 +319,16 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
       }
     };
 
-    ws.onclose = () => {
+    let closeCode = 0;
+    ws.onclose = (ev) => {
+      closeCode = ev.code;
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
       for (const s of streams.values()) if (!s.destroyed) s.destroy();
       streams.clear();
+      status("reconnecting");
       if (!authenticated) {
         console.error("[bridge-agent] disconnected before auth");
       } else {
@@ -269,6 +345,14 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
       ws.onclose = (ev) => { prevClose?.call(ws, ev); resolve(); };
       ws.onerror = () => resolve();
     });
+
+    // Relay refuses revoked devices with close code 4003 — stop retrying
+    // instead of churning reconnect attempts against a dead credential.
+    if (closeCode === 4003) {
+      status("revoked");
+      console.error("[bridge-agent] device revoked by relay — stopping (re-pair in Studio to re-enable)");
+      return;
+    }
 
     console.log(`[bridge-agent] reconnecting in ${backoff}ms`);
     await new Promise((r) => setTimeout(r, backoff));
