@@ -164,6 +164,16 @@ class PostgresStore implements RelayStateStore {
 
 export function createRelayStore(): RelayStateStore {
   const databaseUrl = process.env.BRIDGE_RELAY_DATABASE_URL ?? "";
+  const stateFile = process.env.BRIDGE_RELAY_STATE_FILE ?? "";
   if (databaseUrl) return new PostgresStore(databaseUrl);
-  return new JsonFileStore(process.env.BRIDGE_RELAY_STATE_FILE ?? "");
+  if (stateFile) return new JsonFileStore(stateFile);
+  // In-memory state loses revocations on restart and cannot coordinate
+  // across instances — acceptable for local dev/tests only. Production
+  // must configure durable storage and fail closed at startup instead.
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "BRIDGE_RELAY_DATABASE_URL (or BRIDGE_RELAY_STATE_FILE) is required in production — refusing to run with in-memory relay state",
+    );
+  }
+  return new JsonFileStore("");
 }
