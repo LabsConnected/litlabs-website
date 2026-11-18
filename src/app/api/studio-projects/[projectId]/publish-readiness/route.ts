@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { createTerminalToken } from "@/lib/terminal-auth";
-import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 import { isSafeArtifactPath } from "@/lib/deployments/user-deployment";
 import {
   checkPublishReadiness,
@@ -25,7 +26,7 @@ import {
  * Read-only: it never changes deploy-service.ts or any deployment state.
  */
 
-const TERMINAL_BASE = () => requireTerminalBaseUrl();
+
 
 // Bounds so a huge workspace can't turn a readiness check into a crawl.
 const MAX_DIRS = 60;
@@ -96,7 +97,7 @@ export async function GET(
     Authorization: `Bearer ${token}`,
     "X-Workspace-Id": workspaceId,
   };
-  const base = TERMINAL_BASE();
+  const base = await terminalBaseForWorkspaceId(workspaceId);
 
   try {
     const files: string[] = [];

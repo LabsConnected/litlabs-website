@@ -3,7 +3,8 @@ import { auth } from "@/lib/auth";
 import { getProject, verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { listCheckpoints } from "@/lib/missions/mission-repository";
 import { listPendingApprovals } from "@/lib/missions/mission-repository";
-import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -53,7 +54,7 @@ function parseChangedFiles(output: string): string[] {
 }
 
 async function runWorkspaceCommand(workspaceId: string, userId: string, command: string) {
-  const terminalBase = requireTerminalBaseUrl();
+  const terminalBase = await terminalBaseForWorkspaceId(workspaceId);
   const response = await fetch(`${terminalBase}/internal/workspace/${workspaceId}/exec`, {
     method: "POST",
     headers: {

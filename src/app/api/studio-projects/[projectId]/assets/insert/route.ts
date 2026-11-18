@@ -4,7 +4,8 @@ import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { createTerminalToken } from "@/lib/terminal-auth";
 import { logFileOperation } from "@/lib/file-audit";
 import { ensureWorkspaceAlive, normalizeFileError } from "@/lib/studio/workspace-recovery";
-import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 import { fitImageForPublish, PUBLISH_MAX_IMAGE_BYTES } from "@/lib/litt-intelligence/asset-image-fit";
 import { sniffImageMimeType } from "@/lib/image-sniff";
 
@@ -35,7 +36,7 @@ import { sniffImageMimeType } from "@/lib/image-sniff";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const TERMINAL_BASE = () => requireTerminalBaseUrl();
+
 
 const MAX_ASSET_SIZE = 50 * 1024 * 1024; // 50 MB
 
@@ -214,7 +215,7 @@ export async function POST(
     let { workspaceId } = await verifyProjectWorkspace(projectId, userId);
     let token = createTerminalToken(userId);
 
-    let resp = await fetch(`${TERMINAL_BASE()}/ws-files/write`, {
+    let resp = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/ws-files/write`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -235,7 +236,7 @@ export async function POST(
         if (recovered.reprepared) {
           workspaceId = recovered.workspaceId;
           token = createTerminalToken(userId);
-          resp = await fetch(`${TERMINAL_BASE()}/ws-files/write`, {
+          resp = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/ws-files/write`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",

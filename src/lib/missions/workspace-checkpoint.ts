@@ -11,7 +11,7 @@
 import "server-only";
 
 import { createCheckpoint } from "@/lib/missions/mission-repository";
-import { requireTerminalBaseUrl } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 
 export interface WorkspaceCheckpointInput {
   projectId: string;
@@ -25,10 +25,6 @@ export interface WorkspaceCheckpointResult {
   checkpointId: string;
   label: string;
   gitSha: string;
-}
-
-function terminalBase(): string {
-  return requireTerminalBaseUrl();
 }
 
 function internalServiceKey(): string {
@@ -84,8 +80,8 @@ async function execInWorkspace(
   stdin?: string,
   heal?: { projectId: string },
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const attempt = (wsId: string) =>
-    fetch(`${terminalBase()}/internal/workspace/${wsId}/exec`, {
+  const attempt = async (wsId: string) =>
+    fetch(`${await terminalBaseForWorkspaceId(wsId)}/internal/workspace/${wsId}/exec`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

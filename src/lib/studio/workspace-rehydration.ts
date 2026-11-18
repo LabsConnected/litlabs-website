@@ -1,7 +1,7 @@
 import "server-only";
 
 import { createTerminalToken } from "@/lib/terminal-auth";
-import { requireTerminalBaseUrl } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 import {
   findLatestDeploymentForProject,
   findLatestReadyDeploymentForProject,
@@ -126,7 +126,7 @@ export async function restoreWorkspaceFromLatestDeployment(args: {
       };
     }
 
-    const terminalBase = requireTerminalBaseUrl();
+    const terminalBase = await terminalBaseForWorkspaceId(workspaceId);
     const { token } = createTerminalToken(userId, { workspaceId, projectId });
     for (const file of restorable) {
       // The stored encoding column is authoritative; rows written

@@ -13,7 +13,7 @@ import { auth } from "@/lib/auth";
 import { verifyProjectWorkspace, getProject } from "@/lib/projects/project-repository";
 import { createTerminalToken } from "@/lib/terminal-auth";
 import { logFileOperation } from "@/lib/file-audit";
-import { requireTerminalBaseUrl } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 
 export const runtime = "nodejs";
 
@@ -108,7 +108,7 @@ export async function POST(
   if (!prompt) return NextResponse.json({ error: "prompt is required" }, { status: 400 });
 
   const { workspaceId } = await verifyProjectWorkspace(projectId, userId);
-  const base = requireTerminalBaseUrl();
+  const base = await terminalBaseForWorkspaceId(workspaceId);
   const token = () => createTerminalToken(userId);
 
   // Follow-up edit support: pull current index.html so the model revises it.

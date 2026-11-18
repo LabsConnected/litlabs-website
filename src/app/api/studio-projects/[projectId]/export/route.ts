@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { createTerminalToken } from "@/lib/terminal-auth";
-import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 import { ensureWorkspaceAlive, normalizeFileError, reprepareWorkspace } from "@/lib/studio/workspace-recovery";
 import { buildZip, type ZipEntryInput } from "@/lib/studio/zip";
 
@@ -19,7 +20,7 @@ import { buildZip, type ZipEntryInput } from "@/lib/studio/zip";
  * export fails with 409 rather than emitting an empty zip.
  */
 
-const TERMINAL_BASE = () => requireTerminalBaseUrl();
+
 
 const MAX_FILES = 2000;
 const MAX_WALK_DEPTH = 10;
@@ -49,7 +50,7 @@ async function terminalList(
   workspaceId: string,
   token: string,
 ): Promise<{ entries: ListedEntry[] }> {
-  const resp = await fetch(`${TERMINAL_BASE()}/ws-files?path=${encodeURIComponent(dir)}`, {
+  const resp = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/ws-files?path=${encodeURIComponent(dir)}`, {
     headers: { Authorization: `Bearer ${token}`, "X-Workspace-Id": workspaceId },
     signal: AbortSignal.timeout(FILE_READ_TIMEOUT_MS),
   });
@@ -67,7 +68,7 @@ async function terminalRead(
   workspaceId: string,
   token: string,
 ): Promise<Buffer> {
-  const resp = await fetch(`${TERMINAL_BASE()}/ws-files/read`, {
+  const resp = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/ws-files/read`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

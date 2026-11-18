@@ -306,6 +306,42 @@ test("relay: owner pairing, routing, grants, CAS, revocation, reconnect", async 
   });
   expect(vcWrite.status).toBe(403);
 
+  // ── 7b. Preview start/stop through the relay ─────────────────────
+  const prev = await api(ctx, "POST", `${BASE}/api/studio-projects/${fixtureProject.id}/preview`, {});
+  expect(prev.status).toBeLessThan(300);
+  const prevDeadline = Date.now() + 150_000;
+  let prevStatus: any = null;
+  while (Date.now() < prevDeadline) {
+    const st = await api(ctx, "GET", `${BASE}/api/studio-projects/${fixtureProject.id}/preview`);
+    prevStatus = st.json;
+    const rt = prevStatus?.runtimeStatus ?? prevStatus?.status;
+    if (rt === "ready") break;
+    if (rt === "failed") throw new Error(`Relay preview failed: ${JSON.stringify(prevStatus)}`);
+    await new Promise((r) => setTimeout(r, 4_000));
+  }
+  expect(prevStatus?.runtimeStatus ?? prevStatus?.status).toBe("ready");
+  const prevStop = await api(ctx, "DELETE", `${BASE}/api/studio-projects/${fixtureProject.id}/preview`);
+  expect(prevStop.status).toBeLessThan(300);
+
+  // ── 7c. Studio UI smoke: project opens, files visible via relay ──
+  const page = await ctx.newPage();
+  const consoleErrors: string[] = [];
+  page.on("console", (m) => {
+    if (m.type() === "error") consoleErrors.push(m.text());
+  });
+  await page.goto(`/studio?project=${fixtureProject.id}`, {
+    waitUntil: "domcontentloaded",
+    timeout: 60_000,
+  });
+  await expect(page.getByText("relay-fixture").first()).toBeVisible({ timeout: 45_000 });
+  // The file written through the relay must surface in the Studio UI.
+  await expect(page.getByText(writeName).first()).toBeVisible({ timeout: 45_000 });
+  // Preview was intentionally stopped above — its iframe/assets 403/404
+  // are expected. Only server errors and uncaught exceptions are fatal.
+  const fatal = consoleErrors.filter((e) => /\b5\d\d\b|uncaught/i.test(e));
+  expect(fatal, `Studio console errors: ${fatal.join(" | ")}`).toHaveLength(0);
+  await page.close();
+
   // ── 8. Reconnect: kill agent, verify offline, restart, online ────
   killAgentTree(agentProc);
   agentProc = null;

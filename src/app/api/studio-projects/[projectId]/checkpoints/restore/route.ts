@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { verifyProjectWorkspace, getProject } from "@/lib/projects/project-repository";
+import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { getCheckpoint } from "@/lib/missions/mission-repository";
-import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 
 /**
  * POST /api/studio-projects/[projectId]/checkpoints/restore
@@ -47,7 +48,7 @@ export async function POST(
 
   try {
     const { workspaceId } = await verifyProjectWorkspace(projectId, userId);
-    const terminalBase = requireTerminalBaseUrl();
+    const terminalBase = await terminalBaseForWorkspaceId(workspaceId);
     const internalKey = process.env.TERMINAL_INTERNAL_SERVICE_KEY ?? "";
 
     const exec = async (command: string) => {

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { getProject } from "@/lib/projects/project-repository";
 import { createTerminalToken } from "@/lib/terminal-auth";
-import { requireTerminalBaseUrl } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 import { ensureWorkspaceAlive } from "@/lib/studio/workspace-recovery";
 import { restoreWorkspaceFromLatestDeployment } from "@/lib/studio/workspace-rehydration";
 
@@ -217,7 +217,7 @@ export async function GET(
 
   let terminalBase: string;
   try {
-    terminalBase = requireTerminalBaseUrl();
+    terminalBase = await terminalBaseForWorkspaceId(project.workspaceId);
   } catch {
     return NextResponse.json({ error: "Preview service unavailable" }, { status: 503 });
   }

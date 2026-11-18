@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { getProject, verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { listCheckpoints, createCheckpoint } from "@/lib/missions/mission-repository";
-import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 
 /**
  * GET /api/studio-projects/[projectId]/checkpoints
@@ -54,7 +55,7 @@ export async function POST(
 
     // Create a Git commit via terminal-server's exec endpoint
     const internalKey = process.env.TERMINAL_INTERNAL_SERVICE_KEY ?? "";
-    const terminalBase = requireTerminalBaseUrl();
+    const terminalBase = await terminalBaseForWorkspaceId(workspaceId);
 
     const execInWorkspace = async (command: string, stdin?: string) => {
       const resp = await fetch(`${terminalBase}/internal/workspace/${workspaceId}/exec`, {

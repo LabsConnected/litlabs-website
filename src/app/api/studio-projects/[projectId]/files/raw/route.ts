@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { createTerminalToken } from "@/lib/terminal-auth";
-import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 
 /**
  * GET /api/studio-projects/[projectId]/files/raw?path=...
@@ -10,7 +11,6 @@ import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/ter
  * Streams a binary/media file from the workspace with auth and path traversal protection.
  * Returns the file with appropriate Content-Type and Content-Disposition headers.
  */
-const TERMINAL_BASE = () => requireTerminalBaseUrl();
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
 
@@ -78,7 +78,7 @@ export async function GET(
     // Fetch the raw file from the terminal server's ws-files endpoint.
     // Binary types are requested as base64 — a utf-8 decode corrupts them.
     const resp = await fetch(
-      `${TERMINAL_BASE()}/ws-files/read`,
+      `${await terminalBaseForWorkspaceId(workspaceId)}/ws-files/read`,
       {
         method: "POST",
         headers: {

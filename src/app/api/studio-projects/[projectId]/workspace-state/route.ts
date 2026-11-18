@@ -7,7 +7,8 @@ import {
   isHostExecutionPermitted,
 } from "@/lib/host-execution-guard";
 import { createTerminalToken } from "@/lib/terminal-auth";
-import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 import { isSandboxExecutionAvailable } from "@/lib/terminal-internal-client";
 
 export const runtime = "nodejs";
@@ -45,8 +46,6 @@ const WELCOME_SCREEN_MARKER = "LITT-WELCOME-SCREEN";
 const SCAFFOLD_MANIFEST_PATH = ".litt/scaffold.json";
 const ENTRY_FILE_PATH = "index.html";
 
-const TERMINAL_BASE = () => requireTerminalBaseUrl();
-
 function internalServiceKey(): string {
   return process.env.TERMINAL_INTERNAL_SERVICE_KEY ?? "";
 }
@@ -57,7 +56,7 @@ async function execInWorkspace(
   userId: string,
   command: string,
 ): Promise<{ exitCode: number; stdout: string }> {
-  const resp = await fetch(`${TERMINAL_BASE()}/internal/workspace/${workspaceId}/exec`, {
+  const resp = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${workspaceId}/exec`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -85,7 +84,7 @@ async function readWorkspaceFile(
   path: string,
 ): Promise<string | null> {
   const { token } = createTerminalToken(userId);
-  const resp = await fetch(`${TERMINAL_BASE()}/ws-files/read`, {
+  const resp = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/ws-files/read`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -106,7 +105,7 @@ async function listRootFiles(
   userId: string,
 ): Promise<Array<{ name: string; type: string }> | null> {
   const { token } = createTerminalToken(userId);
-  const resp = await fetch(`${TERMINAL_BASE()}/ws-files?path=${encodeURIComponent(".")}`, {
+  const resp = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/ws-files?path=${encodeURIComponent(".")}`, {
     headers: {
       Authorization: `Bearer ${token}`,
       "X-Workspace-Id": workspaceId,

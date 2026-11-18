@@ -23,13 +23,15 @@
  *   BRIDGE_RELAY_HOST           bind host (default 127.0.0.1; 0.0.0.0 behind TLS proxy in prod)
  *   BRIDGE_RELAY_SERVICE_KEY    shared secret for service-authenticated endpoints (min 32 chars)
  *   BRIDGE_RELAY_PUBLIC_URL     externally reachable base URL advertised to browsers, e.g. https://bridge.example.com
+ *   BRIDGE_RELAY_DATABASE_URL   Postgres DSN for durable shared revocation state
+ *                               (multi-instance safe). Falls back to
+ *                               BRIDGE_RELAY_STATE_FILE (JSON), then memory.
  */
 
 import http from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
+import { createRelayStore } from "./store";
 import {
   AGENT_WS_PATH,
   CALL_BODY_LIMIT_BYTES,
@@ -99,43 +101,24 @@ const devices = new Map<string, DeviceConn>();
 const pendingAuth = new Map<WebSocket, PendingAuth>();
 const pairingCodes = new Map<string, PairingCode>(); // key: sha256(code)
 const claims = new Map<string, Claim>(); // key: sha256(code)
-const revokedFingerprints = new Set<string>();
 
-/* Revocations must survive relay restarts — otherwise a revoked device
-   could reconnect the moment the relay process recycles. Persisted to a
-   small JSON state file (BRIDGE_RELAY_STATE_FILE; disabled when unset). */
-const STATE_FILE = process.env.BRIDGE_RELAY_STATE_FILE ?? "";
-function loadRevokedState(): void {
-  if (!STATE_FILE) return;
+/* Revocations are the one piece of relay state that must survive
+   restarts AND multi-instance failover — a revoked device reconnecting
+   to a fresh relay instance must still be rejected. Durable shared
+   storage: Postgres when BRIDGE_RELAY_DATABASE_URL is set, otherwise a
+   JSON state file (BRIDGE_RELAY_STATE_FILE), otherwise in-memory only. */
+const stateStore = createRelayStore();
+
+/* Revocation checks fail CLOSED: if the durable store is unreachable we
+   cannot prove a device is un-revoked, so treat it as revoked rather
+   than risk readmitting a killed device. */
+async function isRevokedSafe(fingerprint: string): Promise<boolean> {
   try {
-    const raw = JSON.parse(readFileSync(STATE_FILE, "utf-8")) as { revoked?: string[] };
-    for (const fp of raw.revoked ?? []) {
-      if (/^[0-9a-f]{64}$/.test(fp)) revokedFingerprints.add(fp);
-    }
+    return await stateStore.isRevoked(fingerprint);
   } catch {
-    // Missing/corrupt state file → start empty; Next re-pushes authz on
-    // the next revoke/re-pair event.
+    return true;
   }
 }
-let stateWriteTimer: NodeJS.Timeout | null = null;
-function persistRevokedState(): void {
-  if (!STATE_FILE || stateWriteTimer) return;
-  stateWriteTimer = setTimeout(() => {
-    stateWriteTimer = null;
-    try {
-      mkdirSync(dirname(STATE_FILE), { recursive: true });
-      writeFileSync(
-        STATE_FILE,
-        JSON.stringify({ revoked: [...revokedFingerprints] }, null, 2),
-        { mode: 0o600 },
-      );
-    } catch {
-      // Persistence is best-effort; the in-memory set still enforces.
-    }
-  }, 250);
-  stateWriteTimer.unref();
-}
-loadRevokedState();
 const pendingCalls = new Map<string, PendingCall>();
 const pendingStreams = new Map<string, PendingStream>();
 const streamBuffers = new Map<string, number>();
@@ -219,7 +202,7 @@ function handleAgentConnection(ws: WebSocket, req: http.IncomingMessage): void {
   pendingAuth.set(ws, pending);
   send(ws, { type: "challenge", nonce, expiresInMs: AUTH_TIMEOUT_MS, protocol: PROTOCOL_VERSION });
 
-  ws.on("message", (raw) => {
+  ws.on("message", async (raw) => {
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(String(raw)) as Record<string, unknown>;
@@ -265,7 +248,7 @@ function handleAgentConnection(ws: WebSocket, req: http.IncomingMessage): void {
       }
       void claimRecorded;
 
-      if (revokedFingerprints.has(fingerprint)) {
+      if (await isRevokedSafe(fingerprint)) {
         send(ws, { type: "auth-error", error: "DEVICE_REVOKED" });
         try { ws.close(4003, "device revoked"); } catch { /* noop */ }
         return;
@@ -450,6 +433,9 @@ const server = http.createServer(async (req, res) => {
       if (slash <= 0) return json(res, 404, { error: "missing fingerprint" });
       const fingerprint = rest.slice(0, slash);
       const termPath = `/${rest.slice(slash + 1)}${url.search}`;
+      if (await isRevokedSafe(fingerprint)) {
+        return json(res, 403, { error: "DEVICE_REVOKED", code: "DEVICE_REVOKED" });
+      }
       if (!deviceOnline(fingerprint)) {
         return json(res, 503, { error: "DEVICE_OFFLINE", code: "DEVICE_OFFLINE" });
       }
@@ -512,17 +498,24 @@ const server = http.createServer(async (req, res) => {
       if (!body.fingerprint || typeof body.revoked !== "boolean") {
         return json(res, 400, { error: "fingerprint and revoked required" });
       }
+      if (!/^[0-9a-f]{64}$/.test(body.fingerprint)) {
+        return json(res, 400, { error: "invalid fingerprint" });
+      }
+      // Durable shared store first — if the write fails we cannot prove
+      // the revocation persisted, so report failure and keep the device
+      // connected rather than silently dropping enforcement.
+      try {
+        await stateStore.setRevoked(body.fingerprint, body.revoked);
+      } catch {
+        return json(res, 503, { error: "revocation store unavailable", code: "STORE_UNAVAILABLE" });
+      }
       if (body.revoked) {
-        revokedFingerprints.add(body.fingerprint);
         const d = devices.get(body.fingerprint);
         if (d) {
           try { d.ws.close(4003, "device revoked"); } catch { /* noop */ }
           devices.delete(body.fingerprint);
         }
-      } else {
-        revokedFingerprints.delete(body.fingerprint);
       }
-      persistRevokedState();
       return json(res, 200, { ok: true, revoked: body.revoked });
     }
 
@@ -533,7 +526,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, {
         fingerprint: fp,
         online: deviceOnline(fp),
-        revoked: revokedFingerprints.has(fp),
+        revoked: await isRevokedSafe(fp),
         name: d?.name ?? null,
         lastSeen: d ? new Date(d.lastSeen).toISOString() : null,
         connectedAt: d ? new Date(d.connectedAt).toISOString() : null,
@@ -552,6 +545,9 @@ const server = http.createServer(async (req, res) => {
       };
       if (!body.path || !body.method) return json(res, 400, { error: "method and path required" });
       if (!body.path.startsWith("/")) return json(res, 400, { error: "path must start with /" });
+      if (await isRevokedSafe(fingerprint)) {
+        return json(res, 403, { error: "DEVICE_REVOKED", code: "DEVICE_REVOKED" });
+      }
       try {
         const out = await callDevice(
           fingerprint,
@@ -597,13 +593,21 @@ server.on("upgrade", (req, socket, head) => {
     const slash = rest.indexOf("/");
     if (slash <= 0) { socket.destroy(); return; }
     const fingerprint = rest.slice(0, slash);
-    const device = devices.get(fingerprint);
-    if (!device || device.ws.readyState !== WebSocket.OPEN) {
-      socket.write("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n\r\n{\"error\":\"DEVICE_OFFLINE\"}");
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, (ws) => {
+    // Revocation is checked against the durable store on every upgrade —
+    // a device revoked on another relay instance is still refused here.
+    void isRevokedSafe(fingerprint).then((revoked) => {
+      if (revoked) {
+        socket.write("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{\"error\":\"DEVICE_REVOKED\"}");
+        socket.destroy();
+        return;
+      }
+      const device = devices.get(fingerprint);
+      if (!device || device.ws.readyState !== WebSocket.OPEN) {
+        socket.write("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n\r\n{\"error\":\"DEVICE_OFFLINE\"}");
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
       const streamId = randomBytes(12).toString("hex");
       const headers: Record<string, string> = {};
       for (const [k, v] of Object.entries(req.headers)) {
@@ -630,6 +634,7 @@ server.on("upgrade", (req, socket, head) => {
         send(device.ws, { type: "stream-end", id: streamId } satisfies StreamControlMessage);
       });
       ws.on("error", () => ws.close());
+      });
     });
     return;
   }
@@ -656,4 +661,4 @@ server.listen(PORT, HOST, () => {
   }
 });
 
-export { server, devices, pairingCodes, claims, revokedFingerprints, callDevice, deviceOnline };
+export { server, devices, pairingCodes, claims, stateStore, callDevice, deviceOnline };

@@ -54,6 +54,7 @@ import { VAPI_TOOL_DEFINITIONS } from "@/lib/vapi-tool-definitions";
 import { ensureWorkspaceAlive, provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
 import { SecretBroker } from "@/lib/terminal-v1/secret-broker";
 import { extractClerkEnvFromSecrets } from "@/lib/preview-clerk-env";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 import { startPreviewInternal, buildPreviewProxyUrl } from "@/lib/terminal-internal-client";
 import {
   createJob,
@@ -130,8 +131,8 @@ async function wsFilesRequest(
   const method = init?.method ?? "GET";
   const url =
     method === "GET"
-      ? `${TERMINAL_BASE()}/ws-files?path=${encodeURIComponent(path)}`
-      : `${TERMINAL_BASE()}/ws-files${path}`;
+      ? `${await terminalBaseForWorkspaceId(workspaceId)}/ws-files?path=${encodeURIComponent(path)}`
+      : `${await terminalBaseForWorkspaceId(workspaceId)}/ws-files${path}`;
   return fetch(url, {
     method,
     headers: localWsHeaders(workspaceId, userId),
@@ -145,7 +146,7 @@ export async function runWorkspaceCommand(
   command: string,
   stdin?: string,
 ) {
-  const response = await fetch(`${TERMINAL_BASE()}/internal/workspace/${workspaceId}/exec`, {
+  const response = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${workspaceId}/exec`, {
     method: "POST",
     headers: internalHeaders(),
     body: JSON.stringify({ command, userId, stdin }),
@@ -181,7 +182,7 @@ export async function workspaceListFiles(
     }));
   }
   const resp = await fetch(
-    `${TERMINAL_BASE()}/internal/workspace/${workspaceId}/files?path=${encodeURIComponent(path)}`,
+    `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${workspaceId}/files?path=${encodeURIComponent(path)}`,
     { headers: internalHeaders() },
   );
   if (resp.ok) {
@@ -224,7 +225,7 @@ export async function workspaceReadFile(
     return redactLocalSecrets(data.content).text;
   }
   const resp = await fetch(
-    `${TERMINAL_BASE()}/internal/workspace/${workspaceId}/files/read?path=${encodeURIComponent(path)}`,
+    `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${workspaceId}/files/read?path=${encodeURIComponent(path)}`,
     { headers: internalHeaders() },
   );
   if (resp.ok) {
@@ -260,7 +261,7 @@ export async function workspaceWriteFile(
     return;
   }
   const resp = await fetch(
-    `${TERMINAL_BASE()}/internal/workspace/${workspaceId}/files/write`,
+    `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${workspaceId}/files/write`,
     { method: "POST", headers: internalHeaders(), body: JSON.stringify({ path, content }) },
   );
   if (resp.ok) return;

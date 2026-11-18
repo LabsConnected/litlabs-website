@@ -33,6 +33,7 @@ import {
   type ValidationResult,
 } from "./mission-repository";
 import { TerminalNotConfiguredError } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 import { getTerminalServerUrl } from "@/lib/terminal-url";
 
 const TERMINAL_BASE = () => {
@@ -253,7 +254,7 @@ export async function resolveMissionApproval(
 async function listWorkspaceFiles(workspaceId: string, userId: string, path: string) {
   const { token } = createTerminalToken(userId);
   const resp = await fetch(
-    `${TERMINAL_BASE()}/ws-files?path=${encodeURIComponent(path)}`,
+    `${await terminalBaseForWorkspaceId(workspaceId)}/ws-files?path=${encodeURIComponent(path)}`,
     { headers: { Authorization: `Bearer ${token}`, "X-Workspace-Id": workspaceId } },
   );
   if (!resp.ok) throw new Error(`Failed to list files: ${resp.status}`);
@@ -262,7 +263,7 @@ async function listWorkspaceFiles(workspaceId: string, userId: string, path: str
 
 async function readWorkspaceFile(workspaceId: string, userId: string, filePath: string): Promise<string> {
   const { token } = createTerminalToken(userId);
-  const resp = await fetch(`${TERMINAL_BASE()}/ws-files/read`, {
+  const resp = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/ws-files/read`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -281,7 +282,7 @@ async function readWorkspaceFile(workspaceId: string, userId: string, filePath: 
 
 async function writeWorkspaceFile(workspaceId: string, userId: string, filePath: string, content: string): Promise<void> {
   const { token } = createTerminalToken(userId);
-  const resp = await fetch(`${TERMINAL_BASE()}/ws-files/write`, {
+  const resp = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/ws-files/write`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -421,7 +422,7 @@ async function runValidation(
 
     try {
       // Execute the command in the workspace via terminal-server
-      const execResp = await fetch(`${TERMINAL_BASE()}/internal/workspace/${workspaceId}/exec`, {
+      const execResp = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${workspaceId}/exec`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -479,7 +480,7 @@ async function createGitCheckpoint(workspaceId: string, userId: string, message:
   // Accept optional stdin so the commit message can be passed safely via pipe
   // instead of shell-interpolated into the command string.
   const execInWorkspace = async (command: string, stdin?: string) => {
-    const resp = await fetch(`${TERMINAL_BASE()}/internal/workspace/${workspaceId}/exec`, {
+    const resp = await fetch(`${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${workspaceId}/exec`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

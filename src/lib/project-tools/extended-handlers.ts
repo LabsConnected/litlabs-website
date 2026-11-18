@@ -285,11 +285,13 @@ export const toolStartPreviewServer: ToolHandler = async (userId, args) => {
     // Use the terminal server's dedicated preview API instead of shelling
     // out via exec. The preview API handles process lifecycle, health
     // checks, logging, and proxying properly.
-    const { TERMINAL_BASE, internalHeaders } = await import("@/lib/project-tools/registry");
+    const { internalHeaders } = await import("@/lib/project-tools/registry");
+    const { terminalBaseForWorkspaceId } = await import("@/lib/projects/device-routing");
+    const base = await terminalBaseForWorkspaceId(workspaceId);
     const pkgManager = project.packageManager ?? "pnpm";
 
     const startResp = await fetch(
-      `${TERMINAL_BASE()}/internal/workspace/${workspaceId}/preview/start`,
+      `${base}/internal/workspace/${workspaceId}/preview/start`,
       {
         method: "POST",
         headers: internalHeaders(),
@@ -318,7 +320,7 @@ export const toolStartPreviewServer: ToolHandler = async (userId, args) => {
     // Poll preview status briefly to confirm it's running
     await new Promise((r) => setTimeout(r, 3000));
     const statusResp = await fetch(
-      `${TERMINAL_BASE()}/internal/workspace/${workspaceId}/preview/status?userId=${encodeURIComponent(userId)}`,
+      `${base}/internal/workspace/${workspaceId}/preview/status?userId=${encodeURIComponent(userId)}`,
       { headers: internalHeaders() },
     );
     const statusData = await statusResp.json().catch(() => null) as {

@@ -5,7 +5,8 @@ import { verifyProjectWorkspace, getProject } from "@/lib/projects/project-repos
 import { createTerminalToken } from "@/lib/terminal-auth";
 import { logFileOperation } from "@/lib/file-audit";
 import { ensureWorkspaceAlive, normalizeFileError, reprepareWorkspace } from "@/lib/studio/workspace-recovery";
-import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalNotConfiguredResponse } from "@/lib/terminal-config";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 
 /**
  * Project-bound file operations.
@@ -17,7 +18,6 @@ import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/ter
  * POST /api/studio-projects/[projectId]/files  { action: "read"|"write"|"delete"|"mkdir"|"rename", path, newPath?, content? }
  */
 
-const TERMINAL_BASE = () => requireTerminalBaseUrl();
 
 /**
  * True when the terminal-server 404 means the WORKSPACE itself is gone —
@@ -148,7 +148,9 @@ export async function GET(
     const path = request.nextUrl.searchParams.get("path") || ".";
     const { token } = createTerminalToken(userId);
     const upstreamPath = `/ws-files?path=${encodeURIComponent(path)}`;
-    const upstreamUrl = new URL(upstreamPath, TERMINAL_BASE()).href;
+    // String concat, not new URL(): relay bases carry a /d/<fp> path prefix
+    // that URL resolution would strip.
+    const upstreamUrl = `${await terminalBaseForWorkspaceId(workspaceId)}${upstreamPath}`;
 
     let resp: Response;
     try {
@@ -339,7 +341,7 @@ export async function POST(
     }
     let token = createTerminalToken(userId);
     const upstreamPath = `/ws-files/${action}`;
-    const upstreamUrl = new URL(upstreamPath, TERMINAL_BASE()).href;
+    const upstreamUrl = `${await terminalBaseForWorkspaceId(workspaceId)}${upstreamPath}`;
 
     const forwardBody = JSON.stringify({
       path,

@@ -7,6 +7,7 @@ import { visualBuildsTotal, visualBuildDurationSeconds } from "@/lib/metrics";
 import { capturePreviewWithChrome } from "./capture";
 import { TerminalNotConfiguredError } from "@/lib/terminal-config";
 import { getTerminalServerUrl } from "@/lib/terminal-url";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 import { buildAssetQuery, createImageGenerationProvider, createStockAssetProvider } from "./providers";
 import { assetInspectionIsValid, DEFAULT_VISUAL_ASSET_ALLOWLIST, inspectAsset, inspectAssetBuffer } from "./security";
 import {
@@ -63,7 +64,7 @@ async function writeWorkspaceFile(input: {
   content: string;
 }) {
   const { token } = createTerminalToken(input.userId, { workspaceId: input.workspaceId });
-  const response = await fetch(`${TERMINAL_BASE()}/ws-files/write`, {
+  const response = await fetch(`${await terminalBaseForWorkspaceId(input.workspaceId)}/ws-files/write`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

@@ -5,7 +5,6 @@ import { ensureWorkspaceAlive, provisionWorkspaceForProject, reprepareWorkspace 
 import { SecretBroker } from "@/lib/terminal-v1/secret-broker";
 import { extractClerkEnvFromSecrets } from "@/lib/preview-clerk-env";
 import { createTerminalToken } from "@/lib/terminal-auth";
-import { requireTerminalBaseUrl } from "@/lib/terminal-config";
 import {
   startPreviewInternal,
   restartPreviewInternal,
@@ -17,7 +16,7 @@ import {
 import { collectPreviewAssetManifest } from "@/lib/projects/preview-asset-manifest";
 import { createPreviewToken } from "@/lib/projects/preview-token";
 import { extractEmbeddedErrorCode, HOST_EXECUTION_DISABLED_CODE, isHostExecutionPermitted } from "@/lib/host-execution-guard";
-import { browserBaseUrlForWorkspaceId } from "@/lib/projects/device-routing";
+import { browserBaseUrlForWorkspaceId, terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 import { studioLog } from "@/lib/studio/logger";
 
 export const runtime = "nodejs";
@@ -106,7 +105,7 @@ export async function GET(
     let terminalToken: string;
     let entryHtml: string | null = null;
     try {
-      terminalBase = requireTerminalBaseUrl();
+      terminalBase = await terminalBaseForWorkspaceId(project.workspaceId);
       const { token } = createTerminalToken(userId, {
         workspaceId: project.workspaceId,
         projectId,
