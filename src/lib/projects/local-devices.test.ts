@@ -168,6 +168,7 @@ vi.mock("@/lib/terminal-internal-client", () => ({
 
 import {
   pairLocalDevice,
+  pairLocalDeviceFromRelayClaim,
   listLocalDevices,
   revokeLocalDevice,
   getActivePairedDevice,
@@ -273,5 +274,48 @@ describe("listLocalDevices", () => {
     const list = await listLocalDevices(USER);
     expect(list).toHaveLength(1);
     expect(list[0].name).toBe("one");
+  });
+});
+
+describe("pairLocalDeviceFromRelayClaim", () => {
+  const relayClaim = {
+    fingerprint: TEST_FINGERPRINT,
+    publicKey: TEST_PUBLIC_KEY,
+    name: "remote-pc",
+    claimedAt: new Date().toISOString(),
+  };
+
+  it("registers a relay device for the claiming user", async () => {
+    const device = await pairLocalDeviceFromRelayClaim(USER, relayClaim);
+    expect(device.userId).toBe(USER);
+    expect(device.transport).toBe("relay");
+    expect(device.fingerprint).toBe(TEST_FINGERPRINT);
+    expect(device.revokedAt).toBeNull();
+    // LAN pairing of the same fingerprint is a different transport —
+    // the relay claim must not be reachable by another user.
+    expect(await getActivePairedDevice(OTHER, device.id)).toBeNull();
+  });
+
+  it("re-claiming the same fingerprint updates, never duplicates", async () => {
+    const a = await pairLocalDeviceFromRelayClaim(USER, relayClaim);
+    const b = await pairLocalDeviceFromRelayClaim(USER, { ...relayClaim, name: "renamed" });
+    expect(b.id).toBe(a.id);
+    expect(b.name).toBe("renamed");
+    expect(store.rows).toHaveLength(1);
+  });
+
+  it("restores a revoked relay device on re-claim", async () => {
+    const a = await pairLocalDeviceFromRelayClaim(USER, relayClaim);
+    await revokeLocalDevice(USER, a.id);
+    const b = await pairLocalDeviceFromRelayClaim(USER, relayClaim);
+    expect(b.id).toBe(a.id);
+    expect(b.revokedAt).toBeNull();
+  });
+
+  it("rejects a claim whose fingerprint is not the public-key hash", async () => {
+    await expect(
+      pairLocalDeviceFromRelayClaim(USER, { ...relayClaim, fingerprint: "f".repeat(64) }),
+    ).rejects.toThrow(/fingerprint does not match/i);
+    expect(store.rows).toHaveLength(0);
   });
 });

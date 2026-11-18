@@ -23,6 +23,7 @@ import { requireTerminalBaseUrl } from "@/lib/terminal-config";
 import { unquoteGitPath } from "./workspace-change-producer";
 import { applyPatchesToContent } from "./apply-patch-content";
 import { redactLocalSecrets } from "@/lib/projects/local-secret-filter";
+import { terminalBaseForWorkspaceId } from "@/lib/projects/device-routing";
 
 // ─── Types ────────────────────────────────────────────────────────
 
@@ -264,6 +265,9 @@ export async function createWorkspaceTransport(
     opts?.operationId,
     localManaged,
     localAiConsented,
+    // Cloud Bridge: relay-paired devices are reached through the relay's
+    // /d/<fingerprint> proxy; LAN devices keep the configured base.
+    await terminalBaseForWorkspaceId(workspaceId),
   );
 
   // Honest reachability: verifyProjectWorkspace() only checks the DB row —
@@ -353,6 +357,8 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
     /** Local Project Bridge: device-bound folder — AI consent + redaction apply. */
     private readonly localManaged: boolean = false,
     private readonly localAiConsented: boolean = false,
+    /** Resolved terminal base — relay /d/<fp> proxy for relay devices. */
+    private readonly baseUrl: string = requireTerminalBaseUrl(),
   ) {}
 
   /** Set by createWorkspaceTransport() from the reachability probe. */
@@ -370,7 +376,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
   async probeReachable(timeoutMs: number): Promise<boolean> {
     try {
       const resp = await fetch(
-        `${terminalBase()}/ws-files?path=${encodeURIComponent(".")}`,
+        `${this.baseUrl}/ws-files?path=${encodeURIComponent(".")}`,
         { headers: this.wsFileHeaders, signal: AbortSignal.timeout(timeoutMs) },
       );
       if (!resp.ok) return false;
@@ -448,7 +454,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
     opName: "writeFile" | "writeBinaryFile",
   ): Promise<{ saved: boolean }> {
     const attempt = (workspaceId: string) =>
-      fetch(`${terminalBase()}/ws-files/write`, {
+      fetch(`${this.baseUrl}/ws-files/write`, {
         method: "POST",
         headers: this.wsFileHeadersFor(workspaceId),
         body: JSON.stringify(body),
@@ -479,7 +485,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
 
   async listFiles(path: string): Promise<{ entries: Array<{ name: string; type: string }> }> {
     const resp = await fetch(
-      `${terminalBase()}/ws-files?path=${encodeURIComponent(path || ".")}`,
+      `${this.baseUrl}/ws-files?path=${encodeURIComponent(path || ".")}`,
       { headers: this.wsFileHeaders, signal: AbortSignal.timeout(FILE_OP_TIMEOUT_MS) },
     );
     if (!resp.ok) {
@@ -502,7 +508,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
     encoding: "utf-8" | "base64",
     opts?: { forInternalEdit?: boolean },
   ): Promise<{ content: string; size: number; sha256?: string }> {
-    const resp = await fetch(`${terminalBase()}/ws-files/read`, {
+    const resp = await fetch(`${this.baseUrl}/ws-files/read`, {
       method: "POST",
       headers: this.wsFileHeaders,
       body: JSON.stringify({ path, encoding }),
@@ -563,7 +569,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
   }
 
   async deleteFile(path: string): Promise<{ deleted: boolean }> {
-    const resp = await fetch(`${terminalBase()}/ws-files/delete`, {
+    const resp = await fetch(`${this.baseUrl}/ws-files/delete`, {
       method: "POST",
       headers: this.wsFileHeaders,
       body: JSON.stringify({ path }),
@@ -577,7 +583,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
   }
 
   async mkdir(path: string): Promise<{ created: boolean }> {
-    const resp = await fetch(`${terminalBase()}/ws-files/mkdir`, {
+    const resp = await fetch(`${this.baseUrl}/ws-files/mkdir`, {
       method: "POST",
       headers: this.wsFileHeaders,
       body: JSON.stringify({ path }),
@@ -591,7 +597,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
   }
 
   async rename(path: string, newPath: string): Promise<{ renamed: boolean }> {
-    const resp = await fetch(`${terminalBase()}/ws-files/rename`, {
+    const resp = await fetch(`${this.baseUrl}/ws-files/rename`, {
       method: "POST",
       headers: this.wsFileHeaders,
       body: JSON.stringify({ path, newPath }),
@@ -609,7 +615,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
   async exec(command: string, timeoutMs = EXEC_TIMEOUT_MS, stdin?: string): Promise<ExecResult> {
     const t0 = Date.now();
     const attempt = (workspaceId: string) =>
-      fetch(`${terminalBase()}/internal/workspace/${workspaceId}/exec`, {
+      fetch(`${this.baseUrl}/internal/workspace/${workspaceId}/exec`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -910,7 +916,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
 
   async startPreview(packageManager?: string): Promise<PreviewStartResult> {
     const resp = await fetch(
-      `${terminalBase()}/internal/workspace/${this.workspaceId}/preview/start`,
+      `${this.baseUrl}/internal/workspace/${this.workspaceId}/preview/start`,
       {
         method: "POST",
         headers: {
@@ -930,7 +936,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
 
   async getPreviewStatus(): Promise<PreviewStatusResult> {
     const resp = await fetch(
-      `${terminalBase()}/internal/workspace/${this.workspaceId}/preview/status?userId=${encodeURIComponent(this.userId)}`,
+      `${this.baseUrl}/internal/workspace/${this.workspaceId}/preview/status?userId=${encodeURIComponent(this.userId)}`,
       {
         headers: { "X-Internal-Service-Key": internalServiceKey() },
         signal: AbortSignal.timeout(10_000),
@@ -945,7 +951,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
 
   async stopPreview(): Promise<PreviewStopResult> {
     const resp = await fetch(
-      `${terminalBase()}/internal/workspace/${this.workspaceId}/preview/stop`,
+      `${this.baseUrl}/internal/workspace/${this.workspaceId}/preview/stop`,
       {
         method: "POST",
         headers: {

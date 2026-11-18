@@ -651,13 +651,22 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
   const steps: string[] = [];
   let runtimeRepairAttempts = 0;
   const maxRuntimeRepairAttempts = options.maxRuntimeRepairAttempts ?? 2;
-  const previewUrlForProject = () => options.isStaticWorkspace
-    ? `/api/preview/${encodeURIComponent(options.projectId)}/`
-    : (options.buildPreviewUrl ??
-      ((workspaceId: string) =>
-        buildPreviewProxyUrl(workspaceId, { userId: options.userId, projectId: options.projectId })))(
-        transport.workspaceId,
-      );
+  const previewUrlForProject = async () => {
+    if (options.isStaticWorkspace) {
+      return `/api/preview/${encodeURIComponent(options.projectId)}/`;
+    }
+    if (options.buildPreviewUrl) {
+      return options.buildPreviewUrl(transport.workspaceId);
+    }
+    // Relay-paired devices are reached through the relay /d/<fp> proxy.
+    const { browserBaseUrlForWorkspaceId } = await import("@/lib/projects/device-routing");
+    const baseOverride = (await browserBaseUrlForWorkspaceId(transport.workspaceId)) ?? undefined;
+    return buildPreviewProxyUrl(
+      transport.workspaceId,
+      { userId: options.userId, projectId: options.projectId },
+      baseOverride,
+    );
+  };
   let staticPreviewError: string | undefined;
   const preparePreview = async (pollIntervalMs: number): Promise<"ready" | "failed" | "timeout"> => {
     if (!options.isStaticWorkspace) {
@@ -797,9 +806,9 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
             emitStep(progress, steps, "Starting live preview...");
             progress.emit({ type: "phase", phase: "preview", step: r.stepsUsed + 1 });
             progress.emit({ type: "preview_start" });
-            void preparePreview(1_000).then((previewStatus) => {
+            void preparePreview(1_000).then(async (previewStatus) => {
               if (previewStatus === "ready") {
-                const previewUrl = previewUrlForProject();
+                const previewUrl = await previewUrlForProject();
                 progress.emit({ type: "preview_result", success: true, previewUrl });
               } else {
                 progress.emit({ type: "preview_result", success: false, error: `Preview did not become ready (status: ${previewStatus})` });
@@ -1232,7 +1241,7 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
       });
     }
 
-    const previewUrl = previewUrlForProject();
+    const previewUrl = await previewUrlForProject();
     progress.emit({ type: "preview_result", success: true, previewUrl });
 
     let qualitySession = agentResult.qualityLoopState

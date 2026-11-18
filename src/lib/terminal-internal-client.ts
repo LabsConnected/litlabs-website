@@ -11,9 +11,28 @@
 
 import { createPreviewToken } from "@/lib/projects/preview-token";
 import { resolveTerminalInternalUrl } from "@/lib/terminal-url";
+import {
+  terminalBaseForProjectId,
+  terminalBaseForWorkspaceId,
+} from "@/lib/projects/device-routing";
 
 const INTERNAL_KEY = () => process.env.TERMINAL_INTERNAL_SERVICE_KEY ?? "";
 const TERMINAL_BASE = () => resolveTerminalInternalUrl().url;
+
+/**
+ * Cloud Bridge: base URL for device-scoped internal calls (identity,
+ * enrollment, discovery). A relay-paired device is reached through the
+ * relay's transparent /d/<fingerprint> proxy; LAN devices use the
+ * configured terminal URL. Headers — including X-Internal-Service-Key —
+ * pass through the proxy verbatim, so end-to-end auth is unchanged.
+ */
+function deviceScopedBase(deviceFingerprint?: string): string {
+  if (deviceFingerprint) {
+    const relay = process.env.BRIDGE_RELAY_URL ?? process.env.BRIDGE_RELAY_PUBLIC_URL ?? "";
+    if (relay) return `${relay.replace(/\/+$/, "")}/d/${deviceFingerprint}`;
+  }
+  return TERMINAL_BASE();
+}
 
 /**
  * The project's previously-recorded workspace, so the terminal server
@@ -84,6 +103,7 @@ export const TERMINAL_TIMEOUTS = {
   sandboxAvailability: 5_000,
 } as const;
 
+
 /**
  * fetch() with a hard timeout. On timeout, throws a descriptive Error
  * naming the operation — never lets the caller hang indefinitely.
@@ -128,7 +148,7 @@ export async function prepareWorkspaceInternal(
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
 
-  const url = `${TERMINAL_BASE()}/internal/workspace/prepare`;
+  const url = `${await terminalBaseForProjectId(body.projectId)}/internal/workspace/prepare`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -180,7 +200,7 @@ export async function setLocalWorkspaceGrantsInternal(
   if (key.length < 32) {
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
-  const url = `${TERMINAL_BASE()}/internal/workspace/${encodeURIComponent(workspaceId)}/local-write-grant`;
+  const url = `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${encodeURIComponent(workspaceId)}/local-write-grant`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -216,7 +236,7 @@ export async function setLocalWorkspaceDeviceAccessInternal(
   if (key.length < 32) {
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
-  const url = `${TERMINAL_BASE()}/internal/workspace/${encodeURIComponent(workspaceId)}/local-device-access`;
+  const url = `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${encodeURIComponent(workspaceId)}/local-device-access`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -249,12 +269,14 @@ export interface LocalDeviceIdentity {
  * unlike the old URL hash it cannot be computed by anyone who merely
  * knows the service URL, and it survives URL/port changes.
  */
-export async function getLocalDeviceIdentityInternal(): Promise<LocalDeviceIdentity> {
+export async function getLocalDeviceIdentityInternal(
+  deviceFingerprint?: string,
+): Promise<LocalDeviceIdentity> {
   const key = INTERNAL_KEY();
   if (key.length < 32) {
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
-  const url = `${TERMINAL_BASE()}/internal/device-identity`;
+  const url = `${deviceScopedBase(deviceFingerprint)}/internal/device-identity`;
   const resp = await fetchWithTimeout(
     url,
     { headers: { "X-Internal-Service-Key": key } },
@@ -277,12 +299,14 @@ export async function getLocalDeviceIdentityInternal(): Promise<LocalDeviceIdent
  * only signs nonces it issued itself, so pairing must fetch a fresh
  * challenge immediately before asking for the signature.
  */
-export async function requestDeviceEnrollmentChallengeInternal(): Promise<string> {
+export async function requestDeviceEnrollmentChallengeInternal(
+  deviceFingerprint?: string,
+): Promise<string> {
   const key = INTERNAL_KEY();
   if (key.length < 32) {
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
-  const url = `${TERMINAL_BASE()}/internal/device-enrollment/challenge`;
+  const url = `${deviceScopedBase(deviceFingerprint)}/internal/device-enrollment/challenge`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -312,12 +336,15 @@ export async function requestDeviceEnrollmentChallengeInternal(): Promise<string
  * the signature against the fetched public key — proof that the device
  * answering is the holder of the keypair the fingerprint commits to.
  */
-export async function signLocalDeviceNonceInternal(nonce: string): Promise<string> {
+export async function signLocalDeviceNonceInternal(
+  nonce: string,
+  deviceFingerprint?: string,
+): Promise<string> {
   const key = INTERNAL_KEY();
   if (key.length < 32) {
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
-  const url = `${TERMINAL_BASE()}/internal/device-identity/sign`;
+  const url = `${deviceScopedBase(deviceFingerprint)}/internal/device-identity/sign`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -361,12 +388,14 @@ export interface LocalDiscoveryResponse {
  * folders inside its authorized roots. Read-only; registration still
  * re-validates every submitted path.
  */
-export async function discoverLocalProjectsInternal(): Promise<LocalDiscoveryResponse> {
+export async function discoverLocalProjectsInternal(
+  deviceFingerprint?: string,
+): Promise<LocalDiscoveryResponse> {
   const key = INTERNAL_KEY();
   if (key.length < 32) {
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
-  const url = `${TERMINAL_BASE()}/internal/local-discovery`;
+  const url = `${deviceScopedBase(deviceFingerprint)}/internal/local-discovery`;
   const resp = await fetchWithTimeout(
     url,
     { method: "GET", headers: { "X-Internal-Service-Key": key } },
@@ -392,7 +421,7 @@ export async function getWorkspaceInternal(
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
 
-  const url = `${TERMINAL_BASE()}/internal/workspace/${encodeURIComponent(workspaceId)}?userId=${encodeURIComponent(userId)}`;
+  const url = `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${encodeURIComponent(workspaceId)}?userId=${encodeURIComponent(userId)}`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -460,7 +489,7 @@ export async function startPreviewInternal(
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
 
-  const url = `${TERMINAL_BASE()}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/start`;
+  const url = `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/start`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -512,7 +541,7 @@ export async function ensurePreviewEnvInternal(
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
 
-  const url = `${TERMINAL_BASE()}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/ensure-env`;
+  const url = `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/ensure-env`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -548,7 +577,7 @@ export async function getPreviewStatusInternal(
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
 
-  const url = `${TERMINAL_BASE()}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/status?userId=${encodeURIComponent(userId)}`;
+  const url = `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/status?userId=${encodeURIComponent(userId)}`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -582,7 +611,7 @@ export async function stopPreviewInternal(
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
 
-  const url = `${TERMINAL_BASE()}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/stop`;
+  const url = `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/stop`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -622,7 +651,7 @@ export async function restartPreviewInternal(
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
 
-  const url = `${TERMINAL_BASE()}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/restart`;
+  const url = `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/restart`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -658,7 +687,7 @@ export async function getPreviewLogsInternal(
     throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
   }
 
-  const url = `${TERMINAL_BASE()}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/logs?userId=${encodeURIComponent(userId)}&lines=${lines}`;
+  const url = `${await terminalBaseForWorkspaceId(workspaceId)}/internal/workspace/${encodeURIComponent(workspaceId)}/preview/logs?userId=${encodeURIComponent(userId)}&lines=${lines}`;
   const resp = await fetchWithTimeout(
     url,
     {
@@ -699,8 +728,12 @@ export interface PreviewProxyScope {
  * environment — the historical global-token behavior is preserved:
  * the terminal accepts both channels during the transition.
  */
-export function buildPreviewProxyUrl(workspaceId: string, scope?: PreviewProxyScope): string {
-  const base = TERMINAL_BASE().replace(/\/+$/, "");
+export function buildPreviewProxyUrl(
+  workspaceId: string,
+  scope?: PreviewProxyScope,
+  baseOverride?: string,
+): string {
+  const base = (baseOverride ?? TERMINAL_BASE()).replace(/\/+$/, "");
   let token = process.env.PREVIEW_ACCESS_TOKEN ?? "";
   if (scope) {
     try {
@@ -724,7 +757,9 @@ export function buildPreviewProxyUrl(workspaceId: string, scope?: PreviewProxySc
   // service. Use the explicit preview host when available so the iframe
   // can actually load the proxied workspace.
   const previewHost = process.env.PREVIEW_PROXY_HOST?.trim();
-  if (previewHost) {
+  // A baseOverride means the workspace lives behind the cloud relay —
+  // the preview must be reached through /d/<fp>, never a direct host.
+  if (previewHost && !baseOverride) {
     return `https://${previewHost}/preview/${encodeURIComponent(workspaceId)}${tokenParam}`;
   }
 

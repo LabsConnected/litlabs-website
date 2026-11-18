@@ -26,9 +26,16 @@ import {
   setLocalWorkspaceDeviceAccessInternal,
   signLocalDeviceNonceInternal,
 } from "@/lib/terminal-internal-client";
+import {
+  getRelayDeviceStatus,
+  isBridgeRelayConfigured,
+  setRelayDeviceAuthz,
+} from "@/lib/bridge-relay-client";
 
 const TABLE = "local_devices";
 const PROJECTS_TABLE = "studio_projects";
+
+export type LocalDeviceTransport = "lan" | "relay";
 
 export interface LocalDevice {
   id: string;
@@ -36,9 +43,12 @@ export interface LocalDevice {
   name: string;
   fingerprint: string;
   publicKey: string | null;
+  transport: LocalDeviceTransport;
   pairedAt: string;
   lastSeenAt: string | null;
   revokedAt: string | null;
+  /** Live relay presence for transport='relay' devices (best-effort). */
+  online?: boolean | null;
 }
 
 interface LocalDeviceRow {
@@ -47,6 +57,7 @@ interface LocalDeviceRow {
   name: string;
   fingerprint: string;
   public_key?: string | null;
+  transport?: string | null;
   paired_at: string;
   last_seen_at: string | null;
   revoked_at: string | null;
@@ -59,6 +70,7 @@ function rowToDevice(row: LocalDeviceRow): LocalDevice {
     name: row.name,
     fingerprint: row.fingerprint,
     publicKey: row.public_key ?? null,
+    transport: row.transport === "relay" ? "relay" : "lan",
     pairedAt: row.paired_at,
     lastSeenAt: row.last_seen_at,
     revokedAt: row.revoked_at,
@@ -162,6 +174,7 @@ export async function pairLocalDevice(
       .update({
         name: deviceName,
         public_key: publicKey,
+        transport: "lan",
         revoked_at: null,
         last_seen_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -175,6 +188,8 @@ export async function pairLocalDevice(
     const device = rowToDevice(data as LocalDeviceRow);
     // Restore access on any workspaces still flagged revoked.
     await pushDeviceAccessToBoundWorkspaces(device.id, userId, false);
+    // A re-pair also lifts any relay-side revocation for this fingerprint.
+    await pushRelayAuthz(device.fingerprint, false);
     return device;
   }
 
@@ -185,6 +200,7 @@ export async function pairLocalDevice(
       name: deviceName,
       fingerprint,
       public_key: publicKey,
+      transport: "lan",
       last_seen_at: new Date().toISOString(),
     })
     .select()
@@ -196,6 +212,23 @@ export async function pairLocalDevice(
   return rowToDevice(data as LocalDeviceRow);
 }
 
+/**
+ * Best-effort relay-side authorization push. The relay refuses new agent
+ * connections for revoked fingerprints and drops live ones; the DB row
+ * remains the source of truth for project-level access.
+ */
+async function pushRelayAuthz(fingerprint: string, revoked: boolean): Promise<void> {
+  if (!isBridgeRelayConfigured()) return;
+  try {
+    await setRelayDeviceAuthz(fingerprint, revoked);
+  } catch (err) {
+    console.warn(
+      `[local-devices] relay authz push failed for ${fingerprint.slice(0, 12)}…:`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
 export async function listLocalDevices(userId: string): Promise<LocalDevice[]> {
   const { data, error } = await supabaseAdmin
     .from(TABLE)
@@ -205,7 +238,20 @@ export async function listLocalDevices(userId: string): Promise<LocalDevice[]> {
   if (error) {
     throw new Error(`Failed to list devices: ${error.message}`);
   }
-  return ((data ?? []) as LocalDeviceRow[]).map(rowToDevice);
+  const devices = ((data ?? []) as LocalDeviceRow[]).map(rowToDevice);
+  // Live presence for relay devices — one status call each, bounded by
+  // the relay client's own timeout; failures degrade to online:null.
+  await Promise.all(
+    devices.map(async (d) => {
+      if (d.transport !== "relay" || d.revokedAt) {
+        d.online = d.transport === "relay" ? false : null;
+        return;
+      }
+      const status = await getRelayDeviceStatus(d.fingerprint);
+      d.online = status ? status.online : false;
+    }),
+  );
+  return devices;
 }
 
 export async function revokeLocalDevice(
@@ -218,7 +264,7 @@ export async function revokeLocalDevice(
     .eq("id", deviceId)
     .eq("user_id", userId)
     .is("revoked_at", null)
-    .select("id")
+    .select("id, fingerprint")
     .maybeSingle();
   if (error) {
     throw new Error(`Failed to revoke device: ${error.message}`);
@@ -227,6 +273,10 @@ export async function revokeLocalDevice(
   // Immediate enforcement: flag every bound workspace descriptor so
   // direct /ws-files calls fail closed now, not at next registration.
   await pushDeviceAccessToBoundWorkspaces(deviceId, userId, true);
+  // And cut the relay path: the relay drops the live agent connection
+  // and refuses reconnects for this fingerprint.
+  const fingerprint = (data as { fingerprint?: string }).fingerprint;
+  if (fingerprint) await pushRelayAuthz(fingerprint, true);
   return true;
 }
 
@@ -252,4 +302,80 @@ export async function getActivePairedDevice(
     throw new Error(`Failed to verify device pairing: ${error.message}`);
   }
   return data ? rowToDevice(data as LocalDeviceRow) : null;
+}
+
+export interface RelayPairingClaim {
+  fingerprint: string;
+  publicKey: string;
+  name: string;
+  claimedAt: string;
+}
+
+/**
+ * Cloud Bridge: register a device that paired through the relay
+ * pairing-code flow. The relay already proved Ed25519 key possession
+ * (it verified the agent's signature over its own nonce); here we only
+ * need internal consistency — fingerprint must be the SHA-256 of the
+ * "litt-local-device:"-prefixed public key — before writing the row.
+ * Ownership is the signed-in user who created the pairing code.
+ */
+export async function pairLocalDeviceFromRelayClaim(
+  userId: string,
+  claim: RelayPairingClaim,
+): Promise<LocalDevice> {
+  const expected = createHash("sha256")
+    .update(`litt-local-device:${claim.publicKey}`)
+    .digest("hex");
+  if (claim.fingerprint !== expected) {
+    throw new Error("Relay claim fingerprint does not match its public key");
+  }
+  const deviceName = (claim.name ?? "").trim() || "remote-device";
+
+  const { data: existing } = await supabaseAdmin
+    .from(TABLE)
+    .select("*")
+    .eq("user_id", userId)
+    .eq("fingerprint", claim.fingerprint)
+    .maybeSingle();
+
+  if (existing) {
+    const { data, error } = await supabaseAdmin
+      .from(TABLE)
+      .update({
+        name: deviceName,
+        public_key: claim.publicKey,
+        transport: "relay",
+        revoked_at: null,
+        last_seen_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", (existing as LocalDeviceRow).id)
+      .select()
+      .single();
+    if (error || !data) {
+      throw new Error(`Failed to re-pair relay device: ${error?.message ?? "unknown"}`);
+    }
+    const device = rowToDevice(data as LocalDeviceRow);
+    await pushDeviceAccessToBoundWorkspaces(device.id, userId, false);
+    await pushRelayAuthz(device.fingerprint, false);
+    return device;
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from(TABLE)
+    .insert({
+      user_id: userId,
+      name: deviceName,
+      fingerprint: claim.fingerprint,
+      public_key: claim.publicKey,
+      transport: "relay",
+      last_seen_at: new Date().toISOString(),
+    })
+    .select()
+    .single();
+  if (error || !data) {
+    throw new Error(`Failed to pair relay device: ${error?.message ?? "unknown"}`);
+  }
+  await pushRelayAuthz(claim.fingerprint, false);
+  return rowToDevice(data as LocalDeviceRow);
 }

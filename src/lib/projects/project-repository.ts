@@ -471,7 +471,10 @@ export async function createGithubProject(
  * or reconcile persists its own URL); non-proxy URLs (e.g. static
  * serve paths) and non-ready rows pass through unchanged.
  */
-export function refreshStoredPreviewUrl(project: CanonicalProject): CanonicalProject {
+export function refreshStoredPreviewUrl(
+  project: CanonicalProject,
+  baseOverride?: string | null,
+): CanonicalProject {
   if (project.runtimeStatus !== "ready" || !project.workspaceId || !project.previewUrl) {
     return project;
   }
@@ -484,11 +487,28 @@ export function refreshStoredPreviewUrl(project: CanonicalProject): CanonicalPro
   if (!pathname.startsWith("/preview/")) return project;
   return {
     ...project,
-    previewUrl: buildPreviewProxyUrl(project.workspaceId, {
-      userId: project.userId,
-      projectId: project.id,
-    }),
+    previewUrl: buildPreviewProxyUrl(
+      project.workspaceId,
+      {
+        userId: project.userId,
+        projectId: project.id,
+      },
+      baseOverride ?? undefined,
+    ),
   };
+}
+
+/**
+ * Cloud Bridge: resolve the browser-facing base for a project's preview
+ * URL — the relay /d/<fingerprint> proxy for relay devices, null for
+ * direct/LAN devices (callers keep the configured terminal URL).
+ */
+export async function previewBaseOverrideForProject(
+  project: CanonicalProject,
+): Promise<string | null> {
+  if (!project.workspaceId) return null;
+  const { browserBaseUrlForWorkspaceId } = await import("@/lib/projects/device-routing");
+  return browserBaseUrlForWorkspaceId(project.workspaceId);
 }
 
 /**
@@ -512,11 +532,12 @@ export async function getProject(
     .maybeSingle();
 
   if (studioRow) {
-    const project = await recoverIfStaleProvisioning(
+    const recovered = await recoverIfStaleProvisioning(
       rowToCanonical(studioRow as StudioProjectRow),
       userId,
     );
-    return refreshStoredPreviewUrl(await reconcileStaleStartingStatus(project));
+    const reconciled = await reconcileStaleStartingStatus(recovered);
+    return refreshStoredPreviewUrl(reconciled, await previewBaseOverrideForProject(reconciled));
   }
 
   // Fall back to legacy table
@@ -576,14 +597,19 @@ export async function reconcileStaleStartingStatus(
     return project;
   }
 
+  const previewBase = await previewBaseOverrideForProject(project);
   const updates = live
     ? live.status === "ready"
       ? {
           runtimeStatus: "ready" as const,
-          previewUrl: buildPreviewProxyUrl(project.workspaceId, {
-            userId: project.userId,
-            projectId: project.id,
-          }),
+          previewUrl: buildPreviewProxyUrl(
+            project.workspaceId,
+            {
+              userId: project.userId,
+              projectId: project.id,
+            },
+            previewBase ?? undefined,
+          ),
           runtimeError: null,
         }
       : live.status === "failed"
@@ -745,9 +771,15 @@ export async function listProjects(userId: string): Promise<ProjectListResult> {
       .map((p) => p.github_repository_id),
   );
 
-  const canonical = (
-    await reconcileListedProjects(studioProjects.map(rowToCanonical), userId)
-  ).map(refreshStoredPreviewUrl);
+  const reconciledList = await reconcileListedProjects(
+    studioProjects.map(rowToCanonical),
+    userId,
+  );
+  const canonical = await Promise.all(
+    reconciledList.map(async (p) =>
+      refreshStoredPreviewUrl(p, await previewBaseOverrideForProject(p)),
+    ),
+  );
   const legacyOnly = legacyProjects
     .filter((p) => !studioGithubRepoIds.has(p.repository_id))
     .map(legacyRowToCanonical);

@@ -724,7 +724,11 @@ export const toolCreatePreview: ToolHandler = async (userId, args) => {
       projectEnv,
     });
 
-    const previewUrl = result.status === "ready" ? buildPreviewProxyUrl(workspaceId, { userId, projectId }) : null;
+    const { browserBaseUrlForWorkspaceId } = await import("@/lib/projects/device-routing");
+    const previewBase = (await browserBaseUrlForWorkspaceId(workspaceId)) ?? undefined;
+    const previewUrl = result.status === "ready"
+      ? buildPreviewProxyUrl(workspaceId, { userId, projectId }, previewBase)
+      : null;
     await updateProjectRuntime(projectId, userId, {
       runtimeStatus: result.status,
       previewUrl,

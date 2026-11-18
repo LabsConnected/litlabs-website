@@ -4,6 +4,7 @@ import { createTerminalToken } from "@/lib/terminal-auth";
 import { resolveTerminalBrowserBaseUrl } from "@/lib/terminal-url";
 import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { getWorkspaceInternal } from "@/lib/terminal-internal-client";
+import { browserBaseUrlForWorkspaceId } from "@/lib/projects/device-routing";
 import { isFeatureEnabled } from "@/config/feature-flags";
 import { isTerminalOwnerUser } from "@/lib/terminal-owner";
 
@@ -112,9 +113,16 @@ export async function GET(request: NextRequest) {
           );
         }
 
+        // Cloud Bridge: a relay-paired device is reached through the
+        // relay's transparent /d/<fingerprint> proxy — the socket.io
+        // upgrade and polling traffic are forwarded to the device with
+        // end-to-end terminal JWT auth unchanged.
+        const relayBase = await browserBaseUrlForWorkspaceId(workspaceId);
+        const effectiveBaseUrl = relayBase ?? baseUrl;
+
         const tokenData = createTerminalToken(userId, { workspaceId, projectId });
         return NextResponse.json(
-          { ...tokenData, baseUrl },
+          { ...tokenData, baseUrl: effectiveBaseUrl },
           { headers: { "Cache-Control": "no-store" } },
         );
       } catch (err) {

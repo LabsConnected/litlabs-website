@@ -288,28 +288,45 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      let localPath: string;
-      try {
-        localPath = resolveAuthorizedLocalPath(rawPath);
-      } catch (pathErr) {
-        if (pathErr instanceof LocalPathError) {
-          const status =
-            pathErr.code === "NO_AUTHORIZED_ROOTS" ? 503 :
-            pathErr.code === "OUTSIDE_AUTHORIZED_ROOTS" ? 403 : 400;
-          return NextResponse.json(
-            { error: pathErr.message, code: pathErr.code },
-            { status },
-          );
-        }
-        throw pathErr;
-      }
-
       const device = await getActivePairedDevice(userId, deviceId);
       if (!device) {
         return NextResponse.json(
           { error: "Device is not paired to this account" },
           { status: 403 },
         );
+      }
+
+      let localPath: string;
+      if (device.transport === "relay") {
+        // Cloud Bridge: the path lives on the REMOTE machine — this
+        // server can neither realpath it nor know its authorized roots.
+        // Shape-check only; the device's own resolveAuthorizedLocalWorkspacePath
+        // is the authoritative gate at prepare time.
+        const candidate = rawPath.trim();
+        const isAbsolute =
+          /^[A-Za-z]:[\\/]/.test(candidate) || candidate.startsWith("\\\\") || candidate.startsWith("/");
+        if (!isAbsolute || candidate.includes("..")) {
+          return NextResponse.json(
+            { error: "Path must be an absolute path without traversal", code: "INVALID_PATH" },
+            { status: 400 },
+          );
+        }
+        localPath = candidate;
+      } else {
+        try {
+          localPath = resolveAuthorizedLocalPath(rawPath);
+        } catch (pathErr) {
+          if (pathErr instanceof LocalPathError) {
+            const status =
+              pathErr.code === "NO_AUTHORIZED_ROOTS" ? 503 :
+              pathErr.code === "OUTSIDE_AUTHORIZED_ROOTS" ? 403 : 400;
+            return NextResponse.json(
+              { error: pathErr.message, code: pathErr.code },
+              { status },
+            );
+          }
+          throw pathErr;
+        }
       }
 
       const project = await createLocalProject({

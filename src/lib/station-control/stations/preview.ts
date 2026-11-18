@@ -207,15 +207,18 @@ async function resolveStaticPreviewUrl(
 }
 
 /** workspaceId → preview URL, or null when the start result lacks one. */
-function previewUrlFrom(startResult: StationResult, ctx: StationExecutionContext): string | null {
+async function previewUrlFrom(startResult: StationResult, ctx: StationExecutionContext): Promise<string | null> {
   const inner = getToolResult(startResult);
   const workspaceId = inner?.workspaceId;
   if (typeof workspaceId !== "string" || !workspaceId) return null;
   // Scope the minted token to the acting user + project when the
   // project is known; without a project the legacy channel applies.
+  // Relay-paired devices are reached through the relay's /d/<fp> proxy.
+  const { browserBaseUrlForWorkspaceId } = await import("@/lib/projects/device-routing");
+  const baseOverride = (await browserBaseUrlForWorkspaceId(workspaceId)) ?? undefined;
   return ctx.projectId
-    ? buildPreviewProxyUrl(workspaceId, { userId: ctx.userId, projectId: ctx.projectId })
-    : buildPreviewProxyUrl(workspaceId);
+    ? buildPreviewProxyUrl(workspaceId, { userId: ctx.userId, projectId: ctx.projectId }, baseOverride)
+    : buildPreviewProxyUrl(workspaceId, undefined, baseOverride);
 }
 
 defineAction({
@@ -232,7 +235,7 @@ defineAction({
     const startError = toolFailureMessage(launched);
     if (startError) return fail(startError, "execution_failed");
     const inner = getToolResult(launched) ?? {};
-    const url = previewUrlFrom(launched, ctx);
+    const url = await previewUrlFrom(launched, ctx);
     return ok({ ...inner, ...(url ? { previewUrl: url } : {}) });
   },
 });
@@ -258,7 +261,7 @@ defineAction({
       );
     }
     const inner = getToolResult(started) ?? {};
-    const url = previewUrlFrom(started, ctx);
+    const url = await previewUrlFrom(started, ctx);
     return ok({
       ...inner,
       ...(url ? { previewUrl: url } : {}),
@@ -296,7 +299,7 @@ async function capturePreview(
     const launched = await previewStartExecute({}, ctx);
     const startError = toolFailureMessage(launched);
     if (startError) return fail(startError, "execution_failed");
-    url = previewUrlFrom(launched, ctx);
+    url = await previewUrlFrom(launched, ctx);
     if (!url) {
       return fail("preview.start did not return a workspaceId — cannot build the preview URL.", "execution_failed");
     }

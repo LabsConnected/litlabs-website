@@ -17,6 +17,7 @@ import {
 import { collectPreviewAssetManifest } from "@/lib/projects/preview-asset-manifest";
 import { createPreviewToken } from "@/lib/projects/preview-token";
 import { extractEmbeddedErrorCode, HOST_EXECUTION_DISABLED_CODE, isHostExecutionPermitted } from "@/lib/host-execution-guard";
+import { browserBaseUrlForWorkspaceId } from "@/lib/projects/device-routing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -264,7 +265,11 @@ export async function GET(
     }
 
     const previewUrl = actuallyReady
-      ? buildPreviewProxyUrl(project.workspaceId, { userId, projectId })
+      ? buildPreviewProxyUrl(
+          project.workspaceId,
+          { userId, projectId },
+          ((await browserBaseUrlForWorkspaceId(project.workspaceId)) ?? undefined),
+        )
       : null;
 
     return NextResponse.json({
@@ -435,7 +440,11 @@ export async function POST(
     }
 
     const previewUrl = result.status === "ready"
-      ? buildPreviewProxyUrl(workspaceId, { userId, projectId })
+      ? buildPreviewProxyUrl(
+          workspaceId,
+          { userId, projectId },
+          ((await browserBaseUrlForWorkspaceId(workspaceId)) ?? undefined),
+        )
       : null;
 
     await updateProjectRuntime(projectId, userId, {

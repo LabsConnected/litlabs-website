@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { getProject } from "@/lib/projects/project-repository";
 import { getPreviewStatusInternal, buildPreviewProxyUrl } from "@/lib/terminal-internal-client";
+import { browserBaseUrlForWorkspaceId } from "@/lib/projects/device-routing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -35,8 +36,10 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       }, { status: 503 });
     }
 
-    // Redirect to the real Railway preview proxy
-    const realUrl = buildPreviewProxyUrl(project.workspaceId, { userId, projectId });
+    // Redirect to the real preview proxy — through the cloud relay for
+    // relay-paired devices, direct otherwise.
+    const baseOverride = (await browserBaseUrlForWorkspaceId(project.workspaceId)) ?? undefined;
+    const realUrl = buildPreviewProxyUrl(project.workspaceId, { userId, projectId }, baseOverride);
     return NextResponse.redirect(realUrl, { status: 302 });
   } catch (err) {
     return NextResponse.json({
