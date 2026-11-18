@@ -42,6 +42,7 @@ import ProjectNameDialog from "@/app/(app)/studio/components/ProjectNameDialog";
 import {
   AlertTriangle,
   FolderKanban,
+  FolderSync,
   GitPullRequest,
   Play,
   Plus,
@@ -66,6 +67,7 @@ import TemplatePicker, {
   type ProjectTemplateCatalogEntry,
 } from "./_components/TemplatePicker";
 import ProjectSkeleton from "./_components/ProjectSkeleton";
+import LocalProjectConnect from "@/app/(app)/studio/components/LocalProjectConnect";
 
 type Project = ProjectCardData;
 
@@ -111,6 +113,7 @@ export default function ProjectsPage() {
   const [confirmTargets, setConfirmTargets] = useState<Project[] | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [localConnectOpen, setLocalConnectOpen] = useState(false);
 
   const fetchProjects = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -341,6 +344,15 @@ export default function ProjectsPage() {
             >
               <GitPullRequest size={16} /> Connect a repository
             </Link>
+            <button
+              type="button"
+              onClick={() => setLocalConnectOpen(true)}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border px-5 py-3 text-sm font-bold"
+              style={{ borderColor: `${T.borderColor}55`, color: T.textColor }}
+              data-testid="connect-local-folder"
+            >
+              <FolderSync size={16} /> Connect local folder
+            </button>
           </div>
         </div>
       </section>
@@ -496,6 +508,7 @@ export default function ProjectsPage() {
                   <>
                     <Link href="/studio" className="inline-flex min-h-11 items-center gap-2 rounded-xl px-4 py-2.5 font-black" style={{ backgroundColor: T.accentColor, color: T.bgColor }}><Sparkles size={15} /> Start a project</Link>
                     <Link href="/studio/github" className="inline-flex min-h-11 items-center gap-2 rounded-xl border px-4 py-2.5 font-bold" style={{ borderColor: `${T.borderColor}55`, color: T.textColor }}><GitPullRequest size={15} /> Connect GitHub</Link>
+                    <button type="button" onClick={() => setLocalConnectOpen(true)} className="inline-flex min-h-11 items-center gap-2 rounded-xl border px-4 py-2.5 font-bold" style={{ borderColor: `${T.borderColor}55`, color: T.textColor }} data-testid="connect-local-folder-empty"><FolderSync size={15} /> Connect local folder</button>
                   </>
                 )}
               </div>
@@ -585,6 +598,17 @@ export default function ProjectsPage() {
         error={createError}
         onCancel={() => { if (!creatingProject) { createSubmissionRef.current = null; setCreateTemplate(null); setCreateDialogOpen(false); } }}
         onSubmit={(name) => { void handleCreateProject(name); }}
+      />
+
+      <LocalProjectConnect
+        open={localConnectOpen}
+        onClose={() => setLocalConnectOpen(false)}
+        onCreated={(newProjectId) => {
+          setLocalConnectOpen(false);
+          setNotice("Local folder connected — it stays on your device and is never copied.");
+          void fetchProjects();
+          router.push(`/studio?project=${encodeURIComponent(newProjectId)}`);
+        }}
       />
     </LiTTAppShell>
   );
