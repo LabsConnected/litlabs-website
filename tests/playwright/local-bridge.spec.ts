@@ -395,3 +395,69 @@ test("device revocation denies access immediately; re-pair restores", async ({ b
   expect(restored.status).toBe(200);
   await ctx.close();
 });
+
+test("first-time onboarding: zero-project user connects a local folder via My Projects", async ({ browser }) => {
+  // A brand-new Clerk user has no projects — the /projects page must offer
+  // the local-folder entry point so the FIRST project can be device-bound.
+  const email = "litt-bridge-c@example.com";
+  const secret = process.env.CLERK_SECRET_KEY;
+  test.skip(!secret, "CLERK_SECRET_KEY not loaded — cannot provision onboarding user");
+
+  // Provision the user if this is the first run (idempotent-ish: a 422/409
+  // means the user already exists and sign-in will still work).
+  await fetch("https://api.clerk.com/v1/users", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      email_address: [email],
+      first_name: "Bridge",
+      last_name: "Onboard",
+      password: "Lpb!Onboard2026",
+    }),
+  }).catch(() => null);
+
+  const stateC = path.join(STATE_DIR, "lpb-user-c.json");
+  await signIn(browser, email, stateC);
+
+  const ctx = await browser.newContext({ baseURL: BASE, storageState: stateC });
+  const page = await ctx.newPage();
+  await page.goto("/projects", { waitUntil: "domcontentloaded", timeout: 60_000 });
+
+  // Zero projects → the empty state offers "Connect local folder".
+  const connectBtn = page.getByTestId("connect-local-folder-empty");
+  await expect(connectBtn).toBeVisible({ timeout: 30_000 });
+  await connectBtn.click();
+
+  const modal = page.getByTestId("local-project-connect");
+  await expect(modal).toBeVisible({ timeout: 15_000 });
+  // Device pairing is automatic — wait for a real device name.
+  await expect(modal.locator("text=Pairing…")).toHaveCount(0, { timeout: 30_000 });
+
+  await page.getByLabel("Project folder path").fill(FIXTURE_APP);
+  await page.getByLabel("Project name").fill("LPB Onboarding Fixture");
+  await modal
+    .locator("label", { hasText: "Allow file edits" })
+    .locator("input[type=checkbox]")
+    .check();
+
+  const [createRes] = await Promise.all([
+    page.waitForResponse(
+      (r) => r.url().includes("/api/studio-projects") && r.request().method() === "POST",
+      { timeout: 30_000 },
+    ),
+    page.getByTestId("local-project-connect-submit").click(),
+  ]);
+  expect(createRes.status()).toBe(201);
+  const created = await createRes.json();
+  expect(created?.project?.sourceType).toBe("local");
+
+  // onCreated routes into Studio with the new project selected.
+  await page.waitForURL(/\/studio\?project=/, { timeout: 30_000 });
+
+  // And it is listed for the new user afterwards.
+  const list = await api(ctx, "GET", `${BASE}/api/studio-projects`);
+  expect(list.status).toBe(200);
+  const names = (list.json?.projects ?? []).map((p: Project) => p.name);
+  expect(names).toContain("LPB Onboarding Fixture");
+  await ctx.close();
+});
