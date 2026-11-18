@@ -206,3 +206,12 @@ git -C C:\LiTT\Canonical-2026 status --porcelain    # canonical untouched
    writable local root during staging.
 6. **Merge/deploy** — NOT requested; branch stays unpushed. Any push, PR,
    merge, or production migration remains a separate explicit approval.
+
+
+## Result — 2026-11-17
+
+Executed against isolated stack (LocalBridge Supabase :56321, Next :3100, terminal :4299).
+Playwright `playwright.local-bridge.config.ts` + `tests/playwright/local-bridge.spec.ts`: **10/10 passed (37.4s)** at commit `21052fe0c`.
+Coverage: pair→discover→register(split grants)→My Projects→files+CAS write(fixture)→preview lifecycle→read-only denies(videochat)→AI consent→reconnect→cross-user isolation→revoke/re-pair.
+Working tree clean at `b79e2fa5b`. See `.devin/WORKTREE-OWNERSHIP.md` for stack/env ownership.
+
