@@ -231,9 +231,11 @@ if (!relayA || !relayB) {
   console.error("usage: staging-validate.ts <pair|verify> <relayA-http> <relayB-http>");
   process.exit(2);
 }
-if (mode === "pair") await pair(relayA, relayB);
-else if (mode === "verify") await verify(relayA, relayB);
-else {
-  console.error(`unknown mode: ${mode}`);
-  process.exit(2);
-}
+void (async () => {
+  if (mode === "pair") await pair(relayA, relayB);
+  else if (mode === "verify") await verify(relayA, relayB);
+  else {
+    console.error(`unknown mode: ${mode}`);
+    process.exit(2);
+  }
+})();
