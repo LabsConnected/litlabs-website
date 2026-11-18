@@ -8,6 +8,8 @@
 --      the device public key so pairing can prove possession via a
 --      server-issued nonce signature.
 
+BEGIN;
+
 alter table public.studio_projects
   add column if not exists local_exec_granted boolean not null default false,
   add column if not exists local_exec_granted_at timestamptz;
@@ -19,3 +21,5 @@ comment on column public.studio_projects.local_exec_granted is
   'Explicit per-project grant for command execution and preview start on a device-bound local folder.';
 comment on column public.local_devices.public_key is
   'Ed25519 public key (SPKI PEM) of the paired terminal-server device identity. Fingerprint = sha256("litt-local-device:" + publicKeyPem).';
+
+COMMIT;

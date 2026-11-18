@@ -72,7 +72,7 @@ describe("applyPatch CAS protection", () => {
   it("sends expectedSha256 of the raw read content on write", async () => {
     const transport = await createWorkspaceTransport("proj_test", "user_test");
     const result = await transport.applyPatch("file.txt", [
-      { search: "line two", replace: "LINE TWO" },
+      { type: "search_replace", search: "line two", replace: "LINE TWO" },
     ]);
     expect(result.applied).toBe(true);
     expect(writeBodies).toHaveLength(1);
@@ -88,15 +88,16 @@ describe("applyPatch CAS protection", () => {
     writeErrorBody = { error: "Revision conflict", code: "REVISION_CONFLICT", currentSha256: "abc" };
     const transport = await createWorkspaceTransport("proj_test", "user_test");
     await expect(
-      transport.applyPatch("file.txt", [{ search: "line two", replace: "X" }]),
+      transport.applyPatch("file.txt", [{ type: "search_replace", search: "line two", replace: "X" }]),
     ).rejects.toThrow(/Revision conflict.*changed while the patch was being applied/i);
   });
 
   it("issues no write when the patch misses", async () => {
     const transport = await createWorkspaceTransport("proj_test", "user_test");
     await expect(
-      transport.applyPatch("file.txt", [{ search: "not present anywhere", replace: "X" }]),
+      transport.applyPatch("file.txt", [{ type: "search_replace", search: "not present anywhere", replace: "X" }]),
     ).rejects.toThrow(/not found/i);
     expect(writeBodies).toHaveLength(0);
   });
 });
+

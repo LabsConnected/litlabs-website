@@ -983,6 +983,21 @@ export class PtySessionManager {
   }
 
   /**
+   * Kill every live session bound to a workspace. Used when a paired
+   * device is revoked: already-open shells must not keep executing on a
+   * device the user has cut off. Returns the number killed.
+   */
+  killByWorkspace(workspaceId: string, reason: string): number {
+    let killed = 0;
+    for (const s of this.snapshot()) {
+      if ((s.workspaceId ?? null) === workspaceId && !s.exited) {
+        if (this.kill(s.sessionId, reason, s.userId)) killed++;
+      }
+    }
+    return killed;
+  }
+
+  /**
    * Total number of active sessions.
    */
   get size(): number {

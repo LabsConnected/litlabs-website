@@ -44,8 +44,9 @@ CREATE TABLE IF NOT EXISTS public.local_devices (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id TEXT NOT NULL,
   name TEXT NOT NULL,
-  -- sha256 of the terminal base URL the pairing was minted against.
-  -- Server-derived; clients cannot pair an arbitrary fingerprint.
+  -- sha256("litt-local-device:" + Ed25519 public key PEM) of the
+  -- terminal-server device identity (added by 20261123000000).
+  -- Server-derived; pairing proves key possession via nonce signature.
   fingerprint TEXT NOT NULL,
   paired_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_seen_at TIMESTAMPTZ,
@@ -57,6 +58,29 @@ CREATE TABLE IF NOT EXISTS public.local_devices (
 
 CREATE INDEX IF NOT EXISTS local_devices_user_id_idx
   ON public.local_devices (user_id);
+
+-- Device binding integrity: a local project's device pointer must
+-- reference a real pairing row. Devices are revoked, never deleted,
+-- so RESTRICT is safe and surfaces accidental deletes loudly.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'studio_projects_local_device_id_fkey'
+      AND conrelid = 'public.studio_projects'::regclass
+  ) THEN
+    ALTER TABLE public.studio_projects
+      ADD CONSTRAINT studio_projects_local_device_id_fkey
+      FOREIGN KEY (local_device_id)
+      REFERENCES public.local_devices (id)
+      ON DELETE RESTRICT;
+  END IF;
+END $$;
+
+-- Bound-workspace revocation push looks projects up by device.
+CREATE INDEX IF NOT EXISTS studio_projects_local_device_id_idx
+  ON public.studio_projects (local_device_id)
+  WHERE local_device_id IS NOT NULL;
 
 ALTER TABLE public.local_devices ENABLE ROW LEVEL SECURITY;
 

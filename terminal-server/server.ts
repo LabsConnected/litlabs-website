@@ -67,7 +67,7 @@ import {
 import { checkExpectedSha256 } from "./workspace/cas";
 import { writeFileAtomic } from "./workspace/atomic-write";
 import { localWorkspaceRootIntact } from "./local-paths";
-import { getDeviceIdentity, signDeviceNonce } from "./device-identity";
+import { consumeEnrollmentNonce, getDeviceIdentity, issueEnrollmentNonce, signDeviceNonce } from "./device-identity";
 import { discoverLocalProjects } from "./local-discovery";
 import { evaluateWorkspaceRoot } from "./workspace/durability";
 import {
@@ -1294,13 +1294,23 @@ app.post("/internal/workspace/:workspaceId/local-write-grant", requireInternalSe
   }
 
   const updated = setWorkspaceWriteEnabled(workspaceId, granted);
+  let killedSessions = 0;
   if (execGranted !== undefined) {
+    const wasExecEnabled = getWorkspace(workspaceId)?.execEnabled === true;
     setWorkspaceExecEnabled(workspaceId, execGranted);
+    // Revoking exec must terminate already-open shells — an established
+    // PTY would otherwise keep executing after the grant is withdrawn.
+    // Only on a true→false transition so unrelated grant syncs never
+    // kill sessions.
+    if (wasExecEnabled && !execGranted) {
+      killedSessions = ptyManager.killByWorkspace(workspaceId, "exec_grant_revoked");
+    }
   }
   res.json({
     workspaceId,
     writeEnabled: updated?.writeEnabled === true,
     execEnabled: getWorkspace(workspaceId)?.execEnabled === true,
+    killedSessions,
   });
 });
 
@@ -1335,9 +1345,17 @@ app.post("/internal/workspace/:workspaceId/local-device-access", requireInternal
   }
 
   const updated = setWorkspaceDeviceAccessRevoked(workspaceId, revoked);
+  // Revocation must also terminate already-open interactive shells —
+  // an established PTY would otherwise keep executing commands on a
+  // device the user has cut off until it idles out.
+  let killedSessions = 0;
+  if (revoked) {
+    killedSessions = ptyManager.killByWorkspace(workspaceId, "device_revoked");
+  }
   res.json({
     workspaceId,
     deviceAccessRevoked: updated?.deviceAccessRevoked === true,
+    killedSessions,
   });
 });
 
@@ -1356,16 +1374,32 @@ app.get("/internal/device-identity", requireInternalServiceAuth, (_req: Authenti
 });
 
 /**
+ * POST /internal/device-enrollment/challenge
+ * Issues a single-use nonce the device is willing to sign. Called by
+ * the Next.js pairing flow immediately before requesting the signature.
+ * The nonce store lives in device-identity.ts (single-use, 2-minute
+ * TTL) so the sign endpoint can never become a general oracle.
+ */
+app.post("/internal/device-enrollment/challenge", requireInternalServiceAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json({ nonce: issueEnrollmentNonce() });
+});
+
+/**
  * POST /internal/device-identity/sign
- * Body: { nonce: string } → { signature: base64 }. The device signs the
- * nonce with its private key; pairing verifies it against the public
- * key, proving the responder holds the keypair the fingerprint commits
- * to. Nonce is capped to keep signatures cheap and unambiguous.
+ * Body: { nonce: string } → { signature: base64 }. Only signs nonces
+ * previously issued by /internal/device-enrollment/challenge, and each
+ * nonce is consumed on use — replayed or self-chosen nonces are
+ * rejected. Pairing verifies the signature against the public key,
+ * proving the responder holds the keypair the fingerprint commits to.
  */
 app.post("/internal/device-identity/sign", requireInternalServiceAuth, (req: AuthenticatedRequest, res: Response) => {
   const nonce = typeof req.body?.nonce === "string" ? req.body.nonce : "";
   if (!nonce || nonce.length > 512) {
     res.status(400).json({ error: "Missing or oversized nonce" });
+    return;
+  }
+  if (!consumeEnrollmentNonce(nonce)) {
+    res.status(403).json({ error: "Nonce was not issued by this device, has expired, or has already been used" });
     return;
   }
   res.json({ signature: signDeviceNonce(WORKSPACE_ROOT, nonce) });
@@ -2183,6 +2217,25 @@ io.use((socket, next) => {
       if (!ws.ready) {
         next(new Error("Workspace not ready"));
         return;
+      }
+      // Local Project Bridge: the interactive PTY is command execution,
+      // so it must honor the same gates as /internal exec — device
+      // revocation, root integrity, and the explicit exec grant. Without
+      // this a valid JWT could open a shell in a revoked or read-only
+      // local folder.
+      if (ws.localManaged === true) {
+        if (!localWorkspaceRootIntact(ws.root)) {
+          next(new Error("Local project folder changed or is no longer inside the authorized roots"));
+          return;
+        }
+        if (ws.deviceAccessRevoked === true) {
+          next(new Error("The device paired to this local project has been revoked"));
+          return;
+        }
+        if (ws.execEnabled !== true) {
+          next(new Error("Command execution has not been granted for this local project"));
+          return;
+        }
       }
       socket.data.workspaceId = ws.workspaceId;
       socket.data.workspaceRoot = ws.root;

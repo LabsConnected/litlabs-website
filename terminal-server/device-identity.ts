@@ -12,7 +12,7 @@
  * nonce and verifies the signature against the advertised public key.
  */
 
-import { createHash, createPrivateKey, generateKeyPairSync, sign as cryptoSign, type KeyObject } from "node:crypto";
+import { createHash, createPrivateKey, generateKeyPairSync, randomBytes, sign as cryptoSign, type KeyObject } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -89,4 +89,40 @@ export function getDeviceIdentity(workspaceRoot: string): DeviceIdentity {
 export function signDeviceNonce(workspaceRoot: string, nonce: string): string {
   const { privateKey } = loadOrCreateKeyPair(workspaceRoot);
   return cryptoSign(null, Buffer.from(nonce, "utf-8"), privateKey).toString("base64");
+}
+
+/**
+ * Device-enrollment nonce store. The device only signs nonces it
+ * issued itself, so a stolen service key alone cannot turn the sign
+ * endpoint into a general signing oracle. Nonces are single-use and
+ * expire after ENROLLMENT_NONCE_TTL_MS.
+ */
+const enrollmentNonces = new Map<string, number>();
+export const ENROLLMENT_NONCE_TTL_MS = 2 * 60 * 1000;
+const ENROLLMENT_NONCE_MAX = 256;
+
+/** Issue a fresh single-use enrollment nonce. */
+export function issueEnrollmentNonce(now: number = Date.now()): string {
+  // Opportunistic sweep so the map cannot grow unboundedly.
+  for (const [n, exp] of enrollmentNonces) {
+    if (exp <= now) enrollmentNonces.delete(n);
+  }
+  if (enrollmentNonces.size >= ENROLLMENT_NONCE_MAX) {
+    enrollmentNonces.clear();
+  }
+  const nonce = randomBytes(24).toString("base64url");
+  enrollmentNonces.set(nonce, now + ENROLLMENT_NONCE_TTL_MS);
+  return nonce;
+}
+
+/**
+ * Consume an enrollment nonce. Returns true exactly once per issued,
+ * unexpired nonce — replayed, self-chosen, and expired nonces all
+ * return false.
+ */
+export function consumeEnrollmentNonce(nonce: string, now: number = Date.now()): boolean {
+  const expiresAt = enrollmentNonces.get(nonce);
+  if (expiresAt === undefined) return false;
+  enrollmentNonces.delete(nonce);
+  return expiresAt > now;
 }

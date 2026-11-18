@@ -3,7 +3,13 @@ import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, verify as cryptoVerify } from "node:crypto";
-import { getDeviceIdentity, signDeviceNonce } from "../device-identity";
+import {
+  consumeEnrollmentNonce,
+  ENROLLMENT_NONCE_TTL_MS,
+  getDeviceIdentity,
+  issueEnrollmentNonce,
+  signDeviceNonce,
+} from "../device-identity";
 
 let dir: string;
 
@@ -67,5 +73,28 @@ describe("device-identity", () => {
     expect(
       cryptoVerify(null, Buffer.from("nonce-b", "utf-8"), identity.publicKeyPem, Buffer.from(sig, "base64")),
     ).toBe(false);
+  });
+});
+
+describe("enrollment nonce store", () => {
+  it("consumes an issued nonce exactly once", () => {
+    const nonce = issueEnrollmentNonce();
+    expect(consumeEnrollmentNonce(nonce)).toBe(true);
+    // Replay of the same nonce must fail — single-use.
+    expect(consumeEnrollmentNonce(nonce)).toBe(false);
+  });
+
+  it("rejects self-chosen nonces the device never issued", () => {
+    expect(consumeEnrollmentNonce("attacker-chosen")).toBe(false);
+    expect(consumeEnrollmentNonce("")).toBe(false);
+  });
+
+  it("rejects expired nonces and issues unique values", () => {
+    const t0 = 1_000_000;
+    const nonce = issueEnrollmentNonce(t0);
+    expect(consumeEnrollmentNonce(nonce, t0 + ENROLLMENT_NONCE_TTL_MS + 1)).toBe(false);
+    const a = issueEnrollmentNonce();
+    const b = issueEnrollmentNonce();
+    expect(a).not.toBe(b);
   });
 });

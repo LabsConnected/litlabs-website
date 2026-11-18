@@ -17,11 +17,12 @@
  * immediately, not just future registrations.
  */
 
-import { createHash, randomBytes, verify as cryptoVerify } from "node:crypto";
+import { createHash, verify as cryptoVerify } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase";
 import { resolveTerminalInternalUrl } from "@/lib/terminal-url";
 import {
   getLocalDeviceIdentityInternal,
+  requestDeviceEnrollmentChallengeInternal,
   setLocalWorkspaceDeviceAccessInternal,
   signLocalDeviceNonceInternal,
 } from "@/lib/terminal-internal-client";
@@ -83,7 +84,10 @@ export function localDeviceDefaultName(): string {
  */
 async function resolveDeviceIdentity(): Promise<{ fingerprint: string; publicKey: string }> {
   const identity = await getLocalDeviceIdentityInternal();
-  const nonce = randomBytes(24).toString("base64url");
+  // The device only signs nonces it issued itself (single-use,
+  // 2-minute TTL), so the challenge must come from the device — a
+  // caller-chosen nonce would be rejected with 403.
+  const nonce = await requestDeviceEnrollmentChallengeInternal();
   const signature = await signLocalDeviceNonceInternal(nonce);
   const ok = cryptoVerify(
     null,

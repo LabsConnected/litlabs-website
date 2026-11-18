@@ -150,13 +150,19 @@ const TEST_FINGERPRINT = createHash("sha256")
   .update(`litt-local-device:${TEST_PUBLIC_KEY}`)
   .digest("hex");
 
+// Mutable stand-ins so individual tests can simulate a wrong key,
+// a bad signature, or a lying fingerprint.
+let mockIdentity: { fingerprint: string; publicKey: string } = {
+  fingerprint: TEST_FINGERPRINT,
+  publicKey: TEST_PUBLIC_KEY,
+};
+let mockSign: (nonce: string) => Promise<string> = async (nonce: string) =>
+  cryptoSign(null, Buffer.from(nonce, "utf-8"), TEST_PRIVATE_KEY).toString("base64");
+
 vi.mock("@/lib/terminal-internal-client", () => ({
-  getLocalDeviceIdentityInternal: async () => ({
-    fingerprint: TEST_FINGERPRINT,
-    publicKey: TEST_PUBLIC_KEY,
-  }),
-  signLocalDeviceNonceInternal: async (nonce: string) =>
-    cryptoSign(null, Buffer.from(nonce, "utf-8"), TEST_PRIVATE_KEY).toString("base64"),
+  getLocalDeviceIdentityInternal: async () => mockIdentity,
+  requestDeviceEnrollmentChallengeInternal: async () => "test-enrollment-nonce",
+  signLocalDeviceNonceInternal: (nonce: string) => mockSign(nonce),
   setLocalWorkspaceDeviceAccessInternal: async () => {},
 }));
 
@@ -173,6 +179,9 @@ const OTHER = "user_xyz";
 beforeEach(() => {
   store.rows = [];
   idSeq = 0;
+  mockIdentity = { fingerprint: TEST_FINGERPRINT, publicKey: TEST_PUBLIC_KEY };
+  mockSign = async (nonce: string) =>
+    cryptoSign(null, Buffer.from(nonce, "utf-8"), TEST_PRIVATE_KEY).toString("base64");
 });
 
 describe("pairLocalDevice", () => {
@@ -200,6 +209,36 @@ describe("pairLocalDevice", () => {
     expect(b.id).toBe(a.id);
     expect(b.revokedAt).toBeNull();
     expect(store.rows).toHaveLength(1);
+  });
+
+  it("rejects a device that cannot prove possession of its keypair", async () => {
+    // A MITM or foreign terminal-server answers identity fetches but
+    // signs with a different key — the signature must not verify.
+    const other = generateKeyPairSync("ed25519", {
+      publicKeyEncoding: { type: "spki", format: "pem" },
+      privateKeyEncoding: { type: "pkcs8", format: "pem" },
+    });
+    mockSign = async (nonce: string) =>
+      cryptoSign(null, Buffer.from(nonce, "utf-8"), other.privateKey).toString("base64");
+    await expect(pairLocalDevice(USER)).rejects.toThrow(/identity proof failed/i);
+    expect(store.rows).toHaveLength(0);
+  });
+
+  it("rejects a fingerprint that is not the hash of the advertised public key", async () => {
+    mockIdentity = {
+      fingerprint: "0".repeat(64),
+      publicKey: TEST_PUBLIC_KEY,
+    };
+    await expect(pairLocalDevice(USER)).rejects.toThrow(/fingerprint does not match/i);
+    expect(store.rows).toHaveLength(0);
+  });
+
+  it("rejects a signature over the wrong nonce", async () => {
+    // Signs a fixed attacker-chosen string instead of the issued nonce.
+    mockSign = async () =>
+      cryptoSign(null, Buffer.from("forged", "utf-8"), TEST_PRIVATE_KEY).toString("base64");
+    await expect(pairLocalDevice(USER)).rejects.toThrow(/identity proof failed/i);
+    expect(store.rows).toHaveLength(0);
   });
 });
 

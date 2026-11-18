@@ -273,6 +273,41 @@ export async function getLocalDeviceIdentityInternal(): Promise<LocalDeviceIdent
 }
 
 /**
+ * Request a single-use enrollment nonce from the device. The device
+ * only signs nonces it issued itself, so pairing must fetch a fresh
+ * challenge immediately before asking for the signature.
+ */
+export async function requestDeviceEnrollmentChallengeInternal(): Promise<string> {
+  const key = INTERNAL_KEY();
+  if (key.length < 32) {
+    throw new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
+  }
+  const url = `${TERMINAL_BASE()}/internal/device-enrollment/challenge`;
+  const resp = await fetchWithTimeout(
+    url,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Service-Key": key,
+      },
+      body: "{}",
+    },
+    TERMINAL_TIMEOUTS.getWorkspace,
+    "POST /internal/device-enrollment/challenge",
+  );
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => "Unknown error");
+    throw new Error(`Device enrollment challenge failed (${resp.status}): ${text}`);
+  }
+  const data = (await resp.json()) as { nonce?: string };
+  if (!data.nonce) {
+    throw new Error("Device enrollment challenge response missing nonce");
+  }
+  return data.nonce;
+}
+
+/**
  * Ask the device to sign a nonce with its private key. Pairing verifies
  * the signature against the fetched public key — proof that the device
  * answering is the holder of the keypair the fingerprint commits to.
