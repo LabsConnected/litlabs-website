@@ -420,6 +420,14 @@ test("first-time onboarding: zero-project user connects a local folder via My Pr
   await signIn(browser, email, stateC);
 
   const ctx = await browser.newContext({ baseURL: BASE, storageState: stateC });
+
+  // The onboarding user persists across runs — clear prior projects so
+  // the empty state (and therefore this test's precondition) holds.
+  const existing = await api(ctx, "GET", `${BASE}/api/studio-projects`);
+  for (const p of (existing.json?.projects ?? []) as Project[]) {
+    await api(ctx, "DELETE", `${BASE}/api/studio-projects/${p.id}`);
+  }
+
   const page = await ctx.newPage();
   await page.goto("/projects", { waitUntil: "domcontentloaded", timeout: 60_000 });
 
