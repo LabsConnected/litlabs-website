@@ -23,14 +23,28 @@
  *   BRIDGE_RELAY_HOST           bind host (default 127.0.0.1; 0.0.0.0 behind TLS proxy in prod)
  *   BRIDGE_RELAY_SERVICE_KEY    shared secret for service-authenticated endpoints (min 32 chars)
  *   BRIDGE_RELAY_PUBLIC_URL     externally reachable base URL advertised to browsers, e.g. https://bridge.example.com
- *   BRIDGE_RELAY_DATABASE_URL   Postgres DSN for durable shared revocation state
- *                               (multi-instance safe). Falls back to
- *                               BRIDGE_RELAY_STATE_FILE (JSON), then memory.
+ *   BRIDGE_RELAY_DATABASE_URL   Postgres DSN for durable shared state
+ *                               (revocations, pairing, presence).
+ *                               REQUIRED for multi-instance deploys;
+ *                               falls back to BRIDGE_RELAY_STATE_FILE
+ *                               (JSON, single instance), then memory.
+ *   BRIDGE_RELAY_INSTANCE_ID    stable id for this instance (default host:port)
+ *   BRIDGE_RELAY_INSTANCE_URL   base URL siblings use to reach this
+ *                               instance for forwarded calls (default
+ *                               http://HOST:PORT — set explicitly when
+ *                               instances are reachable under another
+ *                               address, e.g. http://relay-a:4300)
+ *
+ * Multi-instance routing: live agent sockets are instance-affine, but
+ * revocation/pairing/presence live in the shared store. When a request
+ * arrives for a device connected to a sibling instance, the relay
+ * forwards it over the authenticated service channel (hop-limited) —
+ * no device-aware LB stickiness required.
  */
 
 import http from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { WebSocketServer, WebSocket } from "ws";
+import { WebSocketServer, WebSocket, type RawData } from "ws";
 import { createRelayStore } from "./store";
 import {
   AGENT_WS_PATH,
@@ -51,11 +65,18 @@ import {
 const PORT = Number(process.env.BRIDGE_RELAY_PORT ?? 4300);
 const HOST = process.env.BRIDGE_RELAY_HOST ?? "127.0.0.1";
 const SERVICE_KEY = process.env.BRIDGE_RELAY_SERVICE_KEY ?? "";
+const INSTANCE_ID = process.env.BRIDGE_RELAY_INSTANCE_ID ?? `${HOST}:${PORT}`;
+const INSTANCE_URL = (
+  process.env.BRIDGE_RELAY_INSTANCE_URL ?? `http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}`
+).replace(/\/+$/, "");
 const PAIRING_CODE_TTL_MS = 10 * 60 * 1000;
 const AUTH_TIMEOUT_MS = 15_000;
 const CALL_TIMEOUT_MS = 120_000;
 const CALL_TIMEOUT_MAX_MS = 360_000;
 const HEARTBEAT_INTERVAL_MS = 20_000;
+const PRESENCE_TTL_MS = 45_000;
+const FORWARD_HOP_HEADER = "x-bridge-relay-hop";
+const FORWARD_MAX_HOPS = 2;
 
 interface DeviceConn {
   ws: WebSocket;
@@ -73,18 +94,6 @@ interface PendingAuth {
   timer: NodeJS.Timeout;
 }
 
-interface PairingCode {
-  codeHash: string;
-  expiresAt: number;
-}
-
-interface Claim {
-  fingerprint: string;
-  publicKey: string;
-  name: string;
-  claimedAt: number;
-}
-
 interface PendingCall {
   fingerprint: string;
   resolve: (msg: CallResponseMessage) => void;
@@ -99,8 +108,6 @@ interface PendingStream {
 
 const devices = new Map<string, DeviceConn>();
 const pendingAuth = new Map<WebSocket, PendingAuth>();
-const pairingCodes = new Map<string, PairingCode>(); // key: sha256(code)
-const claims = new Map<string, Claim>(); // key: sha256(code)
 
 /* Revocations are the one piece of relay state that must survive
    restarts AND multi-instance failover — a revoked device reconnecting
@@ -171,9 +178,6 @@ function sweepExpired(): void {
       try { ws.close(4001, "auth timeout"); } catch { /* noop */ }
     }
   }
-  for (const [hash, c] of pairingCodes) {
-    if (c.expiresAt <= now) pairingCodes.delete(hash);
-  }
 }
 setInterval(sweepExpired, 30_000).unref();
 
@@ -230,23 +234,21 @@ function handleAgentConnection(ws: WebSocket, req: http.IncomingMessage): void {
       // single-use and expire; an invalid code does NOT block auth —
       // the device is still cryptographically proven, it just won't be
       // claimable (Studio pairing flow requires the code path anyway).
-      let claimRecorded = false;
+      // The consume is atomic in the shared store, so the same code
+      // cannot be claimed twice even across instances.
       const codeParam = authMsg.pairingCode ?? pairingCode;
       if (codeParam) {
-        const hash = hashCode(codeParam);
-        const pc = pairingCodes.get(hash);
-        if (pc && pc.expiresAt > Date.now()) {
-          pairingCodes.delete(hash);
-          claims.set(hash, {
-            fingerprint,
-            publicKey: authMsg.publicKey,
-            name,
-            claimedAt: Date.now(),
-          });
-          claimRecorded = true;
+        try {
+          await stateStore.consumePairingCode(
+            hashCode(codeParam),
+            { fingerprint, publicKey: authMsg.publicKey, name },
+            Date.now(),
+          );
+        } catch {
+          // Store hiccup must not block a proven device — it simply
+          // won't be claimable via Studio.
         }
       }
-      void claimRecorded;
 
       if (await isRevokedSafe(fingerprint)) {
         send(ws, { type: "auth-error", error: "DEVICE_REVOKED" });
@@ -270,6 +272,12 @@ function handleAgentConnection(ws: WebSocket, req: http.IncomingMessage): void {
         isAlive: true,
       };
       devices.set(fingerprint, conn);
+      // Publish ownership so sibling instances can forward calls for
+      // this device. Best-effort: presence loss degrades to
+      // DEVICE_OFFLINE on other instances, never to misrouting.
+      void stateStore
+        .registerPresence(fingerprint, INSTANCE_ID, INSTANCE_URL, Date.now())
+        .catch(() => {});
       send(ws, { type: "ready", fingerprint, name });
       return;
     }
@@ -339,6 +347,9 @@ function handleAgentConnection(ws: WebSocket, req: http.IncomingMessage): void {
       }
     }
     if (closedFingerprint) {
+      // Scoped to THIS instance — if the device reconnected elsewhere,
+      // its new owner's presence row must survive our cleanup.
+      void stateStore.clearPresence(closedFingerprint, INSTANCE_ID).catch(() => {});
       // Fail calls and streams bound to the dropped device so callers
       // get DEVICE_OFFLINE instead of hanging until timeout.
       const offline = Object.assign(new Error("DEVICE_OFFLINE"), { code: "DEVICE_OFFLINE" });
@@ -415,6 +426,156 @@ function deviceOnline(fingerprint: string): boolean {
   return !!d && d.ws.readyState === WebSocket.OPEN;
 }
 
+/* ---------------- inter-instance forwarding ----------------
+   Live agent sockets are instance-affine, but the presence directory
+   in the shared store tells every instance which sibling owns a
+   device. Requests for a remote device are forwarded over the
+   service-authenticated channel — the receiving instance re-checks
+   revocation and routes to its local socket. Hop-limited so stale
+   presence can never loop. */
+
+function requestHops(req: http.IncomingMessage): number {
+  const raw = req.headers[FORWARD_HOP_HEADER];
+  const n = Number(Array.isArray(raw) ? raw[0] : raw);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+async function resolveForwardTarget(
+  fingerprint: string,
+  hops: number,
+): Promise<{ instanceUrl: string } | null> {
+  if (!stateStore.clustered || hops >= FORWARD_MAX_HOPS) return null;
+  if (deviceOnline(fingerprint)) return null; // local socket wins
+  try {
+    const owner = await stateStore.findOwner(fingerprint, PRESENCE_TTL_MS, Date.now());
+    if (!owner || owner.instanceId === INSTANCE_ID) return null;
+    return { instanceUrl: owner.instanceUrl };
+  } catch {
+    return null; // presence lookup failure → DEVICE_OFFLINE, fail safe
+  }
+}
+
+/** Forward a service-authenticated /call envelope to the owning instance. */
+async function forwardCall(
+  target: { instanceUrl: string },
+  fingerprint: string,
+  hops: number,
+  rawBody: Buffer,
+): Promise<{ status: number; body: Buffer } | null> {
+  try {
+    const res = await fetch(`${target.instanceUrl}/call/${fingerprint}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${SERVICE_KEY}`,
+        "content-type": "application/json",
+        [FORWARD_HOP_HEADER]: String(hops + 1),
+      },
+      body: new Uint8Array(rawBody),
+    });
+    return { status: res.status, body: Buffer.from(await res.arrayBuffer()) };
+  } catch {
+    return null;
+  }
+}
+
+/** Forward a raw /d/ HTTP request to the owning instance (end-to-end
+ *  terminal JWT auth is preserved — headers pass through untouched). */
+function forwardDeviceHttp(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  target: { instanceUrl: string },
+  hops: number,
+  fingerprint: string,
+  termPath: string,
+): void {
+  const up = http.request(
+    `${target.instanceUrl}/d/${fingerprint}${termPath}`,
+    {
+      method: req.method,
+      headers: {
+        ...req.headers,
+        host: new URL(target.instanceUrl).host,
+        [FORWARD_HOP_HEADER]: String(hops + 1),
+      },
+    },
+    (upRes) => {
+      const headers: Record<string, string> = {};
+      for (const [k, v] of Object.entries(upRes.headers)) {
+        if (typeof v === "string" && !HOP_BY_HOP.has(k.toLowerCase())) headers[k] = v;
+      }
+      res.writeHead(upRes.statusCode ?? 502, headers);
+      upRes.pipe(res);
+    },
+  );
+  up.on("error", () => {
+    if (!res.headersSent) json(res, 503, { error: "DEVICE_OFFLINE", code: "DEVICE_OFFLINE" });
+    else res.destroy();
+  });
+  req.pipe(up);
+}
+
+/** Forward a /d/ WebSocket stream to the owning instance. The client
+ *  socket is upgraded locally first (proper WS framing), then bridged
+ *  message-for-message to an upstream WS on the owner instance. */
+function bridgeDeviceWs(
+  client: WebSocket,
+  target: { instanceUrl: string },
+  hops: number,
+  fingerprint: string,
+  termPath: string,
+  reqHeaders: http.IncomingHttpHeaders,
+): void {
+  const u = new URL(target.instanceUrl);
+  const wsScheme = u.protocol === "https:" ? "wss:" : "ws:";
+  const wsUrl = `${wsScheme}//${u.host}/d/${fingerprint}${termPath}`;
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(reqHeaders)) {
+    const lk = k.toLowerCase();
+    // The upstream WS client generates its own handshake headers —
+    // forwarding the client's sec-websocket-* values corrupts it.
+    if (lk.startsWith("sec-websocket-") || HOP_BY_HOP.has(lk)) continue;
+    if (typeof v === "string") headers[k] = v;
+  }
+  headers[FORWARD_HOP_HEADER] = String(hops + 1);
+  const up = new WebSocket(wsUrl, { headers });
+
+  // Client frames may arrive while the upstream handshake is still in
+  // flight — buffer them and flush on open so nothing is lost.
+  const pending: { data: RawData; isBinary: boolean }[] = [];
+  let upstreamOpen = false;
+  client.on("message", (data, isBinary) => {
+    if (upstreamOpen && up.readyState === WebSocket.OPEN) {
+      up.send(data, { binary: isBinary });
+    } else {
+      pending.push({ data, isBinary });
+    }
+  });
+
+  const closeBoth = () => {
+    try { client.close(); } catch { /* noop */ }
+    try { up.close(); } catch { /* noop */ }
+  };
+  up.on("open", () => {
+    upstreamOpen = true;
+    for (const m of pending.splice(0)) up.send(m.data, { binary: m.isBinary });
+    up.on("message", (data, isBinary) => {
+      if (client.readyState === WebSocket.OPEN) client.send(data, { binary: isBinary });
+    });
+    client.on("close", () => up.close());
+    client.on("error", () => up.close());
+    up.on("close", () => client.close());
+    up.on("error", () => client.close());
+  });
+  up.on("unexpected-response", (_req, res) => {
+    res.resume();
+    try { client.close(1011, "DEVICE_OFFLINE"); } catch { /* noop */ }
+  });
+  up.on("error", () => {
+    try { client.close(1011, "relay forwarding failed"); } catch { /* noop */ }
+  });
+  client.on("close", closeBoth);
+}
+
 /* ---------------- HTTP server ---------------- */
 
 const server = http.createServer(async (req, res) => {
@@ -436,7 +597,12 @@ const server = http.createServer(async (req, res) => {
       if (await isRevokedSafe(fingerprint)) {
         return json(res, 403, { error: "DEVICE_REVOKED", code: "DEVICE_REVOKED" });
       }
+      const hops = requestHops(req);
       if (!deviceOnline(fingerprint)) {
+        const target = await resolveForwardTarget(fingerprint, hops);
+        if (target) {
+          return forwardDeviceHttp(req, res, target, hops, fingerprint, termPath);
+        }
         return json(res, 503, { error: "DEVICE_OFFLINE", code: "DEVICE_OFFLINE" });
       }
       const headers: Record<string, string> = {};
@@ -464,23 +630,29 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && path === "/pairing-codes") {
       const code = generatePairingCode();
       const hash = hashCode(code);
-      const expiresAt = Date.now() + PAIRING_CODE_TTL_MS;
-      pairingCodes.set(hash, { codeHash: hash, expiresAt });
-      return json(res, 200, { code, expiresAt: new Date(expiresAt).toISOString() });
+      const expiresAtMs = Date.now() + PAIRING_CODE_TTL_MS;
+      try {
+        await stateStore.createPairingCode(hash, expiresAtMs);
+      } catch {
+        return json(res, 503, { error: "pairing store unavailable", code: "STORE_UNAVAILABLE" });
+      }
+      return json(res, 200, { code, expiresAt: new Date(expiresAtMs).toISOString() });
     }
 
     const claimMatch = path.match(/^\/claims\/([A-Za-z0-9]+)$/);
     if (req.method === "GET" && claimMatch) {
       const hash = hashCode(claimMatch[1]);
-      const claim = claims.get(hash);
+      let claim;
+      try {
+        claim = await stateStore.takeClaim(hash);
+      } catch {
+        return json(res, 503, { error: "claim store unavailable", code: "STORE_UNAVAILABLE" });
+      }
       if (!claim) {
         // Still pending or expired/consumed — indistinguishable to the
         // caller; Studio polls until claimed or gives up.
         return json(res, 404, { error: "no claim" });
       }
-      // Single-read: the first successful poll consumes the claim so a
-      // second Studio session can never re-register the same device.
-      claims.delete(hash);
       return json(res, 200, {
         status: "claimed",
         fingerprint: claim.fingerprint,
@@ -515,6 +687,10 @@ const server = http.createServer(async (req, res) => {
           try { d.ws.close(4003, "device revoked"); } catch { /* noop */ }
           devices.delete(body.fingerprint);
         }
+        // Drop presence on EVERY instance so status reports offline
+        // cluster-wide. The owning instance also kills the socket on
+        // its next heartbeat revocation check (~20s).
+        await stateStore.clearPresence(body.fingerprint).catch(() => {});
       }
       return json(res, 200, { ok: true, revoked: body.revoked });
     }
@@ -523,13 +699,27 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && statusMatch) {
       const fp = statusMatch[1];
       const d = devices.get(fp);
+      // Online = local socket OR a fresh presence registration on a
+      // sibling instance (the device is reachable via forwarding).
+      let online = deviceOnline(fp);
+      let remoteOwner = false;
+      if (!online && stateStore.clustered) {
+        try {
+          const owner = await stateStore.findOwner(fp, PRESENCE_TTL_MS, Date.now());
+          remoteOwner = !!owner && owner.instanceId !== INSTANCE_ID;
+          online = remoteOwner;
+        } catch {
+          online = false;
+        }
+      }
       return json(res, 200, {
         fingerprint: fp,
-        online: deviceOnline(fp),
+        online,
         revoked: await isRevokedSafe(fp),
         name: d?.name ?? null,
         lastSeen: d ? new Date(d.lastSeen).toISOString() : null,
         connectedAt: d ? new Date(d.connectedAt).toISOString() : null,
+        instance: d ? INSTANCE_ID : remoteOwner ? "remote" : null,
       });
     }
 
@@ -548,11 +738,28 @@ const server = http.createServer(async (req, res) => {
       if (await isRevokedSafe(fingerprint)) {
         return json(res, 403, { error: "DEVICE_REVOKED", code: "DEVICE_REVOKED" });
       }
+      const hops = requestHops(req);
+      // Local socket first; otherwise forward to the instance that owns
+      // the device (presence directory). The owner re-validates the
+      // service key and re-checks revocation.
+      if (!deviceOnline(fingerprint)) {
+        const target = await resolveForwardTarget(fingerprint, hops);
+        if (target) {
+          const forwarded = await forwardCall(
+            target, fingerprint, hops, Buffer.from(JSON.stringify(body)),
+          );
+          if (forwarded) {
+            return json(res, forwarded.status, JSON.parse(forwarded.body.toString("utf-8") || "{}"));
+          }
+          return json(res, 503, { error: "DEVICE_OFFLINE", code: "DEVICE_OFFLINE" });
+        }
+        return json(res, 503, { error: "DEVICE_OFFLINE", code: "DEVICE_OFFLINE" });
+      }
       try {
         const out = await callDevice(
           fingerprint,
-          body.method,
-          body.path,
+          body.method ?? "",
+          body.path ?? "",
           body.headers ?? {},
           body.body ? Buffer.from(body.body, "base64") : undefined,
           body.timeoutMs ?? CALL_TIMEOUT_MS,
@@ -595,14 +802,25 @@ server.on("upgrade", (req, socket, head) => {
     const fingerprint = rest.slice(0, slash);
     // Revocation is checked against the durable store on every upgrade —
     // a device revoked on another relay instance is still refused here.
-    void isRevokedSafe(fingerprint).then((revoked) => {
+    void isRevokedSafe(fingerprint).then(async (revoked) => {
       if (revoked) {
         socket.write("HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{\"error\":\"DEVICE_REVOKED\"}");
         socket.destroy();
         return;
       }
+      const hops = requestHops(req);
       const device = devices.get(fingerprint);
       if (!device || device.ws.readyState !== WebSocket.OPEN) {
+        // Device may live on a sibling instance — upgrade locally, then
+        // bridge to the owner over the service channel.
+        const target = await resolveForwardTarget(fingerprint, hops);
+        if (target) {
+          const termPath = `/${rest.slice(slash + 1)}${url.search}`;
+          wss.handleUpgrade(req, socket, head, (clientWs) =>
+            bridgeDeviceWs(clientWs, target, hops, fingerprint, termPath, req.headers),
+          );
+          return;
+        }
         socket.write("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n\r\n{\"error\":\"DEVICE_OFFLINE\"}");
         socket.destroy();
         return;
@@ -641,9 +859,21 @@ server.on("upgrade", (req, socket, head) => {
   socket.destroy();
 });
 
-// Heartbeat: ping devices, terminate silent sockets.
+// Heartbeat: ping devices, terminate silent sockets, refresh shared
+// presence, and enforce revocations written by ANY instance — a device
+// revoked via a sibling is killed here within one interval.
 setInterval(() => {
+  const now = Date.now();
   for (const d of devices.values()) {
+    void (async () => {
+      if (await isRevokedSafe(d.fingerprint)) {
+        devices.delete(d.fingerprint);
+        void stateStore.clearPresence(d.fingerprint).catch(() => {});
+        try { d.ws.close(4003, "device revoked"); } catch { /* noop */ }
+        return;
+      }
+      void stateStore.heartbeatPresence(d.fingerprint, INSTANCE_ID, now).catch(() => {});
+    })();
     if (!d.isAlive) {
       try { d.ws.terminate(); } catch { /* noop */ }
       devices.delete(d.fingerprint);
@@ -661,4 +891,4 @@ server.listen(PORT, HOST, () => {
   }
 });
 
-export { server, devices, pairingCodes, claims, stateStore, callDevice, deviceOnline };
+export { server, devices, stateStore, callDevice, deviceOnline };

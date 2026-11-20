@@ -29,7 +29,7 @@ const nextConfig: NextConfig = {
   // ============================================
 
   // Allow local browser previews and proxy origins in dev
-  allowedDevOrigins: ["127.0.0.1", "localhost", "192.168.0.77"],
+  allowedDevOrigins: ["127.0.0.1", "localhost", "192.168.0.77", "litreeceo.tail04f279.ts.net"],
 
   // Avoid Windows EPERM errors during .next cleanup
   cleanDistDir: false,

@@ -66,7 +66,12 @@ interface AgentOutcome {
   ws: WebSocket;
 }
 
-function tryAgentAuth(relayHttp: string, pairingCode?: string, holdOpen = false): Promise<AgentOutcome> {
+function tryAgentAuth(
+  relayHttp: string,
+  pairingCode?: string,
+  holdOpen = false,
+  echoDevice = false,
+): Promise<AgentOutcome> {
   const identity = getDeviceIdentity(KEY_ROOT);
   const fingerprint = fingerprintForPublicKey(identity.publicKeyPem);
   const wsUrl = new URL(relayHttp.replace(/^http/, "ws"));
@@ -107,6 +112,27 @@ function tryAgentAuth(relayHttp: string, pairingCode?: string, holdOpen = false)
         finish("ready");
       } else if (msg.type === "auth-error") {
         finish("auth-error", String(msg.error ?? "unknown"));
+      } else if (echoDevice && holdOpen) {
+        // Minimal device responder: answers /call envelopes and echoes
+        // /d/ WS stream frames so forwarding can be verified end-to-end.
+        const m = msg as Record<string, unknown>;
+        if (m.type === "call") {
+          ws.send(
+            JSON.stringify({
+              type: "call-res",
+              id: m.id,
+              status: 200,
+              headers: { "content-type": "application/json" },
+              body: Buffer.from(JSON.stringify({ echo: true, path: m.path })).toString("base64"),
+            }),
+          );
+        } else if (m.type === "stream-open") {
+          ws.send(JSON.stringify({ type: "stream-opened", id: m.id }));
+        } else if (m.type === "stream-data") {
+          ws.send(JSON.stringify({ type: "stream-data", id: m.id, data: m.data }));
+        } else if (m.type === "stream-end") {
+          ws.send(JSON.stringify({ type: "stream-end", id: m.id }));
+        }
       }
     });
     ws.on("close", () => finish("closed"));
@@ -220,6 +246,110 @@ async function verify(relayA: string, relayB: string) {
   report();
 }
 
+function wsConnect(relayHttp: string, devicePath: string): Promise<WebSocket> {
+  const wsUrl = new URL(relayHttp.replace(/^http/, "ws"));
+  wsUrl.pathname = devicePath;
+  const ws = new WebSocket(wsUrl.toString());
+  return new Promise((resolve, reject) => {
+    ws.on("open", () => resolve(ws));
+    ws.on("error", reject);
+  });
+}
+
+async function cluster(relayA: string, relayB: string) {
+  // Ensure the shared test device starts un-revoked.
+  const fp = fingerprintForPublicKey(getDeviceIdentity(KEY_ROOT).publicKeyPem);
+  await api(relayA, "POST", "/device-authz", { fingerprint: fp, revoked: false });
+
+  // 1. Pair + connect an echo-device agent to instance A only.
+  const pc = await api(relayA, "POST", "/pairing-codes");
+  check("cluster: pairing code on A", pc.status === 200);
+  const agent = await tryAgentAuth(relayA, String(pc.json.code), true, true);
+  check("cluster: agent auth on A", agent.outcome === "ready", `fp=${agent.fingerprint.slice(0, 12)}`);
+
+  // 2. Presence propagates: B must report the device online.
+  check("cluster: device online on B via presence", await waitOnline(relayB, fp, true));
+  check("cluster: device still online on A", await waitOnline(relayA, fp, true));
+
+  // 3. /call issued to B must be forwarded to A and answered.
+  const callB = await api(relayB, "POST", `/call/${fp}`, {
+    method: "GET",
+    path: "/cluster-probe",
+    headers: {},
+  });
+  const callBody = callB.json.body ? JSON.parse(Buffer.from(String(callB.json.body), "base64").toString()) : {};
+  check(
+    "cluster: /call on B forwarded to A",
+    callB.status === 200 && callB.json.status === 200 && callBody.echo === true && callBody.path === "/cluster-probe",
+    `status=${callB.status}/${callB.json.status} body=${JSON.stringify(callBody).slice(0, 80)}`,
+  );
+
+  // 4. /d/ HTTP issued to B must be forwarded to A.
+  const dRes = await fetch(`${relayB}/d/${fp}/cluster-http`, { method: "GET" });
+  const dJson = (await dRes.json().catch(() => ({}))) as Record<string, unknown>;
+  check(
+    "cluster: /d/ HTTP on B forwarded to A",
+    dRes.status === 200 && dJson.echo === true,
+    `status=${dRes.status} body=${JSON.stringify(dJson).slice(0, 80)}`,
+  );
+
+  // 5. /d/ WS upgrade issued to B must bridge through to A's device.
+  //    The relay only forwards stream frames — the client must send
+  //    first; the echo device reflects them back.
+  try {
+    const dws = await wsConnect(relayB, `/d/${fp}/cluster-ws`);
+    dws.send("cluster-hello");
+    const reply = await new Promise<unknown>((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error("no echo")), 10_000);
+      dws.on("message", (d) => { clearTimeout(t); resolve(d); });
+      dws.on("close", () => { clearTimeout(t); reject(new Error("ws closed")); });
+      dws.on("error", (e) => { clearTimeout(t); reject(e); });
+    });
+    const replyText = Buffer.isBuffer(reply) ? reply.toString() : String(reply);
+    check("cluster: /d/ WS on B bridged to A", replyText === "cluster-hello", `reply=${replyText.slice(0, 40)}`);
+    dws.close();
+  } catch (e) {
+    check("cluster: /d/ WS on B bridged to A", false, String(e));
+  }
+
+  // 6. Revoke via B — every surface must deny, and A must kill the socket.
+  const rz = await api(relayB, "POST", "/device-authz", { fingerprint: fp, revoked: true });
+  check("cluster: revoke via B accepted", rz.status === 200);
+  const callA = await api(relayA, "POST", `/call/${fp}`, { method: "GET", path: "/x" });
+  check("cluster: /call denied on A after B revoke", callA.status === 403 && callA.json.code === "DEVICE_REVOKED");
+  const callB2 = await api(relayB, "POST", `/call/${fp}`, { method: "GET", path: "/x" });
+  check("cluster: /call denied on B after revoke", callB2.status === 403);
+  const socketKilled = await new Promise<boolean>((resolve) => {
+    if (agent.ws.readyState === WebSocket.CLOSED) return resolve(true);
+    const t = setTimeout(() => resolve(agent.ws.readyState === WebSocket.CLOSED), 35_000);
+    agent.ws.on("close", () => { clearTimeout(t); resolve(true); });
+  });
+  check("cluster: owner instance killed socket after remote revoke", socketKilled);
+  // Offline status is only truthful once the owner's socket is gone —
+  // the heartbeat revocation check runs on a 20s interval.
+  check(
+    "cluster: status offline on both",
+    (await waitOnline(relayA, fp, false, 80)) && (await waitOnline(relayB, fp, false, 20)),
+  );
+
+  // 7. Un-revoke via A, reconnect to B — forwarding target moves with the agent.
+  await api(relayA, "POST", "/device-authz", { fingerprint: fp, revoked: false });
+  const agent2 = await tryAgentAuth(relayB, undefined, true, true);
+  check("cluster: agent re-authed on B", agent2.outcome === "ready", `outcome=${agent2.outcome}`);
+  await new Promise((r) => setTimeout(r, 1500)); // presence register is async
+  const callA2 = await api(relayA, "POST", `/call/${fp}`, { method: "GET", path: "/after-move" });
+  const callBody2 = callA2.json.body ? JSON.parse(Buffer.from(String(callA2.json.body), "base64").toString()) : {};
+  check(
+    "cluster: /call on A forwarded to B after agent moved",
+    callA2.status === 200 && callBody2.echo === true && callBody2.path === "/after-move",
+    `status=${callA2.status} body=${JSON.stringify(callBody2).slice(0, 80)}`,
+  );
+  agent2.ws.close();
+  agent.ws.close();
+
+  report();
+}
+
 function report() {
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
@@ -234,6 +364,7 @@ if (!relayA || !relayB) {
 void (async () => {
   if (mode === "pair") await pair(relayA, relayB);
   else if (mode === "verify") await verify(relayA, relayB);
+  else if (mode === "cluster") await cluster(relayA, relayB);
   else {
     console.error(`unknown mode: ${mode}`);
     process.exit(2);
