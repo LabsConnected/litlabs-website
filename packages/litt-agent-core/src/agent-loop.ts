@@ -891,12 +891,16 @@ export function validateToolCallArgs(
     }
   }
 
-  // Check string arguments are not placeholders.
+  // Check string arguments are not placeholders. Search-pattern args are
+  // exempt: "TODO"/"FIXME"/"XXX" are placeholder VOCABULARY but also the
+  // most common real search queries a coding agent runs — rejecting them
+  // made `project.search {"query":"TODO"}` impossible.
+  const SEARCH_PATTERN_ARGS = new Set(["query", "pattern", "regex", "search"]);
   for (const [key, val] of Object.entries(inputs)) {
     if (typeof val === "string") {
       const trimmed = val.trim();
       // Placeholder template like URL_OF_DOCUMENTATION, FILE_PATH, etc.
-      if (isPlaceholderValue(trimmed)) {
+      if (!SEARCH_PATTERN_ARGS.has(key) && isPlaceholderValue(trimmed)) {
         return `Argument "${key}" is an unresolved placeholder: "${trimmed}". Provide a real value.`;
       }
       // Angle-bracket template like <path>, <command>
@@ -1200,6 +1204,15 @@ export function sanitizePriorMessages(
 export const PROJECT_EVIDENCE_TOOL_ID = "project.status";
 
 /**
+ * Hard bound on identical INVALID tool calls (same tool + same args +
+ * same validation error). At this count the loop stops the run as
+ * "failed" instead of spending every remaining round on a signature the
+ * model demonstrably cannot fix. Distinct calls and calls that fail for
+ * DIFFERENT reasons are not counted — only exact repeats.
+ */
+export const MAX_IDENTICAL_INVALID_CALLS = 3;
+
+/**
  * Run the agent loop.
  *
  * The loop calls the model, parses tool calls, dispatches them through
@@ -1218,6 +1231,15 @@ export async function runAgentLoop(
    *  retrying this exact call" signal instead of silently burning the
    *  round limit on one broken signature. */
   const invalidCallCounts = new Map<string, number>();
+  /** Signature → count of identical FAILED executions (same tool, same
+   *  inputs, same failure message). A model retrying a deterministically
+   *  failing call is in the same kind of loop as one retrying an invalid
+   *  call — both are hard-stopped at MAX_IDENTICAL_INVALID_CALLS. */
+  const failedCallCounts = new Map<string, number>();
+  /** Set when one repeated-bad-call signature reaches the hard-stop
+   *  bound — the loop terminates "failed" instead of burning every
+   *  remaining round on a call the model cannot fix. */
+  let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" } | null = null;
   let rounds = 0;
   let totalTokens = 0;
   // Last verification result from the gate (if configured). Returned in
@@ -1422,6 +1444,9 @@ export async function runAgentLoop(
       const sig = `${parsed.toolId}::${JSON.stringify(inputs)}::${argError}`;
       const seen = (invalidCallCounts.get(sig) ?? 0) + 1;
       invalidCallCounts.set(sig, seen);
+      if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {
+        repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "invalid" };
+      }
       res = {
         status: "failed",
         success: false,
@@ -2519,6 +2544,41 @@ export async function runAgentLoop(
     for (let i = 0; i < execResults.length; i++) {
       const { call, entry } = callsToExecute[i];
       recordToolOutcome(call, entry!, execResults[i]);
+      // Identical FAILED executions get the same hard-stop treatment as
+      // identical INVALID calls: same tool + same inputs + same failure
+      // message repeated past the bound is a retry loop, not progress.
+      // Exception: when an escalation hook is configured it is the
+      // DESIGNED recovery for a too-weak model — give it bounded chances
+      // to swap models before the hard stop fires.
+      if (!execResults[i].result.success && !repeatedInvalidCall && !options.escalation) {
+        const fsig = `${entry!.definition.id}::${JSON.stringify(call.inputs)}::${execResults[i].result.message.slice(0, 120)}`;
+        const fseen = (failedCallCounts.get(fsig) ?? 0) + 1;
+        failedCallCounts.set(fsig, fseen);
+        if (fseen >= MAX_IDENTICAL_INVALID_CALLS) {
+          repeatedInvalidCall = { toolId: entry!.definition.id, count: fseen, kind: "failing" };
+        }
+      }
+    }
+
+    // ─── Repeated-invalid-call hard stop ───────────────────────────
+    // A model that emits the same invalid signature past the bound is
+    // in a retry loop it cannot escape — terminate truthfully now
+    // rather than burning the round limit. (Cast: the flag is set inside
+    // the dispatchToolCall closure, which CFA cannot see.)
+    const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" } | null;
+    if (invalidStop) {
+      return {
+        content:
+          `Stopped: the model repeated the same ${invalidStop.kind === "invalid" ? "invalid" : "failing"} ` +
+          `${invalidStop.toolId} call ${invalidStop.count} times without producing a ` +
+          `valid invocation. The task was NOT completed.`,
+        toolCalls,
+        rounds,
+        durationMs: Date.now() - startTime,
+        usage: { total_tokens: totalTokens },
+        termination: "failed",
+        escalations: escalationEvents.length ? escalationEvents : undefined,
+      };
     }
 
     // ─── Mid-round timeout check ────────────────────────────────────

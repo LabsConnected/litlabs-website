@@ -44,6 +44,15 @@ import { getAuthSession } from "../lib/auth/auth-session.js";
 import { getTerminalUrl } from "../lib/auth/auth-config.js";
 import { ApprovalBridge } from "../ink/approval-bridge.js";
 import * as readline from "node:readline/promises";
+import * as fs from "node:fs";
+import {
+  createSession,
+  listSessions,
+  loadSession,
+  saveSession,
+  sessionPriorMessages,
+  type AskSession,
+} from "../lib/ask-session.js";
 
 const EXACT_ANSWER_RE = /^\s*(?:reply|respond|answer|say)\s+(?:with\s+)?exactly(?:\s*:\s*|\s+)(.+?)\s*$/i;
 const PROJECT_EVIDENCE_RE = /\b(project|repo|repository|file|path|git|build|test|check|code|command|tool|read|write|edit|search|status|diff|log|package)\b/i;
@@ -187,18 +196,27 @@ export function resolveAskExecMode(
   return "agent";
 }
 
-/** Parse leading execution-mode/approval flags out of ask args. */
+/** Parse leading execution-mode/approval/session flags out of ask args. */
 export interface ParsedAskArgs {
   question: string;
   execMode?: AskExecMode;
   /** Explicit non-interactive authorization for approval-required actions. */
   yes: boolean;
+  /** Session name for persistent conversation history (--session). */
+  session?: string;
+  /** Start the named session fresh instead of resuming it. */
+  newSession: boolean;
+  /** List stored sessions and exit (--sessions). */
+  sessionsList: boolean;
 }
 
 export function parseAskArgs(args: string[]): ParsedAskArgs {
   const rest = [...args];
   let execMode: AskExecMode | undefined;
   let yes = false;
+  let session: string | undefined;
+  let newSession = false;
+  let sessionsList = false;
   const takeMode = (value: string | undefined): void => {
     if (value === "chat" || value === "code" || value === "agent") {
       execMode = value;
@@ -210,6 +228,13 @@ export function parseAskArgs(args: string[]): ParsedAskArgs {
     if (head === "--code") { execMode = "code"; rest.shift(); continue; }
     if (head === "--agent") { execMode = "agent"; rest.shift(); continue; }
     if (head === "--yes" || head === "-y") { yes = true; rest.shift(); continue; }
+    if (head === "--sessions" || head === "--list-sessions") { sessionsList = true; rest.shift(); continue; }
+    if (head === "--new" || head === "--new-session") { newSession = true; rest.shift(); continue; }
+    if ((head === "--session" || head === "--resume") && rest.length > 1) {
+      session = rest[1];
+      rest.splice(0, 2);
+      continue;
+    }
     if ((head === "--exec" || head === "--mode-exec") && rest.length > 1) {
       takeMode(rest[1]);
       rest.splice(0, 2);
@@ -217,7 +242,14 @@ export function parseAskArgs(args: string[]): ParsedAskArgs {
     }
     break;
   }
-  return { question: rest.join(" ").trim(), execMode, yes };
+  return {
+    question: rest.join(" ").trim(),
+    execMode,
+    yes,
+    session,
+    newSession,
+    sessionsList,
+  };
 }
 
 /** Env override for the execution lane (bridge/launcher use). */
@@ -241,6 +273,19 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   const parsed = parseAskArgs(args);
   const question = parsed.question;
   const explicitYes = parsed.yes || process.env.LITT_ASK_YES === "1";
+
+  if (parsed.sessionsList) {
+    const sessions = listSessions();
+    if (sessions.length === 0) {
+      console.log("No saved sessions. Start one with: litt ask --session <name> \"your question\"");
+      return 0;
+    }
+    for (const s of sessions) {
+      console.log(`${s.name}  (${s.turns} turns, updated ${s.updatedAt})`);
+      console.log(`  ${s.preview || "(empty)"}`);
+    }
+    return 0;
+  }
 
   if (!question) {
     fail("Please provide a question. Example: litt ask \"How do I fix the build?\"");
@@ -300,6 +345,20 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // Full agent path: RuntimeSession → ExecutionGateway → runAgentLoop
   // Use the detected project root (walks upward from cwd)
   const projectRoot = project.rootDir;
+
+  // Persistent conversation: --session NAME resumes stored history,
+  // --new starts the named session over. History is replayed through
+  // compactHistory so small context windows stay bounded.
+  let askSession: AskSession | null = null;
+  if (parsed.session) {
+    askSession = parsed.newSession ? null : loadSession(parsed.session);
+    if (!askSession) {
+      askSession = createSession(parsed.session, projectRoot, execMode, selectedModel);
+    } else {
+      askSession.execMode = execMode;
+      askSession.model = selectedModel;
+    }
+  }
   const sess = session ?? createRuntimeSession({ cwd: projectRoot, mode: "act" });
   sess.installSigintHandler();
 
@@ -460,6 +519,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           ? CODE_SYSTEM_PROMPT
           : undefined,
       directAnswer: directAnswerOnly,
+      priorMessages: askSession ? sessionPriorMessages(askSession) : undefined,
       projectContext: {
         name: String(project.packageJson?.name ?? "unnamed"),
         root: project.rootDir,
@@ -533,6 +593,39 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       // Surface the actual error/reason so the user can see why the agent
       // stopped, instead of just "Agent stopped (error)" with no context.
       console.log(`${c.dim}Reason: ${result.content}${c.reset}`);
+    }
+
+    // Persist the turn so the next --session ask sees this conversation.
+    // Stored history is capped — compaction handles the model-side budget.
+    if (askSession) {
+      askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+      if (result.content?.trim()) {
+        askSession.messages.push({ role: "assistant", content: result.content, ts: Date.now() });
+      }
+      if (askSession.messages.length > 400) {
+        askSession.messages = askSession.messages.slice(-400);
+      }
+      try { saveSession(askSession); } catch { /* session save must not fail the ask */ }
+    }
+
+    // Machine-readable run stats for the POCKETOS bridge (latency, tps,
+    // mode, tools). Written only when the caller asks for it.
+    const statsFile = process.env.LITT_ASK_STATS_FILE;
+    if (statsFile) {
+      try {
+        fs.writeFileSync(statsFile, JSON.stringify({
+          termination: result.termination,
+          rounds: result.rounds,
+          toolCalls: result.toolCalls.length,
+          toolIds: result.toolCalls.map((tc) => tc.toolId),
+          durationMs: result.durationMs,
+          totalTokens: result.usage?.total_tokens ?? 0,
+          execMode,
+          provider: model.providerId,
+          model: model.activeModel ?? model.configuredModel ?? selectedModel,
+          session: askSession?.id ?? null,
+        }));
+      } catch { /* stats are best-effort */ }
     }
 
     return result.termination === "complete" ? 0 : 1;

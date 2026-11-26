@@ -10,6 +10,8 @@
  * for the SSRF defense and the single network implementation.
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type {
   ToolDefinition,
   ToolHandler,
@@ -306,6 +308,18 @@ const inspectPkgHandler: ToolHandler = async (ctx, args) => {
   if (!resolved.ok) {
     return { status: "failed", success: false, message: resolved.reason, data: {} };
   }
+  // Models naturally pass the FILE ("package.json") not its directory —
+  // a package.json file path inspects its own directory instead of
+  // failing with a misleading "No package.json found".
+  try {
+    if (
+      path.basename(resolved.resolvedPath) === "package.json" &&
+      fs.existsSync(resolved.resolvedPath) &&
+      fs.statSync(resolved.resolvedPath).isFile()
+    ) {
+      return inspectPackageJson(ctx.shell, path.dirname(resolved.resolvedPath));
+    }
+  } catch { /* fall through to directory handling */ }
   return inspectPackageJson(ctx.shell, resolved.resolvedPath);
 };
 

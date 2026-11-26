@@ -103,15 +103,34 @@ describe("parseAskArgs", () => {
   it("extracts mode flags and --yes", () => {
     expect(parseAskArgs(["--code", "Write", "a", "calculator"])).toEqual({
       question: "Write a calculator", execMode: "code", yes: false,
+      session: undefined, newSession: false, sessionsList: false,
     });
     expect(parseAskArgs(["--agent", "--yes", "Create file x"])).toEqual({
       question: "Create file x", execMode: "agent", yes: true,
+      session: undefined, newSession: false, sessionsList: false,
     });
     expect(parseAskArgs(["--exec", "chat", "hi there"])).toEqual({
       question: "hi there", execMode: "chat", yes: false,
+      session: undefined, newSession: false, sessionsList: false,
     });
     expect(parseAskArgs(["just", "a", "question"])).toEqual({
       question: "just a question", execMode: undefined, yes: false,
+      session: undefined, newSession: false, sessionsList: false,
+    });
+  });
+
+  it("extracts session flags", () => {
+    expect(parseAskArgs(["--session", "daily", "--chat", "remember this"])).toEqual({
+      question: "remember this", execMode: "chat", yes: false,
+      session: "daily", newSession: false, sessionsList: false,
+    });
+    expect(parseAskArgs(["--resume", "work", "--new", "fresh start"])).toEqual({
+      question: "fresh start", execMode: undefined, yes: false,
+      session: "work", newSession: true, sessionsList: false,
+    });
+    expect(parseAskArgs(["--sessions"])).toEqual({
+      question: "", execMode: undefined, yes: false,
+      session: undefined, newSession: false, sessionsList: true,
     });
   });
 });
