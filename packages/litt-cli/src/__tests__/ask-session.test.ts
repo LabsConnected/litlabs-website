@@ -8,9 +8,11 @@ import {
   listSessions,
   loadSession,
   saveSession,
+  scopedSessionId,
   sessionIdForName,
   sessionPriorMessages,
   sessionsDir,
+  workspaceKey,
   type AskSessionMessage,
 } from "../lib/ask-session.js";
 
@@ -49,7 +51,7 @@ describe("sessionIdForName", () => {
 });
 
 describe("session persistence", () => {
-  it("saves and loads a session roundtrip", () => {
+  it("saves and loads a session roundtrip (workspace-scoped)", () => {
     const s = createSession("daily", "/repo", "chat", "litt-hermes-fast:4k");
     s.messages.push(
       { role: "user", content: "hi", ts: 1 },
@@ -57,13 +59,82 @@ describe("session persistence", () => {
     );
     saveSession(s);
 
-    const loaded = loadSession("daily");
+    const loaded = loadSession("daily", "/repo");
     expect(loaded).not.toBeNull();
-    expect(loaded!.id).toBe("daily");
+    expect(loaded!.id).toBe(scopedSessionId("daily", "/repo"));
+    expect(loaded!.name).toBe("daily");
     expect(loaded!.cwd).toBe("/repo");
     expect(loaded!.execMode).toBe("chat");
     expect(loaded!.messages).toHaveLength(2);
     expect(loaded!.messages[1].content).toBe("hello");
+  });
+
+  it("scopes the same session name per workspace — no cross-project leakage", () => {
+    const a = createSession("shared", "/proj-a");
+    a.messages.push({ role: "user", content: "secret of project A", ts: 1 });
+    saveSession(a);
+
+    // Same name in a different workspace resolves to a different file.
+    expect(loadSession("shared", "/proj-b")).toBeNull();
+    const b = createSession("shared", "/proj-b");
+    b.messages.push({ role: "user", content: "project B context", ts: 1 });
+    saveSession(b);
+
+    expect(loadSession("shared", "/proj-a")!.messages[0].content).toContain("project A");
+    expect(loadSession("shared", "/proj-b")!.messages[0].content).toContain("project B");
+    expect(scopedSessionId("shared", "/proj-a")).not.toBe(scopedSessionId("shared", "/proj-b"));
+    // Workspace key is case-insensitive on the path.
+    expect(workspaceKey("/Proj-A")).toBe(workspaceKey("/proj-a"));
+  });
+
+  it("migrates a legacy flat session file into the scoped namespace", () => {
+    // Simulate a pre-phase-3 flat file: <name>.json with matching cwd.
+    const dir = sessionsDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const legacy = {
+      id: "olddaily",
+      name: "olddaily",
+      cwd: "/repo",
+      execMode: "chat",
+      model: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      messages: [{ role: "user", content: "legacy question", ts: 1 }],
+    };
+    fs.writeFileSync(path.join(dir, "olddaily.json"), JSON.stringify(legacy));
+
+    const loaded = loadSession("olddaily", "/repo");
+    expect(loaded).not.toBeNull();
+    expect(loaded!.id).toBe(scopedSessionId("olddaily", "/repo"));
+    expect(loaded!.messages[0].content).toBe("legacy question");
+    // Flat file removed, scoped file present.
+    expect(fs.existsSync(path.join(dir, "olddaily.json"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, `${scopedSessionId("olddaily", "/repo")}.json`))).toBe(true);
+  });
+
+  it("refuses a legacy session recorded against a different workspace", () => {
+    const dir = sessionsDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const legacy = {
+      id: "foreign",
+      name: "foreign",
+      cwd: "/other-project",
+      execMode: "agent",
+      model: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      messages: [{ role: "user", content: "do not leak this", ts: 1 }],
+    };
+    fs.writeFileSync(path.join(dir, "foreign.json"), JSON.stringify(legacy));
+
+    // Loading from /repo must NOT adopt the foreign-workspace session.
+    expect(loadSession("foreign", "/repo")).toBeNull();
+    // The legacy file is preserved untouched (not migrated/deleted).
+    expect(fs.existsSync(path.join(dir, "foreign.json"))).toBe(true);
+    // Loading from its own workspace still works and migrates.
+    const own = loadSession("foreign", "/other-project");
+    expect(own).not.toBeNull();
+    expect(own!.messages[0].content).toBe("do not leak this");
   });
 
   it("writes under ~/.litt/pocket-sessions and never outside it", () => {
@@ -74,7 +145,7 @@ describe("session persistence", () => {
       expect(f).toMatch(/\.json$/);
       expect(f).not.toContain("..");
     }
-    expect(loadSession("../escape")).not.toBeNull(); // same hashed id resolves back
+    expect(loadSession("../escape", "/repo")).not.toBeNull(); // same hashed id resolves back
   });
 
   it("returns null for missing or corrupt sessions", () => {
@@ -93,10 +164,10 @@ describe("session persistence", () => {
     b.messages.push({ role: "user", content: "second question about dogs", ts: 2 });
     saveSession(b);
     // Force deterministic ordering by rewriting updatedAt.
-    const la = loadSession("alpha")!;
+    const la = loadSession("alpha", "/a")!;
     la.updatedAt = "2026-01-01T00:00:00.000Z";
     saveSession(la);
-    const lb = loadSession("beta")!;
+    const lb = loadSession("beta", "/b")!;
     lb.updatedAt = "2026-01-02T00:00:00.000Z";
     saveSession(lb);
 
@@ -155,5 +226,20 @@ describe("compactHistory", () => {
       { role: "user", content: "q1" },
       { role: "assistant", content: "a1" },
     ]);
+  });
+
+  it("labels assistant turns from failed/incomplete runs (stale-failure guard)", () => {
+    const history: AskSessionMessage[] = [
+      { role: "user", content: "check the package", ts: 1 },
+      { role: "assistant", content: "The file was not found.", ts: 2, termination: "failed" },
+      { role: "user", content: "try again", ts: 3 },
+      { role: "assistant", content: "Found it: v1.2.3", ts: 4, termination: "complete" },
+    ];
+    const { messages } = compactHistory(history, 100000);
+    const failed = messages.find((m) => m.content.includes("file was not found"));
+    expect(failed).toBeDefined();
+    expect(failed!.content).toContain("[Earlier run ended failed");
+    const ok = messages.find((m) => m.content.includes("Found it"));
+    expect(ok!.content).not.toContain("[Earlier run ended");
   });
 });

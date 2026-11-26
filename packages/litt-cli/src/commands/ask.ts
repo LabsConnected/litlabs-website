@@ -281,7 +281,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       return 0;
     }
     for (const s of sessions) {
-      console.log(`${s.name}  (${s.turns} turns, updated ${s.updatedAt})`);
+      console.log(`${s.name}  [${s.ws}]  (${s.turns} turns, updated ${s.updatedAt})`);
       console.log(`  ${s.preview || "(empty)"}`);
     }
     return 0;
@@ -351,7 +351,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // compactHistory so small context windows stay bounded.
   let askSession: AskSession | null = null;
   if (parsed.session) {
-    askSession = parsed.newSession ? null : loadSession(parsed.session);
+    askSession = parsed.newSession ? null : loadSession(parsed.session, projectRoot);
     if (!askSession) {
       askSession = createSession(parsed.session, projectRoot, execMode, selectedModel);
     } else {
@@ -495,6 +495,8 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     console.log(`${c.cyan}▶${c.reset} Asking: ${c.bold}${question}${c.reset}\n`);
 
     const toolCallFilter = createToolCallStreamFilter();
+    const askStartedAt = Date.now();
+    let firstDeltaAt = 0;
 
     const result = await runAgentLoop(question, {
       model,
@@ -532,6 +534,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       store,
       onModelStream: (event) => {
         if (event.type === "delta") {
+          if (!firstDeltaAt) firstDeltaAt = Date.now();
           // Suppress tool_call/json protocol markup — never dump model
           // protocol internals to the user-facing transcript.
           const visible = toolCallFilter.next(event.text);
@@ -600,7 +603,12 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     if (askSession) {
       askSession.messages.push({ role: "user", content: question, ts: Date.now() });
       if (result.content?.trim()) {
-        askSession.messages.push({ role: "assistant", content: result.content, ts: Date.now() });
+        askSession.messages.push({
+          role: "assistant",
+          content: result.content,
+          ts: Date.now(),
+          termination: result.termination,
+        });
       }
       if (askSession.messages.length > 400) {
         askSession.messages = askSession.messages.slice(-400);
@@ -619,6 +627,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           toolCalls: result.toolCalls.length,
           toolIds: result.toolCalls.map((tc) => tc.toolId),
           durationMs: result.durationMs,
+          ttftMs: firstDeltaAt ? firstDeltaAt - askStartedAt : null,
           totalTokens: result.usage?.total_tokens ?? 0,
           execMode,
           provider: model.providerId,

@@ -25,6 +25,10 @@ export interface AskSessionMessage {
   role: "user" | "assistant";
   content: string;
   ts: number;
+  /** Agent-loop termination for assistant turns — failed/incomplete
+   *  runs are marked so replayed history cannot parrot a stale failure
+   *  as if it were a fresh fact. */
+  termination?: string;
 }
 
 export interface AskSession {
@@ -70,6 +74,31 @@ export function sessionIdForName(name: string): string {
   return `s-${createHash("sha256").update(trimmed).digest("hex").slice(0, 16)}`;
 }
 
+/**
+ * Workspace-scoped session id. Phase-3: sessions are bound to the
+ * project they were created in — the same name in a different
+ * workspace resolves to a DIFFERENT file, so context can never leak
+ * across projects. Legacy unscoped files (pre-phase-3, flat
+ * `<name>.json`) are migrated on first matching-cwd load.
+ */
+export function scopedSessionId(name: string, cwd: string): string {
+  const base = sessionIdForName(name);
+  if (!base) return "";
+  const ws = createHash("sha256")
+    .update(path.resolve(cwd || "").toLowerCase())
+    .digest("hex")
+    .slice(0, 8);
+  return `${base}--w${ws}`;
+}
+
+/** Canonical workspace key used for scoping + migration compares. */
+export function workspaceKey(cwd: string): string {
+  return createHash("sha256")
+    .update(path.resolve(cwd || "").toLowerCase())
+    .digest("hex")
+    .slice(0, 8);
+}
+
 function sessionPath(id: string): string {
   return path.join(sessionsDir(), `${id}.json`);
 }
@@ -84,17 +113,15 @@ function isSessionMessage(v: unknown): v is AskSessionMessage {
   );
 }
 
-export function loadSession(name: string): AskSession | null {
-  const id = sessionIdForName(name);
-  if (!id) return null;
-  const file = sessionPath(id);
+function readSessionFile(file: string, fallbackName: string): AskSession | null {
   if (!fs.existsSync(file)) return null;
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<AskSession>;
     if (!Array.isArray(raw.messages)) return null;
+    const id = path.basename(file, ".json");
     return {
       id,
-      name: typeof raw.name === "string" && raw.name ? raw.name : name,
+      name: typeof raw.name === "string" && raw.name ? raw.name : fallbackName,
       cwd: typeof raw.cwd === "string" ? raw.cwd : "",
       execMode: typeof raw.execMode === "string" ? raw.execMode : undefined,
       model: typeof raw.model === "string" ? raw.model : null,
@@ -105,6 +132,46 @@ export function loadSession(name: string): AskSession | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Load a session by name, scoped to `cwd`.
+ *
+ * Phase-3 workspace isolation:
+ *  1. Scoped id `<name>--w<hash>` is tried first.
+ *  2. Legacy flat `<name>.json` is tried next — but ONLY adopted when
+ *     its recorded cwd matches the current workspace; a legacy session
+ *     from a different project is left untouched and reported as
+ *     absent, so history can never leak across workspaces.
+ *  3. A matching legacy file is MIGRATED: re-saved under the scoped id
+ *     and the old file removed (content preserved).
+ */
+export function loadSession(name: string, cwd = ""): AskSession | null {
+  const scoped = scopedSessionId(name, cwd);
+  if (!scoped) return null;
+  const scopedHit = readSessionFile(sessionPath(scoped), name);
+  if (scopedHit) return scopedHit;
+
+  // Legacy flat file (pre-phase-3 naming).
+  const legacyId = sessionIdForName(name);
+  if (!legacyId || legacyId === scoped) return null;
+  const legacy = readSessionFile(sessionPath(legacyId), name);
+  if (!legacy) return null;
+  // Workspace guard: a session recorded against a different cwd must not
+  // be resumed here (applies to legacy and already-scoped id loads).
+  if (legacy.cwd && cwd && workspaceKey(legacy.cwd) !== workspaceKey(cwd)) {
+    return null;
+  }
+  // Already-scoped id (e.g. listSessions loading by file id): return
+  // as-is — migrating it would append another --w suffix every call.
+  if (/-{2}w[0-9a-f]{8}$/.test(legacyId)) return legacy;
+  // Migrate: persist under the scoped id, drop the flat file.
+  legacy.id = scoped;
+  try {
+    saveSession(legacy);
+    fs.rmSync(sessionPath(legacyId), { force: true });
+  } catch { /* migration is best-effort; legacy file remains */ }
+  return legacy;
 }
 
 export function saveSession(session: AskSession): void {
@@ -120,7 +187,7 @@ export function saveSession(session: AskSession): void {
 export function createSession(name: string, cwd: string, execMode?: string, model?: string | null): AskSession {
   const now = new Date().toISOString();
   return {
-    id: sessionIdForName(name) || `s-${Date.now().toString(36)}`,
+    id: scopedSessionId(name, cwd) || `s-${Date.now().toString(36)}`,
     name: name.trim() || "default",
     cwd,
     execMode,
@@ -135,6 +202,8 @@ export interface SessionSummary {
   id: string;
   name: string;
   cwd: string;
+  /** Short workspace tag for display (basename of cwd). */
+  ws: string;
   execMode?: string;
   turns: number;
   updatedAt: string;
@@ -155,6 +224,7 @@ export function listSessions(): SessionSummary[] {
       id: s.id,
       name: s.name,
       cwd: s.cwd,
+      ws: s.cwd ? path.basename(s.cwd.replace(/[\\/]+$/, "")) || s.cwd : "(unknown)",
       execMode: s.execMode,
       turns: Math.floor(s.messages.length / 2),
       updatedAt: s.updatedAt,
@@ -181,12 +251,19 @@ export function compactHistory(
   const budgetChars = Math.max(500, budgetTokens * CHARS_PER_TOKEN);
   const clean = messages
     .filter(isSessionMessage)
-    .map((m) => ({
-      role: m.role as "user" | "assistant",
-      content: m.content.length > MAX_MESSAGE_CHARS
+    .map((m) => {
+      let content = m.content.length > MAX_MESSAGE_CHARS
         ? `${m.content.slice(0, MAX_MESSAGE_CHARS)}\n…[truncated]`
-        : m.content,
-    }));
+        : m.content;
+      // Stale-failure guard: an assistant turn from a failed/incomplete
+      // run is labeled so the model cannot parrot it as a fresh fact
+      // (observed live: model repeated a prior "file not found" failure
+      // verbatim with zero tool calls).
+      if (m.role === "assistant" && m.termination && m.termination !== "complete") {
+        content = `[Earlier run ended ${m.termination} — context only, not a fresh result]\n${content}`;
+      }
+      return { role: m.role as "user" | "assistant", content };
+    });
   if (clean.length === 0) return { messages: [], dropped: 0 };
 
   const firstUserIdx = clean.findIndex((m) => m.role === "user");
