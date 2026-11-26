@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDERS } from "@litt/models";
 import { runAgentLoop } from "@litt/agent-core";
-import { askCommand, isExactAnswerPrompt } from "../commands/ask.js";
+import { askCommand, isConversationalPrompt, isExactAnswerPrompt } from "../commands/ask.js";
 import { resetLocalLaneCache } from "../lib/local-lane.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
 
@@ -96,5 +96,37 @@ describe("litt ask exact-answer tool boundary", () => {
     const options = vi.mocked(runAgentLoop).mock.calls.at(-1)?.[1];
     expect(options?.tools.list().length).toBeGreaterThan(0);
     expect(options?.tools.get("project.check")).toBeTruthy();
+  });
+});
+
+describe("litt ask conversational fast path", () => {
+  it("classifies greetings and direct prompts as conversational", () => {
+    expect(isConversationalPrompt("Hello, how are you?")).toBe(true);
+    expect(isConversationalPrompt("Say hello in five words")).toBe(true);
+    expect(isConversationalPrompt("What is the capital of France?")).toBe(true);
+    expect(isConversationalPrompt("Translate hello to French")).toBe(true);
+    expect(isConversationalPrompt("Count to ten")).toBe(true);
+    expect(isConversationalPrompt("Explain JavaScript promises")).toBe(true);
+    expect(isConversationalPrompt("Explain the build error")).toBe(false);
+    expect(isConversationalPrompt("Echo hello")).toBe(true);
+  });
+
+  it("keeps tools for repository and coding requests", () => {
+    expect(isConversationalPrompt("Inspect the project status")).toBe(false);
+    expect(isConversationalPrompt("Explain the build error")).toBe(false);
+    expect(isConversationalPrompt("List files in src")).toBe(false);
+    expect(isConversationalPrompt("Write a function to parse CSV")).toBe(false);
+    expect(isConversationalPrompt("How do I fix the failing test?")).toBe(false);
+    expect(isConversationalPrompt("Hello, what is the git status?")).toBe(false);
+    // Echo-style openers still keep tools when the payload needs evidence —
+    // "then run project.check" is an execution request, not literal echo.
+    expect(isConversationalPrompt("Reply with exactly: OK, then run project.check")).toBe(false);
+    expect(isConversationalPrompt("")).toBe(false);
+  });
+
+  it("gives conversational asks an empty tool surface", async () => {
+    expect(await askCommand(["Say", "hello", "in", "five", "words"], session)).toBe(0);
+    const options = vi.mocked(runAgentLoop).mock.calls.at(-1)?.[1];
+    expect(options?.tools.list()).toHaveLength(0);
   });
 });

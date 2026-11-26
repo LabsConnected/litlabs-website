@@ -201,6 +201,25 @@ export interface AgentLoopOptions {
    */
   compact?: boolean;
   /**
+   * Direct-answer mode (CHAT/CODE execution lanes): the prompt asks for
+   * a conversational reply or generated code returned in the response
+   * itself — NOT for project inspection or mutation.
+   *
+   * When true the loop skips every completion requirement that presumes
+   * tool use:
+   *   - the project-evidence requirement (and its deterministic
+   *     project.status acquisition) is disabled — a greeting must never
+   *     trigger a repository scan;
+   *   - mutation/creation completion tracking is disabled — "write a
+   *     python calculator" asks for code IN THE REPLY, not a file on
+   *     disk, so demanding mutation evidence would falsely fail it.
+   *
+   * Tool execution itself is unaffected: whatever the registry exposes
+   * still runs through the gateway. Callers that want zero tools pass
+   * an empty ToolRegistry.
+   */
+  directAnswer?: boolean;
+  /**
    * Approximate INPUT budget (not output budget) used by compact mode.
    * The Ollama default is intentionally conservative so a 4096-token
    * runtime still has room to generate a tool call/final response.
@@ -1660,8 +1679,8 @@ export async function runAgentLoop(
   // there, and in a mocked/remote tool environment checking THIS
   // process's disk for it is meaningless — only whether the mutation
   // ran matters, which mutationSucceeded/mutationFailed already track).
-  const creationRequested = detectCreationRequest(prompt);
-  const mutationRequested = detectMutationRequest(prompt);
+  const creationRequested = !options.directAnswer && detectCreationRequest(prompt);
+  const mutationRequested = !options.directAnswer && detectMutationRequest(prompt);
   let mutationSucceeded = false;
   let mutationFailed = false;
 
@@ -1858,8 +1877,14 @@ export async function runAgentLoop(
     // and never returns its content, so the prose only survives as
     // internal model context, never reaching the caller/UI.
     const rawToolCalls = parseToolCalls(modelContent);
-    let allToolCalls = filterRedundantToolCalls(rawToolCalls, toolCalls);
-    if (allToolCalls.length === 0 && rawToolCalls.length > 0 && !stripToolCallBlocks(modelContent).trim()) {
+    // Direct-answer turns register ZERO tools. A weak local model can
+    // still imitate the tool-call protocol; with an empty registry every
+    // emitted call resolves to "unknown tool" and burns the bounded
+    // retry budget before failing. Strip the markup and let the prose
+    // stand as the final answer instead.
+    const effectiveRawCalls = toolDefs.length === 0 ? [] : rawToolCalls;
+    let allToolCalls = filterRedundantToolCalls(effectiveRawCalls, toolCalls);
+    if (allToolCalls.length === 0 && effectiveRawCalls.length > 0 && !stripToolCallBlocks(modelContent).trim()) {
       // Every call in this turn was a redundant repeat AND there is no
       // prose to return as a final answer. Falling through to the
       // "no tool call" branch here would terminate the loop as
@@ -1877,6 +1902,7 @@ export async function runAgentLoop(
       // is not evidence — a failed/unavailable tool must never be masked
       // as a successful repository inspection.
       const requiresProjectEvidence =
+        !options.directAnswer &&
         /\b(inspect|working tree|git status|project status|current project|use (?:your )?(?:project )?tools|verify (?:the )?(?:project|repo|build|tests?)|run (?:the )?(?:build|tests?|typecheck)|read (?:the )?(?:repo|repository|file)|search (?:the )?(?:repo|repository|codebase)|scan(?:\s+(?:the\s+)?(?:project|repo|repository|codebase))?|audit(?:\s+(?:the\s+)?(?:project|repo|repository))?|diagnose(?:\s+(?:this|the)\s+(?:project|repo|repository))?)\b/i.test(prompt);
 
       const hasSuccessfulToolEvidence = toolCalls.some((tc) => tc.result.success);

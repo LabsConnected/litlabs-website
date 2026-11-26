@@ -29,6 +29,7 @@ import {
   writeFile,
   searchFiles,
   inspectPackageJson,
+  resolveSandboxedPath,
   runTypecheck,
   runTest,
   runBuild,
@@ -123,8 +124,20 @@ const SEARCH_DEF: ToolDefinition = {
 const INSPECT_PKG_DEF: ToolDefinition = {
   id: "project.inspect_package",
   name: "inspect_package",
-  description: "Read and parse package.json",
-  inputSchema: { type: "object", properties: {} },
+  description:
+    "Read and parse a package.json. By default inspects the project root; " +
+    "pass \"path\" to inspect a subdirectory's package.json instead " +
+    "(e.g. \"packages/litt-cli\"). For an arbitrary file use project.read_file.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      path: {
+        type: "string",
+        description:
+          "Optional directory relative to the project root containing the package.json to inspect. Omit for the root package.json.",
+      },
+    },
+  },
   readOnly: true,
 };
 
@@ -284,8 +297,16 @@ const searchHandler: ToolHandler = async (ctx, args) => {
   return searchFiles(ctx.shell, query);
 };
 
-const inspectPkgHandler: ToolHandler = async (ctx) => {
-  return inspectPackageJson(ctx.shell, ctx.cwd);
+const inspectPkgHandler: ToolHandler = async (ctx, args) => {
+  const dir = typeof args.path === "string" ? args.path.trim() : "";
+  if (!dir) {
+    return inspectPackageJson(ctx.shell, ctx.cwd);
+  }
+  const resolved = resolveSandboxedPath(ctx.cwd, dir);
+  if (!resolved.ok) {
+    return { status: "failed", success: false, message: resolved.reason, data: {} };
+  }
+  return inspectPackageJson(ctx.shell, resolved.resolvedPath);
 };
 
 const checkHandler: ToolHandler = async (ctx) => {

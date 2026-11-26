@@ -37,7 +37,7 @@ const PROBE_CACHE_MS = 10_000;
 
 /** Per-candidate timeout — the probe may try up to three hosts. */
 /** Override the Ollama probe timeout via LITT_OLLAMA_TIMEOUT env var (ms). Default 1_500 when unset. */
-const PROBE_TIMEOUT_MS = Number(process.env.LITT_OLLAMA_TIMEOUT ?? "") || 1_500;
+const PROBE_TIMEOUT_MS = Number(process.env.LITT_OLLAMA_TIMEOUT ?? "") || 3_000;
 
 export interface LocalLaneStatus {
   /** True only when the daemon answered AND has at least one model. */
@@ -76,7 +76,24 @@ export interface ProbeLocalLaneOptions {
   timeoutMs?: number;
 }
 
+function routePolicyKey(): string {
+  return JSON.stringify([
+    "OLLAMA_ROUTE_STRICT",
+    "OLLAMA_ROUTE_ORDER",
+    "LITT_OLLAMA_URL",
+    "OLLAMA_LOCAL_URL",
+    "OLLAMA_LAN_URL",
+    "OLLAMA_TAILSCALE_URL",
+    "OLLAMA_HOST_PC",
+    "OLLAMA_HOST",
+    "OLLAMA_BASE_URL",
+    "LITT_LOCAL_ONLY",
+    "LITT_LOCAL_MODE",
+  ].map((key) => process.env[key] ?? ""));
+}
+
 interface CacheEntry {
+  policyKey: string;
   at: number;
   status: LocalLaneStatus;
 }
@@ -94,7 +111,16 @@ let cache: CacheEntry | null = null;
  * OLLAMA_BASE_URL / localhost) from @litt/models.
  */
 export function resolveLocalLaneEndpoint(): string {
-  if (cache?.status.available) return cache.status.endpoint;
+  if (
+    cache?.status.available &&
+    cache.policyKey === routePolicyKey() &&
+    Date.now() - cache.at < PROBE_CACHE_MS
+  ) return cache.status.endpoint;
+  if (process.env.OLLAMA_ROUTE_STRICT === "1") {
+    throw new Error(
+      "Strict Ollama routing: no verified endpoint. Probe the configured routes first.",
+    );
+  }
   return resolveOllamaEndpoint((key) => process.env[key]);
 }
 
@@ -123,10 +149,22 @@ export async function probeLocalLane(
   options: ProbeLocalLaneOptions = {},
 ): Promise<LocalLaneStatus> {
   const forcedEndpoint = options.endpoint;
+  if (process.env.OLLAMA_ROUTE_STRICT === "1" && forcedEndpoint !== undefined) {
+    return {
+      available: false,
+      models: [],
+      endpoint: "",
+      reason: "Explicit probe overrides are disabled in strict routing mode.",
+      route: null,
+      routeLabel: "",
+    };
+  }
+  const policyKey = routePolicyKey();
 
   if (
     !options.force &&
     cache &&
+    cache.policyKey === policyKey &&
     Date.now() - cache.at < PROBE_CACHE_MS &&
     (forcedEndpoint === undefined || cache.status.endpoint === forcedEndpoint)
   ) {
@@ -161,7 +199,7 @@ export async function probeLocalLane(
         routeLabel: "",
       };
 
-  cache = { at: Date.now(), status };
+  cache = { at: Date.now(), status, policyKey };
   return status;
 }
 
