@@ -635,7 +635,11 @@ cmd_pc_agent() {
     evidence_bad=1
   fi
 
-  local fallback="${POCKET_AGENT_FALLBACK_MODEL:-litt-hermes-fast:8k}"
+  # Fallback model: default litt-hermes-fast:8k; POCKET_AGENT_FALLBACK_MODEL
+  # overrides, and "none"/"" explicitly disables the retry.
+  local fallback="litt-hermes-fast:8k"
+  [ -n "${POCKET_AGENT_FALLBACK_MODEL+x}" ] && fallback="$POCKET_AGENT_FALLBACK_MODEL"
+  [ "$fallback" = "none" ] && fallback=""
   if { [ "$primary_rc" -ne 0 ] || [ "$evidence_bad" -eq 1 ]; } && [ -n "$fallback" ]; then
     if [ "$evidence_bad" -eq 1 ]; then
       echo "── agent reported success without required project/file evidence; retrying once with fallback $fallback ──" >&2

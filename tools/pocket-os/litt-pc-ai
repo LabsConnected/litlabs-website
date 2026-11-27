@@ -232,10 +232,14 @@ catch {
 PS
 )
 
-# Per-mode model pins (verified by pocket-bench; POCKET_MODEL overrides all).
+# Per-mode model pins (POCKET_MODEL overrides all).
+# AGENT: litt-tools:4k has a 4k context window — too small for the agent
+# loop's system prompt + tool schemas + evidence rounds. Observed: empty
+# responses, mutation-tool hallucination on read-only prompts, and
+# guaranteed fallback. litt-hermes-fast:8k is the proven agent model.
 CHAT_MODEL="${POCKET_CHAT_MODEL:-litt-hermes-fast:4k}"
 CODE_MODEL="${POCKET_CODE_MODEL:-litt-coder:16k}"
-AGENT_MODEL="${POCKET_AGENT_MODEL:-litt-tools:4k}"
+AGENT_MODEL="${POCKET_AGENT_MODEL:-litt-hermes-fast:8k}"
 MODEL="${POCKET_MODEL:-}"
 
 EXTRA_ENV=""
