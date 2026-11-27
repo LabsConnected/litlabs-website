@@ -528,6 +528,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         name: String(project.packageJson?.name ?? "unnamed"),
         root: project.rootDir,
         branch: project.gitBranch ?? "unknown",
+        sha: project.gitSha ?? null,
         authenticated: authState.signedIn,
         authEmail: authState.email,
         authProvider: authState.signedIn ? "Clerk OAuth" : null,
@@ -643,6 +644,8 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           workspace: project.rootDir,
           cwd: startCwd,
           requestedCwd: process.env.LITT_REQUEST_CWD ?? null,
+          gitBranch: project.gitBranch,
+          gitSha: project.gitSha,
         }));
       } catch { /* stats are best-effort */ }
     }

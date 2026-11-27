@@ -129,6 +129,7 @@ export interface ProjectInfo {
   packageJson: Record<string, unknown> | null;
   hasGit: boolean;
   gitBranch: string | null;
+  gitSha: string | null;
   gitStatus: string | null;
   gitRemote: string | null;
   hasTsConfig: boolean;
@@ -300,6 +301,7 @@ export function detectProject(dir = process.cwd()): ProjectInfo {
     : null;
   const gitStatus = hasGit ? tryExecFileSync("git", ["status", "--short"], rootDir) : null;
   const gitRemote = hasGit ? tryExecFileSync("git", ["remote", "get-url", "origin"], rootDir) : null;
+  const gitSha = hasGit ? tryExecFileSync("git", ["rev-parse", "HEAD"], rootDir) : null;
 
   const hasTsConfig = existsSync(join(rootDir, "tsconfig.json"));
 
@@ -332,6 +334,7 @@ export function detectProject(dir = process.cwd()): ProjectInfo {
     packageJson,
     hasGit,
     gitBranch,
+    gitSha,
     gitStatus,
     gitRemote,
     hasTsConfig,
