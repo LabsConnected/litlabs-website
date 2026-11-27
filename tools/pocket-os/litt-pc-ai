@@ -22,6 +22,14 @@
 #   agent — controlled project tool execution (gateway policy + approval)
 set -eo pipefail
 
+# Shared runtime/model-pin resolution — installed beside this script by
+# tools/pocket-os/install.sh. Fail loudly when absent: guessing a runtime
+# root is worse than refusing to run.
+_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pocket-runtime.sh"
+[ -f "$_LIB" ] || { echo "litt-pc-ai: pocket-runtime.sh missing — run tools/pocket-os/install.sh" >&2; exit 1; }
+# shellcheck source=/dev/null
+. "$_LIB"
+
 MODE=""
 YES=0
 CWD=""
@@ -59,16 +67,13 @@ if [ -n "$SESSION" ] && ! [[ "$SESSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] 
     exit 1
 fi
 
-# Stable INFERENCE runtime root: versioned clone at C:\LiTT\pocket-rc
-# (commit-pinned, independent of any worktree). Resolution order:
-#   1. POCKET_ROOT env override (testing/rollback)
-#   2. ~/.config/pocket/runtime-root file (active-runtime switch)
-#   3. C:\LiTT\pocket-rc default
+# Stable INFERENCE runtime root: versioned clone on the PC, independent
+# of any worktree. Resolution is shared with pocket-ai via
+# pocket-runtime.sh (POCKET_ROOT env > runtime-root file > pocket-rc).
 # The CLI is invoked by absolute path from this runtime, but the agent
 # WORKSPACE is resolved separately below — it is never allowed to
 # silently default back to the runtime repository.
-RUNTIME="${POCKET_ROOT:-$(cat "$HOME/.config/pocket/runtime-root" 2>/dev/null || true)}"
-RUNTIME="${RUNTIME:-C:\\LiTT\\pocket-rc}"
+RUNTIME="$(pocket_runtime_root)"
 WORKSPACE_MAP="${POCKET_WORKSPACE_MAP:-$HOME/.config/pocket/workspace-map}"
 CALLER_CWD="$(pwd -P)"
 REQUEST_CWD="${CWD:-$CALLER_CWD}"
@@ -217,9 +222,9 @@ PS
 # loop's system prompt + tool schemas + evidence rounds. Observed: empty
 # responses, mutation-tool hallucination on read-only prompts, and
 # guaranteed fallback. litt-hermes-fast:8k is the proven agent model.
-CHAT_MODEL="${POCKET_CHAT_MODEL:-litt-hermes-fast:4k}"
-CODE_MODEL="${POCKET_CODE_MODEL:-litt-coder:16k}"
-AGENT_MODEL="${POCKET_AGENT_MODEL:-litt-hermes-fast:8k}"
+CHAT_MODEL="$(pocket_chat_model)"
+CODE_MODEL="$(pocket_code_model)"
+AGENT_MODEL="$(pocket_agent_model)"
 MODEL="${POCKET_MODEL:-}"
 
 EXTRA_ENV=""

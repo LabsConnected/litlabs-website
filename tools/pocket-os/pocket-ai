@@ -35,6 +35,13 @@ API=http://127.0.0.1:11434
 DEFAULT_MODEL="${POCKET_AI_MODEL:-litt-oc-phone:1.7b-4k}"
 KEEP_ALIVE="${POCKET_AI_KEEP_ALIVE:-2m}"
 
+# Shared runtime/model-pin resolution with litt-pc-ai — status/doctor
+# must report the SAME runtime and pins the bridge actually uses.
+_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pocket-runtime.sh"
+[ -f "$_LIB" ] || { echo "pocket-ai: pocket-runtime.sh missing — run tools/pocket-os/install.sh" >&2; exit 1; }
+# shellcheck source=/dev/null
+. "$_LIB"
+
 # Canonical dex-ctl: private-agent/tune/dex-ctl, exposed on PATH via
 # $PREFIX/bin/dex-ctl (2026-11-25). First executable hit wins.
 dex_ctl() {
@@ -482,7 +489,7 @@ PC_SSH_KEY="$HOME/.ssh/litt_pc"
 PC_HOST="litbi@100.107.123.73"
 PC_PORT="2222"
 POCKET_SESSION="${POCKET_SESSION:-}"
-QUICK_MODEL="${POCKET_QUICK_MODEL:-litt-fast:2k}"
+QUICK_MODEL="$(pocket_quick_model)"
 
 pc_ssh() {
   ssh -T -i "$PC_SSH_KEY" -p "$PC_PORT" -o BatchMode=yes \
@@ -655,8 +662,7 @@ cmd_pc_agent() {
   # Fallback model: default litt-hermes:16k (stronger than the fast:8k
   # primary — a same-model retry adds nothing); POCKET_AGENT_FALLBACK_MODEL
   # overrides, and "none"/"" explicitly disables the retry.
-  local fallback="litt-hermes:16k"
-  [ -n "${POCKET_AGENT_FALLBACK_MODEL+x}" ] && fallback="$POCKET_AGENT_FALLBACK_MODEL"
+  local fallback; fallback="$(pocket_agent_fallback_model)"
   [ "$fallback" = "none" ] && fallback=""
   if { [ "$primary_rc" -ne 0 ] || [ "$evidence_bad" -eq 1 ]; } && [ -n "$fallback" ]; then
     if [ "$evidence_bad" -eq 1 ]; then
@@ -752,8 +758,28 @@ cmd_pc_status() {
   return $rc
 }
 
+# Fetch the ACTIVE runtime's build identity from the PC in one ssh round
+# trip. The runtime is resolved through the SAME shared rules litt-pc-ai
+# uses (POCKET_ROOT env > runtime-root file > C:\LiTT\pocket-rc), so
+# status/doctor can never certify a different tree than the bridge runs.
+# Prints "sha8|branch|head"; empty output = unverifiable (missing runtime,
+# missing build-meta, or ssh failure) and MUST be treated as a failure.
+pc_runtime_meta() {
+  local rt; rt="$(pocket_runtime_root)"
+  pc_ssh "powershell -NoProfile -Command \"if (Test-Path '$rt\\packages\\litt-cli\\dist\\.build-meta.json') { \$m=(Get-Content '$rt\\packages\\litt-cli\\dist\\.build-meta.json' -Raw | ConvertFrom-Json); \$b=(git -C '$rt' rev-parse --abbrev-ref HEAD 2>\$null); if (-not \$b) { \$b='unknown' }; \$h=(git -C '$rt' rev-parse --short HEAD 2>\$null); if (-not \$h) { \$h='unknown' }; Write-Output (\$m.sourceSha.Substring(0,8) + '|' + \$b + '|' + \$h) } else { 'MISSING' }\"" 2>/dev/null \
+    | tr -d '\r' | grep -v '^MISSING' | head -1
+}
+
+pc_runtime_meta_parse() { # $1="sha8|branch|head" -> PC_RT_*
+  PC_RT_SHA="${1%%|*}"
+  local rest="${1#*|}"
+  PC_RT_BRANCH="${rest%%|*}"
+  PC_RT_HEAD="${rest##*|}"
+}
+
 cmd_pc_status_live() {
   echo "== pocket ai status $(date '+%F %T') =="
+  local fail=0
   if pc_ssh "echo ok" >/dev/null 2>&1; then
     echo "PC ssh:        reachable ($PC_HOST)"
   else
@@ -763,8 +789,20 @@ cmd_pc_status_live() {
   pc_ssh "powershell -NoProfile -Command \"try { (Invoke-RestMethod -TimeoutSec 5 http://127.0.0.1:11434/api/version).version } catch { 'DOWN' }\"" 2>/dev/null | \
     awk '{ if ($0 ~ /DOWN/) print "PC ollama:     DOWN"; else print "PC ollama:     up (v" $0 ")" }'
   pc_ssh "ollama ps" 2>/dev/null | sed 's/^/loaded:        /' || true
-  echo "runtime:       ${POCKET_ROOT:-C:\\LiTT\\pocket-rc} (default; override POCKET_ROOT)"
-  echo "pins:          chat=${POCKET_CHAT_MODEL:-litt-hermes-fast:4k} code=${POCKET_CODE_MODEL:-litt-coder:16k} agent=${POCKET_AGENT_MODEL:-litt-tools:4k} quick=${QUICK_MODEL}"
+  local rt meta fb
+  rt="$(pocket_runtime_root)"
+  echo "runtime:       $rt"
+  meta="$(pc_runtime_meta)"
+  if [ -n "$meta" ]; then
+    pc_runtime_meta_parse "$meta"
+    echo "runtime build: ${PC_RT_SHA}… on ${PC_RT_BRANCH} (HEAD ${PC_RT_HEAD})"
+  else
+    echo "runtime build: UNVERIFIED — no build-meta/git info for $rt"
+    fail=1
+  fi
+  fb="$(pocket_agent_fallback_model)"; [ "$fb" = "none" ] && fb="disabled"
+  echo "pins:          chat=$(pocket_chat_model) code=$(pocket_code_model) agent=$(pocket_agent_model) quick=$(pocket_quick_model) fallback=$fb"
+  return $fail
 }
 
 cmd_pc_models() {
@@ -780,10 +818,26 @@ cmd_pc_doctor() {
   pc_ssh "echo ok" >/dev/null 2>&1; check "ssh reachable" $? "$PC_HOST"
   local v; v=$(pc_ssh "powershell -NoProfile -Command \"(Invoke-RestMethod -TimeoutSec 5 http://127.0.0.1:11434/api/version).version\"" 2>/dev/null | tr -d '[:space:]')
   [ -n "$v" ] && check "ollama api" 0 "v$v @127.0.0.1:11434" || check "ollama api" 1 "unreachable"
-  local rt="${POCKET_ROOT:-C:\\LiTT\\pocket-rc}"
-  local meta; meta=$(pc_ssh "powershell -NoProfile -Command \"if (Test-Path '$rt\\packages\\litt-cli\\dist\\.build-meta.json') { (Get-Content '$rt\\packages\\litt-cli\\dist\\.build-meta.json' -Raw | ConvertFrom-Json).sourceSha.Substring(0,8) } else { 'MISSING' }\"" 2>/dev/null | tr -d '[:space:]')
-  [ "$meta" != "MISSING" ] && [ -n "$meta" ] && check "active runtime" 0 "${rt##*\\} @${meta}…" || check "active runtime" 1 "$meta"
-  for m in litt-hermes-fast:4k litt-coder:16k litt-tools:4k litt-fast:2k; do
+  local rt meta
+  rt="$(pocket_runtime_root)"
+  meta="$(pc_runtime_meta)"
+  if [ -n "$meta" ]; then
+    pc_runtime_meta_parse "$meta"
+    check "active runtime" 0 "${rt##*\\} @${PC_RT_SHA}… on ${PC_RT_BRANCH}"
+  else
+    check "active runtime" 1 "unverified — $rt (missing build-meta/git or unreachable)"
+  fi
+  # Validate the ACTUAL pins the bridge uses — shared with litt-pc-ai so
+  # doctor can never check a different model set than requests run with.
+  local -a models=()
+  local _seen=" " _m
+  for _m in "$(pocket_chat_model)" "$(pocket_code_model)" "$(pocket_agent_model)" "$(pocket_quick_model)" "$(pocket_agent_fallback_model)"; do
+    { [ -z "$_m" ] || [ "$_m" = "none" ]; } && continue
+    case "$_seen" in *" $_m "*) continue ;; esac
+    _seen="$_seen$_m "
+    models+=("$_m")
+  done
+  for m in "${models[@]}"; do
     if pc_ssh "ollama list" 2>/dev/null | grep -q "^$m"; then check "model $m" 0 "installed"; else check "model $m" 1 "not installed"; fi
   done
   pc_ssh "powershell -NoProfile -Command \"if (Test-Path \\\"\$env:USERPROFILE\\.litt\\pocket-sessions\\\") { 'yes' } else { 'no' }\"" 2>/dev/null | grep -q yes \

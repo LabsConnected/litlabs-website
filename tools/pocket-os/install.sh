@@ -6,7 +6,10 @@
 #   tools/pocket-os/install.sh --check   syntax-check only, no writes
 #
 # What it does:
-#   1. Copies litt-pc-ai, pocket-ai, pocket-ai-guard to ~/bin (+x).
+#   1. Copies litt-pc-ai, pocket-ai, pocket-ai-guard, pocket-runtime.sh
+#      to ~/bin (+x). pocket-runtime.sh is SOURCED by the other three —
+#      it is the single source of truth for runtime + model-pin
+#      resolution so status/doctor can never disagree with the bridge.
 #   2. Installs workspace-map to ~/.config/pocket/ ONLY if absent —
 #      local edits to the map are never clobbered.
 #   3. Reports the active PC runtime resolution (env > runtime-root >
@@ -21,7 +24,7 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
 BIN="$HOME/bin"
 CONF="$HOME/.config/pocket"
-SCRIPTS="litt-pc-ai pocket-ai pocket-ai-guard"
+SCRIPTS="litt-pc-ai pocket-ai pocket-ai-guard pocket-runtime.sh"
 
 for s in $SCRIPTS; do bash -n "$SRC/$s"; done
 
@@ -43,7 +46,8 @@ else
   echo "kept existing $CONF/workspace-map"
 fi
 
-RT="${POCKET_ROOT:-$(cat "$CONF/runtime-root" 2>/dev/null || true)}"
-RT="${RT:-C:\\LiTT\\pocket-rc}"
+# shellcheck source=/dev/null
+. "$BIN/pocket-runtime.sh"
+RT="$(pocket_runtime_root)"
 echo "installed: $SCRIPTS -> $BIN"
 echo "active PC runtime: $RT"
