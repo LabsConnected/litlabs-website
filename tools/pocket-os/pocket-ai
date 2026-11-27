@@ -635,9 +635,10 @@ cmd_pc_agent() {
     evidence_bad=1
   fi
 
-  # Fallback model: default litt-hermes-fast:8k; POCKET_AGENT_FALLBACK_MODEL
+  # Fallback model: default litt-hermes:16k (stronger than the fast:8k
+  # primary — a same-model retry adds nothing); POCKET_AGENT_FALLBACK_MODEL
   # overrides, and "none"/"" explicitly disables the retry.
-  local fallback="litt-hermes-fast:8k"
+  local fallback="litt-hermes:16k"
   [ -n "${POCKET_AGENT_FALLBACK_MODEL+x}" ] && fallback="$POCKET_AGENT_FALLBACK_MODEL"
   [ "$fallback" = "none" ] && fallback=""
   if { [ "$primary_rc" -ne 0 ] || [ "$evidence_bad" -eq 1 ]; } && [ -n "$fallback" ]; then
