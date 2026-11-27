@@ -239,6 +239,13 @@ fi
 if [ "$STATS" -eq 1 ]; then
     EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_ASK_STATS_FILE = (Join-Path \$env:TEMP '__STATS_NAME__')"
 fi
+# Agent/auto runs need headroom the chat/code 512-token cap cannot give:
+# a truncated tool_call fence parses as garbage and burns rounds, and
+# verbose inspections exceed the 120s default deadline.
+if [ "$MODE" = "agent" ] || [ -z "$MODE" ]; then
+    EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_MAX_TOKENS = '2048'"
+    EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_ASK_TIMEOUT_MS = '300000'"
+fi
 
 # Remote ask flags (leading position, before the prompt argv).
 ASK_FLAGS=""
