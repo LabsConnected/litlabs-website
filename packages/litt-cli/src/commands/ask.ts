@@ -37,7 +37,7 @@ import {
 } from "../lib/local-model-resolution.js";
 import { getDefaultPrefsPath, loadModelPrefs } from "../lib/provider-registry.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
-import { ok, fail, warn, header, c, detectProject } from "../lib/utils.js";
+import { ok, fail, warn, header, c, detectProject, resolveProjectCwd } from "../lib/utils.js";
 import { resolveActiveProject } from "../lib/active-project.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
@@ -293,11 +293,12 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     return 1;
   }
 
-  let project = detectProject();
+  const startCwd = resolveProjectCwd();
+  let project = detectProject(startCwd);
 
   if (!project.hasPackageJson) {
     // Recover via the canonical resolution pipeline instead of dying.
-    const resolved = await resolveActiveProject();
+    const resolved = await resolveActiveProject({ cwd: startCwd });
     if (!resolved) {
       fail("No package.json found. Run this command from your project root.");
       return 1;
@@ -639,6 +640,9 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           provider: model.providerId,
           model: model.activeModel ?? model.configuredModel ?? selectedModel,
           session: askSession?.id ?? null,
+          workspace: project.rootDir,
+          cwd: startCwd,
+          requestedCwd: process.env.LITT_REQUEST_CWD ?? null,
         }));
       } catch { /* stats are best-effort */ }
     }

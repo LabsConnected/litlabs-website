@@ -1203,6 +1203,30 @@ export function sanitizePriorMessages(
  */
 export const PROJECT_EVIDENCE_TOOL_ID = "project.status";
 
+const PROJECT_TOOL_PREFIX = "project.";
+const FILE_EVIDENCE_TOOL_IDS = new Set([
+  "project.read_file",
+  "project.list_files",
+  "project.inspect_package",
+  "project.search",
+]);
+const FILE_MENTION_RE = /\b[\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z0-9]{1,12}\b/;
+const FILE_EVIDENCE_REQUEST_RE =
+  /\b(?:read|inspect|check|verify|confirm|open|show|does|do|is|are|exists?|present|missing|find|search|list|look)\b/i;
+const FILE_ABSENCE_MESSAGE_RE =
+  /not found|does not exist|no such file|no .*found|is a directory|cannot find/i;
+
+function promptRequiresFileEvidence(prompt: string): boolean {
+  return FILE_MENTION_RE.test(prompt) && FILE_EVIDENCE_REQUEST_RE.test(prompt);
+}
+
+function toolCallHasFileEvidence(
+  tc: AgentToolCallRecord,
+): boolean {
+  if (!FILE_EVIDENCE_TOOL_IDS.has(tc.toolId)) return false;
+  return tc.result.success || FILE_ABSENCE_MESSAGE_RE.test(tc.result.message);
+}
+
 /**
  * Hard bound on identical INVALID tool calls (same tool + same args +
  * same validation error). At this count the loop stops the run as
@@ -1664,6 +1688,57 @@ export async function runAgentLoop(
     return recordToolOutcome(call, entry, exec);
   };
 
+  let fileEvidenceAttempted = false;
+  const acquireFileEvidence = async (): Promise<AgentToolCallRecord | null> => {
+    if (fileEvidenceAttempted) return null;
+    fileEvidenceAttempted = true;
+    const prior = toolCalls.find((tc) => FILE_EVIDENCE_TOOL_IDS.has(tc.toolId));
+    if (prior) return prior;
+
+    let toolId: string | null = null;
+    let inputs: Record<string, unknown> = {};
+    if (/\bpackage\.json\b/i.test(prompt)) {
+      toolId = "project.inspect_package";
+    } else {
+      const mentioned = prompt.match(FILE_MENTION_RE);
+      if (mentioned) {
+        const wantsListing = /\b(?:list|directory|folder|files?|contents?)\b/i.test(prompt);
+        toolId = wantsListing ? "project.list_files" : "project.read_file";
+        inputs = { path: mentioned[0] };
+      }
+    }
+    if (!toolId) return null;
+    const entry = options.tools.get(toolId);
+    if (!entry) return null;
+    const call: ParsedToolCall = { toolId, inputs };
+    let exec: Awaited<ReturnType<typeof dispatchToolCall>>;
+    try {
+      exec = await withTotalDeadline(
+        dispatchToolCall(call, entry),
+        "file evidence",
+        () => void options.shell.cancel(),
+      );
+    } catch (err) {
+      if (err instanceof AgentDeadlineError) {
+        return {
+          toolCallId: `tc_${Date.now()}_deadline`,
+          toolId: call.toolId,
+          toolName: entry.definition.name,
+          inputs: call.inputs,
+          result: {
+            status: "timeout",
+            success: false,
+            message: `Agent timed out after ${totalTimeoutMs}ms while acquiring file evidence`,
+            data: {},
+          },
+          durationMs: Date.now() - startTime,
+        };
+      }
+      throw err;
+    }
+    return recordToolOutcome(call, entry, exec);
+  };
+
   // ─── Unknown tool bounded retry ──────────────────────────────────
   // Track consecutive unknown-tool errors. After MAX_UNKNOWN_TOOL_RETRIES,
   // the loop terminates as failed rather than looping forever asking the
@@ -1928,9 +2003,14 @@ export async function runAgentLoop(
       // as a successful repository inspection.
       const requiresProjectEvidence =
         !options.directAnswer &&
-        /\b(inspect|working tree|git status|project status|current project|use (?:your )?(?:project )?tools|verify (?:the )?(?:project|repo|build|tests?)|run (?:the )?(?:build|tests?|typecheck)|read (?:the )?(?:repo|repository|file)|search (?:the )?(?:repo|repository|codebase)|scan(?:\s+(?:the\s+)?(?:project|repo|repository|codebase))?|audit(?:\s+(?:the\s+)?(?:project|repo|repository))?|diagnose(?:\s+(?:this|the)\s+(?:project|repo|repository))?)\b/i.test(prompt);
+        /\b(inspect|working tree|git status|project status|current project|use (?:your )?(?:project )?tools|verify (?:the )?(?:project|repo|build|tests?)|run (?:the )?(?:build|tests?|typecheck)|read (?:the )?(?:repo|repository|file)|search (?:the )?(?:repo|repository|codebase)|scan(?:\s+(?:the\s+)?(?:project|repo|repository|codebase))?|audit(?:\s+(?:the\s+)?(?:project|repo|repository))?|diagnose(?:\s+(?:this|the)\s+(?:project|repo|repository))?|list (?:the )?(?:files|dirs?|directory|folder)|what files)\b/i.test(prompt);
+      const requiresFileEvidence =
+        !options.directAnswer && promptRequiresFileEvidence(prompt);
 
-      const hasSuccessfulToolEvidence = toolCalls.some((tc) => tc.result.success);
+      const hasSuccessfulToolEvidence = toolCalls.some(
+        (tc) => tc.result.success && tc.toolId.startsWith(PROJECT_TOOL_PREFIX),
+      );
+      const hasFileEvidence = toolCalls.some(toolCallHasFileEvidence);
       const cleanContent = stripToolCallBlocks(modelContent);
 
       if (requiresProjectEvidence && !hasSuccessfulToolEvidence) {
@@ -1944,7 +2024,7 @@ export async function runAgentLoop(
         const acknowledgesFailure =
           lastFailure !== undefined &&
           !lastFailure.result.success &&
-          /\b(could not|couldn't|failed|unable|not available|not able|did not (?:run|execute)|was not (?:run|executed)|error)\b/i.test(cleanContent);
+          /\b(could not|couldn't|failed|unable|not available|not able|did not (?:run|execute)|was not (?:run|executed)|not found|does not exist|no such file|missing|error)\b/i.test(cleanContent);
 
         if (acknowledgesFailure) {
           // Accept the honest failure — the loop records it and never
@@ -2057,6 +2137,82 @@ export async function runAgentLoop(
             failureContext,
         });
 
+        continue;
+      }
+
+      if (requiresFileEvidence && !hasFileEvidence) {
+        const lastFailure = toolCalls[toolCalls.length - 1];
+        const acknowledgesFailure =
+          lastFailure !== undefined &&
+          !lastFailure.result.success &&
+          /\b(could not|couldn't|failed|unable|not available|not able|did not (?:run|execute)|was not (?:run|executed)|not found|does not exist|no such file|missing|error)\b/i.test(cleanContent);
+
+        if (acknowledgesFailure) {
+          return {
+            content: cleanContent,
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "verification_failed",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+
+        const acquired = await acquireFileEvidence();
+        if (acquired && toolCallHasFileEvidence(acquired)) {
+          const entry = options.tools.get(acquired.toolId);
+          messages.push({ role: "assistant", content: modelContent });
+          messages.push({
+            role: "user",
+            content:
+              (entry
+                ? renderToolResult(entry, acquired.result)
+                : `Tool "${acquired.toolName}" returned:\n${acquired.result.message}`) +
+              `\n\nLiTT ran this file inspection for you — it is verified runtime evidence. ` +
+              `Answer only what this evidence shows. Do not claim a file exists or is missing ` +
+              `unless this result proves it.`,
+          });
+          continue;
+        }
+
+        if (acquired) {
+          return {
+            content:
+              `LiTT could not obtain file evidence: ${acquired.result.message}\n\n` +
+              `No file-existence claim is being made.`,
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "verification_failed",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+
+        if (round >= maxRounds - 1) {
+          return {
+            content:
+              "LiTT could not obtain required file evidence before reaching the tool-call round limit. " +
+              "No file-existence claim is being made.",
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: toolCalls.length > 0 ? "verification_failed" : "max_rounds",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+
+        messages.push({ role: "assistant", content: modelContent });
+        messages.push({
+          role: "user",
+          content:
+            "You have not gathered file evidence yet. Do not answer from memory. " +
+            "Call project.read_file, project.list_files, project.inspect_package, or project.search " +
+            "for the file/path in the request, then answer only from that result. " +
+            "If the tool cannot prove existence, say verification failed.",
+        });
         continue;
       }
 
@@ -2205,7 +2361,7 @@ export async function runAgentLoop(
         const failedTools = toolCalls.filter((tc) => !tc.result.success);
         if (failedTools.length > 0) {
           // Check if the model's response acknowledges the failure.
-          const acknowledgesFailure = /\b(could not|couldn't|failed|unable|not able|did not (?:run|execute|succeed)|was not (?:run|executed|successful)|error|not completed|did not (?:complete|succeed))\b/i.test(cleanContent);
+          const acknowledgesFailure = /\b(could not|couldn't|failed|unable|not able|did not (?:run|execute|succeed)|was not (?:run|executed|successful)|not found|does not exist|no such file|missing|error|not completed|did not (?:complete|succeed))\b/i.test(cleanContent);
           if (!acknowledgesFailure) {
             // The model is claiming success despite a failed tool call.
             // Feed the failure back — do not accept "complete".
