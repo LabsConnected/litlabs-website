@@ -514,7 +514,7 @@ pc_run() {
 
 pc_print_stats() {
   python3 - "$1" <<'PY' 2>/dev/null || true
-import json, sys
+import json, sys, subprocess
 try:
     s = json.loads(sys.argv[1])
 except Exception:
@@ -534,6 +534,19 @@ if s.get("workspace"):
         sha = (s.get("gitSha") or "")[:7]
         ident = f"  [{s.get('gitBranch') or '?'}{('@' + sha) if sha else ''}]"
     print(f"   ws {s['workspace']}{ident}" + (f"  (caller {req})" if req else ""))
+    # Divergence guard: the agent inspects the PC-side checkout. If the
+    # caller's local repo HEAD differs, say so — never let the PC state
+    # pass silently as the Termux workspace's state.
+    if s.get("gitSha") and req:
+        try:
+            local = subprocess.run(
+                ["git", "-C", req, "rev-parse", "HEAD"],
+                capture_output=True, text=True, timeout=5,
+            ).stdout.strip()
+        except Exception:
+            local = ""
+        if local and local != s["gitSha"]:
+            print(f"   ! caller repo HEAD {local[:7]} != PC workspace {s['gitSha'][:7]} — agent saw the PC checkout, which may differ from your local tree")
 PY
 }
 
