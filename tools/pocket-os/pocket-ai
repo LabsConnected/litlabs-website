@@ -623,6 +623,10 @@ cmd_pc_agent() {
   local primary_rc=0
   pc_ask_cmd agent "$@" || primary_rc=$?
 
+  # User cancellation (SIGINT=130 / SIGTERM=143) must propagate — never
+  # retry a run the user deliberately stopped.
+  case "$primary_rc" in 130|143) return "$primary_rc" ;; esac
+
   # A workspace-mapping failure is deterministic — retrying the same
   # prompt on the fallback model cannot change it, so don't waste a run.
   if [ "$primary_rc" -ne 0 ] && [[ "${PC_LAST_ERR:-}" == *"cannot map workspace"* || "${PC_LAST_ERR:-}" == *"Workspace not found"* || "${PC_LAST_ERR:-}" == *"not a directory"* ]]; then

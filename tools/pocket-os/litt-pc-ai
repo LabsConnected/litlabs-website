@@ -324,4 +324,8 @@ ssh -T \
     litbi@100.107.123.73 \
     "powershell.exe -NoProfile -NonInteractive -EncodedCommand $ENCODED" &
 SSH_PID=$!
-wait $SSH_PID
+# `wait` does not return promptly on a trapped signal in this shell —
+# poll instead so INT/TERM run the EXIT trap (and remote cleanup) within
+# ~0.3s instead of after the remote ask finishes on its own.
+while kill -0 "$SSH_PID" 2>/dev/null; do sleep 0.3; done
+wait "$SSH_PID"
