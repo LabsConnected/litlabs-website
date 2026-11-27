@@ -162,22 +162,15 @@ STATS_NAME="litt-ask-stats-$REQ_ID.json"
 SCRIPT=$(cat <<'PS'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-
 try {
     $Workspace = '__WS__'
-    if (-not (Test-Path -LiteralPath $Workspace)) {
-        throw "Workspace not found: $Workspace"
-    }
-    if (-not (Get-Item -LiteralPath $Workspace).PSIsContainer) {
-        throw "Workspace is not a directory: $Workspace"
-    }
+    if (-not (Test-Path -LiteralPath $Workspace)) { throw "Workspace not found: $Workspace" }
+    if (-not (Get-Item -LiteralPath $Workspace).PSIsContainer) { throw "Workspace is not a directory: $Workspace" }
     Set-Location -LiteralPath $Workspace
     $env:LITT_CWD = $Workspace
     $env:LITT_REQUEST_CWD = '__REQUEST_CWD__'
-
     $Node = "$HOME\AppData\Local\hermes\node\node.exe"
     $Cli = '__RUNTIME__/packages/litt-cli/dist/index.js'
-
     $env:OLLAMA_ROUTE_STRICT = '1'
     $env:OLLAMA_ROUTE_ORDER = 'local'
     $env:OLLAMA_LOCAL_URL = 'http://127.0.0.1:11434'
@@ -187,25 +180,13 @@ try {
     $env:LITT_MAX_TOKENS = '512'
     $env:LITT_DIAG = '0'
 __EXTRA_ENV__
-    $Prompt = [Text.Encoding]::UTF8.GetString(
-        [Convert]::FromBase64String('__PROMPT64__')
-    )
-
-    # ask flags go BEFORE the prompt — parseAskArgs only reads leading
-    # flags, and the prompt itself is always a single argv element.
+    $Prompt = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PROMPT64__'))
     $AskArgs = @('ask')
 __ASK_FLAGS__
     if ('__SESS_LIST__' -eq '1') { $AskArgs = @('ask', '--sessions') }
     else { $AskArgs += $Prompt }
-
-    # Orphan guard: Win32-OpenSSH does NOT kill the remote process tree
-    # when the client disconnects — a killed bridge would leave node +
-    # powershell running on the PC. Record THIS session's powershell PID
-    # + request id + start time in a per-request mark file; the phone-side
-    # EXIT trap reads it and runs `taskkill /T` on the whole tree — but
-    # ONLY after verifying the PID is still a powershell process (PID
-    # reuse can never redirect the kill at an unrelated process).
-    # Removed on normal completion → cleanup is a no-op for finished asks.
+    # Orphan guard: mark THIS powershell PID; phone-side EXIT trap
+    # taskkills the tree only after verifying the PID is still powershell.
     $markFile = Join-Path $env:TEMP '__TRACK_NAME__'
     Set-Content -Path $markFile -Value "$PID|__REQ_ID__|$(Get-Date -Format o)"
     try {
@@ -214,7 +195,6 @@ __ASK_FLAGS__
     } finally {
         Remove-Item $markFile -Force -ErrorAction SilentlyContinue
     }
-
     if ('__STATS_FLAG__' -eq '1') {
         $statsFile = Join-Path $env:TEMP '__STATS_NAME__'
         if (Test-Path $statsFile) {
@@ -226,7 +206,7 @@ __ASK_FLAGS__
     exit $rc
 }
 catch {
-    Write-Error $_ -ErrorAction Continue
+    [Console]::Error.WriteLine("litt-pc-ai: " + $_.Exception.Message)
     exit 1
 }
 PS
@@ -286,6 +266,13 @@ ENCODED=$(printf '%s' "$SCRIPT" |
 
 if [ -z "$ENCODED" ]; then
     echo "ERROR: PowerShell encoding failed"
+    exit 1
+fi
+# cmd.exe caps the remote command line at ~8191 chars; the sshd-spawned
+# `powershell -EncodedCommand <b64>` line adds ~57 chars of prefix.
+# Fail loudly rather than letting Windows reject it mid-run.
+if [ "${#ENCODED}" -gt 8100 ]; then
+    echo "litt-pc-ai: encoded payload too long (${#ENCODED} chars) — shorten the prompt or session name" >&2
     exit 1
 fi
 

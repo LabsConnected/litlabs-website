@@ -625,7 +625,7 @@ cmd_pc_agent() {
 
   # A workspace-mapping failure is deterministic — retrying the same
   # prompt on the fallback model cannot change it, so don't waste a run.
-  if [ "$primary_rc" -ne 0 ] && [[ "${PC_LAST_ERR:-}" == *"cannot map workspace"* ]]; then
+  if [ "$primary_rc" -ne 0 ] && [[ "${PC_LAST_ERR:-}" == *"cannot map workspace"* || "${PC_LAST_ERR:-}" == *"Workspace not found"* || "${PC_LAST_ERR:-}" == *"not a directory"* ]]; then
     return "$primary_rc"
   fi
 
