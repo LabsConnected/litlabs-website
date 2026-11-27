@@ -150,7 +150,10 @@ export function loadSession(name: string, cwd = ""): AskSession | null {
   const scoped = scopedSessionId(name, cwd);
   if (!scoped) return null;
   const scopedHit = readSessionFile(sessionPath(scoped), name);
-  if (scopedHit) return scopedHit;
+  if (scopedHit) {
+    markBase(scopedHit, scopedHit.messages.length);
+    return scopedHit;
+  }
 
   // Legacy flat file (pre-phase-3 naming).
   const legacyId = sessionIdForName(name);
@@ -164,14 +167,29 @@ export function loadSession(name: string, cwd = ""): AskSession | null {
   }
   // Already-scoped id (e.g. listSessions loading by file id): return
   // as-is — migrating it would append another --w suffix every call.
-  if (/-{2}w[0-9a-f]{8}$/.test(legacyId)) return legacy;
+  if (/-{2}w[0-9a-f]{8}$/.test(legacyId)) {
+    markBase(legacy, legacy.messages.length);
+    return legacy;
+  }
   // Migrate: persist under the scoped id, drop the flat file.
   legacy.id = scoped;
   try {
     saveSession(legacy);
     fs.rmSync(sessionPath(legacyId), { force: true });
   } catch { /* migration is best-effort; legacy file remains */ }
+  markBase(legacy, legacy.messages.length);
   return legacy;
+}
+
+/**
+ * Message count each session had when it was loaded/created — the
+ * "base" our in-memory turns are appended onto. Tracked out-of-band so
+ * it never lands in the JSON file.
+ */
+const sessionBaseCounts = new WeakMap<AskSession, number>();
+
+function markBase(session: AskSession, count: number): void {
+  sessionBaseCounts.set(session, count);
 }
 
 export function saveSession(session: AskSession): void {
@@ -184,9 +202,39 @@ export function saveSession(session: AskSession): void {
   fs.renameSync(tmp, file);
 }
 
+/**
+ * Save a session after appending turns, WITHOUT silently overwriting a
+ * concurrent writer (phase-3 gate item 3).
+ *
+ * If the on-disk file still matches the base we loaded, this is a plain
+ * save. If another process appended turns meanwhile, our new turns are
+ * MERGED onto the latest on-disk history instead of clobbering it —
+ * last-writer-wins is gone; both conversations survive.
+ */
+export function saveSessionTurn(session: AskSession): void {
+  const onDisk = readSessionFile(sessionPath(session.id), session.name);
+  if (!onDisk) {
+    saveSession(session);
+    markBase(session, session.messages.length);
+    return;
+  }
+  const base = sessionBaseCounts.get(session) ?? onDisk.messages.length;
+  if (onDisk.messages.length === base) {
+    saveSession(session);
+    markBase(session, session.messages.length);
+    return;
+  }
+  // Conflict: keep everything on disk, append only OUR new turns.
+  const ourNew = session.messages.slice(base);
+  const merged = [...onDisk.messages, ...ourNew].slice(-400);
+  session.messages = merged;
+  saveSession(session);
+  markBase(session, merged.length);
+}
+
 export function createSession(name: string, cwd: string, execMode?: string, model?: string | null): AskSession {
   const now = new Date().toISOString();
-  return {
+  const session: AskSession = {
     id: scopedSessionId(name, cwd) || `s-${Date.now().toString(36)}`,
     name: name.trim() || "default",
     cwd,
@@ -196,6 +244,8 @@ export function createSession(name: string, cwd: string, execMode?: string, mode
     updatedAt: now,
     messages: [],
   };
+  markBase(session, 0);
+  return session;
 }
 
 export interface SessionSummary {

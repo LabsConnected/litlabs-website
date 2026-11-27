@@ -50,6 +50,7 @@ import {
   listSessions,
   loadSession,
   saveSession,
+  saveSessionTurn,
   sessionPriorMessages,
   type AskSession,
 } from "../lib/ask-session.js";
@@ -613,7 +614,12 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       if (askSession.messages.length > 400) {
         askSession.messages = askSession.messages.slice(-400);
       }
-      try { saveSession(askSession); } catch { /* session save must not fail the ask */ }
+      try {
+        // --new intentionally overwrites; resumed sessions merge so a
+        // concurrent writer's turns are never silently lost.
+        if (parsed.newSession) saveSession(askSession);
+        else saveSessionTurn(askSession);
+      } catch { /* session save must not fail the ask */ }
     }
 
     // Machine-readable run stats for the POCKETOS bridge (latency, tps,

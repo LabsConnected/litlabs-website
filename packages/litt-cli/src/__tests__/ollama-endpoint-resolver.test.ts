@@ -110,6 +110,33 @@ describe("probeLocalLane — integration with resolver", () => {
     expect(status.reason).toContain("not reachable at http://10.255.255.1:11434");
   });
 
+  it("11b. timeout failures get exactly one bounded retry", async () => {
+    process.env.LITT_OLLAMA_URL = "http://192.168.0.77:11434";
+
+    const timeout = new DOMException("The operation was aborted after 8000ms", "TimeoutError");
+    const mockFetch = vi.fn()
+      .mockRejectedValueOnce(timeout)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ models: [{ model: "qwen3:4b" }] }),
+      } as unknown as Response);
+
+    const status = await probeLocalLane({ fetchImpl: mockFetch, force: true });
+    expect(status.available).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("11c. non-timeout failures are NOT retried", async () => {
+    process.env.LITT_OLLAMA_URL = "http://192.168.0.77:11434";
+
+    const mockFetch = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 503 } as unknown as Response);
+
+    const status = await probeLocalLane({ fetchImpl: mockFetch, force: true });
+    expect(status.available).toBe(false);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it("12. localhost default when no env set", async () => {
     const mockFetch = vi.fn().mockResolvedValueOnce({
       ok: true,

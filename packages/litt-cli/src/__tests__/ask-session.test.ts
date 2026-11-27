@@ -8,6 +8,7 @@ import {
   listSessions,
   loadSession,
   saveSession,
+  saveSessionTurn,
   scopedSessionId,
   sessionIdForName,
   sessionPriorMessages,
@@ -135,6 +136,32 @@ describe("session persistence", () => {
     const own = loadSession("foreign", "/other-project");
     expect(own).not.toBeNull();
     expect(own!.messages[0].content).toBe("do not leak this");
+  });
+
+  it("merges concurrent turns instead of silently overwriting (saveSessionTurn)", () => {
+    // Process A loads the session.
+    const a = createSession("race", "/repo");
+    a.messages.push({ role: "user", content: "A-question", ts: 1 });
+    saveSessionTurn(a);
+
+    // Process B loads the same session (sees A's turn).
+    const b = loadSession("race", "/repo")!;
+    expect(b.messages).toHaveLength(1);
+
+    // A appends and saves.
+    a.messages.push({ role: "assistant", content: "A-answer", ts: 2 });
+    saveSessionTurn(a);
+
+    // B (stale base) appends its own turn and saves — must merge, not clobber.
+    b.messages.push({ role: "user", content: "B-question", ts: 3 });
+    saveSessionTurn(b);
+
+    const final = loadSession("race", "/repo")!;
+    const contents = final.messages.map((m) => m.content);
+    expect(contents).toContain("A-question");
+    expect(contents).toContain("A-answer");   // A's turn survived
+    expect(contents).toContain("B-question"); // B's turn appended
+    expect(final.messages).toHaveLength(3);
   });
 
   it("writes under ~/.litt/pocket-sessions and never outside it", () => {

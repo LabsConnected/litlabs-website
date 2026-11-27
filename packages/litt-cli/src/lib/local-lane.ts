@@ -35,9 +35,11 @@ import {
 /** How long a probe result stays fresh. */
 const PROBE_CACHE_MS = 10_000;
 
-/** Per-candidate timeout — the probe may try up to three hosts. */
-/** Override the Ollama probe timeout via LITT_OLLAMA_TIMEOUT env var (ms). Default 1_500 when unset. */
-const PROBE_TIMEOUT_MS = Number(process.env.LITT_OLLAMA_TIMEOUT ?? "") || 3_000;
+/** Per-candidate timeout — the probe may try up to three hosts.
+ *  Phase-3: raised 3s→8s; a busy Ollama swapping models can stall
+ *  /api/tags past 3s (observed live in endurance iter-155). */
+/** Override the Ollama probe timeout via LITT_OLLAMA_TIMEOUT env var (ms). Default 8_000 when unset. */
+const PROBE_TIMEOUT_MS = Number(process.env.LITT_OLLAMA_TIMEOUT ?? "") || 8_000;
 
 export interface LocalLaneStatus {
   /** True only when the daemon answered AND has at least one model. */
@@ -175,11 +177,23 @@ export async function probeLocalLane(
     ? [{ tier: "local", label: OLLAMA_ROUTE_LABELS.local, endpoint: forcedEndpoint }]
     : undefined;
 
-  const result = await probeOllamaRoute({
+  let result = await probeOllamaRoute({
     candidates,
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS,
   });
+
+  // Bounded recovery: a single retry, only when every failure looks like
+  // a timeout/abort (daemon busy swapping models). HTTP errors and
+  // "no models" are deterministic — retrying them wastes 8s for nothing.
+  if (!result.ok && result.attempts.length > 0 &&
+      result.attempts.every((a) => a.error && /abort|timeout/i.test(a.error))) {
+    result = await probeOllamaRoute({
+      candidates,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS,
+    });
+  }
 
   const status: LocalLaneStatus = result.ok
     ? {
