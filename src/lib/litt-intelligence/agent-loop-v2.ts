@@ -2610,8 +2610,19 @@ async function verifyStaticSiteAssetReferences(
   transport: WorkspaceTransport,
   qualitySession: QualityLoopSession | null,
   isStaticWorkspace: boolean | undefined,
+  attributeToRun: boolean,
 ): Promise<string[]> {
   if (!isStaticWorkspace) return [];
+  // P0 truthfulness (staging J2, 2026-11-28): the audit scans whatever
+  // HTML/CSS exists in the workspace at finale time — including files
+  // that predate the run (a fresh project ships a starter page). Its
+  // findings may only be attributed to THIS run when the run actually
+  // produced or shipped content: a landed build write, or a deploy
+  // attempt (deploy-only runs ship the pre-existing page, so the audit
+  // is theirs). A run that wrote and shipped nothing — e.g. one that
+  // died on model unavailability after two reads — must not carry the
+  // starter page's defects in its verdict.
+  if (!attributeToRun) return [];
   try {
     const { auditStaticSiteHtml, resolveRefAgainstDir } = await import("@/lib/site-enrich/audit");
     const fileSet = new Set<string>();
@@ -5498,12 +5509,15 @@ async function runAgentLoopV2Inner(
   // P0 R3: verify referenced assets exist before completion can be
   // declared — noted into the quality session first so the verdict
   // below sees it, and carried into settlement as its asset
-  // condition. Runs for every static run, including deploy-only runs
-  // the per-mutation enrichment pass never fired for.
+  // condition. Runs for every static run that produced or shipped
+  // content, including deploy-only runs the per-mutation enrichment
+  // pass never fired for.
   const missingAssetRefs = await verifyStaticSiteAssetReferences(
     transport,
     qualitySession,
     cfg.isStaticWorkspace,
+    hasLandedBuildWrite(toolCallLog) ||
+      toolCallLog.some((t) => t.toolId === "project.deploy"),
   );
 
   // Quality gate: finalize the evidence ledger and compute the verdict.
@@ -5572,7 +5586,22 @@ async function runAgentLoopV2Inner(
   if (workspaceChange) {
     localProgress.emit({ type: "workspace_change", ...workspaceChange });
   }
-  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly
+  // P0 truthfulness (staging J2, 2026-11-28): the stamp exists to catch
+  // FALSE success claims — it must not fire when a terminal model
+  // failure is itself the reason no build exists. A run whose models
+  // were all unavailable (all Gemini routes in cooldown, free fallbacks
+  // failing) and that therefore never executed a successful file write
+  // settled with "file changes could not be verified" — blaming the
+  // build for a provider outage and burying the real cause; there the
+  // stamp stands down and settlement carries modelFailed as the
+  // verdict. But when a file write DID execute successfully and the
+  // workspace still shows no change, the stamp is the honest verdict
+  // even if a later step died on a model error — the write that
+  // verifiably changed nothing is the fact the user needs.
+  const modelFailureExplainsNoBuild =
+    modelFailed !== undefined &&
+    !toolCallLog.some((c) => c.success && isFileWritingTool(c.toolId));
+  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
   // P0 F1: the stamp judges only the diff channel. When a workspace
@@ -8764,11 +8793,15 @@ async function resumeAgentLoopV2Inner(
 
   // P0 R3: same build-completion asset verification as the initial
   // loop — noted into the quality session before the verdict, and
-  // carried into settlement as its asset condition.
+  // carried into settlement as its asset condition. Same attribution
+  // boundary as the initial loop: only when this segment produced or
+  // shipped content.
   const missingAssetRefs = await verifyStaticSiteAssetReferences(
     transport,
     qualitySession,
     cfg.isStaticWorkspace,
+    hasLandedBuildWrite(toolCallLog) ||
+      toolCallLog.some((t) => t.toolId === "project.deploy"),
   );
 
   // Quality gate: finalize the evidence ledger and compute the verdict.
@@ -8827,7 +8860,10 @@ async function resumeAgentLoopV2Inner(
   if (workspaceChange) {
     localProgress.emit({ type: "workspace_change", ...workspaceChange });
   }
-  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly
+  const modelFailureExplainsNoBuild =
+    modelFailed !== undefined &&
+    !toolCallLog.some((c) => c.success && isFileWritingTool(c.toolId));
+  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
   // P0 F1: identical stand-down to the initial loop — a verifiably
