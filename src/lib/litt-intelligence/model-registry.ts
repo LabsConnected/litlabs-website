@@ -367,6 +367,119 @@ function seedRecords(): Map<string, ModelRecord> {
       healthState: "unknown",
     },
     {
+      // Direct-provider route models (Groq / Mistral / Cloudflare):
+      // until now these existed ONLY as hardcoded/env strings in the
+      // provider-registry defs, with no registry record — so a build step
+      // served by one of those routes was unmapped by construction:
+      // unproven as a writer, invisible to the build-capability guard's
+      // attribution, and invisible to health learning (Journey 3,
+      // 2026-11-27: the guard switched model hints four times while
+      // in-call failover kept landing on unmapped routes and zero files
+      // were written). Registered here so every serving candidate is
+      // attributable. reliableFileWriting stays FALSE for all of them
+      // per the evidence doctrine — none has a proven file-writing
+      // build run yet; promote only after a real build proves writes.
+      // They remain chat/tool-eligible, and planBasicRoutes filters
+      // them out of BUILD plans while the writer requirement is armed.
+      provider: "groq",
+      canonicalId: "groq-gpt-oss-120b",
+      providerModelId: "openai/gpt-oss-120b",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        contextWindow: 131_072, // conservative seed estimate (unverified)
+      },
+      priority: 60,
+      healthState: "unknown",
+    },
+    {
+      provider: "groq",
+      canonicalId: "groq-gpt-oss-20b",
+      providerModelId: "openai/gpt-oss-20b",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        contextWindow: 131_072, // conservative seed estimate (unverified)
+      },
+      priority: 61,
+      healthState: "unknown",
+    },
+    {
+      provider: "mistral",
+      canonicalId: "mistral-small-latest",
+      providerModelId: "mistral-small-latest",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        contextWindow: 128_000, // conservative seed estimate (unverified)
+      },
+      priority: 62,
+      healthState: "unknown",
+    },
+    {
+      provider: "mistral",
+      canonicalId: "mistral-open-mistral-nemo",
+      providerModelId: "open-mistral-nemo",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        contextWindow: 128_000, // conservative seed estimate (unverified)
+      },
+      priority: 63,
+      healthState: "unknown",
+    },
+    {
+      provider: "cloudflare",
+      canonicalId: "cloudflare-llama-3.3-70b-fp8-fast",
+      providerModelId: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        // Window matches the provider def's contextWindows map
+        // (24K total — the long-context lane is the mistral sibling).
+        contextWindow: 24_000,
+      },
+      priority: 64,
+      healthState: "unknown",
+    },
+    {
+      provider: "cloudflare",
+      canonicalId: "cloudflare-mistral-small-3.1-24b",
+      providerModelId: "@cf/mistralai/mistral-small-3.1-24b-instruct",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        // Window matches the provider def's contextWindows map (128K).
+        contextWindow: 128_000,
+      },
+      priority: 65,
+      healthState: "unknown",
+    },
+    {
       // Local Ollama (LiTT Studio build, Oct 2026): the fast hermes variant
       // is the measured-fast local tool model (~73s/call on CPU hosts where
       // full hermes exceeds 300s). PROVEN file writer — a live run emitted a

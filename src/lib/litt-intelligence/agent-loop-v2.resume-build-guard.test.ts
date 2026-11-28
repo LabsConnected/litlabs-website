@@ -42,7 +42,7 @@ vi.mock("@/lib/site-enrich/resolver", () => ({
 }));
 
 import { resumeAgentLoopV2, type ResumeInput } from "./agent-loop-v2";
-import { buildAssistantToolCallMessage, callLLMWithTools } from "./llm-tool-calling";
+import { buildAssistantToolCallMessage, buildToolResultMessage, callLLMWithTools } from "./llm-tool-calling";
 
 const PAGE = [
   "<!DOCTYPE html>",
@@ -214,5 +214,153 @@ describe("P0 R2 — resumed build guard switches models instead of failing", () 
     // Every ruled-out window left its evidence event.
     const incompatible = result.events.filter((e) => e.type === "build_model_incompatible");
     expect(incompatible.length).toBeGreaterThanOrEqual(4);
+  });
+});
+
+describe("J3 repair — resumed guard stands down once a build write has landed", () => {
+  beforeEach(() => {
+    vi.mocked(callLLMWithTools).mockReset();
+  });
+
+  // J3's polls all succeeded against a never-started preview: status
+  // "stopped" is not "failed", so every result was the byte-identical
+  // { success: true, status: "stopped" } payload.
+  function withStoppedPreview(transport: WorkspaceTransport) {
+    (transport as unknown as Record<string, unknown>).getPreviewStatus = vi.fn(async () => ({
+      status: "stopped",
+      port: null,
+      framework: null,
+      command: null,
+      startedAt: null,
+      lastHealthCheck: null,
+      error: null,
+      errorCode: null,
+      logs: [] as string[],
+    }));
+    return transport;
+  }
+
+  function pollStep(n: number) {
+    return {
+      text: "",
+      toolCalls: [{ toolCallId: `tc-poll-${n}`, toolId: "preview.status", inputs: {} }],
+      finishReason: "tool_calls",
+      model: "gemini-2.5-flash",
+      provider: "gemini",
+    };
+  }
+
+  it("write lands early in the resume, then polling: the chain is never consumed", async () => {
+    const { transport, files } = makeTransport();
+    withStoppedPreview(transport);
+
+    // Step 1 writes the page; then 30 preview.status polls — the
+    // whole chain's worth of zero-write steps — then prose.
+    let step = 0;
+    vi.mocked(callLLMWithTools).mockImplementation(async () => {
+      step += 1;
+      if (step === 1) {
+        return {
+          text: "",
+          toolCalls: [{ toolCallId: "tc-write-1", toolId: "files.write", inputs: { projectId: "p-test", path: "index.html", content: PAGE } }],
+          finishReason: "tool_calls",
+          model: "gemini-2.5-flash",
+          provider: "gemini",
+        };
+      }
+      if (step <= 31) return pollStep(step);
+      return {
+        text: "Your bakery site is ready.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "gemini-2.5-flash",
+        provider: "gemini",
+      };
+    });
+
+    const result = await resumeAgentLoopV2(resumeInput(), transport);
+
+    expect(files.get("index.html")).toBe(PAGE);
+    expect(result.toolCalls.filter((t) => t.toolId === "preview.status")).toHaveLength(30);
+    // The guard never fired after the write: no model ruled out,
+    // charged, or switched — and no NO_BUILD_CAPABLE_MODEL.
+    expect(result.events.some((e) => e.type === "build_model_incompatible")).toBe(false);
+    expect(result.events.some((e) => e.type === "status" && e.summary.includes("Switching build model"))).toBe(false);
+    expect(result.modelFailed).toBeUndefined();
+    expect(result.failedHonestly).toBeUndefined();
+    expect(result.finalText).toBe("Your bakery site is ready.");
+  });
+
+  it("write landed BEFORE the pause (history only): polling still cannot trip the guard", async () => {
+    const { transport, files } = makeTransport();
+    withStoppedPreview(transport);
+    // The pre-pause write physically landed in the workspace.
+    files.set("index.html", PAGE);
+
+    // pausedMessages carry the completed files.write (assistant call
+    // + successful tool result) BEFORE the paused files.mkdir call.
+    // No priorToolCalls are passed, so the segment's own tool log has
+    // no write: only the history evidence channel
+    // (hasSuccessfulFileWriteInHistory) can disarm the guard — the
+    // same channel the post-loop verdict consults.
+    const writeMsg = buildAssistantToolCallMessage(
+      [{ toolId: "files.write", toolCallId: "tc-w1", inputs: { path: "index.html", content: PAGE } }],
+      "Writing the page now.",
+      undefined,
+    );
+    const writeResult = buildToolResultMessage({
+      toolCallId: "tc-w1",
+      toolId: "files.write",
+      success: true,
+      result: { success: true, path: "index.html", bytesWritten: PAGE.length },
+    });
+    const mkdirMsg = buildAssistantToolCallMessage(
+      [{ toolId: "files.mkdir", toolCallId: "tc-0", inputs: { path: "assets" } }],
+      "Adding the assets folder.",
+      undefined,
+    );
+    const input: ResumeInput = {
+      ...resumeInput(),
+      pausedMessages: [
+        { role: "user", content: "Build a one-page website for a bakery called Sunny Crust Bakery" },
+        writeMsg,
+        writeResult,
+        mkdirMsg,
+      ],
+      stepsUsedBeforePause: 2,
+      hadInterveningMutation: true,
+    };
+
+    // Twelve polls (four windows' worth), then prose.
+    let step = 0;
+    vi.mocked(callLLMWithTools).mockImplementation(async () => {
+      step += 1;
+      if (step <= 12) return pollStep(step);
+      return {
+        text: "Your bakery site is ready.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "gemini-2.5-flash",
+        provider: "gemini",
+      };
+    });
+
+    const result = await resumeAgentLoopV2(input, transport);
+
+    // The guard contract: every poll executed, no window tripped, no
+    // model ruled out / charged / switched, and the exhaustion
+    // verdict never fired — the pre-pause write in history disarmed
+    // the guard for the whole segment. (The run's prose finish is
+    // separately gated by the resume loop's tool-call requirement,
+    // which keys on the segment's own log — production resumes also
+    // seed priorToolCalls, so that gate sees the write there. That
+    // mechanism is out of this repair's scope; what it must never do
+    // is borrow the guard's false sentence, asserted below.)
+    expect(result.toolCalls.filter((t) => t.toolId === "preview.status")).toHaveLength(12);
+    expect(result.events.some((e) => e.type === "build_model_incompatible")).toBe(false);
+    expect(result.events.some((e) => e.type === "status" && e.summary.includes("Switching build model"))).toBe(false);
+    expect(result.modelFailed).toBeUndefined();
+    expect(result.finalText).not.toContain("none of the available models produced file-writing tool calls");
+    expect(result.modelFailureText ?? "").not.toContain("No model produced a file-writing tool call");
   });
 });
