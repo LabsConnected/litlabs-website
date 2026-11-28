@@ -5587,14 +5587,21 @@ async function runAgentLoopV2Inner(
     localProgress.emit({ type: "workspace_change", ...workspaceChange });
   }
   // P0 truthfulness (staging J2, 2026-11-28): the stamp exists to catch
-  // FALSE success claims — it must never fire when the loop already died
-  // of a terminal model failure. Every sibling post-loop check gates on
-  // !modelFailed; this stamp omitted it, so a run whose models were all
-  // unavailable (all Gemini routes in cooldown, free fallbacks failing)
+  // FALSE success claims — it must not fire when a terminal model
+  // failure is itself the reason no build exists. A run whose models
+  // were all unavailable (all Gemini routes in cooldown, free fallbacks
+  // failing) and that therefore never executed a successful file write
   // settled with "file changes could not be verified" — blaming the
-  // build for a provider outage and burying the real cause. With the
-  // stamp stood down, settlement carries modelFailed as the verdict.
-  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !modelFailed && !failedHonestly
+  // build for a provider outage and burying the real cause; there the
+  // stamp stands down and settlement carries modelFailed as the
+  // verdict. But when a file write DID execute successfully and the
+  // workspace still shows no change, the stamp is the honest verdict
+  // even if a later step died on a model error — the write that
+  // verifiably changed nothing is the fact the user needs.
+  const modelFailureExplainsNoBuild =
+    modelFailed !== undefined &&
+    !toolCallLog.some((c) => c.success && isFileWritingTool(c.toolId));
+  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
   // P0 F1: the stamp judges only the diff channel. When a workspace
@@ -8853,7 +8860,10 @@ async function resumeAgentLoopV2Inner(
   if (workspaceChange) {
     localProgress.emit({ type: "workspace_change", ...workspaceChange });
   }
-  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !modelFailed && !failedHonestly
+  const modelFailureExplainsNoBuild =
+    modelFailed !== undefined &&
+    !toolCallLog.some((c) => c.success && isFileWritingTool(c.toolId));
+  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
   // P0 F1: identical stand-down to the initial loop — a verifiably
