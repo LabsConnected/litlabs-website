@@ -5049,12 +5049,29 @@ async function runAgentLoopV2Inner(
     // what this prevents. Zero-tool-call steps never reach here — they go
     // through the resolveZeroToolCalls stall handling above.
     if (buildGuardMaxSteps > 0) {
+      // J3 repair (2026-11-27): the guard answers one question — can
+      // any available model write files at all? Once a build write has
+      // verifiably landed, the run itself has answered yes, and the
+      // guard stands down for the rest of the run: post-write steps
+      // (preview polls, verification reads) must not consume the
+      // build-model chain or settle the run NO_BUILD_CAPABLE_MODEL.
+      // Staging Journey 3 wrote index.html twice, then polled
+      // preview.status 60 times; the purely consecutive streak walked
+      // all nine build models and failed a built site with a sentence
+      // its own log disproved. The evidence pair is the same one the
+      // post-loop guard verdict below consults. Pre-write behavior is
+      // unchanged: threshold, exclusions, health recording, hint
+      // charging, and exhaustion proceed exactly as before until a
+      // write lands.
+      const buildWriteLanded =
+        hasLandedBuildWrite(toolCallLog) ||
+        hasSuccessfulFileWriteInHistory(cfg.initialMessages ?? []);
       const stepCalls = toolCallLog.slice(toolCallLogLenBeforeBatch);
       const fileWrites = stepCalls.filter((c) => isFileWritingTool(c.toolId)).length;
       if (fileWrites > 0) {
         buildGuardZeroWriteSteps = 0;
         buildGuardWindowModels.clear();
-      } else {
+      } else if (!buildWriteLanded) {
         buildGuardZeroWriteSteps++;
         const serving = findModelRecord(llmResponse.provider ?? "unknown", llmResponse.model);
         buildGuardWindowModels.add(serving?.canonicalId ?? "");
@@ -5062,7 +5079,7 @@ async function runAgentLoopV2Inner(
         buildGuardWindowModel = llmResponse.model;
       }
 
-      if (buildGuardZeroWriteSteps >= buildGuardMaxSteps) {
+      if (!buildWriteLanded && buildGuardZeroWriteSteps >= buildGuardMaxSteps) {
         const distinctModels = [...buildGuardWindowModels].filter((id) => id !== "");
         const reason = `${buildGuardZeroWriteSteps} consecutive steps with tool calls but zero file-writing calls`;
         let excludedCanonicalId: string | undefined;
@@ -5119,15 +5136,27 @@ async function runAgentLoopV2Inner(
         if (!next) {
           const listing = buildGuardTried.map((t) => `- ${t.canonicalId}: ${t.reason}`).join("\n");
           modelFailed = NO_BUILD_CAPABLE_MODEL;
-          modelFailureText =
-            `No build-capable model is available. Models tried:\n${listing}\n` +
-            `No model produced a file-writing tool call within the bounded window, so the run stops instead of burning the budget.`;
-          finalText =
-            "I couldn't complete this build: none of the available models produced file-writing tool calls. " +
-            "Your project and everything completed so far are preserved — try again later or pick a different model.";
+          // J3 repair, Rank 2 (truthfulness, defense in depth): the
+          // stand-down above makes this assembly unreachable once a
+          // write has landed — but if landed-write evidence exists
+          // here anyway, the verdict must not claim no model produced
+          // a file-writing call when the run's own log proves one did
+          // (the staging J3 failure_message was false about the run).
+          modelFailureText = buildWriteLanded
+            ? `No build-capable model is available. Models tried:\n${listing}\n` +
+              `Files were written during this run, but no model produced further file-writing calls within the bounded window, so the run stops instead of burning the budget.`
+            : `No build-capable model is available. Models tried:\n${listing}\n` +
+              `No model produced a file-writing tool call within the bounded window, so the run stops instead of burning the budget.`;
+          finalText = buildWriteLanded
+            ? "I couldn't finish this build: files were written, but the run stalled before completing. " +
+              "Your project and everything completed so far are preserved — try again later or pick a different model."
+            : "I couldn't complete this build: none of the available models produced file-writing tool calls. " +
+              "Your project and everything completed so far are preserved — try again later or pick a different model.";
           localProgress.emit({
             type: "status",
-            summary: "Stopping: no build-capable model produced file-writing tool calls.",
+            summary: buildWriteLanded
+              ? "Stopping: the build stalled after files were written."
+              : "Stopping: no build-capable model produced file-writing tool calls.",
           });
           break;
         }
@@ -7445,6 +7474,18 @@ async function resumeAgentLoopV2Inner(
   // a resume is a fresh observability record for the continuation.
   const recordRoutePlan = makeRoutePlanRecorder(localProgress);
 
+  // J3 repair (2026-11-27): the build-capability guard stands down
+  // once a build write has landed — but only writes from the loop's
+  // own model batches count (the slice from this index onward), plus
+  // completed writes in the pre-pause history. The approval-phase
+  // executions above (the gated call itself and deferred batch-mates)
+  // are verified progress — they reset the stall counter at the
+  // reset block above — but they were proposed by a PRIOR segment's
+  // model, so they do not prove THIS segment's serving model can
+  // write, and they must not disarm the guard that measures it (the
+  // stall-guard approval-accounting contract).
+  const resumeLoopLogStart = toolCallLog.length;
+
   // Continue the loop
   while (stepsUsed < cfg.maxSteps && !cancelled && !failedHonestly) {
     if (cfg.buildCapabilityGuard && !shellMutationVerified) {
@@ -8292,17 +8333,27 @@ async function resumeAgentLoopV2Inner(
     if (cfg.buildCapabilityGuard) {
       const wroteFile = toolCallLog.slice(logBeforeBatch).some((call) => call.success && isFileWritingTool(call.toolId));
       const resumeGuardMaxSteps = cfg.buildCapabilityGuard.maxStepsWithoutFileWrite ?? 3;
+      // J3 repair (2026-11-27): the same stand-down as the initial
+      // loop — once a build write has verifiably landed in the loop's
+      // own model batches (the slice from resumeLoopLogStart, which
+      // excludes the approval-phase executions) or in the pre-pause
+      // history the tail verdict consults, the guard stops counting
+      // and cannot trip: post-write polling must not walk the chain
+      // to NO_BUILD_CAPABLE_MODEL. Pre-write behavior is unchanged.
+      const resumeBuildWriteLanded =
+        hasLandedBuildWrite(toolCallLog.slice(resumeLoopLogStart)) ||
+        hasSuccessfulFileWriteInHistory(resume.pausedMessages);
       if (wroteFile) {
         resumeZeroWriteSteps = 0;
         resumeGuardWindowModels.clear();
-      } else {
+      } else if (!resumeBuildWriteLanded) {
         resumeZeroWriteSteps++;
         const serving = findModelRecord(llmResponse.provider ?? "unknown", llmResponse.model);
         resumeGuardWindowModels.add(serving?.canonicalId ?? "");
         resumeGuardWindowProvider = llmResponse.provider ?? "unknown";
         resumeGuardWindowModel = llmResponse.model;
       }
-      if (resumeGuardMaxSteps > 0 && resumeZeroWriteSteps >= resumeGuardMaxSteps) {
+      if (!resumeBuildWriteLanded && resumeGuardMaxSteps > 0 && resumeZeroWriteSteps >= resumeGuardMaxSteps) {
         // P0 R2 (audit D5): the initial loop ESCAPES this state by
         // ruling out the serving model and switching; the resumed loop
         // used to fail the run here — a resumed build served by a weak
@@ -8359,15 +8410,27 @@ async function resumeAgentLoopV2Inner(
         if (!next) {
           const listing = resumeGuardTried.map((t) => `- ${t.canonicalId}: ${t.reason}`).join("\n");
           modelFailed = NO_BUILD_CAPABLE_MODEL;
-          modelFailureText =
-            `No build-capable model is available. Models tried:\n${listing}\n` +
-            `No model produced a file-writing tool call within the bounded window, so the run stops instead of burning the budget.`;
-          finalText =
-            "I couldn't complete this build: none of the available models produced file-writing tool calls. " +
-            "Your project and everything completed so far are preserved — try again later or pick a different model.";
+          // J3 repair, Rank 2 (truthfulness, defense in depth): as in
+          // the initial loop, the stand-down above makes this assembly
+          // unreachable once a write has landed — but if landed-write
+          // evidence exists here anyway, the verdict must not claim
+          // no model produced a file-writing call when the run's own
+          // log proves one did.
+          modelFailureText = resumeBuildWriteLanded
+            ? `No build-capable model is available. Models tried:\n${listing}\n` +
+              `Files were written during this run, but no model produced further file-writing calls within the bounded window, so the run stops instead of burning the budget.`
+            : `No build-capable model is available. Models tried:\n${listing}\n` +
+              `No model produced a file-writing tool call within the bounded window, so the run stops instead of burning the budget.`;
+          finalText = resumeBuildWriteLanded
+            ? "I couldn't finish this build: files were written, but the run stalled before completing. " +
+              "Your project and everything completed so far are preserved — try again later or pick a different model."
+            : "I couldn't complete this build: none of the available models produced file-writing tool calls. " +
+              "Your project and everything completed so far are preserved — try again later or pick a different model.";
           localProgress.emit({
             type: "status",
-            summary: "Stopping: no build-capable model produced file-writing tool calls.",
+            summary: resumeBuildWriteLanded
+              ? "Stopping: the build stalled after files were written."
+              : "Stopping: no build-capable model produced file-writing tool calls.",
           });
           break;
         }

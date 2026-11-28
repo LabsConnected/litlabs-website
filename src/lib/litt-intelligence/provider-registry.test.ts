@@ -12,7 +12,12 @@ import {
   providerDiagnostics,
   _resetProviderHealthForTests,
 } from "./provider-registry";
-import { validateEnvOverride, _resetModelRegistryForTests } from "./model-registry";
+import {
+  validateEnvOverride,
+  findModelRecord,
+  selectBuildModel,
+  _resetModelRegistryForTests,
+} from "./model-registry";
 
 const PROVIDER_ENVS = [
   "GEMINI_API_KEY",
@@ -417,6 +422,101 @@ describe("provider registry — BUILD initial selection requires proven writers"
     const plan = planBasicRoutes(TOOL_REQ);
     const or = plan.providers.find((p) => p.provider === "openrouter");
     expect(or!.models).toContain("cohere/north-mini-code:free");
+  });
+});
+
+describe("provider registry — BUILD writer filter covers every provider (Journey 3)", () => {
+  const BUILD_REQ = { tools: true, coding: true, reliableFileWriting: true };
+
+  function stubAllManagedCredentials() {
+    for (const k of ["GEMINI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY"]) {
+      vi.stubEnv(k, "x");
+    }
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "x");
+    vi.stubEnv("CLOUDFLARE_AI_API_TOKEN", "x");
+    // Pin the def-level env overrides to empty so the hardcoded default
+    // model strings are the candidates under test on any host.
+    vi.stubEnv("GROQ_MODEL", "");
+    vi.stubEnv("MISTRAL_MODEL", "");
+    vi.stubEnv("CLOUDFLARE_AI_MODEL", "");
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "1");
+  }
+
+  it("serves only registry-proven writers across ALL providers on BUILD requests", () => {
+    stubAllManagedCredentials();
+    const plan = planBasicRoutes(BUILD_REQ);
+    // Groq / Mistral / Cloudflare are credentialed and planned, but their
+    // def model strings are not proven file writers — under the writer
+    // requirement they carry no servable models. Before the fix these
+    // exact strings headed the providers' attempt lists on BUILD plans.
+    for (const provider of ["groq", "mistral", "cloudflare"]) {
+      const route = plan.providers.find((p) => p.provider === provider);
+      expect(route, provider).toBeDefined();
+      expect(route!.models).toEqual([]);
+    }
+    // The invariant, stated positively: every model remaining anywhere
+    // in a BUILD plan resolves to a registry record that proves
+    // reliableFileWriting — no unmapped serving candidates remain.
+    for (const route of plan.providers) {
+      for (const m of route.models) {
+        const rec = findModelRecord(route.provider, m);
+        expect(rec, `${route.provider}/${m}`).toBeDefined();
+        expect(rec!.capabilities.reliableFileWriting).toBe(true);
+      }
+    }
+    // Proven writers still serve: gemini and openrouter keep candidates.
+    expect(plan.providers.find((p) => p.provider === "gemini")!.models.length).toBeGreaterThan(0);
+    expect(plan.providers.find((p) => p.provider === "openrouter")!.models.length).toBeGreaterThan(0);
+  });
+
+  it("leaves groq/mistral/cloudflare routing unchanged when no writer is required", () => {
+    stubAllManagedCredentials();
+    const plan = planBasicRoutes(TOOL_REQ);
+    expect(plan.providers.find((p) => p.provider === "groq")!.models).toEqual([
+      "openai/gpt-oss-120b",
+      "openai/gpt-oss-20b",
+    ]);
+    expect(plan.providers.find((p) => p.provider === "mistral")!.models).toEqual([
+      "mistral-small-latest",
+      "open-mistral-nemo",
+    ]);
+    expect(plan.providers.find((p) => p.provider === "cloudflare")!.models).toEqual([
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "@cf/mistralai/mistral-small-3.1-24b-instruct",
+    ]);
+  });
+
+  it("J3 regression: every guard-hint window of a resumed BUILD is served only by mapped proven writers", () => {
+    stubAllManagedCredentials();
+    // Journey 3 shape: the build paused on an image.stock approval before
+    // any file existed; on resume the capability guard walks its chain
+    // via selectBuildModel and routes each window through planBasicRoutes
+    // with that pick as the model hint. In J3 the windows were actually
+    // served by unmapped groq/mistral/cloudflare strings, so the guard's
+    // switches changed the request but never provably the server. The
+    // loop's routing decision is fully determined by planBasicRoutes +
+    // the guard hint, so the regression is asserted at this level: for
+    // each successive guard window, the plan contains ONLY mapped proven
+    // writers and the hinted pick leads its provider.
+    const excluded: string[] = [];
+    for (let window = 0; window < 3; window++) {
+      const pick = selectBuildModel(excluded);
+      expect(pick).not.toBeNull();
+      const plan = planBasicRoutes(BUILD_REQ, { model: pick!.canonicalId });
+      for (const route of plan.providers) {
+        for (const m of route.models) {
+          const rec = findModelRecord(route.provider, m);
+          expect(rec, `window ${window}: ${route.provider}/${m}`).toBeDefined();
+          expect(rec!.capabilities.reliableFileWriting).toBe(true);
+        }
+      }
+      const hinted = plan.providers.find((p) => p.provider === pick!.provider);
+      expect(hinted).toBeDefined();
+      expect(findModelRecord(hinted!.provider, hinted!.models[0])?.canonicalId).toBe(
+        pick!.canonicalId,
+      );
+      excluded.push(pick!.canonicalId);
+    }
   });
 });
 

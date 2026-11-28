@@ -969,6 +969,25 @@ export function planBasicRoutes(
       }
     }
 
+    if (requirements.reliableFileWriting === true) {
+      // BUILD runs: the writer requirement applies to EVERY provider's
+      // candidate list — not only the hint (above) and OpenRouter's list
+      // construction. The groq / mistral / cloudflare defs carry
+      // hardcoded/env model strings; without this filter a build step
+      // could be served by a model the registry does not prove is a
+      // file writer — in the worst case a model with no registry record
+      // at all: unmapped by construction, invisible to the
+      // build-capability guard's attribution and to health learning
+      // (Journey 3, 2026-11-27: the guard switched hints four times
+      // while in-call failover kept serving unmapped routes, and zero
+      // files were written). Only registry-proven file writers may
+      // serve a build step. Non-build runs never reach this filter —
+      // their routing is unchanged.
+      models = models.filter(
+        (m) => findModelRecord(def.provider, m)?.capabilities.reliableFileWriting === true,
+      );
+    }
+
     providers.push({
       provider: def.provider,
       adapter: def.adapter,

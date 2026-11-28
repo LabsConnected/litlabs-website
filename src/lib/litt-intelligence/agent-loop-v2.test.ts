@@ -2027,6 +2027,95 @@ describe("runAgentLoopV2 — build capability guard", () => {
     const incompatible = result.events.filter((e) => e.type === "build_model_incompatible");
     expect(incompatible.length).toBeGreaterThanOrEqual(4);
   });
+
+  it("stands down after a landed write: post-write preview polling never consumes the chain (J3)", async () => {
+    // Staging Journey 3 (2026-11-27, DB-corrected): the run WROTE
+    // index.html, then polled preview.status 60 times against a
+    // never-started preview — every result the byte-identical
+    // { success: true, status: "stopped" }. The purely consecutive
+    // zero-write streak read the polls as incapability, walked all
+    // nine build models, and settled NO_BUILD_CAPABLE_MODEL on a
+    // built site. The guard's question — can any model write? — was
+    // already answered by the landed write, so it must stand down.
+    let saved = "hello";
+    const writeFile = vi.fn(async (_path: string, content: string) => { saved = content; });
+    const transport = {
+      ...verifiedWriteTransport(writeFile, () => saved),
+      getPreviewStatus: vi.fn(async () => ({
+        status: "stopped" as const,
+        port: null,
+        framework: null,
+        command: null,
+        startedAt: null,
+        lastHealthCheck: null,
+        error: null,
+        errorCode: null,
+        logs: [] as string[],
+      })),
+    } as unknown as WorkspaceTransport;
+
+    // Step 1 writes the page; then 30 preview.status polls — the
+    // whole 10-window chain's worth of zero-write steps — then prose.
+    let step = 0;
+    vi.mocked(callLLMWithTools).mockImplementation(async () => {
+      step += 1;
+      if (step === 1) {
+        return {
+          text: "",
+          toolCalls: [{
+            toolCallId: "tc-write-1",
+            toolId: "files.write",
+            inputs: { projectId: "p-test", path: "index.html", content: "<h1>Rapid Flow Plumbing</h1>" },
+          }],
+          finishReason: "tool_calls",
+          model: "gemini-2.5-flash",
+          provider: "gemini",
+        };
+      }
+      if (step <= 31) {
+        return {
+          text: "",
+          toolCalls: [{ toolCallId: `tc-poll-${step}`, toolId: "preview.status", inputs: {} }],
+          finishReason: "tool_calls",
+          model: "gemini-2.5-flash",
+          provider: "gemini",
+        };
+      }
+      return {
+        text: "Your plumbing site is ready.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "gemini-2.5-flash",
+        provider: "gemini",
+      };
+    });
+
+    const result = await runAgentLoopV2(
+      "build a tiny landing page",
+      transport,
+      {
+        systemPrompt: "You are LiTT.",
+        executionMode: "auto",
+        enableBuildFix: false,
+        isStaticWorkspace: true,
+        maxSteps: 40,
+        buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+      },
+    );
+
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    // Every poll executed — the guard never interrupted the run.
+    expect(result.toolCalls.filter((t) => t.toolId === "preview.status")).toHaveLength(30);
+    // No window tripped after the write: no model was ruled out,
+    // charged, or switched, and the exhaustion verdict is unreachable
+    // in this shape (which is also why the Rank 2 evidence-aware
+    // verdict text cannot be exercised here — the assembly it guards
+    // is never reached once a write has landed).
+    expect(result.events.some((e) => e.type === "build_model_incompatible")).toBe(false);
+    expect(result.events.some((e) => e.type === "status" && e.summary.includes("Switching build model"))).toBe(false);
+    expect(result.modelFailed).toBeUndefined();
+    expect(result.finalText).toBe("Your plumbing site is ready.");
+  });
 });
 
 describe("BUILD resume completion evidence", () => {
