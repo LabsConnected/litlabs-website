@@ -190,13 +190,17 @@ describe("session persistence", () => {
     const b = createSession("beta", "/b");
     b.messages.push({ role: "user", content: "second question about dogs", ts: 2 });
     saveSession(b);
-    // Force deterministic ordering by rewriting updatedAt.
-    const la = loadSession("alpha", "/a")!;
-    la.updatedAt = "2026-01-01T00:00:00.000Z";
-    saveSession(la);
-    const lb = loadSession("beta", "/b")!;
-    lb.updatedAt = "2026-01-02T00:00:00.000Z";
-    saveSession(lb);
+    // Force deterministic ordering by rewriting updatedAt on disk —
+    // saveSession always stamps updatedAt=now, so the timestamps must be
+    // patched into the JSON files directly.
+    const patchUpdatedAt = (name: string, cwd: string, updatedAt: string) => {
+      const file = path.join(sessionsDir(), `${scopedSessionId(name, cwd)}.json`);
+      const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { updatedAt: string };
+      raw.updatedAt = updatedAt;
+      fs.writeFileSync(file, JSON.stringify(raw, null, 2), "utf8");
+    };
+    patchUpdatedAt("alpha", "/a", "2026-01-01T00:00:00.000Z");
+    patchUpdatedAt("beta", "/b", "2026-01-02T00:00:00.000Z");
 
     const list = listSessions();
     expect(list.map((s) => s.name)).toEqual(["beta", "alpha"]);
