@@ -27,6 +27,7 @@ import {
   gitLog,
   gitBranch,
   listFiles,
+  projectStatus,
   readFile,
   writeFile,
   searchFiles,
@@ -247,7 +248,10 @@ const MUTATING_META: ToolMetadata = {
 };
 
 const statusHandler: ToolHandler = async (ctx) => {
-  const { projectStatus } = await import("./project.js");
+  // Static import: project.js is already in this module's import graph, and
+  // a dynamic import() of the CJS build breaks under the litt-cli bundler
+  // (the lazy chunk only re-exports `default`, so named imports are
+  // undefined — observed as "projectStatus is not a function").
   const status = await projectStatus(ctx.shell, ctx.cwd);
   if (!status.isGitRepo) {
     return {
