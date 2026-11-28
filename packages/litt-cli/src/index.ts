@@ -670,8 +670,11 @@ async function main(): Promise<number> {
   let session: RuntimeSession | undefined;
   if (SESSION_COMMANDS.has(command)) {
     const startCwd = resolveProjectCwd(dispatch.cwd);
-    let projectRoot = detectProject(startCwd).rootDir;
-    if (!structuredAsk && (!detectProject(startCwd).hasPackageJson || detectProject(startCwd).isSelfInstall)) {
+    // detectProject shells out to git (branch/sha/remote/status) — calling
+    // it three times here tripled that cost on every session command.
+    const detected = detectProject(startCwd);
+    let projectRoot = detected.rootDir;
+    if (!structuredAsk && (!detected.hasPackageJson || detected.isSelfInstall)) {
       const resolved = await resolveActiveProject({ cwd: startCwd });
       if (resolved) {
         projectRoot = resolved.project.rootDir;

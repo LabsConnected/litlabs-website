@@ -253,7 +253,25 @@ export function isLiTTInstallDir(dir: string): boolean {
   return false;
 }
 
+// detectProject shells out to git (and pnpm/yarn probes) — on Windows each
+// spawn costs ~50-80ms and a single `litt ask` calls it several times within
+// milliseconds (index.ts dispatch + ask.ts). Memoize briefly so repeat calls
+// in the same process reuse the result; the TTL keeps long-lived sessions
+// (cockpit) honest about repo changes.
+const DETECT_PROJECT_TTL_MS = 1000;
+const detectProjectCache = new Map<string, { at: number; info: ProjectInfo }>();
+
 export function detectProject(dir = process.cwd()): ProjectInfo {
+  const key = resolve(dir);
+  const hit = detectProjectCache.get(key);
+  if (hit && Date.now() - hit.at < DETECT_PROJECT_TTL_MS) return { ...hit.info };
+  const info = detectProjectUncached(dir);
+  detectProjectCache.set(key, { at: Date.now(), info });
+  if (detectProjectCache.size > 32) detectProjectCache.clear();
+  return { ...info };
+}
+
+function detectProjectUncached(dir = process.cwd()): ProjectInfo {
   // Walk upward to find the project root.
   // Resolution order:
   //   1. Walk up looking for .git or pnpm-workspace.yaml (true project root)

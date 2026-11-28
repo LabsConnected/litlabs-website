@@ -493,8 +493,6 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     const executionTarget = resolveExecutionTarget();
     const localOnly = resolveLocalOnly();
     const modelRuntime = new ModelRuntime(authState.signedIn && !hasLocalKey);
-    await modelRuntime.refresh();
-    abort.signal.throwIfAborted();
 
     // Determine whether the local daemon must serve this request.
     // When executionTarget=local (LITT_LOCAL_MODE=1, --local, or default),
@@ -511,6 +509,16 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       requestedLocalModel,
       hasCloudCredential: hasLocalKey,
     });
+
+    // Catalog discovery/health refresh is only meaningful for the remote
+    // lane. In local-required mode routeLocal() picks from the daemon's own
+    // /api/tags (already fetched by probeLocalLane) — refresh() would just
+    // re-fetch /api/tags and POST /api/show for every unknown model,
+    // adding hundreds of ms of pure latency to every local ask.
+    if (policy.kind !== "local-required") {
+      await modelRuntime.refresh();
+    }
+    abort.signal.throwIfAborted();
 
     let routed;
     let routingMode: "auto" | "fixed";
