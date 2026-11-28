@@ -192,6 +192,35 @@ describe("P0 R3 — build-completion asset verification", () => {
     expect(finished && "success" in finished ? finished.success : undefined).toBe(true);
   });
 
+  it("does not attribute a pre-existing page's broken refs to a run that wrote and shipped nothing", async () => {
+    const { transport, files } = makeTransport();
+    // The starter page a fresh project ships with already references a
+    // font that does not exist. This run only reads it and answers —
+    // no write, no deploy — so the dangling reference is not this
+    // run's defect and must not enter its settlement (staging J2,
+    // 2026-11-28: the starter page's refs were folded into a failed
+    // run's quality verdict).
+    files.set("index.html", FONT_PAGE);
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(
+        toolCallReply("tc-1", "files.list", { projectId: "p-test", path: "." }),
+      )
+      .mockResolvedValueOnce(
+        toolCallReply("tc-2", "files.read", { projectId: "p-test", path: "index.html" }),
+      )
+      .mockResolvedValueOnce(doneReply);
+
+    const result = await runAgentLoopV2(
+      "Build a one-page website for a coffee shop called Morning Bean Coffee",
+      transport,
+      autoConfig,
+    );
+
+    expect(
+      (result.failureContributors ?? []).some((c) => c.kind === "missing_assets"),
+    ).toBe(false);
+  });
+
   it("verifies runs the enrichment pass never fires for (no HTML-touching mutation)", async () => {
     const { transport, files } = makeTransport();
     // The broken page already sits in the workspace (written by an
@@ -215,6 +244,45 @@ describe("P0 R3 — build-completion asset verification", () => {
     const missing = (result.failureContributors ?? []).find((c) => c.kind === "missing_assets");
     expect(missing).toBeDefined();
     expect(missing?.detail).toContain("fonts/main.woff2");
+    const finished = result.events.find((e) => e.type === "finished");
+    expect(finished && "success" in finished ? finished.success : undefined).toBe(false);
+  });
+});
+
+describe("P0 failure truthfulness — model exhaustion is not an unverified build (staging J2, 2026-11-28)", () => {
+  beforeEach(() => {
+    vi.mocked(callLLMWithTools).mockReset();
+  });
+
+  it("a run that dies on exhausted model routes settles with the model failure, not the build-verification stamp", async () => {
+    const { transport, files } = makeTransport();
+    files.set("index.html", FONT_PAGE);
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(
+        toolCallReply("tc-1", "files.list", { projectId: "p-test", path: "." }),
+      )
+      .mockResolvedValueOnce(
+        toolCallReply("tc-2", "files.read", { projectId: "p-test", path: "index.html" }),
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          "All tool-calling models failed. Attempts: openrouter/nvidia/nemotron-3.5-super-vl:free(bad_response, 22870ms); openrouter/google/gemma-4-31b-it:free(rate_limited)",
+        ),
+      );
+
+    const result = await runAgentLoopV2(
+      "Build a one-page website for a coffee shop called Morning Bean Coffee",
+      transport,
+      { ...autoConfig, buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 } },
+    );
+
+    expect(result.modelFailed).toContain("All tool-calling models failed");
+    expect(result.failedHonestly ?? "").not.toContain("could not be verified");
+    expect(
+      (result.failureContributors ?? []).some((c) =>
+        (c.detail ?? "").includes("could not be verified"),
+      ),
+    ).toBe(false);
     const finished = result.events.find((e) => e.type === "finished");
     expect(finished && "success" in finished ? finished.success : undefined).toBe(false);
   });

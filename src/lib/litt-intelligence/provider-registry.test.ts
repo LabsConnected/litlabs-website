@@ -4,6 +4,7 @@ import {
   recordProviderFailure,
   recordProviderSuccess,
   recordModelFailure,
+  recordModelSuccess,
   isModelCoolingDown,
   getProviderHealth,
   classifyHttpFailure,
@@ -742,9 +743,25 @@ describe("provider registry — per-model quota routing", () => {
     }
   });
 
-  it("recordModelFailure without a stated wait keeps the default cooldown", () => {
+  it("recordModelFailure without a stated wait benches briefly on a first failure", () => {
     vi.useFakeTimers();
     try {
+      recordModelFailure("gemini", "gemini-2.5-flash");
+      expect(isModelCoolingDown("gemini", "gemini-2.5-flash")).toBe(true);
+      vi.advanceTimersByTime(59_000);
+      expect(isModelCoolingDown("gemini", "gemini-2.5-flash")).toBe(true);
+      vi.advanceTimersByTime(2_000);
+      expect(isModelCoolingDown("gemini", "gemini-2.5-flash")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a second consecutive unstated failure earns the full cooldown", () => {
+    vi.useFakeTimers();
+    try {
+      recordModelFailure("gemini", "gemini-2.5-flash");
+      vi.advanceTimersByTime(30_000);
       recordModelFailure("gemini", "gemini-2.5-flash");
       vi.advanceTimersByTime(9 * 60_000);
       expect(isModelCoolingDown("gemini", "gemini-2.5-flash")).toBe(true);
@@ -753,5 +770,13 @@ describe("provider registry — per-model quota routing", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("recordModelSuccess clears a model's bench immediately", () => {
+    recordModelFailure("gemini", "gemini-2.5-flash");
+    recordModelFailure("gemini", "gemini-2.5-flash");
+    expect(isModelCoolingDown("gemini", "gemini-2.5-flash")).toBe(true);
+    recordModelSuccess("gemini", "gemini-2.5-flash");
+    expect(isModelCoolingDown("gemini", "gemini-2.5-flash")).toBe(false);
   });
 });
