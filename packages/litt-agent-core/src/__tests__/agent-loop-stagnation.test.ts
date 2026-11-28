@@ -54,6 +54,23 @@ const FAILING_TOOL = {
   }),
 };
 
+const FAILING_TOOL_ALT = {
+  definition: {
+    id: "flaky.check_alt",
+    name: "flaky_check_alt",
+    description: "Mock tool that always fails (variant signature)",
+    inputSchema: {},
+    readOnly: true,
+  } as ToolDefinition,
+  metadata: { projectScoped: false, mutating: false, readOnly: true } as ToolMetadata,
+  handler: async (): Promise<ToolResult> => ({
+    status: "failed",
+    success: false,
+    message: "flaky.check_alt always fails",
+    data: {},
+  }),
+};
+
 const OK_TOOL = {
   definition: {
     id: "stable.read",
@@ -103,10 +120,15 @@ const toolCallBlock = (tool: string) =>
 
 describe("runAgentLoop — stagnation guard", () => {
   it("nudges the model to answer after 3 rounds with no new evidence", async () => {
-    const registry = makeRegistry([FAILING_TOOL]);
-    // Rounds 0-3: keep calling the failing tool. Round 4: give up and answer.
+    // Alternate two failing signatures: the identical-failure hard stop
+    // (MAX_IDENTICAL_INVALID_CALLS) owns the same-call-twice case, so the
+    // stagnation nudge is exercised here with varied-but-unproductive calls.
+    const registry = makeRegistry([FAILING_TOOL, FAILING_TOOL_ALT]);
+    // Rounds 0-3: keep calling failing tools. Round 4: give up and answer.
     const { model, seen } = recordingModel((call) =>
-      call < 4 ? toolCallBlock("flaky.check") : "I could not complete the check — the tool kept failing.",
+      call < 4
+        ? toolCallBlock(call % 2 === 0 ? "flaky.check" : "flaky.check_alt")
+        : "I could not complete the check — the tool kept failing.",
     );
 
     const result = await runAgentLoop("check something", {
