@@ -271,6 +271,13 @@ export function detectProject(dir = process.cwd()): ProjectInfo {
   return { ...info };
 }
 
+/** Drop the memoized entry for `dir` (and its resolved form). Call after
+ *  mutating project markers (package.json, .git) so the next detectProject
+ *  sees the new state instead of a sub-second stale negative. */
+export function invalidateDetectProject(dir: string): void {
+  detectProjectCache.delete(resolve(dir));
+}
+
 function detectProjectUncached(dir = process.cwd()): ProjectInfo {
   // Walk upward to find the project root.
   // Resolution order:
