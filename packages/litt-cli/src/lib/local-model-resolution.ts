@@ -79,8 +79,9 @@ export interface RequestedModelInfo {
  */
 export function resolveRequestedLocalModel(
   prefsSelectedModel: string | null | undefined,
+  envModel?: string | null,
 ): RequestedModelInfo {
-  const env = process.env.LITT_MODEL?.trim();
+  const env = (envModel !== undefined ? envModel : process.env.LITT_MODEL)?.trim();
   if (env) return { model: env, source: "env" };
   if (prefsSelectedModel && isLocalModelId(prefsSelectedModel)) {
     return { model: prefsSelectedModel, source: "prefs" };
@@ -453,5 +454,6 @@ export function localRoutedModel(resolution: LocalModelResolution): RoutedModel 
     appliedPolicy: "pinned",
     openRouterModelId: undefined,
     providerModelId: resolution.tag,
+    localEndpoint: resolution.endpoint,
   };
 }

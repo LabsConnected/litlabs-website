@@ -58,6 +58,8 @@ import type { RoutingMode } from "../ink/cockpit-store.js";
 // ─── Types (compatible with the old controller shape) ──────────────
 
 export interface RoutedModel {
+  /** Verified daemon endpoint for a local execution route. */
+  localEndpoint?: string;
   /** Canonical id (e.g. "claude-sonnet-5"). */
   id: string;
   /** Display label (e.g. "Claude Sonnet 5"). */

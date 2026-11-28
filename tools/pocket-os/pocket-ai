@@ -1,0 +1,887 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# pocket-ai — engine behind `pocket ai`.
+#
+# Phase-2 PC lane (default, PC-only inference via litt-pc-ai → ssh →
+# `litt ask` on PC Ollama; strict local-only, no cloud fallback):
+#   pocket ai                 interactive REPL (session "repl")
+#   pocket ai chat "..."      CHAT mode — conversation, zero tools
+#   pocket ai code "..."      CODE mode — codegen in reply, zero tools
+#   pocket ai agent "..."     AGENT mode — controlled project tools
+#   pocket ai auto "..."      auto CHAT/CODE/AGENT classification
+#   pocket ai quick "..."     fast lane — litt-fast:2k, CHAT mode
+#   pocket ai resume [name]   list sessions / REPL on a saved session
+#   pocket ai resume NAME "q" one-shot ask inside session NAME
+#   pocket ai status          PC connection, ollama, loaded model, pins
+#   pocket ai models          models installed on PC Ollama
+#   pocket ai doctor          end-to-end health checks
+#   pocket ai sessions        list saved PC-side conversations
+#   opts: --session NAME · --new · --yes · --cwd <win-path>
+#
+# Legacy local-Ollama lane (explicit only; never auto-started by the
+# PC lane): local-status|local-models|start|stop|unload|ensure|warm|
+# cooldown|ask|local|benchmark|dex — see `pocket ai help`.
+#
+# Lifecycle: the daemon is ON-DEMAND — `ask`/`benchmark` start it through
+# dex-ctl when it is down, OLLAMA_KEEP_ALIVE=2m unloads idle models, and
+# OLLAMA_MAX_LOADED_MODELS=1 keeps exactly one brain resident. dex-ctl
+# (flock + /proc identity checks + orphan reaping) prevents duplicate
+# daemons; heavy work runs under the litt-heavy mutex.
+set -uo pipefail
+
+TH=/data/data/com.termux/files/home
+PREFIX=/data/data/com.termux/files/usr
+BIN=$TH/bin
+API=http://127.0.0.1:11434
+DEFAULT_MODEL="${POCKET_AI_MODEL:-litt-oc-phone:1.7b-4k}"
+KEEP_ALIVE="${POCKET_AI_KEEP_ALIVE:-2m}"
+
+# Shared runtime/model-pin resolution with litt-pc-ai — status/doctor
+# must report the SAME runtime and pins the bridge actually uses.
+_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pocket-runtime.sh"
+[ -f "$_LIB" ] || { echo "pocket-ai: pocket-runtime.sh missing — run tools/pocket-os/install.sh" >&2; exit 1; }
+# shellcheck source=/dev/null
+. "$_LIB"
+
+# Canonical dex-ctl: private-agent/tune/dex-ctl, exposed on PATH via
+# $PREFIX/bin/dex-ctl (2026-11-25). First executable hit wins.
+dex_ctl() {
+  local c
+  for c in "$PREFIX/bin/dex-ctl" "$TH/private-agent/tune/dex-ctl"; do
+    [ -x "$c" ] && { printf '%s' "$c"; return 0; }
+  done
+  return 1
+}
+
+# Runtime watchdog for managed Ollama inference. Singleton; start/stop are
+# cheap no-ops when the guard script is absent.
+pocket_guard_start() { local tag="${1:-inference}"; [ -x "$BIN/pocket-ai-guard" ] && "$BIN/pocket-ai-guard" start "$tag" >/dev/null 2>&1 || true; }
+pocket_guard_stop()  { [ -x "$BIN/pocket-ai-guard" ] && "$BIN/pocket-ai-guard" stop  >/dev/null 2>&1 || true; }
+
+api_up()    { curl -fsS --max-time 4 "$API/api/version" >/dev/null 2>&1; }
+api_ready() { curl -fsS --max-time 4 "$API/api/tags" 2>/dev/null | grep -q '"models"'; }
+api_ver()   { curl -fsS --max-time 4 "$API/api/version" 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version","?"))' 2>/dev/null; }
+
+loaded_models() {
+  curl -fsS --max-time 4 "$API/api/ps" 2>/dev/null \
+    | python3 -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: d={}
+for m in d.get("models",[]): print(m.get("name",""), m.get("expires_at",""))' 2>/dev/null
+}
+
+# pgrep -x does NOT match "llama-server" on this platform (verified
+# 2026-11-25: comm is exact but -x returns nothing) — scan /proc comm
+# directly, same identity rule dex-ctl uses.
+comm_pids() { # $1=exact /proc comm -> pids (pgrep -x is unreliable here)
+  local d p
+  for d in /proc/[0-9]*/comm; do
+    p=${d%/comm}; p=${p#/proc/}
+    [ "$(cat "$d" 2>/dev/null)" = "$1" ] && echo "$p"
+  done
+}
+serve_pids()  { comm_pids ollama; }
+runner_pids() { comm_pids llama-server; }
+
+# Sum RSS (KiB) of verified ollama serve + llama-server processes.
+rss_kb() {
+  local p t=0
+  for p in $(serve_pids; runner_pids); do
+    [ -d "/proc/$p" ] || continue
+    local r; r=$(awk '/^VmRSS:/{print $2}' "/proc/$p/status" 2>/dev/null)
+    t=$((t + ${r:-0}))
+  done
+  echo "$t"
+}
+
+batt_temp() {
+  command -v termux-battery-status >/dev/null 2>&1 || { echo "n/a"; return; }
+  termux-battery-status 2>/dev/null | python3 -c \
+    'import json,sys
+try: print(json.load(sys.stdin).get("temperature","n/a"))
+except Exception: print("n/a")' 2>/dev/null
+}
+
+mem_avail_mb() { awk '/^MemAvailable:/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null; }
+
+# Route env for agent/remote decisions — same files litt-mode manages.
+load_route_env() {
+  [ -f "$TH/.config/litt/ollama-routes.env" ] && . "$TH/.config/litt/ollama-routes.env"
+  [ -f "$TH/.config/litt/ollama-mode.env" ]   && . "$TH/.config/litt/ollama-mode.env"
+}
+
+mode_name() { cat "$TH/.config/litt/ollama-mode" 2>/dev/null || echo "pc"; }
+
+# Remote (PC) endpoints worth probing — empty in standalone mode.
+remote_urls() {
+  load_route_env
+  local u
+  for u in "${OLLAMA_TAILSCALE_URL:-}" "${OLLAMA_LAN_URL:-}"; do
+    [ -n "$u" ] && printf '%s\n' "$u"
+  done
+}
+
+pc_reachable() { # any remote ollama endpoint answering /api/version
+  local u
+  while read -r u; do
+    [ -n "$u" ] || continue
+    curl -fsS --max-time 1.5 "$u/api/version" >/dev/null 2>&1 && return 0
+  done < <(remote_urls)
+  return 1
+}
+
+ensure_daemon() { # idempotent; returns dex-ctl's status
+  # Always delegate to dex-ctl start: it is the single-instance gate and
+  # also restarts untuned/wedged serves and reaps orphaned runners — an
+  # /api/version probe alone would wave those through.
+  local ctl; ctl=$(dex_ctl) || { echo "pocket-ai: dex-ctl not found" >&2; return 1; }
+  api_ready && {
+    # Fast path: healthy AND tuned-env serve -> skip the full start cycle.
+    local p
+    p=$(serve_pids | head -1)
+    [ -n "$p" ] && [ -r "/proc/$p/environ" ] \
+      && tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -q '^OLLAMA_KV_CACHE_TYPE=' \
+      && return 0
+  }
+  "$ctl" start
+}
+
+# The daemon start is cheap; the LAZY model load is the heavy part. Route
+# it through `dex-ctl warm`, which self-wraps in `litt-heavy --preflight`
+# when not already inside a guarded workload — so a low-memory or hot
+# device refuses before llama-server allocates ~1.5GB.
+guarded_warm() { # $1=model
+  local ctl; ctl=$(dex_ctl) || ctl="$TH/private-agent/tune/dex-ctl"
+  [ -x "$ctl" ] || { echo "pocket-ai: dex-ctl missing" >&2; return 1; }
+  pocket_guard_start "warm:$1"
+  # Inside a litt-heavy-wrapped parent, dex-ctl warm skips its own
+  # --preflight wrap (LITT_HEAVY_INSIDE) — run the admission check here so
+  # nested callers (pocket ai ask local lane, --agent PC-down fallback via
+  # litt ask) cannot bypass the memory/thermal floor before model load.
+  if [ "${LITT_HEAVY_INSIDE:-0}" = "1" ] && [ -x "$BIN/litt-heavy" ]; then
+    "$BIN/litt-heavy" check >/dev/null 2>&1 || {
+      pocket_guard_stop
+      echo "pocket-ai: preflight refused — unsafe memory/thermal state; model not loaded" >&2
+      return 4
+    }
+  fi
+  "$ctl" warm "$1"
+  local rc=$?
+  pocket_guard_stop
+  return $rc
+}
+
+model_exists() { # $1=model -> 0 when listed by ollama
+  ollama list 2>/dev/null | awk 'NR>1{print $1}' | grep -qx "$1"
+}
+
+usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; }
+
+# ---------- subcommands ----------
+
+cmd_start() {
+  local ctl; ctl=$(dex_ctl) || { echo "pocket-ai: dex-ctl missing" >&2; return 1; }
+  "$ctl" start
+}
+
+cmd_stop() {
+  local ctl; ctl=$(dex_ctl) || { echo "pocket-ai: dex-ctl missing" >&2; return 1; }
+  "$ctl" stop
+}
+
+cmd_unload() {
+  api_ready || { echo "daemon not running — nothing loaded"; return 0; }
+  local m n=0
+  while read -r m _; do
+    [ -n "$m" ] || continue
+    ollama stop "$m" >/dev/null 2>&1 && { echo "unloaded: $m"; n=$((n+1)); }
+  done < <(loaded_models)
+  [ "$n" -eq 0 ] && echo "no models resident"
+}
+
+cmd_models() {
+  api_ready || { echo "daemon down (on-demand — 'pocket ai start' or any 'ask')"; return 0; }
+  local loaded; loaded=$(loaded_models | awk '{print $1}')
+  echo "== pocket ai models $(date '+%H:%M:%S') =="
+  ollama list 2>/dev/null | while read -r name id size mod; do
+    case "$name" in NAME|"") continue;; esac
+    if printf '%s\n' "$loaded" | grep -qx "$name"; then
+      printf '  %-32s %-10s %-8s %s  [LOADED]\n' "$name" "$size" "$mod" "$id"
+    else
+      printf '  %-32s %-10s %-8s %s\n' "$name" "$size" "$mod" "$id"
+    fi
+  done
+}
+
+cmd_status() {
+  local ctl path="-"
+  ctl=$(dex_ctl 2>/dev/null) && path="$ctl"
+  echo "== pocket ai status $(date '+%H:%M:%S') mode=$(mode_name) =="
+  echo "dex-ctl: ${path/$TH\//~/}  model-default: $DEFAULT_MODEL"
+  echo "-- daemon --"
+  if api_ready; then
+    echo "  API:      ready (ollama $(api_ver), $API)"
+    # tuned-env proof: the running serve must carry OLLAMA_KV_CACHE_TYPE
+    local p env_ok="unknown"
+    p=$(serve_pids | head -1)
+    if [ -n "$p" ] && [ -r "/proc/$p/environ" ]; then
+      tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -q '^OLLAMA_KV_CACHE_TYPE=' \
+        && env_ok="tuned (q8_0 KV + flash-attn)" || env_ok="UNTUNED (not started via dex-ctl env)"
+    fi
+    echo "  env:      $env_ok"
+    local lm; lm=$(loaded_models)
+    if [ -n "$lm" ]; then
+      echo "  loaded:   $(echo "$lm" | awk '{printf "%s (expires %s)  ", $1, $2}')"
+      local nr; nr=$(runner_pids | wc -l)
+      [ "$nr" -eq 0 ] && echo "  WARNING:  model listed but no llama-server runner"
+    else
+      echo "  loaded:   none (keep_alive ${KEEP_ALIVE} auto-unloads)"
+    fi
+  elif api_up; then
+    echo "  API:      WEDGED — /api/version answers but /api/tags fails (run: pocket ai stop && pocket ai start)"
+  else
+    echo "  API:      down (on-demand — starts on 'pocket ai ask'/'benchmark')"
+  fi
+  echo "-- guards --"
+  local ns nr
+  ns=$(serve_pids | wc -l); nr=$(runner_pids | wc -l)
+  echo "  serve procs: $ns | runners: $nr | mem avail: $(mem_avail_mb)MB | batt: $(batt_temp)C"
+  [ "$ns" -gt 1 ] && echo "  WARNING:    $ns ollama serve procs — 'pocket ai stop' then start consolidates"
+  echo "-- lanes --"
+  echo "  route mode: $(mode_name)  order: ${OLLAMA_ROUTE_ORDER:-unset}"
+  if [ "$(mode_name)" = "standalone" ]; then
+    echo "  remote:    suspended (standalone) — local only"
+  else
+    local u up=0
+    while read -r u; do
+      [ -n "$u" ] || continue
+      if curl -fsS --max-time 1.5 "$u/api/version" >/dev/null 2>&1; then
+        echo "  $u UP"; up=1
+      else
+        echo "  $u down"
+      fi
+    done < <(remote_urls)
+    [ "$up" -eq 0 ] && echo "  -> PC unreachable: local lane is the fallback"
+  fi
+  echo "-- agents --"
+  echo "  agent-ish procs: $(pgrep -fc 'ollama serve|llama-server|devin|vitest|next dev|litt-cli' 2>/dev/null || echo 0)"
+}
+
+# Heuristic: complex prompts get reasoning; simple ones don't.
+think_wanted() { # $1=prompt -> 0 think ON
+  local p="${1,,}"
+  [ ${#p} -gt 280 ] && return 0
+  [[ "$p" =~ (analy|plan|design|debug|compare|evaluat|step.by.step|architect|trade.off|refactor|diagnos|root cause|prove|verify|optimi[sz]e|implement|explain (why|how)|write a|review) ]] && return 0
+  return 1
+}
+
+cmd_ask() {
+  local think_flag="" agent=0 model="$DEFAULT_MODEL" prompt=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --think|--reason) think_flag=on ;;
+      --no-think)       think_flag=off ;;
+      --agent|--pc)     agent=1 ;;
+      --model)          shift; model="${1:?--model needs a name}" ;;
+      --keepalive)      shift; KEEP_ALIVE="${1:?}" ;;
+      -h|--help)        usage; return 0 ;;
+      --)               shift; prompt="$*"; break ;;
+      *)                prompt="$*"; break ;;
+    esac
+    shift
+  done
+  [ -z "${prompt// /}" ] && { usage >&2; return 2; }
+
+  if [ "$agent" -eq 1 ]; then
+    # Full agent loop. PC-first with local fallback DISABLED (2026-11-25):
+    # when the PC is unreachable we do NOT auto-start the local daemon —
+    # litt's route resolver reports offline honestly instead of silently
+    # falling back to on-device inference.
+    load_route_env
+    if ! pc_reachable; then
+      echo "pocket-ai: PC unreachable — local inference fallback disabled; not starting local Ollama" >&2
+    fi
+    command -v litt >/dev/null 2>&1 || { echo "pocket-ai: litt CLI not found" >&2; return 1; }
+    exec litt ask "$prompt"
+  fi
+
+  # Local direct chat — the default lane. On-demand start, one model,
+  # thinking only when the ask looks complex (or --think forces it).
+  ensure_daemon || {
+    echo "pocket-ai: could not start local daemon (dex-ctl start failed)" >&2
+    echo "  try: pocket ai status | dex status | litt-heavy status" >&2
+    return 1
+  }
+  model_exists "$model" || {
+    echo "pocket-ai: model '$model' not installed" >&2
+    ollama list 2>/dev/null | tail -n +2 | awk '{print "  "$1}' >&2
+    return 1
+  }
+  guarded_warm "$model" || {
+    echo "pocket-ai: warm-up refused/failed — not sending inference under unsafe memory/thermal state" >&2
+    echo "  check: litt-heavy check ; retry when MemAvailable is healthy" >&2
+    return 1
+  }
+  local think=false
+  if [ "$think_flag" = "on" ]; then think=true
+  elif [ "$think_flag" = "off" ]; then think=false
+  elif think_wanted "$prompt"; then think=true; fi
+
+  local payload resp maxtok="${POCKET_AI_MAX_TOKENS:-2048}"
+  payload=$(python3 - "$model" "$prompt" "$think" "$KEEP_ALIVE" "$maxtok" <<'PY'
+import json, sys
+model, prompt, think, ka, maxtok = sys.argv[1:6]
+print(json.dumps({
+    "model": model,
+    "messages": [{"role": "user", "content": prompt}],
+    "stream": False,
+    "think": think == "true",
+    "keep_alive": ka,
+    "options": {"num_predict": int(maxtok)},
+}))
+PY
+)
+  pocket_guard_start "ask:$model"
+  resp=$(curl -fsS --max-time 600 "$API/api/chat" -d "$payload" 2>/dev/null)
+  local crc=$?
+  pocket_guard_stop
+  [ "$crc" -eq 0 ] || {
+    echo "pocket-ai: inference request failed (daemon wedged or model load timed out)" >&2
+    echo "  recovery: pocket ai stop && pocket ai start" >&2
+    return 1
+  }
+  RESP="$resp" python3 - "$think" <<'PY'
+import json, os, sys
+think = sys.argv[1] == "true"
+try:
+    d = json.loads(os.environ["RESP"])
+except Exception:
+    print("pocket-ai: unreadable model response", file=sys.stderr); sys.exit(1)
+msg = d.get("message", {})
+thinking = msg.get("thinking") or ""
+content = msg.get("content") or ""
+if thinking:
+    import sys as s
+    print("\x1b[2m[thinking]\x1b[0m", file=s.stderr)
+    for line in thinking.strip().splitlines():
+        print(f"\x1b[2m  {line}\x1b[0m", file=s.stderr)
+    print(file=s.stderr)
+if not content.strip():
+    print("pocket-ai: model returned empty content"
+          + (" (token budget spent on reasoning — retry with --no-think)" if thinking else ""),
+          file=sys.stderr)
+print(content, end="" if content.endswith("\n") else "\n")
+PY
+}
+
+cmd_cooldown() {
+  local ctl; ctl=$(dex_ctl) || { echo "pocket-ai: dex-ctl missing" >&2; return 1; }
+  "$ctl" cooldown "${1:-status}"
+}
+
+cmd_ensure() {
+  # Called by the litt shim before model-inference commands. PC-first with
+  # local fallback DISABLED: remote lane healthy -> nothing to do; PC down
+  # -> do NOT auto-start the local daemon (it would silently enable local
+  # inference). Standalone mode keeps the local ensure (local IS the lane).
+  load_route_env
+  if [ "$(mode_name)" != "standalone" ]; then
+    return 0   # remote lane or honest-offline; never auto-start local
+  fi
+  ensure_daemon >/dev/null 2>&1
+}
+
+cmd_warm() {
+  # Guarded lane check for inference entry points (litt ask/run/explain).
+  # Remote lane healthy -> no-op. PC-first with local fallback DISABLED:
+  # PC unreachable -> REFUSE rather than start local Ollama, so litt exits
+  # 4 and no automatic on-device inference can occur. Standalone mode
+  # still warms the local model (local is the only lane there).
+  load_route_env
+  if [ "$(mode_name)" != "standalone" ]; then
+    if pc_reachable; then return 0; fi
+    echo "pocket-ai: PC unreachable and local inference fallback is disabled — not starting local Ollama" >&2
+    return 1
+  fi
+  local model="${1:-}"
+  [ -z "$model" ] && model="${LITT_MODEL#ollama:}"
+  model="${model:-$DEFAULT_MODEL}"
+  ensure_daemon || return 1
+  model_exists "$model" || return 1
+  guarded_warm "$model"
+}
+
+# ---------- benchmark ----------
+
+bench_inner() {
+  local model="$DEFAULT_MODEL" runs=2 tokens=160
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --model)  shift; model="${1:?}" ;;
+      --runs)   shift; runs="${1:?}" ;;
+      --tokens) shift; tokens="${1:?}" ;;
+      *) echo "pocket-ai bench: unknown arg $1" >&2; return 2 ;;
+    esac
+    shift
+  done
+  ensure_daemon || { echo "pocket-ai bench: daemon unavailable" >&2; return 1; }
+  model_exists "$model" || { echo "pocket-ai bench: model '$model' not installed" >&2; return 1; }
+  pocket_guard_start "bench:$model"
+  trap pocket_guard_stop EXIT
+
+  local ctl; ctl=$(dex_ctl) || ctl="$TH/private-agent/tune/dex-ctl"
+
+  echo "== pocket ai benchmark $(date '+%F %T') =="
+  echo "model: $model | runs: $runs | tokens/run: $tokens"
+  echo "baseline: mem avail $(mem_avail_mb)MB | ram(rss) $(rss_kb)KiB | batt $(batt_temp)C"
+
+  # Load + warm (includes runner spawn). Timed separately.
+  local t0=$SECONDS
+  "$ctl" warm "$model" >/dev/null 2>&1 \
+    || { echo "warm-up failed — see: $ctl logs" >&2; return 1; }
+  local load_s=$((SECONDS-t0))
+  echo "model load+warm: ${load_s}s"
+  echo "loaded:   mem avail $(mem_avail_mb)MB | ram(rss) $(rss_kb)KiB | batt $(batt_temp)C"
+
+  local prompt='List the first 12 prime numbers, comma separated, nothing else.'
+  local i json evalc evald pc pc_d tot_d wall
+  local sum_tps_sum=0 sum_tps_n=0 sum_lat=0
+  for i in $(seq 1 "$runs"); do
+    t0=$SECONDS
+    json=$(curl -fsS --max-time 600 "$API/api/generate" -d \
+      "$(python3 -c 'import json,sys
+print(json.dumps({"model":sys.argv[1],"prompt":sys.argv[2],"stream":False,
+ "keep_alive":"2m","options":{"num_predict":int(sys.argv[3]),"temperature":0}}))' \
+        "$model" "$prompt" "$tokens")" 2>/dev/null) || { echo "run $i: request failed" >&2; continue; }
+    wall=$((SECONDS-t0))
+    evalc=$(python3 -c 'import json,sys;print(json.load(sys.stdin).get("eval_count",0))' <<<"$json" 2>/dev/null)
+    evald=$(python3 -c 'import json,sys;print(json.load(sys.stdin).get("eval_duration",0))' <<<"$json" 2>/dev/null)
+    pc=$(python3 -c 'import json,sys;print(json.load(sys.stdin).get("prompt_eval_count",0))' <<<"$json" 2>/dev/null)
+    pc_d=$(python3 -c 'import json,sys;print(json.load(sys.stdin).get("prompt_eval_duration",0))' <<<"$json" 2>/dev/null)
+    tot_d=$(python3 -c 'import json,sys;print(json.load(sys.stdin).get("total_duration",0))' <<<"$json" 2>/dev/null)
+    local tps="n/a" ptps="n/a"
+    [ "${evald:-0}" -gt 0 ] && tps=$(python3 -c "print(f'{$evalc/($evald/1e9):.1f}')")
+    [ "${pc_d:-0}" -gt 0 ] && [ "${pc:-0}" -gt 0 ] && ptps=$(python3 -c "print(f'{$pc/($pc_d/1e9):.1f}')")
+    printf 'run %d: %s tok eval @ %s tok/s | prompt %s tok @ %s tok/s | wall %ss | total %.1fs\n' \
+      "$i" "${evalc:-?}" "$tps" "${pc:-?}" "$ptps" "$wall" "$(python3 -c "print(${tot_d:-0}/1e9)")"
+    [ "${evald:-0}" -gt 0 ] && sum_tps_sum=$(python3 -c "print($sum_tps_sum + $evalc/($evald/1e9))") && sum_tps_n=$((sum_tps_n+1))
+    sum_lat=$((sum_lat+wall))
+  done
+  [ "$sum_tps_n" -gt 0 ] && python3 -c "print(f'== avg decode {($sum_tps_sum/$sum_tps_n):.1f} tok/s | avg wall {($sum_lat/$runs):.1f}s | final mem avail $(mem_avail_mb)MB | ram(rss) $(rss_kb)KiB | batt $(batt_temp)C ==')"
+  echo "note: model auto-unloads after keep_alive ${KEEP_ALIVE} idle — 'pocket ai unload' now"
+}
+
+cmd_benchmark() {
+  # Whole benchmark is a heavy workload: serialize under litt-heavy with
+  # memory/thermal/CPU preflight (same gate dex-ctl warm uses).
+  if [ -z "${LITT_HEAVY_INSIDE:-}" ] && command -v litt-heavy >/dev/null 2>&1; then
+    exec litt-heavy --preflight "$0" bench-inner "$@"
+  fi
+  bench_inner "$@"
+}
+
+# ---------- PC lane (Phase 2: daily driver) ----------
+# All inference runs on the PC via litt-pc-ai → ssh → `litt ask` with
+# strict Ollama-only routing. No phone-local model, no cloud fallback,
+# no new background services — each call is one ssh round trip.
+
+PC_AI="${LITT_PC_AI:-$HOME/bin/litt-pc-ai}"
+PC_SSH_KEY="$HOME/.ssh/litt_pc"
+PC_HOST="litbi@100.107.123.73"
+PC_PORT="2222"
+POCKET_SESSION="${POCKET_SESSION:-}"
+QUICK_MODEL="$(pocket_quick_model)"
+
+pc_ssh() {
+  ssh -T -i "$PC_SSH_KEY" -p "$PC_PORT" -o BatchMode=yes \
+    -o ConnectTimeout=8 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 \
+    "$PC_HOST" "$@"
+}
+
+# Run litt-pc-ai with argv "$@"; captures the @@STATS@@ JSON the remote
+# CLI emits on stderr and prints a compact status footer afterwards.
+pc_run() {
+  local errf; errf=$(mktemp "${TMPDIR:-/tmp}/pocket-ai-err.XXXXXX")
+  local rc=0
+  env ${POCKET_MODEL:+POCKET_MODEL="$POCKET_MODEL"} "$PC_AI" "$@" 2>"$errf" || rc=$?
+  local stats_json
+  stats_json=$(grep -o '@@STATS@@{.*}' "$errf" | tail -1 | sed 's/^@@STATS@@//')
+  # Surface non-stats stderr (bridge mapping errors, remote CLI failures)
+  # instead of discarding it with the stats capture.
+  PC_LAST_ERR=""
+  if [ -s "$errf" ]; then
+    PC_LAST_ERR="$(grep -v '^@@STATS@@' "$errf" || true)"
+    [ -n "$PC_LAST_ERR" ] && printf '%s\n' "$PC_LAST_ERR" >&2
+  fi
+  rm -f "$errf"
+  PC_LAST_STATS_JSON="$stats_json"
+  PC_LAST_RC="$rc"
+  [ -n "$stats_json" ] && pc_print_stats "$stats_json"
+  return $rc
+}
+
+pc_print_stats() {
+  python3 - "$1" <<'PY' 2>/dev/null || true
+import json, sys, subprocess
+try:
+    s = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(0)
+tps = ""
+if s.get("totalTokens") and s.get("durationMs"):
+    tps = f" · {s['totalTokens'] / (s['durationMs']/1000):.1f} tok/s"
+term = {"complete":"ok","failed":"FAILED","cancelled":"cancelled",
+        "max_rounds":"max rounds","verification_failed":"verify failed"}.get(s.get("termination"), s.get("termination","?"))
+print(f"\n── {s.get('execMode','?')} · {s.get('model','?')} · {s.get('durationMs',0)/1000:.1f}s{s and tps} · {s.get('toolCalls',0)} tool(s) · {term} ──")
+if s.get("ttftMs") is not None:
+    print(f"   ttft {s['ttftMs']/1000:.1f}s{' (streaming)' if s['ttftMs'] < s.get('durationMs',0) else ''}")
+if s.get("workspace"):
+    req = s.get("requestedCwd")
+    ident = ""
+    if s.get("gitBranch") or s.get("gitSha"):
+        sha = (s.get("gitSha") or "")[:7]
+        ident = f"  [{s.get('gitBranch') or '?'}{('@' + sha) if sha else ''}]"
+    print(f"   ws {s['workspace']}{ident}" + (f"  (caller {req})" if req else ""))
+    # Divergence guard: the agent inspects the PC-side checkout. If the
+    # caller's local repo HEAD differs, say so — never let the PC state
+    # pass silently as the Termux workspace's state.
+    if s.get("gitSha") and req:
+        try:
+            local = subprocess.run(
+                ["git", "-C", req, "rev-parse", "HEAD"],
+                capture_output=True, text=True, timeout=5,
+            ).stdout.strip()
+        except Exception:
+            local = ""
+        if local and local != s["gitSha"]:
+            print(f"   ! caller repo HEAD {local[:7]} != PC workspace {s['gitSha'][:7]} — agent saw the PC checkout, which may differ from your local tree")
+PY
+}
+
+# A completed AGENT run is not sufficient by itself: prompts that ask to
+# inspect the workspace/repo/files must show that a project tool actually
+# ran. This is the bridge-level backstop for "model said success but
+# skipped the required inspection tools".
+pc_agent_evidence_ok() {  # $1=stats JSON, $2=prompt text
+  python3 - "$1" "$2" <<'PY' 2>/dev/null
+import json, re, sys
+try:
+    s = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(0)
+prompt = sys.argv[2] if len(sys.argv) > 2 else ""
+if s.get("execMode") != "agent" or s.get("termination") != "complete":
+    sys.exit(0)
+inspection = re.search(
+    r"inspect|workspace|repo|repository|git status|project status|current project|"
+    r"what files|list files|file.*exist|exist.*file|package\.json|directory|folder",
+    prompt,
+    re.I,
+)
+if not inspection:
+    sys.exit(0)
+tools = [str(t) for t in (s.get("toolIds") or [])]
+if not any(t.startswith("project.") for t in tools):
+    sys.exit(1)
+fileq = re.search(
+    r"(?:does|do|is|are|check|verify|confirm|whether).*(?:file|path|directory|folder|package\.json).*(?:exist|present|found|missing|there)"
+    r"|(?:file|path|directory|folder|package\.json).*(?:exist|present|found|missing)",
+    prompt,
+    re.I,
+)
+if fileq:
+    ok = {"project.read_file", "project.list_files", "project.inspect_package", "project.search"}
+    if not any(t in ok for t in tools):
+        sys.exit(1)
+sys.exit(0)
+PY
+}
+
+# Parse common PC-lane options out of argv. $1 = nameref that receives
+# the remaining (prompt) args; sets PC_SESSION/PC_NEW/PC_YES/PC_CWD.
+pc_lane_opts() {
+  local -n _rest="$1"; shift
+  PC_SESSION="${POCKET_SESSION:-}"
+  PC_NEW=0; PC_YES=0; PC_CWD=""
+  _rest=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --session) PC_SESSION="${2:?--session needs a name}"; shift 2 ;;
+      --new|--new-session) PC_NEW=1; shift ;;
+      --yes|-y)  PC_YES=1; shift ;;
+      --cwd)     PC_CWD="${2:?--cwd needs a path}"; shift 2 ;;
+      --stats)   shift ;;  # stats are always collected on the PC lane
+      --)        shift; _rest+=("$@"); break ;;
+      *)         _rest+=("$1"); shift ;;
+    esac
+  done
+}
+
+pc_ask_cmd() {  # $1=mode-or-empty, rest=args (opts + prompt words)
+  local mode="$1"; shift
+  local -a rest
+  pc_lane_opts rest "$@"
+  PC_PROMPT_TEXT="${rest[*]}"
+  [ -z "$PC_SESSION" ] && PC_SESSION="$mode"
+  [ ${#rest[@]} -eq 0 ] && { echo "pocket ai $mode: empty prompt" >&2; return 2; }
+  local -a a=()
+  [ -n "$mode" ] && a+=("$mode")
+  [ "$PC_YES" = 1 ] && a+=(--yes)
+  [ -n "$PC_CWD" ] && a+=(--cwd "$PC_CWD")
+  [ "$PC_NEW" = 1 ] && a+=(--new)
+  [ -n "$PC_SESSION" ] && a+=(--session "$PC_SESSION")
+  a+=(--stats -- "${rest[@]}")
+  pc_run "${a[@]}"
+}
+
+cmd_pc_chat()   { pc_ask_cmd chat "$@"; }
+cmd_pc_code()   { pc_ask_cmd code "$@"; }
+cmd_pc_agent() {
+  # One bounded retry on a stronger PC-local model when the primary agent
+  # run fails OR reports success without the project/file evidence the
+  # request required. POCKET_AGENT_FALLBACK_MODEL must be an Ollama tag —
+  # cloud fallback is impossible by construction (strict local routing).
+  local primary_rc=0
+  pc_ask_cmd agent "$@" || primary_rc=$?
+
+  # User cancellation (SIGINT=130 / SIGTERM=143) must propagate — never
+  # retry a run the user deliberately stopped.
+  case "$primary_rc" in 130|143) return "$primary_rc" ;; esac
+
+  # A workspace-mapping failure is deterministic — retrying the same
+  # prompt on the fallback model cannot change it, so don't waste a run.
+  if [ "$primary_rc" -ne 0 ] && [[ "${PC_LAST_ERR:-}" == *"cannot map workspace"* || "${PC_LAST_ERR:-}" == *"Workspace not found"* || "${PC_LAST_ERR:-}" == *"not a directory"* ]]; then
+    return "$primary_rc"
+  fi
+
+  local evidence_bad=0
+  if [ "$primary_rc" -eq 0 ] && [ -n "${PC_LAST_STATS_JSON:-}" ] \
+      && ! pc_agent_evidence_ok "$PC_LAST_STATS_JSON" "$PC_PROMPT_TEXT"; then
+    evidence_bad=1
+  fi
+
+  # Fallback model: default litt-hermes:16k (stronger than the fast:8k
+  # primary — a same-model retry adds nothing); POCKET_AGENT_FALLBACK_MODEL
+  # overrides, and "none"/"" explicitly disables the retry.
+  local fallback; fallback="$(pocket_agent_fallback_model)"
+  [ "$fallback" = "none" ] && fallback=""
+  if { [ "$primary_rc" -ne 0 ] || [ "$evidence_bad" -eq 1 ]; } && [ -n "$fallback" ]; then
+    if [ "$evidence_bad" -eq 1 ]; then
+      echo "── agent reported success without required project/file evidence; retrying once with fallback $fallback ──" >&2
+    else
+      echo "── agent run failed; retrying once with fallback $fallback ──" >&2
+    fi
+    local fb_rc=0
+    POCKET_MODEL="$fallback" pc_ask_cmd agent "$@" || fb_rc=$?
+    if [ "$fb_rc" -eq 0 ] && [ -n "${PC_LAST_STATS_JSON:-}" ] \
+        && ! pc_agent_evidence_ok "$PC_LAST_STATS_JSON" "$PC_PROMPT_TEXT"; then
+      echo "pocket ai agent: fallback also lacks required project/file evidence" >&2
+      return 1
+    fi
+    return "$fb_rc"
+  fi
+  return "$primary_rc"
+}
+cmd_pc_auto()   { pc_ask_cmd "" "$@"; }
+cmd_pc_quick()  { POCKET_MODEL="$QUICK_MODEL" pc_ask_cmd chat "$@"; }
+
+cmd_pc_sessions() {
+  "$PC_AI" --sessions
+}
+
+cmd_pc_resume() {
+  # pocket ai resume                 → list sessions
+  # pocket ai resume <name>          → interactive REPL on that session
+  # pocket ai resume <name> <q...>   → one-shot ask in that session
+  #                                   (opts: --new --yes --cwd PATH)
+  if [ $# -eq 0 ]; then cmd_pc_sessions; return; fi
+  local name="$1"; shift
+  local -a rest
+  pc_lane_opts rest "$@"
+  if [ ${#rest[@]} -eq 0 ]; then
+    POCKET_SESSION="$name" cmd_pc_repl
+    return
+  fi
+  local -a a=(--session "$name")
+  [ "$PC_NEW" = 1 ] && a+=(--new)
+  [ "$PC_YES" = 1 ] && a+=(--yes)
+  [ -n "$PC_CWD" ] && a+=(--cwd "$PC_CWD")
+  a+=(--stats -- "${rest[@]}")
+  pc_run "${a[@]}"
+}
+
+cmd_pc_repl() {
+  local session="${POCKET_SESSION:-repl}"
+  echo "pocket ai — PC inference (Ollama on PC, strict local-only)"
+  echo "session: $session · auto mode · /mode chat|code|agent|auto · /new · /sessions · /status · /quit"
+  local mode_flag=""
+  while true; do
+    local line=""
+    read -r -p "pocket> " line || { echo; break; }
+    line="${line#"${line%%[![:space:]]*}"}"
+    [ -z "$line" ] && continue
+    case "$line" in
+      /quit|/exit|/q) break ;;
+      /new) echo "session '$session' will restart fresh on next message"; POCKET_NEW_NEXT=1; continue ;;
+      /sessions|/ls) cmd_pc_sessions; continue ;;
+      /status) cmd_pc_status; continue ;;
+      /mode\ *) mode_flag="${line#/mode }"; echo "mode override: $mode_flag"; continue ;;
+      /*) echo "unknown command: $line"; continue ;;
+    esac
+    local -a a=()
+    case "$mode_flag" in
+      chat|code|agent) a+=("$mode_flag") ;;
+    esac
+    [ "${POCKET_NEW_NEXT:-0}" = 1 ] && { a+=(--new); POCKET_NEW_NEXT=0; }
+    a+=(--session "$session" --stats -- "$line")
+    local rc=0
+    pc_run "${a[@]}" || rc=$?
+    [ $rc -eq 130 ] && echo "(cancelled)"
+  done
+  echo "bye."
+}
+
+STATUS_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/pocket-ai/status.json"
+
+cmd_pc_status() {
+  # --cached: offline-safe snapshot written by the last live status run.
+  # Used by `pocket checkpoint` — never blocks on ssh.
+  if [ "${1:-}" = "--cached" ]; then
+    if [ -f "$STATUS_CACHE" ]; then cat "$STATUS_CACHE"; return 0; fi
+    echo "no cached pocket status — run 'pocket ai status' while PC is reachable" >&2
+    return 1
+  fi
+  mkdir -p "$(dirname "$STATUS_CACHE")"
+  local tmp="$STATUS_CACHE.tmp.$$"
+  cmd_pc_status_live | tee "$tmp"
+  local rc=${PIPESTATUS[0]}
+  if [ -s "$tmp" ]; then mv "$tmp" "$STATUS_CACHE"; else rm -f "$tmp"; fi
+  return $rc
+}
+
+# Fetch the ACTIVE runtime's build identity from the PC in one ssh round
+# trip. The runtime is resolved through the SAME shared rules litt-pc-ai
+# uses (POCKET_ROOT env > runtime-root file > C:\LiTT\pocket-rc), so
+# status/doctor can never certify a different tree than the bridge runs.
+# Prints "sha8|branch|head"; empty output = unverifiable (missing runtime,
+# missing build-meta, or ssh failure) and MUST be treated as a failure.
+pc_runtime_meta() {
+  local rt; rt="$(pocket_runtime_root)"
+  pc_ssh "powershell -NoProfile -Command \"if (Test-Path '$rt\\packages\\litt-cli\\dist\\.build-meta.json') { \$m=(Get-Content '$rt\\packages\\litt-cli\\dist\\.build-meta.json' -Raw | ConvertFrom-Json); \$b=(git -C '$rt' rev-parse --abbrev-ref HEAD 2>\$null); if (-not \$b) { \$b='unknown' }; \$h=(git -C '$rt' rev-parse --short HEAD 2>\$null); if (-not \$h) { \$h='unknown' }; Write-Output (\$m.sourceSha.Substring(0,8) + '|' + \$b + '|' + \$h) } else { 'MISSING' }\"" 2>/dev/null \
+    | tr -d '\r' | grep -v '^MISSING' | head -1
+}
+
+pc_runtime_meta_parse() { # $1="sha8|branch|head" -> PC_RT_*
+  PC_RT_SHA="${1%%|*}"
+  local rest="${1#*|}"
+  PC_RT_BRANCH="${rest%%|*}"
+  PC_RT_HEAD="${rest##*|}"
+}
+
+cmd_pc_status_live() {
+  echo "== pocket ai status $(date '+%F %T') =="
+  local fail=0
+  if pc_ssh "echo ok" >/dev/null 2>&1; then
+    echo "PC ssh:        reachable ($PC_HOST)"
+  else
+    echo "PC ssh:        UNREACHABLE"
+    return 1
+  fi
+  pc_ssh "powershell -NoProfile -Command \"try { (Invoke-RestMethod -TimeoutSec 5 http://127.0.0.1:11434/api/version).version } catch { 'DOWN' }\"" 2>/dev/null | \
+    awk '{ if ($0 ~ /DOWN/) print "PC ollama:     DOWN"; else print "PC ollama:     up (v" $0 ")" }'
+  pc_ssh "ollama ps" 2>/dev/null | sed 's/^/loaded:        /' || true
+  local rt meta fb
+  rt="$(pocket_runtime_root)"
+  echo "runtime:       $rt"
+  meta="$(pc_runtime_meta)"
+  if [ -n "$meta" ]; then
+    pc_runtime_meta_parse "$meta"
+    echo "runtime build: ${PC_RT_SHA}… on ${PC_RT_BRANCH} (HEAD ${PC_RT_HEAD})"
+  else
+    echo "runtime build: UNVERIFIED — no build-meta/git info for $rt"
+    fail=1
+  fi
+  fb="$(pocket_agent_fallback_model)"; [ "$fb" = "none" ] && fb="disabled"
+  echo "pins:          chat=$(pocket_chat_model) code=$(pocket_code_model) agent=$(pocket_agent_model) quick=$(pocket_quick_model) fallback=$fb"
+  return $fail
+}
+
+cmd_pc_models() {
+  pc_ssh "ollama list" 2>/dev/null
+}
+
+cmd_pc_doctor() {
+  local fails=0
+  check() { # name, ok(0/1), detail
+    if [ "$2" = 0 ]; then printf '  PASS  %-22s %s\n' "$1" "$3"; else printf '  FAIL  %-22s %s\n' "$1" "$3"; fails=$((fails+1)); fi
+  }
+  echo "== pocket ai doctor =="
+  pc_ssh "echo ok" >/dev/null 2>&1; check "ssh reachable" $? "$PC_HOST"
+  local v; v=$(pc_ssh "powershell -NoProfile -Command \"(Invoke-RestMethod -TimeoutSec 5 http://127.0.0.1:11434/api/version).version\"" 2>/dev/null | tr -d '[:space:]')
+  [ -n "$v" ] && check "ollama api" 0 "v$v @127.0.0.1:11434" || check "ollama api" 1 "unreachable"
+  local rt meta
+  rt="$(pocket_runtime_root)"
+  meta="$(pc_runtime_meta)"
+  if [ -n "$meta" ]; then
+    pc_runtime_meta_parse "$meta"
+    check "active runtime" 0 "${rt##*\\} @${PC_RT_SHA}… on ${PC_RT_BRANCH}"
+  else
+    check "active runtime" 1 "unverified — $rt (missing build-meta/git or unreachable)"
+  fi
+  # Validate the ACTUAL pins the bridge uses — shared with litt-pc-ai so
+  # doctor can never check a different model set than requests run with.
+  local -a models=()
+  local _seen=" " _m
+  for _m in "$(pocket_chat_model)" "$(pocket_code_model)" "$(pocket_agent_model)" "$(pocket_quick_model)" "$(pocket_agent_fallback_model)"; do
+    { [ -z "$_m" ] || [ "$_m" = "none" ]; } && continue
+    case "$_seen" in *" $_m "*) continue ;; esac
+    _seen="$_seen$_m "
+    models+=("$_m")
+  done
+  for m in "${models[@]}"; do
+    if pc_ssh "ollama list" 2>/dev/null | grep -q "^$m"; then check "model $m" 0 "installed"; else check "model $m" 1 "not installed"; fi
+  done
+  pc_ssh "powershell -NoProfile -Command \"if (Test-Path \\\"\$env:USERPROFILE\\.litt\\pocket-sessions\\\") { 'yes' } else { 'no' }\"" 2>/dev/null | grep -q yes \
+    && check "session store" 0 "C:\\Users\\litbi\\.litt\\pocket-sessions" || check "session store" 0 "will be created on first --session"
+  [ $fails -eq 0 ] && echo "doctor: ALL CHECKS PASSED" || echo "doctor: $fails check(s) FAILED"
+  return $fails
+}
+
+# ---------- dispatch ----------
+sub="${1:-repl}"; [ $# -gt 0 ] && shift || true
+case "$sub" in
+  # ── Phase-2 PC lane (daily driver) — PC-only inference ──
+  chat)              cmd_pc_chat "$@" ;;
+  code)              cmd_pc_code "$@" ;;
+  agent)             cmd_pc_agent "$@" ;;
+  auto|ask-pc)       cmd_pc_auto "$@" ;;
+  quick)             cmd_pc_quick "$@" ;;
+  resume)            cmd_pc_resume "$@" ;;
+  repl|"-i"|chat-repl) POCKET_SESSION="${POCKET_SESSION:-repl}" cmd_pc_repl ;;
+  status|health|pc-status|pcstatus) cmd_pc_status ;;
+  models|list|pc-models|pcmodels)   cmd_pc_models ;;
+  doctor)            cmd_pc_doctor ;;
+  sessions)          cmd_pc_sessions ;;
+  # ── legacy local-Ollama lane (unchanged, explicit only) ──
+  local-status)      cmd_status ;;
+  local-models|local-list) cmd_models ;;
+  start)             cmd_start ;;
+  stop)              cmd_stop ;;
+  unload|unload-models) cmd_unload ;;
+  ensure)            cmd_ensure ;;
+  warm)              cmd_warm "$@" ;;
+  cooldown)          cmd_cooldown "${1:-status}" ;;
+  ask|local)
+    if [ -z "${LITT_HEAVY_INSIDE:-}" ] && command -v litt-heavy >/dev/null 2>&1; then
+      # No --preflight here: local warm already preflighted via dex-ctl, and
+      # --agent/PC-routed asks must not be refused by the LOCAL memory floor.
+      # litt-heavy still provides the shared lock + runtime guard.
+      exec litt-heavy "$0" ask-inner "$@"
+    fi
+    cmd_ask "$@" ;;
+  ask-inner)         cmd_ask "$@" ;;
+  benchmark|bench)   cmd_benchmark "$@" ;;
+  bench-inner)       bench_inner "$@" ;;
+  dex)               exec dex "$@" ;;
+  help|-h|--help)    usage ;;
+  *)                 echo "pocket-ai: unknown '$sub'" >&2; usage >&2; exit 2 ;;
+esac

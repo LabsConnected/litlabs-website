@@ -1,0 +1,10 @@
+# Termux path prefix = PC workspace prefix (longest match wins).
+# Used by litt-pc-ai to translate the caller's cwd into a PC path.
+#
+# ONLY verified counterparts belong here — a wrong mapping makes the agent
+# inspect a different checkout than the caller's. Everything unmapped fails
+# loudly; pass --cwd <win-path> or add a prefix below.
+#
+# Canonical repo: Termux ~/litt-canonical <-> PC C:\LiTT\Canonical-2026
+# (same repository, LabsConnected/litlabs-website).
+/data/data/com.termux/files/home/litt-canonical=C:\LiTT\Canonical-2026

@@ -25,7 +25,7 @@
 
 import { getProvider, type ProviderDefinition } from "./providers.js";
 import type { CredentialResolver, ModelDefinition, ProviderId } from "./types.js";
-import { resolveOllamaEndpoint, resolveOllamaTagsUrl } from "./ollama-endpoint.js";
+import { resolveOllamaTagsUrl } from "./ollama-endpoint.js";
 
 /** Normal context window for local models (Ollama default). */
 const LOCAL_NORMAL_CONTEXT = 16_384;
@@ -81,7 +81,7 @@ export function createDefaultFetcher(): Fetcher {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 5000);
         const headers: Record<string, string> = { ...(options.headers ?? {}) };
-        const res = await fetch(url, { headers, signal: controller.signal, method: options.method, body: options.body });
+        const res = await fetch(url, { headers, signal: controller.signal, method: options.method, body: options.body, redirect: "error" });
         clearTimeout(timeout);
         const latencyMs = Date.now() - start;
         let json: unknown | null = null;
@@ -259,7 +259,10 @@ export class ProviderDiscoveryOrchestrator {
     registry: import("./registry.js").ModelRegistry,
     options: DiscoveryOptions = {},
   ): Promise<DiscoveryReport> {
-    const targetProviders = options.providers ?? allProviderIds();
+    const requestedProviders = options.providers ?? allProviderIds();
+    const targetProviders = this.env.get("OLLAMA_ROUTE_STRICT") === "1"
+      ? requestedProviders.filter((provider) => provider === "ollama")
+      : requestedProviders;
     const timeoutMs = options.timeoutMs ?? 5000;
     const skipDiscovery = options.skipDiscovery ?? false;
 
@@ -550,7 +553,7 @@ export class ProviderDiscoveryOrchestrator {
       // before exposing them to routing; keep curated catalog metadata.
       const known = new Set(registry.getByProvider(providerId).map((model) => model.providerModelId));
       const unknown = [...new Set(entries.map((entry) => entry.id))].filter((id) => !known.has(id));
-      const showUrl = `${resolveOllamaEndpoint(this.env.get.bind(this.env))}/api/show`;
+      const showUrl = modelsUrl.replace(/\/api\/tags$/, "/api/show");
       const discovered = await Promise.all(unknown.map(async (id) => {
         const details = await this.fetcher.fetch(showUrl, {
           method: "POST",
