@@ -86,10 +86,13 @@ function Get-BackupHealth {
 }
 
 function Get-WslHealth {
-    $status = (wsl.exe --status 2>$null | Out-String).Trim()
-    $list = (wsl.exe -l -v 2>$null | Out-String)
+    # wsl.exe emits UTF-16LE; under powershell -File the captured string
+    # keeps interleaved NULs, so strip them before matching.
+    $status = ((wsl.exe --status 2>$null) -join ' ') -replace "`0", ''
+    $status = ($status -replace '\s+', ' ').Trim()
+    $list = ((wsl.exe -l -v 2>$null) -join "`n") -replace "`0", ''
     $running = ($list -match 'Running')
-    return @{ status = ($status -replace "`r?`n", ' | '); running = $running }
+    return @{ status = $status; running = $running }
 }
 
 function Get-GpuHealth {
@@ -263,7 +266,7 @@ switch ($Command) {
             if ($w.running) { $results += 'wsl: distro already running' }
             else {
                 wsl.exe -d Ubuntu -e true 2>$null
-                Start-Sleep -Seconds 2
+                Start-Sleep -Seconds 4
                 $w2 = Get-WslHealth
                 $results += $(if ($w2.running) { 'wsl: recovered (Ubuntu running)' } else { 'wsl: FAILED - distro did not start' })
             }
@@ -283,11 +286,16 @@ switch ($Command) {
 }
 
 'lock' {
-    Add-Type -AssemblyName System.Windows.Forms
-    $sig = '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool LockWorkStation();'
-    $t = Add-Type -MemberDefinition $sig -Name U32 -Namespace W -PassThru
-    if ($t::LockWorkStation()) { Write-Output 'locked'; exit 0 }
-    Write-Output 'lock: LockWorkStation failed'; exit 1
+    # LockWorkStation only works in the interactive window station; an SSH
+    # session cannot call it directly. The PocketOS-Lock scheduled task
+    # (interactive token, litbi) performs the lock in the console session.
+    $t = Get-ScheduledTask -TaskName 'PocketOS-Lock' -ErrorAction SilentlyContinue
+    if (-not $t) { Write-Output 'lock: PocketOS-Lock task missing — run install-autostart.ps1'; exit 1 }
+    Start-ScheduledTask -TaskName 'PocketOS-Lock'
+    Start-Sleep -Milliseconds 800
+    $info = Get-ScheduledTask -TaskName 'PocketOS-Lock' | Get-ScheduledTaskInfo
+    if ($info.LastTaskResult -eq 0 -or $info.LastTaskResult -eq 267009) { Write-Output 'locked'; exit 0 }
+    Write-Output "lock: task result $($info.LastTaskResult)"; exit 1
 }
 
 'desktop-info' {
