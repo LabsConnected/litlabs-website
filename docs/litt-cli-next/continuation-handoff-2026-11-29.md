@@ -2,9 +2,18 @@
 
 ## Release-readiness verdict (added after final release-prep pass)
 
-- **HEAD**: `50bfaafbb0152c17b45d4fe3164fee1e1477a6e0` on
-  `fix/cli-unification-20261129`. Working tree clean. NOT pushed to
-  origin — this branch exists only in this local worktree.
+- **HEAD**: `a597e13d2f5d69260f5f7f4a5699829415cf07b7` on
+  `fix/cli-unification-20261129`. Working tree clean. **Pushed to
+  origin** and a **draft PR opened**: #1162 —
+  https://github.com/LabsConnected/litlabs-website/pull/1162. GitHub
+  reports `mergeable: MERGEABLE` (independently confirming the local
+  `merge-tree` check below) and `mergeStateStatus: BEHIND` (expected —
+  main has moved ahead by its own unrelated 14 commits). CI's own
+  `gitleaks` secret-scan check **passed**, independently confirming
+  this continuation's manual scan found nothing. Remaining CI jobs
+  (build/typecheck/Lighthouse/repair-eval across 3 OSes/terminal-server
+  tests) were still running when this was written — not waited out to
+  completion; check the PR link for current status.
 - **Merge-readiness**: technically clean. `git merge-tree --write-tree
   origin/main HEAD` (git 2.55) produces a single tree with **zero
   conflicts** and exit code 0. Zero file-level overlap between main's
@@ -61,6 +70,9 @@
 | `d80c417f7` | Handoff checkpoint doc |
 | `cc3df9d40` | Item 6 (non-hardware): found and closed a real test-coverage gap in RuntimeClient's reconnect hardening; verified cancellation/timeout live against real Ollama |
 | `24291885b` | Item 8: `litt workspace-hygiene` tool (scan/archive/restore), found+fixed a real cwd-resolution bug, live-verified against the real canonical repo (read-only scan + sandbox round-trip) |
+| `50bfaafbb` | Handoff checkpoint: merge-readiness verdict, performance measurements, final test results |
+| `925b8b8e2` | Release-prep: secret-signature reconciliation (content-based scan), production-freeze confirmation (read-only Railway check), merge-tree conflict check |
+| `a597e13d2` | Pre-push verification: outgoing-history secret scan (0 flagged), JWT finding investigated and confirmed expired, 13-unreconciled wording corrected |
 
 ## Completed this continuation
 
