@@ -57,7 +57,17 @@ export async function searchWeb(
   });
 
   if (!resp.ok) {
-    throw new Error(`Web search failed: ${resp.status}`);
+    // Keep the provider's own explanation for server-side diagnostics
+    // (tool-call audit records), never for user-facing text: the thrown
+    // message stays status-only, the body rides along as `detail`.
+    const detail = await resp.text().catch(() => "");
+    const err = new Error(`Web search failed: ${resp.status}`) as Error & {
+      detail?: string;
+    };
+    if (detail) {
+      err.detail = detail.slice(0, 300);
+    }
+    throw err;
   }
 
   const data = (await resp.json()) as {

@@ -228,15 +228,35 @@ export async function executeWebSearch(
     return { success: true, data: result, formatted, provider: "brave_search" };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Web search failed";
+    const detail = (err as { detail?: unknown } | null)?.detail;
     await recordToolCall(ctx.userId, {
       capabilityId: "web.search",
       provider: "brave_search",
       action: "web.search",
       success: false,
       inputSummary: { query },
-      outputSummary: { error: message },
+      outputSummary: {
+        error: message,
+        ...(typeof detail === "string" && detail
+          ? { detail: detail.slice(0, 300) }
+          : {}),
+        fallback: "duckduckgo",
+      },
     });
-    return { success: false, error: message };
+
+    // Fallback parity with the registry web.search path (PR #1150): a
+    // configured-but-failing Brave must degrade to the keyless search,
+    // not dead-end the chat. Before this, a rejected Brave key made
+    // chat search strictly worse than having no key at all — the user
+    // saw the raw provider error and nothing else.
+    const fallback = await executeCoreWebSearch(ctx, query);
+    if (fallback.success && fallback.data.results.length > 0) {
+      return fallback;
+    }
+    const fallbackNote = fallback.success
+      ? "the fallback search returned no results"
+      : `the fallback search also failed: ${fallback.error}`;
+    return { success: false, error: `${message}; ${fallbackNote}` };
   }
 }
 
