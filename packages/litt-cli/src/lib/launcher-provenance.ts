@@ -9,7 +9,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, posix, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 
 export type LauncherKind = "file" | "function";
 
@@ -61,7 +61,7 @@ export function parseLauncherShimTarget(shimPath: string, content: string): stri
 
   if (api.isAbsolute(candidate)) return api.normalize(candidate);
   candidate = candidate.replace(/[\\/]/g, api.sep);
-  return api.resolve(dirname(shimPath), candidate);
+  return api.resolve(api.dirname(shimPath), candidate);
 }
 
 export function assessLauncherProvenance(input: LauncherProvenanceInput): LauncherProvenance {
