@@ -19,6 +19,8 @@ import {
   detectAndExecuteTool,
   extractExplicitLocation,
   detectWebSearchIntent,
+  detectExplicitWebSearchIntent,
+  extractWeatherDayOffset,
   extractSearchQuery,
 } from "@/lib/litt-intelligence/tool-executor";
 import type { UserContext } from "@/lib/litt-intelligence/user-context";
@@ -136,7 +138,11 @@ describe("LiTT Tool Executor — Intent Detection", () => {
 
   it("detectToolIntent returns weather for weather messages", () => {
     const intent = detectToolIntent("What's the weather?");
-    expect(intent).toEqual({ tool: "weather", weatherType: "current" });
+    expect(intent).toEqual({
+      tool: "weather",
+      weatherType: "current",
+      weatherDayOffset: 0,
+    });
   });
 
   it("detectToolIntent returns null for normal chat", () => {
@@ -157,6 +163,41 @@ describe("LiTT Tool Executor — Intent Detection", () => {
     expect(detectToolIntent("search for electric bikes")?.tool).toBe(
       "web_search",
     );
+  });
+
+  it("explicit 'search the web' beats the weather shortcut", () => {
+    const intent = detectToolIntent(
+      "Search the web and tell me the current weather forecast for Grand Haven, Michigan for tomorrow. Use a real web search and tell me what you found.",
+    );
+    expect(intent).toEqual({ tool: "web_search" });
+  });
+
+  it("detectExplicitWebSearchIntent matches directives, not topics", () => {
+    expect(detectExplicitWebSearchIntent("search the web for bike shops")).toBe(true);
+    expect(detectExplicitWebSearchIntent("Search online for the score")).toBe(true);
+    expect(detectExplicitWebSearchIntent("just google it")).toBe(true);
+    expect(detectExplicitWebSearchIntent("What's the weather tomorrow?")).toBe(false);
+    expect(detectExplicitWebSearchIntent("search for electric bikes")).toBe(false);
+  });
+
+  it("plain weather questions still route to weather, with the asked day", () => {
+    expect(detectToolIntent("What's the weather in Grand Haven tomorrow?")).toEqual({
+      tool: "weather",
+      weatherType: "daily",
+      weatherDayOffset: 1,
+    });
+    expect(detectToolIntent("What's the weather today?")).toEqual({
+      tool: "weather",
+      weatherType: "current",
+      weatherDayOffset: 0,
+    });
+  });
+
+  it("extractWeatherDayOffset reads the asked day", () => {
+    expect(extractWeatherDayOffset("weather tomorrow")).toBe(1);
+    expect(extractWeatherDayOffset("forecast for the day after tomorrow")).toBe(2);
+    expect(extractWeatherDayOffset("weather today")).toBe(0);
+    expect(extractWeatherDayOffset("what's the weather")).toBe(0);
   });
 });
 
