@@ -279,11 +279,16 @@ switch ($Command) {
 }
 
 'lock' {
-    Add-Type -AssemblyName System.Windows.Forms
-    $sig = '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool LockWorkStation();'
-    $t = Add-Type -MemberDefinition $sig -Name U32 -Namespace W -PassThru
-    if ($t::LockWorkStation()) { Write-Output 'locked'; exit 0 }
-    Write-Output 'lock: LockWorkStation failed'; exit 1
+    # LockWorkStation only works in the interactive window station; an SSH
+    # session cannot call it directly. The PocketOS-Lock scheduled task
+    # (interactive token, litbi) performs the lock in the console session.
+    $t = Get-ScheduledTask -TaskName 'PocketOS-Lock' -ErrorAction SilentlyContinue
+    if (-not $t) { Write-Output 'lock: PocketOS-Lock task missing — run install-autostart.ps1'; exit 1 }
+    Start-ScheduledTask -TaskName 'PocketOS-Lock'
+    Start-Sleep -Milliseconds 800
+    $info = Get-ScheduledTask -TaskName 'PocketOS-Lock' | Get-ScheduledTaskInfo
+    if ($info.LastTaskResult -eq 0 -or $info.LastTaskResult -eq 267009) { Write-Output 'locked'; exit 0 }
+    Write-Output "lock: task result $($info.LastTaskResult)"; exit 1
 }
 
 'desktop-info' {
