@@ -427,6 +427,11 @@ function doctorPathsCommand(cwdFlag?: string): number {
   console.log(`${label("CLI executable:")} ${value(report.entrypoint ?? "(unknown)")}`);
   console.log(`${label("Package dir:")} ${value(report.packageDir ?? "(unknown)")}`);
   console.log(`${label("Launcher target:")} ${value(report.launcherTarget ?? "(not found)")}`);
+  console.log(`${label("Authoritative entry:")} ${value(report.launcher?.authoritativeEntry ?? "(unknown)")}`);
+  console.log(`${label("Launcher state:")} ${value(report.launcher?.status ?? "unresolved", report.launcher?.status === "conflict" ? c.red : c.dim)}`);
+  for (const candidate of report.launcher?.candidates ?? []) {
+    console.log(`${c.dim}  ${candidate.path} -> ${candidate.target ?? "unresolved"}${c.reset}`);
+  }
   if (report.build.worktree) {
     console.log(`${label("Source worktree:")} ${value(report.build.worktree.root)} ${c.dim}(${report.build.worktree.linked ? "linked" : "primary"}, ${report.build.worktree.branch ?? "detached"})${c.reset}`);
   }
