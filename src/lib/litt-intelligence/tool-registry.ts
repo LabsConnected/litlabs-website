@@ -640,13 +640,52 @@ const lazyHandlers: Record<string, () => Promise<ToolHandler>> = {
       return { ...result, actionRunId: run.id };
     }) as ToolHandler;
   },
-  // ─── Realtime internet tools — delegate to @litt/agent-core ──
-  // The ONE shared implementation (SSRF-safe fetch, NWS weather, DuckDuckGo
-  // search). Surfaces adapt it; they never reimplement the network logic.
+  // ─── Realtime internet tools ──
+  // web.fetch and weather delegate to @litt/agent-core (SSRF-safe fetch,
+  // NWS weather). web.search is Brave-first when BRAVE_SEARCH_API_KEY is
+  // configured, with the keyless agent-core search (DuckDuckGo Instant
+  // Answers + lite fallback) as the no-key fallback — see the handler.
   "web.search": async () => {
     return (async (inputs: Record<string, unknown>) => {
       const query = typeof inputs.query === "string" ? inputs.query : "";
       if (!query) return { ok: false, error: "Missing required field: query" };
+      // Brave first when configured. The keyless agent-core search
+      // returns a truthful EMPTY result for most practical queries —
+      // proven in production 2026-11-28: the loop's own research search
+      // ("Grand Haven Michigan florist") came back via:"none" with zero
+      // results while BRAVE_SEARCH_API_KEY was set and only the chat
+      // classifier path (tool-executor) used it. The model then told
+      // the user web search was unavailable. Use the real provider in
+      // this loop too; a Brave failure falls through to the keyless
+      // implementation instead of failing the tool call.
+      try {
+        const { isWebSearchAvailable, searchWeb } = await import(
+          "./web-search-provider"
+        );
+        if (isWebSearchAvailable()) {
+          const brave = await searchWeb(query);
+          return {
+            ok: true,
+            result: {
+              query: brave.query,
+              answer: null,
+              abstract: null,
+              abstractSource: null,
+              abstractUrl: null,
+              relatedTopics: [],
+              results: brave.results.map((r) => ({
+                title: r.title,
+                url: r.url,
+                snippet: r.description,
+              })),
+              via: "brave",
+              empty: brave.results.length === 0,
+            },
+          };
+        }
+      } catch {
+        // Fall through to the keyless implementation.
+      }
       try {
         return { ok: true, result: await coreWebSearch(query) };
       } catch (err) {
