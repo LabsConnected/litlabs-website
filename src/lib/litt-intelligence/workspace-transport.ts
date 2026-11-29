@@ -58,6 +58,23 @@ export interface CheckpointInfo {
   gitSha: string;
 }
 
+/**
+ * AbortSignal.any equivalent that works under jsdom's AbortSignal (which
+ * predates the static). Aborts with the FIRST source's reason.
+ */
+function anyAbortSignal(...signals: AbortSignal[]): AbortSignal {
+  const already = signals.find((s) => s.aborted);
+  if (already) return already;
+  const controller = new AbortController();
+  const listeners = signals.map((source) => {
+    const onAbort = () => controller.abort(source.reason);
+    source.addEventListener("abort", onAbort, { once: true });
+    return () => source.removeEventListener("abort", onAbort);
+  });
+  controller.signal.addEventListener("abort", () => listeners.forEach((off) => off()), { once: true });
+  return controller.signal;
+}
+
 export interface ProjectPackageInfo {
   packageManager: string;
   scripts: Record<string, string>;
@@ -178,7 +195,7 @@ export interface WorkspaceTransport {
   rename(path: string, newPath: string): Promise<{ renamed: boolean }>;
 
   // Command execution
-  exec(command: string, timeoutMs?: number): Promise<ExecResult>;
+  exec(command: string, timeoutMs?: number, stdin?: string, signal?: AbortSignal): Promise<ExecResult>;
 
   // Git operations (built on exec)
   gitStatus(): Promise<GitStatusResult>;
@@ -593,8 +610,13 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
 
   // ── Command execution ──
 
-  async exec(command: string, timeoutMs = EXEC_TIMEOUT_MS, stdin?: string): Promise<ExecResult> {
+  async exec(command: string, timeoutMs = EXEC_TIMEOUT_MS, stdin?: string, signal?: AbortSignal): Promise<ExecResult> {
     const t0 = Date.now();
+    // The caller's run-cancellation signal rides the same request: an
+    // abort rejects this fetch immediately AND closes the HTTP request
+    // to the terminal server, which is what lets the server-side exec
+    // path observe the disconnect and kill the in-flight command.
+    const timeoutSignal = AbortSignal.timeout(timeoutMs + 5_000);
     const attempt = (workspaceId: string) =>
       fetch(`${terminalBase()}/internal/workspace/${workspaceId}/exec`, {
         method: "POST",
@@ -603,7 +625,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
           "X-Internal-Service-Key": internalServiceKey(),
         },
         body: JSON.stringify({ command, userId: this.userId, timeout: timeoutMs, stdin }),
-        signal: AbortSignal.timeout(timeoutMs + 5_000),
+        signal: signal ? anyAbortSignal(timeoutSignal, signal) : timeoutSignal,
       });
     let resp = await attempt(this.workspaceId);
     if (resp.status === 404 || resp.status === 409) {

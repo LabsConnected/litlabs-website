@@ -400,7 +400,7 @@ export const handleGitCommit: ToolHandler = async (inputs, transport) => {
 
 // ─── Terminal Execute ─────────────────────────────────────────────
 
-export const handleTerminalExecute: ToolHandler = async (inputs, transport) => {
+export const handleTerminalExecute: ToolHandler = async (inputs, transport, executionContext) => {
   const command = inputs.command as string;
   if (!command) return { success: false, error: "command is required" };
   // Enforcement floor: a shell command can write files too (heredoc,
@@ -410,7 +410,11 @@ export const handleTerminalExecute: ToolHandler = async (inputs, transport) => {
   if (badCommand) return { success: false, error: badCommand };
 
   try {
-    const result = await transport.exec(command, EXEC_TIMEOUT_MS);
+    // The run's abort signal reaches the transport request itself, so a
+    // cancelled run aborts the in-flight exec HTTP call — and the
+    // terminal server's disconnect handling kills the spawned command
+    // instead of letting it run to its own timeout.
+    const result = await transport.exec(command, EXEC_TIMEOUT_MS, undefined, executionContext?.signal);
     return {
       success: result.exitCode === 0,
       command,

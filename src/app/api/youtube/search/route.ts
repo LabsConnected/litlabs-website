@@ -1,4 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { auth } from "@/lib/auth";
+import { withRateLimit } from "@/lib/rate-limiter";
 
 /**
  * GET /api/youtube/search?q=<query>&maxResults=<n>
@@ -8,6 +10,10 @@ import { NextResponse, type NextRequest } from "next/server";
  *
  * Requires: YOUTUBE_DATA_API_KEY environment variable.
  * Get one at: Google Cloud Console → enable YouTube Data API v3
+ *
+ * Authenticated + rate-limited: every call spends the platform's
+ * quota-limited YouTube Data API key, so anonymous unlimited calls
+ * are refused (401) and bounded per caller (30/min).
  */
 
 export const runtime = "nodejs";
@@ -29,7 +35,12 @@ interface YouTubeSearchResponse {
   error?: string;
 }
 
-export async function GET(request: NextRequest) {
+async function handler(request: NextRequest) {
+  const { userId } = await auth(request);
+  if (!userId) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const query = request.nextUrl.searchParams.get("q");
   const maxResultsParam = request.nextUrl.searchParams.get("maxResults");
   const maxResults = Math.min(parseInt(maxResultsParam ?? "10", 10) || 10, 50);
@@ -166,3 +177,5 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+export const GET = withRateLimit(handler, 30, 60);
