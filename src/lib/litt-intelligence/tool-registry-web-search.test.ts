@@ -31,18 +31,22 @@ vi.mock("./web-search-provider", () => ({
   },
 }));
 
+const coreState = vi.hoisted(() => ({ fail: false }));
 const coreSearch = vi.hoisted(() =>
-  vi.fn(async (query: string) => ({
-    query,
-    answer: null,
-    abstract: null,
-    abstractSource: null,
-    abstractUrl: null,
-    relatedTopics: [],
-    results: [],
-    via: "none" as const,
-    empty: true,
-  })),
+  vi.fn(async (query: string) => {
+    if (coreState.fail) throw new Error("Web search failed (status 503)");
+    return {
+      query,
+      answer: null,
+      abstract: null,
+      abstractSource: null,
+      abstractUrl: null,
+      relatedTopics: [],
+      results: [],
+      via: "none" as const,
+      empty: true,
+    };
+  }),
 );
 
 vi.mock("@litt/agent-core", async (importOriginal) => {
@@ -68,6 +72,7 @@ describe("registry web.search handler", () => {
   beforeEach(() => {
     braveState.available = true;
     braveState.fail = false;
+    coreState.fail = false;
     coreSearch.mockClear();
   });
 
@@ -92,15 +97,30 @@ describe("registry web.search handler", () => {
     expect(coreSearch).not.toHaveBeenCalled();
   });
 
-  it("falls back to the keyless search when Brave throws", async () => {
+  it("falls back to the keyless search when Brave throws — and keeps the Brave failure visible", async () => {
     braveState.fail = true;
     const res = await runSearch("Detroit Lions score");
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    const result = res.result as { via: string; empty: boolean };
+    const result = res.result as { via: string; empty: boolean; braveError?: string };
     expect(result.via).toBe("none");
     expect(result.empty).toBe(true);
+    // The production lesson: a swallowed Brave failure is
+    // indistinguishable from "Brave never ran". The fallback result
+    // must carry the exact Brave error.
+    expect(result.braveError).toContain("500");
     expect(coreSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("names both failures when Brave and the keyless search both fail", async () => {
+    braveState.fail = true;
+    coreState.fail = true;
+    const res = await runSearch("Detroit Lions score");
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.error).toContain("Brave");
+    expect(res.error).toContain("500");
+    expect(res.error).toContain("503");
   });
 
   it("uses the keyless search directly when no Brave key is configured", async () => {
