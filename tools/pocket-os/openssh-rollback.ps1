@@ -1,4 +1,4 @@
-# openssh-rollback.ps1 — restore Win32-OpenSSH 10.0p2 after the 10.4
+# openssh-rollback.ps1 - restore Win32-OpenSSH 10.0p2 after the 10.4
 # post-quantum upgrade (C:\Program Files\OpenSSH.bak-10.0p2).
 #
 # Run elevated (or via an elevated scheduled task / WMI) on the PC:
@@ -27,7 +27,7 @@ Start-Sleep -Seconds 3
 robocopy $bak $dst /E /R:2 /W:1 /NFL /NDL /NJH /NJS *>&1 | Out-File $log -Append
 & "$dst\sshd.exe" -t *>&1 | Out-File $log -Append
 "TEST_EXIT=$LASTEXITCODE" | Out-File $log -Append
-if ($LASTEXITCODE -ne 0) { "FAIL: sshd -t rejected restored config — NOT starting service" | Out-File $log -Append; exit 1 }
+if ($LASTEXITCODE -ne 0) { "FAIL: sshd -t rejected restored config - NOT starting service" | Out-File $log -Append; exit 1 }
 try { Start-Service sshd -ErrorAction Stop; "STARTED" | Out-File $log -Append }
 catch { "START_FAIL: $_" | Out-File $log -Append; exit 1 }
 Start-Sleep -Seconds 2
