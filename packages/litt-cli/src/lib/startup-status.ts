@@ -68,10 +68,22 @@ export interface StartupStatus {
  * LOCAL + ollama: model → Ollama
  * REMOTE + OpenAI key → OpenAI
  * LOCAL + no ollama model → none (local/credentialless)
+ *
+ * `source` matters: resolveModelDefault() always has SOME answer — when
+ * nothing else is configured it falls all the way to the "built-in"
+ * strong local default (ollama:litt-builder:8k), which is an intent, not
+ * evidence that Ollama is actually configured or reachable. Only an
+ * explicit choice (account/prefs/environment) or an actual configured
+ * endpoint counts as proof of a live Ollama route; a bare "built-in"
+ * source must not alone turn into "Provider: Ollama".
  */
-function resolveEffectiveProvider(execution: string, model: string): string {
+function resolveEffectiveProvider(
+  execution: string,
+  model: string,
+  source: ModelDefaultSource,
+): string {
   const isLocal = execution === "local";
-  const modelIsOllama = model.toLowerCase().startsWith("ollama:");
+  const modelIsOllama = model.toLowerCase().startsWith("ollama:") && source !== "built-in";
   const hasOllamaEndpoint = !!(process.env.OLLAMA_BASE_URL || process.env.OLLAMA_HOST_PC);
 
   if (isLocal && (modelIsOllama || hasOllamaEndpoint)) {
@@ -104,7 +116,7 @@ export function collectStartupStatus(cwd?: string): StartupStatus {
   // Use the EFFECTIVE provider — the one that actually serves inference
   // for the current execution target + selected model. Not just which
   // API key exists.
-  const provider = resolveEffectiveProvider(execution, model);
+  const provider = resolveEffectiveProvider(execution, model, modelDefault.source);
 
   const canonicalCheck = checkCanonicalMain(project.rootDir);
   const leaseCheck = checkLease(project.rootDir);

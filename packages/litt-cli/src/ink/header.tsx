@@ -102,8 +102,16 @@ export function Header({
       : `${providerLane}… · ${target}`;
   // The brain label is the configured identity (what WILL serve); the
   // active model is what last actually served — prefer it when known.
-  const model = w !== "narrow" ? formatHeaderModel(brain, activeModel, defaultSource) : null;
-  const laneText = model ? `${shortModelName(model)} · ${laneCore}` : laneCore;
+  //
+  // shortModelName() must run on the BARE model id, before the "[source]"
+  // suffix is appended: shortModelName treats any input already containing
+  // a space as a pre-formatted display label and passes it through
+  // unchanged, so running it on formatHeaderModel()'s full
+  // "model [source]" string (which always has that space) silently
+  // skipped the title-casing it exists to do.
+  const rawModel = activeModel ?? brain;
+  const model = w !== "narrow" ? formatHeaderModel(shortModelName(rawModel), activeModel && shortModelName(activeModel), defaultSource) : null;
+  const laneText = model ? `${model} · ${laneCore}` : laneCore;
 
   const dirty = gitModified + gitUntracked;
   const projectLine = branch && branch !== "unknown"
