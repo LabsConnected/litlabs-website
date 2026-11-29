@@ -38,6 +38,7 @@ import {
   recordProviderSuccess,
   recordProviderFailure,
   recordModelFailure,
+  recordModelSuccess,
   isModelCoolingDown,
   classifyHttpFailure,
   classifyThrownFailure,
@@ -2373,6 +2374,9 @@ export async function callLLMWithTools(
         recordProviderSuccess(route.provider);
         // Registry learns too: this exact model just completed a call.
         recordModelAttemptOutcome(route.provider, model, true, "");
+        // A completed call also clears any model bench outright — the
+        // model has just proven it can serve (provider-registry.ts).
+        recordModelSuccess(route.provider, model);
         const latencyMs = Date.now() - t0;
         logRoute("attempt_success", {
           provider: route.provider,

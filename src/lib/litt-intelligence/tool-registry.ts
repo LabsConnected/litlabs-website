@@ -640,17 +640,76 @@ const lazyHandlers: Record<string, () => Promise<ToolHandler>> = {
       return { ...result, actionRunId: run.id };
     }) as ToolHandler;
   },
-  // ─── Realtime internet tools — delegate to @litt/agent-core ──
-  // The ONE shared implementation (SSRF-safe fetch, NWS weather, DuckDuckGo
-  // search). Surfaces adapt it; they never reimplement the network logic.
+  // ─── Realtime internet tools ──
+  // web.fetch and weather delegate to @litt/agent-core (SSRF-safe fetch,
+  // NWS weather). web.search is Brave-first when BRAVE_SEARCH_API_KEY is
+  // configured, with the keyless agent-core search (DuckDuckGo Instant
+  // Answers + lite fallback) as the no-key fallback — see the handler.
   "web.search": async () => {
     return (async (inputs: Record<string, unknown>) => {
       const query = typeof inputs.query === "string" ? inputs.query : "";
       if (!query) return { ok: false, error: "Missing required field: query" };
+      // Brave first when configured. The keyless agent-core search
+      // returns a truthful EMPTY result for most practical queries —
+      // proven in production 2026-11-28: the loop's own research search
+      // ("Grand Haven Michigan florist") came back via:"none" with zero
+      // results while BRAVE_SEARCH_API_KEY was set and only the chat
+      // classifier path (tool-executor) used it. The model then told
+      // the user web search was unavailable. Use the real provider in
+      // this loop too; a Brave failure falls through to the keyless
+      // implementation instead of failing the tool call.
+      // A Brave failure must stay VISIBLE in the returned result. The
+      // first version of this handler swallowed it, and production
+      // evidence (2026-11-28, bike-shop proof on the Brave-first build)
+      // showed only another empty keyless result — indistinguishable
+      // from "Brave never ran". Record the failure on the fallback
+      // result so the run record names the exact Brave error.
+      let braveError: string | null = null;
       try {
-        return { ok: true, result: await coreWebSearch(query) };
+        const { isWebSearchAvailable, searchWeb } = await import(
+          "./web-search-provider"
+        );
+        if (isWebSearchAvailable()) {
+          const brave = await searchWeb(query);
+          return {
+            ok: true,
+            result: {
+              query: brave.query,
+              answer: null,
+              abstract: null,
+              abstractSource: null,
+              abstractUrl: null,
+              relatedTopics: [],
+              results: brave.results.map((r) => ({
+                title: r.title,
+                url: r.url,
+                snippet: r.description,
+              })),
+              via: "brave",
+              empty: brave.results.length === 0,
+            },
+          };
+        }
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        braveError = err instanceof Error ? err.message : String(err);
+      }
+      try {
+        const core = await coreWebSearch(query);
+        return {
+          ok: true,
+          result: braveError ? { ...core, braveError } : core,
+        };
+      } catch (err) {
+        const coreError = err instanceof Error ? err.message : String(err);
+        // Failure must be THROWN, not returned: execute() wraps any
+        // returned value as a success, so a returned { ok: false } would
+        // be buried inside an ok:true result and the failure — Brave's
+        // included — would vanish from the run record again.
+        throw new Error(
+          braveError
+            ? `Web search failed: Brave (${braveError}); keyless fallback (${coreError})`
+            : coreError,
+        );
       }
     }) as ToolHandler;
   },

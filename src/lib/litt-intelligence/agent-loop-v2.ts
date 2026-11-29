@@ -2610,8 +2610,19 @@ async function verifyStaticSiteAssetReferences(
   transport: WorkspaceTransport,
   qualitySession: QualityLoopSession | null,
   isStaticWorkspace: boolean | undefined,
+  attributeToRun: boolean,
 ): Promise<string[]> {
   if (!isStaticWorkspace) return [];
+  // P0 truthfulness (staging J2, 2026-11-28): the audit scans whatever
+  // HTML/CSS exists in the workspace at finale time — including files
+  // that predate the run (a fresh project ships a starter page). Its
+  // findings may only be attributed to THIS run when the run actually
+  // produced or shipped content: a landed build write, or a deploy
+  // attempt (deploy-only runs ship the pre-existing page, so the audit
+  // is theirs). A run that wrote and shipped nothing — e.g. one that
+  // died on model unavailability after two reads — must not carry the
+  // starter page's defects in its verdict.
+  if (!attributeToRun) return [];
   try {
     const { auditStaticSiteHtml, resolveRefAgainstDir } = await import("@/lib/site-enrich/audit");
     const fileSet = new Set<string>();
@@ -5489,21 +5500,44 @@ async function runAgentLoopV2Inner(
   // accidentally report success when validation did not pass.
   // Never fabricate a completion claim. When the model produced no text,
   // report what the evidence supports instead of asserting success.
+  // Closing-summary repair: a run that landed real changes but whose
+  // model produced no closing text gets ONE forced summary completion
+  // before the factual placeholder is allowed to stand. The build-fix
+  // failure message keeps precedence — it is already an honest closing.
+  let forcedClosingSummary: string | null = null;
+  if (
+    !finalText &&
+    !cancelled &&
+    !(buildFixResult && !buildFixResult.allPassed) &&
+    toolCallLog.some((t) => t.success && t.mutating)
+  ) {
+    forcedClosingSummary = await attemptForcedClosingSummary({
+      cfg,
+      userMessage,
+      toolCallLog,
+      model: lastServedModel ?? cfg.model,
+      startTime,
+      localProgress,
+    });
+  }
   const effectiveFinalText =
     finalText ||
     (buildFixResult && !buildFixResult.allPassed
       ? `The build checks did not all pass after ${buildFixResult.repairAttempts} repair attempts.`
-      : describeSilentOutcome(toolCallLog, cancelled, cancelReason));
+      : forcedClosingSummary ?? describeSilentOutcome(toolCallLog, cancelled, cancelReason));
 
   // P0 R3: verify referenced assets exist before completion can be
   // declared — noted into the quality session first so the verdict
   // below sees it, and carried into settlement as its asset
-  // condition. Runs for every static run, including deploy-only runs
-  // the per-mutation enrichment pass never fired for.
+  // condition. Runs for every static run that produced or shipped
+  // content, including deploy-only runs the per-mutation enrichment
+  // pass never fired for.
   const missingAssetRefs = await verifyStaticSiteAssetReferences(
     transport,
     qualitySession,
     cfg.isStaticWorkspace,
+    hasLandedBuildWrite(toolCallLog) ||
+      toolCallLog.some((t) => t.toolId === "project.deploy"),
   );
 
   // Quality gate: finalize the evidence ledger and compute the verdict.
@@ -5572,7 +5606,22 @@ async function runAgentLoopV2Inner(
   if (workspaceChange) {
     localProgress.emit({ type: "workspace_change", ...workspaceChange });
   }
-  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly
+  // P0 truthfulness (staging J2, 2026-11-28): the stamp exists to catch
+  // FALSE success claims — it must not fire when a terminal model
+  // failure is itself the reason no build exists. A run whose models
+  // were all unavailable (all Gemini routes in cooldown, free fallbacks
+  // failing) and that therefore never executed a successful file write
+  // settled with "file changes could not be verified" — blaming the
+  // build for a provider outage and burying the real cause; there the
+  // stamp stands down and settlement carries modelFailed as the
+  // verdict. But when a file write DID execute successfully and the
+  // workspace still shows no change, the stamp is the honest verdict
+  // even if a later step died on a model error — the write that
+  // verifiably changed nothing is the fact the user needs.
+  const modelFailureExplainsNoBuild =
+    modelFailed !== undefined &&
+    !toolCallLog.some((c) => c.success && isFileWritingTool(c.toolId));
+  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
   // P0 F1: the stamp judges only the diff channel. When a workspace
@@ -5770,6 +5819,78 @@ function describeSilentOutcome(
     return `I ran ${succeeded.length} read-only step(s) but made no changes. Nothing was created, modified, or deployed.`;
   }
   return `I completed ${succeeded.length} step(s), including ${mutations.length} change(s) to the workspace, but produced no closing summary. Review the work log for what changed.`;
+}
+
+/**
+ * Closing-summary repair (2026-11-29): when a run landed real changes
+ * but the model produced NO closing text, the run used to settle with
+ * the factual placeholder above — truthful, but useless to a user who
+ * asked for work and got a shrug (staging Journey 2, 2026-11-28: the
+ * site was fully built and the chat still closed with "produced no
+ * closing summary"). Make ONE forced, tool-free completion through
+ * the run's own model route chain, grounded in the run's tool log,
+ * so the user gets a real summary of what changed. Any failure —
+ * routes exhausted, deadline passed, empty reply — returns null and
+ * the caller keeps the honest placeholder. This path can improve the
+ * closing text; it can never invent one, and the reply still passes
+ * through the same content guards as any model closing text.
+ */
+async function attemptForcedClosingSummary(opts: {
+  cfg: AgentLoopConfig;
+  userMessage: string;
+  toolCallLog: AgentToolCallLogEntry[];
+  model: string | undefined;
+  startTime: number;
+  localProgress: ProgressEmitter;
+}): Promise<string | null> {
+  const succeeded = opts.toolCallLog.filter((t) => t.success);
+  if (!succeeded.some((t) => t.mutating)) return null;
+
+  const evidence = succeeded
+    .slice(0, 40)
+    .map((t) => {
+      const paths =
+        t.paths && t.paths.length > 0 ? ` [${t.paths.slice(0, 6).join(", ")}]` : "";
+      const summary = t.summary ? ` — ${t.summary.slice(0, 200)}` : "";
+      return `- ${t.toolId}${t.mutating ? " (changed the workspace)" : ""}${paths}${summary}`;
+    })
+    .join("\n");
+
+  const summaryMessages: LLMMessage[] = [
+    {
+      role: "user",
+      origin: "internal",
+      content: [
+        `The user asked: ${opts.userMessage}`,
+        "",
+        "You carried out the work with tools, but the run ended without a closing message. The completed steps were:",
+        evidence,
+        "",
+        "Write the closing summary for the user now, in plain language: what was built or changed, where it lives, and anything that did not work. Be specific and brief. Do not claim anything the steps above do not support, and do not paste file contents.",
+      ].join("\n"),
+    },
+  ];
+
+  try {
+    opts.localProgress.emit({
+      type: "status",
+      summary: "Writing the closing summary",
+    });
+    const response = await callLLMWithTools(opts.cfg.systemPrompt, summaryMessages, [], {
+      model: opts.model,
+      temperature: 0.3,
+      maxTokens: 1024,
+      toolChoice: "none",
+      evalMetadata: opts.cfg.evalMetadata,
+      deadlineMs: opts.startTime + opts.cfg.maxRuntimeMs,
+      signal: opts.cfg.signal,
+      allowLittPaidProviders: opts.cfg.allowLittPaidProviders,
+    });
+    const text = response.text?.trim();
+    return text ? text : null;
+  } catch {
+    return null;
+  }
 }
 
 
@@ -8714,11 +8835,31 @@ async function resumeAgentLoopV2Inner(
     cancelReason = `Max steps reached (${cfg.maxSteps})`;
   }
 
+  // Closing-summary repair: same contract as the initial loop — a
+  // resumed run that landed real changes but produced no closing text
+  // gets ONE forced summary completion before the factual placeholder
+  // is allowed to stand.
+  let forcedClosingSummary: string | null = null;
+  if (
+    !finalText &&
+    !cancelled &&
+    !(buildFixResult && !buildFixResult.allPassed) &&
+    toolCallLog.some((t) => t.success && t.mutating)
+  ) {
+    forcedClosingSummary = await attemptForcedClosingSummary({
+      cfg,
+      userMessage: resumeUserMessage,
+      toolCallLog,
+      model: lastServedModel ?? cfg.model,
+      startTime,
+      localProgress,
+    });
+  }
   const effectiveFinalText =
     finalText ||
     (buildFixResult && !buildFixResult.allPassed
       ? `The build checks did not all pass after ${buildFixResult.repairAttempts} repair attempts.`
-      : describeSilentOutcome(toolCallLog, cancelled, cancelReason));
+      : forcedClosingSummary ?? describeSilentOutcome(toolCallLog, cancelled, cancelReason));
 
   // Artifact-verified BUILD evidence on resume: the live loop files this
   // inside launch-flow's preview prep, which a resumed run never passes
@@ -8764,11 +8905,15 @@ async function resumeAgentLoopV2Inner(
 
   // P0 R3: same build-completion asset verification as the initial
   // loop — noted into the quality session before the verdict, and
-  // carried into settlement as its asset condition.
+  // carried into settlement as its asset condition. Same attribution
+  // boundary as the initial loop: only when this segment produced or
+  // shipped content.
   const missingAssetRefs = await verifyStaticSiteAssetReferences(
     transport,
     qualitySession,
     cfg.isStaticWorkspace,
+    hasLandedBuildWrite(toolCallLog) ||
+      toolCallLog.some((t) => t.toolId === "project.deploy"),
   );
 
   // Quality gate: finalize the evidence ledger and compute the verdict.
@@ -8827,7 +8972,10 @@ async function resumeAgentLoopV2Inner(
   if (workspaceChange) {
     localProgress.emit({ type: "workspace_change", ...workspaceChange });
   }
-  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly
+  const modelFailureExplainsNoBuild =
+    modelFailed !== undefined &&
+    !toolCallLog.some((c) => c.success && isFileWritingTool(c.toolId));
+  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
   // P0 F1: identical stand-down to the initial loop — a verifiably
