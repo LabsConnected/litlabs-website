@@ -9,19 +9,27 @@ import "server-only";
  *   2. Openverse             (no key — CC-licensed real photography, commercial-safe)
  *   3. LoremFlickr           (no key — real CC-licensed Flickr photos by keyword)
  *   4. Pollinations          (no key — free FLUX generation, best for custom art)
- *   5. Picsum                (no key — random real photography; FINAL fallback)
  *
  * Real-photography sources are deliberately probed before the AI
  * generator: acceptance counts real photos, and generated art is the
- * last-resort on-topic backstop, never the first pick. Picsum stays last
- * because it is keyword-agnostic (any seed yields a valid photo) — it is
- * the floor that keeps the 3-photo guarantee alive when every curated
- * source flakes.
+ * last-resort on-topic backstop, never the first pick.
  *
- * Returns the first publicly-fetchable URL. Callers download + save via
- * insertAssetFromUrl, which validates the payload before it ever reaches
- * the workspace.
+ * RELEVANCE GATE (2026-11-28): candidates from the metadata-carrying
+ * providers (Pexels alt text, Openverse title/tags) are scored against
+ * the slot topic by ./relevance and only on-topic candidates resolve.
+ * Picsum — the old final floor — is keyword-agnostic BY DESIGN (any seed
+ * yields a valid but random photo), which is exactly how a hot-spring
+ * picture landed in a bike-shop gallery; it is therefore no longer in
+ * the chain. When every on-topic source flakes, the slot resolves to
+ * null and the caller degrades to its honest placeholder + reporting
+ * instead of an off-topic photo.
+ *
+ * Returns the first publicly-fetchable ON-TOPIC URL. Callers download +
+ * save via insertAssetFromUrl, which validates the payload before it
+ * ever reaches the workspace.
  */
+
+import { metadataRelevanceScorer } from "./relevance";
 
 export interface ResolvedImage {
   url: string;
@@ -42,7 +50,6 @@ const PEXELS_API_URL = "https://api.pexels.com/v1/search";
 const OPENVERSE_API_URL = "https://api.openverse.org/v1/images/";
 const LOREMFLICKR_BASE = "https://loremflickr.com";
 const POLLINATIONS_BASE = "https://image.pollinations.ai/prompt";
-const PICSUM_BASE = "https://picsum.photos/seed";
 
 function sanitizeKeywords(raw: string): string {
   return raw
@@ -160,25 +167,37 @@ async function tryPexels(
       photos?: Array<{
         src?: { large?: string; large2x?: string; original?: string };
         photographer?: string;
+        alt?: string;
       }>;
     };
-    // Skip results whose URL was already resolved this run — a repeated
-    // photo would fail the content-hash dedupe downstream anyway.
+    // Relevance gate: score every returned photo's alt text against the
+    // slot topic and take the best-scoring candidate that passes. Skip
+    // results whose URL was already resolved this run — a repeated photo
+    // would fail the content-hash dedupe downstream anyway. If nothing
+    // passes, the provider counts as failed for this slot and the chain
+    // falls through instead of shipping an off-topic photo.
     const photos = data.photos ?? [];
-    const photo = photos.find((p) => {
+    let best: { url: string; photographer?: string; score: number } | null = null;
+    for (const p of photos) {
       const u = p.src?.large2x ?? p.src?.large ?? p.src?.original;
-      return u && !avoidUrls?.has(u);
-    }) ?? photos[0];
-    const download = photo?.src?.large2x ?? photo?.src?.large ?? photo?.src?.original;
-    if (!download) {
+      if (!u || avoidUrls?.has(u)) continue;
+      const verdict = await metadataRelevanceScorer.score(keywords, {
+        altText: p.alt,
+        url: u,
+      });
+      if (verdict.accept && (!best || verdict.score > best.score)) {
+        best = { url: u, photographer: p.photographer, score: verdict.score };
+      }
+    }
+    if (!best) {
       attempts?.push({ provider: "pexels", status: "failed" });
       return null;
     }
     attempts?.push({ provider: "pexels", status: "resolved" });
     return {
-      url: download,
+      url: best.url,
       provider: "pexels",
-      attribution: photo?.photographer ? `Photo by ${photo.photographer} on Pexels` : "Pexels",
+      attribution: best.photographer ? `Photo by ${best.photographer} on Pexels` : "Pexels",
     };
   } catch {
     attempts?.push({ provider: "pexels", status: "failed" });
@@ -193,6 +212,7 @@ interface OpenverseResult {
   license?: string;
   license_version?: string;
   license_url?: string;
+  tags?: Array<{ name?: string } | string>;
 }
 
 /**
@@ -238,17 +258,32 @@ async function tryOpenverse(
       attempts?.push({ provider: "openverse", status: "failed" });
       return null;
     }
-    // Rotate by seed, skipping URLs already resolved this run.
+    // Rotate by seed, skipping URLs already resolved this run — and gate
+    // on relevance: Openverse titles/tags are the provider's own topic
+    // labels, so a candidate that doesn't match the slot topic is
+    // skipped for the next one in rotation instead of landing off-topic.
     const start = Math.abs(seed) % results.length;
     let picked: OpenverseResult | undefined;
     for (let i = 0; i < results.length; i++) {
       const candidate = results[(start + i) % results.length];
-      if (!avoidUrls?.has(candidate.url!)) {
+      if (avoidUrls?.has(candidate.url!)) continue;
+      const tags = (candidate.tags ?? [])
+        .map((t) => (typeof t === "string" ? t : (t.name ?? "")))
+        .filter(Boolean);
+      const verdict = await metadataRelevanceScorer.score(keywords, {
+        title: candidate.title,
+        tags,
+        url: candidate.url,
+      });
+      if (verdict.accept) {
         picked = candidate;
         break;
       }
     }
-    picked ??= results[start];
+    if (!picked) {
+      attempts?.push({ provider: "openverse", status: "failed" });
+      return null;
+    }
     const license = [picked.license, picked.license_version].filter(Boolean).join(" ");
     attempts?.push({ provider: "openverse", status: "resolved" });
     return {
@@ -273,14 +308,6 @@ function pollinationsUrl(keywords: string, seed: number): string {
   const kw = (keywords || "professional photography").replace(/,/g, " ");
   const prompt = `professional photograph of ${kw}, high quality, natural lighting`;
   return `${POLLINATIONS_BASE}/${encodeURIComponent(prompt)}?width=1600&height=900&seed=${seed}&nologo=true`;
-}
-
-function picsumUrl(keywords: string, seed: number): string {
-  // Picsum is the FINAL fallback: keyword-agnostic but always valid. The
-  // seed suffix varies the photo per attempt so repeated resolves for
-  // one topic don't collapse onto the same image.
-  const base = sanitizeKeywords(keywords).replace(/,/g, "-") || "site";
-  return `${PICSUM_BASE}/${encodeURIComponent(`${base}-${seed}`)}/1600/900`;
 }
 
 /**
@@ -319,12 +346,15 @@ export async function resolveSlotImage(
   }
 
   // Free fallbacks — probe each before committing so a flaky host can't
-  // write a broken reference into the site. Real photography first; the
-  // AI generator is the on-topic backstop; Picsum is the final floor.
+  // write a broken reference into the site. Both construct their URL from
+  // the slot keywords, so they are on-topic by construction; the AI
+  // generator is the final backstop. Picsum is NOT here anymore: it is
+  // keyword-agnostic by design and the relevance gate rejects it by
+  // policy — recorded as failed so the run evidence shows the floor was
+  // removed on purpose, not lost to an outage.
   const candidates: Array<{ url: string; provider: string }> = [
     { url: loremFlickrUrl(kw, seed), provider: "loremflickr" },
     { url: pollinationsUrl(kw, seed), provider: "pollinations" },
-    { url: picsumUrl(kw, seed), provider: "picsum" },
   ];
   for (const c of candidates) {
     if (overall?.aborted) return null;
@@ -335,6 +365,9 @@ export async function resolveSlotImage(
     if (ok) {
       return { url: c.url, provider: c.provider, attribution: null };
     }
+  }
+  if (!exclude?.has("picsum")) {
+    attempts?.push({ provider: "picsum", status: "failed" });
   }
   return null;
 }
