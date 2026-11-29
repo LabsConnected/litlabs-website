@@ -22,7 +22,7 @@
  * the probed lane status (lib/local-lane.ts) and the session facts.
  */
 
-import type { LocalLaneStatus } from "./local-lane.js";
+import type { LocalLaneStatus, OllamaModelInfo } from "./local-lane.js";
 import { selectLocalModel } from "./local-lane.js";
 import type { ExecutionTarget } from "./execution-target.js";
 import type { RoutedModel } from "./model-runtime.js";
@@ -260,6 +260,12 @@ export interface LocalModelResolution {
    * "fallback" — it's the default path).
    */
   isRouteChange: boolean;
+  /**
+   * The model's EFFECTIVE context window in tokens (its num_ctx), when
+   * the caller probed /api/show facts. undefined = unknown — display
+   * layers must not substitute a guess for it.
+   */
+  contextWindow?: number;
 }
 
 export type LocalModelOutcome =
@@ -281,11 +287,14 @@ export type LocalModelOutcome =
 export function resolveLocalModel(
   lane: LocalLaneStatus,
   requested: string | null,
+  modelInfo?: ReadonlyMap<string, OllamaModelInfo>,
 ): LocalModelOutcome {
   // Track the configured input and its source so callers (doctor, ask,
   // TUI) can surface route-change decisions instead of silently serving
   // a different model than the one the operator named.
   const configuredInput = requested ? ollamaTagOf(requested) : null;
+  const contextWindowOf = (tag: string): number | undefined =>
+    modelInfo?.get(tag)?.contextWindow ?? undefined;
 
   if (!lane.available) {
     const detail = lane.reason ?? "the local model daemon is not available";
@@ -325,6 +334,7 @@ export function resolveLocalModel(
         configuredInput,
         configuredSource: "env",
         isRouteChange: hit !== tag,
+        contextWindow: contextWindowOf(hit),
       },
     };
   }
@@ -347,6 +357,7 @@ export function resolveLocalModel(
       configuredInput: null,
       configuredSource: "none",
       isRouteChange: false,
+      contextWindow: contextWindowOf(picked),
     },
   };
 }
@@ -430,6 +441,87 @@ export function resolveModelArg(
       `Model "${needle}" not found — not in the catalog and not installed locally. ` +
       `Installed local models: ${installed}.`,
   };
+}
+
+// ─── 2b. Context-aware local routing ────────────────────────────────
+
+/**
+ * Rough chars-per-token for estimate math — same convention as
+ * ask-session's compaction budget (English prose ~4).
+ */
+const CONTEXT_CHARS_PER_TOKEN = 4;
+
+/**
+ * Fixed token reserve per exec lane covering the system prompt scaffolding
+ * that is not measurable from the caller's side (project status block,
+ * lane instructions, output-format rules). Agent is the heaviest: tool
+ * schemas ride in the prompt every round.
+ */
+export const LOCAL_CONTEXT_RESERVE_TOKENS: Record<string, number> = {
+  chat: 1_000,
+  code: 2_500,
+  agent: 6_000,
+};
+
+export interface ContextNeedInput {
+  /** The user's question/prompt text. */
+  question: string;
+  /** Prior conversation turns already compacted for replay. */
+  priorMessages: readonly { content: string }[];
+  /** JSON-serialized tool schemas registered for this run ("[]" when none). */
+  toolsJson: string;
+  /** Exec lane — selects the fixed reserve. Unknown lanes use the agent reserve. */
+  execMode: string;
+}
+
+/**
+ * Estimate the prompt tokens a local request will consume on its FIRST
+ * model call. Deliberately conservative on the reserve side: under-
+ * estimating is what produces the HTTP 400 this routing exists to
+ * prevent; over-estimating only reroutes to a larger-window model.
+ */
+export function estimateAskContextTokens(input: ContextNeedInput): number {
+  const textChars =
+    input.question.length +
+    input.priorMessages.reduce((n, m) => n + m.content.length, 0) +
+    input.toolsJson.length;
+  const reserve = LOCAL_CONTEXT_RESERVE_TOKENS[input.execMode] ?? LOCAL_CONTEXT_RESERVE_TOKENS.agent;
+  return Math.ceil(textChars / CONTEXT_CHARS_PER_TOKEN) + reserve;
+}
+
+/**
+ * Pick an installed model whose EFFECTIVE context window can hold
+ * `neededTokens`. Candidates must have a PROVEN window (a model with no
+ * /api/show facts is never assumed to fit — unknown is not a fit).
+ *
+ * `requireTools` additionally demands the "tools" capability when the
+ * daemon reported capabilities at all; a model whose capability list is
+ * empty/unknown stays eligible (older daemons do not report it).
+ *
+ * Returns the smallest sufficient window — the cheapest KV allocation —
+ * or null when nothing installed provably fits. Lane order is preserved
+ * among equal windows.
+ */
+export function selectContextFitModel(
+  models: readonly string[],
+  modelInfo: ReadonlyMap<string, OllamaModelInfo>,
+  neededTokens: number,
+  requireTools: boolean,
+): string | null {
+  const candidates: { tag: string; ctx: number }[] = [];
+  for (const tag of models) {
+    const info = modelInfo.get(tag);
+    if (!info || info.contextWindow == null || info.contextWindow < neededTokens) continue;
+    if (
+      requireTools &&
+      info.capabilities.length > 0 &&
+      !info.capabilities.includes("tools")
+    ) continue;
+    candidates.push({ tag, ctx: info.contextWindow });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.ctx - b.ctx);
+  return candidates[0].tag;
 }
 
 // ─── 3. The RoutedModel the adapter layer consumes ──────────────────

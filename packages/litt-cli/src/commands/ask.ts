@@ -32,10 +32,13 @@ import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
 import { createAskOutput } from "../lib/ask-output.js";
 import { hasAnyProviderKey, resolveProviderAdapter, providerLabel, resolveIdleStallMs } from "../lib/model-provider.js";
 import { ModelRuntime } from "../lib/model-runtime.js";
-import { probeLocalLane } from "../lib/local-lane.js";
+import { probeLocalLane, probeLocalModelInfo } from "../lib/local-lane.js";
 import {
   localRoutePolicy,
   resolveRequestedLocalModel,
+  resolveLocalModel,
+  estimateAskContextTokens,
+  selectContextFitModel,
 } from "../lib/local-model-resolution.js";
 import { getDefaultPrefsPath, loadModelPrefs } from "../lib/provider-registry.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
@@ -522,10 +525,56 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
 
     let routed;
     let routingMode: "auto" | "fixed";
+    // Context-routing evidence for @@STATS@@: the effective window of the
+    // model that actually serves, and any proven-necessary reroute away
+    // from a model whose num_ctx cannot hold this request.
+    let servedContextWindow: number | null = null;
+    let contextReroute: string | null = null;
     if (policy.kind === "local-required") {
       // LOCAL mode: route through the local daemon.
       const lane = await probeLocalLane();
-      routed = modelRuntime.routeLocal(lane, requestedLocalModel);
+      // Per-model /api/show facts (effective num_ctx + capabilities),
+      // cached ~30s — one parallel batch, never throws, empty map when
+      // the daemon cannot answer (unknown stays unknown, never guessed).
+      const modelInfo = await probeLocalModelInfo(lane);
+      const neededTokens = estimateAskContextTokens({
+        question,
+        priorMessages: askSession ? sessionPriorMessages(askSession) : [],
+        toolsJson: JSON.stringify(tools.list()),
+        execMode,
+      });
+      // Context-aware routing: when the resolved model's PROVEN window is
+      // smaller than this request needs, serve the smallest installed
+      // model that provably fits instead of hitting an HTTP 400 mid-run.
+      // The reroute is always announced (warn + stats) — never silent.
+      let effectiveRequested = requestedLocalModel;
+      const first = resolveLocalModel(lane, effectiveRequested, modelInfo);
+      if (first.ok) {
+        servedContextWindow = first.resolution.contextWindow ?? null;
+        const ctx = first.resolution.contextWindow;
+        if (ctx != null && ctx < neededTokens) {
+          const alt = selectContextFitModel(
+            lane.models, modelInfo, neededTokens, execMode === "agent",
+          );
+          if (alt && alt !== first.resolution.tag) {
+            contextReroute = `${first.resolution.tag} -> ${alt}`;
+            effectiveRequested = `ollama:${alt}`;
+            const second = resolveLocalModel(lane, effectiveRequested, modelInfo);
+            if (second.ok) servedContextWindow = second.resolution.contextWindow ?? null;
+          } else if (!alt) {
+            return problem(
+              `Local model "${first.resolution.tag}" has a ${ctx}-token context window ` +
+              `but this request needs ~${neededTokens} tokens (estimated). ` +
+              `No installed model has a proven larger window — install a bigger-context ` +
+              `build (e.g. litt-builder:16k) or shorten the request.`,
+            );
+          }
+        }
+      }
+      if (contextReroute && !output.structured) {
+        warn(`context reroute: ${contextReroute} (~${neededTokens} tokens needed)`);
+      }
+      routed = modelRuntime.routeLocal(lane, effectiveRequested, modelInfo);
       routingMode = "fixed";
     } else {
       // REMOTE/BYOK mode: route through the cloud catalog.
@@ -736,6 +785,8 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           execMode,
           provider: model.providerId,
           model: model.activeModel ?? model.configuredModel ?? selectedModel,
+          contextWindow: servedContextWindow,
+          contextReroute,
           session: askSession?.id ?? null,
           workspace: project.rootDir,
           cwd: startCwd,

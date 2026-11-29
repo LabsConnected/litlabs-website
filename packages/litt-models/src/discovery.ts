@@ -653,16 +653,55 @@ export function parseLocalModels(body: unknown, _providerId: ProviderId): Discov
   return entries;
 }
 
+/**
+ * Effective context window reported by an Ollama `/api/show` response.
+ *
+ * The EFFECTIVE window is the `num_ctx` parameter the model was created
+ * with (PARAMETER num_ctx N / "num_ctx N" in `parameters`) — NOT the
+ * base model's trained `*.context_length`, which is only an upper bound.
+ * When no num_ctx is configured Ollama serves its built-in default
+ * (4096), so that — not the trained maximum — is the truthful window.
+ * Returns null when the body carries no usable signal.
+ */
+export function ollamaShowContextWindow(body: unknown): number | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as { parameters?: unknown; modelfile?: unknown; model_info?: unknown };
+  const texts: string[] = [];
+  if (typeof b.parameters === "string") texts.push(b.parameters);
+  if (typeof b.modelfile === "string") texts.push(b.modelfile);
+  for (const text of texts) {
+    const m = /(?:^|\n)\s*(?:PARAMETER\s+)?num_ctx\s+(\d+)/i.exec(text);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > 0) return Math.floor(n);
+    }
+  }
+  const modelInfo = b.model_info && typeof b.model_info === "object" ? b.model_info : {};
+  const reported = Object.entries(modelInfo).find(([key]) => key.endsWith(".context_length"))?.[1];
+  if (typeof reported === "number" && Number.isFinite(reported) && reported > 0) {
+    // Trained maximum is NOT what Ollama allocates — it only bounds the
+    // window when it is smaller than the daemon default.
+    return Math.min(Math.floor(reported), 4096);
+  }
+  return null;
+}
+
+/**
+ * Capabilities array from an Ollama `/api/show` response
+ * (e.g. ["completion","tools","thinking","vision"]). Empty when absent.
+ */
+export function ollamaShowCapabilities(body: unknown): string[] {
+  if (!body || typeof body !== "object") return [];
+  const caps = (body as { capabilities?: unknown }).capabilities;
+  return Array.isArray(caps) ? caps.filter((c): c is string => typeof c === "string") : [];
+}
+
 function discoveredOllamaModel(id: string, body: unknown): ModelDefinition | null {
   if (!id.trim() || !body || typeof body !== "object") return null;
   const details = body as { capabilities?: unknown; model_info?: unknown };
   if (!Array.isArray(details.capabilities) || !details.capabilities.includes("completion")) return null;
   const capabilities = new Set(details.capabilities);
-  const modelInfo = details.model_info && typeof details.model_info === "object" ? details.model_info : {};
-  const reportedContext = Object.entries(modelInfo).find(([key]) => key.endsWith(".context_length"))?.[1];
-  const contextWindow = typeof reportedContext === "number" && Number.isFinite(reportedContext) && reportedContext > 0
-    ? Math.min(reportedContext, LOCAL_NORMAL_CONTEXT)
-    : LOCAL_NORMAL_CONTEXT;
+  const contextWindow = ollamaShowContextWindow(body) ?? LOCAL_NORMAL_CONTEXT;
   return {
     canonicalId: `ollama:${id}`,
     displayName: id,

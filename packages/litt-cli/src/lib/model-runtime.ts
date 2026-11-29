@@ -203,8 +203,12 @@ export class ModelRuntime {
    * footer, and Model Center render its real name rather than a raw
    * "ollama:…" id.
    */
-  routeLocal(lane: LocalLaneStatus, requested: string | null): RoutedModel {
-    const outcome = resolveLocalModel(lane, requested);
+  routeLocal(
+    lane: LocalLaneStatus,
+    requested: string | null,
+    modelInfo?: ReadonlyMap<string, import("./local-lane.js").OllamaModelInfo>,
+  ): RoutedModel {
+    const outcome = resolveLocalModel(lane, requested, modelInfo);
     if (!outcome.ok) throw new Error(outcome.error);
     this.registerLocalModel(outcome.resolution);
     return localRoutedModel(outcome.resolution);
@@ -216,7 +220,8 @@ export class ModelRuntime {
    * Idempotent — mergeDiscovered never overwrites an existing entry.
    */
   registerLocalModel(resolution: LocalModelResolution): void {
-    if (this.registry.getById(resolution.canonicalId)) return;
+    const existing = this.registry.getById(resolution.canonicalId);
+    if (existing) return;
     this.registry.mergeDiscovered([{
       canonicalId: resolution.canonicalId,
       displayName: resolution.tag,
@@ -230,7 +235,10 @@ export class ModelRuntime {
       },
       speed: "normal",
       intelligence: "light",
-      contextWindow: 8192,
+      // The EFFECTIVE window (num_ctx) when /api/show proved it;
+      // 8192 only when the probe could not determine it — an unknown
+      // window is never presented as a verified measurement.
+      contextWindow: resolution.contextWindow ?? 8192,
       availability: "online",
       verified: true,
       verifiedAt: new Date().toISOString(),

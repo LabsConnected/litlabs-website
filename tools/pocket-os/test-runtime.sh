@@ -42,7 +42,7 @@ case "$args" in
   *api/version*) echo "0.40.13" ;;
   *"ollama ps"*)  printf 'NAME    ID    SIZE    PROCESSOR    CONTEXT    RUNNER    UNTIL \n' ;;
   *"ollama list"*)
-    printf '%s\n' "litt-hermes-fast:4k" "litt-coder:16k" "litt-hermes-fast:8k" \
+    printf '%s\n' "litt-builder:8k" "litt-hermes-fast:4k" "litt-coder:16k" "litt-hermes-fast:8k" \
       "litt-fast:2k" "litt-hermes:16k" "litt-tools:4k" | \
       grep -v "^${STUB_OLLAMA_MISSING:-^$}" ;;
   *pocket-sessions*) echo yes ;;
@@ -74,10 +74,11 @@ printf 'C:\\LiTT\\pocket-rc-candidate\n' > "$CONF/runtime-root"
   && ok "empty runtime-root falls back to default" || bad "empty runtime-root (got $(pocket_runtime_root))"
 rm -f "$CONF/runtime-root"
 
-[ "$(pocket_chat_model)" = 'litt-hermes-fast:4k' ] \
+[ "$(pocket_chat_model)" = 'litt-builder:8k' ] \
+  && [ "$(pocket_quick_model)" = 'litt-hermes-fast:4k' ] \
   && [ "$(pocket_code_model)" = 'litt-coder:16k' ] \
-  && [ "$(pocket_agent_model)" = 'litt-hermes-fast:8k' ] \
-  && [ "$(pocket_quick_model)" = 'litt-fast:2k' ] \
+  && [ "$(pocket_build_model)" = 'litt-builder:8k' ] \
+  && [ "$(pocket_agent_model)" = 'litt-hermes:16k' ] \
   && [ "$(pocket_agent_fallback_model)" = 'litt-hermes:16k' ] \
   && ok "model pin defaults" || bad "model pin defaults"
 
@@ -99,15 +100,17 @@ printf 'C:\\LiTT\\pocket-rc-candidate\n' > "$CONF/runtime-root"
 out="$(run_pocket doctor)"; rc=$?
 check "doctor: reports candidate runtime"   'pocket-rc-candidate @6e23ee33' "$out"
 check "doctor: reports candidate branch"    'on defect001-6e23ee33'          "$out"
-check "doctor: checks agent primary 8k"     'model litt-hermes-fast:8k'     "$out"
-check "doctor: checks agent fallback 16k"   'model litt-hermes:16k'         "$out"
+check "doctor: checks chat/build litt-builder:8k" 'model litt-builder:8k'  "$out"
+check "doctor: checks quick hermes-fast:4k"   'model litt-hermes-fast:4k' "$out"
+check "doctor: checks agent primary 16k"      'model litt-hermes:16k'      "$out"
+check "doctor: checks code litt-coder:16k"    'model litt-coder:16k'       "$out"
 case "$out" in *litt-tools:4k*) bad "doctor still checks stale litt-tools:4k pin" ;; *) ok "doctor dropped stale litt-tools pin" ;; esac
 [ $rc -eq 0 ] && ok "doctor exits 0 when all verified" || bad "doctor rc=$rc: $out"
 
 out="$(run_pocket status)"; rc=$?
 check "status: runtime line = candidate"    'C:\LiTT\pocket-rc-candidate'   "$out"
 check "status: build sha+branch"            '6e23ee33'                      "$out"
-check "status: pins show real agent model"  'agent=litt-hermes-fast:8k'     "$out"
+check "status: pins show real agent model"  'agent=litt-hermes:16k'        "$out"
 check "status: pins show fallback"          'fallback=litt-hermes:16k'      "$out"
 [ $rc -eq 0 ] && ok "status exits 0 when runtime verified" || bad "status rc=$rc: $out"
 

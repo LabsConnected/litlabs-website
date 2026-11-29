@@ -7,7 +7,8 @@
 #
 # Usage:
 #   litt-pc-ai "<prompt>"                 auto mode (chat|code|agent)
-#   litt-pc-ai chat|code|agent "<prompt>"  explicit execution mode
+#   litt-pc-ai chat|code|build|agent "<prompt>"  explicit lane
+#   litt-pc-ai quick "<prompt>"           lightweight chat (via pocket ai quick)
 #   litt-pc-ai --yes agent "<prompt>"      authorize approval-required work
 #   litt-pc-ai --cwd <win-path> "<prompt>" run against another workspace
 #   litt-pc-ai --session <name> "<prompt>" persistent conversation (PC-side)
@@ -16,10 +17,12 @@
 #   litt-pc-ai --stats "<prompt>"         emit @@STATS@@<json> on stderr
 #   POCKET_MODEL=<tag>                    override model (default: per-mode)
 #
-# Execution modes (implemented in litt-cli ask):
-#   chat  — conversational reply, zero tools
-#   code  — generate code directly in the reply, zero tools
-#   agent — controlled project tool execution (gateway policy + approval)
+# Lanes (model pins resolved by pocket-runtime.sh):
+#   chat  — conversational, zero tools            (default litt-builder:8k)
+#   quick — lightweight chat                      (default litt-hermes-fast:4k)
+#   code  — codegen, zero tools                   (default litt-coder:16k)
+#   build — bounded generation, zero tools        (default litt-builder:8k)
+#   agent — project tools + ExecutionGateway      (default litt-hermes:16k)
 set -eo pipefail
 
 # Supervisor revive (2026-11-28): one flock probe when healthy; respawns
@@ -38,6 +41,7 @@ _LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pocket-runtime.sh"
 . "$_LIB"
 
 MODE=""
+BUILD=0
 YES=0
 CWD=""
 SESSION=""
@@ -48,6 +52,7 @@ PROMPT_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         chat|code|agent) MODE="$1"; shift ;;
+        build)          MODE="code"; BUILD=1; shift ;;
         --yes|-y)        YES=1; shift ;;
         --cwd)           CWD="${2:?--cwd needs a path}"; shift 2 ;;
         --session)       SESSION="${2:?--session needs a name}"; shift 2 ;;
@@ -208,6 +213,9 @@ try {
     $env:LITT_MAX_TOKENS = '512'
     $env:LITT_DIAG = '0'
     $env:NODE_COMPILE_CACHE = '__RUNTIME__\.node-compile-cache'
+    # Keep the served model resident between asks — Ollama's 5m default
+    # evicts it and the next request pays the full cold load again.
+    $env:OLLAMA_KEEP_ALIVE = '__KEEP_ALIVE__'
 __EXTRA_ENV__
     $Prompt = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PROMPT64__'))
     $AskArgs = @('ask')
@@ -241,15 +249,19 @@ catch {
 PS
 )
 
-# Per-mode model pins (POCKET_MODEL overrides all).
-# AGENT: litt-tools:4k has a 4k context window — too small for the agent
-# loop's system prompt + tool schemas + evidence rounds. Observed: empty
-# responses, mutation-tool hallucination on read-only prompts, and
-# guaranteed fallback. litt-hermes-fast:8k is the proven agent model.
+# Per-lane model pins (POCKET_MODEL overrides all). Pins resolve through
+# pocket-runtime.sh so status/doctor and this bridge can never disagree.
+# AGENT must stay a verified 16k-capable, tool-compatible model: 8k
+# windows cannot hold the agent loop's system prompt + tool schemas +
+# evidence rounds (observed: empty responses, tool-call hallucination,
+# guaranteed context-overflow fallback). litt-hermes:16k is the pin.
 CHAT_MODEL="$(pocket_chat_model)"
 CODE_MODEL="$(pocket_code_model)"
+BUILD_MODEL="$(pocket_build_model)"
 AGENT_MODEL="$(pocket_agent_model)"
 MODEL="${POCKET_MODEL:-}"
+# build = bounded generation on the code exec lane with the builder pin.
+[ "$BUILD" -eq 1 ] && [ -z "$MODEL" ] && MODEL="$BUILD_MODEL"
 
 EXTRA_ENV=""
 if [ -n "$MODE" ]; then
@@ -268,10 +280,10 @@ fi
 if [ "$STATS" -eq 1 ]; then
     EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_ASK_STATS_FILE = (Join-Path \$env:TEMP '__STATS_NAME__')"
 fi
-# Agent/auto runs need headroom the chat/code 512-token cap cannot give:
-# a truncated tool_call fence parses as garbage and burns rounds, and
-# verbose inspections exceed the 120s default deadline.
-if [ "$MODE" = "agent" ] || [ -z "$MODE" ]; then
+# Agent/auto/build runs need headroom the chat/code 512-token cap cannot
+# give: a truncated tool_call fence parses as garbage and burns rounds,
+# and verbose inspections/generation exceed the 120s default deadline.
+if [ "$MODE" = "agent" ] || [ -z "$MODE" ] || [ "$BUILD" -eq 1 ]; then
     EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_MAX_TOKENS = '2048'"
     EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_ASK_TIMEOUT_MS = '300000'"
 fi
@@ -288,6 +300,7 @@ fi
 SCRIPT=${SCRIPT/__WS__/$(ps_quote "$WS")}
 SCRIPT=${SCRIPT/__REQUEST_CWD__/$(ps_quote "$REQUEST_CWD")}
 SCRIPT=${SCRIPT/__RUNTIME__/$RUNTIME}
+SCRIPT=${SCRIPT/__KEEP_ALIVE__/${POCKET_OLLAMA_KEEP_ALIVE:-30m}}
 SCRIPT=${SCRIPT/__PROMPT64__/$PROMPT64}
 SCRIPT=${SCRIPT/__EXTRA_ENV__/$EXTRA_ENV}
 SCRIPT=${SCRIPT/__ASK_FLAGS__/$ASK_FLAGS}

@@ -5,10 +5,11 @@
 # `litt ask` on PC Ollama; strict local-only, no cloud fallback):
 #   pocket ai                 interactive REPL (session "repl")
 #   pocket ai chat "..."      CHAT mode — conversation, zero tools
-#   pocket ai code "..."      CODE mode — codegen in reply, zero tools
-#   pocket ai agent "..."     AGENT mode — controlled project tools
+#   pocket ai quick "..."     lightweight chat — litt-hermes-fast:4k
+#   pocket ai code "..."      CODE mode — complex codegen, zero tools
+#   pocket ai build "..."     BUILD mode — bounded generation, litt-builder:8k
+#   pocket ai agent "..."     AGENT mode — controlled project tools (16k model)
 #   pocket ai auto "..."      auto CHAT/CODE/AGENT classification
-#   pocket ai quick "..."     fast lane — litt-fast:2k, CHAT mode
 #   pocket ai resume [name]   list sessions / REPL on a saved session
 #   pocket ai resume NAME "q" one-shot ask inside session NAME
 #   pocket ai status          PC connection, ollama, loaded model, pins
@@ -309,6 +310,27 @@ cmd_ask() {
     fi
     command -v litt >/dev/null 2>&1 || { echo "pocket-ai: litt CLI not found" >&2; return 1; }
     exec litt ask "$prompt"
+  fi
+
+  # Plain `ask` in pc mode = the PC auto lane. Native phone inference
+  # stays OFF: the local daemon is never started outside standalone
+  # mode, matching the --agent path above. Local-only flags that have
+  # no PC-lane meaning (--think/--keepalive) are dropped; --model maps
+  # to the bridge's POCKET_MODEL override.
+  load_route_env
+  if [ "$(mode_name)" != "standalone" ]; then
+    local -a pass=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --think|--reason|--no-think) shift ;;
+        --model)   POCKET_MODEL="${2:?--model needs a name}"; shift 2 ;;
+        --keepalive) shift 2 ;;
+        --)        shift; pass+=("$@"); break ;;
+        *)         pass+=("$1"); shift ;;
+      esac
+    done
+    cmd_pc_auto "${pass[@]}"
+    return
   fi
 
   # Local direct chat — the default lane. On-demand start, one model,
@@ -642,6 +664,10 @@ pc_ask_cmd() {  # $1=mode-or-empty, rest=args (opts + prompt words)
 
 cmd_pc_chat()   { pc_ask_cmd chat "$@"; }
 cmd_pc_code()   { pc_ask_cmd code "$@"; }
+# build = bounded generation: the CODE exec lane (zero tools) pinned to
+# the builder model — distinct from `code` (litt-coder:16k complex
+# codegen) and from `agent` (full tool loop on a 16k model).
+cmd_pc_build()  { POCKET_MODEL="$(pocket_build_model)" pc_ask_cmd code "$@"; }
 cmd_pc_agent() {
   # One bounded retry on a stronger PC-local model when the primary agent
   # run fails OR reports success without the project/file evidence the
@@ -808,7 +834,7 @@ cmd_pc_status_live() {
     fail=1
   fi
   fb="$(pocket_agent_fallback_model)"; [ "$fb" = "none" ] && fb="disabled"
-  echo "pins:          chat=$(pocket_chat_model) code=$(pocket_code_model) agent=$(pocket_agent_model) quick=$(pocket_quick_model) fallback=$fb"
+  echo "pins:          chat=$(pocket_chat_model) quick=$(pocket_quick_model) code=$(pocket_code_model) build=$(pocket_build_model) agent=$(pocket_agent_model) fallback=$fb"
   return $fail
 }
 
@@ -838,7 +864,7 @@ cmd_pc_doctor() {
   # doctor can never check a different model set than requests run with.
   local -a models=()
   local _seen=" " _m
-  for _m in "$(pocket_chat_model)" "$(pocket_code_model)" "$(pocket_agent_model)" "$(pocket_quick_model)" "$(pocket_agent_fallback_model)"; do
+  for _m in "$(pocket_chat_model)" "$(pocket_quick_model)" "$(pocket_code_model)" "$(pocket_build_model)" "$(pocket_agent_model)" "$(pocket_agent_fallback_model)"; do
     { [ -z "$_m" ] || [ "$_m" = "none" ]; } && continue
     case "$_seen" in *" $_m "*) continue ;; esac
     _seen="$_seen$_m "
@@ -859,6 +885,7 @@ case "$sub" in
   # ── Phase-2 PC lane (daily driver) — PC-only inference ──
   chat)              cmd_pc_chat "$@" ;;
   code)              cmd_pc_code "$@" ;;
+  build)             cmd_pc_build "$@" ;;
   agent)             cmd_pc_agent "$@" ;;
   auto|ask-pc)       cmd_pc_auto "$@" ;;
   quick)             cmd_pc_quick "$@" ;;

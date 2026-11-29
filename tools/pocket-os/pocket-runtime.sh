@@ -29,10 +29,18 @@ pocket_runtime_root() {
     printf '%s' "${rt:-C:\\LiTT\\pocket-rc}"
 }
 
-pocket_chat_model()   { printf '%s' "${POCKET_CHAT_MODEL:-litt-hermes-fast:4k}"; }
+# Lane pins (2026-11-29 routing spec — every pin overridable via env):
+#   chat  — preferred conversational model on the PC backend
+#   quick — optional lightweight chat (fastest, smallest window)
+#   code  — complex development / codegen
+#   build — bounded generation tasks (zero-tool code lane, builder-tuned)
+#   agent — full autonomous execution; MUST be a verified 16k-capable,
+#           tool-compatible model (8k windows cannot hold the agent loop)
+pocket_chat_model()   { printf '%s' "${POCKET_CHAT_MODEL:-litt-builder:8k}"; }
+pocket_quick_model()  { printf '%s' "${POCKET_QUICK_MODEL:-litt-hermes-fast:4k}"; }
 pocket_code_model()   { printf '%s' "${POCKET_CODE_MODEL:-litt-coder:16k}"; }
-pocket_agent_model()  { printf '%s' "${POCKET_AGENT_MODEL:-litt-hermes-fast:8k}"; }
-pocket_quick_model()  { printf '%s' "${POCKET_QUICK_MODEL:-litt-fast:2k}"; }
+pocket_build_model()  { printf '%s' "${POCKET_BUILD_MODEL:-litt-builder:8k}"; }
+pocket_agent_model()  { printf '%s' "${POCKET_AGENT_MODEL:-litt-hermes:16k}"; }
 # Agent fallback retry model. Unset -> litt-hermes:16k; set-but-empty or
 # "none" disables the retry (matches pocket-ai's historical semantics).
 pocket_agent_fallback_model() {
