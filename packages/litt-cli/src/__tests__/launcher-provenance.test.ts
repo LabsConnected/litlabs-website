@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { join } from "node:path";
+import { win32 } from "node:path";
 
 import {
   assessLauncherProvenance,
@@ -8,17 +8,17 @@ import {
 
 describe("launcher provenance", () => {
   const packageDir = "C:\\LiTT\\Canonical-2026\\packages\\litt-cli";
-  const expectedEntry = join(packageDir, "dist", "index.js");
+  const expectedEntry = win32.join(packageDir, "dist", "index.js");
 
   it("resolves pnpm Windows, PowerShell, and POSIX shims to one canonical entry", () => {
     const shimDir = "C:\\Users\\person\\AppData\\Local\\pnpm";
     const relative = "../../../../../LiTT/Canonical-2026/packages/litt-cli/dist/index.js";
 
-    expect(parseLauncherShimTarget(join(shimDir, "litt.CMD"), `node  "%~dp0\\..\\..\\..\\..\\..\\LiTT\\Canonical-2026\\packages\\litt-cli\\dist\\index.js" %*`))
+    expect(parseLauncherShimTarget(win32.join(shimDir, "litt.CMD"), `node  "%~dp0\\..\\..\\..\\..\\..\\LiTT\\Canonical-2026\\packages\\litt-cli\\dist\\index.js" %*`))
       .toBe(expectedEntry);
-    expect(parseLauncherShimTarget(join(shimDir, "litt.ps1"), `& "node.exe"  "$basedir/${relative}" $args`))
+    expect(parseLauncherShimTarget(win32.join(shimDir, "litt.ps1"), `& "node.exe"  "$basedir/${relative}" $args`))
       .toBe(expectedEntry);
-    expect(parseLauncherShimTarget(join(shimDir, "litt"), `exec node  "$basedir/${relative}" "$@"`))
+    expect(parseLauncherShimTarget(win32.join(shimDir, "litt"), `exec node  "$basedir/${relative}" "$@"`))
       .toBe(expectedEntry);
   });
 
