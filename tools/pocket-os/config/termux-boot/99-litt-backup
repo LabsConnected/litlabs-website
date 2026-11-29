@@ -1,0 +1,42 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# Termux:Boot entry point (only file in ~/.termux/boot/).
+#
+# Delegates to ~/bin/litt-svc (2026-11-25): the supervisor's `boot`
+# subcommand is idempotent and starts sshd FIRST (remote-rescue path),
+# then memwatch, then any flag-enabled services (backup-sched, ollama —
+# both OFF by default). `watch` is then spawned under nohup so the
+# 60s health-check/restart loop survives this script exiting.
+#
+# NOTE: Termux:Boot only fires when the Termux app is launched after a
+# boot (BOOT_COMPLETED -> app start). If this log shows no entry after a
+# reboot, the app was never opened — run `litt-svc boot` manually or add
+# a .bashrc revive hook. Every step appends to $LOG for forensics.
+PREFIX=/data/data/com.termux/files/usr
+TH=/data/data/com.termux/files/home
+STATE="$TH/litt-backup/state"
+LOG="$STATE/boot.log"
+mkdir -p "$STATE" 2>/dev/null
+ts() { date '+%Y-%m-%d %H:%M:%S'; }
+
+echo "$(ts) 99-litt-backup: start" >>"$LOG" 2>/dev/null
+
+if [ -x "$TH/bin/litt-svc" ]; then
+  "$TH/bin/litt-svc" boot >>"$LOG" 2>&1
+  # Watchdog: flock inside litt-svc makes a duplicate spawn a no-op.
+  nohup "$TH/bin/litt-svc" watch >>"$LOG" 2>&1 &
+  echo "$(ts) litt-svc boot+watch dispatched" >>"$LOG" 2>/dev/null
+else
+  # Fallback if litt-svc is missing: bare-minimum sshd so remote rescue
+  # still works. Keep this block dependency-free.
+  if "$PREFIX/bin/pgrep" -x sshd >/dev/null 2>&1 \
+     || "$PREFIX/bin/pgrep" -f "/usr/bin/sshd" >/dev/null 2>&1; then
+    echo "$(ts) sshd already running" >>"$LOG" 2>/dev/null
+  elif "$PREFIX/bin/sshd" 2>>"$LOG"; then
+    echo "$(ts) sshd started" >>"$LOG" 2>/dev/null
+  else
+    echo "$(ts) sshd FAILED rc=$?" >>"$LOG" 2>/dev/null
+  fi
+  "$PREFIX/bin/timeout" 15 "$PREFIX/bin/termux-wake-lock" >>"$LOG" 2>&1
+fi
+
+echo "$(ts) 99-litt-backup: done" >>"$LOG" 2>/dev/null
