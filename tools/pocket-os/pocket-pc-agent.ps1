@@ -244,9 +244,16 @@ switch ($Command) {
                 $script = 'C:\Users\litbi\LiTTTools\start-ollama-11434-loopback.ps1'
                 if (Test-Path $script) {
                     & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script
-                    Start-Sleep -Seconds 3
-                    $o2 = Get-OllamaHealth
-                    $results += $(if ($o2.up) { "ollama: recovered (v$($o2.version), owner=$($o2.owner))" }
+                    # Ollama cold start (serve + runner spawn) takes ~5-15s;
+                    # a single 3s check false-negatives a successful relaunch.
+                    # Bounded poll: 3s interval, 30s ceiling.
+                    $o2 = $null
+                    for ($i = 0; $i -lt 10; $i++) {
+                        Start-Sleep -Seconds 3
+                        $o2 = Get-OllamaHealth
+                        if ($o2.up) { break }
+                    }
+                    $results += $(if ($o2 -and $o2.up) { "ollama: recovered (v$($o2.version), owner=$($o2.owner))" }
                                   else { 'ollama: FAILED - still unreachable after relaunch' })
                 } else { $results += "ollama: FAILED - start script missing ($script)" }
             }
