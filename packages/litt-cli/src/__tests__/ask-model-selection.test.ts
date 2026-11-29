@@ -1,6 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PROVIDERS } from "@litt/models";
-import { runAgentLoop } from "@litt/agent-core";
+import {
+  runAgentLoop,
+  createShellExecutor,
+  RuntimeStore,
+  CommandExecutor,
+  ExecutionGateway,
+  type ToolRegistry,
+} from "@litt/agent-core";
 import { askCommand, isConversationalPrompt, isExactAnswerPrompt } from "../commands/ask.js";
 import { resetLocalLaneCache } from "../lib/local-lane.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
@@ -21,7 +31,28 @@ vi.mock("@litt/agent-core", async (original) => ({
 }));
 
 let fetchMock: ReturnType<typeof vi.fn>;
-const session = { installSigintHandler: () => {}, getMode: () => "act" as const } as unknown as RuntimeSession;
+// A minimal fake RuntimeSession, built from the SAME real primitives the
+// real session wires together — mirrors the contract ask.ts now actually
+// depends on (getStore/getShell/createGateway), not the old "just enough
+// to satisfy getMode()" fake that let the second-execution-host bug hide.
+const fakeShell = createShellExecutor(process.cwd());
+const fakeStore = new RuntimeStore();
+const fakeExecutor = new CommandExecutor(fakeShell, fakeStore);
+const session = {
+  installSigintHandler: () => {},
+  getMode: () => "act" as const,
+  getStore: () => fakeStore,
+  getShell: () => fakeShell,
+  createGateway: (tools: ToolRegistry, onApprovalRequired: ConstructorParameters<typeof ExecutionGateway>[0]["onApprovalRequired"]) =>
+    new ExecutionGateway({
+      tools,
+      shell: fakeShell,
+      executor: fakeExecutor,
+      store: fakeStore,
+      projectId: process.cwd(),
+      onApprovalRequired,
+    }),
+} as unknown as RuntimeSession;
 
 beforeEach(() => {
   for (const provider of PROVIDERS) {
@@ -36,7 +67,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/api/tags")) {
-      return Response.json({ models: [{ name: "qwen3:4b" }, { name: "qwen3:4b-instruct" }] });
+      return Response.json({ models: [{ name: "qwen3:4b" }, { name: "qwen3:4b-instruct" }, { name: "litt-builder:8k" }] });
     }
     if (url.endsWith("/api/show")) {
       return Response.json({ capabilities: ["completion", "tools"] });
@@ -60,6 +91,20 @@ afterEach(() => {
 });
 
 describe("litt ask explicit model selection", () => {
+  it("uses the shared litt-builder:8k default when no explicit or cached selection exists", async () => {
+    const stateHome = mkdtempSync(join(tmpdir(), "litt-ask-default-"));
+    vi.stubEnv("LITT_STATE_HOME", stateHome);
+    vi.stubEnv("LITT_MODEL", "");
+    try {
+      expect(await askCommand(["Say OK"], session)).toBe(0);
+      const chat = fetchMock.mock.calls.find(([url]) => url.endsWith("/v1/chat/completions"));
+      expect(JSON.parse(chat![1]!.body as string).model).toBe("litt-builder:8k");
+      expect(console.log).toHaveBeenCalledWith(expect.stringContaining("Default: litt-builder:8k (built-in)"));
+    } finally {
+      rmSync(stateHome, { recursive: true, force: true });
+    }
+  });
+
   it("sends the exact installed model through the real runtime and streaming adapter", async () => {
     expect(await askCommand(["Say OK"], session)).toBe(0);
     const chat = fetchMock.mock.calls.find(([url]) => url.endsWith("/v1/chat/completions"));

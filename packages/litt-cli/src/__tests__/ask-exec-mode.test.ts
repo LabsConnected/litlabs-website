@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDERS } from "@litt/models";
-import { runAgentLoop } from "@litt/agent-core";
+import {
+  runAgentLoop,
+  createShellExecutor,
+  RuntimeStore,
+  CommandExecutor,
+  ExecutionGateway,
+  ToolRegistry,
+} from "@litt/agent-core";
 import {
   askCommand,
   isCodeGenPrompt,
@@ -26,7 +33,24 @@ vi.mock("@litt/agent-core", async (original) => ({
 }));
 
 let fetchMock: ReturnType<typeof vi.fn>;
-const session = { installSigintHandler: () => {}, getMode: () => "act" as const } as unknown as RuntimeSession;
+const fakeShell = createShellExecutor(process.cwd());
+const fakeStore = new RuntimeStore();
+const fakeExecutor = new CommandExecutor(fakeShell, fakeStore);
+const session = {
+  installSigintHandler: () => {},
+  getMode: () => "act" as const,
+  getStore: () => fakeStore,
+  getShell: () => fakeShell,
+  createGateway: (tools: ToolRegistry, onApprovalRequired: ConstructorParameters<typeof ExecutionGateway>[0]["onApprovalRequired"]) =>
+    new ExecutionGateway({
+      tools,
+      shell: fakeShell,
+      executor: fakeExecutor,
+      store: fakeStore,
+      projectId: process.cwd(),
+      onApprovalRequired,
+    }),
+} as unknown as RuntimeSession;
 
 beforeEach(() => {
   for (const provider of PROVIDERS) {

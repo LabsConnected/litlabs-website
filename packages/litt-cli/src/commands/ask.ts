@@ -17,10 +17,6 @@
 import {
   runAgentLoop,
   ToolRegistry,
-  createShellExecutor,
-  CommandExecutor,
-  RuntimeStore,
-  ExecutionGateway,
   type RuntimeEvent,
   type StreamChunk,
   type ExecutionRequest,
@@ -40,6 +36,7 @@ import {
   estimateAskContextTokens,
   selectContextFitModel,
 } from "../lib/local-model-resolution.js";
+import { modelDefaultDisplayLabel, resolveModelDefault, type ResolvedModelDefault } from "../lib/model-default.js";
 import { getDefaultPrefsPath, loadModelPrefs } from "../lib/provider-registry.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
 import { ok, fail, warn, header, c, detectProject, resolveProjectCwd } from "../lib/utils.js";
@@ -48,6 +45,9 @@ import type { RuntimeSession } from "../lib/runtime-session.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
 import { getTerminalUrl } from "../lib/auth/auth-config.js";
 import { ApprovalBridge } from "../ink/approval-bridge.js";
+import { getGitState } from "../lib/git-state.js";
+import { porcelainPaths, computeMissionDelta } from "../lib/mission-delta.js";
+import { toolLabel } from "../lib/tool-labels.js";
 import * as readline from "node:readline/promises";
 import * as fs from "node:fs";
 import {
@@ -367,16 +367,15 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   const strictRouting = process.env.OLLAMA_ROUTE_STRICT === "1";
   const providerConfigured = !strictRouting && hasAnyProviderKey();
   const localLane = providerConfigured ? null : await probeLocalLane();
+  const resolvedDefault = resolveModelDefault();
   const persistedPrefs = loadModelPrefs(getDefaultPrefsPath());
   // Per-mode model pin: LITT_MODEL_CHAT / LITT_MODEL_CODE / LITT_MODEL_AGENT
   // beat the generic LITT_MODEL so each lane can run its verified best.
+  // resolveModelDefault already covers env LITT_MODEL/OPENROUTER_MODEL,
+  // the account-synced cache, legacy prefs, and the built-in local default.
   const modeModelEnv = modelEnvForMode(execMode);
   const modeModelOverride = process.env[modeModelEnv]?.trim() || null;
-  const selectedModel = modeModelOverride
-    || process.env.LITT_MODEL?.trim()
-    || process.env.OPENROUTER_MODEL?.trim()
-    || persistedPrefs.selectedModel
-    || null;
+  const selectedModel = modeModelOverride || resolvedDefault.selectedModel;
 
   if (!providerConfigured && !localLane?.available) {
     if (strictRouting) {
@@ -448,9 +447,13 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     onApprovalRequired = async () => false;
   }
 
-  const store = new RuntimeStore();
-  const shell = createShellExecutor(projectRoot);
-  const executor = new CommandExecutor(shell, store);
+  // The session's own store/shell/executor — the ONE canonical runtime
+  // host for this process. ask() used to build a second, disconnected
+  // store/shell/executor/gateway here, which meant a `litt ask` running
+  // inside an existing session (e.g. a future TUI /ask) shared none of
+  // that session's cancellation, mission persistence, or event bus.
+  const store = sess.getStore();
+  const shell = sess.getShell();
   // CHAT/CODE lanes register ZERO tools: a weak local model that imitates
   // the tool-call protocol produces "unknown tool" noise for no benefit —
   // and the empty registry is the runtime enforcement, not a prompt hint.
@@ -463,14 +466,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     directAnswerOnly ? {} : BROWSER_TOOL_ENTRIES,
     { includeDefaults: !directAnswerOnly },
   );
-  const gateway = new ExecutionGateway({
-    tools,
-    shell,
-    executor,
-    store,
-    projectId: projectRoot,
-    onApprovalRequired,
-  });
+  // ask's own ToolRegistry (exact-answer/lane scoping) and its own
+  // TTY-driven ApprovalBridge both need a gateway built for THIS call —
+  // createGateway still shares the session's shell/executor/store rather
+  // than forking a second host for them.
+  const gateway = sess.createGateway(tools, onApprovalRequired);
 
   let inFlightModel: { cancel?: () => void } | null = null;
   const abort = new AbortController();
@@ -521,7 +521,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // the local daemon (Ollama/LM Studio) is the ONLY provider lane.
     // A persisted or env-selected remote model is never used in LOCAL mode.
     const requestedLocalModel = resolveRequestedLocalModel(
-      persistedPrefs.selectedModel,
+      resolvedDefault.selectedModel,
       modeModelOverride ?? process.env.LITT_MODEL,
     ).model;
     const policy = localRoutePolicy({
@@ -543,7 +543,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     abort.signal.throwIfAborted();
 
     let routed;
-    let routingMode: "auto" | "fixed";
+    let routingMode: ResolvedModelDefault["routingMode"];
     // Context-routing evidence for @@STATS@@: the effective window of the
     // model that actually serves, and any proven-necessary reroute away
     // from a model whose num_ctx cannot hold this request.
@@ -603,19 +603,20 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           entry.providerModelId === selectedModel || entry.openRouterModelId === selectedModel,
         )?.canonicalId ?? selectedModel
       );
-      routingMode = selectedId ? "fixed" : "auto";
+      routingMode = resolvedDefault.routingMode;
       routed = modelRuntime.route(routingMode, selectedId, question);
     }
     abort.signal.throwIfAborted();
     const model = resolveProviderAdapter(routed, {
       tools: tools.list(),
-      routingMode,
+      routingMode: routingMode === "fixed" ? "fixed" : "auto",
       idleStallMs: resolveIdleStallMs(),
     });
     inFlightModel = model as { cancel?: () => void };
 
     output.event("run.started", { provider: model.providerId, model: model.configuredModel });
     if (!output.structured) {
+      console.log(`${c.dim}Default: ${modelDefaultDisplayLabel(resolvedDefault)}${c.reset}`);
       console.log(`${c.dim}Provider: ${providerLabel(model.providerId)} | Model: ${model.configuredModel}${c.reset}`);
       console.log(`${c.cyan}▶${c.reset} Asking: ${c.bold}${question}${c.reset}\n`);
     }
@@ -628,6 +629,13 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     };
     const askStartedAt = Date.now();
     let firstDeltaAt = 0;
+
+    // Mission delta baseline — captured BEFORE the loop runs, same
+    // pattern the TUI's mission tracking uses (controller.ts), so the
+    // terminal receipt can truthfully say "files changed: none" instead
+    // of silently omitting the fact when nothing changed, or attributing
+    // pre-existing dirty files to this ask.
+    const missionBaselineFiles = porcelainPaths(getGitState(projectRoot).porcelain);
 
     const result = await runAgentLoop(question, {
       model,
@@ -698,7 +706,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
             output.event("tool.requested", { toolId, toolCallId: event.toolCallId });
             return;
           }
-          console.log(`\n${c.blue}○${c.reset} Tool call: ${c.bold}${toolId}${c.reset}`);
+          // The same plain-language phrasing the TUI's tool-progress
+          // panel uses (tool-labels.ts) — "Checking git status" rather
+          // than the raw "project.status" — with the raw toolId kept
+          // alongside so scripts/tests that grep for it still find it.
+          console.log(`\n${c.blue}○${c.reset} ${c.bold}${toolLabel(toolId)}${c.reset} ${c.dim}(${toolId})${c.reset}`);
         } else if (event.subtype === "agent_tool_result") {
           const data = event.data as {
             toolId?: string;
@@ -721,6 +733,15 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
 
+    // Terminal failure/completion receipt must be truthful about what
+    // actually changed on disk — not silent about it. Pre-existing dirty
+    // files are never attributed to this ask (computeMissionDelta), and
+    // "files changed: none" is said explicitly rather than omitted.
+    const missionDelta = computeMissionDelta(
+      missionBaselineFiles,
+      porcelainPaths(getGitState(projectRoot).porcelain),
+    );
+
     const exitCode = interrupted || result.termination === "cancelled" ? 130 : result.termination === "complete" ? 0 : 1;
     if (output.structured) {
       return output.finish(exitCode, interrupted ? "cancelled" : result.termination, {
@@ -734,6 +755,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           toolId, toolCallId, durationMs, status: tool.status, success: tool.success, message: tool.message,
           exitCode: typeof tool.data?.exitCode === "number" ? tool.data.exitCode : undefined,
         })),
+        filesChanged: missionDelta.changed,
       });
     }
 
@@ -752,6 +774,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     if (model.activeModel) {
       console.log(`${c.dim}Served by: ${providerLabel(model.providerId)} | Model: ${model.activeModel}${c.reset}`);
     }
+    console.log(
+      missionDelta.changed.length === 0
+        ? `${c.dim}Files changed: none${c.reset}`
+        : `${c.dim}Files changed: ${missionDelta.changed.length} (${missionDelta.changed.join(", ")})${c.reset}`,
+    );
 
     if (result.termination === "max_rounds") {
       warn("Stopped at max rounds — agent may not have finished.");
