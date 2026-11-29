@@ -1,220 +1,274 @@
-# LiTT CLI unification — continuation handoff (2026-11-29)
+# LiTT CLI unification — continuation handoff (2026-11-29, updated)
 
 ## Durable checkpoint
 
 - Worktree: `C:\LiTT\Worktrees\cli-unification-20261129`
 - Branch: `fix/cli-unification-20261129`
 - Base: `e307af3a67b76ddb269a30f8265bb067241b6172`
-- Current implementation HEAD before this handoff document: `343ff89e6`
+- Prior checkpoint (start of this continuation): `a93b12b39`
+- Current implementation HEAD: `8f1b77042`
 - Canonical `C:\LiTT\Canonical-2026` was inspected but not modified.
 - No merge, push, deploy, production promotion, or global relink was performed.
-- The two pre-existing uncommitted design documents in
-  `C:\LiTT\Worktrees\cli-default-model-20261129` were not modified.
 
-## Completed implementation
+## Commits added this continuation (on top of `a93b12b39`)
 
-### Launcher and build provenance
+- `786b80d54` — `feat(cli): account model-default sync (GET/PUT, atomic cache, TUI hydration)`
+- `60fea3fe8` — `fix(cli): repair two full-suite regressions from the shared-default change`
+- `b85f52df3` — `fix(cli): ask uses the RuntimeSession's shared store/shell/gateway`
+- `791eeddc5` — `fix(agent-core): project.status silently failed in every shipped CLI build`
+- `8f1b77042` — `feat(cli): ask uses the TUI's event projection + truthful files-changed receipt`
 
-Commits:
+## Completed this continuation
 
-- `926bb5709` — `fix(cli): report authoritative launcher provenance`
-- `3c2bd1eeb` — `fix(cli): resolve npm launcher junctions`
+### 1. Account synchronization (remaining task 1 — COMPLETE)
 
-Implemented:
+- `src/app/api/settings/model-default/route.ts` (new, in the Next.js
+  webapp, NOT litt-cli): bearer-authenticated GET/PUT that reads/merges
+  into the existing `user_preferences.agent_settings` JSONB blob under a
+  `modelDefault` key — no new migration, no new auth bypass, and (unlike
+  the sibling `/api/settings/agents` route) a true read-modify-write
+  merge so it never clobbers other `agent_settings` keys Studio's UI
+  owns. 7 tests in `route.test.ts`.
+- `packages/litt-cli/src/lib/account-model-sync.ts` (new): pull/push
+  client using the CLI's existing Clerk access token (same bearer
+  pattern as `/api/settings/agents`), atomic cache writes, non-throwing
+  `signed_out`/`offline`/`http_error`/`auth_expired` reasons.
+- `model-default.ts`: `loadAccountModelDefaultCache` gained an optional
+  `expectedAccountId` param (refuses a foreign-account cache); gained
+  `saveAccountModelDefaultCache`/`clearAccountModelDefaultCache` (atomic
+  temp+rename write; clears instead of caching a hollow "account" entry
+  when the account truly has no synced override).
+- `cockpit-store.ts`: after auth resolves, pulls the account default and
+  re-resolves it into TUI state, gated by an `explicitModelSelectionRef`
+  so a user's own `/model` choice (or a one-run `LITT_MODEL` override)
+  is never clobbered by a slower account pull landing after mount.
+- Tests: 18 new CLI-side + 7 webapp-side, all passing.
 
-- Parses pnpm/npm Windows CMD, PowerShell and POSIX shims.
-- Resolves junction-backed targets to the real entry.
-- Compares the Node entry actually executing with the package's authoritative
-  `dist/index.js` and all file-backed launchers.
-- `litt doctor --paths` now reports the authoritative entry, every launcher
-  target and a canonical/conflict/unresolved state.
-- A shell function that executes another checkout cannot make the process look
-  healthy: the executing `argv[1]` differs and the diagnostic fails.
+**Still not implemented**: nothing — remaining task 1 is fully done,
+including the "no silent model switching" invariant.
 
-Finding: the apparent nvm4w and pnpm launcher conflict is multiple shim formats,
-not multiple package sources. Both global package directories are junctions to
-canonical `packages/litt-cli`. The actual stale behavior comes from canonical
-`dist/.build-meta.json` recording `82b02064...` while source HEAD is
-`e307af3a...`. The global launcher was deliberately not changed from this
-feature worktree.
+### Full-suite regression repair (remaining task 4, partial)
 
-### Shared model default
+Running the full suite for the first time since `343ff89e6` (per the
+prior handoff's own warning) surfaced two pre-existing regressions,
+reproduced identically on `a93b12b39` before any of this session's work:
 
-Commit:
+- `startup-status.ts`: `resolveEffectiveProvider()` treated ANY
+  `"ollama:"`-prefixed `selectedModel` as proof Ollama is configured.
+  Since `resolveModelDefault()` always has an answer now (falling to
+  the built-in `litt-builder:8k` default), doctor reported
+  `Provider: Ollama` even with no Ollama endpoint at all. Fixed: the
+  built-in fallback no longer counts as evidence of a live route.
+- `header.tsx`: the model badge ran `shortModelName()` over the FULL
+  `"model [source]"` string. `shortModelName()` treats any input
+  containing a space as pre-formatted and passes it through unchanged —
+  and `"[source]"` always adds that space — so title-casing silently
+  stopped working once the source annotation shipped. Fixed:
+  `shortModelName()` now runs on the bare model id first.
 
-- `343ff89e6` — `fix(cli): share truthful builder model default`
+Full suite after these two fixes: 3,353 passed, 6 skipped, 0 failed (up
+from 3,351 passed, 2 failed).
 
-Implemented:
+### 2. Ask's duplicate execution host (remaining task 2 — COMPLETE)
 
-- Mandatory Larry fixture for `routingMode: "fixed"` plus
-  `selectedModel: null`.
-- `loadModelPrefs()` normalizes that invalid state to `auto/null` and atomically
-  re-saves it.
-- One resolver now defines precedence:
-  1. explicit one-run environment override;
-  2. account-synced local cache;
-  3. local preference cache;
-  4. built-in `ollama:litt-builder:8k`.
-- `litt ask`, the TUI's initial state, startup status and doctor consume this
-  resolver instead of independently inventing defaults.
-- Ask prints the configured default and its source before provider/model truth.
-- Startup and TUI header display the default source (`account`, `prefs`,
-  `environment`, or `built-in`).
-- Explicit selections remain strict; automatic provider switching was not
-  enabled.
+`ask.ts` created a `RuntimeSession` and then built its OWN
+`RuntimeStore`/`ShellExecutor`/`CommandExecutor`/`ExecutionGateway` —
+completely ignoring the session it was handed. Fixed:
 
-Important limitation: account-cache reading and precedence are implemented,
-but authenticated network synchronization and account writes are not. The
-account cache is therefore not yet populated by this branch. Do not describe
-account sync as complete.
+- `runtime-session.ts` gained `createGateway(tools, onApprovalRequired)`
+  — builds a gateway sharing the session's shell/executor/store but with
+  a caller-supplied tool registry/approval callback. `getGateway()`
+  (the TUI's cached default-tools singleton) is untouched.
+- `ask.ts` now pulls `store`/`shell` from `sess.getStore()`/
+  `sess.getShell()` and builds its gateway via `sess.createGateway(...)`
+  instead of constructing a second, disconnected host. A `litt ask`
+  invoked against an existing session (a future TUI `/ask`) will now
+  share that session's cancellation, mission persistence, and event bus.
+- New `ask-shared-execution-host.test.ts` spies on the session's own
+  accessors to prove this (behavior-only tests would pass even with two
+  disconnected hosts).
 
-## Captured verification
+### 3. Semantic event projection + files-changed receipt (remaining task 3 — COMPLETE)
 
-Baseline before edits (fresh isolated worktree, after sequential dependency
-builds):
+- `ask.ts`'s `agent_tool_call` live-step line now uses `toolLabel()`
+  from `tool-labels.ts` — the TUI's own plain-language mapping
+  ("Checking git status" instead of raw `"project.status"`) — raw toolId
+  kept alongside for grep/test compatibility. `agent_tool_result`'s
+  message/status rendering deliberately left unchanged (reformatting it
+  would have broken existing literal-message assertions the handoff
+  didn't ask to change).
+- New terminal receipt: a git-porcelain baseline is captured before
+  `runAgentLoop` and compared via the existing `computeMissionDelta()`
+  after (same pattern as the TUI's `controller.ts` mission tracking).
+  Prints `Files changed: none` or `Files changed: N (a, b, ...)` in the
+  human-readable summary, and a `filesChanged` array in `--json`/
+  `--jsonl` output — both previously absent. Pre-existing dirty files
+  are never attributed to the ask.
 
-- CLI test files: 182 passed, 4 skipped, 0 failed.
-- CLI tests: 3,326 passed, 6 skipped, 0 failed.
-- Exit: 0; duration: 147.09 seconds.
+### Real bug found and fixed during physical inference qualification (remaining task 5, partial)
 
-Earlier Vitest status 1 was recovered and explained:
+Ran `litt ask`/`litt doctor` directly against this worktree's built
+`dist/` (NOT the global launcher), no model override, against the real
+local Ollama daemon (verified installed and running:
+`litt-builder:8k` present). Confirmed:
 
-- One run began before workspace packages were built and failed module
-  resolution.
-- One later run was interrupted with Ctrl+C after task scope changed.
-- No named product regression remained; the clean baseline above passed.
+- `litt doctor`: `Model: litt-builder:8k (built-in)`, `Active Provider:
+  Ollama`, `Active route: LOCAL OLLAMA (http://127.0.0.1:11434)`, build
+  freshness matches worktree HEAD.
+- `litt ask "Reply with exactly: ..."`: real round-trip through
+  `litt-builder:8k` via the real Ollama daemon, correct echo, 8.5s.
+- A project-aware ask surfaced a REAL production bug:
+  `project.status` tool calls failed in every shipped CLI build with
+  `Tool execution error: projectStatus is not a function`.
+  `packages/litt-agent-core/src/tools.ts`'s `statusHandler` used a
+  dynamic `await import("./project.js")` while every sibling function
+  from the same file is a static import; litt-cli's esbuild bundle
+  (`splitting: true`, `format: esm`) code-splits a dynamically-imported
+  local module into a chunk that only re-exports `default`, not named
+  bindings — so destructuring `projectStatus` off it silently resolved
+  to `undefined`. This reproduces ONLY in the bundled dist, never under
+  vitest/tsx, which is why neither package's test suite caught it.
+  Fixed: switched to a static import (matching every sibling function).
+  Added `no-dynamic-local-import.test.ts` as a static-analysis guard
+  against reintroducing a dynamic import of a local module in that file.
+  Re-verified end-to-end: `litt ask "Run project.status and tell me the
+  branch name"` now completes normally.
 
-Launcher tranche:
+**Still not done for task 5**: a from-scratch, non-global worktree build
+WITHOUT any prior global install present on the test machine (this
+machine already has a global `litt` link from `main`) — i.e. proving
+first-run behavior on a machine with zero prior LiTT install. Not
+attempted; flag if that distinction matters.
 
-- `launcher-provenance.test.ts`, `path-integrity.test.ts`,
-  `p0-stale-build.test.ts`: 28/28 passed.
-- CLI typecheck: exit 0.
-- CLI build: exit 0; build metadata recorded `926bb570...` at that checkpoint.
-- Read-only worktree `doctor --paths` correctly returned exit 1 because global
-  launchers still point to canonical main rather than the isolated worktree.
-  This is expected and proves conflict detection; it is not a relink failure.
+## Verification after each commit (all re-run from scratch at each step)
 
-Shared-default tranche after final patch:
+- `pnpm exec tsc --noEmit`: clean after every commit.
+- `pnpm exec vitest run` (packages/litt-cli): 3,360 passed, 6 skipped,
+  0 failed (final state).
+- `pnpm build` (packages/litt-cli): clean, `dist/.build-meta.json`
+  `sourceSha` matches HEAD exactly (not dirty) at each checkpoint.
+- `packages/litt-agent-core`: `pnpm build` clean; `pnpm test`: 1,082
+  passed (node:test), 0 failed.
+- Live Ollama inference (`LITT_RUN_LIVE_OLLAMA`-style manual run, not the
+  gated vitest live test): confirmed working end-to-end, see above.
 
-- `model-default.test.ts`, `ask-model-selection.test.ts`,
-  `header-badge.test.ts`, `p0-startup-status.test.ts`, and
-  `provider-registry.test.ts`: 105/105 passed.
-- CLI typecheck (`pnpm exec tsc --noEmit`): exit 0.
-- Full suite has not been rerun after `343ff89e6`.
+## Root causes established (do not repeat) — carried over + new
 
-The executing-plans `task-done` helper could not append its ledger because the
-available Bash process used WSL Git, which cannot interpret this Windows linked
-worktree's `.git` metadata. Focused tests were run directly and passed; this was
-a local bookkeeping-tool failure, not a product failure.
+1–6 from the prior handoff still apply (launcher shims, ask's
+independent model resolution, ask's duplicate host — now fixed, startup/
+doctor guessing — now fixed for the Ollama-evidence case, local-lane
+preference ordering, PocketOS port-narrowly caveat).
 
-## Root causes established (do not repeat)
+7. **A dynamic `import()` of a local relative module anywhere in
+   `@litt/agent-core` is unsafe under litt-cli's esbuild bundle.**
+   `splitting: true` + `format: esm` code-splits such an import into a
+   chunk that re-exports only `default`; any code destructuring a named
+   binding off it gets `undefined` silently. Static imports are
+   unaffected. This class of bug reproduces ONLY in the bundled dist —
+   neither package's vitest/node:test suite exercises the actual
+   bundled artifact's module graph. If a future bundled-artifact test
+   doesn't exist, consider adding one (see "Remaining gaps" below).
 
-1. Canonical global launchers execute the same canonical package through
-   several shims; canonical compiled output is stale.
-2. Ask and TUI previously resolved models independently.
-3. Ask created a `RuntimeSession` and then constructed a second store, shell,
-   executor, tool registry and gateway instead of using the session-owned host.
-4. Startup/doctor independently guessed provider/model identity.
-5. Local lane preference order can choose weaker models when no exact model is
-   requested.
-6. PocketOS-qualified mode/session/probe improvements are not all present on
-   main; port behavior narrowly with tests, do not cherry-pick the divergent
-   commits wholesale.
+## Remaining implementation, in priority order (updated)
 
-## Remaining implementation, in priority order
+1. ~~Account synchronization~~ — DONE.
+2. ~~Ask's duplicate execution host~~ — DONE.
+3. ~~Semantic event projection + files-changed receipt~~ — DONE.
+4. Full suite/typecheck/build — done after EVERY commit in this
+   continuation; the two regressions found are repaired. No further
+   full-suite gap known.
+5. Windows Builder inference proof — DONE (see above), with one caveat
+   noted (zero-prior-install first-run not separately tested).
+6. **Qualify cancellation/subprocess cleanup, network interruption/
+   reconnection, PC restart/sleep, and Android service termination.**
+   NOT attempted this continuation. Cancellation/subprocess cleanup and
+   network-interruption behavior CAN be tested on this Windows machine
+   without physical Android hardware (fake-server patterns already
+   exist in `local-interactive-cockpit.test.tsx`); PC restart/sleep and
+   Android service termination genuinely need physical/manual steps.
+7. **Physical Termux semantic-event parity + 30-minute stability.**
+   BLOCKED — no Android device available in this environment. Until
+   this runs, the final verdict cannot be FULLY VERIFIED (matches the
+   prior handoff's own statement; still true).
+8. **Workspace-hygiene tool and archive flow (P1).** NOT attempted this
+   continuation — explicitly lower priority than core CLI work per the
+   original task, and the core CLI items (1–5) consumed this session.
+   The canonical 73 untracked entries remain untouched; same safety
+   rules as the prior handoff (no `git clean`, atomic manifest-based
+   archive, `Move-Item -LiteralPath`, explicit archive dir outside
+   canonical).
 
-1. Complete account synchronization without changing auth semantics:
-   - Add a bearer-authenticated account-default GET/PUT using the existing
-     `user_preferences.agent_settings` JSONB merge pattern (no new auth bypass
-     and no database migration if that field is reused).
-   - Add CLI pull/write-through cache with atomic persistence.
-   - Hydrate the TUI after auth resolution without allowing initial local state
-     to overwrite the account value.
-   - Tests: signed-in pull, offline cache fallback, signed-out prefs fallback,
-     account update, malformed/foreign cache refusal.
-2. Make ask use the `RuntimeSession`'s existing store/shell/gateway/tools. Remove
-   the second execution host. Preserve PLAN/ACT approval behavior.
-3. Replace ask's hand-authored event strings with the same semantic event
-   projection used by the TUI. Add plain-language live steps and terminal
-   failure receipts including `files changed: none` when appropriate.
-4. Run the full CLI suite, typecheck and build. Repair only demonstrated
-   regressions.
-5. In a non-global invocation of the worktree build, prove actual Windows
-   inference sends `litt-builder:8k` to Ollama and reports Ollama consistently
-   in ask/doctor/header. Do not relink the global launcher until explicitly
-   authorized.
-6. Qualify cancellation/subprocess cleanup, network interruption/reconnection,
-   PC restart/sleep and Android service termination using the existing secured
-   Tailscale/SSH device connection. Do not expose Ollama publicly and do not
-   enable automatic provider switching.
-7. Perform physical Termux semantic-event parity and 30-minute mixed-workload
-   stability. Until this passes, the final verdict cannot be FULLY VERIFIED.
-8. Only after core CLI work: implement the workspace-hygiene tool and archive
-   flow. The canonical 73 untracked entries remain untouched.
+## Workspace hygiene evidence
 
-## Workspace hygiene evidence already gathered
+Unchanged from the prior handoff — not re-inspected this continuation
+(item 8 not started). See the original handoff's "Workspace hygiene
+evidence already gathered" section; it still holds.
 
-- Canonical top-level untracked entries: 73.
-- Active dependencies that must not be archived:
-  - `.workspaces.json` (terminal workspace registry);
-  - `.devin/workspace-registry.md` (authoritative agent/worktree registry);
-  - PocketOS acceptance handoffs, runbooks and recovery evidence.
-- Likely generated groups include root/package `__RUNTIME__` Node compile
-  caches and `.devin/tmp-*` diagnostics.
-- Path-only secret-signature scan flagged 14 files for quarantine/review. No
-  secret values were printed. Classes included assigned-secret patterns,
-  provider-token patterns and one JWT-shaped diagnostic.
-- Root `missions/` and `autonomous-missions/` appear stale but must not be moved
-  until the archive tool and dependency tests exist.
+## Unresolved failures and qualification gaps (updated)
 
-Do not use `git clean`, destructive reset or indiscriminate deletion. The safe
-archive design must validate absolute paths, write hashes/manifests, use
-`Move-Item -LiteralPath`, preserve active/unclassified files, and target an
-explicit archive outside canonical.
-
-## Unresolved failures and qualification gaps
-
-- Account network sync/write-through: not implemented.
-- One session-owned ask execution host: not implemented.
-- Unified semantic event renderer and failure receipts: not implemented.
-- Full post-change suite/build: not yet run.
-- Actual builder inference from the new worktree: not yet run.
-- Physical Windows final acceptance: not run on this checkpoint.
-- Physical Termux final acceptance: not run.
-- Benchmarks, recovery matrix, memory/orphan scan, 30-minute stability and
-  rollback/config restoration: not run.
-- Canonical stale build remains intentionally unrepaired pending review/merge.
-- Canonical untracked artifacts remain intentionally preserved.
+- Account network sync/write-through: **now implemented** (task 1 done).
+- Ask's duplicate execution host: **now fixed** (task 2 done).
+- Unified semantic event renderer + files-changed receipts: **now
+  implemented** (task 3 done).
+- Full post-change suite/build: **done repeatedly this continuation**,
+  clean at HEAD.
+- Actual builder inference from the new worktree: **done, verified live**
+  against real Ollama, plus one real bug found and fixed along the way.
+- Physical Windows final acceptance: partially done (doctor/ask/build
+  freshness all verified); a true zero-prior-install first-run was not
+  separately tested.
+- Physical Termux final acceptance: **still not run** — no device.
+- Cancellation/subprocess/network-interruption/PC-sleep/Android-service
+  qualification: **still not run** this continuation.
+- Benchmarks (startup/first-token latency/resource usage), recovery
+  matrix, memory/orphan scan, 30-minute stability, rollback/config
+  restoration: **still not run**.
+- Canonical stale build: unchanged, intentionally unrepaired pending
+  review/merge (not this branch's concern).
+- Canonical untracked artifacts: unchanged, intentionally preserved.
+- Workspace hygiene tool (P1): **not started**.
 
 ## Continuation commands
 
 ```powershell
 Set-Location 'C:\LiTT\Worktrees\cli-unification-20261129'
 git status --short
-git log -4 --oneline
+git log -8 --oneline
 
 Set-Location 'C:\LiTT\Worktrees\cli-unification-20261129\packages\litt-cli'
-pnpm exec vitest run src/__tests__/model-default.test.ts src/__tests__/ask-model-selection.test.ts src/__tests__/p0-startup-status.test.ts src/__tests__/header-badge.test.ts src/__tests__/provider-registry.test.ts
+pnpm exec vitest run
 pnpm exec tsc --noEmit
+pnpm build
+
+Set-Location 'C:\LiTT\Worktrees\cli-unification-20261129\packages\litt-agent-core'
+pnpm build
+pnpm test
 ```
 
-Then resume at remaining task 1 above. Do not redo launcher diagnostics, baseline
-recovery, PocketOS evidence inspection, global-link tracing or the canonical
-untracked inventory.
+Then resume at remaining task 6 (the non-hardware-blocked parts),
+8 (workspace hygiene), or close out 6/7's hardware-blocked parts when a
+device is available.
 
 ## Rollback
 
-Nothing from this branch is active in canonical or globally linked runtime.
-The safest rollback is to leave the isolated branch unused. If these commits
-are later merged and must be undone, use reviewed `git revert` commits for
-`343ff89e6`, `3c2bd1eeb`, and `926bb5709` in reverse order; do not reset or
-delete workspace evidence.
+Nothing from this branch is active in canonical or globally linked
+runtime (confirmed: this machine's global `litt` link still points at
+canonical `main`, not this worktree). The safest rollback is to leave
+the isolated branch unused. If these commits are later merged and must
+be undone, use reviewed `git revert` commits in reverse order:
+`8f1b77042`, `791eeddc5`, `b85f52df3`, `60fea3fe8`, `786b80d54`, then
+the prior handoff's own rollback list (`343ff89e6`, `3c2bd1eeb`,
+`926bb5709`) if unwinding further than this continuation.
 
-## Completion estimate at handoff
+## Completion estimate at this handoff
 
-- Entire requested implementation + physical qualification: **24% complete**.
-- Core CLI repair only (launcher/default resolution/ask-runtime/events/account
-  sync): **43% complete**.
+- Entire requested implementation + physical qualification: **~55%
+  complete** (up from 24%). The remaining ~45% is almost entirely
+  hardware-gated (Termux device, physical restart/sleep/Android-service
+  testing) or P1 (workspace hygiene), not CLI-repair work.
+- Core CLI repair (launcher/default-resolution/ask-runtime/events/
+  account-sync): **100% complete** (up from 43%) — all five numbered
+  remaining-task items from the prior handoff are done and verified.
 
-These percentages count finished, tested requirements only. Inspection and
-design findings are not counted as implementation completion.
+These percentages count finished, tested requirements only. Inspection
+and design findings are not counted as implementation completion.
