@@ -42,6 +42,7 @@ _LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pocket-runtime.sh"
 
 MODE=""
 BUILD=0
+QUICK=0
 YES=0
 CWD=""
 SESSION=""
@@ -53,6 +54,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         chat|code|agent) MODE="$1"; shift ;;
         build)          MODE="code"; BUILD=1; shift ;;
+        quick)          MODE="chat"; QUICK=1; shift ;;
         --yes|-y)        YES=1; shift ;;
         --cwd)           CWD="${2:?--cwd needs a path}"; shift 2 ;;
         --session)       SESSION="${2:?--session needs a name}"; shift 2 ;;
@@ -65,7 +67,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 if [ "$SESSIONS_LIST" -eq 0 ] && [ ${#PROMPT_ARGS[@]} -eq 0 ]; then
-    echo "Usage: litt-pc-ai [chat|code|agent] [--yes] [--cwd <path>] [--session <name>] [--new] [--stats] <prompt>" >&2
+    echo "Usage: litt-pc-ai [chat|quick|code|build|agent] [--yes] [--cwd <path>] [--session <name>] [--new] [--stats] <prompt>" >&2
     exit 1
 fi
 
@@ -258,10 +260,13 @@ PS
 CHAT_MODEL="$(pocket_chat_model)"
 CODE_MODEL="$(pocket_code_model)"
 BUILD_MODEL="$(pocket_build_model)"
+QUICK_MODEL="$(pocket_quick_model)"
 AGENT_MODEL="$(pocket_agent_model)"
 MODEL="${POCKET_MODEL:-}"
 # build = bounded generation on the code exec lane with the builder pin.
 [ "$BUILD" -eq 1 ] && [ -z "$MODEL" ] && MODEL="$BUILD_MODEL"
+# quick = lightweight chat on the chat exec lane with the fast pin.
+[ "$QUICK" -eq 1 ] && [ -z "$MODEL" ] && MODEL="$QUICK_MODEL"
 
 EXTRA_ENV=""
 if [ -n "$MODE" ]; then

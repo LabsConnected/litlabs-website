@@ -692,11 +692,13 @@ cmd_pc_agent() {
     evidence_bad=1
   fi
 
-  # Fallback model: default litt-hermes:16k (stronger than the fast:8k
-  # primary — a same-model retry adds nothing); POCKET_AGENT_FALLBACK_MODEL
-  # overrides, and "none"/"" explicitly disables the retry.
+  # Fallback model: POCKET_AGENT_FALLBACK_MODEL overrides (default
+  # litt-hermes:16k); "none"/"" explicitly disables the retry. A fallback
+  # identical to the primary pin is a same-model retry — it adds nothing
+  # (observed: a full duplicate agent run, ~5-30s wasted) — so skip it.
   local fallback; fallback="$(pocket_agent_fallback_model)"
   [ "$fallback" = "none" ] && fallback=""
+  [ -n "$fallback" ] && [ "$fallback" = "$(pocket_agent_model)" ] && fallback=""
   if { [ "$primary_rc" -ne 0 ] || [ "$evidence_bad" -eq 1 ]; } && [ -n "$fallback" ]; then
     if [ "$evidence_bad" -eq 1 ]; then
       echo "── agent reported success without required project/file evidence; retrying once with fallback $fallback ──" >&2
@@ -711,6 +713,12 @@ cmd_pc_agent() {
       return 1
     fi
     return "$fb_rc"
+  fi
+  # No retry ran: an evidence failure must still surface as failure —
+  # skipping the identical-model retry must not convert it to success.
+  if [ "$evidence_bad" -eq 1 ]; then
+    echo "pocket ai agent: success without required project/file evidence (no distinct fallback configured)" >&2
+    return 1
   fi
   return "$primary_rc"
 }
