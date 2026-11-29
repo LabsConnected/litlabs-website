@@ -414,7 +414,10 @@ export const handleTerminalExecute: ToolHandler = async (inputs, transport, exec
     // cancelled run aborts the in-flight exec HTTP call — and the
     // terminal server's disconnect handling kills the spawned command
     // instead of letting it run to its own timeout.
-    const result = await transport.exec(command, EXEC_TIMEOUT_MS, undefined, executionContext?.signal);
+    const signal = executionContext?.signal;
+    const result = signal
+      ? await transport.exec(command, EXEC_TIMEOUT_MS, undefined, signal)
+      : await transport.exec(command, EXEC_TIMEOUT_MS);
     return {
       success: result.exitCode === 0,
       command,
