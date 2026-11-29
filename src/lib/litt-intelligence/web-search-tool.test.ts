@@ -104,6 +104,57 @@ describe("executeWebSearch", () => {
     expect(res.success).toBe(false);
     if (!res.success) expect(res.error).toContain("disabled");
   });
+
+  it("falls back to the keyless search when Brave is configured but fails", async () => {
+    // Regression (production, 2026-11-29): Brave answered HTTP 422 and
+    // the chat path dead-ended on the raw error — "Web search failed:
+    // 422" — because the keyless fallback only ran when NO key was
+    // configured. A failing key must degrade, not die.
+    mocks.braveSearch.mockRejectedValue(new Error("Web search failed: 422"));
+    mocks.registryExecute.mockResolvedValue({ ok: true, result: CORE_RESULT });
+
+    const res = await executeWebSearch(ctx, "what is litlabs");
+
+    expect(mocks.registryExecute).toHaveBeenCalledWith(
+      "web.search",
+      { query: "what is litlabs" },
+      expect.objectContaining({ availableCapabilities: expect.arrayContaining(["web_search"]) }),
+    );
+    expect(res.success).toBe(true);
+    if (res.success) {
+      expect(res.provider).toBe("duckduckgo");
+      expect(res.formatted).toContain("https://litlabs.net");
+    }
+  });
+
+  it("reports a combined failure when Brave fails and the fallback finds nothing", async () => {
+    mocks.braveSearch.mockRejectedValue(new Error("Web search failed: 422"));
+    mocks.registryExecute.mockResolvedValue({
+      ok: true,
+      result: { ...CORE_RESULT, answer: null, abstract: null, abstractSource: null, abstractUrl: null, relatedTopics: [], empty: true },
+    });
+
+    const res = await executeWebSearch(ctx, "obscure query");
+
+    expect(res.success).toBe(false);
+    if (!res.success) {
+      expect(res.error).toContain("422");
+      expect(res.error).toContain("no results");
+    }
+  });
+
+  it("reports a combined failure when Brave and the fallback both fail", async () => {
+    mocks.braveSearch.mockRejectedValue(new Error("Web search failed: 422"));
+    mocks.registryExecute.mockResolvedValue({ ok: false, error: "Tool \"web.search\" is disabled" });
+
+    const res = await executeWebSearch(ctx, "anything");
+
+    expect(res.success).toBe(false);
+    if (!res.success) {
+      expect(res.error).toContain("422");
+      expect(res.error).toContain("disabled");
+    }
+  });
 });
 
 describe("executeWebFetch", () => {
