@@ -658,6 +658,13 @@ const lazyHandlers: Record<string, () => Promise<ToolHandler>> = {
       // the user web search was unavailable. Use the real provider in
       // this loop too; a Brave failure falls through to the keyless
       // implementation instead of failing the tool call.
+      // A Brave failure must stay VISIBLE in the returned result. The
+      // first version of this handler swallowed it, and production
+      // evidence (2026-11-28, bike-shop proof on the Brave-first build)
+      // showed only another empty keyless result — indistinguishable
+      // from "Brave never ran". Record the failure on the fallback
+      // result so the run record names the exact Brave error.
+      let braveError: string | null = null;
       try {
         const { isWebSearchAvailable, searchWeb } = await import(
           "./web-search-provider"
@@ -683,13 +690,26 @@ const lazyHandlers: Record<string, () => Promise<ToolHandler>> = {
             },
           };
         }
-      } catch {
-        // Fall through to the keyless implementation.
+      } catch (err) {
+        braveError = err instanceof Error ? err.message : String(err);
       }
       try {
-        return { ok: true, result: await coreWebSearch(query) };
+        const core = await coreWebSearch(query);
+        return {
+          ok: true,
+          result: braveError ? { ...core, braveError } : core,
+        };
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        const coreError = err instanceof Error ? err.message : String(err);
+        // Failure must be THROWN, not returned: execute() wraps any
+        // returned value as a success, so a returned { ok: false } would
+        // be buried inside an ok:true result and the failure — Brave's
+        // included — would vanish from the run record again.
+        throw new Error(
+          braveError
+            ? `Web search failed: Brave (${braveError}); keyless fallback (${coreError})`
+            : coreError,
+        );
       }
     }) as ToolHandler;
   },
