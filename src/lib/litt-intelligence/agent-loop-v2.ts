@@ -5500,11 +5500,31 @@ async function runAgentLoopV2Inner(
   // accidentally report success when validation did not pass.
   // Never fabricate a completion claim. When the model produced no text,
   // report what the evidence supports instead of asserting success.
+  // Closing-summary repair: a run that landed real changes but whose
+  // model produced no closing text gets ONE forced summary completion
+  // before the factual placeholder is allowed to stand. The build-fix
+  // failure message keeps precedence — it is already an honest closing.
+  let forcedClosingSummary: string | null = null;
+  if (
+    !finalText &&
+    !cancelled &&
+    !(buildFixResult && !buildFixResult.allPassed) &&
+    toolCallLog.some((t) => t.success && t.mutating)
+  ) {
+    forcedClosingSummary = await attemptForcedClosingSummary({
+      cfg,
+      userMessage,
+      toolCallLog,
+      model: lastServedModel ?? cfg.model,
+      startTime,
+      localProgress,
+    });
+  }
   const effectiveFinalText =
     finalText ||
     (buildFixResult && !buildFixResult.allPassed
       ? `The build checks did not all pass after ${buildFixResult.repairAttempts} repair attempts.`
-      : describeSilentOutcome(toolCallLog, cancelled, cancelReason));
+      : forcedClosingSummary ?? describeSilentOutcome(toolCallLog, cancelled, cancelReason));
 
   // P0 R3: verify referenced assets exist before completion can be
   // declared — noted into the quality session first so the verdict
@@ -5799,6 +5819,78 @@ function describeSilentOutcome(
     return `I ran ${succeeded.length} read-only step(s) but made no changes. Nothing was created, modified, or deployed.`;
   }
   return `I completed ${succeeded.length} step(s), including ${mutations.length} change(s) to the workspace, but produced no closing summary. Review the work log for what changed.`;
+}
+
+/**
+ * Closing-summary repair (2026-11-29): when a run landed real changes
+ * but the model produced NO closing text, the run used to settle with
+ * the factual placeholder above — truthful, but useless to a user who
+ * asked for work and got a shrug (staging Journey 2, 2026-11-28: the
+ * site was fully built and the chat still closed with "produced no
+ * closing summary"). Make ONE forced, tool-free completion through
+ * the run's own model route chain, grounded in the run's tool log,
+ * so the user gets a real summary of what changed. Any failure —
+ * routes exhausted, deadline passed, empty reply — returns null and
+ * the caller keeps the honest placeholder. This path can improve the
+ * closing text; it can never invent one, and the reply still passes
+ * through the same content guards as any model closing text.
+ */
+async function attemptForcedClosingSummary(opts: {
+  cfg: AgentLoopConfig;
+  userMessage: string;
+  toolCallLog: AgentToolCallLogEntry[];
+  model: string | undefined;
+  startTime: number;
+  localProgress: ProgressEmitter;
+}): Promise<string | null> {
+  const succeeded = opts.toolCallLog.filter((t) => t.success);
+  if (!succeeded.some((t) => t.mutating)) return null;
+
+  const evidence = succeeded
+    .slice(0, 40)
+    .map((t) => {
+      const paths =
+        t.paths && t.paths.length > 0 ? ` [${t.paths.slice(0, 6).join(", ")}]` : "";
+      const summary = t.summary ? ` — ${t.summary.slice(0, 200)}` : "";
+      return `- ${t.toolId}${t.mutating ? " (changed the workspace)" : ""}${paths}${summary}`;
+    })
+    .join("\n");
+
+  const summaryMessages: LLMMessage[] = [
+    {
+      role: "user",
+      origin: "internal",
+      content: [
+        `The user asked: ${opts.userMessage}`,
+        "",
+        "You carried out the work with tools, but the run ended without a closing message. The completed steps were:",
+        evidence,
+        "",
+        "Write the closing summary for the user now, in plain language: what was built or changed, where it lives, and anything that did not work. Be specific and brief. Do not claim anything the steps above do not support, and do not paste file contents.",
+      ].join("\n"),
+    },
+  ];
+
+  try {
+    opts.localProgress.emit({
+      type: "status",
+      summary: "Writing the closing summary",
+    });
+    const response = await callLLMWithTools(opts.cfg.systemPrompt, summaryMessages, [], {
+      model: opts.model,
+      temperature: 0.3,
+      maxTokens: 1024,
+      toolChoice: "none",
+      evalMetadata: opts.cfg.evalMetadata,
+      deadlineMs: opts.startTime + opts.cfg.maxRuntimeMs,
+      signal: opts.cfg.signal,
+      allowLittPaidProviders: opts.cfg.allowLittPaidProviders,
+    });
+    const text = response.text?.trim();
+    return text ? text : null;
+  } catch {
+    return null;
+  }
 }
 
 
@@ -8743,11 +8835,31 @@ async function resumeAgentLoopV2Inner(
     cancelReason = `Max steps reached (${cfg.maxSteps})`;
   }
 
+  // Closing-summary repair: same contract as the initial loop — a
+  // resumed run that landed real changes but produced no closing text
+  // gets ONE forced summary completion before the factual placeholder
+  // is allowed to stand.
+  let forcedClosingSummary: string | null = null;
+  if (
+    !finalText &&
+    !cancelled &&
+    !(buildFixResult && !buildFixResult.allPassed) &&
+    toolCallLog.some((t) => t.success && t.mutating)
+  ) {
+    forcedClosingSummary = await attemptForcedClosingSummary({
+      cfg,
+      userMessage: resumeUserMessage,
+      toolCallLog,
+      model: lastServedModel ?? cfg.model,
+      startTime,
+      localProgress,
+    });
+  }
   const effectiveFinalText =
     finalText ||
     (buildFixResult && !buildFixResult.allPassed
       ? `The build checks did not all pass after ${buildFixResult.repairAttempts} repair attempts.`
-      : describeSilentOutcome(toolCallLog, cancelled, cancelReason));
+      : forcedClosingSummary ?? describeSilentOutcome(toolCallLog, cancelled, cancelReason));
 
   // Artifact-verified BUILD evidence on resume: the live loop files this
   // inside launch-flow's preview prep, which a resumed run never passes
