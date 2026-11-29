@@ -68,9 +68,9 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# Prompt transport: argv text is piped over SSH stdin into a PowerShell
-# temp file, then passed to `litt ask --prompt-file`. This removes the
-# cmd.exe ~8191-char remote-command cap entirely -- prompts may be
+# Prompt transport: the prompt is staged on the PC via scp at a
+# per-request path, then passed to `litt ask --prompt-file`. This removes
+# the cmd.exe ~8191-char remote-command cap entirely -- prompts may be
 # multiline, Unicode, or arbitrarily large (bounded only by sanity cap).
 # With no argv prompt and stdin not a TTY, stdin itself is the prompt.
 if [ "$SESSIONS_LIST" -eq 0 ] && [ ${#PROMPT_ARGS[@]} -eq 0 ] && [ ! -t 0 ]; then
@@ -209,6 +209,27 @@ SSH_OPTS=(
 )
 SSH_MAIN_OPTS=("${SSH_OPTS[@]}" -o ControlMaster=auto -o ControlPersist=60
     -o ServerAliveInterval=10 -o ServerAliveCountMax=2)
+# scp uses -P (uppercase) for port and has no -T; share the rest.
+SCP_OPTS=(
+    -i "$HOME/.ssh/litt_pc" -P 2222
+    -o BatchMode=yes -o ConnectTimeout=8
+    -o ControlPath="$MUX_SOCK" -o ControlMaster=auto -o ControlPersist=60
+)
+
+# Stage the prompt on the PC at a per-request path. scp (not ssh stdin)
+# is the transport: deterministic for any payload size and immune to
+# sshd stdin-forwarding stalls observed with large streams.
+PROMPT_PC_FILE="litt-prompt-$REQ_ID.txt"
+if [ "$SESSIONS_LIST" -eq 0 ]; then
+    PROMPT_TMP="$(mktemp)"
+    printf '%s' "$PROMPT_TEXT" > "$PROMPT_TMP"
+    if ! scp "${SCP_OPTS[@]}" "$PROMPT_TMP" "litbi@100.107.123.73:$PROMPT_PC_FILE"; then
+        rm -f "$PROMPT_TMP"
+        echo "litt-pc-ai: failed to stage prompt on PC" >&2
+        exit 1
+    fi
+    rm -f "$PROMPT_TMP"
+fi
 
 SCRIPT=$(cat <<'PS'
 $ErrorActionPreference = 'Stop'
@@ -231,26 +252,22 @@ try {
     $env:LITT_MAX_TOKENS = '512'
     $env:LITT_DIAG = '0'
     $env:NODE_COMPILE_CACHE = '__RUNTIME__\.node-compile-cache'
-    # Keep the served model resident between asks — Ollama's 5m default
-    # evicts it and the next request pays the full cold load again.
+    # Keep served model resident (Ollama 5m default would evict it).
     $env:OLLAMA_KEEP_ALIVE = '__KEEP_ALIVE__'
 __EXTRA_ENV__
     $AskArgs = @('ask')
 __ASK_FLAGS__
     if ('__SESS_LIST__' -eq '1') { $AskArgs = @('ask', '--sessions') }
-    # Orphan guard: mark THIS powershell PID; phone-side EXIT trap
-    # taskkills the tree only after verifying the PID is still powershell.
+    # Orphan mark: phone EXIT trap taskkills this PID only if still powershell.
     $markFile = Join-Path $env:TEMP '__TRACK_NAME__'
     Set-Content -Path $markFile -Value "$PID|__REQ_ID__|$(Get-Date -Format o)"
     $promptFile = $null
     try {
         if ('__SESS_LIST__' -ne '1') {
-            # Prompt arrives on SSH stdin (no cmdline size cap). Stage it
-            # as a UTF-8 temp file so `litt ask --prompt-file` reads
-            # multiline/Unicode/large payloads verbatim.
-            $promptFile = Join-Path $env:TEMP ('litt-prompt-' + [IO.Path]::GetRandomFileName() + '.txt')
-            $stdinText = [Console]::In.ReadToEnd()
-            [IO.File]::WriteAllText($promptFile, $stdinText, (New-Object Text.UTF8Encoding($false)))
+            # Prompt staged by the phone bridge via scp at a per-request
+            # path; --prompt-file reads it verbatim (any size/encoding).
+            $promptFile = Join-Path $HOME 'litt-prompt-__REQ_ID__.txt'
+            if (-not (Test-Path -LiteralPath $promptFile)) { throw "prompt file missing: $promptFile" }
             $AskArgs += '--prompt-file'
             $AskArgs += $promptFile
         }
@@ -277,12 +294,9 @@ catch {
 PS
 )
 
-# Per-lane model pins (POCKET_MODEL overrides all). Pins resolve through
-# pocket-runtime.sh so status/doctor and this bridge can never disagree.
-# AGENT must stay a verified 16k-capable, tool-compatible model: 8k
-# windows cannot hold the agent loop's system prompt + tool schemas +
-# evidence rounds (observed: empty responses, tool-call hallucination,
-# guaranteed context-overflow fallback). litt-hermes:16k is the pin.
+# Per-lane model pins via pocket-runtime.sh (POCKET_MODEL overrides all).
+# AGENT must stay 16k-capable + tool-compatible (8k windows overflow the
+# agent loop's system prompt + tool schemas); litt-hermes:16k is the pin.
 CHAT_MODEL="$(pocket_chat_model)"
 CODE_MODEL="$(pocket_code_model)"
 BUILD_MODEL="$(pocket_build_model)"
@@ -311,15 +325,13 @@ fi
 if [ "$STATS" -eq 1 ]; then
     EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_ASK_STATS_FILE = (Join-Path \$env:TEMP '__STATS_NAME__')"
 fi
-# Agent/auto/build runs need headroom the chat/code 512-token cap cannot
-# give: a truncated tool_call fence parses as garbage and burns rounds,
-# and verbose inspections/generation exceed the 120s default deadline.
+# Agent/auto/build need headroom beyond the chat/code 512-token cap.
 if [ "$MODE" = "agent" ] || [ -z "$MODE" ] || [ "$BUILD" -eq 1 ]; then
     EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_MAX_TOKENS = '2048'"
     EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_ASK_TIMEOUT_MS = '300000'"
 fi
 
-# Remote ask flags (leading position, before the prompt argv).
+# Remote ask flags.
 ASK_FLAGS=""
 if [ -n "$SESSION" ]; then
     ASK_FLAGS="$ASK_FLAGS"$'\n'"    \$AskArgs += '--session'; \$AskArgs += '$SESSION'"
@@ -340,8 +352,7 @@ SCRIPT=${SCRIPT/__TRACK_NAME__/$TRACK_NAME}
 SCRIPT=${SCRIPT//__STATS_NAME__/$STATS_NAME}
 SCRIPT=${SCRIPT//__REQ_ID__/$REQ_ID}
 
-# UTF-16LE base64 for powershell -EncodedCommand. iconv is ~30ms cheaper
-# than python3 startup on Android; keep python3 as the fallback.
+# UTF-16LE base64 for -EncodedCommand (iconv fast path, python3 fallback).
 if command -v iconv >/dev/null 2>&1; then
     ENCODED=$(printf '%s' "$SCRIPT" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
 else
@@ -354,10 +365,11 @@ if [ -z "$ENCODED" ]; then
     exit 1
 fi
 # cmd.exe caps the remote command line at ~8191 chars; the sshd-spawned
-# `powershell -EncodedCommand <b64>` line adds ~57 chars of prefix.
-# Fail loudly rather than letting Windows reject it mid-run.
+# `powershell -EncodedCommand <b64>` line adds ~57 chars of prefix. The
+# prompt no longer rides in this payload (it travels on stdin), so this
+# guard now only bounds script/env overhead — fail loudly regardless.
 if [ "${#ENCODED}" -gt 8100 ]; then
-    echo "litt-pc-ai: encoded payload too long (${#ENCODED} chars) — shorten the prompt or session name" >&2
+    echo "litt-pc-ai: encoded payload too long (${#ENCODED} chars)" >&2
     exit 1
 fi
 
@@ -411,7 +423,7 @@ if [ "$SESSIONS_LIST" -eq 0 ]; then
     fi
 fi
 
-printf '%s' "$PROMPT_TEXT" | ssh "${SSH_MAIN_OPTS[@]}" \
+ssh "${SSH_MAIN_OPTS[@]}" \
     litbi@100.107.123.73 \
     "powershell.exe -NoProfile -NonInteractive -EncodedCommand $ENCODED" &
 SSH_PID=$!
