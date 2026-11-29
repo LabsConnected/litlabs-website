@@ -24,7 +24,7 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
 BIN="$HOME/bin"
 CONF="$HOME/.config/pocket"
-SCRIPTS="litt-pc-ai pocket-ai pocket-ai-guard pocket-runtime.sh"
+SCRIPTS="litt-pc-ai pocket-ai pocket-ai-guard pocket-runtime.sh pocket-pc"
 
 for s in $SCRIPTS; do bash -n "$SRC/$s"; done
 

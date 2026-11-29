@@ -1,0 +1,306 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# pocket-pc — remote management for the Windows PC host.
+#
+# Installed to ~/bin by tools/pocket-os/install.sh. If your `pocket`
+# dispatcher routes `pc` subcommands here, `pocket pc <cmd>` works
+# unchanged (a leading literal "pc" argument is stripped defensively).
+#
+#   pocket-pc wake [--relay <ssh-target>] [--wait SEC]
+#       Send 802.3 magic packets (bounded), then verify by SSH probe.
+#       States reported: offline | waking | reachable | service-ready.
+#       NEVER reports success without connectivity evidence.
+#   pocket-pc status           compact live health snapshot (one ssh call)
+#   pocket-pc connect          interactive ssh shell to the PC
+#   pocket-pc desktop          remote-desktop guidance/launcher
+#   pocket-pc doctor           full PC-side verification checklist
+#   pocket-pc recover [what]   bounded service recovery (ollama|wsl|
+#                              tailscale|ssh|all — runs ON the PC)
+#   pocket-pc lock             lock the interactive workstation
+#   pocket-pc restart          reboot PC (requires --yes)
+#   pocket-pc sleep            S3 sleep (requires --yes)
+#   pocket-pc shutdown         power off (requires --yes)
+#
+# Config (~/.config/pocket/pc-target, KEY=VALUE, all optional):
+#   PC_SSH_HOST=litbi@100.107.123.73   PC_SSH_PORT=2222
+#   PC_SSH_KEY=~/.ssh/litt_pc          PC_MAC=98-28-A6-48-CB-BA
+#   PC_LAN_BROADCAST=192.168.0.255   PC_LAN_BROADCAST2=255.255.255.255
+#   PC_AGENT_PATH=C:/Users/litbi/LiTTTools/pocket-pc-agent.ps1
+#   WAKE_RELAY=host                    default ssh target for --relay wake
+#
+# Audit: every invocation appends one JSON line to
+#   ~/.local/state/pocket-pc/audit.log
+set -uo pipefail
+
+TH=/data/data/com.termux/files/home
+PC_AI_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pocket-runtime.sh"
+[ -f "$PC_AI_LIB" ] || PC_AI_LIB="$HOME/bin/pocket-runtime.sh"
+# shellcheck source=/dev/null
+[ -f "$PC_AI_LIB" ] && . "$PC_AI_LIB"
+
+CONF="$HOME/.config/pocket/pc-target"
+AUDIT_DIR="$HOME/.local/state/pocket-pc"
+AUDIT_LOG="$AUDIT_DIR/audit.log"
+
+# ---- defaults (overridable via $CONF or env) ----
+PC_SSH_HOST="${PC_SSH_HOST:-litbi@100.107.123.73}"
+PC_SSH_PORT="${PC_SSH_PORT:-2222}"
+PC_SSH_KEY="${PC_SSH_KEY:-$HOME/.ssh/litt_pc}"
+PC_MAC="${PC_MAC:-98-28-A6-48-CB-BA}"
+PC_LAN_BROADCAST="${PC_LAN_BROADCAST:-192.168.0.255}"
+PC_LAN_BROADCAST2="${PC_LAN_BROADCAST2:-255.255.255.255}"
+PC_AGENT_PATH="${PC_AGENT_PATH:-C:/Users/litbi/LiTTTools/pocket-pc-agent.ps1}"
+WAKE_RELAY="${WAKE_RELAY:-}"
+WAKE_TRIES="${WAKE_TRIES:-3}"
+WAKE_WAIT="${WAKE_WAIT:-150}"
+
+if [ -f "$CONF" ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in ''|\#*) continue;; esac
+    v="${v%$'\r'}"; v="${v%\"}"; v="${v#\"}"
+    case "$k" in
+      PC_SSH_HOST)        PC_SSH_HOST="$v" ;;
+      PC_SSH_PORT)        PC_SSH_PORT="$v" ;;
+      PC_SSH_KEY)         PC_SSH_KEY="$v" ;;
+      PC_MAC)             PC_MAC="$v" ;;
+      PC_LAN_BROADCAST)   PC_LAN_BROADCAST="$v" ;;
+      PC_LAN_BROADCAST2)  PC_LAN_BROADCAST2="$v" ;;
+      PC_AGENT_PATH)      PC_AGENT_PATH="$v" ;;
+      WAKE_RELAY)         WAKE_RELAY="$v" ;;
+      WAKE_TRIES)         WAKE_TRIES="$v" ;;
+      WAKE_WAIT)          WAKE_WAIT="$v" ;;
+    esac
+  done < "$CONF"
+fi
+
+# ---- audit (fire-and-forget, never blocks the command) ----
+audit() { # $1=cmd $2=result $3=detail
+  mkdir -p "$AUDIT_DIR" 2>/dev/null || return 0
+  python3 - "$1" "$2" "$3" >>"$AUDIT_LOG" 2>/dev/null <<'PY' &
+import json, sys, datetime
+print(json.dumps({"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                  "cmd": sys.argv[1], "result": sys.argv[2], "detail": sys.argv[3][:300]}))
+PY
+}
+
+usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; }
+
+# ---- ssh plumbing (multiplexed, same conventions as litt-pc-ai) ----
+MUX_SOCK="$HOME/.ssh/pocket-pc-mux"
+SSH_OPTS=( -T -i "$PC_SSH_KEY" -p "$PC_SSH_PORT"
+  -o BatchMode=yes -o ConnectTimeout=8
+  -o ControlPath="$MUX_SOCK"
+  -o ControlMaster=auto -o ControlPersist=120
+  -o ServerAliveInterval=10 -o ServerAliveCountMax=2 )
+
+pc_ssh() { ssh "${SSH_OPTS[@]}" "$PC_SSH_HOST" "$@"; }
+pc_ssh_quick() { # probe only — shorter timeout, no mux spawn
+  ssh -T -i "$PC_SSH_KEY" -p "$PC_SSH_PORT" -o BatchMode=yes \
+      -o ConnectTimeout=4 -o ControlPath=none "$PC_SSH_HOST" "echo ok" 2>/dev/null
+}
+pc_probe() { pc_ssh_quick >/dev/null 2>&1; }
+
+# Run the PC-side agent script; args are passed through powershell -File.
+pc_agent() {
+  local args=()
+  local a
+  for a in "$@"; do args+=("'$a'") ; done
+  pc_ssh "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"$PC_AGENT_PATH\" $args"
+}
+
+# ---- wake helpers ----
+wol_send_once() { # $1=target ip:port optional (default broadcast:9)
+  PC_MAC="$PC_MAC" PC_BCAST="$PC_LAN_BROADCAST" PC_BCAST2="$PC_LAN_BROADCAST2" \
+  PC_TARGET="${1:-}" python3 - <<'PY'
+import os, socket, sys
+mac = os.environ["PC_MAC"].replace("-", "").replace(":", "")
+if len(mac) != 12:
+    sys.stderr.write("bad MAC\n"); sys.exit(2)
+pkt = b"\xff" * 6 + bytes.fromhex(mac) * 16
+targets = []
+t = os.environ.get("PC_TARGET", "")
+if t:
+    host, _, port = t.partition(":")
+    targets.append((host, int(port or 9)))
+else:
+    for b in (os.environ["PC_BCAST"], os.environ["PC_BCAST2"]):
+        targets.append((b, 9))
+    targets.append(("255.255.255.255", 9))
+sent = 0
+for host, port in targets:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.sendto(pkt, (host, port))
+        s.close(); sent += 1
+    except OSError:
+        pass
+sys.exit(0 if sent else 1)
+PY
+}
+
+wol_send_burst() { # bounded: $1 = number of bursts
+  local i
+  for i in $(seq 1 "$1"); do
+    wol_send_once || true
+    # second copy to the LAN directed broadcast for picky NIC stacks
+    PC_TARGET="$PC_LAN_BROADCAST:9" wol_send_once || true
+    [ "$i" -lt "$1" ] && sleep 2
+  done
+}
+
+relay_wake() { # $1=ssh target — remote side runs the same python sender.
+  # The relay must sit on the PC's L2 segment; it sends to its own
+  # broadcast plus the global limited broadcast. Subnet-specific
+  # directed broadcasts are left to the relay's own config.
+  ssh -T -i "$PC_SSH_KEY" -p "${PC_SSH_PORT:-22}" -o BatchMode=yes \
+      -o ConnectTimeout=8 "$1" \
+      "python3 -c \"import socket; mac='$PC_MAC'.replace('-','').replace(':',''); pkt=b'\\xff'*6+bytes.fromhex(mac)*16; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1); s.sendto(pkt,('255.255.255.255',9)); s.sendto(pkt,('192.168.0.255',9)); s.sendto(pkt,('10.0.0.255',9))\"" \
+      2>/dev/null
+}
+
+pc_state() { # echoes: offline|waking|reachable|service-ready
+  if ! pc_probe; then echo offline; return; fi
+  # SSH answers but the agent health payload did not — host is up,
+  # services may still be starting (post-boot / post-wake).
+  local h
+  h=$(pc_agent health 2>/dev/null) || { echo waking; return; }
+  local oll ts
+  oll=$(printf '%s\n' "$h" | sed -n 's/^ollama.up=//p' | head -1)
+  ts=$(printf '%s\n'  "$h" | sed -n 's/^net.tailscale=//p' | head -1)
+  if [ "$oll" = "True" ] && [ "$ts" = "True" ]; then echo service-ready
+  else echo reachable; fi
+}
+
+wait_for_pc() { # $1=max seconds — prints final state
+  local deadline=$(( $(date +%s) + $1 )) state
+  while :; do
+    state=$(pc_state)
+    case "$state" in
+      service-ready|reachable|waking) echo "$state"; return 0 ;;
+    esac
+    [ "$(date +%s)" -ge "$deadline" ] && { echo "$state"; return 1; }
+    sleep 5
+  done
+}
+
+# ---------------- subcommands ----------------
+
+cmd_wake() {
+  local relay="" wait="$WAKE_WAIT"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --relay) relay="${2:?--relay needs an ssh target}"; shift 2 ;;
+      --wait)  wait="${2:?--wait needs seconds}"; shift 2 ;;
+      *) echo "wake: unknown arg $1" >&2; return 2 ;;
+    esac
+  done
+  [ -z "$relay" ] && relay="$WAKE_RELAY"
+
+  local st; st=$(pc_state)
+  case "$st" in
+    service-ready|reachable|waking)
+      echo "pc: already $st — no wake needed"; audit wake noop "$st"; return 0 ;;
+  esac
+
+  # offline — send bounded magic packets.
+  local sent_local=0 sent_relay=0 i
+  for i in $(seq 1 "$WAKE_TRIES"); do
+    if [ -n "$relay" ]; then
+      relay_wake "$relay" && sent_relay=$((sent_relay+1)) || true
+    else
+      wol_send_burst 1 && sent_local=$((sent_local+1)) || true
+    fi
+    # stop early if the PC answered between bursts
+    st=$(pc_state)
+    [ "$st" != "offline" ] && break
+    [ "$i" -lt "$WAKE_TRIES" ] && sleep 3
+  done
+
+  local how=""
+  [ "$sent_local" -gt 0 ] && how="LAN magic packet x$sent_local"
+  [ "$sent_relay" -gt 0 ] && how="${how:+$how + }relay $relay x$sent_relay"
+  [ -z "$how" ] && how="no packet accepted (check PC_MAC / relay reachability)"
+  echo "wake: sent $how — waiting up to ${wait}s for SSH evidence"
+
+  st=$(wait_for_pc "$wait")
+  case "$st" in
+    service-ready) echo "pc: WAKE CONFIRMED — service-ready (ssh+tailscale+ollama)"; audit wake ok service-ready; return 0 ;;
+    reachable)     echo "pc: WAKE CONFIRMED — reachable (ssh up; services still starting)"; audit wake ok reachable; return 0 ;;
+    waking)        echo "pc: WAKE CONFIRMED — ssh up, agent health not yet answering (still booting)"; audit wake ok waking; return 0 ;;
+    *)             echo "pc: WAKE UNCONFIRMED — still offline after ${wait}s ($st)"; audit wake fail "$st"; return 1 ;;
+  esac
+}
+
+cmd_status() {
+  local h; h=$(pc_agent health 2>/dev/null) || {
+    echo "pc: UNREACHABLE ($PC_SSH_HOST:$PC_SSH_PORT)"; audit status fail unreachable; return 1; }
+  printf '%s\n' "$h" | grep -v '^gpu=' || true
+  printf 'gpu=%s\n' "$(printf '%s\n' "$h" | sed -n 's/^gpu=//p')"
+  audit status ok snapshot; return 0
+}
+
+cmd_connect() {
+  exec ssh "${SSH_OPTS[@]}" "$PC_SSH_HOST"
+}
+
+cmd_desktop() {
+  local info; info=$(pc_agent desktop-info 2>/dev/null) || {
+    echo "pc: unreachable — cannot read desktop capability" >&2; return 1; }
+  local edition rdp rust tsip
+  edition=$(printf '%s' "$info" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("edition","?"))' 2>/dev/null)
+  rdp=$(printf '%s' "$info" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("rdpHost"))' 2>/dev/null)
+  rust=$(printf '%s' "$info" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("rustDesk") or "")' 2>/dev/null)
+  tsip=$(printf '%s' "$info" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("tailscaleIp") or "")' 2>/dev/null)
+  echo "edition: $edition   rdp-host: ${rdp:-unknown}   rustdesk: ${rust:-not installed}   ts: $tsip"
+  if [ "$rdp" = "True" ]; then
+    echo "RDP is enabled. Connect over Tailscale only:"
+    echo "  mstsc /v:$tsip"
+  elif [ -n "$rust" ]; then
+    echo "Windows Home — no RDP host. RustDesk $rust is installed:"
+    echo "  rustdesk --connect <rustdesk-id>   (relay)"
+    echo "  or enable RustDesk direct-IP and use:  rustdesk --connect $tsip"
+    echo "  Both stay inside Tailscale if you bind RustDesk to the tailnet."
+  else
+    echo "Windows Home — no RDP host and no RustDesk found."
+    echo "Options: install RustDesk/Chrome Remote Desktop, or upgrade edition."
+  fi
+  audit desktop info "$edition"; return 0
+}
+
+cmd_doctor() { pc_agent doctor; local rc=$?; audit doctor "$([ $rc -eq 0 ] && echo ok || echo fail)" checks; return $rc; }
+cmd_recover() { local what="${1:-all}"; pc_agent recover "$what"; local rc=$?; audit recover "$([ $rc -eq 0 ] && echo ok || echo fail)" "$what"; return $rc; }
+cmd_lock()    { pc_agent lock; local rc=$?; audit lock "$([ $rc -eq 0 ] && echo ok || echo fail)" -; return $rc; }
+
+cmd_power() { # $1=op — requires --yes anywhere in remaining args
+  local op="$1"; shift || true
+  local yes=0 a
+  for a in "$@"; do [ "$a" = "--yes" ] || [ "$a" = "-y" ] && yes=1; done
+  if [ "$yes" -ne 1 ]; then
+    echo "pocket-pc $op: REFUSED — pass --yes to confirm this disruptive action" >&2
+    audit "$op" refused 'missing --yes'; return 2
+  fi
+  # extra safety: sleep/restart/shutdown only via the agent's whitelisted op
+  pc_agent power "$op"
+  local rc=$?
+  audit "$op" "$([ $rc -eq 0 ] && echo ok || echo fail)" confirmed
+  return $rc
+}
+
+# ---- dispatch ----
+# tolerate `pocket pc <cmd>` if a shim forwards both words
+if [ "${1:-}" = "pc" ]; then shift; fi
+sub="${1:-}"; [ $# -gt 0 ] && shift || true
+case "$sub" in
+  wake)       cmd_wake "$@" ;;
+  status)     cmd_status ;;
+  connect|ssh) cmd_connect ;;
+  desktop|rdp) cmd_desktop ;;
+  doctor)     cmd_doctor ;;
+  recover)    cmd_recover "$@" ;;
+  lock)       cmd_lock ;;
+  restart|reboot) cmd_power restart "$@" ;;
+  sleep)      cmd_power sleep "$@" ;;
+  shutdown|poweroff) cmd_power shutdown "$@" ;;
+  help|-h|--help) usage ;;
+  *) echo "pocket-pc: unknown '$sub'" >&2; usage >&2; exit 2 ;;
+esac
