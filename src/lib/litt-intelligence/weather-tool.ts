@@ -39,9 +39,10 @@ export type WeatherToolResponse =
 
 export async function fetchWeatherForUser(
   ctx: UserContext,
-  options?: { type?: "current" | "hourly" | "daily" },
+  options?: { type?: "current" | "hourly" | "daily"; dayOffset?: number },
 ): Promise<WeatherToolResponse> {
   const type = options?.type ?? "current";
+  const dayOffset = options?.dayOffset ?? 0;
   const capability = type === "current" ? "weather.current" : type === "hourly" ? "weather.hourly" : "weather.daily";
 
   const perm = checkPermission(ctx, capability);
@@ -85,7 +86,16 @@ export async function fetchWeatherForUser(
       result = await getCurrentWeather(lat, lon);
     }
 
-    const formatted = formatWeatherResult(result, ctx, locationName);
+    const formatted = formatWeatherResult(result, ctx, locationName, type, dayOffset);
+
+    // The audit summary must describe the day the user asked about,
+    // not the provider's synthetic "current" carrier for daily/hourly.
+    const summaryDay =
+      type === "daily" && result.daily && result.daily.length > 0
+        ? result.daily[
+            Math.min(Math.max(dayOffset, 0), result.daily.length - 1)
+          ]
+        : null;
 
     await recordToolCall(ctx.userId, {
       capabilityId: capability,
@@ -94,8 +104,10 @@ export async function fetchWeatherForUser(
       success: true,
       inputSummary: { lat, lon, locationName },
       outputSummary: {
-        tempC: result.current.temperature,
-        weatherCode: result.current.weatherCode,
+        tempC: summaryDay ? summaryDay.tempMax : result.current.temperature,
+        weatherCode: summaryDay
+          ? summaryDay.weatherCode
+          : result.current.weatherCode,
       },
     });
 
@@ -114,11 +126,87 @@ export async function fetchWeatherForUser(
   }
 }
 
-function formatWeatherResult(
+function formatDayLabel(dateStr: string): string {
+  // Open-Meteo daily dates are YYYY-MM-DD in the location's timezone;
+  // anchor at noon so the label never shifts a day in US timezones.
+  const d = new Date(`${dateStr}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function formatDailyForecast(
+  result: WeatherResult,
+  ctx: UserContext,
+  locationName: string,
+  dayOffset: number,
+): string {
+  const days = result.daily!;
+  const idx = Math.min(Math.max(dayOffset, 0), days.length - 1);
+  const day = days[idx];
+  const label =
+    idx === 0 ? "Today" : idx === 1 ? "Tomorrow" : formatDayLabel(day.date);
+
+  let text = `Weather forecast for ${locationName} — ${label} (${formatDayLabel(day.date)}):\n`;
+  text += `${describeWeatherCode(day.weatherCode)}, high ${formatTemperature(ctx, day.tempMax)} / low ${formatTemperature(ctx, day.tempMin)}\n`;
+  text += `Rain chance: ${day.precipitationProbabilityMax}%, wind up to ${day.windSpeedMax} km/h`;
+
+  if (idx !== 0) {
+    const today = days[0];
+    text += `\nFor reference, today: ${describeWeatherCode(today.weatherCode)}, ${formatTemperature(ctx, today.tempMax)} / ${formatTemperature(ctx, today.tempMin)}`;
+  }
+
+  return text;
+}
+
+function formatHourlyForecast(
   result: WeatherResult,
   ctx: UserContext,
   locationName: string,
 ): string {
+  const hours = result.hourly!;
+  const first = hours[0];
+  const firstTime = new Date(first.time).toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
+  let text = `Hourly forecast for ${locationName}:\n`;
+  text += `Around ${firstTime}: ${describeWeatherCode(first.weatherCode)}, ${formatTemperature(ctx, first.temperature)}, wind ${first.windSpeed} km/h`;
+
+  const nextRain = hours.find((h) => h.precipitationProbability >= 50);
+  if (nextRain) {
+    const rainTime = new Date(nextRain.time).toLocaleTimeString("en-US", {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    text += `\nRain likely around ${rainTime} (${nextRain.precipitationProbability}% chance).`;
+  }
+
+  return text;
+}
+
+function formatWeatherResult(
+  result: WeatherResult,
+  ctx: UserContext,
+  locationName: string,
+  type: "current" | "hourly" | "daily" = "current",
+  dayOffset = 0,
+): string {
+  // Daily and hourly answers are built ONLY from the forecast entries
+  // the user asked about. The provider's synthetic "current" carrier
+  // for those types (today's max relabeled, humidity hardcoded 0) must
+  // never be presented as current conditions.
+  if (type === "daily" && result.daily && result.daily.length > 0) {
+    return formatDailyForecast(result, ctx, locationName, dayOffset);
+  }
+  if (type === "hourly" && result.hourly && result.hourly.length > 0) {
+    return formatHourlyForecast(result, ctx, locationName);
+  }
+
   const c = result.current;
   const desc = describeWeatherCode(c.weatherCode);
   const temp = formatTemperature(ctx, c.temperature);
@@ -127,28 +215,6 @@ function formatWeatherResult(
   let text = `Weather for ${locationName}:\n`;
   text += `${desc}, ${temp} (feels like ${feels})\n`;
   text += `Humidity: ${c.humidity}%, Wind: ${c.windSpeed} km/h`;
-
-  if (result.hourly && result.hourly.length > 0) {
-    const nextRain = result.hourly.find(
-      (h) => h.precipitationProbability >= 50,
-    );
-    if (nextRain) {
-      const rainTime = new Date(nextRain.time).toLocaleTimeString("en-US", {
-        hour: "numeric",
-        minute: "2-digit",
-      });
-      text += `\nRain likely around ${rainTime} (${nextRain.precipitationProbability}% chance).`;
-    }
-  }
-
-  if (result.daily && result.daily.length > 0) {
-    const today = result.daily[0];
-    const todayDesc = describeWeatherCode(today.weatherCode);
-    text += `\nToday: ${todayDesc}, ${formatTemperature(ctx, today.tempMax)} / ${formatTemperature(ctx, today.tempMin)}`;
-    if (today.precipitationProbabilityMax > 30) {
-      text += `, ${today.precipitationProbabilityMax}% rain`;
-    }
-  }
 
   return text;
 }
