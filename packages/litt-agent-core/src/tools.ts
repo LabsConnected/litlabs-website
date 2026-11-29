@@ -34,6 +34,7 @@ import {
   runTest,
   runBuild,
   runCommand,
+  projectStatus,
 } from "./project.js";
 
 // ─── Tool Definitions ─────────────────────────────────────────────
@@ -232,7 +233,16 @@ const MUTATING_META: ToolMetadata = {
 };
 
 const statusHandler: ToolHandler = async (ctx) => {
-  const { projectStatus } = await import("./project.js");
+  // Static import (matching every sibling function from "./project.js"
+  // above) — NOT a dynamic import. A dynamic import of a local module
+  // here gets split by litt-cli's esbuild bundle into its own chunk file
+  // that only re-exports `default` (the raw CJS module.exports object),
+  // not individual named bindings. Destructuring `projectStatus` off that
+  // namespace silently resolved to undefined in the shipped bundle —
+  // "Tool execution error: projectStatus is not a function" on every
+  // real `project.status` call — while every statically-imported sibling
+  // function kept working, because static imports don't hit that
+  // chunk-splitting path at all.
   const status = await projectStatus(ctx.shell, ctx.cwd);
   if (!status.isGitRepo) {
     return {
