@@ -28,6 +28,13 @@
 # daemons; heavy work runs under the litt-heavy mutex.
 set -uo pipefail
 
+# Supervisor revive (2026-11-28): one flock probe when healthy; respawns
+# the litt-svc watchdog if Android killed the service group. Covers
+# non-interactive entry (ssh/cron/job-scheduler) where .bashrc never runs.
+_SVC=/data/data/com.termux/files/home/bin/litt-svc
+[ -x "$_SVC" ] && "$_SVC" ensure >/dev/null 2>&1 || true
+unset _SVC
+
 TH=/data/data/com.termux/files/home
 PREFIX=/data/data/com.termux/files/usr
 BIN=$TH/bin

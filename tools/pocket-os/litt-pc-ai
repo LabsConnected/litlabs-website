@@ -22,6 +22,13 @@
 #   agent — controlled project tool execution (gateway policy + approval)
 set -eo pipefail
 
+# Supervisor revive (2026-11-28): one flock probe when healthy; respawns
+# the litt-svc watchdog if Android killed the service group. Covers
+# non-interactive entry (ssh/cron/job-scheduler) where .bashrc never runs.
+_SVC=/data/data/com.termux/files/home/bin/litt-svc
+[ -x "$_SVC" ] && "$_SVC" ensure >/dev/null 2>&1 || true
+unset _SVC
+
 # Shared runtime/model-pin resolution — installed beside this script by
 # tools/pocket-os/install.sh. Fail loudly when absent: guessing a runtime
 # root is worse than refusing to run.
