@@ -22,6 +22,7 @@ export const SAAS_TECH_PACK: TopicPack = {
     ],
   },
   themeDefaults: { theme: "dark", accentHue: 230 },
+  design: { navPattern: "floating-glass", visualDirection: "modern-minimal" },
   hero: {
     imageSubjects: [
       "software dashboard on laptop screen",

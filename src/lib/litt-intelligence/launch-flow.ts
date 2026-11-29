@@ -1256,15 +1256,19 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
       // reachable. A server-ready response is not a visual pass: the real
       // browser capture also runs the style probe and the visual judge.
       //
-      // The static lane has no browser-inspection path (requiredStagesFor
-      // drops inspect/critique there): verification is the served static
-      // preview plus read-back evidence, already recorded on the session.
+      // Design Intelligence Tranche 1: the static lane now attempts the
+      // same inspection — a preview URL was just recorded, and the
+      // multi-viewport capturer works on any served URL. The required
+      // stage set is unchanged (requiredStagesFor still drops
+      // inspect/critique for static workspaces, so an unavailable
+      // capture can never fail a static launch — see the isStaticLane
+      // guard on the failure branch below); when the capture DOES run,
+      // its verdict and overflow evidence drive the same bounded
+      // repair loop as any other lane.
       const isStaticLane = qualitySession.state.isStaticWorkspace === true;
       const maxVisualRepairAttempts = 2;
       let visualRepairAttempts = 0;
-      let inspection: InspectionResult = isStaticLane
-        ? { ran: false, needsRedesign: false, fixes: [], reason: qualitySession.inspectionNote ?? "Static workspace: no visual-inspection path." }
-        : await runQualityInspection(qualitySession);
+      let inspection: InspectionResult = await runQualityInspection(qualitySession);
       while (inspection.needsRedesign && visualRepairAttempts < maxVisualRepairAttempts) {
         visualRepairAttempts++;
         progress.emit({

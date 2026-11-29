@@ -52,8 +52,10 @@ import {
 } from "./quality-loop";
 import {
   defaultScreenshotCapturer,
+  defaultViewportScreenshotCapturer,
   runVisualJudge,
   type JudgeOutcome,
+  type ViewportScreenshotCapturer,
 } from "./visual-judge";
 import { buildPreviewProxyUrl } from "@/lib/terminal-internal-client";
 import { verifyProductionUrl } from "./deploy";
@@ -1301,6 +1303,8 @@ export async function runQualityInspection(
       prompt: string,
       imageDataUrl: string,
     ) => Promise<{ text: string; model: string }>;
+    /** Injectable for tests. Defaults to the real multi-viewport capturer. */
+    captureViewports?: ViewportScreenshotCapturer;
   },
 ): Promise<InspectionResult> {
   if (session.inspectionRan) {
@@ -1325,6 +1329,7 @@ export async function runQualityInspection(
     outcome = await runVisualJudge({
       screenshot: null,
       capture: defaultScreenshotCapturer,
+      captureViewports: opts?.captureViewports ?? defaultViewportScreenshotCapturer,
       context: {
         userRequest: session.userRequest,
         brief: sessionBrief(session),
@@ -1373,6 +1378,30 @@ export async function runQualityInspection(
   const card = outcome.scorecard;
   const verdict = outcome.verdict;
 
+  // Multi-viewport overflow (Tranche 1): horizontal overflow at any
+  // judged viewport is a machine-proven layout defect, independent of
+  // the scorecard — it joins the fix list and can force a design pass
+  // even when the judge's score passes.
+  const overflowViewports = outcome.viewportOverflow ?? [];
+  const overflowFixes = overflowViewports.map(
+    (name) =>
+      `Fix horizontal overflow at the ${name} viewport: the page is wider than the screen there, forcing sideways scrolling. ` +
+      `Stack or shrink the overflowing elements and keep every section inside the viewport width.`,
+  );
+  if (overflowViewports.length > 0) {
+    fileObservation(session, "inspect", {
+      summary: `Viewport check: horizontal overflow detected at ${overflowViewports.join(", ")} — the page scrolls sideways at those widths.`,
+      artifacts: [url],
+      by: "system",
+      detail: {
+        via: "viewport-overflow",
+        passed: false,
+        viewports: outcome.viewports,
+        reason: `Horizontal overflow at: ${overflowViewports.join(", ")}`,
+      },
+    });
+  }
+
   fileObservation(session, "inspect", {
     summary: `Screenshot of the running preview captured for review: ${url}`,
     artifacts: [url],
@@ -1383,6 +1412,7 @@ export async function runQualityInspection(
       consoleClean: outcome.consoleClean === true,
       passed: outcome.browserInspected === true && outcome.styleHealthy === true && outcome.consoleClean === true,
       styleProbe: outcome.styleProbe,
+      viewports: outcome.viewports,
     },
   });
   fileObservation(session, "critique", {
@@ -1406,7 +1436,7 @@ export async function runQualityInspection(
       return remember({
         ran: true,
         needsRedesign: true,
-        fixes: card.prioritizedFixes,
+        fixes: [...overflowFixes, ...card.prioritizedFixes],
         reason: verdict.reason,
         score: card.overall,
       });
@@ -1421,8 +1451,39 @@ export async function runQualityInspection(
     return remember({
       ran: true,
       needsRedesign: false,
-      fixes: card.prioritizedFixes,
+      fixes: [...overflowFixes, ...card.prioritizedFixes],
       reason: `${verdict.reason} (automatic design passes exhausted)`,
+      score: card.overall,
+    });
+  }
+
+  if (overflowFixes.length > 0) {
+    // Scorecard passed, but the page physically overflows at a
+    // judged viewport — that is a defect, not a taste call, so it
+    // earns the same bounded design pass a low score would.
+    session.critiqueFailed = true;
+    if (session.state.designPasses < MAX_DESIGN_PASSES) {
+      session.state.designPasses += 1;
+      return remember({
+        ran: true,
+        needsRedesign: true,
+        fixes: overflowFixes,
+        reason: `Horizontal overflow at ${overflowViewports.join(", ")} — the page must fit every judged viewport without sideways scrolling.`,
+        score: card.overall,
+      });
+    }
+    fileObservation(session, "fix", {
+      summary:
+        `Horizontal overflow at ${overflowViewports.join(", ")} stands after ${MAX_DESIGN_PASSES} automatic design passes; ` +
+        `shipping with known layout debt.`,
+      artifacts: [url],
+      by: "system",
+    });
+    return remember({
+      ran: true,
+      needsRedesign: false,
+      fixes: overflowFixes,
+      reason: `Horizontal overflow at ${overflowViewports.join(", ")} (automatic design passes exhausted)`,
       score: card.overall,
     });
   }
