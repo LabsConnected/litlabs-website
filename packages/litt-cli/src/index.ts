@@ -145,6 +145,7 @@ const COMMANDS: Record<string, CommandHandler> = {
   logout: lazy(() => import("./commands/logout.js"), "logoutCommand"),
   whoami: lazy(() => import("./commands/whoami.js"), "whoamiCommand"),
   workspace: lazy(() => import("./commands/workspace.js"), "workspaceCommand"),
+  "workspace-hygiene": lazy(() => import("./commands/workspace-hygiene.js"), "workspaceHygieneCommand"),
   // Production operator commands
   "production-doctor": lazy(() => import("./commands/production-doctor.js"), "productionDoctorCommand"),
   "production-finish": lazy(() => import("./commands/production-finish.js"), "productionFinishCommand"),
@@ -224,7 +225,7 @@ const LAZY_COMMANDS = new Set(["cockpit", "shell", "tui"]);
  * features remain auth-gated at the provider level (resolveModelProvider
  * and awaitRemoteReady enforce this at call time, not at the gate).
  */
-const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "mission"]);
+const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "workspace-hygiene", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "mission"]);
 
 /**
  * LITT_LOCAL_ONLY=1 or LITT_LOCAL_MODE=1 lets the cockpit launch
@@ -849,6 +850,7 @@ Commands:
   logout     Sign out and clear local credentials
   whoami     Show the current authenticated identity
   workspace  List, select, or show your remote workspace
+  workspace-hygiene  Safe archival of untracked top-level entries (never deletes)
   doctor     Check system health (Node, Git, pnpm, network, auth)
   version    Show CLI version
   status     Show project + git status (via @litt/agent-core)
