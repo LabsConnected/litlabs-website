@@ -101,10 +101,15 @@ pc_probe() { pc_ssh_quick >/dev/null 2>&1; }
 
 # Run the PC-side agent script; args are passed through powershell -File.
 pc_agent() {
-  local args=()
-  local a
-  for a in "$@"; do args+=("'$a'") ; done
-  pc_ssh "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"$PC_AGENT_PATH\" $args"
+  # Remote default shell is cmd.exe — it does NOT strip single quotes, so
+  # the payload is a powershell -Command that invokes the agent script.
+  # POCKET_ROOT is set explicitly to THIS side's resolved runtime
+  # (env > runtime-root file > default) so doctor/health can never certify
+  # a different tree than litt-pc-ai actually runs — same rule as
+  # pocket-runtime.sh. Output is CR-stripped for clean parsing.
+  local rt; rt="$(pocket_runtime_root 2>/dev/null || printf '%s' 'C:\LiTT\pocket-rc')"
+  local args="$*"
+  pc_ssh "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"\$env:POCKET_ROOT='$rt'; & '$PC_AGENT_PATH' $args\"" | tr -d '\r'
 }
 
 # ---- wake helpers ----
