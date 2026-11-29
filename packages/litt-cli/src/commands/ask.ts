@@ -39,6 +39,9 @@ import type { RuntimeSession } from "../lib/runtime-session.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
 import { getTerminalUrl } from "../lib/auth/auth-config.js";
 import { ApprovalBridge } from "../ink/approval-bridge.js";
+import { getGitState } from "../lib/git-state.js";
+import { porcelainPaths, computeMissionDelta } from "../lib/mission-delta.js";
+import { toolLabel } from "../lib/tool-labels.js";
 import * as readline from "node:readline/promises";
 
 const EXACT_ANSWER_RE = /^\s*(?:reply|respond|answer|say)\s+(?:with\s+)?exactly(?:\s*:\s*|\s+)(.+?)\s*$/i;
@@ -243,6 +246,13 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       else process.stdout.write(text);
     };
 
+    // Mission delta baseline — captured BEFORE the loop runs, same
+    // pattern the TUI's mission tracking uses (controller.ts), so the
+    // terminal receipt can truthfully say "files changed: none" instead
+    // of silently omitting the fact when nothing changed, or attributing
+    // pre-existing dirty files to this ask.
+    const missionBaselineFiles = porcelainPaths(getGitState(projectRoot).porcelain);
+
     const result = await runAgentLoop(question, {
       model,
       tools,
@@ -301,7 +311,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
             output.event("tool.requested", { toolId, toolCallId: event.toolCallId });
             return;
           }
-          console.log(`\n${c.blue}○${c.reset} Tool call: ${c.bold}${toolId}${c.reset}`);
+          // The same plain-language phrasing the TUI's tool-progress
+          // panel uses (tool-labels.ts) — "Checking git status" rather
+          // than the raw "project.status" — with the raw toolId kept
+          // alongside so scripts/tests that grep for it still find it.
+          console.log(`\n${c.blue}○${c.reset} ${c.bold}${toolLabel(toolId)}${c.reset} ${c.dim}(${toolId})${c.reset}`);
         } else if (event.subtype === "agent_tool_result") {
           const data = event.data as {
             toolId?: string;
@@ -324,6 +338,15 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
 
+    // Terminal failure/completion receipt must be truthful about what
+    // actually changed on disk — not silent about it. Pre-existing dirty
+    // files are never attributed to this ask (computeMissionDelta), and
+    // "files changed: none" is said explicitly rather than omitted.
+    const missionDelta = computeMissionDelta(
+      missionBaselineFiles,
+      porcelainPaths(getGitState(projectRoot).porcelain),
+    );
+
     const exitCode = interrupted || result.termination === "cancelled" ? 130 : result.termination === "complete" ? 0 : 1;
     if (output.structured) {
       return output.finish(exitCode, interrupted ? "cancelled" : result.termination, {
@@ -337,6 +360,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           toolId, toolCallId, durationMs, status: tool.status, success: tool.success, message: tool.message,
           exitCode: typeof tool.data?.exitCode === "number" ? tool.data.exitCode : undefined,
         })),
+        filesChanged: missionDelta.changed,
       });
     }
 
@@ -355,6 +379,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     if (model.activeModel) {
       console.log(`${c.dim}Served by: ${providerLabel(model.providerId)} | Model: ${model.activeModel}${c.reset}`);
     }
+    console.log(
+      missionDelta.changed.length === 0
+        ? `${c.dim}Files changed: none${c.reset}`
+        : `${c.dim}Files changed: ${missionDelta.changed.length} (${missionDelta.changed.join(", ")})${c.reset}`,
+    );
 
     if (result.termination === "max_rounds") {
       warn("Stopped at max rounds — agent may not have finished.");
