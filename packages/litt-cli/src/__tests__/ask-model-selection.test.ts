@@ -3,7 +3,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROVIDERS } from "@litt/models";
-import { runAgentLoop } from "@litt/agent-core";
+import {
+  runAgentLoop,
+  createShellExecutor,
+  RuntimeStore,
+  CommandExecutor,
+  ExecutionGateway,
+  type ToolRegistry,
+} from "@litt/agent-core";
 import { askCommand, isExactAnswerPrompt } from "../commands/ask.js";
 import { resetLocalLaneCache } from "../lib/local-lane.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
@@ -24,7 +31,28 @@ vi.mock("@litt/agent-core", async (original) => ({
 }));
 
 let fetchMock: ReturnType<typeof vi.fn>;
-const session = { installSigintHandler: () => {}, getMode: () => "act" as const } as unknown as RuntimeSession;
+// A minimal fake RuntimeSession, built from the SAME real primitives the
+// real session wires together — mirrors the contract ask.ts now actually
+// depends on (getStore/getShell/createGateway), not the old "just enough
+// to satisfy getMode()" fake that let the second-execution-host bug hide.
+const fakeShell = createShellExecutor(process.cwd());
+const fakeStore = new RuntimeStore();
+const fakeExecutor = new CommandExecutor(fakeShell, fakeStore);
+const session = {
+  installSigintHandler: () => {},
+  getMode: () => "act" as const,
+  getStore: () => fakeStore,
+  getShell: () => fakeShell,
+  createGateway: (tools: ToolRegistry, onApprovalRequired: ConstructorParameters<typeof ExecutionGateway>[0]["onApprovalRequired"]) =>
+    new ExecutionGateway({
+      tools,
+      shell: fakeShell,
+      executor: fakeExecutor,
+      store: fakeStore,
+      projectId: process.cwd(),
+      onApprovalRequired,
+    }),
+} as unknown as RuntimeSession;
 
 beforeEach(() => {
   for (const provider of PROVIDERS) {

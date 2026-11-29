@@ -17,10 +17,6 @@
 import {
   runAgentLoop,
   ToolRegistry,
-  createShellExecutor,
-  CommandExecutor,
-  RuntimeStore,
-  ExecutionGateway,
   type RuntimeEvent,
   type StreamChunk,
 } from "@litt/agent-core";
@@ -127,9 +123,13 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     closeApprovalPrompt = driveApprovalBridgeFromTty(approvalBridge);
   }
 
-  const store = new RuntimeStore();
-  const shell = createShellExecutor(projectRoot);
-  const executor = new CommandExecutor(shell, store);
+  // The session's own store/shell/executor — the ONE canonical runtime
+  // host for this process. ask() used to build a second, disconnected
+  // store/shell/executor/gateway here, which meant a `litt ask` running
+  // inside an existing session (e.g. a future TUI /ask) shared none of
+  // that session's cancellation, mission persistence, or event bus.
+  const store = sess.getStore();
+  const shell = sess.getShell();
   // Exact-answer prompts need no repository evidence. Keeping tools enabled
   // lets weak local models invoke expensive checks for a prompt that cannot
   // use their results (observed: `Reply with exactly...` -> project.check).
@@ -138,14 +138,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     directAnswerOnly ? {} : BROWSER_TOOL_ENTRIES,
     { includeDefaults: !directAnswerOnly },
   );
-  const gateway = new ExecutionGateway({
-    tools,
-    shell,
-    executor,
-    store,
-    projectId: projectRoot,
-    onApprovalRequired: (request, risk) => approvalBridge.request(request, risk),
-  });
+  // ask's own ToolRegistry (exact-answer scoping) and its own TTY-driven
+  // ApprovalBridge both need a gateway built for THIS call — createGateway
+  // still shares the session's shell/executor/store rather than forking a
+  // second host for them.
+  const gateway = sess.createGateway(tools, (request, risk) => approvalBridge.request(request, risk));
 
   let inFlightModel: { cancel?: () => void } | null = null;
   const abort = new AbortController();
