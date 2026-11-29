@@ -141,3 +141,53 @@ GO/NO-GO: **CONDITIONAL GO** for software path — implementation complete
 and locally verified; physical qualification (sleep/wake, reboot,
 locked-desktop, RustDesk) is blocked on explicit approval per the task's
 own gate.
+
+---
+
+## Qualification addendum (2026-11-28, commit f8cc0e21 verified)
+
+### Authorization enforcement audit
+
+- Client (`pocket-pc`): `restart|sleep|shutdown` refuse without `--yes`
+  (exit 2, audited as `refused`). No other mutating path exists client-side.
+- Server (`pocket-pc-agent.ps1`): `power` accepts only the literal ops
+  `sleep|restart|shutdown`; `recover` only named targets; no shell
+  interpolation of remote input (args are single-quoted literals).
+- Transport auth: sshd:2222 `PasswordAuthentication no`, pubkey only;
+  `Match Group administrators` uses `administrators_authorized_keys`.
+- FINDING (not changed): sshd binds 0.0.0.0:2222, and several legacy
+  firewall rules (`SSH 2222`, `OpenSSH Server`, `sshd` Public) allow
+  remote=Any. A correctly scoped rule (`OpenSSH 2222` -> 100.64.0.0/10)
+  already exists. Effective exposure = LAN + tailnet, pubkey-gated.
+  Recommended tightening: disable the Any-remote 2222 rules or add a
+  block for non-CGNAT sources — DEFERRED pending user approval because
+  it could break unknown LAN workflows.
+
+### S4U pre-logon proof (measured)
+
+Probe task `PocketOS-S4U-Probe` ran `ollama serve` as litbi/S4U:
+- Process SessionId=0 (non-interactive), listened on 127.0.0.1:11499,
+  v0.40.13, GPU discovery ran, model store resolved to user profile.
+- Probe removed afterwards; `:11434` production Ollama untouched.
+- Caveat: serve-start verified; actual pre-logon inference (model load,
+  CUDA/Vulkan in session 0) verified only at real cold boot.
+- GPU note (pre-existing, unrelated to S4U): GTX 1050 (cc 6.1) is below
+  Ollama''s compiled CUDA arch floor (7.5); current model already runs
+  23%/77% CPU/GPU via the existing path — unchanged by this work.
+
+### Wake path verification
+
+- Magic packet: 102 bytes (6xFF + MAC*16), MAC 98-28-A6-48-CB-BA matches
+  `Ethernet 2`; broadcast sends to 192.168.0.255 + 255.255.255.255 OK.
+- Adapter: `Ethernet 2` Up @1Gbps; Realtek + Intel AC9560 both in
+  `wake_programmable`; NICs arm at sleep entry (currently only HID armed
+  while awake — expected).
+- S3 supported; S5 NIC-armed but BIOS setting unverified.
+
+### Physical recovery method
+
+- S3 sleep: press power button (HID wake armed) or WoL magic packet.
+- S5/shutdown: press power button once (standard ACPI power-on).
+- Boot failure: Acer OneDrive Rescue via F12/F10 at POST — requires
+  recovery USB (not confirmed present; create one before relying on it).
+- Worst case: PSU off/on; CMOS default-clear not expected to be needed.
