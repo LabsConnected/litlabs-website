@@ -77,7 +77,7 @@ export interface StartupStatus {
  * endpoint counts as proof of a live Ollama route; a bare "built-in"
  * source must not alone turn into "Provider: Ollama".
  */
-function resolveEffectiveProvider(
+export function resolveEffectiveProvider(
   execution: string,
   model: string,
   source: ModelDefaultSource,
