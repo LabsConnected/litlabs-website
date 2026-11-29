@@ -22,6 +22,17 @@
   already covers): (1) Termux acceptance run and reported, (2) a human
   decision on the 13 unreconciled flagged files, (3) whoever owns the
   merge decision choosing whether the branch needs pushing/a PR first.
+- **Outgoing commit history — scanned clean.** Ran the same
+  content-based secret scan (ten patterns, see "Secret-signature
+  reconciliation" below) against every file this branch's 36 changed
+  files actually contain at HEAD (`git show HEAD:<path>` for each,
+  not the working tree) — **0 flagged**. Also checked every changed
+  filename for credential-shaped names (`.env`, `credential`, `secret`,
+  `.pem`, `.key`, `id_rsa`) — none. The `.devin/tmp-ss.json` JWT finding
+  below is in CANONICAL's untracked working tree, not in any commit on
+  this branch or anywhere in this branch's git history — pushing this
+  branch does not push that file; it was never tracked or committed
+  anywhere.
 
 ## Durable checkpoint
 
@@ -318,17 +329,46 @@ unmatched content, like a cookie value sitting next to a flagged JWT,
 can be sensitive even when it doesn't match a listed pattern itself.)
 
 This exactly matches the "one JWT-shaped diagnostic" the original
-handoff's own note called out by name among its 14. The other 13 —
+handoff's own note called out by name among its 14. **The other 13 —
 described there only as "assigned-secret patterns" and
-"provider-token patterns," never as a persisted filename list — could
-not be independently confirmed resolved or missed: no file anywhere in
-canonical records what those 14 filenames were. The most likely
-explanation is that those 13 files no longer exist among the current
-73 (removed or resolved by other agents' work in the ~2 days since
-that scan ran) — this continuation's broadened content scan would have
-caught them if they still existed in their original form and still
-matched any of the ten patterns tried. That is an inference, not a
-confirmed fact; flagging it as such rather than closing it out.
+"provider-token patterns," never as a persisted filename list — remain
+UNRECONCILED, not resolved.** No file anywhere in canonical records
+what those 14 filenames were, so there is no list to check off against
+the current 73. This continuation's content scan (ten patterns, all
+634 files) did not find 13 additional matches among what's here NOW —
+that is evidence those specific 13 are not present in their original
+form today, not evidence they were ever remediated, reviewed, or
+accounted for. Treat as an open item, not a closed one, until someone
+who can see the original 14 filenames (or the tool/process that
+produced that count) confirms otherwise.
+
+### `.devin/tmp-ss.json` — investigated, both tokens confirmed expired
+
+Decoded ONLY the JWTs' base64url payload claims (JWTs are signed, not
+encrypted — this requires no key and exposes no more than the issuer
+already would on verification). Never printed the raw token, its
+signature, or the full payload JSON — only the specific claims below:
+
+- **Issuer**: `https://eternal-chow-60.clerk.accounts.dev` (a Clerk
+  instance's own backend hostname — this format is used by both dev
+  and production Clerk instances; the hostname alone does not confirm
+  which).
+- **Both tokens**: `iat` 2026-11-27T01:04:09Z, `exp`
+  2026-11-27T01:05:09Z — a 60-second lifetime, standard for Clerk's
+  short-lived session access tokens (not a long-lived API key or
+  refresh token).
+- **Checked against the current time (2026-11-29T21:24Z): both are
+  EXPIRED, by just under 3 days.** Clerk verifies `exp` server-side on
+  every request — an expired access token cannot authenticate.
+- Each payload carries a `sid` (session id) claim. The access token
+  itself is dead, but if the underlying SESSION is still active,
+  revoking it (via the Clerk dashboard, by session id) would be the
+  remaining precaution — **not done here**: I have no Clerk admin API
+  access in this session, and whose account/session this is isn't
+  something I can determine or should decide to revoke unilaterally.
+  **Recommend**: whoever owns the Clerk dashboard for this
+  project looks up and revokes the session behind this `sid` as a
+  precaution, even though the exposed access token is already unusable.
 
 **Recommendation for whoever reviews `.devin/tmp-ss.json`**: it is
 currently classified "generated" (archivable) by item 8's path-based
