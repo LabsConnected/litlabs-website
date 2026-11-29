@@ -194,8 +194,8 @@ describe("resolveSlotImage", () => {
           headers: new Map([["content-type", "application/json"]]),
           json: async () => ({
             results: [
-              { url: "https://a.example/1.jpg", license: "by" },
-              { url: "https://b.example/2.jpg", license: "by" },
+              { url: "https://a.example/1.jpg", license: "by", title: "Coffee cup on a table" },
+              { url: "https://b.example/2.jpg", license: "by", title: "Coffee beans close up" },
             ],
           }),
         };
@@ -800,14 +800,16 @@ describe("enrichStaticSiteVisuals", () => {
   it("lets the photo floor retry beyond needed*2 attempts when resolves keep failing", async () => {
     // The other half of run 42726578836: needed=2 with the old needed*2
     // cap gave the floor only 4 attempts — 1 success + 3 flaky failures
-    // shipped a 2-photo page. Each failed resolve below burns its 3
+    // shipped a 2-photo page. Each failed resolve below burns its 2
     // provider lanes (probe ok, download fails, fall through) before it
-    // counts as failed. The floor buys the 2 owed photos in concurrent
-    // batches of 2: two batches burn all 3 lanes each (12 failed
-    // downloads, 4 failed resolves), and in the third batch the last
-    // failed download (15th) is one resolve's first lane — the two
-    // photos then land on downloads 16 and 17 as lane fallthroughs. The
-    // floor must keep going past the old cap to get there.
+    // counts as failed. (Picsum was the third lane until the relevance
+    // gate removed it by policy — it is keyword-agnostic by design.)
+    // The floor buys the 2 owed photos in concurrent batches of 2: two
+    // batches burn both lanes each (8 failed downloads, 4 failed
+    // resolves), and in the third batch the last failed download (9th)
+    // is one resolve's first lane — the two photos then land on
+    // downloads 10 and 11 as lane fallthroughs. The floor must keep
+    // going past the old cap to get there.
     const transport = makeTransport({
       "index.html": `<html><head><title>Ember Roast</title></head><body>
         <h1>Ember Roast Coffee</h1><img src="assets/images/hero.jpg"></body></html>`,
@@ -816,7 +818,7 @@ describe("enrichStaticSiteVisuals", () => {
     let n = 0;
     mockInsertAssetFromUrl.mockImplementation(async () => {
       n += 1;
-      if (n <= 15) return { success: false, error: "HTTP 503" };
+      if (n <= 9) return { success: false, error: "HTTP 503" };
       return { success: true, path: `assets/images/g${n}.jpg`, sitePath: `assets/images/g${n}.jpg`, sizeBytes: 120_000 };
     });
     vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
@@ -826,8 +828,8 @@ describe("enrichStaticSiteVisuals", () => {
     expect(report.imagesResolved).toBe(2);
     expect(report.imagesFailed).toBe(4);
     expect(html).toContain("litt-gallery");
-    expect(html).toContain('src="assets/images/g16.jpg"');
-    expect(html).toContain('src="assets/images/g17.jpg"');
+    expect(html).toContain('src="assets/images/g10.jpg"');
+    expect(html).toContain('src="assets/images/g11.jpg"');
   });
 
   it("tops the photo floor up from unreferenced workspace images before any network resolve", async () => {
