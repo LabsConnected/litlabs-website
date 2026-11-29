@@ -3,8 +3,12 @@ litt_banner() {
   repo=${PWD##*/}
   branch=$(git branch --show-current 2>/dev/null)
   branch=${branch:-—}
-  model=${LITT_MODEL:-litt-oc-phone:1.7b-8k}
-  model=${model##*:}
+  model="${LITT_MODEL:-}"
+  if [ -z "$model" ]; then
+    model=$(sed -n 's/.*"selectedModel"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${LITT_STATE_HOME:-$HOME/.litt}/model-prefs.json" 2>/dev/null | head -1)
+    model="${model#ollama:}"
+  fi
+  model="${model:-auto}"
   if pgrep -f 'litt-svc' >/dev/null 2>&1; then
     svc='● phone services running'
   else
