@@ -214,6 +214,35 @@ export function detectWebFetchIntent(message: string): boolean {
   return WEB_FETCH_VERBS.test(rest);
 }
 
+const EXPLICIT_SEARCH_PATTERNS = [
+  /\bsearch\s+(?:the\s+)?(?:web|internet|online)\b/i,
+  /\bweb\s+search\b/i,
+  /\bgoogle\s+(?:it|this|that)\b/i,
+  /\blook\s+it\s+up\s+online\b/i,
+];
+
+/**
+ * Detects an EXPLICIT instruction to search the web ("search the web",
+ * "search online", "google it", "look it up online"). An explicit
+ * directive from the user outranks keyword shortcuts like the weather
+ * tool: if they said to search, we search — even when the question is
+ * about the weather.
+ */
+export function detectExplicitWebSearchIntent(message: string): boolean {
+  return EXPLICIT_SEARCH_PATTERNS.some((re) => re.test(message));
+}
+
+/**
+ * Which forecast day the user asked about, as an offset into the daily
+ * forecast (0 = today). "day after tomorrow" → 2, "tomorrow" → 1.
+ */
+export function extractWeatherDayOffset(message: string): number {
+  const lower = message.toLowerCase();
+  if (/\bday after tomorrow\b/.test(lower)) return 2;
+  if (/\btomorrow\b/.test(lower)) return 1;
+  return 0;
+}
+
 export function detectWebSearchIntent(message: string): boolean {
   const lower = message.toLowerCase();
   // Don't fire for weather queries (those are handled by weather tool)
@@ -257,9 +286,24 @@ export function extractSearchQuery(message: string): string {
 export function detectToolIntent(
   message: string,
   history?: ConversationTurn[],
-): { tool: ToolId; weatherType?: "current" | "hourly" | "daily" } | null {
+): {
+  tool: ToolId;
+  weatherType?: "current" | "hourly" | "daily";
+  weatherDayOffset?: number;
+} | null {
+  // An explicit "search the web" directive outranks every keyword
+  // shortcut — the user named the tool they want used.
+  if (detectExplicitWebSearchIntent(message)) {
+    return { tool: "web_search" };
+  }
+
   const weatherType = detectWeatherIntent(message);
-  if (weatherType) return { tool: "weather", weatherType };
+  if (weatherType)
+    return {
+      tool: "weather",
+      weatherType,
+      weatherDayOffset: extractWeatherDayOffset(message),
+    };
 
   // Check for explicit URL fetch intent ("read https://…", a bare URL, …).
   // Runs before web search: a concrete URL is a more specific instruction
@@ -304,7 +348,11 @@ export function detectToolIntent(
                 lower.includes("rest of the day")
               ? "hourly"
               : "current";
-        return { tool: "weather", weatherType: type };
+        return {
+          tool: "weather",
+          weatherType: type,
+          weatherDayOffset: extractWeatherDayOffset(message),
+        };
       }
     }
   }
@@ -338,7 +386,7 @@ export async function detectAndExecuteTool(
   }
 
   if (intent.tool === "weather") {
-    return executeWeatherTool(userId, message, intent.weatherType ?? "current", options?.headers, options?.history);
+    return executeWeatherTool(userId, message, intent.weatherType ?? "current", intent.weatherDayOffset ?? 0, options?.headers, options?.history);
   }
 
   if (intent.tool === "web_fetch") {
@@ -372,6 +420,7 @@ async function executeWeatherTool(
   userId: string,
   message: string,
   type: "current" | "hourly" | "daily",
+  dayOffset: number,
   headers?: Headers,
   history?: ConversationTurn[],
 ): Promise<ToolExecutionResult> {
@@ -416,7 +465,7 @@ async function executeWeatherTool(
   }
 
   // 6. Fetch weather via the existing tool
-  const result = await fetchWeatherForUser(ctx, { type });
+  const result = await fetchWeatherForUser(ctx, { type, dayOffset });
 
   // Resolve the location name for metadata
   const locationName = ctx.location.city
