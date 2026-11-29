@@ -700,6 +700,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           },
           revision: newRevision,
           toolMetadata: toolResult.metadata,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): a classifier fast-path tool answer is a
+          // conversation turn, not a build — the client lands it plain,
+          // with no completion card, regardless of credits spent.
+          turnKind: "tool_answer",
         }));
         controller.enqueue(toolEncoder.encode("data: [DONE]\n\n"));
         controller.close();
@@ -1946,6 +1951,23 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           actionRunPersistence: actionRunPersistenceFailed ? "failed" : "ok",
           previewUrl: launchFlowResult?.previewUrl ?? undefined,
           productionUrl: launchFlowResult?.productionUrl ?? undefined,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): name the turn's kind from the classifier
+          // flags already computed for this run. The client uses it for
+          // landing shape only — execution state (landed changes,
+          // preview/repair outcomes, terminal status) stays the authority
+          // for completion controls.
+          turnKind: rerouted
+            ? "build"
+            : mediaTurn
+              ? "media"
+              : deployTurn
+                ? "deploy"
+                : inspectionTurn
+                  ? "inspection"
+                  : execTurn
+                    ? "exec"
+                    : "build",
         });
       };
 
@@ -2240,6 +2262,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               provider: r?.provider,
               model: r?.model,
               latencyMs: r?.latencyMs ?? 0,
+              // Terminal presentation contract (2026-11-29): the V1 lane
+              // is the read-only text fallback — a conversation turn by
+              // construction; it can never land changes.
+              turnKind: "conversation",
             });
           }
         }
