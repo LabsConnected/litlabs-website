@@ -23,7 +23,7 @@ import { checkCanonicalMain } from "../lib/canonical-main.js";
 import { checkLease } from "../lib/worktree-lease.js";
 import { checkStaleBuild } from "../lib/build-metadata.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
-import { loadModelPrefs, getDefaultPrefsPath } from "../lib/provider-registry.js";
+import { modelDefaultDisplayLabel, resolveModelDefault } from "../lib/model-default.js";
 import { probeLocalLane } from "../lib/local-lane.js";
 import { REMOTE_LITT_LABEL } from "@litt/models";
 import { collectPathIntegrity } from "../lib/path-integrity.js";
@@ -262,10 +262,10 @@ export async function doctorCommand(args: string[]): Promise<number> {
 
   // Model + provider
   header("Model & Provider");
-  const prefs = loadModelPrefs(getDefaultPrefsPath());
-  const modelLabel = prefs.selectedModel ?? "qwen3:4b-instruct (default)";
-  ok(`Model: ${modelLabel}`);
-  ok(`Routing: ${prefs.routingMode}`);
+  const modelDefault = resolveModelDefault();
+  const modelLabel = modelDefault.selectedModel;
+  ok(`Model: ${modelDefaultDisplayLabel(modelDefault)}`);
+  ok(`Routing: ${modelDefault.routingMode}`);
 
   // Determine the EFFECTIVE provider — the one that actually serves
   // inference for the current execution target + selected model.

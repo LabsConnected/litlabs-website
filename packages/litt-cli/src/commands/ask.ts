@@ -35,7 +35,7 @@ import {
   localRoutePolicy,
   resolveRequestedLocalModel,
 } from "../lib/local-model-resolution.js";
-import { getDefaultPrefsPath, loadModelPrefs } from "../lib/provider-registry.js";
+import { modelDefaultDisplayLabel, resolveModelDefault, type ResolvedModelDefault } from "../lib/model-default.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
 import { ok, fail, warn, header, c, detectProject } from "../lib/utils.js";
 import { resolveActiveProject } from "../lib/active-project.js";
@@ -91,11 +91,8 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // local model are available.
   const providerConfigured = hasAnyProviderKey();
   const localLane = providerConfigured ? null : await probeLocalLane();
-  const persistedPrefs = loadModelPrefs(getDefaultPrefsPath());
-  const selectedModel = process.env.LITT_MODEL?.trim()
-    || process.env.OPENROUTER_MODEL?.trim()
-    || persistedPrefs.selectedModel
-    || null;
+  const resolvedDefault = resolveModelDefault();
+  const selectedModel = resolvedDefault.selectedModel;
 
   if (!providerConfigured && !localLane?.available) {
     if (selectedModel) {
@@ -200,7 +197,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // When executionTarget=local (LITT_LOCAL_MODE=1, --local, or default),
     // the local daemon (Ollama/LM Studio) is the ONLY provider lane.
     // A persisted or env-selected remote model is never used in LOCAL mode.
-    const requestedLocalModel = resolveRequestedLocalModel(persistedPrefs.selectedModel).model;
+    const requestedLocalModel = resolveRequestedLocalModel(resolvedDefault.selectedModel).model;
     const policy = localRoutePolicy({
       executionTarget,
       localOnly,
@@ -210,7 +207,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     });
 
     let routed;
-    let routingMode: "auto" | "fixed";
+    let routingMode: ResolvedModelDefault["routingMode"];
     if (policy.kind === "local-required") {
       // LOCAL mode: route through the local daemon.
       const lane = await probeLocalLane();
@@ -224,19 +221,20 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           entry.providerModelId === selectedModel || entry.openRouterModelId === selectedModel,
         )?.canonicalId ?? selectedModel
       );
-      routingMode = selectedId ? "fixed" : "auto";
+      routingMode = resolvedDefault.routingMode;
       routed = modelRuntime.route(routingMode, selectedId, question);
     }
     abort.signal.throwIfAborted();
     const model = resolveProviderAdapter(routed, {
       tools: tools.list(),
-      routingMode,
+      routingMode: routingMode === "fixed" ? "fixed" : "auto",
       idleStallMs: resolveIdleStallMs(),
     });
     inFlightModel = model as { cancel?: () => void };
 
     output.event("run.started", { provider: model.providerId, model: model.configuredModel });
     if (!output.structured) {
+      console.log(`${c.dim}Default: ${modelDefaultDisplayLabel(resolvedDefault)}${c.reset}`);
       console.log(`${c.dim}Provider: ${providerLabel(model.providerId)} | Model: ${model.configuredModel}${c.reset}`);
       console.log(`${c.cyan}▶${c.reset} Asking: ${c.bold}${question}${c.reset}\n`);
     }

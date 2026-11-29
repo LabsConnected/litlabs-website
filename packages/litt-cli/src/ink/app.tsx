@@ -449,6 +449,7 @@ export function CockpitApp({
         branch={store.state.branch}
         brain={brain}
         activeModel={store.state.activeModel}
+        defaultSource={store.state.modelDefaultSource}
         providerLane={
           store.state.executionTarget === "remote"
             ? (store.state.activeProvider ? providerLabel(store.state.activeProvider) : "LiTT remote")

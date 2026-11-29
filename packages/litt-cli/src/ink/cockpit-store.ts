@@ -23,6 +23,7 @@ import {
   type ModelPrefs,
 } from "../lib/provider-registry.js";
 import { reconcileActivity } from "./activity-reconciler.js";
+import { resolveModelDefault, type ModelDefaultSource } from "../lib/model-default.js";
 
 export type CockpitPanel = "runtime" | "terminal" | "memory" | "agent" | "model" | "gateway" | "credentials";
 
@@ -247,6 +248,11 @@ export interface CockpitUIState {
    *  the session — changing requires a restart. */
   localOnly: boolean;
   currentRunId: string | null;
+  selectedModel: string | null;
+  routingMode: RoutingMode;
+  modelDefaultSource: ModelDefaultSource;
+  activeModel: string | null;
+  activeProvider: string | null;
   /** Mission tracking — null when no mission is active */
   missionState: MissionState | null;
   /** Last completed mission (retained for display) */
@@ -395,9 +401,10 @@ export function useCockpitStore() {
   }, []);
   // Model prefs — loaded once from ~/.litt/model-prefs.json so the chosen
   // model + routing mode survive closing and reopening litt.
-  const [modelPrefs] = useState(() => loadModelPrefs(getDefaultPrefsPath()));
-  const [selectedModel, setSelectedModel] = useState<string | null>(modelPrefs.selectedModel);
-  const [routingMode, setRoutingMode] = useState<RoutingMode>(modelPrefs.routingMode);
+  const [resolvedDefault] = useState(() => resolveModelDefault());
+  const [selectedModel, setSelectedModel] = useState<string | null>(resolvedDefault.selectedModel);
+  const [routingMode, setRoutingMode] = useState<RoutingMode>(resolvedDefault.routingMode);
+  const [modelDefaultSource, setModelDefaultSource] = useState<ModelDefaultSource>(resolvedDefault.source);
   const [activeModel, setActiveModel] = useState<string | null>(null);
   // The provider that ACTUALLY served the most recent request (source
   // truth). Set optimistically from routed.servedBy before streaming,
@@ -572,6 +579,7 @@ export function useCockpitStore() {
 
   const updateSelectedModel = useCallback((modelId: string | null) => {
     setSelectedModel(modelId);
+    setModelDefaultSource("prefs");
     savePrefs(modelId
       ? { selectedModel: modelId, lastUsedModel: modelId }
       : { selectedModel: modelId });
@@ -579,6 +587,7 @@ export function useCockpitStore() {
 
   const updateRoutingMode = useCallback((mode: RoutingMode) => {
     setRoutingMode(mode);
+    setModelDefaultSource("prefs");
     savePrefs({ routingMode: mode });
   }, [savePrefs]);
 
@@ -1073,6 +1082,7 @@ export function useCockpitStore() {
       currentRunId,
       selectedModel,
       routingMode,
+      modelDefaultSource,
       activeModel,
       activeProvider,
       overlay,

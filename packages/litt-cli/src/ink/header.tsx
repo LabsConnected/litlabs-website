@@ -27,6 +27,15 @@ import type { ExecutionTarget } from "../lib/execution-target.js";
 import { SectionDivider, classifyWidth, truncateMid } from "./ui-primitives.js";
 import { LiTTMark } from "./litt-mark.js";
 import { CONTENT_MEASURE, shortModelName } from "./text-wrap.js";
+import type { ModelDefaultSource } from "../lib/model-default.js";
+
+export function formatHeaderModel(
+  brain: string,
+  activeModel: string | null,
+  defaultSource: ModelDefaultSource,
+): string {
+  return `${activeModel ?? brain} [${defaultSource}]`;
+}
 
 export interface HeaderProps {
   project: string;
@@ -36,6 +45,8 @@ export interface HeaderProps {
   brain: string;
   /** Active model — what the runtime actually used (null until first run) */
   activeModel: string | null;
+  /** Where the configured default came from. */
+  defaultSource: ModelDefaultSource;
   /** Provider lane label for the right side (e.g. "Ollama", "OpenRouter"). */
   providerLane: string;
   /** Whether the provider lane is confirmed reachable. */
@@ -64,6 +75,7 @@ export function Header({
   branch,
   brain,
   activeModel,
+  defaultSource,
   providerLane,
   laneReady,
   laneError,
@@ -90,7 +102,7 @@ export function Header({
       : `${providerLane}… · ${target}`;
   // The brain label is the configured identity (what WILL serve); the
   // active model is what last actually served — prefer it when known.
-  const model = w !== "narrow" ? (activeModel ?? brain) : null;
+  const model = w !== "narrow" ? formatHeaderModel(brain, activeModel, defaultSource) : null;
   const laneText = model ? `${shortModelName(model)} · ${laneCore}` : laneCore;
 
   const dirty = gitModified + gitUntracked;
