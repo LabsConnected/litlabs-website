@@ -20,8 +20,26 @@ import {
   loadModelPrefs,
   type ModelPrefs,
 } from "./provider-registry.js";
+import { MODEL_CATALOG } from "./model-routing.js";
 
 export const BUILT_IN_DEFAULT_MODEL = "ollama:litt-builder:8k";
+
+/**
+ * Whether a selected model ID is one LiTT can actually resolve: an
+ * `ollama:`-prefixed local model (live availability is checked
+ * elsewhere, by the local lane) or an exact id/providerModelId in the
+ * cloud catalog. A cached account/prefs value that matches neither is
+ * stale — e.g. a cloud model ID that predates a catalog prune — and
+ * must be reported as such rather than displayed as if it were live.
+ * This does not change which model is selected or alter fallback;
+ * it is a truthfulness check for display only.
+ */
+export function isRecognizedModelId(selectedModel: string): boolean {
+  if (selectedModel.toLowerCase().startsWith("ollama:")) return true;
+  return MODEL_CATALOG.some(
+    (m) => m.id === selectedModel || m.providerModelId === selectedModel,
+  );
+}
 
 export type ModelDefaultSource = "account" | "prefs" | "environment" | "built-in";
 

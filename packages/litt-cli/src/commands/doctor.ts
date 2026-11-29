@@ -23,7 +23,8 @@ import { checkCanonicalMain } from "../lib/canonical-main.js";
 import { checkLease } from "../lib/worktree-lease.js";
 import { checkStaleBuild } from "../lib/build-metadata.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
-import { modelDefaultDisplayLabel, resolveModelDefault } from "../lib/model-default.js";
+import { isRecognizedModelId, modelDefaultDisplayLabel, resolveModelDefault } from "../lib/model-default.js";
+import { resolveEffectiveProvider } from "../lib/startup-status.js";
 import { probeLocalLane } from "../lib/local-lane.js";
 import { REMOTE_LITT_LABEL } from "@litt/models";
 import { collectPathIntegrity } from "../lib/path-integrity.js";
@@ -266,35 +267,23 @@ export async function doctorCommand(args: string[]): Promise<number> {
   const modelLabel = modelDefault.selectedModel;
   ok(`Model: ${modelDefaultDisplayLabel(modelDefault)}`);
   ok(`Routing: ${modelDefault.routingMode}`);
-
-  // Determine the EFFECTIVE provider — the one that actually serves
-  // inference for the current execution target + selected model.
-  // This is NOT just "which API key exists" — it's which provider
-  // the active route will use.
-  //
-  // LOCAL + ollama: model → Ollama (the local provider)
-  // REMOTE + OpenAI key → OpenAI (the remote provider)
-  // LOCAL + no ollama model → local/credentialless
-  const isLocalTarget = execTarget === "local";
-  const modelIsOllama = modelLabel.toLowerCase().startsWith("ollama:");
-  const hasOllamaEndpoint = !!(process.env.OLLAMA_BASE_URL || process.env.OLLAMA_HOST_PC);
-
-  let effectiveProvider: string;
-  if (isLocalTarget && (modelIsOllama || hasOllamaEndpoint)) {
-    effectiveProvider = "Ollama";
-  } else if (!isLocalTarget) {
-    // Remote: the provider is determined by which key is set
-    effectiveProvider = process.env.OPENAI_API_KEY ? "OpenAI"
-      : process.env.GROQ_API_KEY ? "Groq"
-      : process.env.OPENROUTER_API_KEY ? "OpenRouter"
-      : process.env.ANTHROPIC_API_KEY ? "Anthropic"
-      : process.env.DEEPSEEK_API_KEY ? "DeepSeek"
-      : process.env.MISTRAL_API_KEY ? "Mistral"
-      : "none";
-  } else {
-    // LOCAL without an Ollama model/endpoint
-    effectiveProvider = "none (local/credentialless)";
+  if (!isRecognizedModelId(modelLabel)) {
+    warn(
+      `"${modelLabel}" matches no cloud catalog entry and no local (ollama:) model — this ${modelDefault.source} selection is unrecognized. It cannot actually be served; run 'litt model' to reselect.`,
+    );
   }
+
+  // Determine the EFFECTIVE provider via the single shared resolver
+  // (lib/startup-status.ts) that the startup banner also uses — this is
+  // NOT just "which API key exists," it's which provider the active
+  // route will use, and it must agree everywhere LiTT reports it.
+  // A bare "built-in" model source is intent, not proof Ollama is
+  // actually configured, so it does not count as "Provider: Ollama".
+  const isLocalTarget = execTarget === "local";
+  const rawEffectiveProvider = resolveEffectiveProvider(execTarget, modelLabel, modelDefault.source);
+  const effectiveProvider = rawEffectiveProvider === "none" && isLocalTarget
+    ? "none (local/credentialless)"
+    : rawEffectiveProvider;
 
   if (effectiveProvider === "none (local/credentialless)") {
     warn(`Active Provider: ${effectiveProvider}`);
