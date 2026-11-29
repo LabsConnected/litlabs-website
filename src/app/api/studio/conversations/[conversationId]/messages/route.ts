@@ -625,7 +625,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // 7.6. Real-time tool execution (weather, web search, etc.)
   // Runs BEFORE the agent loop. If a tool fires, the live result is returned
   // directly and the LLM is never called — LiTT must never guess real-time data.
-  const toolResult = await detectAndExecuteTool(userId, resolvedMessage, {
+  //
+  // The fast path receives the RAW message, not resolvedMessage: tool
+  // inputs are constructed from the current turn, and the executor
+  // resolves references by extracting only the datum it needs from
+  // history (a weather location, a search referent). The resolver's
+  // annotations are conversation understanding for the agent loop —
+  // feeding them to the deterministic query builder let a prior turn's
+  // text become the head of a search query (the weather question that
+  // bled into a park phone-number search, 2026-11-29).
+  const toolResult = await detectAndExecuteTool(userId, message, {
     headers: req.headers,
     history,
   });
@@ -700,6 +709,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           },
           revision: newRevision,
           toolMetadata: toolResult.metadata,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): a classifier fast-path tool answer is a
+          // conversation turn, not a build — the client lands it plain,
+          // with no completion card, regardless of credits spent.
+          turnKind: "tool_answer",
         }));
         controller.enqueue(toolEncoder.encode("data: [DONE]\n\n"));
         controller.close();
@@ -1946,6 +1960,23 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           actionRunPersistence: actionRunPersistenceFailed ? "failed" : "ok",
           previewUrl: launchFlowResult?.previewUrl ?? undefined,
           productionUrl: launchFlowResult?.productionUrl ?? undefined,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): name the turn's kind from the classifier
+          // flags already computed for this run. The client uses it for
+          // landing shape only — execution state (landed changes,
+          // preview/repair outcomes, terminal status) stays the authority
+          // for completion controls.
+          turnKind: rerouted
+            ? "build"
+            : mediaTurn
+              ? "media"
+              : deployTurn
+                ? "deploy"
+                : inspectionTurn
+                  ? "inspection"
+                  : execTurn
+                    ? "exec"
+                    : "build",
         });
       };
 
@@ -2240,6 +2271,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               provider: r?.provider,
               model: r?.model,
               latencyMs: r?.latencyMs ?? 0,
+              // Terminal presentation contract (2026-11-29): the V1 lane
+              // is the read-only text fallback — a conversation turn by
+              // construction; it can never land changes.
+              turnKind: "conversation",
             });
           }
         }

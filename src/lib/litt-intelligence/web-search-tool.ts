@@ -60,7 +60,28 @@ interface CoreWebSearchResult {
   abstractSource: string | null;
   abstractUrl: string | null;
   relatedTopics: Array<{ text: string; url?: string }>;
+  /**
+   * Lite-endpoint hits (title/snippet/URL) — populated when Instant
+   * Answers returned nothing. For practical queries (a business's phone
+   * number, hours, prices) these are usually the ONLY real results, so
+   * they must reach the user, not be dropped at this boundary.
+   */
+  results?: Array<{ title: string; url?: string | null; snippet?: string | null }>;
   empty: boolean;
+  /**
+   * Which keyless sub-source produced the data: "instant" | "lite" |
+   * "none" from agent-core ("brave" when the registry's own Brave-first
+   * handler answered). Recorded in the audit summary.
+   */
+  via?: string;
+  /**
+   * Why the lite fallback produced nothing, when it ran and failed or
+   * was challenged (bot-check page, network error, unparseable page).
+   * Null/absent when lite was not attempted or returned results.
+   * Recorded in the audit summary so an empty fallback is never
+   * indistinguishable from a failed one in the logs.
+   */
+  liteError?: string | null;
 }
 
 /** Shape of @litt/agent-core's safeFetch result (SafeFetchResult). */
@@ -101,6 +122,24 @@ export function formatCoreSearchResults(result: CoreWebSearchResult): string {
     }
   }
 
+  const liteResults = (result.results ?? []).filter((r) => r.title);
+  if (liteResults.length > 0) {
+    const seen = new Set<string>();
+    if (result.abstractUrl) seen.add(result.abstractUrl);
+    for (const topic of result.relatedTopics) {
+      if (topic.url) seen.add(topic.url);
+    }
+    const fresh = liteResults.filter((r) => !r.url || !seen.has(r.url));
+    if (fresh.length > 0) {
+      if (lines.length > 0) lines.push("");
+      lines.push("Sources:");
+      for (const r of fresh.slice(0, 5)) {
+        const snippet = r.snippet ? ` — ${r.snippet}` : "";
+        lines.push(r.url ? `• ${r.title}${snippet} (${r.url})` : `• ${r.title}${snippet}`);
+      }
+    }
+  }
+
   if (lines.length === 0) {
     return `I searched the web for "${result.query}" but found no instant answer or sources to cite. Try rephrasing the question or naming a specific site.`;
   }
@@ -129,6 +168,32 @@ async function executeRegistryWebTool(
   });
 }
 
+/**
+ * The registry's execute() returns the handler's own return value as its
+ * `result` — and the web handlers return an envelope ({ ok, result }).
+ * Consumers here need the payload, so unwrap exactly one envelope level.
+ * A payload that is not an envelope passes through unchanged (the
+ * SafeFetch payload itself carries `ok` but no `result` key, so it can
+ * never be mistaken for an envelope and double-unwrapped).
+ *
+ * Production 2026-11-29: without this, the chat fallback read
+ * `relatedTopics` off the envelope — undefined — and crashed on
+ * `.length`, so a Brave 422 became a dead end ("the fallback search
+ * also failed: Cannot read properties of undefined") even though the
+ * keyless search underneath had succeeded.
+ */
+function unwrapRegistryPayload(result: unknown): unknown {
+  if (
+    result &&
+    typeof result === "object" &&
+    (result as { ok?: unknown }).ok === true &&
+    "result" in result
+  ) {
+    return (result as { result: unknown }).result;
+  }
+  return result;
+}
+
 /** Keyless web search via the shared @litt/agent-core implementation. */
 async function executeCoreWebSearch(
   ctx: UserContext,
@@ -148,7 +213,7 @@ async function executeCoreWebSearch(
       return { success: false, error: res.error };
     }
 
-    const core = res.result as CoreWebSearchResult;
+    const core = unwrapRegistryPayload(res.result) as CoreWebSearchResult;
     const formatted = formatCoreSearchResults(core);
 
     await recordToolCall(ctx.userId, {
@@ -157,7 +222,21 @@ async function executeCoreWebSearch(
       action: "web.search",
       success: true,
       inputSummary: { query },
-      outputSummary: { resultCount: core.relatedTopics.length + (core.abstract ? 1 : 0) },
+      outputSummary: {
+        resultCount:
+          core.relatedTopics.length +
+          (core.abstract ? 1 : 0) +
+          (core.results?.length ?? 0),
+        // Which sub-source answered, and — when the fallback came back
+        // empty because lite failed or was challenged — the reason.
+        // Before this, staging's failed searches audited as
+        // success/resultCount:0, indistinguishable from an honest
+        // zero-result search (production evidence, 2026-11-29).
+        via: core.via ?? "unknown",
+        liteResultCount: core.results?.length ?? 0,
+        empty: core.empty,
+        ...(core.liteError ? { liteError: core.liteError } : {}),
+      },
     });
 
     // Adapt to the Brave-shaped data contract existing callers read.
@@ -178,6 +257,11 @@ async function executeCoreWebSearch(
           title: t.text.slice(0, 120),
           url: t.url ?? "",
           description: t.text,
+        })),
+        ...(core.results ?? []).map((r) => ({
+          title: r.title,
+          url: r.url ?? "",
+          description: r.snippet ?? "",
         })),
       ],
     };
@@ -291,7 +375,7 @@ export async function executeWebFetch(
       return { success: false, error: res.error };
     }
 
-    const fetched = res.result as CoreSafeFetchResult;
+    const fetched = unwrapRegistryPayload(res.result) as CoreSafeFetchResult;
     const content = (fetched.content ?? "").trim();
     const clipped =
       content.length > WEB_FETCH_MAX_CHARS
