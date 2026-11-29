@@ -625,7 +625,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // 7.6. Real-time tool execution (weather, web search, etc.)
   // Runs BEFORE the agent loop. If a tool fires, the live result is returned
   // directly and the LLM is never called — LiTT must never guess real-time data.
-  const toolResult = await detectAndExecuteTool(userId, resolvedMessage, {
+  //
+  // The fast path receives the RAW message, not resolvedMessage: tool
+  // inputs are constructed from the current turn, and the executor
+  // resolves references by extracting only the datum it needs from
+  // history (a weather location, a search referent). The resolver's
+  // annotations are conversation understanding for the agent loop —
+  // feeding them to the deterministic query builder let a prior turn's
+  // text become the head of a search query (the weather question that
+  // bled into a park phone-number search, 2026-11-29).
+  const toolResult = await detectAndExecuteTool(userId, message, {
     headers: req.headers,
     history,
   });
