@@ -214,6 +214,8 @@ export interface ParsedAskArgs {
   newSession: boolean;
   /** List stored sessions and exit (--sessions). */
   sessionsList: boolean;
+  /** Read the question from a UTF-8 file (--prompt-file). */
+  promptFile?: string;
   /** Structured output format (--json / --jsonl). */
   format: "text" | "json" | "jsonl";
   /** Both --json and --jsonl were passed. */
@@ -231,6 +233,7 @@ export function parseAskArgs(args: string[]): ParsedAskArgs {
   let execMode: AskExecMode | undefined;
   let yes = false;
   let session: string | undefined;
+  let promptFile: string | undefined;
   let newSession = false;
   let sessionsList = false;
   const takeMode = (value: string | undefined): void => {
@@ -247,6 +250,11 @@ export function parseAskArgs(args: string[]): ParsedAskArgs {
     if (head === "--json" || head === "--jsonl") { rest.shift(); continue; }
     if (head === "--sessions" || head === "--list-sessions") { sessionsList = true; rest.shift(); continue; }
     if (head === "--new" || head === "--new-session") { newSession = true; rest.shift(); continue; }
+    if (head === "--prompt-file" && rest.length > 1) {
+      promptFile = rest[1];
+      rest.splice(0, 2);
+      continue;
+    }
     if ((head === "--session" || head === "--resume") && rest.length > 1) {
       session = rest[1];
       rest.splice(0, 2);
@@ -268,6 +276,7 @@ export function parseAskArgs(args: string[]): ParsedAskArgs {
     execMode,
     yes,
     session,
+    promptFile,
     newSession,
     sessionsList,
     format: jsonl ? "jsonl" : json ? "json" : "text",
@@ -294,7 +303,7 @@ Output the complete, runnable code plus a brief explanation. No tools are availa
 
 export async function askCommand(args: string[], session?: RuntimeSession): Promise<number> {
   const parsed = parseAskArgs(args);
-  const { question, format, conflict } = parsed;
+  const { format, conflict } = parsed;
   const output = createAskOutput(format);
   const problem = (message: string) => {
     if (output.structured) console.error(message);
@@ -302,6 +311,16 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     return output.finish(1, "error", { message });
   };
   const explicitYes = parsed.yes || process.env.LITT_ASK_YES === "1";
+
+  let question = parsed.question;
+  if (parsed.promptFile) {
+    try {
+      question = fs.readFileSync(parsed.promptFile, "utf8").trim();
+    } catch {
+      return problem(`Cannot read prompt file: ${parsed.promptFile}`);
+    }
+    if (!question) return problem(`Prompt file is empty: ${parsed.promptFile}`);
+  }
 
   if (parsed.sessionsList) {
     const sessions = listSessions();

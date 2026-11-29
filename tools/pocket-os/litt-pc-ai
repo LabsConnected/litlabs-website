@@ -15,6 +15,7 @@
 #   litt-pc-ai --new --session <name> "…"  restart that session fresh
 #   litt-pc-ai --sessions                 list saved sessions, no prompt
 #   litt-pc-ai --stats "<prompt>"         emit @@STATS@@<json> on stderr
+#   echo "multi-line prompt" | litt-pc-ai   prompt via stdin (no size cap)
 #   POCKET_MODEL=<tag>                    override model (default: per-mode)
 #
 # Lanes (model pins resolved by pocket-runtime.sh):
@@ -66,12 +67,27 @@ while [ $# -gt 0 ]; do
         *)               PROMPT_ARGS+=("$@"); shift ;;
     esac
 done
-if [ "$SESSIONS_LIST" -eq 0 ] && [ ${#PROMPT_ARGS[@]} -eq 0 ]; then
+
+# Prompt transport: argv text is piped over SSH stdin into a PowerShell
+# temp file, then passed to `litt ask --prompt-file`. This removes the
+# cmd.exe ~8191-char remote-command cap entirely -- prompts may be
+# multiline, Unicode, or arbitrarily large (bounded only by sanity cap).
+# With no argv prompt and stdin not a TTY, stdin itself is the prompt.
+if [ "$SESSIONS_LIST" -eq 0 ] && [ ${#PROMPT_ARGS[@]} -eq 0 ] && [ ! -t 0 ]; then
+    PROMPT_TEXT="$(cat)"
+else
+    PROMPT_TEXT="${PROMPT_ARGS[*]}"
+fi
+if [ "$SESSIONS_LIST" -eq 0 ] && [ -z "$PROMPT_TEXT" ]; then
     echo "Usage: litt-pc-ai [chat|quick|code|build|agent] [--yes] [--cwd <path>] [--session <name>] [--new] [--stats] <prompt>" >&2
     exit 1
 fi
-
-PROMPT64=$(printf '%s' "${PROMPT_ARGS[*]}" | base64 -w0)
+# Sanity bound: far above any context window (~16k tokens ~= 64KB), so
+# legitimate oversized requests still reach context-aware routing.
+if [ ${#PROMPT_TEXT} -gt 8388608 ]; then
+    echo "litt-pc-ai: prompt too large (${#PROMPT_TEXT} bytes, max 8MiB)" >&2
+    exit 1
+fi
 
 # Session names are interpolated into the PowerShell payload — restrict
 # to the same safe alphabet litt-cli's sessionIdForName accepts so a
@@ -219,19 +235,29 @@ try {
     # evicts it and the next request pays the full cold load again.
     $env:OLLAMA_KEEP_ALIVE = '__KEEP_ALIVE__'
 __EXTRA_ENV__
-    $Prompt = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PROMPT64__'))
     $AskArgs = @('ask')
 __ASK_FLAGS__
     if ('__SESS_LIST__' -eq '1') { $AskArgs = @('ask', '--sessions') }
-    else { $AskArgs += $Prompt }
     # Orphan guard: mark THIS powershell PID; phone-side EXIT trap
     # taskkills the tree only after verifying the PID is still powershell.
     $markFile = Join-Path $env:TEMP '__TRACK_NAME__'
     Set-Content -Path $markFile -Value "$PID|__REQ_ID__|$(Get-Date -Format o)"
+    $promptFile = $null
     try {
+        if ('__SESS_LIST__' -ne '1') {
+            # Prompt arrives on SSH stdin (no cmdline size cap). Stage it
+            # as a UTF-8 temp file so `litt ask --prompt-file` reads
+            # multiline/Unicode/large payloads verbatim.
+            $promptFile = Join-Path $env:TEMP ('litt-prompt-' + [IO.Path]::GetRandomFileName() + '.txt')
+            $stdinText = [Console]::In.ReadToEnd()
+            [IO.File]::WriteAllText($promptFile, $stdinText, (New-Object Text.UTF8Encoding($false)))
+            $AskArgs += '--prompt-file'
+            $AskArgs += $promptFile
+        }
         & $Node $Cli @AskArgs
         $rc = $LASTEXITCODE
     } finally {
+        if ($promptFile) { Remove-Item $promptFile -Force -ErrorAction SilentlyContinue }
         Remove-Item $markFile -Force -ErrorAction SilentlyContinue
     }
     if ('__STATS_FLAG__' -eq '1') {
@@ -306,7 +332,6 @@ SCRIPT=${SCRIPT/__WS__/$(ps_quote "$WS")}
 SCRIPT=${SCRIPT/__REQUEST_CWD__/$(ps_quote "$REQUEST_CWD")}
 SCRIPT=${SCRIPT/__RUNTIME__/$RUNTIME}
 SCRIPT=${SCRIPT/__KEEP_ALIVE__/${POCKET_OLLAMA_KEEP_ALIVE:-30m}}
-SCRIPT=${SCRIPT/__PROMPT64__/$PROMPT64}
 SCRIPT=${SCRIPT/__EXTRA_ENV__/$EXTRA_ENV}
 SCRIPT=${SCRIPT/__ASK_FLAGS__/$ASK_FLAGS}
 SCRIPT=${SCRIPT/__SESS_LIST__/$SESSIONS_LIST}
@@ -370,7 +395,23 @@ trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-ssh "${SSH_MAIN_OPTS[@]}" \
+# Resource-aware scheduling: the GTX 1050 serves ONE resident model
+# (MAX_LOADED_MODELS=1). Concurrent asks for different lanes would thrash
+# VRAM with reload stalls, so requests serialize on a phone-side flock --
+# they queue instead of racing. No daemon: the lock is just an open fd,
+# released automatically when this script exits. --sessions is metadata
+# only and skips the lock.
+if [ "$SESSIONS_LIST" -eq 0 ]; then
+    LOCK_FILE="$HOME/.cache/pocket/litt-pc-ai.lock"
+    mkdir -p "$(dirname "$LOCK_FILE")"
+    exec 9>"$LOCK_FILE"
+    if ! flock -w "${POCKET_AI_LOCK_WAIT:-600}" 9; then
+        echo "litt-pc-ai: timed out waiting for model lock (${POCKET_AI_LOCK_WAIT:-600}s) -- another ask is still running" >&2
+        exit 1
+    fi
+fi
+
+printf '%s' "$PROMPT_TEXT" | ssh "${SSH_MAIN_OPTS[@]}" \
     litbi@100.107.123.73 \
     "powershell.exe -NoProfile -NonInteractive -EncodedCommand $ENCODED" &
 SSH_PID=$!

@@ -133,6 +133,19 @@ describe("parseAskArgs", () => {
       session: undefined, newSession: false, sessionsList: true, format: "text", conflict: false,
     });
   });
+
+  it("extracts --prompt-file and keeps it out of the question", () => {
+    expect(parseAskArgs(["--chat", "--prompt-file", "/tmp/p.txt"])).toEqual({
+      question: "", execMode: "chat", yes: false,
+      session: undefined, promptFile: "/tmp/p.txt",
+      newSession: false, sessionsList: false, format: "text", conflict: false,
+    });
+    expect(parseAskArgs(["--prompt-file", "/tmp/p.txt", "--json"])).toEqual({
+      question: "", execMode: undefined, yes: false,
+      session: undefined, promptFile: "/tmp/p.txt",
+      newSession: false, sessionsList: false, format: "json", conflict: false,
+    });
+  });
 });
 
 describe("exec-mode tool surface", () => {
