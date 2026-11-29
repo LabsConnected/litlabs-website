@@ -76,7 +76,9 @@ describe("executeWebSearch", () => {
 
   it("falls back to the keyless agent-core search when no Brave key is configured", async () => {
     mocks.braveAvailable = false;
-    mocks.registryExecute.mockResolvedValue({ ok: true, result: CORE_RESULT });
+    // The real registry contract: execute() returns the handler's own
+    // envelope ({ ok, result }) as its result — the payload is nested.
+    mocks.registryExecute.mockResolvedValue({ ok: true, result: { ok: true, result: CORE_RESULT } });
 
     const res = await executeWebSearch(ctx, "what is litlabs");
 
@@ -111,7 +113,7 @@ describe("executeWebSearch", () => {
     // 422" — because the keyless fallback only ran when NO key was
     // configured. A failing key must degrade, not die.
     mocks.braveSearch.mockRejectedValue(new Error("Web search failed: 422"));
-    mocks.registryExecute.mockResolvedValue({ ok: true, result: CORE_RESULT });
+    mocks.registryExecute.mockResolvedValue({ ok: true, result: { ok: true, result: CORE_RESULT } });
 
     const res = await executeWebSearch(ctx, "what is litlabs");
 
@@ -127,11 +129,61 @@ describe("executeWebSearch", () => {
     }
   });
 
+  it("returns the lite-endpoint hits when Brave fails and Instant Answers has nothing", async () => {
+    // Regression (production, 2026-11-29, post-#1156 deploy): the chat
+    // proof asked for Grand Haven State Park's phone number. Brave
+    // answered 422; the keyless fallback DID run, but the chat consumer
+    // read relatedTopics off the registry envelope instead of the
+    // payload and crashed — "the fallback search also failed: Cannot
+    // read properties of undefined (reading 'length')" — and even a
+    // clean read would have dropped the lite hits, which are the only
+    // results practical queries get. Pin both: envelope unwrapped,
+    // lite hits formatted AND present in data.results.
+    mocks.braveSearch.mockRejectedValue(new Error("Web search failed: 422"));
+    mocks.registryExecute.mockResolvedValue({
+      ok: true,
+      result: {
+        ok: true,
+        result: {
+          query: "Grand Haven State Park phone number",
+          answer: null,
+          abstract: null,
+          abstractSource: null,
+          abstractUrl: null,
+          relatedTopics: [],
+          results: [
+            {
+              title: "Grand Haven State Park - Michigan DNR",
+              url: "https://www.michigan.gov/dnr/places/state-parks/grand-haven",
+              snippet: "Phone: 616-847-1309. 1001 S Harbor Dr, Grand Haven, MI 49417.",
+            },
+          ],
+          via: "lite",
+          empty: false,
+        },
+      },
+    });
+
+    const res = await executeWebSearch(ctx, "Grand Haven State Park phone number");
+
+    expect(res.success).toBe(true);
+    if (res.success) {
+      expect(res.provider).toBe("duckduckgo");
+      expect(res.formatted).toContain("Grand Haven State Park - Michigan DNR");
+      expect(res.formatted).toContain("616-847-1309");
+      expect(res.data.results.length).toBeGreaterThan(0);
+      expect(res.data.results[0].url).toContain("michigan.gov");
+    }
+  });
+
   it("reports a combined failure when Brave fails and the fallback finds nothing", async () => {
     mocks.braveSearch.mockRejectedValue(new Error("Web search failed: 422"));
     mocks.registryExecute.mockResolvedValue({
       ok: true,
-      result: { ...CORE_RESULT, answer: null, abstract: null, abstractSource: null, abstractUrl: null, relatedTopics: [], empty: true },
+      result: {
+        ok: true,
+        result: { ...CORE_RESULT, answer: null, abstract: null, abstractSource: null, abstractUrl: null, relatedTopics: [], results: [], empty: true },
+      },
     });
 
     const res = await executeWebSearch(ctx, "obscure query");
@@ -159,15 +211,22 @@ describe("executeWebSearch", () => {
 
 describe("executeWebFetch", () => {
   it("fetches page content through the registry's SSRF-safe web.fetch", async () => {
+    // Same envelope contract as web.search: the payload is nested one
+    // level inside the handler's { ok, result } return. (Before the
+    // unwrap, every chat web.fetch read `content` off the envelope and
+    // reported "no readable text" for every page.)
     mocks.registryExecute.mockResolvedValue({
       ok: true,
       result: {
-        url: "https://example.com/page",
-        status: 200,
         ok: true,
-        contentType: "text/html",
-        content: "Hello from the page",
-        truncated: false,
+        result: {
+          url: "https://example.com/page",
+          status: 200,
+          ok: true,
+          contentType: "text/html",
+          content: "Hello from the page",
+          truncated: false,
+        },
       },
     });
 
@@ -196,6 +255,28 @@ describe("executeWebFetch", () => {
 });
 
 describe("formatCoreSearchResults", () => {
+  it("shows lite-endpoint hits as sources when Instant Answers has nothing", () => {
+    const text = formatCoreSearchResults({
+      query: "Grand Haven State Park phone number",
+      answer: null,
+      abstract: null,
+      abstractSource: null,
+      abstractUrl: null,
+      relatedTopics: [],
+      results: [
+        {
+          title: "Grand Haven State Park - Michigan DNR",
+          url: "https://www.michigan.gov/dnr/places/state-parks/grand-haven",
+          snippet: "Phone: 616-847-1309.",
+        },
+      ],
+      empty: false,
+    });
+    expect(text).toContain("Sources:");
+    expect(text).toContain("616-847-1309");
+    expect(text).not.toContain("found no instant answer");
+  });
+
   it("reports an honest empty state instead of inventing results", () => {
     const text = formatCoreSearchResults({
       query: "obscure query",
