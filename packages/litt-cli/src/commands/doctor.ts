@@ -269,7 +269,7 @@ export async function doctorCommand(args: string[]): Promise<number> {
   ok(`Routing: ${modelDefault.routingMode}`);
   if (!isRecognizedModelId(modelLabel)) {
     warn(
-      `"${modelLabel}" matches no cloud catalog entry and no local (ollama:) model — this ${modelDefault.source} selection is stale. It cannot actually be served; run 'litt model' to reselect.`,
+      `"${modelLabel}" matches no cloud catalog entry and no local (ollama:) model — this ${modelDefault.source} selection is unrecognized. It cannot actually be served; run 'litt model' to reselect.`,
     );
   }
 
