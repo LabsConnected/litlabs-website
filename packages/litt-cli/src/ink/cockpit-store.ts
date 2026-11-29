@@ -24,6 +24,8 @@ import {
 } from "../lib/provider-registry.js";
 import { reconcileActivity } from "./activity-reconciler.js";
 import { resolveModelDefault, type ModelDefaultSource } from "../lib/model-default.js";
+import { pullAccountModelDefault } from "../lib/account-model-sync.js";
+import { getAuthSession } from "../lib/auth/auth-session.js";
 
 export type CockpitPanel = "runtime" | "terminal" | "memory" | "agent" | "model" | "gateway" | "credentials";
 
@@ -405,6 +407,37 @@ export function useCockpitStore() {
   const [selectedModel, setSelectedModel] = useState<string | null>(resolvedDefault.selectedModel);
   const [routingMode, setRoutingMode] = useState<RoutingMode>(resolvedDefault.routingMode);
   const [modelDefaultSource, setModelDefaultSource] = useState<ModelDefaultSource>(resolvedDefault.source);
+  // True once the user has explicitly chosen a model/routing mode THIS
+  // session (via /model or similar) — distinct from modelDefaultSource,
+  // which the initial boot-time value also sets to "prefs"/"account".
+  // The post-auth account hydration effect below checks this so a quick
+  // explicit choice made before auth resolves is never clobbered by a
+  // slower account pull landing afterward.
+  const explicitModelSelectionRef = useRef(false);
+  // Post-auth account hydration: resolveModelDefault() at mount (above)
+  // runs synchronously, before sign-in state is known, so it can never
+  // see an account-synced default on first render. Once signed in, pull
+  // the account's synced choice into the local cache and re-resolve —
+  // skipped entirely if the user already made an explicit choice, and
+  // never overriding a one-run LITT_MODEL/OPENROUTER_MODEL override
+  // (resolveModelDefault always keeps returning "environment" for that).
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      if (explicitModelSelectionRef.current) return;
+      const authState = await getAuthSession().getAuthState();
+      if (cancelled || explicitModelSelectionRef.current || !authState.signedIn) return;
+      const pulled = await pullAccountModelDefault();
+      if (cancelled || explicitModelSelectionRef.current || !pulled.ok) return;
+      const refreshed = resolveModelDefault();
+      if (refreshed.source === "environment") return;
+      if (cancelled || explicitModelSelectionRef.current) return;
+      setSelectedModel(refreshed.selectedModel);
+      setRoutingMode(refreshed.routingMode);
+      setModelDefaultSource(refreshed.source);
+    })();
+    return () => { cancelled = true; };
+  }, []);
   const [activeModel, setActiveModel] = useState<string | null>(null);
   // The provider that ACTUALLY served the most recent request (source
   // truth). Set optimistically from routed.servedBy before streaming,
@@ -578,6 +611,7 @@ export function useCockpitStore() {
   }, []);
 
   const updateSelectedModel = useCallback((modelId: string | null) => {
+    explicitModelSelectionRef.current = true;
     setSelectedModel(modelId);
     setModelDefaultSource("prefs");
     savePrefs(modelId
@@ -586,6 +620,7 @@ export function useCockpitStore() {
   }, [savePrefs]);
 
   const updateRoutingMode = useCallback((mode: RoutingMode) => {
+    explicitModelSelectionRef.current = true;
     setRoutingMode(mode);
     setModelDefaultSource("prefs");
     savePrefs({ routingMode: mode });

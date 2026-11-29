@@ -11,9 +11,10 @@
  * enforcement remain in their existing qualified layers.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import {
   getDefaultPrefsPath,
   loadModelPrefs,
@@ -50,7 +51,25 @@ export function getAccountModelDefaultCachePath(): string {
   return join(littHome, "account-model-default.json");
 }
 
-export function loadAccountModelDefaultCache(cachePath: string): AccountModelDefaultCache | null {
+/**
+ * Load the account-synced model-default cache.
+ *
+ * Returns null for a missing file, malformed JSON, or a schema mismatch
+ * (same validation whether the file is absent or garbage — callers fall
+ * through to the next precedence tier either way).
+ *
+ * When `expectedAccountId` is given and the cache carries a *different*
+ * `accountId`, the cache is refused (treated as absent) rather than
+ * trusted — a cache written while signed in as one account must never be
+ * read back as another account's synced default. Omitting the parameter
+ * preserves the prior behavior exactly (resolveModelDefault's synchronous
+ * call site has no cheap way to know the current account without a
+ * network round trip, so it intentionally does not pass one).
+ */
+export function loadAccountModelDefaultCache(
+  cachePath: string,
+  expectedAccountId?: string,
+): AccountModelDefaultCache | null {
   try {
     if (!existsSync(cachePath)) return null;
     const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as Partial<AccountModelDefaultCache>;
@@ -58,9 +77,46 @@ export function loadAccountModelDefaultCache(cachePath: string): AccountModelDef
       parsed.routingMode === "budget" || parsed.routingMode === "max";
     if (parsed.version !== 1 || !validMode || typeof parsed.syncedAt !== "string") return null;
     if (parsed.selectedModel !== null && typeof parsed.selectedModel !== "string") return null;
+    if (
+      expectedAccountId &&
+      parsed.accountId !== undefined &&
+      parsed.accountId !== expectedAccountId
+    ) {
+      return null;
+    }
     return parsed as AccountModelDefaultCache;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Atomically persist the account-synced model-default cache (temp file +
+ * rename), so a killed process never leaves a half-written cache that
+ * `loadAccountModelDefaultCache` would have to reject as malformed.
+ */
+export function saveAccountModelDefaultCache(
+  cachePath: string,
+  cache: AccountModelDefaultCache,
+): void {
+  mkdirSync(dirname(cachePath), { recursive: true });
+  const tmpPath = `${cachePath}.${randomUUID()}.tmp`;
+  writeFileSync(tmpPath, JSON.stringify(cache, null, 2), "utf8");
+  renameSync(tmpPath, cachePath);
+}
+
+/**
+ * Remove the account-synced model-default cache — used when the account
+ * truly has no synced override (server returned null), so resolution
+ * falls through to local prefs/built-in instead of a stale or hollow
+ * "account" entry.
+ */
+export function clearAccountModelDefaultCache(cachePath: string): void {
+  try {
+    rmSync(cachePath, { force: true });
+  } catch {
+    // Best-effort — a cache that can't be removed is harmless; the next
+    // successful pull will overwrite it anyway.
   }
 }
 

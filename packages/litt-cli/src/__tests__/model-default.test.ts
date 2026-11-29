@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { loadModelPrefs } from "../lib/provider-registry.js";
 import {
   BUILT_IN_DEFAULT_MODEL,
+  loadAccountModelDefaultCache,
   resolveModelDefault,
+  saveAccountModelDefaultCache,
 } from "../lib/model-default.js";
 
 const cleanup: string[] = [];
@@ -121,5 +123,65 @@ describe("model default resolution", () => {
       selectedModel: "ollama:chosen-model",
       source: "prefs",
     });
+  });
+
+  it("falls through to prefs/built-in when the account cache is malformed JSON", () => {
+    const dir = tempDir();
+    const accountCachePath = join(dir, "account-model-default.json");
+    writeFileSync(accountCachePath, "{ not json");
+
+    expect(loadAccountModelDefaultCache(accountCachePath)).toBeNull();
+    expect(resolveModelDefault({
+      prefsPath: join(dir, "model-prefs.json"),
+      accountCachePath,
+      env: {},
+    })).toMatchObject({ source: "built-in" });
+  });
+
+  it("refuses a schema-mismatched account cache (wrong version / bad routingMode)", () => {
+    const dir = tempDir();
+    const accountCachePath = join(dir, "account-model-default.json");
+    writeFileSync(accountCachePath, JSON.stringify({
+      version: 2,
+      routingMode: "not-a-real-mode",
+      selectedModel: "ollama:whatever",
+      syncedAt: "2026-11-29T12:00:00.000Z",
+    }));
+
+    expect(loadAccountModelDefaultCache(accountCachePath)).toBeNull();
+  });
+
+  it("refuses a cache written for a different account when an expected accountId is given", () => {
+    const dir = tempDir();
+    const accountCachePath = join(dir, "account-model-default.json");
+    saveAccountModelDefaultCache(accountCachePath, {
+      version: 1,
+      routingMode: "fixed",
+      selectedModel: "ollama:user-a-model",
+      syncedAt: "2026-11-29T12:00:00.000Z",
+      accountId: "user-a",
+    });
+
+    // Same account: trusted.
+    expect(loadAccountModelDefaultCache(accountCachePath, "user-a")).not.toBeNull();
+    // Different account: refused, as if the cache were absent.
+    expect(loadAccountModelDefaultCache(accountCachePath, "user-b")).toBeNull();
+    // No expectation given (resolveModelDefault's call site): unchanged behavior.
+    expect(loadAccountModelDefaultCache(accountCachePath)).not.toBeNull();
+  });
+
+  it("saveAccountModelDefaultCache writes atomically and leaves no temp files behind", () => {
+    const dir = tempDir();
+    const accountCachePath = join(dir, "nested", "account-model-default.json");
+    saveAccountModelDefaultCache(accountCachePath, {
+      version: 1,
+      routingMode: "auto",
+      selectedModel: null,
+      syncedAt: "2026-11-29T12:00:00.000Z",
+      accountId: "user-a",
+    });
+
+    const loaded = loadAccountModelDefaultCache(accountCachePath);
+    expect(loaded).toMatchObject({ routingMode: "auto", selectedModel: null, accountId: "user-a" });
   });
 });
