@@ -1,13 +1,37 @@
 # LiTT CLI unification — continuation handoff (2026-11-29, final for this session)
 
+## Release-readiness verdict (added after final release-prep pass)
+
+- **HEAD**: `50bfaafbb0152c17b45d4fe3164fee1e1477a6e0` on
+  `fix/cli-unification-20261129`. Working tree clean. NOT pushed to
+  origin — this branch exists only in this local worktree.
+- **Merge-readiness**: technically clean. `git merge-tree --write-tree
+  origin/main HEAD` (git 2.55) produces a single tree with **zero
+  conflicts** and exit code 0. Zero file-level overlap between main's
+  14 new commits (since this branch's merge-base) and this branch's 13
+  commits — confirmed via `git diff --name-only`, not assumed. `git
+  fsck --full --strict` shows only benign dangling objects (normal
+  repo history churn), no actual corruption.
+- **Verdict**: mergeable without conflict, but **not recommended to
+  merge yet** — Termux physical acceptance (item 7) has not run, and
+  the secret-scan reconciliation below leaves 13 of the originally-
+  flagged 14 files unaccounted for. Per explicit instruction, no
+  merge/deploy/promote was performed or attempted.
+- **Outstanding blockers to an actual merge decision** (not blockers to
+  this branch's own correctness, which full-suite + live verification
+  already covers): (1) Termux acceptance run and reported, (2) a human
+  decision on the 13 unreconciled flagged files, (3) whoever owns the
+  merge decision choosing whether the branch needs pushing/a PR first.
+
 ## Durable checkpoint
 
 - Worktree: `C:\LiTT\Worktrees\cli-unification-20261129`
 - Branch: `fix/cli-unification-20261129`
 - Base: `e307af3a67b76ddb269a30f8265bb067241b6172`
-- Current implementation HEAD: `24291885b`
+- Current implementation HEAD: `50bfaafbb0152c17b45d4fe3164fee1e1477a6e0`
 - Canonical `C:\LiTT\Canonical-2026` was inspected (read-only `git
-  status`/scan) but NOT modified — no file in canonical was moved,
+  status`/scan, plus a read-only content scan for this release-prep
+  pass) but NOT modified — no file in canonical was moved,
   deleted, or written.
 - No merge, push, deploy, production promotion, or global relink was
   performed.
@@ -266,11 +290,90 @@ secret-flagged by this tool's patterns.
 - Workspace-hygiene archive run against the real canonical repo: not
   executed — tool is ready and verified, awaiting explicit approval
   for that specific action.
-- The "14 secret-flagged files" vs. this continuation's "0" discrepancy
-  (see item 8): not reconciled.
 - Canonical stale build: unchanged from the original handoff,
   intentionally unrepaired pending review/merge (not this branch's
   concern).
+
+## Secret-signature reconciliation (release-prep pass)
+
+The original handoff's "14 files flagged for quarantine/review" was
+a path-only scan; this continuation's item-8 classifier (also
+path-only) found 0 among the current 73. Per explicit instruction,
+ran a CONTENT-based scan this time — the CLI's own
+`secret-redaction.ts` patterns (Stripe/Clerk/Supabase/OpenAI/GitHub/
+JWT/`*_KEY=`/Bearer) plus several well-known patterns that module
+doesn't cover since it's built for output redaction, not repo hygiene
+(PEM private-key headers, AWS `AKIA...` key IDs, Slack `xox...` tokens,
+Google `AIza...` keys, credentials embedded in a connection URL) —
+read-only, against all 634 files inside the 73 untracked top-level
+entries (0 binary, 2 too-large skipped).
+
+**Result: 1 file flagged** — `.devin/tmp-ss.json`, 2 JWT-shaped
+matches. Reported as path + pattern label + match count ONLY; no
+excerpt or value is reproduced anywhere, including here. (An early
+draft of the scan script printed a few characters of surrounding file
+content alongside a redacted match — caught and rewritten before
+reporting anything further, specifically because adjacent-but-
+unmatched content, like a cookie value sitting next to a flagged JWT,
+can be sensitive even when it doesn't match a listed pattern itself.)
+
+This exactly matches the "one JWT-shaped diagnostic" the original
+handoff's own note called out by name among its 14. The other 13 —
+described there only as "assigned-secret patterns" and
+"provider-token patterns," never as a persisted filename list — could
+not be independently confirmed resolved or missed: no file anywhere in
+canonical records what those 14 filenames were. The most likely
+explanation is that those 13 files no longer exist among the current
+73 (removed or resolved by other agents' work in the ~2 days since
+that scan ran) — this continuation's broadened content scan would have
+caught them if they still existed in their original form and still
+matched any of the ten patterns tried. That is an inference, not a
+confirmed fact; flagging it as such rather than closing it out.
+
+**Recommendation for whoever reviews `.devin/tmp-ss.json`**: it is
+currently classified "generated" (archivable) by item 8's path-based
+classifier because it matches the `.devin/tmp-*` convenience-script
+naming pattern — but it also carries session/JWT-shaped content. A
+future hygiene pass should treat content-flagged files as
+secret-flagged (quarantine, never auto-archived) regardless of what
+their path pattern alone would suggest; this continuation's
+`classifyEntry()` is path-only by design (see item 8's own docstring:
+file content is deliberately never read during classification) and
+does not currently cross-check against a content scan. Not fixed this
+session — flagging as a design gap, not a bug, since path-only
+classification was the explicit, deliberate choice for the archive
+tool itself (to guarantee it never has to read file content to decide
+what to move).
+
+## Production deployment freeze — confirmed still active (release-prep
+## pass, read-only Railway API check)
+
+Checked directly via Railway (read-only `describe-service` calls, no
+mutation) rather than assumed from docs. All three services actually
+serving live production traffic still have the freeze's
+`watchPatterns: ["__release-frozen_2026-11-27__/**"]` set:
+
+| Service | Project | Domain | watchPatterns |
+|---|---|---|---|
+| `@litlabs/litt-shell` | litlabs-website | www.litlabs.net | frozen ✓ |
+| `web` | litlabs-terminal-server | app.litlabs.net | frozen ✓ |
+| `litlabs-terminal-server` | litlabs-terminal-server | terminal.litlabs.net | frozen ✓ |
+
+One unrelated finding, not a freeze violation: `litlabs-website`
+project's OWN `terminal-server` service (id `3c06dd64`) has
+`watchPatterns: ["/terminal-server/**"]` — NOT frozen. This is the old,
+abandoned terminal-server service `auth-config.ts`'s own code comments
+already warn about (`terminal-server-production-68ac` — superseded by
+`litlabs-terminal-server-production-0be1`, which IS frozen, above).
+Its latest deployment is `FAILED`, dated 2026-09-20 — it is not serving
+production traffic and merging to main would not promote anything
+through it. Worth a cleanup someday; not a release blocker now.
+
+## 73 untracked entries — preserved, not touched
+
+No archive was run against canonical this session or the prior one.
+The live `workspace-hygiene scan` re-run during this release-prep pass
+still shows all 73 present and unarchived.
 
 ## Continuation commands
 
