@@ -100,11 +100,35 @@ pc_ssh_quick() { # probe only — shorter timeout, no mux spawn
 pc_probe() { pc_ssh_quick >/dev/null 2>&1; }
 
 # Run the PC-side agent script; args are passed through powershell -File.
+# The PC sshd default shell is cmd.exe, where single quotes are literal
+# characters (not grouping) — quoting args with '…' embeds the quotes in
+# the value and the agent rejects the command. All legitimate agent args
+# are simple [a-zA-Z0-9_-] tokens, so whitelist them instead: this both
+# fixes the quoting bug and blocks shell-metachar injection through
+# user-controlled args (e.g. `recover "$what"`).
 pc_agent() {
   local args=()
   local a
-  for a in "$@"; do args+=("'$a'") ; done
-  pc_ssh "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"$PC_AGENT_PATH\" $args"
+  for a in "$@"; do
+    case "$a" in
+      ""|*[!a-zA-Z0-9_-]*)
+        echo "pocket-pc: refusing unsafe agent arg '$a'" >&2
+        return 2 ;;
+    esac
+    args+=("$a")
+  done
+  # Pass the phone-side active runtime root (env > runtime-root file >
+  # default) so agent health/doctor report the SAME runtime litt-pc-ai
+  # actually executes — the agent's own C:\LiTT\pocket-rc fallback is
+  # only a last resort and would otherwise report a stale runtime.
+  # `set "X=Y" &&` is cmd.exe syntax (the PC sshd default shell).
+  local rt; rt="$(pocket_runtime_root 2>/dev/null || true)"
+  local out rc
+  out=$(pc_ssh "set \"POCKET_ROOT=$rt\" && powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"$PC_AGENT_PATH\" ${args[*]}"); rc=$?
+  # wsl.exe --status emits UTF-16-ish output with NUL bytes that bash
+  # command substitution warns about; strip them, preserve exit code.
+  printf '%s\n' "$out" | tr -d '\000'
+  return $rc
 }
 
 # ---- wake helpers ----
