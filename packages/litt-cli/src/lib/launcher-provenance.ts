@@ -56,6 +56,7 @@ export function parseLauncherShimTarget(shimPath: string, content: string): stri
   const api = pathApi(shimPath);
   let candidate = raw
     .replace(/^%~dp0[\\/]?/i, "")
+    .replace(/^%dp0%[\\/]?/i, "")
     .replace(/^\$basedir[\\/]?/i, "");
 
   if (api.isAbsolute(candidate)) return api.normalize(candidate);
@@ -112,7 +113,10 @@ export function discoverLauncherCandidates(): LauncherCandidate[] {
     try {
       const content = readFileSync(launcherPath, "utf8");
       const parsed = parseLauncherShimTarget(launcherPath, content);
-      if (parsed) return { path: launcherPath, target: parsed, kind: "file" as const };
+      if (parsed) {
+        const target = existsSync(parsed) ? realpathSync(parsed) : parsed;
+        return { path: launcherPath, target, kind: "file" as const };
+      }
     } catch {
       // Binary/symlink launchers are resolved below.
     }

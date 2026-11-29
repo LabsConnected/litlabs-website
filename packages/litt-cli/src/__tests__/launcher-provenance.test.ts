@@ -22,6 +22,15 @@ describe("launcher provenance", () => {
       .toBe(expectedEntry);
   });
 
+  it("resolves npm's find_dp0 Windows shim without treating dp0 as a directory", () => {
+    const shim = "C:\\nvm4w\\nodejs\\litt.cmd";
+    const content = `SET dp0=%~dp0\n"%_prog%"  "%dp0%\\node_modules\\@litlabs1\\litt-cli\\dist\\index.js" %*`;
+
+    expect(parseLauncherShimTarget(shim, content)).toBe(
+      "C:\\nvm4w\\nodejs\\node_modules\\@litlabs1\\litt-cli\\dist\\index.js",
+    );
+  });
+
   it("reports a clean canonical runtime when every launcher executes the same entry", () => {
     const report = assessLauncherProvenance({
       packageDir,
