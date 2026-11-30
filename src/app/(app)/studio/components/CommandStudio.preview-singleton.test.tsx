@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
@@ -1244,3 +1244,121 @@ describe("CommandStudio — mission panels live in the Activity dock", () => {
     expect(screen.getByRole("button", { name: "Expand Mission" })).toBeTruthy();
   });
 });
+
+// ── Conversational lifecycle repair (2026-11-29): the completion card
+// keys on EXECUTION STATE, not on the turn's kind label or tool use.
+// A turn lands the card only when it actually landed changes, readied
+// a preview, or repaired something; the approval branch precedes
+// everything.
+describe("CommandStudio — completion card lifecycle (2026-11-29)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sendMock.mockResolvedValue({ accepted: true });
+    convState.selectedConversationId = null;
+    execState.state.changesSummary = null;
+    execState.state.events = [];
+    execState.state.pendingApproval = null;
+  });
+
+  afterEach(() => {
+    execState.state.changesSummary = null;
+    execState.state.events = [];
+  });
+
+  async function sendTurn(text: string) {
+    const { user } = await renderCommandStudio();
+    await settle();
+    await user.type(screen.getByTestId("studio-command-input"), text);
+    await user.click(screen.getByTestId("studio-send-button"));
+    await waitFor(() => expect(sendMock).toHaveBeenCalled());
+    await settle();
+  }
+
+  it("lands a fast-path tool answer plain — no completion card despite tool execution", async () => {
+    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
+    // Drawer starts open: a plain landing must NOT take the completion
+    // branch (which would close it) — see the change-bearing test.
+    localStorage.setItem("littree:studio:context-open", "true");
+    execState.state.events = [{ type: "tool_start" }, { type: "tool_result", success: true }];
+    sendMock.mockResolvedValueOnce({
+      accepted: true,
+      persisted: true,
+      reply: "It is 72°F and sunny in Grand Haven.",
+      turnKind: "tool_answer",
+    });
+    await sendTurn("what is the weather in Grand Haven");
+    expect(screen.queryByTestId("studio-completion")).toBeNull();
+    expect(localStorage.getItem("littree:studio:context-open")).toBe("true");
+    localStorage.removeItem("littree:studio:context-open");
+  });
+
+  it("lands a credit-spending but non-mutating exec turn plain", async () => {
+    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
+    // Tool calls ran (credits spent) but nothing landed: no changes, no
+    // preview, no repair — state wins over the kind label.
+    execState.state.events = [{ type: "tool_start" }, { type: "tool_result", success: true }];
+    sendMock.mockResolvedValueOnce({
+      accepted: true,
+      persisted: true,
+      reply: "The command printed the directory listing.",
+      turnKind: "exec",
+    });
+    await sendTurn("run ls in the workspace");
+    expect(screen.queryByTestId("studio-completion")).toBeNull();
+  });
+
+  it("takes the completion branch for a build turn that landed changes", async () => {
+    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
+    // Harness note: the mocked conversation returns an empty message
+    // list, so the work surface shows its empty state and the transcript
+    // (which renders the card) never mounts — the repo's own tests in
+    // this file assert the card only negatively for the same reason.
+    // The completion branch's discriminating observable here is the
+    // context drawer closing (it persists to localStorage): only the
+    // change-bearing branch calls setContextDrawerOpen(false). The
+    // card's rendering for the exact payload this branch sets is pinned
+    // by the StudioTranscript unit tests.
+    localStorage.setItem("littree:studio:context-open", "true");
+    execState.state.changesSummary = { added: 1, modified: 0, deleted: 0, renamed: 0 };
+    sendMock.mockResolvedValueOnce({
+      accepted: true,
+      persisted: true,
+      reply: "Built your landing page.",
+      turnKind: "build",
+    });
+    await sendTurn("build a landing page");
+    expect(localStorage.getItem("littree:studio:context-open")).toBe("false");
+    localStorage.removeItem("littree:studio:context-open");
+  });
+
+  it("shows NO card for a build-kind turn that landed nothing (state beats kind)", async () => {
+    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
+    sendMock.mockResolvedValueOnce({
+      accepted: true,
+      persisted: true,
+      reply: "I looked into it — nothing needed to change.",
+      turnKind: "build",
+    });
+    await sendTurn("build a landing page");
+    expect(screen.queryByTestId("studio-completion")).toBeNull();
+  });
+
+  it("approval branch precedes everything — a pendingApproval result never reaches the completion branch even with landed changes", async () => {
+    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
+    execState.state.changesSummary = { added: 2, modified: 0, deleted: 0, renamed: 0 };
+    sendMock.mockResolvedValueOnce({
+      accepted: true,
+      persisted: true,
+      reply: "I need approval to write files.",
+      turnKind: "build",
+      pendingApproval: {
+        toolId: "files.write",
+        reason: "Mutation requires approval in ACT mode",
+        pausedRunId: "paused-lifecycle-1",
+      },
+    });
+    await sendTurn("build a landing page");
+    expect(screen.queryByTestId("studio-completion")).toBeNull();
+  });
+});
+

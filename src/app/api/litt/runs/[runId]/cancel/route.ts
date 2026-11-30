@@ -1,13 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase";
+import { settleRun } from "@/lib/agent-billing";
 
 /**
  * POST /api/litt/runs/[runId]/cancel
  *
- * Cancels a running agent run. The run is marked as 'cancelled' and
- * any reserved credits are refunded. Long-running jobs continue
- * outside the browser request but check the run status periodically.
+ * Cancels a running agent run through the canonical billing settlement
+ * path: settleRun releases the run's credit reservation via release_bits
+ * (idempotent per run) and marks the run cancelled — or
+ * reconciliation_required when the release cannot be confirmed, which
+ * is reported truthfully instead of claimed as refunded.
+ * Long-running jobs continue outside the browser request but check the
+ * run status periodically.
  */
 export async function POST(
   request: NextRequest,
@@ -38,10 +43,12 @@ export async function POST(
     return NextResponse.json({ error: "User not found" }, { status: 404 });
   }
 
-  // Verify ownership and check if the run is still active
+  // Verify ownership and check if the run is still active. `input`
+  // carries the reservation coordinates written by reserveCredits
+  // (reservation_id / estimated_credits / idempotency_key).
   const { data: run, error: fetchError } = await supabaseAdmin
     .from("agent_runs")
-    .select("id, status, user_id, credits_charged")
+    .select("id, status, user_id, input")
     .eq("id", runId)
     .eq("user_id", user.id)
     .maybeSingle();
@@ -62,32 +69,38 @@ export async function POST(
     }, { status: 409 });
   }
 
-  // Mark the run as cancelled
-  const { error: updateError } = await supabaseAdmin
-    .from("agent_runs")
-    .update({
-      status: "cancelled",
-      completed_at: new Date().toISOString(),
-    })
-    .eq("id", runId)
-    .eq("user_id", user.id);
+  const runInput = (run.input ?? {}) as {
+    reservation_id?: unknown;
+    estimated_credits?: unknown;
+    idempotency_key?: unknown;
+  };
+  const reservationId = typeof runInput.reservation_id === "string" ? runInput.reservation_id : null;
+  const reservedCredits =
+    typeof runInput.estimated_credits === "number" && Number.isFinite(runInput.estimated_credits)
+      ? runInput.estimated_credits
+      : 0;
 
-  if (updateError) {
-    return NextResponse.json({ error: "Failed to cancel run" }, { status: 500 });
-  }
+  // Canonical settlement: for a cancelled run settleRun calls
+  // release_bits on the reservation and records the outcome on the
+  // run row. A failed/unconfirmed release is surfaced as
+  // reconciliation_required — never reported as a clean cancel.
+  const settlement = await settleRun(
+    runId,
+    { inputTokens: 0, outputTokens: 0, actualCredits: 0, status: "cancelled" },
+    reservedCredits,
+    reservationId,
+  );
 
-  // Refund charged credits via the credit ledger. refund_credits is
-  // idempotent per run, so retries cannot double-credit.
-  let refundStatus: "refunded" | "failed" | "none" = "none";
-  if (run.credits_charged > 0) {
-    const { error: refundError } = await supabaseAdmin.rpc("refund_credits", {
-      p_run_id: runId,
-      p_credits: run.credits_charged,
-    });
-    refundStatus = refundError ? "failed" : "refunded";
-    if (refundError) {
-      console.error(`[cancel-run] refund_credits failed for run ${runId}: ${refundError.message}`);
-    }
+  if (!settlement.ok) {
+    return NextResponse.json(
+      {
+        runId,
+        status: "reconciliation_required",
+        billingStatus: settlement.billingStatus,
+        error: "Run cancellation recorded but the credit reservation release could not be confirmed; it is queued for reconciliation.",
+      },
+      { status: 503 },
+    );
   }
 
   // Cancel any pending steps
@@ -103,7 +116,7 @@ export async function POST(
     event_type: "error",
     event_category: "info",
     description: `Run ${runId} cancelled by user`,
-    metadata: { runId, refundedCredits: refundStatus === "refunded" ? run.credits_charged : 0, refundStatus },
+    metadata: { runId, refundedCredits: settlement.creditsRefunded, billingStatus: settlement.billingStatus },
     related_id: runId,
     related_type: "agent_run",
   });
@@ -111,7 +124,7 @@ export async function POST(
   return NextResponse.json({
     runId,
     status: "cancelled",
-    refundedCredits: refundStatus === "refunded" ? run.credits_charged : 0,
-    refundStatus,
+    billingStatus: settlement.billingStatus,
+    refundedCredits: settlement.creditsRefunded,
   });
 }

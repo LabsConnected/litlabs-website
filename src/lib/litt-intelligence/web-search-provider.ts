@@ -8,6 +8,7 @@
  */
 
 import "server-only";
+import { cleanSearchText, trimToAnswerLead } from "./search-text";
 
 const BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search";
 
@@ -81,15 +82,21 @@ export async function searchWeb(
     };
   };
 
+  // Clean at the mapping: Brave titles/descriptions carry highlight
+  // markup (<strong> around matched terms) and entities. Stripping
+  // here means every consumer — the chat formatter AND the registry's
+  // structured web.search payload — gets tag-free text. The payload
+  // shape is unchanged; only the text content is cleaned.
   const results: WebSearchResult[] = (data.web?.results ?? [])
     .filter((r) => r.title && r.url)
-    .slice(0, count)
     .map((r) => ({
-      title: r.title!,
+      title: cleanSearchText(r.title!),
       url: r.url!,
-      description: r.description ?? "",
+      description: cleanSearchText(r.description ?? ""),
       age: r.age ?? null,
-    }));
+    }))
+    .filter((r) => r.title.length > 0)
+    .slice(0, count);
 
   return {
     results,
@@ -106,16 +113,36 @@ export function formatSearchResults(
     return `I searched for "${response.query}" but didn't find any results.`;
   }
 
-  const lines: string[] = [`Here's what I found for "${response.query}":`];
-  const shown = response.results.slice(0, maxResults);
+  // Clean here too, not only at the searchWeb mapping: a caller can
+  // hand this formatter a response built elsewhere, and no raw tag may
+  // survive into chat regardless of caller.
+  const shown = response.results.slice(0, maxResults).map((r) => ({
+    title: cleanSearchText(r.title),
+    url: r.url,
+    description: cleanSearchText(r.description),
+  }));
 
-  for (let i = 0; i < shown.length; i++) {
-    const r = shown[i];
-    lines.push(`\n${i + 1}. ${r.title}`);
-    if (r.description) {
-      lines.push(`   ${r.description.slice(0, 200)}`);
-    }
-    lines.push(`   ${r.url}`);
+  const lines: string[] = [];
+
+  // Answer first: lead with the top result's snippet, trimmed to a
+  // complete sentence where possible. The old shape echoed the user's
+  // full question as a header ("Here's what I found for "Search the
+  // web for the phone number…"") and dumped raw snippets under it —
+  // production evidence, 2026-11-29.
+  const lead = shown.find((r) => r.description)?.description;
+  if (lead) {
+    lines.push(trimToAnswerLead(lead));
+    lines.push("");
+  }
+
+  lines.push("Sources:");
+  for (const r of shown) {
+    const snippet = r.description
+      ? ` — ${trimToAnswerLead(r.description, 200)}`
+      : "";
+    lines.push(
+      r.url ? `• ${r.title}${snippet} (${r.url})` : `• ${r.title}${snippet}`,
+    );
   }
 
   return lines.join("\n");

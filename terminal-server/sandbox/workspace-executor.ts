@@ -164,6 +164,8 @@ export interface ExecutorExecInput {
   stdin?: string;
   timeoutMs?: number;
   env?: Record<string, string>;
+  /** Caller cancellation — forwarded to the provider's execute(). */
+  signal?: AbortSignal;
 }
 
 export interface ExecutorExecOutcome {
@@ -562,6 +564,7 @@ export class SandboxWorkspaceExecutor {
         timeoutMs: input.timeoutMs,
         cwd: SANDBOX_WORKSPACE_ROOT,
         env: { ...(input.env ?? {}), HOME: SANDBOX_HOME_DIR },
+        signal: input.signal,
       });
 
       await this.syncBackLocked(ws, sandboxId);

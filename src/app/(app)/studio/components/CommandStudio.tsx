@@ -2222,18 +2222,32 @@ function CommandStudioContent() {
           // "Done · No files changed" here would fake a generation success.
           setLittActiveTab("chat");
         } else {
-          setCompletion({ changes, previewUpdated: previewReady, repaired });
-          setContextDrawerOpen(false);
-          setLittActiveTab("chat");
-          // The golden path ends with the user looking at the result, not
-          // just a "Done" card — when the run finished with a live preview,
-          // switch the workspace surface to it automatically.
-          if (previewReady) {
-            setDestination("studio");
-            setStudioMode("preview");
-            // Shell: the live preview takes the stage.
-            if (studioShellActive) openStageSurface("preview");
+          // Conversational lifecycle repair (2026-11-29): EXECUTION STATE,
+          // NOT INTENT, IS THE AUTHORITY for the completion card. The card
+          // exists to present landed work (Keep / Undo / Open Preview), so
+          // it is set only when this turn actually landed changes, readied
+          // a preview, or repaired something. A plain conversation, a
+          // read-only tool answer, an inspection, or a credit-spending but
+          // non-mutating turn lands as an ordinary chat reply — no card —
+          // whatever its turnKind says and however many tools it ran.
+          // Failed sends never reach this branch: the hook returns
+          // accepted:false for them, and the transcript offers Continue
+          // from the failed run's own terminal state.
+          const changeBearing = filesChanged > 0 || previewReady || repaired;
+          if (changeBearing) {
+            setCompletion({ changes, previewUpdated: previewReady, repaired });
+            setContextDrawerOpen(false);
+            // The golden path ends with the user looking at the result,
+            // not just a "Done" card — when the run finished with a live
+            // preview, switch the workspace surface to it automatically.
+            if (previewReady) {
+              setDestination("studio");
+              setStudioMode("preview");
+              // Shell: the live preview takes the stage.
+              if (studioShellActive) openStageSurface("preview");
+            }
           }
+          setLittActiveTab("chat");
         }
         if (!capabilities.projectId) {
           // Fire-and-forget: awaiting the health-check round-trip here holds
