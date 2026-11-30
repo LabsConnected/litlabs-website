@@ -288,56 +288,108 @@ describe("P0 failure truthfulness — model exhaustion is not an unverified buil
   });
 });
 
-describe("thin image coverage — marketing pages need >=3 photographs", () => {
+describe("thin image coverage — marketing pages need >=3 distinct photos", () => {
   beforeEach(() => {
     vi.mocked(callLLMWithTools).mockReset();
   });
 
-  const PIXEL =
-    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const marketingPage = (imgs: string[]) =>
+    [
+      "<!DOCTYPE html>",
+      '<html><head><title>Sunny Crust Bakery</title>',
+      "<style>body { font-family: sans-serif; }</style></head>",
+      '<body><section class="hero"><h1>Sunny Crust Bakery</h1>',
+      ...imgs.map((src, i) => `<img src="${src}" alt="Bakery photo ${i + 1}">`),
+      "<p>Fresh from the oven.</p></section>",
+      '<section class="menu"><h2>Our Menu</h2><ul><li>Croissant</li><li>Sourdough</li></ul>',
+      "</section></body></html>",
+    ].join("\n");
 
-  // A commercial page (hero + menu sections) carrying only two images —
-  // the shape the golden acceptance journey's visual_images_verified
-  // check rejects. The completion audit must surface it through the
-  // visual-audit placeholder channel so the TEST stage cannot pass.
-  const THIN_MARKETING_PAGE = [
-    "<!DOCTYPE html>",
-    '<html><head><title>Sunny Crust Bakery</title>',
-    "<style>body { font-family: sans-serif; }</style></head>",
-    '<body><section class="hero"><h1>Sunny Crust Bakery</h1>',
-    `<img src="${PIXEL}" alt="Bakery hero">`,
-    "<p>Fresh from the oven.</p></section>",
-    '<section class="menu"><h2>Our Menu</h2><ul><li>Croissant</li><li>Sourdough</li></ul>',
-    `<img src="${PIXEL}" alt="Sourdough loaf">`,
-    "</section></body></html>",
-  ].join("\n");
+  const qualityConfig = (runId: string, userRequest: string) => ({
+    ...autoConfig,
+    qualityLoop: { enabled: true as const, runId, projectId: "p-test", userId: "u-test", userRequest },
+  });
 
-  it("records thin image coverage on a marketing page in the visual audit", async () => {
-    const { transport } = makeTransport();
+  const thinRefs = (result: Awaited<ReturnType<typeof runAgentLoopV2>>) =>
+    (result.qualityLoopState?.state?.visualAudit?.placeholderRefs ?? []).filter((r) =>
+      /thin image coverage/.test(r),
+    );
+
+  it("flags a marketing page with only two distinct photos", async () => {
+    const { transport, files } = makeTransport();
+    files.set("assets/images/hero.jpg", "jpg-a");
+    files.set("assets/images/menu.jpg", "jpg-b");
     vi.mocked(callLLMWithTools)
       .mockResolvedValueOnce(
-        toolCallReply("tc-1", "files.write", { projectId: "p-test", path: "index.html", content: THIN_MARKETING_PAGE }),
+        toolCallReply("tc-1", "files.write", {
+          projectId: "p-test",
+          path: "index.html",
+          content: marketingPage(["assets/images/hero.jpg", "assets/images/menu.jpg"]),
+        }),
       )
       .mockResolvedValueOnce(doneReply);
 
     const result = await runAgentLoopV2(
       "Build a one-page website for a bakery called Sunny Crust Bakery",
       transport,
-      {
-        ...autoConfig,
-        qualityLoop: {
-          enabled: true,
-          runId: "run-thin-coverage",
-          projectId: "p-test",
-          userId: "u-test",
-          userRequest: "Build a one-page website for a bakery called Sunny Crust Bakery",
-        },
-      },
+      qualityConfig("run-thin-2", "Build a bakery site"),
     );
 
-    const refs =
-      result.qualityLoopState?.state?.visualAudit?.placeholderRefs ?? [];
-    expect(refs.some((r) => /thin image coverage/.test(r))).toBe(true);
+    expect(thinRefs(result)).toHaveLength(1);
+    expect(thinRefs(result)[0]).toContain("2 distinct photo(s)");
+  });
+
+  it("counts the same photo reused across sections once", async () => {
+    const { transport, files } = makeTransport();
+    files.set("assets/images/only.jpg", "jpg-a");
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(
+        toolCallReply("tc-1", "files.write", {
+          projectId: "p-test",
+          path: "index.html",
+          content: marketingPage([
+            "assets/images/only.jpg",
+            "assets/images/only.jpg",
+            "assets/images/only.jpg",
+          ]),
+        }),
+      )
+      .mockResolvedValueOnce(doneReply);
+
+    const result = await runAgentLoopV2(
+      "Build a one-page website for a bakery called Sunny Crust Bakery",
+      transport,
+      qualityConfig("run-thin-dup", "Build a bakery site"),
+    );
+
+    expect(thinRefs(result)).toHaveLength(1);
+    expect(thinRefs(result)[0]).toContain("1 distinct photo(s)");
+  });
+
+  it("does not flag a marketing page with three distinct existing photos", async () => {
+    const { transport, files } = makeTransport();
+    for (const n of ["hero", "gallery", "team"]) files.set(`assets/images/${n}.jpg`, `jpg-${n}`);
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(
+        toolCallReply("tc-1", "files.write", {
+          projectId: "p-test",
+          path: "index.html",
+          content: marketingPage([
+            "assets/images/hero.jpg",
+            "assets/images/gallery.jpg",
+            "assets/images/team.jpg",
+          ]),
+        }),
+      )
+      .mockResolvedValueOnce(doneReply);
+
+    const result = await runAgentLoopV2(
+      "Build a one-page website for a bakery called Sunny Crust Bakery",
+      transport,
+      qualityConfig("run-thin-ok", "Build a bakery site"),
+    );
+
+    expect(thinRefs(result)).toHaveLength(0);
   });
 
   it("does not flag a text-only page without marketing sections", async () => {
@@ -356,20 +408,9 @@ describe("thin image coverage — marketing pages need >=3 photographs", () => {
     const result = await runAgentLoopV2(
       "Write up the meeting notes as a simple page",
       transport,
-      {
-        ...autoConfig,
-        qualityLoop: {
-          enabled: true,
-          runId: "run-notes",
-          projectId: "p-test",
-          userId: "u-test",
-          userRequest: "Write up the meeting notes as a simple page",
-        },
-      },
+      qualityConfig("run-notes", "Write up the meeting notes as a simple page"),
     );
 
-    const refs =
-      result.qualityLoopState?.state?.visualAudit?.placeholderRefs ?? [];
-    expect(refs.some((r) => /thin image coverage/.test(r))).toBe(false);
+    expect(thinRefs(result)).toHaveLength(0);
   });
 });
