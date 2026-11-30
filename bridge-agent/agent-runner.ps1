@@ -19,6 +19,15 @@ if (-not $RepoRoot -or -not (Test-Path (Join-Path $RepoRoot "terminal-server\bri
 }
 
 Set-Location $RepoRoot
+# Staging funnel workaround: on hosts where local TLS/WS is broken by a
+# network filter, the funnel hostname must resolve to public ingress IPs.
+# dns-pin-funnel.cjs rewrites dns.lookup() for that host only.
+if ($cfg.relayUrl -match 'litreeceo\.tail04f279\.ts\.net') {
+  $pin = Join-Path $RepoRoot "bridge-agent\dns-pin-funnel.cjs"
+  if (Test-Path $pin) {
+    $env:NODE_OPTIONS = "--require `"$pin`""
+  }
+}
 # pairingCode may live in config.json only until the device is claimed;
 # it is never echoed to logs.
 & pnpm exec tsx terminal-server/bridge-agent.ts --config $ConfigPath
