@@ -397,6 +397,7 @@ pc_cleanup() {
 on_exit() {
     rc=$?
     if [ -n "${SSH_PID:-}" ]; then kill "$SSH_PID" 2>/dev/null || true; fi
+    if [ -n "${HB_PID:-}" ]; then kill "$HB_PID" 2>/dev/null || true; fi
     case "$rc" in
         0|1) ;;  # clean remote completion — nothing to clean
         *)     pc_cleanup ;;
@@ -427,8 +428,56 @@ ssh "${SSH_MAIN_OPTS[@]}" \
     litbi@100.107.123.73 \
     "powershell.exe -NoProfile -NonInteractive -EncodedCommand $ENCODED" &
 SSH_PID=$!
+
+# Remote execution lease: a detached PC-side watchdog kills this ask's
+# node tree when mark-file heartbeats stop (bridge SIGKILL/crash/network
+# loss). Spawned via WMI so it is NOT a child of the ssh session — it
+# survives the bridge dying, which is exactly the failure it covers.
+# It waits for the mark file (created inside the remote script), then
+# requires POCKET_LEASE_TTL seconds of heartbeat silence before killing.
+# Best-effort: a spawn failure leaves only the EXIT-trap + 60min sweep.
+LEASE_TTL="${POCKET_LEASE_TTL:-24}"
+WD_SCRIPT=$(cat <<'PS'
+$mf=Join-Path $env:TEMP '__TRACK_NAME__';$rid='__REQ_ID__';$t=0
+while(-not(Test-Path $mf)){$t++;if($t -gt 90){exit};sleep 1}
+while(Test-Path $mf){if(((Get-Date)-(Get-Item $mf).LastWriteTime).TotalSeconds -gt __LEASE_TTL__){Get-CimInstance Win32_Process -Filter "Name='node.exe'"|Where-Object{$_.CommandLine -match $rid}|ForEach-Object{taskkill /PID $_.ProcessId /T /F 2>$null|Out-Null};Remove-Item $mf -Force -ErrorAction SilentlyContinue;break};sleep 4}
+PS
+)
+WD_SCRIPT=${WD_SCRIPT//__TRACK_NAME__/$TRACK_NAME}
+WD_SCRIPT=${WD_SCRIPT//__REQ_ID__/$REQ_ID}
+WD_SCRIPT=${WD_SCRIPT//__LEASE_TTL__/$LEASE_TTL}
+if command -v iconv >/dev/null 2>&1; then
+    WD_B64=$(printf '%s' "$WD_SCRIPT" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
+    WD_OUTER=$(printf '%s' "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand $WD_B64'} | Out-Null" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
+else
+    WD_B64=$(printf '%s' "$WD_SCRIPT" | python3 -c 'import sys,base64; print(base64.b64encode(sys.stdin.buffer.read().decode("utf-8").encode("utf-16le")).decode())')
+    WD_OUTER=$(printf '%s' "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand $WD_B64'} | Out-Null" | python3 -c 'import sys,base64; print(base64.b64encode(sys.stdin.buffer.read().decode("utf-8").encode("utf-16le")).decode())')
+fi
+ssh "${SSH_OPTS[@]}" -o ConnectTimeout=8 \
+    litbi@100.107.123.73 \
+    "powershell.exe -NoProfile -NonInteractive -EncodedCommand $WD_OUTER" \
+    >/dev/null 2>&1 &
+WD_SPAWN_PID=$!
+
 # `wait` does not return promptly on a trapped signal in this shell —
 # poll instead so INT/TERM run the EXIT trap (and remote cleanup) within
-# ~0.3s instead of after the remote ask finishes on its own.
-while kill -0 "$SSH_PID" 2>/dev/null; do sleep 0.3; done
+# ~0.3s instead of after the remote ask finishes on its own. Every ~8s
+# (27 ticks) refresh the remote lease mark's write time over the mux so
+# the PC-side watchdog knows this bridge is still alive.
+LEASE_TICKS=0
+HB_PID=""
+while kill -0 "$SSH_PID" 2>/dev/null; do
+    sleep 0.3
+    LEASE_TICKS=$((LEASE_TICKS + 1))
+    if [ "$LEASE_TICKS" -ge "${POCKET_LEASE_HB_TICKS:-27}" ]; then
+        LEASE_TICKS=0
+        if [ -z "$HB_PID" ] || ! kill -0 "$HB_PID" 2>/dev/null; then
+            ssh "${SSH_OPTS[@]}" -o ConnectTimeout=5 \
+                litbi@100.107.123.73 \
+                "powershell.exe -NoProfile -Command \"\$f=Join-Path \$env:TEMP '$TRACK_NAME'; if(Test-Path \$f){(Get-Item \$f).LastWriteTime=Get-Date}\"" \
+                >/dev/null 2>&1 &
+            HB_PID=$!
+        fi
+    fi
+done
 wait "$SSH_PID"
