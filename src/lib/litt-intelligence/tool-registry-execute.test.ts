@@ -73,6 +73,22 @@ describe("toolRegistry.execute — execution deadline", () => {
     }
   });
 
+  it("fails a lazy handler loader that never resolves once its timeoutMs elapses", async () => {
+    const lazyHang = () => new Promise<TestHandler>(() => {});
+    toolRegistry.register(fakeToolDef("test.lazy-hang", 50), lazyHang);
+
+    const observed = await Promise.race([
+      toolRegistry.execute("test.lazy-hang", {}),
+      new Promise<"still-pending">((resolve) => setTimeout(() => resolve("still-pending"), 250)),
+    ]);
+
+    expect(observed).not.toBe("still-pending");
+    if (observed !== "still-pending") {
+      expect(observed.ok).toBe(false);
+      if (!observed.ok) expect(observed.error).toBe('Tool "test.lazy-hang" timed out after 50ms');
+    }
+  });
+
   it("fails a slow handler that would resolve after its deadline", async () => {
     const slow: TestHandler = async (_inputs) => {
       await new Promise((r) => setTimeout(r, 300));
