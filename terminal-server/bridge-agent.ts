@@ -45,6 +45,10 @@ interface AgentConfig {
   deviceName: string;
   terminalBase: string;
   keyRoot: string;
+  /** When false the agent records status and exits without dialing out. */
+  enabled: boolean;
+  /** Installed/config runs are silent by default; --verbose or BRIDGE_AGENT_QUIET=0 re-enables logs. */
+  quiet: boolean;
   /** Optional JSON config file — lowest precedence, never contains secrets. */
   configPath?: string;
 }
@@ -55,6 +59,7 @@ interface FileConfig {
   deviceName?: string;
   terminalUrl?: string;
   keyRoot?: string;
+  enabled?: boolean;
 }
 
 function loadFileConfig(path: string | undefined): FileConfig {
@@ -85,12 +90,21 @@ function parseArgs(argv: string[]): AgentConfig {
     "http://127.0.0.1:4001"
   ).replace(/\/+$/, "");
   const keyRoot = get("--key-root") ?? process.env.BRIDGE_KEY_ROOT ?? file.keyRoot ?? process.cwd();
+  const disabled =
+    argv.includes("--disable") ||
+    process.env.BRIDGE_AGENT_DISABLED === "1" ||
+    process.env.BRIDGE_AGENT_ENABLED === "0" ||
+    file.enabled === false;
+  const verbose = argv.includes("--verbose");
+  const quiet = Boolean(configPath) && !verbose && process.env.BRIDGE_AGENT_QUIET !== "0";
   return {
     relayUrl,
     pairingCode: get("--code") ?? process.env.BRIDGE_PAIRING_CODE ?? file.pairingCode,
     deviceName: get("--name") ?? process.env.BRIDGE_DEVICE_NAME ?? file.deviceName ?? "local-pc",
     terminalBase,
     keyRoot,
+    enabled: !disabled,
+    quiet,
     configPath,
   };
 }
@@ -209,12 +223,35 @@ function handleStreamOpen(
   });
 }
 
+const RECONNECT_INITIAL_MS = 1_000;
+const RECONNECT_MAX_MS = 300_000;
+const RECONNECT_JITTER_RATIO = 0.25;
+
+/** Bounded exponential backoff with ±25% jitter. `consecutiveFailures` is 1-based. */
+function reconnectDelayMs(consecutiveFailures: number): number {
+  const exponent = Math.max(0, consecutiveFailures - 1);
+  const base = Math.min(RECONNECT_MAX_MS, RECONNECT_INITIAL_MS * 2 ** exponent);
+  const jitter = 1 - RECONNECT_JITTER_RATIO + Math.random() * RECONNECT_JITTER_RATIO * 2;
+  return Math.max(250, Math.min(RECONNECT_MAX_MS, Math.floor(base * jitter)));
+}
+
 async function runAgent(cfg: AgentConfig): Promise<void> {
   const identity = getDeviceIdentity(cfg.keyRoot);
   const fingerprint = createHash("sha256")
     .update(`litt-local-device:${identity.publicKeyPem}`)
     .digest("hex");
-  let backoff = 1_000;
+  if (!cfg.enabled) {
+    writeStatus(cfg.keyRoot, { state: "disabled", fingerprint, deviceName: cfg.deviceName, attempt: 0 });
+    return;
+  }
+
+  const log = (msg: string) => {
+    if (!cfg.quiet) console.log(msg);
+  };
+  const warn = (msg: string) => {
+    if (!cfg.quiet) console.error(msg);
+  };
+  let failures = 0;
   let attempt = 0;
   let heartbeat: NodeJS.Timeout | null = null;
 
@@ -268,16 +305,16 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
         }
         case "ready": {
           authenticated = true;
-          backoff = 1_000;
+          failures = 0;
           status("connected");
           if (heartbeat) clearInterval(heartbeat);
           heartbeat = setInterval(() => status("connected"), 30_000);
           heartbeat.unref?.();
-          console.log(`[bridge-agent] connected to relay as ${msg.fingerprint}`);
+          log(`[bridge-agent] connected to relay as ${msg.fingerprint}`);
           break;
         }
         case "auth-error": {
-          console.error(`[bridge-agent] auth rejected: ${msg.error}`);
+          warn(`[bridge-agent] auth rejected: ${msg.error}`);
           ws.close();
           break;
         }
@@ -330,33 +367,33 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
       streams.clear();
       status("reconnecting");
       if (!authenticated) {
-        console.error("[bridge-agent] disconnected before auth");
+        warn("[bridge-agent] disconnected before auth");
       } else {
-        console.log("[bridge-agent] relay connection closed — reconnecting");
+        log("[bridge-agent] relay connection closed — reconnecting");
       }
     };
     ws.onerror = () => {
-      console.error("[bridge-agent] socket error");
+      warn("[bridge-agent] socket error");
     };
 
     // Wait for close before reconnecting.
     await new Promise<void>((resolve) => {
       const prevClose = ws.onclose;
       ws.onclose = (ev) => { prevClose?.call(ws, ev); resolve(); };
-      ws.onerror = () => resolve();
     });
 
     // Relay refuses revoked devices with close code 4003 — stop retrying
     // instead of churning reconnect attempts against a dead credential.
     if (closeCode === 4003) {
       status("revoked");
-      console.error("[bridge-agent] device revoked by relay — stopping (re-pair in Studio to re-enable)");
+      warn("[bridge-agent] device revoked by relay — stopping (re-pair in Studio to re-enable)");
       return;
     }
 
-    console.log(`[bridge-agent] reconnecting in ${backoff}ms`);
-    await new Promise((r) => setTimeout(r, backoff));
-    backoff = Math.min(backoff * 2, 30_000);
+    failures += 1;
+    const delay = reconnectDelayMs(failures);
+    log(`[bridge-agent] reconnecting in ${delay}ms (failure ${failures})`);
+    await new Promise((r) => setTimeout(r, delay));
   }
 }
 

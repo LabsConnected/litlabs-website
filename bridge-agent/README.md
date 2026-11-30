@@ -19,7 +19,9 @@ cd <repo>\bridge-agent
 
 This creates `%USERPROFILE%\.litt-bridge\` (config.json + keys\) and a
 "LiTT Bridge Agent" scheduled task that starts at logon and restarts on
-failure. The agent reconnects automatically with bounded backoff.
+failure. The agent reconnects automatically with bounded exponential
+backoff and jitter, and runs silently in the background for installed
+(config-file) launches.
 
 ## Pair
 
@@ -31,8 +33,32 @@ failure. The agent reconnects automatically with bounded backoff.
 ## Status
 
 `.\status.ps1` — task state + agent state (`connecting`, `connected`,
-`reconnecting`) from `.litt-bridge-status.json` heartbeats. The Studio
-device list shows the authoritative online flag.
+`reconnecting`, `disabled`, `revoked`) from `.litt-bridge-status.json`
+heartbeats. The Studio device list shows the authoritative online flag.
+
+## Lifecycle controls
+
+Installed launches read `%USERPROFILE%\.litt-bridge\config.json`.
+
+- **Status:** `.\status.ps1` (or read
+  `%USERPROFILE%\.litt-bridge\keys\.litt-bridge-status.json`).
+- **Temporary disable (keeps task + keys):** set `"enabled": false` in
+  `config.json`, then `Stop-ScheduledTask -TaskName "LiTT Bridge Agent"`.
+  The agent records `state:"disabled"` and exits without dialing out.
+  Re-enable with `"enabled": true` and `Start-ScheduledTask`.
+- **Task-level disable:** `Disable-ScheduledTask -TaskName "LiTT Bridge Agent"`
+  / `Enable-ScheduledTask` (may require elevation). `uninstall.ps1`
+  removes the task entirely.
+- **Manual run for debugging:** `pnpm exec tsx terminal-server/bridge-agent.ts --config %USERPROFILE%\.litt-bridge\config.json --verbose`
+  from the repo root (verbose re-enables logs for config launches).
+- **Recovery:** if status stays `reconnecting`, verify the relay
+  (`GET <relay>/health`), `terminalUrl` (`http://127.0.0.1:4001`), and
+  `repoRoot`. The agent backs off exponentially to a 5-minute cap with
+  jitter; `revoked` requires re-pairing in Studio.
+- **Rollback:** revert the bridge-agent/relay commits or reinstall the
+  previous package; relay rollback is covered in
+  `bridge-relay/STAGING-DEPLOYMENT.md` §8. Do not delete
+  `%USERPROFILE%\.litt-bridge\keys` unless the device is revoked.
 
 ## Uninstall / revoke
 

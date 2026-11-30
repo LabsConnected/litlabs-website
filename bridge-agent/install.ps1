@@ -46,6 +46,7 @@ $config = [ordered]@{
   deviceName    = $DeviceName
   keyRoot       = $KeyRoot
   pairingCode   = $null   # set by pair.ps1
+  enabled       = $true   # set false to keep the task installed but not dialing out
 }
 $config | ConvertTo-Json | Set-Content $ConfigPath -Encoding UTF8
 

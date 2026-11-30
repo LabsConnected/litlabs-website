@@ -29,6 +29,8 @@ Write-Host "State     : $($status.state)  (last update $age s ago)"
 
 if ($status.state -eq "connected" -and $null -ne $age -and $age -lt 90) {
   Write-Host "=> ONLINE (heartbeat fresh)"
+} elseif ($status.state -eq "disabled") {
+  Write-Host "=> DISABLED - set enabled=true in config.json to allow startup"
 } elseif ($status.state -eq "revoked") {
   Write-Host "=> REVOKED - device was revoked in Studio; re-pair to re-enable"
 } elseif ($status.state -eq "reconnecting") {

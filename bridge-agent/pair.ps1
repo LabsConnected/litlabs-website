@@ -23,6 +23,10 @@ $cfg = Get-Content $ConfigPath -Raw | ConvertFrom-Json
 $cfg.pairingCode = $Code
 $cfg | ConvertTo-Json | Set-Content $ConfigPath -Encoding UTF8
 
+if ($cfg.enabled -eq $false) {
+  Write-Warning "Agent is disabled (enabled=false in config.json). The task will start but the agent exits without connecting - set enabled=true and restart the task to finish pairing."
+}
+
 $TaskName = "LiTT Bridge Agent"
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
   Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue

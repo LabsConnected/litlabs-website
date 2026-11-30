@@ -4,5 +4,6 @@
   "terminalUrl": "http://127.0.0.1:4001",
   "deviceName": "DESKTOP-NAME",
   "keyRoot": "C:\\Users\\<you>\\.litt-bridge\\keys",
-  "pairingCode": null
+  "pairingCode": null,
+  "enabled": true
 }
