@@ -290,6 +290,28 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
   const status = (state: string) =>
     writeStatus(cfg.keyRoot, { state, fingerprint, deviceName: cfg.deviceName, attempt });
 
+  // Graceful shutdown: on a direct signal (Ctrl+C, taskkill), close the
+  // relay socket and any terminal streams, leave a terminal status, and
+  // exit. Task-stop process-tree reaping is the runner's Job Object (see
+  // bridge-agent/agent-runner.ps1); this covers signals that reach the
+  // agent process itself.
+  let activeWs: WebSocket | null = null;
+  let activeStreams: Map<string, Socket> | null = null;
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (heartbeat) clearInterval(heartbeat);
+    clearDialWatchdog();
+    if (activeStreams) for (const s of activeStreams.values()) if (!s.destroyed) s.destroy();
+    try { activeWs?.close(); } catch { /* already gone */ }
+    status("stopped");
+    log(`[bridge-agent] ${signal} received — shutting down`);
+    process.exit(0);
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+
   // eslint-disable-next-line no-constant-condition
   while (true) {
     attempt += 1;
@@ -300,6 +322,8 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
 
     const ws = new WebSocket(wsUrl.toString());
     const streams = new Map<string, Socket>();
+    activeWs = ws;
+    activeStreams = streams;
     let authenticated = false;
 
     const send = (msg: unknown) => {
@@ -438,6 +462,8 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
         setTimeout(finish, 1_000);
       }, DIAL_WATCHDOG_MS);
     });
+    activeWs = null;
+    activeStreams = null;
 
     // Relay refuses revoked devices with close code 4003 — stop retrying
     // instead of churning reconnect attempts against a dead credential.
