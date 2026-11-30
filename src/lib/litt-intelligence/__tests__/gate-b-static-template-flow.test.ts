@@ -16,7 +16,10 @@ describe("static template approval flow regression (not live acceptance)", () =>
     const files = new Map<string, string>();
     if (template === "blank-static") files.set("index.html", buildWelcomeHtml());
     const generated = {
-      "index.html": '<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body><h1>Gate B test</h1><script src="app.js"></script></body></html>',
+      // Viewport meta included in the model's page: without it the
+      // enrich responsive floor inserts one, adding a fourth write
+      // and breaking the exact-artifact assertions below.
+      "index.html": '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="style.css"></head><body><h1>Gate B test</h1><script src="app.js"></script></body></html>',
       "style.css": "body { background: rgb(12, 24, 36); color: white; }",
       "app.js": 'document.querySelector("h1").dataset.loaded = "true";',
     };
