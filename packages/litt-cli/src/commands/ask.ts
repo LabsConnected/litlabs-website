@@ -55,6 +55,55 @@ export function isExactAnswerPrompt(question: string): boolean {
   return !!match && !PROJECT_EVIDENCE_RE.test(match[1]);
 }
 
+/**
+ * Greetings and small talk need no repository evidence and no tools —
+ * a 1–2B local model will otherwise imitate the tool-call protocol and
+ * burn the whole ask budget on project.log/project.branch calls.
+ */
+const GREETING_RE =
+  /^\s*(?:hi|hello|hey|yo|hiya|howdy|greetings|good\s+(?:morning|afternoon|evening|day|night)|what'?s up|how are you(?: doing)?|how'?s it going|how do you do|nice to meet you|sup|yo\b)/i;
+
+/**
+ * Imperative/direct-response openers: the user wants text produced, not
+ * the workspace inspected. The remainder is still screened against
+ * PROJECT_EVIDENCE_RE so "explain the build error" keeps tools.
+ */
+const DIRECT_IMPERATIVE_RE =
+  /^\s*(?:say|tell me|respond|reply|answer|repeat|echo|write|compose|translate|paraphrase|rephrase|count|spell|define|describe|explain|give me|list|name|convert|calculate|compute|solve|prove|what is|what are|who is|who was|who are|when did|where is|why is|how many|how much)\b/i;
+
+/**
+ * Broader evidence screen for the conversational fast path. The shared
+ * PROJECT_EVIDENCE_RE uses strict \b boundaries and misses plurals
+ * ("files", "tests"); a stem match keeps "list files" / "how many
+ * tests" on the tool-enabled path. Slightly over-inclusive is safe —
+ * it only keeps tools enabled.
+ */
+const CONVERSATIONAL_EVIDENCE_RE =
+  /\b\w*(?:project|repo|file|path|git|build|test|check|code|command|tool|read|writ|edit|search|status|diff|log|package|commit|branch|merge|deploy|install|debug|error|fix|refactor|function|class|import|export|endpoint|database|query|schema|config|auth|login|workflow|script|terminal|shell|process|service|server|frontend|backend|lint|typecheck|compile|bug|crash|issue|ticket|pull request|docker|ssh|http)s?\w*/i;
+
+/**
+ * True for prompts answerable from the model alone: literal echo asks,
+ * greetings, and direct imperatives with no project/file/code reference.
+ * Tools stay enabled for anything that could need repository evidence.
+ */
+export function isConversationalPrompt(question: string): boolean {
+  const q = question.trim();
+  if (!q) return false;
+  // A greeting only qualifies when the WHOLE prompt is small talk —
+  // "hello, what's the git status?" still needs tools.
+  const masked = q.replace(/javascript|typescript/gi, " ");
+  if (GREETING_RE.test(q) && q.length <= 60 && !CONVERSATIONAL_EVIDENCE_RE.test(masked)) {
+    return true;
+  }
+  const imperative = DIRECT_IMPERATIVE_RE.exec(q);
+  if (!imperative) return false;
+  // Language names contain workspace stems ("java**script**", "type**script**")
+  // but are conversational topics, not repository evidence.
+  const rest = q.slice(imperative[0].length)
+    .replace(/javascript|typescript/gi, " ");
+  return !CONVERSATIONAL_EVIDENCE_RE.test(rest);
+}
+
 export async function askCommand(args: string[], session?: RuntimeSession): Promise<number> {
   const question = args.join(" ").trim();
 
@@ -128,7 +177,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // Exact-answer prompts need no repository evidence. Keeping tools enabled
   // lets weak local models invoke expensive checks for a prompt that cannot
   // use their results (observed: `Reply with exactly...` -> project.check).
-  const directAnswerOnly = isExactAnswerPrompt(question);
+  const directAnswerOnly = isExactAnswerPrompt(question) || isConversationalPrompt(question);
   const tools = new ToolRegistry(undefined, { includeDefaults: !directAnswerOnly });
   const gateway = new ExecutionGateway({
     tools,

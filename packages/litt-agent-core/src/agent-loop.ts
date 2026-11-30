@@ -1858,8 +1858,14 @@ export async function runAgentLoop(
     // and never returns its content, so the prose only survives as
     // internal model context, never reaching the caller/UI.
     const rawToolCalls = parseToolCalls(modelContent);
-    let allToolCalls = filterRedundantToolCalls(rawToolCalls, toolCalls);
-    if (allToolCalls.length === 0 && rawToolCalls.length > 0 && !stripToolCallBlocks(modelContent).trim()) {
+    // Direct-answer turns register ZERO tools. A weak local model can
+    // still imitate the tool-call protocol; with an empty registry every
+    // emitted call resolves to "unknown tool" and burns the bounded
+    // retry budget before failing. Strip the markup and let the prose
+    // stand as the final answer instead.
+    const effectiveRawCalls = toolDefs.length === 0 ? [] : rawToolCalls;
+    let allToolCalls = filterRedundantToolCalls(effectiveRawCalls, toolCalls);
+    if (allToolCalls.length === 0 && effectiveRawCalls.length > 0 && !stripToolCallBlocks(modelContent).trim()) {
       // Every call in this turn was a redundant repeat AND there is no
       // prose to return as a final answer. Falling through to the
       // "no tool call" branch here would terminate the loop as
