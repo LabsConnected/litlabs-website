@@ -15,6 +15,17 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  * fulfillment) are the bug being prevented. Events delegated to the
  * self-claiming RPCs (fulfill_agent_purchase / refund_agent_purchase)
  * must NOT take the generic claim at all.
+ *
+ * Two acknowledgement rules are pinned by regression tests below:
+ *  - A delivery that finds a fresh claim held by another worker
+ *    ("in_progress") is answered 500 — never acknowledged — because no
+ *    internal re-drive exists: a 200 would tell Stripe to stop
+ *    retrying and the event could be lost. Only a terminal "duplicate"
+ *    is acknowledged.
+ *  - When fulfill_agent_purchase reports "already_processed", the
+ *    route must not repeat its user_agents provisioning writes — a
+ *    purchase-event replay must never resurrect an instance the buyer
+ *    intentionally removed (the DELETE route hard-deletes the row).
  */
 
 vi.mock("server-only", () => ({}));
@@ -34,6 +45,8 @@ const debitCalls: Array<Record<string, unknown>> = [];
 const rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> = [];
 /** Every insert, table-tagged — proves the generic claim did/did't touch tables. */
 const allInserts: Array<{ table: string; row: Record<string, unknown> }> = [];
+/** Every update, table-tagged — proves reactivation writes did/didn't happen. */
+const allUpdates: Array<{ table: string; row: Record<string, unknown> }> = [];
 
 interface TableResult { data: unknown; error: unknown }
 let tableRows: Record<string, TableResult> = {};
@@ -106,9 +119,13 @@ function releaseRpc(args: Record<string, unknown>) {
 function makeChain(table: string) {
   const result = tableRows[table] ?? { data: null, error: null };
   const chain: Record<string, unknown> = {};
-  for (const m of ["select", "eq", "order", "limit", "update"]) {
+  for (const m of ["select", "eq", "order", "limit"]) {
     chain[m] = () => chain;
   }
+  chain.update = (row: Record<string, unknown>) => {
+    allUpdates.push({ table, row });
+    return chain;
+  };
   chain.single = () => Promise.resolve(result);
   chain.maybeSingle = () => Promise.resolve(result);
   chain.insert = (row: Record<string, unknown>) => {
@@ -188,6 +205,7 @@ function resetClaimState() {
   debitCalls.length = 0;
   rpcCalls.length = 0;
   allInserts.length = 0;
+  allUpdates.length = 0;
   claimRows.clear();
   forcedClaimOutcome = null;
   claimRpcError = null;
@@ -244,17 +262,50 @@ describe("stripe_events token-fenced claim (concurrent delivery)", () => {
     expect(finalizeCalls()).toHaveLength(1); // second delivery never finalized
   });
 
-  it("concurrent delivery while first still processing → 'in_progress' → replayed, no duplicate work", async () => {
+  it("concurrent delivery while first still processing → 'in_progress' → 500 (NOT acknowledged), no duplicate work", async () => {
     tableRows = { ...baseRows };
     // Simulate: first delivery claimed but hasn't finalized yet.
     claimRows.set("evt_1", { token: "other-worker-token", result: "processing", processedAtMs: Date.now() });
     forcedClaimOutcome = null;
     currentEvent = refundEvent(creditPackCharge);
     const res = await POST(req() as never);
-    expect(res.status).toBe(200);
-    expect((await res.json()).replayed).toBe(true);
+    // Regression (Greptile P1): this used to return 200 + replayed:true.
+    // No internal re-drive exists, so a 200 would tell Stripe to stop
+    // retrying and the event could be lost if the claiming worker dies.
+    // 500 makes Stripe redeliver — the claim will have finalized
+    // (→ "duplicate") or gone stale (→ takeover) by then.
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body.replayed).toBeUndefined();
+    expect(body.error).toBe("Event is being processed");
     expect(debitCalls).toHaveLength(0);
     expect(finalizeCalls()).toHaveLength(0);
+    // The other worker's claim row is left completely untouched.
+    expect(claimRows.get("evt_1")?.token).toBe("other-worker-token");
+    expect(claimRows.get("evt_1")?.result).toBe("processing");
+  });
+
+  it("redelivery after the in-progress claim finalizes → 'duplicate' → 200, work never duplicated", async () => {
+    tableRows = { ...baseRows };
+    // First delivery claimed by another worker, still processing.
+    claimRows.set("evt_1", { token: "other-worker-token", result: "processing", processedAtMs: Date.now() });
+    currentEvent = refundEvent(creditPackCharge);
+    // Stripe redelivers while the original worker is still busy → 500.
+    const early = await POST(req() as never);
+    expect(early.status).toBe(500);
+    expect(debitCalls).toHaveLength(0);
+    // The original worker finishes and finalizes with its own token.
+    const fin = finalizeRpc({
+      p_stripe_event_id: "evt_1",
+      p_claim_token: "other-worker-token",
+      p_result: "processed",
+    });
+    expect(fin.data).toBe(true);
+    // Stripe's next redelivery observes the terminal row → duplicate ack.
+    const late = await POST(req() as never);
+    expect(late.status).toBe(200);
+    expect((await late.json()).replayed).toBe(true);
+    expect(debitCalls).toHaveLength(0); // this route never re-ran the work
   });
 
   it("claim RPC returns 'duplicate' → replayed ack, no side effects", async () => {
@@ -416,9 +467,11 @@ describe("self-claiming RPC delegation (agent purchase/refund) — no claim coll
     expect(allInserts.filter((i) => i.table === "stripe_events")).toHaveLength(0);
   });
 
-  it("checkout.session.completed (agent) 'already_processed' still provisions (idempotent)", async () => {
+  it("checkout.session.completed (agent) 'already_processed' replay does NOT provision — a removed instance stays removed", async () => {
     tableRows = {
       users: { data: { id: "u1" }, error: null },
+      // The buyer removed the agent after purchase: the DELETE route
+      // hard-deletes the user_agents row, so no instance exists now.
       user_agents: { data: null, error: null },
       agents: { data: { display_name: "Test Agent" }, error: null },
     };
@@ -440,8 +493,87 @@ describe("self-claiming RPC delegation (agent purchase/refund) — no claim coll
     const res = await POST(req() as never);
     expect(res.status).toBe(200);
     expect(rpcCalls.map((c) => c.fn)).toContain("fulfill_agent_purchase");
-    expect(allInserts.filter((i) => i.table === "user_agents")).toHaveLength(1);
+    // Regression (Greptile P2): this used to insert a fresh active
+    // instance here, resurrecting the agent the buyer had removed.
+    // A replay must not create OR reactivate anything.
+    expect(allInserts.filter((i) => i.table === "user_agents")).toHaveLength(0);
+    expect(allUpdates.filter((u) => u.table === "user_agents")).toHaveLength(0);
     expect(claimCalls()).toHaveLength(0);
+  });
+
+  it("agent purchase full arc: first delivery provisions, buyer removes, replay does not resurrect", async () => {
+    tableRows = {
+      users: { data: { id: "u1" }, error: null },
+      user_agents: { data: null, error: null },
+      agents: { data: { display_name: "Test Agent" }, error: null },
+    };
+    // First delivery — fresh fulfillment provisions the instance.
+    agentRpcResult = { status: "ok" };
+    currentEvent = checkoutEvent({
+      id: "cs_3",
+      amount_total: 500,
+      currency: "usd",
+      customer: "cus_1",
+      payment_intent: "pi_agent_3",
+      metadata: {
+        product_type: "agent",
+        clerk_id: "clerk_1",
+        agent_id: "agent_1",
+        agent_version_id: "av_1",
+        marketplace_order_id: "order_1",
+      },
+    }, "evt_agent_3");
+    const first = await POST(req() as never);
+    expect(first.status).toBe(200);
+    expect(allInserts.filter((i) => i.table === "user_agents")).toHaveLength(1);
+
+    // The buyer removes the agent (DELETE hard-deletes the row — the
+    // mock's user_agents lookup returning null already models the
+    // post-removal state). Stripe then redelivers the purchase event
+    // and the RPC reports the event as already processed.
+    agentRpcResult = { status: "already_processed" };
+    const replay = await POST(req() as never);
+    expect(replay.status).toBe(200);
+    // Still exactly the one original insert; no resurrection write.
+    expect(allInserts.filter((i) => i.table === "user_agents")).toHaveLength(1);
+    expect(allUpdates.filter((u) => u.table === "user_agents")).toHaveLength(0);
+  });
+
+  it("agent purchase replay against a LIVE instance is side-effect-free (no repeated reactivation)", async () => {
+    tableRows = {
+      users: { data: { id: "u1" }, error: null },
+      // Instance already exists (installed earlier and still present).
+      user_agents: { data: { id: "ua_1" }, error: null },
+      agents: { data: { display_name: "Test Agent" }, error: null },
+    };
+    // First delivery of a NEW purchase event: fresh fulfillment updates
+    // (reactivates + version-bumps) the existing instance exactly once.
+    agentRpcResult = { status: "ok" };
+    currentEvent = checkoutEvent({
+      id: "cs_4",
+      amount_total: 500,
+      currency: "usd",
+      customer: "cus_1",
+      payment_intent: "pi_agent_4",
+      metadata: {
+        product_type: "agent",
+        clerk_id: "clerk_1",
+        agent_id: "agent_1",
+        agent_version_id: "av_2",
+        marketplace_order_id: "order_2",
+      },
+    }, "evt_agent_4");
+    const first = await POST(req() as never);
+    expect(first.status).toBe(200);
+    expect(allUpdates.filter((u) => u.table === "user_agents")).toHaveLength(1);
+    expect(allInserts.filter((i) => i.table === "user_agents")).toHaveLength(0);
+
+    // Replay of the SAME event: already_processed → no further writes.
+    agentRpcResult = { status: "already_processed" };
+    const replay = await POST(req() as never);
+    expect(replay.status).toBe(200);
+    expect(allUpdates.filter((u) => u.table === "user_agents")).toHaveLength(1);
+    expect(allInserts.filter((i) => i.table === "user_agents")).toHaveLength(0);
   });
 
   it("charge.refunded matching a marketplace order skips generic claim, calls refund_agent_purchase", async () => {

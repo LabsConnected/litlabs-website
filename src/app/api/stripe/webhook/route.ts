@@ -12,15 +12,17 @@ type SbAdmin = NonNullable<ReturnType<typeof getAdminSupabase>>;
 
 /**
  * A "processing" claim older than this is assumed abandoned — the holder's
- * function crashed, timed out, or was killed before releasing the claim,
- * so the row would otherwise block this event forever while telling Stripe
- * (via a 200 "replayed" response on retry) that nothing further needs to
- * happen. Generous relative to typical serverless function timeouts; still
- * well inside Stripe's retry window. Enforced inside claim_stripe_event.
+ * function crashed, timed out, or was killed before releasing the claim.
+ * A redelivery inside the window is answered 500 (never an
+ * acknowledgement — nothing inside the system re-drives a claimed event,
+ * so a 200 could lose it); only the stale takeover past this window lets
+ * a redelivery claim the event fresh. Generous relative to typical
+ * serverless function timeouts; still well inside Stripe's retry window.
+ * Enforced inside claim_stripe_event.
  */
 const STALE_CLAIM_MS = 5 * 60 * 1000;
 
-type ClaimStatus = "claimed" | "replayed" | "unclaimable";
+type ClaimStatus = "claimed" | "replayed" | "in_progress" | "unclaimable";
 
 interface EventClaim {
   status: ClaimStatus;
@@ -39,8 +41,15 @@ interface EventClaim {
  *
  * Outcomes:
  *   "claimed"      — this delivery owns the event; process it.
- *   "replayed"     — "duplicate" (already finalized) or "in_progress"
- *                    (fresh claim held by another delivery); acknowledge.
+ *   "replayed"     — "duplicate": an earlier delivery already finalized
+ *                    this event; acknowledge (200).
+ *   "in_progress"  — a fresh claim is held by another delivery that is
+ *                    still processing. NOT an acknowledgement case:
+ *                    nothing inside the system re-drives a claimed
+ *                    event, so the POST answers 500 and Stripe
+ *                    redelivers — by then the claim has either
+ *                    finalized (redelivery sees "duplicate") or gone
+ *                    stale (redelivery takes it over, token-fenced).
  *   "unclaimable"  — RPC missing/error; Stripe must retry (500).
  */
 async function claimStripeEvent(
@@ -63,7 +72,8 @@ async function claimStripeEvent(
     return { status: "unclaimable" };
   }
   if (data === "owned") return { status: "claimed", token };
-  // "duplicate" | "in_progress" — another delivery owns or completed it.
+  if (data === "in_progress") return { status: "in_progress" };
+  // "duplicate" — an earlier delivery already finalized this event.
   return { status: "replayed" };
 }
 
@@ -95,7 +105,8 @@ async function finalizeStripeEvent(
  * Release a claim we own after a processing error: deletes the "processing"
  * row (token-fenced) so Stripe's retry can claim it fresh. A "lost"/"absent"
  * result means another worker owns or finished it — still safe to 500; the
- * retry will observe duplicate/in_progress and acknowledge.
+ * retry will observe "duplicate" (and acknowledge) if the new owner has
+ * finished, or "in_progress" (another retryable 500) while it still works.
  */
 async function releaseStripeEvent(
   sb: SbAdmin,
@@ -506,6 +517,19 @@ export async function POST(req: NextRequest) {
         { status: 500 },
       );
     }
+    if (claim.status === "in_progress") {
+      // Another delivery holds a fresh claim and is still processing.
+      // Do NOT acknowledge: nothing inside the system re-drives a
+      // claimed event, so a 200 would tell Stripe to stop retrying and
+      // the event could be lost if that worker dies. A 500 makes Stripe
+      // redeliver — by then the claim has either finalized (redelivery
+      // observes "duplicate" and acknowledges) or gone stale
+      // (redelivery takes it over under a fresh token).
+      return NextResponse.json(
+        { error: "Event is being processed" },
+        { status: 500 },
+      );
+    }
     if (claim.status !== "claimed") {
       return NextResponse.json({ received: true, replayed: true });
     }
@@ -540,7 +564,7 @@ export async function POST(req: NextRequest) {
             typeof session.payment_intent === "string"
               ? session.payment_intent
               : session.payment_intent?.id ?? null;
-          const { error: rpcError } = await sb.rpc("fulfill_agent_purchase", {
+          const { data: fulfillResult, error: rpcError } = await sb.rpc("fulfill_agent_purchase", {
             p_stripe_event_id: event.id,
             p_stripe_event_type: event.type,
             p_clerk_id: clerkId,
@@ -558,17 +582,33 @@ export async function POST(req: NextRequest) {
           }
 
           // ── Auto-provision the private agent instance ──
-          // After creating the entitlement, create or activate the
-          // user_agents row so the buyer can immediately open the agent
-          // in Studio. This is idempotent — if the instance already
-          // exists (e.g., from a previous install), it's reactivated.
+          // Runs ONLY when the RPC reports a fresh fulfillment.
+          // fulfill_agent_purchase is the idempotency authority for
+          // this event: it returns { status: "ok" } only when THIS
+          // delivery fulfilled the order, and
+          // { status: "already_processed" } when an earlier delivery
+          // already did (its own stripe_events claim, or the order
+          // already paid). Provisioning is a side effect of
+          // fulfillment, so on a replay it must not run at all: the
+          // buyer's current user_agents state is authoritative, and an
+          // instance the buyer has since removed (the DELETE route
+          // hard-deletes the row) must NOT be recreated or reactivated
+          // by a redelivered purchase event. Any non-"ok" result —
+          // including an unexpected null — is treated as a replay
+          // (fail-safe toward never resurrecting a removed instance).
+          // When it does run: create or activate the user_agents row
+          // so the buyer can immediately open the agent in Studio — if
+          // the instance already exists (e.g., from a previous
+          // install), it is reactivated and its version updated.
+          const shouldProvisionInstance =
+            (fulfillResult as { status?: string } | null)?.status === "ok";
           const { data: agentUser } = await sb
             .from("users")
             .select("id")
             .eq("clerk_id", clerkId)
             .maybeSingle();
 
-          if (agentUser) {
+          if (shouldProvisionInstance && agentUser) {
             // Check if an instance already exists for this user + agent.
             const { data: existingInstance } = await sb
               .from("user_agents")
