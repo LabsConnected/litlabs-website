@@ -1296,7 +1296,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       (livenessTimer as { unref?: () => void }).unref?.();
 
       let assistantText = "";
-      let reasoningText = "";
       // Actual provider that produced the last model response — surfaced
       // through model_routing events from the provider-neutral router.
       let routedProvider = "auto";
@@ -1417,8 +1416,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               category: evt.category,
               message: evt.message,
             });
-          } else if (evt.type === "reasoning") {
-            safeEvent({ type: "reasoning", summary: evt.summary });
           } else if (evt.type === "status") {
             safeEvent({ type: "status", summary: evt.summary });
           } else if (evt.type === "repair_attempt") {
@@ -2015,12 +2012,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                     projectId: runProjectId ?? undefined,
                   },
                 },
-                undefined,
-                (reasoning) => {
-                  if (executionAbort.signal.aborted) return;
-                  reasoningText += reasoning;
-                  safeEvent({ type: "reasoning", text: reasoning });
-                },
               );
             } catch (streamErr) {
               // A provider abort surfaces here as an AbortError — treat it
@@ -2220,7 +2211,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               assistantMessage: {
                 ...assistantMessage,
                 content: assistantText,
-                reasoning: reasoningText || undefined,
                 status: v1MessageStatus,
                 // V1 is the read-only fallback: it can inspect but never
                 // mutate. Report the evidence bar and the (read-only) calls so

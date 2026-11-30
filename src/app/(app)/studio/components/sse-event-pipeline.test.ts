@@ -177,11 +177,9 @@ describe("SSE event pipeline — full LiTT task simulation", () => {
     expect(routingEvents).toHaveLength(1);
     expect(routingEvents[0].model).toBe("google/gemini-2.5-flash");
 
-    // Should have reasoning events (status summaries, not chain-of-thought)
+    // Raw reasoning is never retained for a user-facing activity surface.
     const reasoningEvents = events.filter((e) => e.type === "reasoning");
-    expect(reasoningEvents).toHaveLength(2);
-    expect(reasoningEvents[0].summary).toContain("Inspecting project structure");
-    expect(reasoningEvents[1].summary).toContain("Found the landing page");
+    expect(reasoningEvents).toHaveLength(0);
 
     // Should have tool events with success
     const toolStarts = events.filter((e) => e.type === "tool_start");

@@ -511,41 +511,6 @@ function MessageHoverActions({
   );
 }
 
-function ReasoningBlock({ reasoning, color, streaming }: { reasoning: string; color: string; streaming: boolean }) {
-  const [open, setOpen] = useState(streaming);
-  return (
-    <div className="mb-1 w-full">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-[.14em] transition hover:opacity-80"
-        style={{ color: `${color}cc` }}
-        aria-expanded={Boolean(open)}
-      >
-        <span
-          className="inline-block h-0 w-0 border-y-[3px] border-l-[5px] border-y-transparent transition-transform"
-          style={{ borderLeftColor: color, transform: open ? "rotate(90deg)" : "none" }}
-        />
-        {streaming ? "Thinking…" : "Thought process"}
-      </button>
-      {open && (
-        <div
-          className="mt-1 max-h-60 overflow-y-auto rounded-xl border px-3 py-2 text-[11px] leading-5 italic"
-          style={{
-            borderColor: `${color}1f`,
-            background: `${color}08`,
-            color: "var(--text-muted)",
-            overflowWrap: "anywhere",
-            wordBreak: "break-word",
-          }}
-        >
-          {reasoning}
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** Small "Copied" confirmation that fades after 2 seconds. */
 function CopiedBadge({ show }: { show: boolean }) {
   if (!show) return null;
@@ -915,13 +880,6 @@ export default function StudioTranscript({
                     </button>
                     {!ptyUsable && <span className="text-[8px]" style={{ color: "#e3b341" }}>Terminal not connected</span>}
                   </div>
-                )}
-                {!isUser && message.reasoning && message.reasoning.trim() && (
-                  <ReasoningBlock
-                    reasoning={message.reasoning}
-                    color={agentColor}
-                    streaming={busy && index === messages.length - 1}
-                  />
                 )}
                 <div
                   className={`relative min-w-0 max-w-full rounded-2xl border px-4 py-3 text-[13px] leading-6 ${isCollapsible && !longExpanded ? "max-lg:max-h-80 max-lg:overflow-hidden" : ""}`}
