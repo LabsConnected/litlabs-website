@@ -227,6 +227,27 @@ const RECONNECT_INITIAL_MS = 1_000;
 const RECONNECT_MAX_MS = 300_000;
 const RECONNECT_JITTER_RATIO = 0.25;
 
+/**
+ * Dial watchdog: undici's WebSocket can swallow the close event when the
+ * dial itself is refused (TCP RST before the handshake) — the socket
+ * errors, no close arrives, the reconnect wait below never resolves and
+ * the process exits silently when the event loop drains (acceptance
+ * finding, 2026-11-29 Step 5 caveat; reproduced 2026-11-30). If an
+ * attempt neither closes nor authenticates within this window, the
+ * attempt is force-ended so the standard backoff applies. Longer than
+ * the relay's 15 s auth timeout so that close stays the normal path.
+ */
+const DIAL_WATCHDOG_MS = 20_000;
+
+/**
+ * Startup bound: until the agent has authenticated at least once,
+ * connection failures retry on the standard backoff profile only for
+ * this long; after that the agent exits with a clear status instead of
+ * retrying forever (or, before the watchdog fix, exiting silently).
+ * Once connected, mid-session drops keep the unbounded reconnect loop.
+ */
+const STARTUP_RETRY_WINDOW_MS = 600_000;
+
 /** Bounded exponential backoff with ±25% jitter. `consecutiveFailures` is 1-based. */
 function reconnectDelayMs(consecutiveFailures: number): number {
   const exponent = Math.max(0, consecutiveFailures - 1);
@@ -254,6 +275,17 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
   let failures = 0;
   let attempt = 0;
   let heartbeat: NodeJS.Timeout | null = null;
+  const startedAt = Date.now();
+  let everConnected = false;
+  let dialWatchdog: NodeJS.Timeout | null = null;
+  /** Ends the current attempt's wait-for-close; set per attempt below. */
+  let finishAttempt: (() => void) | null = null;
+  const clearDialWatchdog = () => {
+    if (dialWatchdog) {
+      clearTimeout(dialWatchdog);
+      dialWatchdog = null;
+    }
+  };
 
   const status = (state: string) =>
     writeStatus(cfg.keyRoot, { state, fingerprint, deviceName: cfg.deviceName, attempt });
@@ -305,6 +337,8 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
         }
         case "ready": {
           authenticated = true;
+          everConnected = true;
+          clearDialWatchdog();
           failures = 0;
           status("connected");
           if (heartbeat) clearInterval(heartbeat);
@@ -374,12 +408,35 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
     };
     ws.onerror = () => {
       warn("[bridge-agent] socket error");
+      // A refused dial surfaces here with no following close (undici
+      // swallows it) — give close a short grace, then end the attempt
+      // so the backoff runs instead of the process draining silently.
+      setTimeout(() => finishAttempt?.(), 2_000);
     };
 
-    // Wait for close before reconnecting.
+    // Wait for close before reconnecting. The dial watchdog covers the
+    // undici refusal case (error with no close): its ref'd timer keeps
+    // the event loop alive mid-attempt, and it force-ends the attempt
+    // if the socket neither closes nor authenticates in time.
     await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        finishAttempt = null;
+        clearDialWatchdog();
+        resolve();
+      };
+      finishAttempt = finish;
       const prevClose = ws.onclose;
-      ws.onclose = (ev) => { prevClose?.call(ws, ev); resolve(); };
+      ws.onclose = (ev) => { prevClose?.call(ws, ev); finish(); };
+      dialWatchdog = setTimeout(() => {
+        dialWatchdog = null;
+        try { ws.close(); } catch { /* already gone */ }
+        // If even the forced close is swallowed, abandon the socket and
+        // let the backoff below run — never hang on a dead attempt.
+        setTimeout(finish, 1_000);
+      }, DIAL_WATCHDOG_MS);
     });
 
     // Relay refuses revoked devices with close code 4003 — stop retrying
@@ -387,6 +444,16 @@ async function runAgent(cfg: AgentConfig): Promise<void> {
     if (closeCode === 4003) {
       status("revoked");
       warn("[bridge-agent] device revoked by relay — stopping (re-pair in Studio to re-enable)");
+      return;
+    }
+
+    // Startup bound: the relay has never accepted an auth since this
+    // process started and the retry window has elapsed — stop with a
+    // clear status rather than retrying forever. (The disabled gate and
+    // the 4003 revoked stop above still exit immediately.)
+    if (!everConnected && Date.now() - startedAt > STARTUP_RETRY_WINDOW_MS) {
+      status("relay-unreachable");
+      warn(`[bridge-agent] relay unreachable after ${Math.round(STARTUP_RETRY_WINDOW_MS / 1000)}s of startup retries — exiting (check the relay, then restart the task)`);
       return;
     }
 
