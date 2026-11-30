@@ -28,6 +28,7 @@ import {
   isWebSearchAvailable,
   type WebSearchResponse,
 } from "./web-search-provider";
+import { cleanSearchText, trimToAnswerLead } from "./search-text";
 
 export type WebSearchToolResponse =
   | {
@@ -95,48 +96,76 @@ interface CoreSafeFetchResult {
 }
 
 /**
- * Format the keyless (DuckDuckGo Instant Answers) result for direct
- * display, WITH source URLs so the answer cites where it came from.
+ * Format the keyless (DuckDuckGo Instant Answers + lite) result for
+ * direct display: a direct answer first, then a Sources list WITH
+ * source URLs so the answer cites where it came from. All provider
+ * text is cleaned — no raw HTML tag may survive into chat.
  */
 export function formatCoreSearchResults(result: CoreWebSearchResult): string {
   const lines: string[] = [];
 
-  if (result.answer) {
-    lines.push(result.answer);
-  }
-
-  if (result.abstract) {
-    if (lines.length > 0) lines.push("");
-    const source = result.abstractSource ?? "source";
-    lines.push(result.abstract);
-    if (result.abstractUrl) {
-      lines.push(`— ${source}: ${result.abstractUrl}`);
-    }
-  }
-
-  if (result.relatedTopics.length > 0) {
-    if (lines.length > 0) lines.push("");
-    lines.push("Related sources:");
-    for (const topic of result.relatedTopics.slice(0, 5)) {
-      lines.push(topic.url ? `• ${topic.text} (${topic.url})` : `• ${topic.text}`);
-    }
-  }
-
+  const answer = result.answer ? cleanSearchText(result.answer) : "";
+  const abstract = result.abstract ? cleanSearchText(result.abstract) : "";
   const liteResults = (result.results ?? []).filter((r) => r.title);
-  if (liteResults.length > 0) {
-    const seen = new Set<string>();
-    if (result.abstractUrl) seen.add(result.abstractUrl);
-    for (const topic of result.relatedTopics) {
-      if (topic.url) seen.add(topic.url);
+
+  // (1) Lead with the best direct answer available: the Instant
+  // Answer and the abstract when the payload carries them (the old
+  // shape showed both), otherwise the top lite hit's snippet trimmed
+  // to a complete sentence. Before this, a lite-only result (the
+  // common case for practical queries) opened with the "Sources:"
+  // header and read as a raw dump.
+  const leadParts = [answer, abstract].filter(
+    (part, i, all) => part && all.indexOf(part) === i,
+  );
+  if (leadParts.length === 0) {
+    const topSnippet = liteResults.find((r) => r.snippet)?.snippet;
+    if (topSnippet) leadParts.push(trimToAnswerLead(topSnippet));
+  }
+  for (const part of leadParts) {
+    if (lines.length > 0) lines.push("");
+    lines.push(part);
+  }
+
+  // (2) Sources: the abstract's source, related topics, and lite hits
+  // in one list, deduplicated by URL.
+  const sources: Array<{
+    title: string;
+    snippet?: string;
+    url?: string | null;
+  }> = [];
+  const seen = new Set<string>();
+  const pushSource = (s: (typeof sources)[number]) => {
+    if (s.url) {
+      if (seen.has(s.url)) return;
+      seen.add(s.url);
     }
-    const fresh = liteResults.filter((r) => !r.url || !seen.has(r.url));
-    if (fresh.length > 0) {
-      if (lines.length > 0) lines.push("");
-      lines.push("Sources:");
-      for (const r of fresh.slice(0, 5)) {
-        const snippet = r.snippet ? ` — ${r.snippet}` : "";
-        lines.push(r.url ? `• ${r.title}${snippet} (${r.url})` : `• ${r.title}${snippet}`);
-      }
+    sources.push(s);
+  };
+  if (abstract && result.abstractUrl) {
+    pushSource({
+      title: cleanSearchText(result.abstractSource ?? "source"),
+      url: result.abstractUrl,
+    });
+  }
+  for (const topic of result.relatedTopics) {
+    pushSource({ title: cleanSearchText(topic.text), url: topic.url });
+  }
+  for (const r of liteResults) {
+    pushSource({
+      title: cleanSearchText(r.title),
+      snippet: r.snippet ? trimToAnswerLead(r.snippet, 200) : undefined,
+      url: r.url,
+    });
+  }
+
+  if (sources.length > 0) {
+    if (lines.length > 0) lines.push("");
+    lines.push("Sources:");
+    for (const s of sources.slice(0, 5)) {
+      const snippet = s.snippet ? ` — ${s.snippet}` : "";
+      lines.push(
+        s.url ? `• ${s.title}${snippet} (${s.url})` : `• ${s.title}${snippet}`,
+      );
     }
   }
 

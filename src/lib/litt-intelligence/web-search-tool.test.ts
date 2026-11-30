@@ -374,6 +374,85 @@ describe("formatCoreSearchResults", () => {
     expect(text).not.toContain("found no instant answer");
   });
 
+  it("leads with the top lite snippet as the answer when Instant Answers has nothing", () => {
+    // Presentation tranche (2026-11-29): a lite-only result used to
+    // open with the "Sources:" header and read as a raw dump. The
+    // snippet IS the answer — it goes first.
+    const text = formatCoreSearchResults({
+      query: "Grand Haven State Park phone number",
+      answer: null,
+      abstract: null,
+      abstractSource: null,
+      abstractUrl: null,
+      relatedTopics: [],
+      results: [
+        {
+          title: "Grand Haven State Park - Michigan DNR",
+          url: "https://www.michigan.gov/dnr/places/state-parks/grand-haven",
+          snippet: "Phone: 616-847-1309. 1001 S Harbor Dr, Grand Haven, MI 49417.",
+        },
+      ],
+      empty: false,
+    });
+    expect(text.startsWith("Phone: 616-847-1309.")).toBe(true);
+    expect(text.indexOf("Phone: 616-847-1309.")).toBeLessThan(text.indexOf("Sources:"));
+  });
+
+  it("strips raw HTML and decodes entities from lite titles and snippets", () => {
+    const text = formatCoreSearchResults({
+      query: "Grand Haven State Park phone number",
+      answer: null,
+      abstract: null,
+      abstractSource: null,
+      abstractUrl: null,
+      relatedTopics: [],
+      results: [
+        {
+          title: "<strong>Grand Haven</strong> State Park",
+          url: "https://www.michigan.gov/dnr/places/state-parks/grand-haven",
+          snippet: "Call <strong>(616) 847-1309</strong> &amp; ask about &quot;hours&quot;.",
+        },
+      ],
+      empty: false,
+    });
+    expect(text).not.toContain("<strong>");
+    expect(text).not.toContain("</strong>");
+    expect(text).not.toContain("&amp;");
+    expect(text).not.toContain("&quot;");
+    expect(text).toContain("(616) 847-1309");
+    expect(text).toContain("Grand Haven State Park");
+  });
+
+  it("leads with the abstract when the payload carries one, and cleans it", () => {
+    const text = formatCoreSearchResults({
+      query: "what is litlabs",
+      answer: null,
+      abstract: "LiTTree LabStudios builds <strong>LiTT</strong>, an AI project operator.",
+      abstractSource: "LiTTree LabStudios",
+      abstractUrl: "https://litlabs.net",
+      relatedTopics: [{ text: "LiTT Studio overview", url: "https://litlabs.net/studio" }],
+      empty: false,
+    });
+    expect(text.startsWith("LiTTree LabStudios builds LiTT, an AI project operator.")).toBe(true);
+    expect(text).not.toContain("<strong>");
+    expect(text).toContain("Sources:");
+    expect(text).toContain("https://litlabs.net");
+    expect(text).toContain("https://litlabs.net/studio");
+  });
+
+  it("leads with the Instant Answer when the payload carries one", () => {
+    const text = formatCoreSearchResults({
+      query: "what is 2 + 2",
+      answer: "4",
+      abstract: null,
+      abstractSource: null,
+      abstractUrl: null,
+      relatedTopics: [],
+      empty: false,
+    });
+    expect(text.startsWith("4")).toBe(true);
+  });
+
   it("reports an honest empty state instead of inventing results", () => {
     const text = formatCoreSearchResults({
       query: "obscure query",
