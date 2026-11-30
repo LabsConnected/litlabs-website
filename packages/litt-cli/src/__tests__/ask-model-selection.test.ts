@@ -11,7 +11,7 @@ import {
   ExecutionGateway,
   type ToolRegistry,
 } from "@litt/agent-core";
-import { askCommand, isConversationalPrompt, isExactAnswerPrompt } from "../commands/ask.js";
+import { askCommand, isConversationalPrompt, isExactAnswerPrompt, isIdentityQuestion } from "../commands/ask.js";
 import { resetLocalLaneCache } from "../lib/local-lane.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
 
@@ -173,5 +173,32 @@ describe("litt ask conversational fast path", () => {
     expect(await askCommand(["Say", "hello", "in", "five", "words"], session)).toBe(0);
     const options = vi.mocked(runAgentLoop).mock.calls.at(-1)?.[1];
     expect(options?.tools.list()).toHaveLength(0);
+  });
+});
+
+describe("litt ask identity questions", () => {
+  it("recognizes identity questions without swallowing task asks", () => {
+    expect(isIdentityQuestion("Who are you?")).toBe(true);
+    expect(isIdentityQuestion("Which model and provider are serving this request?")).toBe(true);
+    expect(isIdentityQuestion("What model are you?")).toBe(true);
+    expect(isIdentityQuestion("Introduce yourself")).toBe(true);
+    expect(isIdentityQuestion("What is your name?")).toBe(true);
+    expect(isIdentityQuestion("Who are you? Fix the build error.")).toBe(false);
+    expect(isIdentityQuestion("Which model should I use for this project?")).toBe(false);
+    expect(isIdentityQuestion("Reply with exactly: OK")).toBe(false);
+    expect(isIdentityQuestion("Inspect the project status")).toBe(false);
+  });
+
+  it("answers identity questions deterministically without calling the model", async () => {
+    vi.mocked(runAgentLoop).mockClear();
+    expect(
+      await askCommand(
+        ["Who", "are", "you?", "Which", "model", "and", "provider", "are", "serving", "this", "request?"],
+        session,
+      ),
+    ).toBe(0);
+    expect(runAgentLoop).not.toHaveBeenCalled();
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining("LiTTree Lab Studios"));
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining("qwen3:4b-instruct"));
   });
 });

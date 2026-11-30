@@ -17,6 +17,7 @@
 import {
   runAgentLoop,
   ToolRegistry,
+  type AgentLoopResult,
   type RuntimeEvent,
   type StreamChunk,
   type ExecutionRequest,
@@ -119,6 +120,29 @@ export function isConversationalPrompt(question: string): boolean {
   const rest = q.slice(imperative[0].length)
     .replace(/javascript|typescript/gi, " ");
   return !CONVERSATIONAL_EVIDENCE_RE.test(rest);
+}
+
+/**
+ * Identity questions ("who are you", "which model serves this request")
+ * are answered by the runtime, not the model: small local builds
+ * routinely recite their base-model identity (e.g. a Tongyi/Qwen
+ * creator) over the LiTT persona, and prompt rules alone cannot make
+ * that reliable. The deterministic answer names LiTT and the ACTUAL
+ * serving provider/model resolved by routing — never a guessed one.
+ */
+const IDENTITY_SUBJECT_RE =
+  /\b(?:who\s+(?:are|r)\s+you|who\s+(?:made|built|created|developed|trained|designed|owns?)\s+(?:you|this|it|litt)\b|what\s+(?:are|r)\s+you|what'?s\s+your\s+name|what\s+is\s+your\s+name|introduce\s+yourself|which\s+(?:model|llm|ai)\s+are\s+you|what\s+(?:model|llm|ai)\s+(?:are|is)\s+(?:you|this|that|running|serving))\b/i;
+
+const IDENTITY_ROUTE_RE =
+  /\b(?:which|what)\s+(?:model|provider|llm|engine|backend)\b[^?]{0,100}\b(?:serv\w+|behind|power\w+|run\w+|answer\w+|respond\w+)/i;
+
+export function isIdentityQuestion(question: string): boolean {
+  const q = question.trim();
+  if (!q || q.length > 400) return false;
+  if (!IDENTITY_SUBJECT_RE.test(q) && !IDENTITY_ROUTE_RE.test(q)) return false;
+  // Any project/task evidence keeps the normal path — "who are you,
+  // then fix the build" is not an identity question.
+  return !CONVERSATIONAL_EVIDENCE_RE.test(q);
 }
 
 // ─── Execution modes (CHAT / CODE / AGENT) ─────────────────────────
@@ -296,10 +320,12 @@ export function modelEnvForMode(mode: AskExecMode): string {
 }
 
 const CHAT_SYSTEM_PROMPT = `You are LiTT in CHAT mode. Answer the user's message directly and concisely.
-No tools are available and none are needed: never inspect the project, never emit tool calls, and never claim to run commands or read files. Just answer the question or respond to the message.`;
+No tools are available and none are needed: never inspect the project, never emit tool calls, and never claim to run commands or read files. Just answer the question or respond to the message.
+If asked who you are, who made you, or what model/company serves this request, answer as LiTT (LiTTree Lab Studios) and name the serving provider/model — never claim a different assistant identity or developer.`;
 
 const CODE_SYSTEM_PROMPT = `You are LiTT in CODE mode. The user wants code produced directly in this reply.
-Output the complete, runnable code plus a brief explanation. No tools are available: do not inspect the project, do not emit tool calls, and do not ask for files. If the request genuinely requires changing the project, say so plainly instead of pretending to edit anything.`;
+Output the complete, runnable code plus a brief explanation. No tools are available: do not inspect the project, do not emit tool calls, and do not ask for files. If the request genuinely requires changing the project, say so plainly instead of pretending to edit anything.
+If asked who you are, who made you, or what model/company serves this request, answer as LiTT (LiTTree Lab Studios) and name the serving provider/model — never claim a different assistant identity or developer.`;
 
 export async function askCommand(args: string[], session?: RuntimeSession): Promise<number> {
   const parsed = parseAskArgs(args);
@@ -637,7 +663,24 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // pre-existing dirty files to this ask.
     const missionBaselineFiles = porcelainPaths(getGitState(projectRoot).porcelain);
 
-    const result = await runAgentLoop(question, {
+    // Identity questions bypass the model entirely: the runtime already
+    // knows the truthful answer (LiTT + the resolved serving
+    // provider/model), and small local builds cannot be trusted to
+    // self-report it. rounds=0/toolCalls=[] keep the receipt honest.
+    const identityOnly = isIdentityQuestion(question);
+    const result: AgentLoopResult = identityOnly
+      ? {
+          content:
+            `I'm LiTT, a coding assistant built by LiTTree Lab Studios. ` +
+            `This request is served by ${providerLabel(model.providerId)} ` +
+            `running the ${model.activeModel ?? model.configuredModel ?? "configured"} model.`,
+          toolCalls: [],
+          rounds: 0,
+          durationMs: Date.now() - askStartedAt,
+          usage: { total_tokens: 0 },
+          termination: "complete",
+        }
+      : await runAgentLoop(question, {
       model,
       tools,
       shell,
@@ -732,6 +775,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       });
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
+    // Identity answers never streamed model deltas — print the
+    // deterministic content so text output isn't silently empty.
+    if (identityOnly && !output.structured) {
+      console.log(result.content);
+    }
 
     // Terminal failure/completion receipt must be truthful about what
     // actually changed on disk — not silent about it. Pre-existing dirty
