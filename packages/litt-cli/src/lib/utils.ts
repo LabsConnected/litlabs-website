@@ -129,6 +129,7 @@ export interface ProjectInfo {
   packageJson: Record<string, unknown> | null;
   hasGit: boolean;
   gitBranch: string | null;
+  gitSha: string | null;
   gitStatus: string | null;
   gitRemote: string | null;
   hasTsConfig: boolean;
@@ -252,7 +253,32 @@ export function isLiTTInstallDir(dir: string): boolean {
   return false;
 }
 
+// detectProject shells out to git (and pnpm/yarn probes) — on Windows each
+// spawn costs ~50-80ms and a single `litt ask` calls it several times within
+// milliseconds (index.ts dispatch + ask.ts). Memoize briefly so repeat calls
+// in the same process reuse the result; the TTL keeps long-lived sessions
+// (cockpit) honest about repo changes.
+const DETECT_PROJECT_TTL_MS = 1000;
+const detectProjectCache = new Map<string, { at: number; info: ProjectInfo }>();
+
 export function detectProject(dir = process.cwd()): ProjectInfo {
+  const key = resolve(dir);
+  const hit = detectProjectCache.get(key);
+  if (hit && Date.now() - hit.at < DETECT_PROJECT_TTL_MS) return { ...hit.info };
+  const info = detectProjectUncached(dir);
+  detectProjectCache.set(key, { at: Date.now(), info });
+  if (detectProjectCache.size > 32) detectProjectCache.clear();
+  return { ...info };
+}
+
+/** Drop the memoized entry for `dir` (and its resolved form). Call after
+ *  mutating project markers (package.json, .git) so the next detectProject
+ *  sees the new state instead of a sub-second stale negative. */
+export function invalidateDetectProject(dir: string): void {
+  detectProjectCache.delete(resolve(dir));
+}
+
+function detectProjectUncached(dir = process.cwd()): ProjectInfo {
   // Walk upward to find the project root.
   // Resolution order:
   //   1. Walk up looking for .git or pnpm-workspace.yaml (true project root)
@@ -320,6 +346,7 @@ export function detectProject(dir = process.cwd()): ProjectInfo {
     : null;
   const gitStatus = hasGit ? tryExecFileSync("git", ["status", "--short"], rootDir) : null;
   const gitRemote = hasGit ? tryExecFileSync("git", ["remote", "get-url", "origin"], rootDir) : null;
+  const gitSha = hasGit ? tryExecFileSync("git", ["rev-parse", "HEAD"], rootDir) : null;
 
   const hasTsConfig = existsSync(join(rootDir, "tsconfig.json"));
 
@@ -352,6 +379,7 @@ export function detectProject(dir = process.cwd()): ProjectInfo {
     packageJson,
     hasGit,
     gitBranch,
+    gitSha,
     gitStatus,
     gitRemote,
     hasTsConfig,

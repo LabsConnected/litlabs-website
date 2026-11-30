@@ -103,7 +103,7 @@ export async function listResidentOllamaModels(
   const onAbort = () => controller.abort(opts.signal?.reason);
   opts.signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    const res = await doFetch(`${endpoint}/api/ps`, { signal: controller.signal });
+    const res = await doFetch(`${endpoint}/api/ps`, { signal: controller.signal, redirect: "error" });
     if (!res.ok) {
       throw new Error(`Ollama /api/ps ${res.status}`);
     }
@@ -346,6 +346,7 @@ export async function ensureOllamaModelResident(
     options.signal?.addEventListener("abort", onAbort, { once: true });
     try {
       const res = await doFetch(`${endpoint}/api/generate`, {
+        redirect: "error",
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

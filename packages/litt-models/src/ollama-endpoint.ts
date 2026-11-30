@@ -98,10 +98,35 @@ export function normalizeOllamaEndpoint(raw: string | undefined): string | null 
  * @param override  Optional explicit override (skips env resolution). Used by tests
  *                  and by callers that already have the endpoint.
  */
+function resolveStrictEndpoint(
+  getEnv: EnvGetter,
+  override?: string,
+): string {
+  const allowed = resolveOllamaRouteCandidates(getEnv);
+
+  if (override !== undefined) {
+    const normalized = normalizeOllamaEndpoint(override);
+    const match = allowed.find((candidate) => candidate.endpoint === normalized);
+    if (!match) {
+      throw new Error("Strict Ollama routing: endpoint override is not permitted.");
+    }
+    return match.endpoint;
+  }
+
+  if (allowed.length === 0) {
+    throw new Error("Strict Ollama routing: no permitted endpoint configured.");
+  }
+
+  return allowed[0].endpoint;
+}
+
 export function resolveOllamaEndpoint(
   getEnv: EnvGetter,
   override?: string,
 ): string {
+  if (getEnv("OLLAMA_ROUTE_STRICT") === "1") {
+    return resolveStrictEndpoint(getEnv, override);
+  }
   if (override) {
     const normalized = normalizeOllamaEndpoint(override);
     if (normalized) return normalized;
@@ -165,4 +190,131 @@ export function ollamaEndpointSource(
   }
 
   return "default";
+}
+
+/** Which tier of the network a candidate endpoint belongs to. */
+export type OllamaRouteTier = "local" | "lan" | "tailscale";
+
+/** The label LiTT displays for the active route. */
+export const OLLAMA_ROUTE_LABELS: Record<OllamaRouteTier, string> = {
+  local: "LOCAL OLLAMA",
+  lan: "LAN OLLAMA",
+  tailscale: "TAILSCALE OLLAMA",
+};
+
+/** Label shown when execution falls through to LiTT's remote/cloud lane. */
+export const REMOTE_LITT_LABEL = "REMOTE LITT";
+
+export interface OllamaRouteCandidate {
+  tier: OllamaRouteTier;
+  label: string;
+  endpoint: string;
+}
+
+/** Env vars this module reads, exported for tests and diagnostics. */
+export const OLLAMA_ROUTE_ENV_VARS = {
+  override: "LITT_OLLAMA_URL",
+  order: "OLLAMA_ROUTE_ORDER",
+  local: "OLLAMA_LOCAL_URL",
+  lan: "OLLAMA_LAN_URL",
+  lanLegacy: ["OLLAMA_HOST_PC", "OLLAMA_HOST", "OLLAMA_BASE_URL"],
+  tailscale: "OLLAMA_TAILSCALE_URL",
+} as const;
+
+/** Default probe order — local machine first, then LAN, then Tailscale. */
+const DEFAULT_TIER_ORDER: OllamaRouteTier[] = ["local", "lan", "tailscale"];
+
+/**
+ * Tier order requested via OLLAMA_ROUTE_ORDER — a comma-separated list of
+ * tier names ("tailscale,lan,local"). Listed tiers are probed first, in
+ * the given order; tiers not mentioned keep their default relative order
+ * and are appended after, so a partial order can never disable a route
+ * the caller still configured. Unrecognized tokens are ignored, and an
+ * unusable value falls back to the default order entirely.
+ */
+function resolveTierOrder(getEnv: EnvGetter): OllamaRouteTier[] {
+  const raw = getEnv(OLLAMA_ROUTE_ENV_VARS.order)?.trim();
+  const strict = getEnv("OLLAMA_ROUTE_STRICT") === "1";
+  if (!raw) return strict ? [] : DEFAULT_TIER_ORDER;
+  const wanted = raw
+    .split(",")
+    .map((token) => token.trim().toLowerCase())
+    .filter((token): token is OllamaRouteTier =>
+      DEFAULT_TIER_ORDER.includes(token as OllamaRouteTier),
+    );
+  if (wanted.length === 0) return strict ? [] : DEFAULT_TIER_ORDER;
+  const unique = [...new Set(wanted)];
+  if (strict) return unique;
+  return [...unique, ...DEFAULT_TIER_ORDER.filter((tier) => !unique.includes(tier))];
+}
+
+/**
+ * Build the ordered list of endpoints to try.
+ *
+ * Pure and synchronous — no network I/O. Duplicate endpoints across
+ * tiers (e.g. LAN and Tailscale vars pointed at the same host) are
+ * collapsed to their first, highest-priority occurrence so a route is
+ * never probed twice.
+ */
+function isStrictRemoteEndpoint(
+  tier: OllamaRouteTier,
+  endpoint: string,
+): boolean {
+  const host = new URL(endpoint).hostname;
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
+
+  const octets = host.split(".").map(Number);
+  if (octets.some((n) => n < 0 || n > 255)) return false;
+
+  const [a, b] = octets;
+
+  if (tier === "tailscale") {
+    return a === 100 && b >= 64 && b <= 127;
+  }
+
+  if (tier === "lan") {
+    return a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168);
+  }
+
+  return false;
+}
+
+export function resolveOllamaRouteCandidates(getEnv: EnvGetter): OllamaRouteCandidate[] {
+  const override = normalizeOllamaEndpoint(getEnv(OLLAMA_ROUTE_ENV_VARS.override));
+  const strict = getEnv("OLLAMA_ROUTE_STRICT") === "1";
+  if (override && !strict) {
+    return [{ tier: "local", label: OLLAMA_ROUTE_LABELS.local, endpoint: override }];
+  }
+
+  const seen = new Set<string>();
+  const candidates: OllamaRouteCandidate[] = [];
+
+  const push = (tier: OllamaRouteTier, endpoint: string | null) => {
+    if (!endpoint || seen.has(endpoint)) return;
+    if (strict && tier !== "local" && !isStrictRemoteEndpoint(tier, endpoint)) return;
+    seen.add(endpoint);
+    candidates.push({ tier, label: OLLAMA_ROUTE_LABELS[tier], endpoint });
+  };
+
+  const endpoints: Record<OllamaRouteTier, string | null> = {
+    local: normalizeOllamaEndpoint(getEnv(OLLAMA_ROUTE_ENV_VARS.local)) ?? DEFAULT_OLLAMA_URL,
+    lan:
+      normalizeOllamaEndpoint(getEnv(OLLAMA_ROUTE_ENV_VARS.lan)) ??
+      (strict ? null :
+      OLLAMA_ROUTE_ENV_VARS.lanLegacy.reduce<string | null>(
+        (found, key) => found ?? normalizeOllamaEndpoint(getEnv(key)),
+        null,
+      )),
+    tailscale: normalizeOllamaEndpoint(getEnv(OLLAMA_ROUTE_ENV_VARS.tailscale)),
+  };
+
+  for (const tier of resolveTierOrder(getEnv)) push(tier, endpoints[tier]);
+
+  if (strict && getEnv(OLLAMA_ROUTE_ENV_VARS.override)?.trim()) {
+    return candidates.filter((candidate) => candidate.endpoint === override);
+  }
+
+  return candidates;
 }

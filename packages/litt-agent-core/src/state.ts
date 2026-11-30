@@ -468,7 +468,7 @@ export class RuntimeStore {
   async setMission(mission: Mission): Promise<void> {
     const hadMission = this.state.mission !== null;
     this.state.mission = mission;
-    this.state.lastMissionHeartbeatAt = Date.now();
+    this.state.lastMissionHeartbeatAt = mission.lastHeartbeatAt;
     this.touch();
     if (!hadMission) {
       this.emit({

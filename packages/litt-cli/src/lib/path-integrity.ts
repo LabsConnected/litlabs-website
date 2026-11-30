@@ -21,6 +21,7 @@ import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { resolveProjectCwd, detectProject, type ProjectInfo } from "./utils.js";
 import { collectBuildIdentity, type BuildIdentity } from "./build-metadata.js";
+import { collectLauncherProvenance, type LauncherProvenance } from "./launcher-provenance.js";
 import { getLittHome, getConfigPath } from "./config.js";
 import { resolveLocalLaneEndpoint, localLaneEndpointSource } from "./local-lane.js";
 
@@ -39,6 +40,8 @@ export interface PathIntegrityReport {
   packageDir: string | null;
   /** The resolved global `litt` launcher target (where / readlink). */
   launcherTarget: string | null;
+  /** Actual entry vs every file-backed launcher target. */
+  launcher: LauncherProvenance | null;
   /** Build/source identity — SHAs, worktree, staleness. */
   build: BuildIdentity;
   /** The resolved project workspace (what detectProject actually picked). */
@@ -87,6 +90,9 @@ export function collectPathIntegrity(cwdFlag?: string): PathIntegrityReport {
   const startingCwd = resolveProjectCwd(cwdFlag);
   const project = detectProject(startingCwd);
   const build = collectBuildIdentity();
+  const launcher = build.packageDir
+    ? collectLauncherProvenance(build.packageDir, build.entrypoint)
+    : null;
   const stateHome = getLittHome();
   const configPath = getConfigPath();
   const modelEndpoint = resolveLocalLaneEndpoint();
@@ -96,7 +102,9 @@ export function collectPathIntegrity(cwdFlag?: string): PathIntegrityReport {
   const checks: PathCheck[] = [];
 
   // Launcher: does the global `litt` on PATH exist and point somewhere real?
-  if (!build.check.launcherTarget) {
+  if (launcher?.status === "conflict") {
+    checks.push({ name: "Launcher", status: "fail", message: launcher.conflicts.join("; ") });
+  } else if (!build.check.launcherTarget) {
     checks.push({ name: "Launcher", status: "warn", message: "Global 'litt' launcher not found on PATH" });
   } else if (!existsSync(build.check.launcherTarget)) {
     checks.push({ name: "Launcher", status: "fail", message: `Launcher target does not exist: ${build.check.launcherTarget}` });
@@ -154,6 +162,7 @@ export function collectPathIntegrity(cwdFlag?: string): PathIntegrityReport {
     entrypoint: build.entrypoint,
     packageDir: build.packageDir,
     launcherTarget: build.check.launcherTarget,
+    launcher,
     build,
     project,
     startingCwd,

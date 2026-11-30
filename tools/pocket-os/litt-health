@@ -1,0 +1,93 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# litt-health — one-screen status of the phone's LiTT stack.
+# Read-only: probes, never starts/stops anything.
+# Works from Termux and proot (all paths absolute).
+set -uo pipefail
+TH=/data/data/com.termux/files/home
+PREFIX=/data/data/com.termux/files/usr
+STATE=$TH/litt-supervisor/state
+API=http://127.0.0.1:11434
+ok(){ printf '  %-22s %s\n' "$1" "$2"; }
+# pgrep -x is unreliable on this platform (verified 2026-11-25: misses
+# live sshd/llama-server) — scan /proc comm directly instead.
+proc_has_comm() { local d; for d in /proc/[0-9]*/comm; do [ "$(cat "$d" 2>/dev/null)" = "$1" ] && return 0; done; return 1; }
+
+echo "== litt-health $(date '+%Y-%m-%d %H:%M:%S %Z') =="
+
+# --- mode / routing
+echo "-- mode --"
+mode=$(cat "$TH/.config/litt/ollama-mode" 2>/dev/null || echo "pc (default)")
+ok "ollama-mode" "$mode"
+if [ "$mode" = "standalone" ]; then
+  ok "remote probes" "suspended (local-only candidates)"
+else
+  ok "route order" "${OLLAMA_ROUTE_ORDER:-local,lan,tailscale (deployed build) }"
+fi
+
+# --- services
+echo "-- services --"
+proc_has_comm sshd && s=up || s=DOWN; ok "sshd :8022" "$s"
+pgrep -f 'litt-memwatch run' >/dev/null 2>&1 && s=up || s=DOWN; ok "litt-memwatch" "$s"
+pgrep -f 'litt-svc watch' >/dev/null 2>&1 && s=up || s="DOWN (revive: litt-svc boot)"; ok "litt-svc watch" "$s"
+pgrep -f 'litt-backup-sched' >/dev/null 2>&1 && s=up || s="down $( [ -f $STATE/backup-sched.enabled ] && echo '(desired)' || echo '(off)' )"; ok "backup-sched" "$s"
+
+# --- ollama (on-demand)
+echo "-- ollama --"
+if curl -fsS --max-time 4 "$API/api/version" >/dev/null 2>&1; then
+  ver=$(curl -fsS --max-time 4 "$API/api/version" 2>/dev/null)
+  ok "daemon" "$ver"
+  loaded=$(curl -fsS --max-time 4 "$API/api/ps" 2>/dev/null | python3 -c 'import json,sys;print(", ".join(m["name"] for m in json.load(sys.stdin)["models"]) or "idle")' 2>/dev/null)
+  ok "loaded models" "${loaded:-?} (keep_alive 2m -> auto-unload)"
+  ok "autostart" "$( [ -f $STATE/ollama-autostart ] && echo ON || echo off/on-demand )"
+else
+  ok "daemon" "down (on-demand: dex-ctl start | dex)"
+fi
+
+# --- resources
+echo "-- resources --"
+awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}/SwapTotal/{st=$2}/SwapFree/{sf=$2}
+     END{printf "  mem: %.1f/%.1f GB avail | swap free %.1f/%.1f GB\n", a/1048576, t/1048576, sf/1048576, st/1048576}' /proc/meminfo
+batt=$(termux-battery-status 2>/dev/null | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+print(str(d.get("percentage"))+"% "+str(d.get("temperature"))+"C "+str(d.get("status")))' 2>/dev/null || echo "n/a")
+ok "battery" "$batt"
+if grep -q PRoot-Distro /proc/version 2>/dev/null; then
+  ok "loadavg" "n/a in proot (frozen) — see native Termux"
+else
+  ok "loadavg" "$(cut -d' ' -f1-3 /proc/loadavg)"
+fi
+
+# --- connectivity (non-blocking, short timeouts)
+echo "-- connectivity --"
+if [ "$mode" = "standalone" ]; then
+  ok "PC probes" "suspended by mode"
+else
+  timeout 6 curl -fsS http://100.107.123.73:11434/api/version >/dev/null 2>&1 \
+    && ok "PC ollama (tailscale)" "reachable" || ok "PC ollama (tailscale)" "unreachable"
+fi
+pc_key=""
+for k in "$HOME/.ssh/litt_pc" /data/data/com.termux/files/home/.ssh/litt_pc; do
+  [ -f "$k" ] && pc_key="$k" && break
+done
+if [ -n "$pc_key" ]; then
+  timeout 8 ssh -o BatchMode=yes -o ConnectTimeout=5 -o IdentitiesOnly=yes \
+    -i "$pc_key" -p 2222 litbi@100.107.123.73 "echo ok" >/dev/null 2>&1 \
+    && ok "PC ssh :2222" "reachable" || ok "PC ssh :2222" "unreachable (pc wrapper for details)"
+else
+  ok "PC ssh :2222" "key missing"
+fi
+tsip=$(ip -o addr show 2>/dev/null | grep -oE 'inet 100\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+' | head -1 | awk '{print $2}' | cut -d/ -f1)
+# Termux: ip netlink is permission-blocked; fall back to ifconfig.
+[ -z "$tsip" ] && tsip=$(ifconfig 2>/dev/null | grep -oE 'inet 100\.[0-9]+\.[0-9]+\.[0-9]+' | head -1 | awk '{print $2}')
+[ -n "$tsip" ] && ok "tailscale" "up ($tsip)" || ok "tailscale" "DOWN"
+
+# --- recovery hints
+echo "-- recovery --"
+cat <<'EOF'
+  services down?        litt-svc boot        (idempotent ensure)
+  watchdog dead?        revive hook in .bashrc, or: litt-svc watch &
+  ollama needed?        dex-ctl start  (or just run 'dex')
+  heavy task refused?   litt-heavy status — waits for mem/swap/cpu/thermal
+  PC-assisted mode?     litt-mode pc
+  this report stuck?    litt-svc status ; tail ~/litt-supervisor/state/supervisor.log
+EOF

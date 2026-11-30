@@ -1,0 +1,148 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# pc — Dex Companion phone-side command client (Termux).
+# Usage: pc <action> [arg]   |   pc ask "<natural language>"
+# Deterministic: only allowlisted actions reach ssh. AI/model output is NEVER
+# passed to the shell — `pc ask` maps phrases to fixed actions via pattern match.
+
+PC_HOST="${PC_HOST:-100.107.123.73}"
+PC_PORT="${PC_PORT:-2222}"
+PC_USER="${PC_USER:-litbi}"
+PC_KEY="${PC_KEY:-}"
+PC_SCRIPT='C:\Users\litbi\dex-companion\dex-pc.ps1'
+PC_TIMEOUT="${PC_TIMEOUT:-45}"
+
+die() { echo '{"ok":false,"error":"'"$1"'"}' >&2; exit 1; }
+
+# Key resolution: $PC_KEY override -> $HOME -> Termux home (so `pc` still works
+# when invoked from a proot/other env where $HOME differs). A missing key file
+# is a LOCAL problem, not a remote auth failure - say so plainly.
+resolve_key() {
+    if [ -n "$PC_KEY" ]; then
+        [ -f "$PC_KEY" ] && printf '%s' "$PC_KEY"
+        return
+    fi
+    local k
+    for k in "$HOME/.ssh/litt_pc" \
+             /data/data/com.termux/files/home/.ssh/litt_pc; do
+        [ -f "$k" ] && { printf '%s' "$k"; return; }
+    done
+    return 1
+}
+
+pc_exec() {
+    local action="$1" arg="${2:-}" key out err rc msg state
+    key=$(resolve_key) || die "pc key not found (set PC_KEY or restore ~/.ssh/litt_pc)"
+    out=$(mktemp) || die "mktemp failed"
+    err=$(mktemp) || { rm -f "$out"; die "mktemp failed"; }
+    # Arg rides the remote command line as -Arg <base64> — dex-pc.ps1's
+    # documented contract (it never reads stdin; base64 is injection-immune
+    # and decoded only as a value).
+    # IdentitiesOnly pins auth to litt_pc alone. stderr is captured so a failed
+    # ssh is classified truthfully: unreachable vs auth-failed.
+    local b64="" argflag=""
+    if [ -n "$arg" ]; then
+        b64=$(printf '%s' "$arg" | base64 | tr -d '\n')
+        argflag="-Arg $b64"
+    fi
+    timeout "$PC_TIMEOUT" ssh -o BatchMode=yes \
+        -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new \
+        -o IdentitiesOnly=yes \
+        -i "$key" -p "$PC_PORT" "$PC_USER@$PC_HOST" \
+        "powershell -NoProfile -File $PC_SCRIPT $action $argflag" >"$out" 2>"$err"
+    rc=$?
+    if [ $rc -ne 0 ]; then
+        if [ -s "$out" ]; then
+            # Remote ran and reported its own failure - pass it through.
+            cat "$out"; rm -f "$out" "$err"; return $rc
+        fi
+        msg=$(tr -d '"\\' <"$err" | tr '\n' ' ' | cut -c1-160); rm -f "$out" "$err"
+        state=unknown hint="check Tailscale app on both devices, then pc test"
+        case "$msg" in
+            *"Permission denied"*) state=auth-failed; hint="key rejected - ensure litt_pc.pub is in C:/ProgramData/ssh/administrators_authorized_keys for litbi" ;;
+            *"timed out"*|*"refused"*|*"No route"*|*"nreachable"*|*"not resolve"*) state=unreachable; hint="PC asleep/offline or Tailscale down - wake PC or check the Tailscale apps" ;;
+        esac
+        [ $rc -eq 124 ] && { state=unreachable; hint="request timed out - PC busy or link dropped; retry once, then pc test"; }
+        echo '{"ok":false,"state":"'"$state"'","error":"'"${msg:-ssh exit $rc}"'","hint":"'"$hint"'"}'
+        return 1
+    fi
+    cat "$out"; rm -f "$out" "$err"
+}
+
+pretty() {
+    if command -v python >/dev/null 2>&1; then
+        python -c '
+import sys, json
+raw = sys.stdin.read()
+if not raw.strip():
+    print("ERROR: No response from PC", file=sys.stderr)
+    sys.exit(1)
+try:
+    obj = json.loads(raw)
+    print(json.dumps(obj, indent=2))
+    if not obj.get("ok", False):
+        sys.exit(1)
+except json.JSONDecodeError:
+    print(raw)
+    sys.exit(1)
+'
+    else
+        cat
+    fi
+}
+
+route_nl() {
+    # Deterministic phrase -> action mapping. Returns "action<TAB>arg" or empty.
+    local q
+    q="$(echo "$1" | tr '[:upper:]' '[:lower:]')"
+    case "$q" in
+        *"pc status"*|*"check my pc"*|*"pc health"*|*"system status"*|*"how is my pc"*)
+            printf 'status\t' ;;
+        *"git status"*|*"littlabs"*|*"repo status"*|*"check my litt"*|*"project status"*)
+            printf 'git-status\t' ;;
+        *"processes"*|*"what is running"*|*"running programs"*)
+            printf 'processes\t' ;;
+        *"ollama"*|*"models"*|*"inference"*)
+            printf 'ollama-status\t' ;;
+        *"open"*"code"*)
+            printf 'open-vscode\tE:\\LiTT\\Worktrees\\main' ;;
+        *) printf '\t' ;;
+    esac
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+    status|git-status|processes|ollama-status)
+        pc_exec "$cmd" | pretty ;;
+    list-dir|read-file|open-vscode|ollama-run)
+        [ -n "$1" ] || die "missing argument for $cmd"
+        pc_exec "$cmd" "$1" | pretty ;;
+    raw)
+        pc_exec "$@" ;;
+    ask)
+        [ -n "$1" ] || die 'usage: pc ask "<request>"'
+        IFS=$'\t' read -r action arg <<EOF
+$(route_nl "$1")
+EOF
+        [ -n "$action" ] || die "no matching command for: $1"
+        echo "-> $action $arg" >&2
+        pc_exec "$action" "$arg" | pretty ;;
+    test)
+        echo "== connectivity ==" >&2
+        pc_exec status | pretty ;;
+    ""|help|-h|--help)
+        cat <<'EOF'
+pc — Dex Companion PC control
+  pc status            PC system status
+  pc git-status        LiTTLabs repo status
+  pc processes         top processes by memory
+  pc ollama-status     Ollama version + models
+  pc ollama-run "..."  run a prompt on PC Ollama
+  pc list-dir [path]   list directory
+  pc read-file <path>  read a file (allowed roots only)
+  pc open-vscode <p>   open path in VS Code
+  pc ask "<request>"   natural-language routing (deterministic)
+  pc test              connectivity check
+EOF
+        ;;
+    *) die "unknown command: $cmd (pc help)" ;;
+esac
