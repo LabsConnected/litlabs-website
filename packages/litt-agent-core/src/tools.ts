@@ -10,6 +10,8 @@
  * for the SSRF defense and the single network implementation.
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type {
   ToolDefinition,
   ToolHandler,
@@ -25,11 +27,13 @@ import {
   gitLog,
   gitBranch,
   listFiles,
+  projectStatus,
   readFile,
   writeFile,
   searchFiles,
   inspectPackageJson,
   findFilesByName,
+  resolveSandboxedPath,
   runTypecheck,
   runTest,
   runBuild,
@@ -146,8 +150,20 @@ const FIND_FILES_DEF: ToolDefinition = {
 const INSPECT_PKG_DEF: ToolDefinition = {
   id: "project.inspect_package",
   name: "inspect_package",
-  description: "Read and parse package.json",
-  inputSchema: { type: "object", properties: {} },
+  description:
+    "Read and parse a package.json. By default inspects the project root; " +
+    "pass \"path\" to inspect a subdirectory's package.json instead " +
+    "(e.g. \"packages/litt-cli\"). For an arbitrary file use project.read_file.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      path: {
+        type: "string",
+        description:
+          "Optional directory relative to the project root containing the package.json to inspect. Omit for the root package.json.",
+      },
+    },
+  },
   readOnly: true,
 };
 
@@ -232,7 +248,17 @@ const MUTATING_META: ToolMetadata = {
 };
 
 const statusHandler: ToolHandler = async (ctx) => {
-  const { projectStatus } = await import("./project.js");
+  // Static import (matching every sibling function from "./project.js"
+  // above) — NOT a dynamic import. A dynamic import of a local module
+  // here gets split by litt-cli's esbuild bundle into its own chunk file
+  // that only re-exports `default` (the raw CJS module.exports object),
+  // not individual named bindings. Destructuring `projectStatus` off that
+  // namespace silently resolved to undefined in the shipped bundle —
+  // "Tool execution error: projectStatus is not a function" on every
+  // real `project.status` call — while every statically-imported sibling
+  // function kept working, because static imports don't hit that
+  // chunk-splitting path at all.
+
   const status = await projectStatus(ctx.shell, ctx.cwd);
   if (!status.isGitRepo) {
     return {
@@ -316,8 +342,28 @@ const findFilesHandler: ToolHandler = async (ctx, args) => {
   });
 };
 
-const inspectPkgHandler: ToolHandler = async (ctx) => {
-  return inspectPackageJson(ctx.shell, ctx.cwd);
+const inspectPkgHandler: ToolHandler = async (ctx, args) => {
+  const dir = typeof args.path === "string" ? args.path.trim() : "";
+  if (!dir) {
+    return inspectPackageJson(ctx.shell, ctx.cwd);
+  }
+  const resolved = resolveSandboxedPath(ctx.cwd, dir);
+  if (!resolved.ok) {
+    return { status: "failed", success: false, message: resolved.reason, data: {} };
+  }
+  // Models naturally pass the FILE ("package.json") not its directory —
+  // a package.json file path inspects its own directory instead of
+  // failing with a misleading "No package.json found".
+  try {
+    if (
+      path.basename(resolved.resolvedPath) === "package.json" &&
+      fs.existsSync(resolved.resolvedPath) &&
+      fs.statSync(resolved.resolvedPath).isFile()
+    ) {
+      return inspectPackageJson(ctx.shell, path.dirname(resolved.resolvedPath));
+    }
+  } catch { /* fall through to directory handling */ }
+  return inspectPackageJson(ctx.shell, resolved.resolvedPath);
 };
 
 const checkHandler: ToolHandler = async (ctx) => {

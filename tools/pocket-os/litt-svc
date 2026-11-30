@@ -1,0 +1,283 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# litt-svc — idempotent LiTT phone service supervisor (Termux-side).
+#
+#   litt-svc boot      one-shot ensure, called by ~/.termux/boot/* —
+#                      safe to run any number of times, any time.
+#   litt-svc watch     foreground watchdog loop (flock'd single instance);
+#                      restarts dead services with per-service backoff.
+#   litt-svc status    what is running / desired / last restart.
+#   litt-svc ollama on|off   persist whether `watch` may start Ollama.
+#                      DEFAULT OFF — the phone daemon only runs when Dex
+#                      or litt asks for it (dex-ctl), never at boot.
+#
+# Services:
+#   sshd              always desired (remote-rescue path; started FIRST)
+#   litt-memwatch     always desired (log-only sampler, ~zero cost)
+#   litt-backup-sched desired only when $STATE/backup-sched.enabled exists
+#   ollama            desired only when $STATE/ollama-autostart exists
+#                     (dex-ctl manages the tuned daemon itself; the
+#                     supervisor never spawns a second one — it delegates
+#                     to `dex-ctl start`, which is itself single-instance)
+#
+# Restart policy: a service that dies is restarted after a per-service
+# cooldown that doubles on consecutive failures (60s -> 3600s cap). After
+# MAX_FAILS rapid failures the service is parked for PARK_SEC so a
+# crash-looping daemon cannot storm the device. All events append to
+# $STATE/supervisor.log, rotated at 1 MiB keeping one .1 generation.
+set -uo pipefail
+
+TH=/data/data/com.termux/files/home
+PREFIX=/data/data/com.termux/files/usr
+STATE=$TH/litt-supervisor/state
+SLOG=$STATE/supervisor.log
+PIDF=$STATE/watch.pid
+LOCK=$STATE/watch.lock
+TICK=60
+LOG_MAX=1048576
+MAX_FAILS=5
+PARK_SEC=1800
+export PATH="$PREFIX/bin:$PATH"
+mkdir -p "$STATE"
+cd "$TH" 2>/dev/null || cd /
+
+ts() { date '+%Y-%m-%d %H:%M:%S'; }
+log() { echo "$(ts) $*" >>"$SLOG"; }
+rotate() {
+  local sz; sz=$(stat -c %s "$SLOG" 2>/dev/null || echo 0)
+  [ "${sz:-0}" -gt "$LOG_MAX" ] && { mv -f "$SLOG" "$SLOG.1"; : >"$SLOG"; }
+}
+
+# --- service probes (all cheap: comm//proc checks, no forks of daemons)
+# pgrep -x is unreliable on this platform (verified 2026-11-25: misses a
+# live sshd) — /proc comm scan is exact and cannot self-match a caller's
+# cmdline the way pgrep -f can.
+proc_has_comm() { local d; for d in /proc/[0-9]*/comm; do [ "$(cat "$d" 2>/dev/null)" = "$1" ] && return 0; done; return 1; }
+svc_sshd_up()     { proc_has_comm sshd; }
+svc_memwatch_up() { pgrep -f "litt-memwatch run" >/dev/null 2>&1; }
+svc_sched_up()    { pgrep -f "litt-backup-sched" >/dev/null 2>&1; }
+svc_ollama_up()   { curl -fsS --max-time 3 http://127.0.0.1:11434/api/version >/dev/null 2>&1; }
+
+svc_desired() { # $1=service
+  case "$1" in
+    sshd)     return 0 ;;
+    memwatch) return 0 ;;
+    sched)    [ -f "$STATE/backup-sched.enabled" ] ;;
+    ollama)   [ -f "$STATE/ollama-autostart" ] ;;
+    *)        return 1 ;;
+  esac
+}
+
+svc_start() { # $1=service — each starter is idempotent
+  case "$1" in
+    sshd)     proc_has_comm sshd \
+                || "$PREFIX/bin/sshd" >>"$SLOG" 2>&1 ;;
+    memwatch) "$TH/bin/litt-memwatch" start >>"$SLOG" 2>&1 ;;
+    sched)    "$TH/bin/litt-backup-sched" start >>"$SLOG" 2>&1 ;;
+    ollama)   "$TH/private-agent/tune/dex-ctl" start >>"$SLOG" 2>&1 ;;
+  esac
+}
+
+# --- backoff state: $STATE/backoff/<svc> holds "<fail_count> <next_allowed_epoch>"
+BOF=$STATE/backoff; mkdir -p "$BOF"
+backoff_ready() { # $1=svc -> 0 if a restart attempt is allowed now
+  local f=$BOF/$1 fails next now
+  now=$(date +%s)
+  [ -f "$f" ] || return 0
+  read -r fails next <"$f" 2>/dev/null || { fails=0; next=0; }
+  [ "$now" -ge "${next:-0}" ] && return 0
+  return 1
+}
+backoff_record() { # $1=svc — call after a start attempt that did not result in up
+  local f=$BOF/$1 fails next now delay
+  now=$(date +%s)
+  fails=1; [ -f "$f" ] && read -r fails _ <"$f" 2>/dev/null
+  fails=$(( ${fails:-0} + 1 ))
+  if [ "$fails" -ge "$MAX_FAILS" ]; then
+    delay=$PARK_SEC; fails=0   # park, then resume with fresh count
+  else
+    delay=$(( 60 * (1 << (fails - 1)) ))   # 60,120,240,480,960...
+    [ "$delay" -gt 3600 ] && delay=3600
+  fi
+  next=$(( now + delay ))
+  echo "$fails $next" >"$f"
+  log "$1: restart attempt failed x$fails -> next try in ${delay}s"
+}
+backoff_clear() { rm -f "$BOF/$1"; }
+
+ensure_once() { # $1=svc — start if desired and down; backoff-gated
+  local s=$1
+  svc_desired "$s" || return 0
+  case "$s" in
+    sshd)     svc_sshd_up && return 0 ;;
+    memwatch) svc_memwatch_up && return 0 ;;
+    sched)    svc_sched_up && return 0 ;;
+    ollama)   svc_ollama_up && return 0 ;;
+  esac
+  backoff_ready "$s" || return 0
+  log "$s: down, desired -> starting"
+  # 8>&- : daemons spawned under watch must not inherit the lock fd —
+  # a surviving child keeps watch.lock held after the watchdog dies, so
+  # every later `litt-svc watch` exits "already running" unsupervised.
+  svc_start "$s" 8>&-
+  sleep 2 8>&-
+  case "$s" in
+    sshd)     svc_sshd_up && backoff_clear "$s" ;;
+    memwatch) svc_memwatch_up && backoff_clear "$s" ;;
+    sched)    svc_sched_up && backoff_clear "$s" ;;
+    ollama)   svc_ollama_up && backoff_clear "$s" || backoff_record "$s" ;;
+  esac
+  # For non-ollama services the start helpers are themselves idempotent
+  # and cheap; verify asynchronously on the next tick instead of blocking.
+}
+
+cmd_boot() {
+  # sshd FIRST — remote rescue must never be starved by later steps.
+  ensure_once sshd
+  # give sshd a moment, then the rest
+  ensure_once memwatch
+  ensure_once sched
+  ensure_once ollama
+  log "boot ensure complete"
+}
+
+# --- tailnet/PC-bridge health probe (detection only, bounded) ---
+# Every TAILNET_EVERY ticks, TCP-connect to the PC ssh endpoint with at
+# most TAILNET_TRIES attempts. Notifies ONLY on up<->down transitions;
+# state persists in $STATE/tailnet.state so restarts don't re-alert.
+# Cannot restart the Android Tailscale app from Termux — this exists so a
+# silent tailnet loss (seen 2026-11-27) surfaces to the user.
+TAILNET_EVERY="${LITT_SVC_TAILNET_EVERY:-5}"     # ticks (~5 min at TICK=60)
+TAILNET_TRIES="${LITT_SVC_TAILNET_TRIES:-2}"
+TAILNET_TIMEOUT="${LITT_SVC_TAILNET_TIMEOUT:-4}"
+TAILNET_HOST="${LITT_PC_HOST:-100.107.123.73}"
+TAILNET_PORT="${LITT_PC_PORT:-2222}"
+TAILNET_STATE=$STATE/tailnet.state
+TAILNET_TICK=0
+
+tailnet_probe() { # -> 0 if PC ssh endpoint accepts a TCP connection
+  local i
+  for i in $(seq 1 "$TAILNET_TRIES"); do
+    ( exec 3<>"/dev/tcp/$TAILNET_HOST/$TAILNET_PORT" ) 2>/dev/null \
+      && return 0
+    sleep 1
+  done
+  # /dev/tcp has no timeout knob in bash; bound the whole attempt set
+  # with the outer `timeout` when available.
+  return 1
+}
+
+tailnet_probe_bounded() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout $(( TAILNET_TRIES * (TAILNET_TIMEOUT + 1) + 2 )) \
+      bash -c "for i in \$(seq 1 $TAILNET_TRIES); do
+        (exec 3<>/dev/tcp/$TAILNET_HOST/$TAILNET_PORT) 2>/dev/null && exit 0
+        sleep 1; done; exit 1" 2>/dev/null
+  else
+    tailnet_probe
+  fi
+}
+
+tailnet_notify() { # $1=up|down
+  command -v termux-notification >/dev/null 2>&1 || return 0
+  if [ "$1" = down ]; then
+    termux-notification --id litt-tailnet --title "LiTT PC link DOWN" \
+      --content "Cannot reach PC $TAILNET_HOST:$TAILNET_PORT - check Tailscale app / PC power" \
+      --priority high >/dev/null 2>&1 || true
+  else
+    termux-notification --id litt-tailnet --title "LiTT PC link restored" \
+      --content "PC $TAILNET_HOST:$TAILNET_PORT reachable again" \
+      --priority default >/dev/null 2>&1 || true
+  fi
+}
+
+tailnet_check() {
+  local prev=unknown now
+  [ -f "$TAILNET_STATE" ] && prev=$(cat "$TAILNET_STATE" 2>/dev/null)
+  if tailnet_probe_bounded; then now=up; else now=down; fi
+  [ "$now" = "$prev" ] && return 0
+  echo "$now" >"$TAILNET_STATE"
+  log "tailnet: $prev -> $now ($TAILNET_HOST:$TAILNET_PORT)"
+  tailnet_notify "$now"
+}
+
+cmd_watch() {
+  exec 8>"$LOCK"
+  flock -n 8 || { echo "litt-svc: watch already running"; exit 0; }
+  echo $$ >"$PIDF"
+  log "watch start pid=$$"
+  while :; do
+    for s in sshd memwatch sched ollama; do ensure_once "$s"; done
+    TAILNET_TICK=$((TAILNET_TICK + 1))
+    if [ "$TAILNET_TICK" -ge "$TAILNET_EVERY" ]; then
+      TAILNET_TICK=0
+      tailnet_check 8>&-
+    fi
+    rotate 8>&-
+    sleep "$TICK" 8>&-
+  done
+}
+
+
+cmd_ensure() {
+  # Lightweight revive entry point — safe from ANY context: sshd rc,
+  # termux-job-scheduler, cron, command entry hooks, interactive shells.
+  # Cost when healthy: one flock probe (~1-2ms). The probe doubles as the
+  # watchdog liveness check: `watch` holds fd8 on $LOCK for its lifetime,
+  # so a free lock means no watchdog is running.
+  #
+  # The probe fd MUST be released before spawning: a child forked while
+  # fd9 holds the lock inherits the locked open-file-description, its own
+  # `flock -n 8` then self-conflicts, and it exits "already running"
+  # (verified live 2026-11-28 — every ensure-spawned watch died this way).
+  local absent=0
+  if { exec 9>"$LOCK"; } 2>/dev/null && flock -n 9; then absent=1; fi
+  exec 9>&- 2>/dev/null || true
+  if [ "$absent" = 1 ]; then
+    # Spawn detached so this caller exiting cannot take it down. A
+    # concurrent ensure may also spawn; the loser's own `flock -n 8`
+    # makes it exit harmlessly. The new watchdog runs ensure_once for
+    # every desired service immediately — full recovery in ~1-2s.
+    setsid nohup "$TH/bin/litt-svc" watch >>"$SLOG" 2>&1 </dev/null &
+    log "ensure: watchdog absent -> spawned (pid $!)"
+  fi
+}
+
+cmd_status() {
+  printf '%-10s %-8s %-8s %s\n' SERVICE UP DESIRED FLAG
+  for s in sshd memwatch sched ollama; do
+    up=down; desired=off
+    case "$s" in
+      sshd)     svc_sshd_up && up=up ;;
+      memwatch) svc_memwatch_up && up=up ;;
+      sched)    svc_sched_up && up=up ;;
+      ollama)   svc_ollama_up && up=up ;;
+    esac
+    svc_desired "$s" && desired=on
+    flag=""
+    [ "$s" = sched ] && flag=backup-sched.enabled
+    [ "$s" = ollama ] && flag=ollama-autostart
+    printf '%-10s %-8s %-8s %s\n' "$s" "$up" "$desired" "$flag"
+  done
+  pgrep -f "litt-svc watch" >/dev/null 2>&1 && echo "watchdog: running" || echo "watchdog: NOT running"
+  echo "log: $SLOG"
+}
+
+case "${1:-status}" in
+  boot)    cmd_boot ;;
+  watch)   cmd_watch ;;
+  ensure)  cmd_ensure ;;
+  status)  cmd_status ;;
+  ollama)
+    case "${2:-}" in
+      on)  : >"$STATE/ollama-autostart"; echo "ollama autostart: ON (supervisor may dex-ctl start it)" ;;
+      off) rm -f "$STATE/ollama-autostart"; echo "ollama autostart: OFF" ;;
+      *)   echo "usage: litt-svc ollama on|off" >&2; exit 2 ;;
+    esac ;;
+  sched)
+    case "${2:-}" in
+      on)  : >"$STATE/backup-sched.enabled"; echo "backup-sched: enabled" ;;
+      off) rm -f "$STATE/backup-sched.enabled"; echo "backup-sched: disabled" ;;
+      *)   echo "usage: litt-svc sched on|off" >&2; exit 2 ;;
+    esac ;;
+  *) echo "usage: litt-svc boot|watch|ensure|status|ollama on|off|sched on|off" >&2; exit 2 ;;
+esac

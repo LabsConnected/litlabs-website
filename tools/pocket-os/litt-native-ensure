@@ -1,0 +1,44 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# litt-native-ensure — replace proot-traced service copies with native ones.
+#
+# Services spawned from inside proot-distro stay ptrace-traced by proot
+# and inherit its virtualized view (/proc/version says PRoot-Distro,
+# frozen /proc/loadavg+/proc/stat, restricted /proc/net/dev). Anything
+# they launch — including `litt-heavy` payloads — then runs with CPU
+# and thermal admission checks silently disabled.
+#
+# This script is meant to run under termux-job-scheduler (Termux app
+# context = real mounts). It finds supervisor processes whose
+# /proc/PID/status TracerPid is non-zero (i.e. ptrace-traced by proot),
+# kills ONLY those, then runs the normal idempotent ensure. Natively
+# spawned copies are left alone.
+set -u
+PREFIX=/data/data/com.termux/files/usr
+TH=/data/data/com.termux/files/home
+STATE=$TH/litt-supervisor/state
+LOG=$STATE/native-ensure.log
+export PATH="$PREFIX/bin:$PATH"
+mkdir -p "$STATE"
+ts() { date '+%Y-%m-%d %H:%M:%S'; }
+echo "$(ts) litt-native-ensure start" >>"$LOG"
+
+killed=0
+for pat in 'litt-svc watch' 'litt-memwatch run' 'litt-backup-sched supervise' '/usr/bin/sshd' 'tmux: server'; do
+  for pid in $(pgrep -f "$pat" 2>/dev/null); do
+    [ "$pid" = "$$" ] && continue
+    tp=$(awk '/^TracerPid:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+    if [ "${tp:-0}" != "0" ]; then
+      echo "$(ts) kill traced pid=$pid ($pat) tracer=$tp" >>"$LOG"
+      kill "$pid" 2>/dev/null && killed=$((killed+1))
+    fi
+  done
+done
+sleep 2
+
+# Idempotent ensure — no-ops for services already up natively.
+"$TH/bin/litt-svc" boot >>"$LOG" 2>&1
+# watch is flock-single-instance; spawn only if absent.
+pgrep -f 'litt-svc watch' >/dev/null 2>&1 || \
+  nohup "$TH/bin/litt-svc" watch >>"$LOG" 2>&1 &
+
+echo "$(ts) litt-native-ensure done (killed=$killed)" >>"$LOG"

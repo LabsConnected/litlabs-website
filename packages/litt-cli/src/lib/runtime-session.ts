@@ -301,6 +301,35 @@ export class RuntimeSession {
   }
 
   /**
+   * Build a gateway sharing THIS session's shell/executor/store (the one
+   * canonical runtime host) but with a caller-supplied ToolRegistry and
+   * approval callback.
+   *
+   * For callers that need a non-default tool set (e.g. `litt ask`'s
+   * exact-answer prompts, which disable tools entirely) or their own
+   * approval surface (e.g. `litt ask`'s TTY-driven ApprovalBridge, which
+   * must stay distinct from a TUI caller's own bridge) but must NOT fall
+   * back to a second independent store/shell/executor to get there — that
+   * was the actual "second execution host" bug: a disconnected store
+   * means cancellation, mission persistence, and the event bus all stop
+   * being shared with the rest of the process.
+   *
+   * Not cached — getGateway() remains the cached default-tools singleton
+   * for callers that don't need an override.
+   */
+  createGateway(tools: ToolRegistry, onApprovalRequired: ApprovalCallback | null): ExecutionGateway {
+    return new ExecutionGateway({
+      tools,
+      shell: this._shell,
+      executor: this._executor,
+      store: this._store,
+      projectId: this._cwd,
+      onApprovalRequired,
+      emitter: (event) => this._handleEvent(event),
+    });
+  }
+
+  /**
    * Get the VerificationGate — the runtime truth boundary.
    *
    * THE SINGLE MOST IMPORTANT RULE:

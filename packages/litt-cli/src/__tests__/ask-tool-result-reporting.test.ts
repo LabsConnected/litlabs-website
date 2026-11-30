@@ -237,4 +237,23 @@ describe("ask tool-result reporting (regression for 4becca17)", () => {
     expect(written).not.toContain('"inputs"');
     expect(written).toContain("Done.");
   });
+
+  it("a tool-call live step uses the TUI's plain-language label, keeping the raw toolId alongside it", async () => {
+    // Item 3 of the 2026-11-29 CLI-unification handoff: reuse the same
+    // semantic event projection the TUI's tool-progress panel uses
+    // (tool-labels.ts) instead of ask's own raw-toolId-only line.
+    await runAsk();
+    const emitter = capturedOptions!.emitter as (event: RuntimeEvent) => void;
+
+    emitter({
+      type: "litt_event",
+      subtype: "agent_tool_call",
+      ts: Date.now(),
+      data: { toolId: "project.status" },
+    } as unknown as RuntimeEvent);
+
+    const out = loggedLines();
+    expect(out).toContain("Checking git status");
+    expect(out).toContain("project.status");
+  });
 });

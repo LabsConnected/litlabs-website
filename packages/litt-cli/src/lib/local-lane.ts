@@ -27,6 +27,8 @@ import {
   resolveOllamaEndpoint,
   ollamaEndpointSource,
   probeOllamaRoute,
+  ollamaShowContextWindow,
+  ollamaShowCapabilities,
   OLLAMA_ROUTE_LABELS,
   type OllamaRouteTier,
   type OllamaRouteCandidate,
@@ -35,9 +37,11 @@ import {
 /** How long a probe result stays fresh. */
 const PROBE_CACHE_MS = 10_000;
 
-/** Per-candidate timeout — the probe may try up to three hosts. */
-/** Override the Ollama probe timeout via LITT_OLLAMA_TIMEOUT env var (ms). Default 1_500 when unset. */
-const PROBE_TIMEOUT_MS = Number(process.env.LITT_OLLAMA_TIMEOUT ?? "") || 1_500;
+/** Per-candidate timeout — the probe may try up to three hosts.
+ *  Phase-3: raised 3s→8s; a busy Ollama swapping models can stall
+ *  /api/tags past 3s (observed live in endurance iter-155). */
+/** Override the Ollama probe timeout via LITT_OLLAMA_TIMEOUT env var (ms). Default 8_000 when unset. */
+const PROBE_TIMEOUT_MS = Number(process.env.LITT_OLLAMA_TIMEOUT ?? "") || 8_000;
 
 export interface LocalLaneStatus {
   /** True only when the daemon answered AND has at least one model. */
@@ -76,7 +80,24 @@ export interface ProbeLocalLaneOptions {
   timeoutMs?: number;
 }
 
+function routePolicyKey(): string {
+  return JSON.stringify([
+    "OLLAMA_ROUTE_STRICT",
+    "OLLAMA_ROUTE_ORDER",
+    "LITT_OLLAMA_URL",
+    "OLLAMA_LOCAL_URL",
+    "OLLAMA_LAN_URL",
+    "OLLAMA_TAILSCALE_URL",
+    "OLLAMA_HOST_PC",
+    "OLLAMA_HOST",
+    "OLLAMA_BASE_URL",
+    "LITT_LOCAL_ONLY",
+    "LITT_LOCAL_MODE",
+  ].map((key) => process.env[key] ?? ""));
+}
+
 interface CacheEntry {
+  policyKey: string;
   at: number;
   status: LocalLaneStatus;
 }
@@ -94,7 +115,16 @@ let cache: CacheEntry | null = null;
  * OLLAMA_BASE_URL / localhost) from @litt/models.
  */
 export function resolveLocalLaneEndpoint(): string {
-  if (cache?.status.available) return cache.status.endpoint;
+  if (
+    cache?.status.available &&
+    cache.policyKey === routePolicyKey() &&
+    Date.now() - cache.at < PROBE_CACHE_MS
+  ) return cache.status.endpoint;
+  if (process.env.OLLAMA_ROUTE_STRICT === "1") {
+    throw new Error(
+      "Strict Ollama routing: no verified endpoint. Probe the configured routes first.",
+    );
+  }
   return resolveOllamaEndpoint((key) => process.env[key]);
 }
 
@@ -123,10 +153,22 @@ export async function probeLocalLane(
   options: ProbeLocalLaneOptions = {},
 ): Promise<LocalLaneStatus> {
   const forcedEndpoint = options.endpoint;
+  if (process.env.OLLAMA_ROUTE_STRICT === "1" && forcedEndpoint !== undefined) {
+    return {
+      available: false,
+      models: [],
+      endpoint: "",
+      reason: "Explicit probe overrides are disabled in strict routing mode.",
+      route: null,
+      routeLabel: "",
+    };
+  }
+  const policyKey = routePolicyKey();
 
   if (
     !options.force &&
     cache &&
+    cache.policyKey === policyKey &&
     Date.now() - cache.at < PROBE_CACHE_MS &&
     (forcedEndpoint === undefined || cache.status.endpoint === forcedEndpoint)
   ) {
@@ -137,11 +179,23 @@ export async function probeLocalLane(
     ? [{ tier: "local", label: OLLAMA_ROUTE_LABELS.local, endpoint: forcedEndpoint }]
     : undefined;
 
-  const result = await probeOllamaRoute({
+  let result = await probeOllamaRoute({
     candidates,
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS,
   });
+
+  // Bounded recovery: a single retry, only when every failure looks like
+  // a timeout/abort (daemon busy swapping models). HTTP errors and
+  // "no models" are deterministic — retrying them wastes 8s for nothing.
+  if (!result.ok && result.attempts.length > 0 &&
+      result.attempts.every((a) => a.error && /abort|timeout/i.test(a.error))) {
+    result = await probeOllamaRoute({
+      candidates,
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS,
+    });
+  }
 
   const status: LocalLaneStatus = result.ok
     ? {
@@ -161,7 +215,7 @@ export async function probeLocalLane(
         routeLabel: "",
       };
 
-  cache = { at: Date.now(), status };
+  cache = { at: Date.now(), status, policyKey };
   return status;
 }
 
@@ -263,4 +317,106 @@ export async function warmLocalModel(
 /** Drop the cached probe result (tests, and after an explicit /local). */
 export function resetLocalLaneCache(): void {
   cache = null;
+  infoCache = null;
+}
+
+// ─── Per-model /api/show facts (context window + capabilities) ──────
+
+/**
+ * What `/api/show` proves about one installed model: the EFFECTIVE
+ * context window (the model's num_ctx, not the trained maximum) and the
+ * capability list ("tools", "thinking", "vision", ...). Either field may
+ * be absent when the daemon's response lacks it — callers must treat
+ * unknown as unknown, never as a guess.
+ */
+export interface OllamaModelInfo {
+  contextWindow: number | null;
+  capabilities: string[];
+}
+
+/** How long per-model show facts stay fresh — same rationale as the lane probe. */
+const MODEL_INFO_CACHE_MS = 30_000;
+/** /api/show is cheap on a warm daemon; keep the per-model probe bounded. */
+const MODEL_INFO_TIMEOUT_MS = 5_000;
+/** Cap parallel /api/show calls — a daemon with dozens of models must not stampede it. */
+const MODEL_INFO_CONCURRENCY = 6;
+
+interface ModelInfoCacheEntry {
+  at: number;
+  endpoint: string;
+  modelsKey: string;
+  info: Map<string, OllamaModelInfo>;
+}
+
+let infoCache: ModelInfoCacheEntry | null = null;
+
+async function showOneModel(
+  endpoint: string,
+  tag: string,
+  fetchImpl: typeof fetch,
+): Promise<OllamaModelInfo | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MODEL_INFO_TIMEOUT_MS);
+  try {
+    const res = await fetchImpl(`${endpoint}/api/show`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: tag }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const body = (await res.json()) as unknown;
+    return {
+      contextWindow: ollamaShowContextWindow(body),
+      capabilities: ollamaShowCapabilities(body),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Fetch effective per-model facts for every tag the lane reported.
+ *
+ * One POST /api/show per installed model, bounded concurrency, short
+ * timeout, result cached ~30s. NEVER throws and never blocks routing on
+ * a slow daemon: models whose show call fails are simply absent from the
+ * returned map — callers treat "no info" as "unknown", which preserves
+ * the pre-existing behaviour for that model.
+ *
+ * Returns an empty map when the lane is unavailable.
+ */
+export async function probeLocalModelInfo(
+  lane: Pick<LocalLaneStatus, "available" | "models" | "endpoint">,
+  options: { force?: boolean; fetchImpl?: typeof fetch } = {},
+): Promise<Map<string, OllamaModelInfo>> {
+  const out = new Map<string, OllamaModelInfo>();
+  if (!lane.available || lane.models.length === 0) return out;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const modelsKey = [...lane.models].sort().join("\n");
+  if (
+    !options.force &&
+    infoCache &&
+    infoCache.endpoint === lane.endpoint &&
+    infoCache.modelsKey === modelsKey &&
+    Date.now() - infoCache.at < MODEL_INFO_CACHE_MS
+  ) {
+    return new Map(infoCache.info);
+  }
+
+  const tags = lane.models;
+  for (let i = 0; i < tags.length; i += MODEL_INFO_CONCURRENCY) {
+    const batch = tags.slice(i, i + MODEL_INFO_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map((tag) => showOneModel(lane.endpoint, tag, fetchImpl)),
+    );
+    batch.forEach((tag, j) => {
+      const info = results[j];
+      if (info) out.set(tag, info);
+    });
+  }
+  infoCache = { at: Date.now(), endpoint: lane.endpoint, modelsKey, info: out };
+  return new Map(out);
 }

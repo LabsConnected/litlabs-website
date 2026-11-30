@@ -1,0 +1,290 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# litt-heavy — one-at-a-time gate + memory preflight for heavy workloads
+# on this phone (Ollama model loads, benchmarks, Node builds/typechecks).
+#
+#   litt-heavy <cmd> [args...]    run cmd under the workload mutex
+#   litt-heavy check              print mem/swap vs thresholds (exit 0/4)
+#   litt-heavy status             lock holder + memory headroom
+#   litt-heavy flock-test         self-test the mutex (2nd holder refused)
+#
+# Concurrency protection: an exclusive non-blocking flock on $LOCK. A
+# second concurrent heavy task is REFUSED (exit 3) with the recorded
+# holder — heavy work serializes or fails fast instead of stacking into
+# an Android LMK/DuraSpeed kill.
+#
+# Memory preflight (conservative): commands whose basename matches
+#   *bench* *warm* quiet-test* gen_once* *acceptance* *failover*
+#   ollama llama-server pnpm npm node npx tsc vitest
+# (or any command when LITT_HEAVY_PREFLIGHT=1 or --preflight is given)
+# must clear, before launch:
+#   MemAvailable >= MIN_MEM_KB      (default 3 GB = on-device 1.7B floor)
+#   SwapFree     >= MIN_SWAP_PCT%   of SwapTotal (default 40)
+# Refusal prints the measured numbers and exits 4. Nothing is killed.
+#
+# For >4B-class local model loads raise the floor:
+#   LITT_HEAVY_MIN_MEM_KB=4500000 litt-heavy <cmd>
+# >4B on-device is refused by policy in the LiTT CLI itself — route those
+# to the PC instead.
+#
+# Re-entrancy: LITT_HEAVY_INSIDE=1 is exported for the wrapped command so
+# nested helpers (dex-ctl inside quiet-test.sh, etc.) skip re-acquisition
+# and do not self-deadlock.
+#
+# Exit codes: 2 usage · 3 lock held · 4 preflight refused · wrapped cmd's code.
+set -u
+
+if [ -d /data/data/com.termux/files/usr/tmp ]; then
+  LDIR=/data/data/com.termux/files/usr/tmp
+else
+  LDIR="${TMPDIR:-/tmp}"
+fi
+LOCK="$LDIR/litt-heavy.lock"
+HOLDER="$LDIR/litt-heavy.holder"
+
+# PocketOS performance profile (2026-11-25): `pocket performance
+# low-power|balanced|performance` writes ~/.config/pocket/mode.env.
+# Source it BEFORE the defaults below so EVERY heavy workload inherits
+# the active profile — not just `pocket heavy`. mode.env uses := guards,
+# so an explicit LITT_HEAVY_* env var always wins over the profile.
+# Disable with LITT_HEAVY_NO_PROFILE=1.
+if [ -z "${LITT_HEAVY_NO_PROFILE:-}" ] && [ -f "$HOME/.config/pocket/mode.env" ]; then
+  . "$HOME/.config/pocket/mode.env" 2>/dev/null || true
+fi
+
+MIN_MEM_KB="${LITT_HEAVY_MIN_MEM_KB:-3000000}"   # 3 GB floor (1.7B-4B class)
+MIN_SWAP_PCT="${LITT_HEAVY_MIN_SWAP_PCT:-40}"
+# 2026-11-25: CPU + thermal admission. Android's loadavg baseline is
+# inflated (kernel/D-state threads; ~15-20 observed at idle on this
+# device), so the default ceiling is deliberately high — it catches
+# genuine saturation, not normal background churn. Tune via env.
+MAX_LOAD1="${LITT_HEAVY_MAX_LOAD1:-28}"
+MAX_TEMP_C="${LITT_HEAVY_MAX_TEMP_C:-43}"   # battery temp ceiling
+# Runtime enforcement (managed workloads only): while a wrapped command
+# runs, poll thermal + emergency memory. On breach the CHILD is termed
+# then killed — unmanaged system processes are never signalled.
+EMERG_MEM_KB="${LITT_HEAVY_EMERG_MEM_KB:-786432}"  # 768 MB emergency floor
+GUARD_SEC="${LITT_HEAVY_GUARD_SEC:-20}"
+NO_GUARD="${LITT_HEAVY_NO_GUARD:-0}"
+
+# proot-distro binds a FROZEN /proc/loadavg + /proc/stat — CPU checks are
+# only meaningful in native Termux. /proc/version carries the marker.
+in_proot() { grep -q 'PRoot-Distro' /proc/version 2>/dev/null; }
+
+load1() { awk '{print $1}' /proc/loadavg 2>/dev/null; }
+
+battery_temp_c() { # empty when Termux:API unavailable
+  command -v termux-battery-status >/dev/null 2>&1 || return 1
+  termux-battery-status 2>/dev/null | python3 -c \
+    'import json,sys;print(json.load(sys.stdin).get("temperature",""))' 2>/dev/null
+}
+
+ensure_memwatch() { # memwatch must be sampling before heavy work starts
+  pgrep -f 'litt-memwatch run' >/dev/null 2>&1 && return 0
+  local mw="$(dirname "$0")/litt-memwatch"
+  [ -x "$mw" ] || mw=/data/data/com.termux/files/home/bin/litt-memwatch
+  [ -x "$mw" ] && nohup "$mw" start >/dev/null 2>&1 || true
+}
+
+memstats() {
+  awk '/^MemAvailable:/{a=$2}/^SwapTotal:/{t=$2}/^SwapFree:/{f=$2}
+       END{print a+0, t+0, f+0}' /proc/meminfo
+}
+
+preflight() {  # $1 = command basename; exit 4 on refusal
+  local a t f swpct
+  read -r a t f <<EOF
+$(memstats)
+EOF
+  swpct=0; [ "$t" -gt 0 ] && swpct=$((f * 100 / t))
+  local ok=1 why=""
+  if [ "$a" -lt "$MIN_MEM_KB" ]; then
+    ok=0; why="MemAvailable ${a}kB < ${MIN_MEM_KB}kB floor"
+  fi
+  if [ "$swpct" -lt "$MIN_SWAP_PCT" ]; then
+    ok=0; why="${why:+$why; }SwapFree ${swpct}% < ${MIN_SWAP_PCT}% of SwapTotal"
+  fi
+  # CPU admission — native Termux only (proot /proc/loadavg is frozen).
+  if ! in_proot; then
+    local l1; l1=$(load1)
+    if [ -n "$l1" ] && awk "BEGIN{exit !($l1 > $MAX_LOAD1)}"; then
+      ok=0; why="${why:+$why; }loadavg1 $l1 > $MAX_LOAD1"
+    fi
+  fi
+  # Thermal admission — battery temp via Termux:API (both envs).
+  local temp; temp=$(battery_temp_c)
+  if [ -n "$temp" ] && awk "BEGIN{exit !($temp > $MAX_TEMP_C)}"; then
+    ok=0; why="${why:+$why; }battery ${temp}C > ${MAX_TEMP_C}C"
+  fi
+  if [ "$ok" = 0 ]; then
+    echo "litt-heavy: PREFLIGHT REFUSED ($1): $why" >&2
+    echo "litt-heavy: retry after memory frees, or override with" >&2
+    echo "  LITT_HEAVY_MIN_MEM_KB / LITT_HEAVY_MIN_SWAP_PCT (at your own risk)" >&2
+    return 4
+  fi
+  return 0
+}
+
+needs_preflight() {  # $1 = basename of wrapped command
+  case "$1" in
+    *bench*|*warm*|quiet-test*|gen_once*|*acceptance*|*failover*|\
+    ollama|llama-server|pnpm|npm|node|npx|tsc|vitest) return 0 ;;
+  esac
+  [ "${LITT_HEAVY_PREFLIGHT:-0}" = "1" ]
+}
+
+# Runtime guard — active enforcement for the MANAGED child only.
+# Returns 0 normally; prints reason + returns 1 on thermal/emergency-mem
+# breach. Never signals anything but $child.
+guard_breach() { # $1=child pid
+  local a t f
+  read -r a t f <<EOF
+$(memstats)
+EOF
+  if [ "$a" -gt 0 ] && [ "$a" -lt "$EMERG_MEM_KB" ]; then
+    echo "litt-heavy: RUNTIME GUARD — MemAvailable ${a}kB < emergency ${EMERG_MEM_KB}kB" >&2
+    return 1
+  fi
+  local temp; temp=$(battery_temp_c)
+  if [ -n "$temp" ] && awk "BEGIN{exit !($temp > $MAX_TEMP_C)}"; then
+    echo "litt-heavy: RUNTIME GUARD — battery ${temp}C > ${MAX_TEMP_C}C" >&2
+    return 1
+  fi
+  return 0
+}
+
+acquire() {  # non-blocking exclusive lock; exit 3 if held
+  exec 9>"$LOCK"
+  if ! flock -n 9; then
+    local h
+    h=$(cat "$HOLDER" 2>/dev/null || echo "unknown")
+    echo "litt-heavy: REFUSED — another heavy task holds the lock:" >&2
+    echo "  $h" >&2
+    echo "  (serialize: wait for it, or check 'litt-heavy status')" >&2
+    exit 3
+  fi
+  printf '%s %s %s\n' "$$" "$(date -Is)" "$*" >"$HOLDER"
+}
+
+release() {
+  rm -f "$HOLDER" 2>/dev/null || true
+  # Scoped wake-lock: held only while a heavy workload owns the flock.
+  # termux-wake-lock survives process death, so a SIGKILLed litt-heavy can
+  # leak it — release is best-effort on every normal exit path.
+  command -v termux-wake-unlock >/dev/null 2>&1 && termux-wake-unlock >/dev/null 2>&1 || true
+}
+
+wake_lock() { # acquire once per lock-holding session; no-op if unsupported
+  command -v termux-wake-lock >/dev/null 2>&1 || return 0
+  termux-wake-lock >/dev/null 2>&1 || true
+}
+
+cmd_check() {
+  local a t f swpct
+  read -r a t f <<EOF
+$(memstats)
+EOF
+  swpct=0; [ "$t" -gt 0 ] && swpct=$((f * 100 / t))
+  echo "MemAvailable: ${a}kB  (preflight floor ${MIN_MEM_KB}kB)"
+  echo "SwapFree:     ${f}kB of ${t}kB (${swpct}%, floor ${MIN_SWAP_PCT}%)"
+  if in_proot; then
+    echo "loadavg1:     n/a (proot fakes /proc/loadavg)"
+  else
+    echo "loadavg1:     $(load1)  (ceiling $MAX_LOAD1)"
+  fi
+  echo "battery:      $(battery_temp_c || echo '?')C  (ceiling ${MAX_TEMP_C}C)"
+  local cok=1 tok=1 l1 temp
+  if ! in_proot; then l1=$(load1); [ -n "$l1" ] && awk "BEGIN{exit !($l1 > $MAX_LOAD1)}" && cok=0; fi
+  temp=$(battery_temp_c); [ -n "$temp" ] && awk "BEGIN{exit !($temp > $MAX_TEMP_C)}" && tok=0
+  if [ "$a" -ge "$MIN_MEM_KB" ] && [ "$swpct" -ge "$MIN_SWAP_PCT" ] && [ "$cok" = 1 ] && [ "$tok" = 1 ]; then
+    echo "preflight: PASS"; return 0
+  else
+    echo "preflight: REFUSE (heavy commands exit 4)"; return 4
+  fi
+}
+
+cmd_status() {
+  cmd_check || true
+  if [ -f "$HOLDER" ]; then
+    echo "--- lock ---"; cat "$HOLDER"
+  else
+    echo "--- lock ---"; echo "free"
+  fi
+}
+
+cmd_flock_test() {
+  local held
+  held=$(mktemp "$LDIR/litt-heavy-test.XXXXXX")
+  # Hold the lock in a background subshell, then prove a second is refused.
+  ( exec 8>"$LOCK"; flock -x 8; echo ready >"$held"; sleep 8 ) &
+  local hp=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$held" ] && break; sleep 0.2; done
+  if "$0" /bin/true 2>/dev/null; then
+    echo "flock-test: FAIL — second acquisition succeeded while held"
+    kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null; rm -f "$held"; return 1
+  else
+    local rc=$?
+    [ "$rc" = 3 ] && echo "flock-test: PASS — held lock refused second holder (exit 3)" \
+                  || echo "flock-test: PASS? — refused but exit $rc (expected 3)"
+  fi
+  kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null; rm -f "$held"
+  # Also verify acquisition works once free.
+  "$0" /bin/true && echo "flock-test: PASS — acquired after release"
+}
+
+PREFLIGHT_FORCE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --preflight) PREFLIGHT_FORCE=1; shift ;;
+    --min-mem-kb) MIN_MEM_KB="$2"; shift 2 ;;
+    --) shift; break ;;
+    -*) echo "litt-heavy: unknown flag $1"; exit 2 ;;
+    *) break ;;
+  esac
+done
+
+case "${1:-}" in
+  "") echo "usage: litt-heavy [--preflight] [--min-mem-kb N] <cmd> [args...] | check | status | flock-test"; exit 2 ;;
+  check) cmd_check ;;
+  status) cmd_status ;;
+  flock-test) cmd_flock_test ;;
+  *)
+    # Already inside a litt-heavy-wrapped parent? Run unguarded — the
+    # parent owns the lock (re-entrant helpers must not self-deadlock).
+    if [ "${LITT_HEAVY_INSIDE:-0}" = "1" ]; then
+      exec "$@"
+    fi
+    ensure_memwatch
+    acquire "$@"
+    wake_lock
+    trap release EXIT
+    base=$(basename "$1")
+    if [ "$PREFLIGHT_FORCE" = 1 ] || needs_preflight "$base"; then
+      preflight "$base" || exit 4
+    fi
+    export LITT_HEAVY_INSIDE=1
+    if [ "$NO_GUARD" = "1" ]; then
+      "$@"; rc=$?; exit "$rc"
+    fi
+    # Managed-workload runtime guard: run child in its own session via
+    # setsid so descendants share the child's process group; on breach
+    # the whole group is termed/killed, not just the direct child.
+    setsid "$@" &
+    child=$!
+    trap 'kill -TERM -- -"$child" 2>/dev/null' TERM INT
+    rc=0
+    while kill -0 "$child" 2>/dev/null; do
+      sleep "$GUARD_SEC"
+      kill -0 "$child" 2>/dev/null || break
+      if ! guard_breach "$child"; then
+        echo "litt-heavy: terminating managed workload group (pgid $child)" >&2
+        kill -TERM -- -"$child" 2>/dev/null
+        for _ in 1 2 3 4 5; do kill -0 "$child" 2>/dev/null || break; sleep 1; done
+        kill -0 "$child" 2>/dev/null && kill -KILL -- -"$child" 2>/dev/null
+        wait "$child" 2>/dev/null
+        exit 97
+      fi
+    done
+    wait "$child"; rc=$?
+    exit "$rc"
+    ;;
+esac
