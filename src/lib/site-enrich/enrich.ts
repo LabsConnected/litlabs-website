@@ -15,14 +15,23 @@ import "server-only";
  *      replaces placeholder services with real photography.
  *   3. Falls back to a generated local SVG placeholder (honest, never a
  *      broken <img>) when every provider is unavailable.
+ *   4. Registers every materialized image as a real project asset
+ *      (Media Tranche 1, when project context is supplied) and stamps
+ *      the canonical asset id onto the tag as data-litt-asset, so the
+ *      Media panel sees build imagery and each image keeps its slot
+ *      identity + placement record.
  *
  * Image sourcing is free-only (Pexels free tier → pollinations →
  * loremflickr → picsum). No paid API is ever called from here.
  */
 
 import { createHash } from "crypto";
+import { parse } from "parse5";
 import { insertAssetFromUrl, type InsertAssetResult } from "@/lib/litt-intelligence/tool-handlers-v2";
 import type { WorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
+import { inspectAssetBuffer } from "@/lib/visual-builds/security";
+import type { AssetInspection, AssetPlacement } from "@/lib/visual-builds/types";
+import { createProjectImageRegistrar, type ProjectImageRegistrar } from "./registration";
 import { resolveSlotImage, type ProviderAttempt, type ResolvedImage } from "./resolver";
 import {
   auditStaticSiteHtml,
@@ -42,6 +51,11 @@ export interface EnrichReport {
    *  "unconfigured" means the provider's credential env is absent. Lets
    *  run evidence name exactly which lane failed instead of guessing. */
   providersFailed: string[];
+  /** Deterministic responsive repairs applied by the floor in phase 0
+   *  (viewport meta insertion, fixed-grid collapse, fixed-width
+   *  container conversion, flex-wrap fix, media-element rules). Count
+   *  of individual repairs across all files — see applyResponsiveFloor. */
+  responsiveRepairs: number;
   filesChanged: string[];
   audit: VisualAudit | null;
   /**
@@ -53,6 +67,14 @@ export interface EnrichReport {
    * be declared a clean success (production defect 2026-11-11).
    */
   unresolvedPlaceholders: string[];
+  /**
+   * Media Tranche 1: images registered as real project_assets rows this
+   * run (Media panel visibility). Registration is best-effort — a
+   * failure never breaks the build — but every failure is NAMED here so
+   * the gap is visible in run evidence instead of silent.
+   */
+  assetsRegistered: number;
+  registrationFailures: string[];
 }
 
 const MAX_IMAGES_PER_RUN = 8;
@@ -64,6 +86,346 @@ const MIN_REAL_PHOTO_BYTES = 8000;
 const BG_SLOT_RE = /<(\w+)([^>]*)\bdata-litt-bg\s*=\s*["']([^"']*)["']([^>]*)>/gi;
 const SRC_ATTR_RE = /(\bsrc\s*=\s*["'])([^"']*)(["'])/i;
 const STYLE_ATTR_RE = /\bstyle\s*=\s*["']([^"']*)["']/i;
+
+// ─── Responsive floor (phase 0) ──────────────────────────────────────
+//
+// The deterministic floor under responsive output, sibling to the
+// image floor below. The quality contract ASKS the model for a
+// viewport meta and fluid layout, but nothing enforced it: a
+// freeform page could ship with no viewport meta (a phone then lays
+// it out at ~980px and shrinks the whole desktop page to fit — the
+// "squishing" the founder reported 2026-11-29), a fixed 1100px
+// container (760px of sideways overflow at phone width), a fixed
+// repeat(3,1fr) grid (columns crushed/off-screen instead of
+// stacking), a non-wrapping flex row of flex:1 cards (three ~110px
+// text columns), or a fixed width+height image box (photos rendered
+// at the wrong aspect ratio — literally squished). The composed
+// path (site.compose) never produces these shapes; this phase
+// repairs them in model-authored pages, deterministically, the same
+// way phase 1–3 repair image refs. Repairs are overrides appended
+// in ONE marked <style data-litt-responsive-floor> at the end of
+// <head> (after author styles, so equal-specificity overrides win);
+// author CSS is never rewritten. A page that needs nothing — the
+// composed shape — comes out byte-identical.
+
+const FLOOR_MARKER = "data-litt-responsive-floor";
+const VIEWPORT_META_TAG = `<meta name="viewport" content="width=device-width, initial-scale=1">`;
+/** Fixed page containers at or above this width get the fluid
+ *  conversion; below it a fixed width is a component, not the page. */
+const FLOOR_CONTAINER_MIN_PX = 600;
+/** Phone breakpoint for the collapse overrides (matches the
+ *  composed design system's 760px tier, rounded to the common
+ *  small-tablet boundary the mobile gate renders around). */
+const FLOOR_COLLAPSE_MAX_WIDTH = "700px";
+/** Flex children repaired to this basis wrap instead of crushing. */
+const FLOOR_FLEX_BASIS = "230px";
+
+interface CssRuleLike {
+  selector: string;
+  decls: string;
+  inMedia: boolean;
+}
+
+/** Find the index of the `}` matching the `{` at `open`, skipping
+ *  quoted strings. Returns -1 when unbalanced. */
+function matchingBrace(css: string, open: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = open; i < css.length; i++) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** Tolerant top-level CSS rule scan: (selector, declarations) pairs,
+ *  with rules nested in @media/@supports flagged inMedia. Comments
+ *  are stripped; @keyframes/@font-face blocks are skipped. */
+function parseCssRules(css: string, inMedia = false, out: CssRuleLike[] = []): CssRuleLike[] {
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  let i = 0;
+  while (i < clean.length) {
+    const open = clean.indexOf("{", i);
+    if (open === -1) break;
+    const close = matchingBrace(clean, open);
+    if (close === -1) break;
+    const prelude = clean.slice(i, open).trim();
+    const block = clean.slice(open + 1, close);
+    if (/^@(media|supports)\b/i.test(prelude)) {
+      parseCssRules(block, true, out);
+    } else if (prelude.startsWith("@")) {
+      // @font-face/@keyframes/etc — not layout rules.
+    } else if (prelude) {
+      out.push({ selector: prelude.replace(/\s+/g, " "), decls: block, inMedia });
+    }
+    i = close + 1;
+  }
+  return out;
+}
+
+function declValue(decls: string, prop: string): string | null {
+  const m = decls.match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, "i"));
+  return m ? m[1].trim() : null;
+}
+
+// ─── Minimal DOM check for the flex repair ───────────────────────────
+// Models write the card-row shape two ways: a descendant selector
+// (.plans .plan) or sibling class names (.plans wrapping .plan
+// elements). The second is invisible to selector algebra, so verify
+// it against the parsed document: an element matching the parent
+// compound must actually contain an element matching the child
+// compound. Only simple tag/class compounds are verified this way.
+
+interface FloorP5Node {
+  tagName?: string;
+  attrs?: Array<{ name: string; value: string }>;
+  childNodes?: FloorP5Node[];
+}
+
+function parseClassCompound(selector: string): { tag: string | null; classes: string[] } | null {
+  const m = selector.trim().match(/^([a-z][a-z0-9]*)?((?:\.[a-z0-9_-]+)+)$/i);
+  if (!m) return null;
+  return { tag: m[1]?.toLowerCase() ?? null, classes: m[2].split(".").filter(Boolean) };
+}
+
+function nodeMatchesCompound(node: FloorP5Node, c: { tag: string | null; classes: string[] }): boolean {
+  if (!node.tagName) return false;
+  if (c.tag && node.tagName !== c.tag) return false;
+  const cls = node.attrs?.find((a) => a.name === "class")?.value ?? "";
+  const have = new Set(cls.split(/\s+/).filter(Boolean));
+  return c.classes.every((k) => have.has(k));
+}
+
+function hasDescendantMatching(node: FloorP5Node, c: { tag: string | null; classes: string[] }): boolean {
+  for (const child of node.childNodes ?? []) {
+    if (nodeMatchesCompound(child, c) || hasDescendantMatching(child, c)) return true;
+  }
+  return false;
+}
+
+function flexPairInDocument(
+  html: string,
+  parentSelector: string,
+  childSelector: string,
+): boolean {
+  const parent = parseClassCompound(parentSelector);
+  const child = parseClassCompound(childSelector);
+  if (!parent || !child) return false;
+  const doc = parse(html) as FloorP5Node;
+  let found = false;
+  const walk = (node: FloorP5Node) => {
+    if (found) return;
+    if (nodeMatchesCompound(node, parent) && hasDescendantMatching(node, child)) {
+      found = true;
+      return;
+    }
+    for (const c of node.childNodes ?? []) walk(c);
+  };
+  walk(doc);
+  return found;
+}
+
+/** True when a grid-template-columns value is a FIXED track list:
+ *  repeat(N≥2, 1fr/length) or ≥2 explicit 1fr/length tracks. Anything
+ *  with minmax()/auto-fit/auto-fill is already fluid. */
+function isFixedGridTracks(value: string): boolean {
+  const v = value.replace(/\s+/g, " ").trim();
+  if (/minmax\(|auto-fit|auto-fill/i.test(v)) return false;
+  const rep = v.match(/^repeat\(\s*(\d+)\s*,\s*(.+)\)$/i);
+  if (rep) {
+    const n = parseInt(rep[1], 10);
+    const track = rep[2].trim();
+    return n >= 2 && /^(1fr|[\d.]+(px|rem|em|%))$/i.test(track);
+  }
+  const tracks = v.split(" ");
+  return (
+    tracks.length >= 2 &&
+    tracks.every((t) => /^(1fr|[\d.]+(px|rem|em|%))$/i.test(t))
+  );
+}
+
+/** True when the rule's margins centre it horizontally (the
+ *  page-container signature when combined with a fixed px width). */
+function hasAutoInlineMargins(decls: string): boolean {
+  const margin = declValue(decls, "margin");
+  if (margin) {
+    const parts = margin.split(/\s+/);
+    if (parts.length === 1 && parts[0] === "auto") return true;
+    if (parts.length >= 2 && parts[1] === "auto") return true;
+  }
+  const inline = declValue(decls, "margin-inline");
+  if (inline && /(^|\s)auto(\s|$)/.test(inline)) return true;
+  const left = declValue(decls, "margin-left");
+  const right = declValue(decls, "margin-right");
+  return left === "auto" && right === "auto";
+}
+
+/**
+ * Apply the responsive floor to one HTML document. Returns the
+ * (possibly unchanged) document and the repair labels applied.
+ * Idempotent: the floor marker short-circuits a second pass, and
+ * every transform removes the pattern it repairs.
+ */
+export function applyResponsiveFloor(html: string): { html: string; repairs: string[] } {
+  const repairs: string[] = [];
+  if (!/<head\b[^>]*>/i.test(html)) return { html, repairs };
+  if (html.includes(FLOOR_MARKER)) return { html, repairs };
+  let out = html;
+
+  // 1. Viewport meta — without it a phone lays the page out at
+  // ~980px and scales the result down to fit: the whole page
+  // renders as a shrunken desktop site.
+  if (!/<meta\b[^>]*\bname\s*=\s*["']viewport["']/i.test(out)) {
+    out = out.replace(/<head\b[^>]*>/i, (m) => `${m}\n${VIEWPORT_META_TAG}`);
+    repairs.push("viewport");
+  }
+
+  // Gather author CSS (style blocks only — inline style attributes
+  // are per-element components, not page layout, and are left alone).
+  const styleBlocks = [...out.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]);
+  const rules = parseCssRules(styleBlocks.join("\n"));
+  // Selectors the author already handles inside a media query,
+  // split per list member (".a,.b{...}" covers both .a and .b).
+  const mediaSelectors = new Set(
+    rules
+      .filter((r) => r.inMedia)
+      .flatMap((r) => r.selector.split(",").map((s) => s.trim())),
+  );
+  const mediaCovered = (selector: string) =>
+    selector
+      .split(",")
+      .map((s) => s.trim())
+      .every((s) => mediaSelectors.has(s));
+  const topRules = rules.filter((r) => !r.inMedia);
+
+  const baseParts: string[] = [];
+  const collapseParts: string[] = [];
+
+  // 2. Media elements: the standard responsive-images floor, only
+  // when the page carries media and no author rule already gives
+  // img a max-width (the composed design system does — it is left
+  // completely untouched).
+  const hasMedia = /<(img|video|iframe)\b/i.test(out);
+  const imgCovered = rules.some(
+    (r) =>
+      r.selector.split(",").map((s) => s.trim()).includes("img") &&
+      declValue(r.decls, "max-width") !== null,
+  );
+  if (hasMedia && !imgCovered) {
+    baseParts.push("img,video,iframe{max-width:100%}", "img,video{height:auto}");
+    repairs.push("media-fluid");
+  }
+
+  // 2b. Fixed image boxes: a rule pinning BOTH width and height on
+  // an img selector renders every photo at the box's aspect ratio —
+  // a 4:3 photo under a 320x200 rule comes out vertically squished.
+  // Override under the author's own selector (equal specificity,
+  // and the floor is appended later, so it wins): height returns to
+  // the natural ratio and width caps at the container.
+  for (const rule of topRules) {
+    const lastCompound = rule.selector.split(/[\s>+~]/).pop() ?? "";
+    if (!/^img\b/i.test(lastCompound)) continue;
+    const w = declValue(rule.decls, "width");
+    const h = declValue(rule.decls, "height");
+    if (!w || !h || !/px|%/.test(w) || !/px/.test(h)) continue;
+    baseParts.push(`${rule.selector}{height:auto;max-width:100%}`);
+    repairs.push(`imgbox:${rule.selector}`);
+  }
+
+  // 3. Fixed-width centred containers: width:1100px + margin auto
+  // is a desktop-only page shell. Convert to fluid-with-cap —
+  // pixel-identical at desktop widths, fluid below the cap.
+  for (const rule of topRules) {
+    const width = declValue(rule.decls, "width");
+    if (!width) continue;
+    const px = width.match(/^(\d+(?:\.\d+)?)px$/i);
+    if (!px || parseFloat(px[1]) < FLOOR_CONTAINER_MIN_PX) continue;
+    if (declValue(rule.decls, "max-width") !== null) continue;
+    if (!hasAutoInlineMargins(rule.decls)) continue;
+    baseParts.push(`${rule.selector}{width:100%;max-width:${px[1]}px}`);
+    repairs.push(`container:${rule.selector}`);
+  }
+
+  // 4. Fixed-track grids: repeat(3,1fr) and friends keep their
+  // column count at phone width, so cards crush or run off-screen
+  // instead of stacking. Collapse to one column on small screens —
+  // unless the author already collapses this selector in a media
+  // query of their own.
+  for (const rule of topRules) {
+    if (!/grid/i.test(declValue(rule.decls, "display") ?? "")) continue;
+    const tracks = declValue(rule.decls, "grid-template-columns");
+    if (!tracks || !isFixedGridTracks(tracks)) continue;
+    if (mediaCovered(rule.selector)) continue;
+    collapseParts.push(`${rule.selector}{grid-template-columns:1fr}`);
+    repairs.push(`grid:${rule.selector}`);
+  }
+
+  // 5. Flex card rows: a display:flex parent whose descendant rule
+  // gives children flex:1 (the .plans/.plan shape) squeezes every
+  // card into an equal slice of a phone screen. Wrap the row and
+  // give children a floor basis so they stack instead of crushing.
+  for (const parent of topRules) {
+    if (!/flex/i.test(declValue(parent.decls, "display") ?? "")) continue;
+    if (declValue(parent.decls, "flex-wrap") === "wrap") continue;
+    if (mediaCovered(parent.selector)) continue;
+    for (const child of topRules) {
+      if (child === parent) continue;
+      // Two author shapes: a descendant selector (.plans .plan), or
+      // sibling class names (.plans wrapping .plan elements) — the
+      // second is verified against the document tree.
+      const descendantForm =
+        child.selector.startsWith(parent.selector) &&
+        /^[\s>+~]/.test(child.selector.slice(parent.selector.length));
+      if (!descendantForm && !flexPairInDocument(out, parent.selector, child.selector)) {
+        continue;
+      }
+      const flex = declValue(child.decls, "flex");
+      const grow = declValue(child.decls, "flex-grow");
+      const grows =
+        (flex !== null && /^1(\s|$)/.test(flex)) ||
+        (grow !== null && parseFloat(grow) >= 1);
+      if (!grows) continue;
+      // Card-like children only: a lone growing FILLER (the dotted
+      // leader in a menu row — flex:1, no padding/background/border
+      // box) is doing its job by stretching and must not be wrapped.
+      const cardLike =
+        declValue(child.decls, "padding") !== null ||
+        declValue(child.decls, "background") !== null ||
+        declValue(child.decls, "background-color") !== null ||
+        /(?:^|;)\s*border\s*:/.test(child.decls);
+      if (!cardLike) continue;
+      collapseParts.push(`${parent.selector}{flex-wrap:wrap}`);
+      collapseParts.push(`${child.selector}{flex:1 1 ${FLOOR_FLEX_BASIS}}`);
+      repairs.push(`flex:${parent.selector}`);
+      break;
+    }
+  }
+
+  if (baseParts.length > 0 || collapseParts.length > 0) {
+    const css =
+      baseParts.join("") +
+      (collapseParts.length > 0
+        ? `@media (max-width:${FLOOR_COLLAPSE_MAX_WIDTH}){${collapseParts.join("")}}`
+        : "");
+    const styleTag = `<style ${FLOOR_MARKER}>${css}</style>`;
+    if (/<\/head\s*>/i.test(out)) {
+      out = out.replace(/<\/head\s*>/i, (m) => `${styleTag}\n${m}`);
+    } else {
+      out = out.replace(/<head\b[^>]*>/i, (m) => `${m}\n${styleTag}`);
+    }
+  }
+  return { html: out, repairs };
+}
 
 const PLACEHOLDER_SVG_PATH = "assets/images/placeholder.svg";
 const PLACEHOLDER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1a1a22"/><stop offset="1" stop-color="#2c2c38"/></linearGradient></defs><rect width="1600" height="900" fill="url(#g)"/><circle cx="800" cy="400" r="90" fill="none" stroke="#5a5a6e" stroke-width="3" opacity="0.6"/><rect x="770" y="470" width="60" height="8" rx="4" fill="#5a5a6e" opacity="0.6"/></svg>`;
@@ -77,6 +439,105 @@ interface TransportLike {
 function slotKeywords(attr: string, fallback: string): string {
   const kw = attr.trim();
   return kw || fallback;
+}
+
+// ─── Placement records (Media Tranche 1) ─────────────────────────────
+// A materialized image keeps its identity: the placement says which
+// page, which section, and what the slot was for, and the page itself
+// carries the canonical asset id (data-litt-asset) instead of having
+// the slot label stripped. Purpose/aspect/focal are read from authored
+// attributes when the markup declares them (data-litt-slot,
+// data-litt-aspect, data-litt-focal="x,y"); focal defaults to center.
+
+function slugifyHint(text: string): string | null {
+  const slug = text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return slug || null;
+}
+
+const SECTION_TAG_RE = /<(section|header|footer|main|article)\b([^>]*)>/gi;
+const HEADING_TAG_RE = /<h[1-3]\b[^>]*>([\s\S]{0,160}?)<\/h[1-3]>/gi;
+
+/** Nearest preceding section/heading hint for a position in the page. */
+export function sectionHintBefore(html: string, index: number): string | null {
+  const prefix = html.slice(0, Math.max(0, index));
+  let sectionHint: string | null = null;
+  for (const m of prefix.matchAll(SECTION_TAG_RE)) {
+    const attrs = m[2] ?? "";
+    const id = attrs.match(/\bid\s*=\s*["']([^"']+)["']/i)?.[1];
+    const cls = attrs.match(/\bclass\s*=\s*["']([^"']+)["']/i)?.[1]?.trim().split(/\s+/)[0];
+    sectionHint = slugifyHint(id ?? cls ?? m[1]);
+  }
+  let headingHint: string | null = null;
+  for (const m of prefix.matchAll(HEADING_TAG_RE)) {
+    const text = (m[1] ?? "").replace(/<[^>]*>/g, " ").trim();
+    headingHint = slugifyHint(text);
+  }
+  // The structural section wins when one precedes the slot — section_key
+  // names the page section the asset belongs to; the nearest heading is
+  // the fallback for markup without section containers.
+  return sectionHint ?? headingHint;
+}
+
+function tagAttr(raw: string, name: string): string | null {
+  const m = raw.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, "i"));
+  return m ? m[1] : null;
+}
+
+function focalFromTag(raw: string): { focalX: number; focalY: number } {
+  const clamp = (n: number) => (Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5);
+  const pair = tagAttr(raw, "data-litt-focal");
+  if (pair) {
+    const [x, y] = pair.split(",").map((s) => Number.parseFloat(s.trim()));
+    return { focalX: clamp(x), focalY: clamp(y) };
+  }
+  return { focalX: 0.5, focalY: 0.5 };
+}
+
+/** Measured dimensions as a reduced "W:H" ratio string, when known. */
+function measuredRatio(inspection: AssetInspection | undefined): string | null {
+  const w = inspection?.width ?? null;
+  const h = inspection?.height ?? null;
+  if (!w || !h) return null;
+  let a = w;
+  let b = h;
+  while (b) {
+    const t = a % b;
+    a = b;
+    b = t;
+  }
+  const gcd = a || 1;
+  return `${Math.round(w / gcd)}:${Math.round(h / gcd)}`;
+}
+
+interface SlotPlacementInput {
+  page: string;
+  slotKind: AssetPlacement["slotKind"];
+  sectionKey: string | null;
+  purpose: string | null;
+  aspectRatio: string | null;
+  focalX: number;
+  focalY: number;
+}
+
+function placementFromTag(
+  raw: string,
+  page: string,
+  slotKind: AssetPlacement["slotKind"],
+  htmlSnapshot: string,
+  index: number,
+): SlotPlacementInput {
+  return {
+    page,
+    slotKind,
+    sectionKey: sectionHintBefore(htmlSnapshot, index),
+    purpose: tagAttr(raw, "data-litt-slot"),
+    aspectRatio: tagAttr(raw, "data-litt-aspect"),
+    ...focalFromTag(raw),
+  };
 }
 
 async function ensurePlaceholderSvg(transport: TransportLike): Promise<string | null> {
@@ -100,7 +561,15 @@ async function ensurePlaceholderSvg(transport: TransportLike): Promise<string | 
  */
 export async function enrichStaticSiteVisuals(
   transport: WorkspaceTransport,
-  opts: { topicKeywords?: string; maxImages?: number } = {},
+  opts: {
+    topicKeywords?: string;
+    maxImages?: number;
+    /** Project context for asset registration (Media Tranche 1). When
+     *  absent, enrichment behaves exactly as before: files only. */
+    projectId?: string;
+    userId?: string;
+    workspaceId?: string;
+  } = {},
 ): Promise<EnrichReport> {
   const report: EnrichReport = {
     filesScanned: 0,
@@ -109,9 +578,29 @@ export async function enrichStaticSiteVisuals(
     placeholdersUsed: 0,
     providersUsed: [],
     providersFailed: [],
+    responsiveRepairs: 0,
     filesChanged: [],
     audit: null,
     unresolvedPlaceholders: [],
+    assetsRegistered: 0,
+    registrationFailures: [],
+  };
+  // One registrar per run: the anchor mission/build resolves once and
+  // every materialized image in the run registers against it.
+  const registrar: ProjectImageRegistrar | null =
+    opts.projectId && opts.userId
+      ? createProjectImageRegistrar({
+          projectId: opts.projectId,
+          userId: opts.userId,
+          workspaceId: opts.workspaceId,
+        })
+      : null;
+  const noteRegistration = (assetId: string | null, error: string | null) => {
+    if (assetId) {
+      report.assetsRegistered += 1;
+    } else if (error && !report.registrationFailures.includes(error)) {
+      report.registrationFailures.push(error);
+    }
   };
   const budget = opts.maxImages ?? MAX_IMAGES_PER_RUN;
   const topic = opts.topicKeywords ?? "professional photography";
@@ -233,7 +722,8 @@ export async function enrichStaticSiteVisuals(
     const resolveImage = async (
       keywords: string,
       signal: AbortSignal = overallSignal,
-    ): Promise<{ sitePath: string; url: string } | null> => {
+      placement?: SlotPlacementInput,
+    ): Promise<{ sitePath: string; url: string; assetId: string | null } | null> => {
       if (signal.aborted) return null;
       if (report.imagesResolved + report.imagesFailed >= budget) return null;
       // Dedupe: distinct keywords can still resolve to the same photo
@@ -288,10 +778,40 @@ export async function enrichStaticSiteVisuals(
       fileSet.add(sitePath.replace(/^\//, ""));
       if (saved.path) fileSet.add(saved.path.replace(/^\//, ""));
       trackSize(sitePath, saved.path, saved.sizeBytes);
-      return { sitePath, url: resolved.url };
+      // Media Tranche 1: register the persisted image as a real project
+      // asset and carry its canonical id back so the caller can stamp
+      // it onto the tag (data-litt-asset) — the image keeps its slot
+      // identity instead of the label being stripped. Registration is
+      // best-effort: failure is named on the report, never fatal.
+      let assetId: string | null = null;
+      if (registrar && placement) {
+        if (saved.inspection) {
+          const reg = await registrar.register({
+            sourceType: "stock",
+            provider: resolved.provider,
+            originalUrl: resolved.url,
+            storedUrl: sitePath,
+            attribution: resolved.attribution,
+            query: keywords,
+            inspection: saved.inspection,
+            placement: {
+              page: placement.page,
+              sectionKey: placement.sectionKey,
+              slotKind: placement.slotKind,
+              purpose: placement.purpose,
+              aspectRatio: placement.aspectRatio ?? measuredRatio(saved.inspection),
+              focalX: placement.focalX,
+              focalY: placement.focalY,
+            },
+          });
+          assetId = reg.assetId;
+          noteRegistration(reg.assetId, reg.error);
+        } else {
+          noteRegistration(null, "asset registration skipped: inspection unavailable");
+        }
+      }
+      return { sitePath, url: resolved.url, assetId };
     };
-    const resolve = async (keywords: string, signal: AbortSignal = overallSignal) =>
-      (await resolveImage(keywords, signal))?.sitePath ?? null;
 
     for (const file of htmlFiles) {
       // Directory of the page being repaired ("" at the root) — phase
@@ -303,6 +823,17 @@ export async function enrichStaticSiteVisuals(
       let changed = false;
       report.filesScanned += 1;
 
+      // 0. Responsive floor: viewport meta + deterministic repairs
+      // for the fixed-layout shapes that render squished at phone
+      // width (see applyResponsiveFloor). Runs before the image
+      // phases so a repaired file is what they materialize into.
+      const floor = applyResponsiveFloor(html);
+      if (floor.repairs.length > 0) {
+        html = floor.html;
+        changed = true;
+        report.responsiveRepairs += floor.repairs.length;
+      }
+
       // Tags this pass itself just fell back to the placeholder SVG for.
       // Phase 3 must not re-process them as model-authored placeholder
       // refs — the slot already spent its resolve attempt here, and a
@@ -310,18 +841,32 @@ export async function enrichStaticSiteVisuals(
       const phase1FallbackTags = new Set<string>();
 
       // 1. Materialize <img data-litt-image="kw"> slots.
+      const phase1Snapshot = html;
       const slots = extractImageRefs(html).filter((r) => r.kind === "img" && r.keywords !== null);
       for (const slot of slots) {
-        const sitePath = await resolve(slotKeywords(slot.keywords ?? "", topic));
+        const placed = await resolveImage(
+          slotKeywords(slot.keywords ?? "", topic),
+          overallSignal,
+          placementFromTag(slot.raw, file, "img", phase1Snapshot, slot.index),
+        );
+        const sitePath = placed?.sitePath ?? null;
         const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport));
         if (!finalSrc) continue;
         if (!sitePath) {
           report.placeholdersUsed += 1;
           fileSet.add(PLACEHOLDER_SVG_PATH);
         }
+        // The slot label is REPLACED by the permanent asset identity
+        // (data-litt-asset="<canonical id>") when registration produced
+        // one — never left as a bare keyword slot, never silently
+        // stripped without a successor. Placeholder fallbacks carry no
+        // asset id (nothing real was persisted for them).
         const newTag = slot.raw
           .replace(/ src\s*=\s*["'][^"']*["']/i, ` src="${finalSrc}"`)
-          .replace(/\s*data-litt-image\s*=\s*["'][^"']*["']/i, "");
+          .replace(
+            /\s*data-litt-image\s*=\s*["'][^"']*["']/i,
+            placed?.assetId ? ` data-litt-asset="${placed.assetId}"` : "",
+          );
         const withSrc = / src\s*=/i.test(newTag) ? newTag : newTag.replace(/<img\b/i, `<img src="${finalSrc}"`);
         if (!sitePath) phase1FallbackTags.add(withSrc);
         html = html.replace(slot.raw, withSrc);
@@ -329,17 +874,24 @@ export async function enrichStaticSiteVisuals(
       }
 
       // 2. Materialize data-litt-bg="kw" → real background-image.
+      const phase2Snapshot = html;
       const bgMatches = [...html.matchAll(BG_SLOT_RE)];
       for (const m of bgMatches) {
         const [full, tagName, pre, kw, post] = m;
-        const sitePath = await resolve(slotKeywords(String(kw), topic));
+        const placed = await resolveImage(
+          slotKeywords(String(kw), topic),
+          overallSignal,
+          placementFromTag(full, file, "bg", phase2Snapshot, m.index ?? 0),
+        );
+        const sitePath = placed?.sitePath ?? null;
         if (!sitePath) continue;
         const styleM = (pre + post).match(STYLE_ATTR_RE);
         const bgDecl = `background-image:url('${sitePath}');background-size:cover;background-position:center;`;
         const inner = styleM
           ? (pre + post).replace(STYLE_ATTR_RE, (s) => `${s.slice(0, -1)} ${bgDecl}"`)
           : `${pre} style="${bgDecl}"${post}`;
-        html = html.replace(full, `<${tagName}${inner}>`);
+        const assetAttr = placed?.assetId ? ` data-litt-asset="${placed.assetId}"` : "";
+        html = html.replace(full, `<${tagName}${assetAttr}${inner}>`);
         changed = true;
       }
 
@@ -348,6 +900,7 @@ export async function enrichStaticSiteVisuals(
       // 41962554092 run shipped three hallucinated Unsplash photo-ids as
       // CSS background url()s: extractImageRefs already audits them, but
       // only img-kind refs were repaired, so the dead hotlinks went live.
+      const phase3Snapshot = html;
       const refs = extractImageRefs(html).filter(
         (r) => (r.kind === "img" && r.src) || (r.kind === "css" && r.src),
       );
@@ -388,12 +941,45 @@ export async function enrichStaticSiteVisuals(
           ref.kind === "img"
             ? ref.raw.replace(SRC_ATTR_RE, `$1${nextSrc}$3`)
             : ref.raw.replace(src, nextSrc);
+        // Media Tranche 1: an <img> rewritten by this phase also gains
+        // its permanent asset identity when registration produced one.
+        const rewritePlaced = (nextSrc: string, assetId: string | null) => {
+          const out = rewrite(nextSrc);
+          return ref.kind === "img" && assetId
+            ? out.replace(/<img\b/i, `<img data-litt-asset="${assetId}"`)
+            : out;
+        };
+        const refPlacement = placementFromTag(ref.raw, file, "rehost", phase3Snapshot, ref.index);
         if (isExternal && !isPlaceholder) {
           // Rehost the hotlink into the project — persists in deploys.
           const saved = await insertAssetFromUrl(src, { nameHint: "external-image" }, transport)
             .catch(() => null);
           if (saved?.success && saved.sitePath) {
-            html = html.replace(ref.raw, rewrite(saved.sitePath));
+            // Register the rehosted bytes as a project asset too — a
+            // rehost is a materialization like any other, and the Media
+            // panel must see it. CSS url() rehosts register without an
+            // in-page attribute (there is no element to stamp).
+            let rehostAssetId: string | null = null;
+            if (registrar) {
+              if (saved.inspection) {
+                const reg = await registrar.register({
+                  sourceType: "project",
+                  provider: "external-rehost",
+                  originalUrl: src,
+                  storedUrl: saved.sitePath,
+                  inspection: saved.inspection,
+                  placement: {
+                    ...refPlacement,
+                    aspectRatio: refPlacement.aspectRatio ?? measuredRatio(saved.inspection),
+                  },
+                });
+                rehostAssetId = reg.assetId;
+                noteRegistration(reg.assetId, reg.error);
+              } else {
+                noteRegistration(null, "asset registration skipped: inspection unavailable");
+              }
+            }
+            html = html.replace(ref.raw, rewritePlaced(saved.sitePath, rehostAssetId));
             changed = true;
             fileSet.add(saved.sitePath.replace(/^\//, ""));
             if (saved.path) fileSet.add(saved.path.replace(/^\//, ""));
@@ -406,26 +992,28 @@ export async function enrichStaticSiteVisuals(
             // honest local placeholder; the original src is always removed.
             report.imagesFailed += 1;
             const alt = ref.raw.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
-            const sitePath = await resolve(alt || topic);
+            const placed = await resolveImage(alt || topic, overallSignal, refPlacement);
+            const sitePath = placed?.sitePath ?? null;
             const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport));
             if (!finalSrc) continue;
             if (!sitePath) {
               report.placeholdersUsed += 1;
               fileSet.add(PLACEHOLDER_SVG_PATH);
             }
-            html = html.replace(ref.raw, rewrite(finalSrc));
+            html = html.replace(ref.raw, rewritePlaced(finalSrc, placed?.assetId ?? null));
             changed = true;
           }
         } else if (isPlaceholder || isLocalPlaceholder || relMissing) {
           const alt = ref.raw.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
-          const sitePath = await resolve(alt || topic);
+          const placed = await resolveImage(alt || topic, overallSignal, refPlacement);
+          const sitePath = placed?.sitePath ?? null;
           const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport));
           if (!finalSrc) continue;
           if (!sitePath) {
             report.placeholdersUsed += 1;
             fileSet.add(PLACEHOLDER_SVG_PATH);
           }
-          html = html.replace(ref.raw, rewrite(finalSrc));
+          html = html.replace(ref.raw, rewritePlaced(finalSrc, placed?.assetId ?? null));
           changed = true;
         }
       }
@@ -483,9 +1071,10 @@ export async function enrichStaticSiteVisuals(
         const base = `${title} ${h1}`.trim() || topic;
         const vary = ["", " detail", " texture", " interior"];
         const imgs: string[] = [];
-        const galleryImg = (sitePath: string, n: number) => {
+        const galleryImg = (sitePath: string, n: number, assetId?: string | null) => {
           const alt = `${title || h1 || "Site"} — photo ${n}`.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-          return `<img src="${sitePath}" alt="${alt}" style="width:100%;height:220px;object-fit:cover;border-radius:12px;display:block;" loading="lazy">`;
+          const assetAttr = assetId ? ` data-litt-asset="${assetId}"` : "";
+          return `<img src="${sitePath}"${assetAttr} alt="${alt}" style="width:100%;height:220px;object-fit:cover;border-radius:12px;display:block;" loading="lazy">`;
         };
 
         // Workspace top-up first. Images already persisted in the
@@ -518,7 +1107,49 @@ export async function enrichStaticSiteVisuals(
           if (referenced.has(sitePath) || smallImages.has(sitePath)) continue;
           const { size } = await transport.readFile(sitePath).catch(() => ({ size: 0 }));
           if (size <= MIN_REAL_PHOTO_BYTES) continue;
-          imgs.push(galleryImg(sitePath, imgs.length + 1));
+          // Media Tranche 1: a workspace file the floor promotes into
+          // the page registers as a project asset (idempotent — files
+          // persisted by an earlier registered path return their
+          // existing row). Registration never blocks the floor.
+          let topUpAssetId: string | null = null;
+          if (registrar && typeof transport.readBinaryFile === "function") {
+            try {
+              const { content } = await transport.readBinaryFile(sitePath);
+              const bytes = Buffer.from(content, "base64");
+              const ext = name.split(".").pop()?.toLowerCase() ?? "";
+              const contentType =
+                ext === "png" ? "image/png"
+                : ext === "webp" ? "image/webp"
+                : ext === "gif" ? "image/gif"
+                : ext === "avif" ? "image/avif"
+                : "image/jpeg";
+              const inspection = await inspectAssetBuffer(bytes, contentType);
+              const reg = await registrar.register({
+                sourceType: "project",
+                provider: "workspace",
+                originalUrl: null,
+                storedUrl: sitePath,
+                inspection,
+                placement: {
+                  page: entry,
+                  sectionKey: "gallery",
+                  slotKind: "gallery",
+                  purpose: null,
+                  aspectRatio: measuredRatio(inspection),
+                  focalX: 0.5,
+                  focalY: 0.5,
+                },
+              });
+              topUpAssetId = reg.assetId;
+              noteRegistration(reg.assetId, reg.error);
+            } catch (err) {
+              noteRegistration(
+                null,
+                `asset registration failed: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            }
+          }
+          imgs.push(galleryImg(sitePath, imgs.length + 1, topUpAssetId));
         }
 
         // A single failed resolve must not starve the floor: providers are
@@ -572,17 +1203,27 @@ export async function enrichStaticSiteVisuals(
           const batchSize = Math.min(owed, maxFloorAttempts - floorAttempts, budgetRoom);
           if (batchSize <= 0) break;
           const batchBase = floorAttempts;
-          const batch: Array<Promise<{ sitePath: string; url: string } | null>> = [];
+          const batch: Array<Promise<{ sitePath: string; url: string; assetId: string | null } | null>> = [];
           for (let k = 0; k < batchSize; k++) {
             floorAttempts += 1;
             const attemptIndex = batchBase + k;
-            batch.push(resolveImage(`${base}${vary[attemptIndex % vary.length]}`.trim(), floorSignal));
+            batch.push(
+              resolveImage(`${base}${vary[attemptIndex % vary.length]}`.trim(), floorSignal, {
+                page: entry,
+                slotKind: "gallery",
+                sectionKey: "gallery",
+                purpose: null,
+                aspectRatio: null,
+                focalX: 0.5,
+                focalY: 0.5,
+              }),
+            );
           }
           const results = await Promise.all(batch);
           for (const result of results) {
             if (!result || writtenPaths.has(result.url)) continue;
             writtenPaths.add(result.url);
-            imgs.push(galleryImg(result.sitePath, imgs.length + 1));
+            imgs.push(galleryImg(result.sitePath, imgs.length + 1, result.assetId));
           }
         }
         if (imgs.length > 0) {

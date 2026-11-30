@@ -65,6 +65,16 @@ const DEFAULT_CLERK_OAUTH_CLIENT_ID = "YWeGjVVwoNnX4RTY";
  */
 const DEFAULT_TERMINAL_URL = "https://litlabs-terminal-server-production-0be1.up.railway.app";
 
+/**
+ * Default production web app URL — where the Next.js app (NOT
+ * terminal-server) serves /api/settings/* routes. Account-default model
+ * sync (account-model-sync.ts) talks to this host directly with the raw
+ * Clerk access token, the same way /api/settings/agents authenticates:
+ * via authFromBearerToken() in src/lib/auth.ts, independent of the
+ * terminal-server token-exchange flow.
+ */
+const DEFAULT_APP_URL = "https://www.litlabs.net";
+
 export interface ResolvedAuthConfig {
   issuer: string;
   clientId: string;
@@ -141,8 +151,18 @@ export function getTerminalUrl(): string {
 }
 
 /**
+ * Get the web app URL (env override or production default).
+ *
+ * LITT_APP_URL overrides for dev/staging/testing only.
+ */
+export function getAppUrl(): string {
+  const env = process.env.LITT_APP_URL;
+  return env && env.trim() ? env : DEFAULT_APP_URL;
+}
+
+/**
  * Export the default terminal URL for modules that need the raw
  * constant (e.g. remote.ts, runtime-client.ts). Prefer getTerminalUrl()
  * for runtime resolution.
  */
-export { DEFAULT_TERMINAL_URL };
+export { DEFAULT_TERMINAL_URL, DEFAULT_APP_URL };

@@ -58,6 +58,7 @@ import {
   type ResolvedModelProvider,
 } from "../lib/model-provider.js";
 import { ModelRuntime, routingReason, routingModeLabel, type RoutedModel } from "../lib/model-runtime.js";
+import { modelSelectionResolutionIssue } from "../lib/model-default.js";
 import { TelemetryStore, loadModelPrefs, getDefaultPrefsPath } from "../lib/provider-registry.js";
 import { classifyIntent } from "../lib/intent.js";
 import {
@@ -207,6 +208,15 @@ function routeForTarget(
 ): RoutedModel {
   const policy = resolveRoutePolicy(store, signedIn);
   if (policy.kind === "local-required") {
+    const selectionIssue = store.state.selectedModel
+      ? modelSelectionResolutionIssue({
+          routingMode: store.state.routingMode,
+          selectedModel: store.state.selectedModel,
+          source: store.state.modelDefaultSource,
+          sourceDetail: "cockpit state",
+        }, "local")
+      : null;
+    if (selectionIssue) throw new Error(selectionIssue);
     if (!lane) {
       throw new Error(
         "LOCAL execution requires the local model daemon, but its status was not probed for this request.",
@@ -1169,6 +1179,21 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     opts: { force?: boolean; quiet?: boolean } = {},
   ): Promise<string | null> => {
     if (resolveRoutePolicy(store, signedIn).kind !== "local-required") return null;
+    const selectionIssue = store.state.selectedModel
+      ? modelSelectionResolutionIssue({
+          routingMode: store.state.routingMode,
+          selectedModel: store.state.selectedModel,
+          source: store.state.modelDefaultSource,
+          sourceDetail: "cockpit state",
+        }, "local")
+      : null;
+    if (selectionIssue) {
+      if (!opts.quiet) {
+        act(store, selectionIssue, "error", "decision", "MODEL");
+        store.actions.setOverlay("model-picker");
+      }
+      return null;
+    }
     if (opts.force) resetLocalLaneCache();
     const lane = await probeLocalLane();
     const outcome = resolveLocalModel(lane, requestedLocalModel(store.state.selectedModel));

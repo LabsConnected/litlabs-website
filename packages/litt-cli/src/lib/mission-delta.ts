@@ -12,6 +12,9 @@
  *     by the mission.
  */
 
+import { readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+
 /** Parse porcelain v1 lines into canonical file paths.
  *  Handles `XY path`, `?? untracked`, quoted paths ("a b.txt"), and
  *  rename entries (`R  old -> new` — the NEW path wins). */
@@ -106,4 +109,59 @@ export function computeMissionDelta(
   const generated = [...addedAll, ...removedAll].filter(isGeneratedArtifact).sort();
 
   return { added, removed, changed: [...added, ...removed], generated };
+}
+
+/** A bounded content-change baseline for projects that are not in Git. */
+export type FilesystemMissionBaseline = Map<string, string>;
+
+/**
+ * Snapshot regular files without following symlinks. Generated/cache trees
+ * are skipped up front so a build cannot be reported as authored work.
+ */
+export function captureFilesystemMissionBaseline(root: string): FilesystemMissionBaseline {
+  const baseline: FilesystemMissionBaseline = new Map();
+
+  const visit = (directory: string, relativeDirectory: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      const relativePath = relativeDirectory
+        ? `${relativeDirectory}/${entry.name}`
+        : entry.name;
+      if (isGeneratedArtifact(entry.isDirectory() ? `${relativePath}/` : relativePath)) continue;
+      if (entry.isSymbolicLink()) continue;
+      const absolutePath = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        visit(absolutePath, relativePath);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      try {
+        const stat = statSync(absolutePath);
+        baseline.set(relativePath, `${stat.size}:${stat.mtimeMs}`);
+      } catch {
+        // A file that disappears during the snapshot is absent from it.
+      }
+    }
+  };
+
+  visit(root, "");
+  return baseline;
+}
+
+/** Compare two non-Git filesystem snapshots, including edits and deletes. */
+export function computeFilesystemMissionDelta(
+  baseline: FilesystemMissionBaseline,
+  current: FilesystemMissionBaseline,
+): MissionDelta {
+  const changed = [...new Set([...baseline.keys(), ...current.keys()])]
+    .filter((path) => baseline.get(path) !== current.get(path))
+    .filter((path) => !isGeneratedArtifact(path))
+    .sort();
+  return { added: changed, removed: [], changed, generated: [] };
 }

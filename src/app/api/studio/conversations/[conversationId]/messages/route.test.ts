@@ -2906,6 +2906,38 @@ describe("POST /api/studio/conversations/[conversationId]/messages — built-in 
     // the model name ("test-model" here).
     expect(reserveCtx.agentMode).toBe("builder");
   });
+
+  it("settles a failed built-in run as 'failed' so the reservation is released, not charged", async () => {
+    // Qualification item: zero charges for failed runs without verified
+    // deliverables. The route must pass the terminal failure status to
+    // settleRun — agent-billing releases the full reservation on
+    // status "failed" (release_bits), it never settles a debit.
+    vi.mocked(runLaunchFlow).mockImplementation(async (opts: any) => {
+      opts.progress.emit({ type: "phase", phase: "call_llm", step: 1 });
+      return {
+        success: false,
+        status: "failed",
+        finalText: "The build could not be completed — no deliverable was produced.",
+        agentLoopResult: {
+          stepsUsed: 1,
+          toolCalls: [],
+          cancelled: false,
+          pendingApproval: null,
+        } as any,
+        cancelled: false,
+        totalDurationMs: 200,
+      } as any;
+    });
+
+    const res = await POST(makeRequest({}), routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    expect(reserveCredits).toHaveBeenCalledTimes(1);
+    expect(settleRun).toHaveBeenCalledTimes(1);
+    const [, result] = vi.mocked(settleRun).mock.calls[0] as any[];
+    expect(result.status).toBe("failed");
+  });
 });
 
 // ── Conversational lifecycle repair (2026-11-29): every send lane names

@@ -6,7 +6,13 @@ export function parseAskArgs(args: string[]) {
   const flags = separator < 0 ? args : args.slice(0, separator);
   const json = flags.includes("--json");
   const jsonl = flags.includes("--jsonl");
-  const words = flags.filter((arg) => arg !== "--json" && arg !== "--jsonl");
+  const words: string[] = [];
+  for (let i = 0; i < flags.length; i++) {
+    const arg = flags[i]!;
+    if (arg === "--json" || arg === "--jsonl") continue;
+    if (arg === "--prompt-file") { i++; continue; }
+    words.push(arg);
+  }
   if (separator >= 0) words.push(...args.slice(separator + 1));
   return { question: words.join(" ").trim(), format: jsonl ? "jsonl" as const : json ? "json" as const : "text" as const, conflict: json && jsonl };
 }

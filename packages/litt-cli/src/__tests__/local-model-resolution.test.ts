@@ -353,3 +353,169 @@ describe("local model id helpers", () => {
     expect(ollamaTagOf("qwen3:4b-instruct")).toBe("qwen3:4b-instruct");
   });
 });
+
+// ─── 7. Context-aware routing (2026-11-29) ──────────────────────────
+//
+// The PC bridge pins per-lane models whose num_ctx differs wildly
+// (litt-builder:8k = 8192, litt-hermes:16k = 16384). Routing must use
+// the PROVEN effective window — never the trained maximum, never a
+// guess — and reroute to a fitting model instead of hitting an
+// HTTP 400 context-overflow mid-run.
+
+import {
+  estimateAskContextTokens,
+  selectContextFitModel,
+} from "../lib/local-model-resolution.js";
+import { probeLocalModelInfo, resetLocalLaneCache } from "../lib/local-lane.js";
+import type { OllamaModelInfo } from "../lib/local-lane.js";
+import { ollamaShowContextWindow, ollamaShowCapabilities } from "@litt/models";
+
+const INFO: ReadonlyMap<string, OllamaModelInfo> = new Map([
+  ["litt-builder:8k", { contextWindow: 8192, capabilities: ["completion", "tools"] }],
+  ["litt-hermes-fast:4k", { contextWindow: 4096, capabilities: ["completion"] }],
+  ["litt-hermes:16k", { contextWindow: 16384, capabilities: ["completion", "tools"] }],
+  ["mystery:latest", { contextWindow: null, capabilities: [] }],
+]);
+
+describe("ollamaShowContextWindow — effective num_ctx, not trained max", () => {
+  it("reads num_ctx from parameters", () => {
+    expect(ollamaShowContextWindow({
+      parameters: "num_ctx 8192\ntemperature 0.2\n",
+      model_info: { "qwen3.context_length": 262144 },
+    })).toBe(8192);
+  });
+
+  it("reads PARAMETER num_ctx from the modelfile", () => {
+    expect(ollamaShowContextWindow({
+      modelfile: "FROM litt-hermes:16k\nPARAMETER num_ctx 16384\n",
+    })).toBe(16384);
+  });
+
+  it("no num_ctx → Ollama's 4096 default bounds the trained maximum", () => {
+    expect(ollamaShowContextWindow({
+      model_info: { "qwen3.context_length": 262144 },
+    })).toBe(4096);
+  });
+
+  it("returns null when the body carries no signal", () => {
+    expect(ollamaShowContextWindow({})).toBeNull();
+    expect(ollamaShowContextWindow(null)).toBeNull();
+  });
+
+  it("capabilities pass through as a string list", () => {
+    expect(ollamaShowCapabilities({ capabilities: ["completion", "tools", 3] }))
+      .toEqual(["completion", "tools"]);
+    expect(ollamaShowCapabilities({})).toEqual([]);
+  });
+});
+
+describe("estimateAskContextTokens", () => {
+  it("adds question + history + tools chars/4 plus the lane reserve", () => {
+    const chat = estimateAskContextTokens({
+      question: "hi", priorMessages: [], toolsJson: "[]", execMode: "chat",
+    });
+    expect(chat).toBe(Math.ceil((2 + 2) / 4) + 1000);
+    const agent = estimateAskContextTokens({
+      question: "x".repeat(400),
+      priorMessages: [{ content: "y".repeat(400) }],
+      toolsJson: "z".repeat(400),
+      execMode: "agent",
+    });
+    expect(agent).toBe(Math.ceil(1200 / 4) + 6000);
+  });
+});
+
+describe("selectContextFitModel", () => {
+  const MODELS = ["litt-builder:8k", "litt-hermes-fast:4k", "litt-hermes:16k", "mystery:latest"];
+
+  it("picks the smallest PROVEN window that fits", () => {
+    expect(selectContextFitModel(MODELS, INFO, 5000, false)).toBe("litt-builder:8k");
+    expect(selectContextFitModel(MODELS, INFO, 9000, false)).toBe("litt-hermes:16k");
+  });
+
+  it("never treats an unknown window as a fit", () => {
+    expect(selectContextFitModel(["mystery:latest"], INFO, 100, false)).toBeNull();
+  });
+
+  it("agent lane excludes models that provably lack tools", () => {
+    const noTools: ReadonlyMap<string, OllamaModelInfo> = new Map([
+      ["chat-only:4k", { contextWindow: 16384, capabilities: ["completion"] }],
+      ["tool-user:16k", { contextWindow: 16384, capabilities: ["completion", "tools"] }],
+    ]);
+    expect(selectContextFitModel(
+      ["chat-only:4k", "tool-user:16k"], noTools, 9000, true,
+    )).toBe("tool-user:16k");
+  });
+
+  it("empty capability list stays eligible (older daemons)", () => {
+    const noCaps: ReadonlyMap<string, OllamaModelInfo> = new Map([
+      ["old:8k", { contextWindow: 8192, capabilities: [] }],
+    ]);
+    expect(selectContextFitModel(["old:8k"], noCaps, 5000, true)).toBe("old:8k");
+  });
+});
+
+describe("resolveLocalModel — contextWindow propagation", () => {
+  it("carries the probed effective window onto the resolution", () => {
+    const lane: LocalLaneStatus = {
+      available: true, models: ["litt-builder:8k"], endpoint: ENDPOINT, reason: null,
+    };
+    const out = resolveLocalModel(lane, "litt-builder:8k", INFO);
+    expect(out.ok).toBe(true);
+    if (out.ok) expect(out.resolution.contextWindow).toBe(8192);
+  });
+
+  it("leaves contextWindow undefined when no probe ran", () => {
+    const out = resolveLocalModel(LANE_UP, "qwen3:4b-instruct");
+    expect(out.ok).toBe(true);
+    if (out.ok) expect(out.resolution.contextWindow).toBeUndefined();
+  });
+});
+
+describe("probeLocalModelInfo", () => {
+  const lane: LocalLaneStatus = {
+    available: true,
+    models: ["a:1", "b:2"],
+    endpoint: "http://127.0.0.1:11434",
+    reason: null,
+  };
+
+  beforeEach(() => resetLocalLaneCache());
+
+  it("fetches /api/show per model and parses num_ctx + capabilities", async () => {
+    const fetchImpl = (async (url: unknown, init?: { body?: string }) => {
+      const u = String(url);
+      if (u.endsWith("/api/show")) {
+        const model = JSON.parse(init?.body ?? "{}").model;
+        return {
+          ok: true,
+          json: async () => ({
+            parameters: model === "a:1" ? "num_ctx 8192" : "num_ctx 4096",
+            capabilities: ["completion", "tools"],
+          }),
+        } as Response;
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const info = await probeLocalModelInfo(lane, { fetchImpl, force: true });
+    expect(info.get("a:1")?.contextWindow).toBe(8192);
+    expect(info.get("b:2")?.contextWindow).toBe(4096);
+    expect(info.get("a:1")?.capabilities).toContain("tools");
+  });
+
+  it("a failing show call drops only that model — never throws", async () => {
+    const fetchImpl = (async (url: unknown, init?: { body?: string }) => {
+      const model = JSON.parse(init?.body ?? "{}").model;
+      if (model === "a:1") throw new Error("boom");
+      return {
+        ok: true,
+        json: async () => ({ parameters: "num_ctx 2048", capabilities: ["completion"] }),
+      } as Response;
+    }) as typeof fetch;
+
+    const info = await probeLocalModelInfo(lane, { fetchImpl, force: true });
+    expect(info.has("a:1")).toBe(false);
+    expect(info.get("b:2")?.contextWindow).toBe(2048);
+  });
+});

@@ -1,0 +1,190 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# litt — extension shim. Intercepts the NEW command groups (pc, agents,
+# studio) added by the phone command-center work; EVERYTHING else is
+# delegated verbatim to the real LiTT CLI binary. Not a replacement —
+# a dispatcher. Remove this file and `litt` behaves exactly as before.
+# REAL_LITT points at the built CLI directly (not /usr/bin/litt) because
+# /usr/bin/litt is a symlink BACK to this shim — every `litt` invocation,
+# including absolute-path callers that bypass ~/bin in PATH, gets the
+# routing env below before delegating. Do not repoint this at /usr/bin/litt.
+REAL_LITT=/data/data/com.termux/files/home/litt-canonical/packages/litt-cli/dist/index.js
+PC_WRAPPER=/data/data/com.termux/files/home/bin/pc
+STUDIO=/data/data/com.termux/files/home/bin/litt-studio
+
+# Route env for non-interactive entry points (ssh -c, cron, agent bridges):
+# interactive shells get this from .bashrc, sshd command sessions do not.
+# Skipped when LITT_OLLAMA_URL is already set so an explicit per-invocation
+# override is never clobbered.
+if [ -z "${LITT_OLLAMA_URL:-}" ] && [ -f "$HOME/.config/litt/ollama-routing.sh" ]; then
+    . "$HOME/.config/litt/ollama-routing.sh"
+fi
+
+# Supervisor revive (2026-11-28): one flock probe when healthy; respawns
+# the litt-svc watchdog if Android killed the service group. Covers
+# non-interactive entry (ssh/cron/job-scheduler) where .bashrc never runs.
+_SVC=/data/data/com.termux/files/home/bin/litt-svc
+[ -x "$_SVC" ] && "$_SVC" ensure >/dev/null 2>&1 || true
+unset _SVC
+
+die() { echo "litt: $*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+jget() { # stdin json -> jget dotted.path
+    python -c 'import sys, json
+p = sys.argv[1].split(".")
+try:
+    o = json.load(sys.stdin)
+    for k in p:
+        o = o[int(k)] if k.lstrip("-").isdigit() else o[k]
+    print(o if not isinstance(o, (dict, list)) else json.dumps(o))
+except Exception:
+    pass' "$1"
+}
+
+pc_call() { "$PC_WRAPPER" raw "$1" "${2:-}"; }
+
+notify() {
+    have termux-notification && termux-notification \
+        --id littpc --title "$1" --content "$2" --priority default >/dev/null 2>&1
+    echo "$1: $2"
+}
+
+sub="${1:-}"
+case "$sub" in
+
+pc)
+    shift; a="${1:-status}"; shift 2>/dev/null || true
+    case "$a" in
+        status)   "$PC_WRAPPER" status ;;
+        connect)  "$PC_WRAPPER" test ;;
+        tasks)    "$PC_WRAPPER" raw task-list ;;
+        run)      [ -n "${1:-}" ] || die 'usage: litt pc run <kind> [json]  (kinds: build test typecheck lint ollama agent studio-status dev-restart term-restart sync-env)'
+                  kind="$1"; extra="${2:-"{}"}"
+                  payload=$(python - "$kind" "$extra" <<'PY'
+import sys, json
+kind, extra = sys.argv[1], sys.argv[2]
+try: req = json.loads(extra)
+except Exception: req = {}
+req["kind"] = kind
+print(json.dumps(req))
+PY
+)
+                  pc_call task-submit "$payload" ;;
+        logs)     [ -n "${1:-}" ] || die 'usage: litt pc logs <taskId> [tail]'
+                  pc_call task-logs "${1}${2:+ $2}" | jget data.log ;;
+        wake)     out=$("$PC_WRAPPER" status 2>/dev/null)
+                  if echo "$out" | grep -q '"ok": *true'; then
+                      echo "$out"
+                  else
+                      echo '{"ok":false,"error":"PC unreachable — asleep or Tailscale down. No Wake-on-LAN path exists over the tailnet; wake the PC physically or via its WoL mechanism, then retry."}'
+                      exit 1
+                  fi ;;
+        doctor)
+            echo "── litt pc doctor ──────────────────────────"
+            echo -n "ssh+system : "; "$PC_WRAPPER" status | jget data.hostname
+            echo -n "tailscale  : "; "$PC_WRAPPER" status | jget data.tailscale_ip
+            echo -n "ollama     : "; "$PC_WRAPPER" ollama-status | jget data.version
+            echo -n "studio     : "
+            sub_out=$(pc_call task-submit '{"kind":"studio-status","idem":"doctor"}')
+            tid=$(echo "$sub_out" | jget data.taskId)
+            st="failed"
+            if [ -n "$tid" ]; then
+                for i in $(seq 1 12); do sleep 5
+                    st=$(pc_call task-status "$tid" | jget data.state)
+                    case "$st" in succeeded|failed|cancelled) break;; esac
+                done
+            fi
+            [ "$st" = "succeeded" ] && echo OK || echo "FAIL ($st)"
+            echo -n "tunnel     : "; curl -s -o /dev/null -m 3 -w '%{http_code}\n' http://localhost:3001/ 2>/dev/null || echo "down" ;;
+        *)        die "unknown litt pc command: $a (status|connect|run|tasks|logs|wake|doctor)" ;;
+    esac ;;
+
+agents)
+    shift; a="${1:-status}"; shift 2>/dev/null || true
+    case "$a" in
+        status)   "$PC_WRAPPER" raw task-list ;;
+        delegate) [ -n "${1:-}" ] || die 'usage: litt agents delegate "prompt" [--workdir dev] [--approve]'
+                  prompt="$1"; shift
+                  workdir="dev"; approve="false"
+                  while [ $# -gt 0 ]; do
+                      case "$1" in --workdir) workdir="$2"; shift 2;; --approve) approve="true"; shift;; *) shift;; esac
+                  done
+                  payload=$(python - "$prompt" "$workdir" "$approve" <<'PY'
+import sys, json
+print(json.dumps({"kind":"agent","prompt":sys.argv[1],"workdir":sys.argv[2],
+                  "approved":sys.argv[3]=="true","destructive":True,
+                  "idem":"agent-"+str(abs(hash(sys.argv[1]))%10**8)}))
+PY
+)
+                  pc_call task-submit "$payload" ;;
+        wait)     [ -n "${1:-}" ] || die 'usage: litt agents wait <taskId>'
+                  tid="$1"; last=""
+                  while :; do
+                      st=$(pc_call task-status "$tid" | jget data.state)
+                      [ "$st" != "$last" ] && { echo "[$tid] $st"; last="$st"; }
+                      case "$st" in
+                          succeeded)  notify "LiTT task finished" "$tid succeeded"; break ;;
+                          failed|cancelled) notify "LiTT task $st" "$tid $st — check: litt agents logs $tid"; break ;;
+                      esac
+                      sleep 10
+                  done ;;
+        logs)     [ -n "${1:-}" ] || die 'usage: litt agents logs <taskId> [tail]'
+                  pc_call task-logs "${1}${2:+ $2}" | jget data.log ;;
+        cancel)   [ -n "${1:-}" ] || die 'usage: litt agents cancel <taskId>'
+                  pc_call task-cancel "$1" ;;
+        approve)  [ -n "${1:-}" ] || die 'usage: litt agents approve <taskId>'
+                  pc_call task-approve "$1" ;;
+        *)        die "unknown litt agents command: $a (status|delegate|wait|logs|cancel|approve)" ;;
+    esac ;;
+
+studio)
+    shift
+    case "${1:-open}" in
+        open)     shift 2>/dev/null; exec "$STUDIO" "${1:-/}" ;;
+        stop)     exec "$STUDIO" stop ;;
+        status)   if pgrep -f "ssh -N -L 3001:127.0.0.1:3001" >/dev/null; then
+                      code=$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://localhost:3001/ 2>/dev/null)
+                      echo "tunnel up, studio http ${code:-down}"
+                  else echo "tunnel down"; fi ;;
+        *)        exec "$STUDIO" "$@" ;;
+    esac ;;
+
+# PocketOS unified workstation commands -> pocket dispatcher.
+# NOTE: 'status' and 'desktop' are NOT intercepted — the real LiTT CLI
+# owns them (git status / Tauri GUI). Use `pocket status|desktop`.
+dev|ai|audit|recover|optimize|connect|dashboard|voice|network|battery|performance|queue|panel|creds|heavy|notify)
+    shift; exec /data/data/com.termux/files/home/bin/pocket "$sub" "$@" ;;
+
+# Model-inference entry points. Remote lane healthy -> fast probe pair and
+# a no-op; standalone/PC-down -> guarded local warm (litt-heavy preflight)
+# so the lazy llama-server load cannot start under unsafe memory/thermal
+# state. Non-inference entry points keep the old best-effort daemon ensure.
+ask|run|explain)
+    /data/data/com.termux/files/home/bin/pocket-ai warm >/dev/null 2>&1 || {
+        echo "litt: local AI warm/preflight failed — unsafe memory/thermal state; model not started" >&2
+        exit 4
+    }
+    # Runtime guard covers the managed Ollama daemon/runners for the whole
+    # inference; litt-heavy serializes the client workload and preflights.
+    /data/data/com.termux/files/home/bin/pocket-ai-guard start "litt-$sub" >/dev/null 2>&1 || true
+    trap '/data/data/com.termux/files/home/bin/pocket-ai-guard stop >/dev/null 2>&1 || true' EXIT
+    if [ -x /data/data/com.termux/files/home/bin/litt-heavy ]; then
+        # No --preflight: pocket-ai warm already preflighted the local lane;
+        # PC-routed asks must not be refused by the LOCAL memory floor.
+        # litt-heavy still serializes the workload and runtime-guards it.
+        /data/data/com.termux/files/home/bin/litt-heavy "$REAL_LITT" "$@"
+    else
+        "$REAL_LITT" "$@"
+    fi
+    rc=$?
+    exit "$rc" ;;
+""|cockpit|shell|tui)
+    /data/data/com.termux/files/home/bin/pocket-ai ensure >/dev/null 2>&1 || true
+    # Runtime guard for interactive inference sessions: parent-watch ($$)
+    # makes the guard exit when this process (now REAL_LITT via exec) ends.
+    /data/data/com.termux/files/home/bin/pocket-ai-guard start "litt-${sub:-tui}" $$ >/dev/null 2>&1 || true
+    exec "$REAL_LITT" "$@" ;;
+
+*)
+    exec "$REAL_LITT" "$@" ;;
+esac

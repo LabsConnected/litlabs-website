@@ -201,6 +201,25 @@ export interface AgentLoopOptions {
    */
   compact?: boolean;
   /**
+   * Direct-answer mode (CHAT/CODE execution lanes): the prompt asks for
+   * a conversational reply or generated code returned in the response
+   * itself — NOT for project inspection or mutation.
+   *
+   * When true the loop skips every completion requirement that presumes
+   * tool use:
+   *   - the project-evidence requirement (and its deterministic
+   *     project.status acquisition) is disabled — a greeting must never
+   *     trigger a repository scan;
+   *   - mutation/creation completion tracking is disabled — "write a
+   *     python calculator" asks for code IN THE REPLY, not a file on
+   *     disk, so demanding mutation evidence would falsely fail it.
+   *
+   * Tool execution itself is unaffected: whatever the registry exposes
+   * still runs through the gateway. Callers that want zero tools pass
+   * an empty ToolRegistry.
+   */
+  directAnswer?: boolean;
+  /**
    * Approximate INPUT budget (not output budget) used by compact mode.
    * The Ollama default is intentionally conservative so a 4096-token
    * runtime still has room to generate a tool call/final response.
@@ -909,12 +928,16 @@ export function validateToolCallArgs(
     }
   }
 
-  // Check string arguments are not placeholders.
+  // Check string arguments are not placeholders. Search-pattern args are
+  // exempt: "TODO"/"FIXME"/"XXX" are placeholder VOCABULARY but also the
+  // most common real search queries a coding agent runs — rejecting them
+  // made `project.search {"query":"TODO"}` impossible.
+  const SEARCH_PATTERN_ARGS = new Set(["query", "pattern", "regex", "search"]);
   for (const [key, val] of Object.entries(inputs)) {
     if (typeof val === "string") {
       const trimmed = val.trim();
       // Placeholder template like URL_OF_DOCUMENTATION, FILE_PATH, etc.
-      if (isPlaceholderValue(trimmed)) {
+      if (!SEARCH_PATTERN_ARGS.has(key) && isPlaceholderValue(trimmed)) {
         return `Argument "${key}" is an unresolved placeholder: "${trimmed}". Provide a real value.`;
       }
       // Angle-bracket template like <path>, <command>
@@ -1217,6 +1240,39 @@ export function sanitizePriorMessages(
  */
 export const PROJECT_EVIDENCE_TOOL_ID = "project.status";
 
+const PROJECT_TOOL_PREFIX = "project.";
+const FILE_EVIDENCE_TOOL_IDS = new Set([
+  "project.read_file",
+  "project.list_files",
+  "project.inspect_package",
+  "project.search",
+]);
+const FILE_MENTION_RE = /\b[\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z0-9]{1,12}\b/;
+const FILE_EVIDENCE_REQUEST_RE =
+  /\b(?:read|inspect|check|verify|confirm|open|show|does|do|is|are|exists?|present|missing|find|search|list|look)\b/i;
+const FILE_ABSENCE_MESSAGE_RE =
+  /not found|does not exist|no such file|no .*found|is a directory|cannot find/i;
+
+function promptRequiresFileEvidence(prompt: string): boolean {
+  return FILE_MENTION_RE.test(prompt) && FILE_EVIDENCE_REQUEST_RE.test(prompt);
+}
+
+function toolCallHasFileEvidence(
+  tc: AgentToolCallRecord,
+): boolean {
+  if (!FILE_EVIDENCE_TOOL_IDS.has(tc.toolId)) return false;
+  return tc.result.success || FILE_ABSENCE_MESSAGE_RE.test(tc.result.message);
+}
+
+/**
+ * Hard bound on identical INVALID tool calls (same tool + same args +
+ * same validation error). At this count the loop stops the run as
+ * "failed" instead of spending every remaining round on a signature the
+ * model demonstrably cannot fix. Distinct calls and calls that fail for
+ * DIFFERENT reasons are not counted — only exact repeats.
+ */
+export const MAX_IDENTICAL_INVALID_CALLS = 3;
+
 /**
  * Run the agent loop.
  *
@@ -1236,6 +1292,15 @@ export async function runAgentLoop(
    *  retrying this exact call" signal instead of silently burning the
    *  round limit on one broken signature. */
   const invalidCallCounts = new Map<string, number>();
+  /** Signature → count of identical FAILED executions (same tool, same
+   *  inputs, same failure message). A model retrying a deterministically
+   *  failing call is in the same kind of loop as one retrying an invalid
+   *  call — both are hard-stopped at MAX_IDENTICAL_INVALID_CALLS. */
+  const failedCallCounts = new Map<string, number>();
+  /** Set when one repeated-bad-call signature reaches the hard-stop
+   *  bound — the loop terminates "failed" instead of burning every
+   *  remaining round on a call the model cannot fix. */
+  let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" } | null = null;
   let rounds = 0;
   let totalTokens = 0;
   // Last verification result from the gate (if configured). Returned in
@@ -1440,6 +1505,9 @@ export async function runAgentLoop(
       const sig = `${parsed.toolId}::${JSON.stringify(inputs)}::${argError}`;
       const seen = (invalidCallCounts.get(sig) ?? 0) + 1;
       invalidCallCounts.set(sig, seen);
+      if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {
+        repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "invalid" };
+      }
       res = {
         status: "failed",
         success: false,
@@ -1658,6 +1726,57 @@ export async function runAgentLoop(
     return recordToolOutcome(call, entry, exec);
   };
 
+  let fileEvidenceAttempted = false;
+  const acquireFileEvidence = async (): Promise<AgentToolCallRecord | null> => {
+    if (fileEvidenceAttempted) return null;
+    fileEvidenceAttempted = true;
+    const prior = toolCalls.find((tc) => FILE_EVIDENCE_TOOL_IDS.has(tc.toolId));
+    if (prior) return prior;
+
+    let toolId: string | null = null;
+    let inputs: Record<string, unknown> = {};
+    if (/\bpackage\.json\b/i.test(prompt)) {
+      toolId = "project.inspect_package";
+    } else {
+      const mentioned = prompt.match(FILE_MENTION_RE);
+      if (mentioned) {
+        const wantsListing = /\b(?:list|directory|folder|files?|contents?)\b/i.test(prompt);
+        toolId = wantsListing ? "project.list_files" : "project.read_file";
+        inputs = { path: mentioned[0] };
+      }
+    }
+    if (!toolId) return null;
+    const entry = options.tools.get(toolId);
+    if (!entry) return null;
+    const call: ParsedToolCall = { toolId, inputs };
+    let exec: Awaited<ReturnType<typeof dispatchToolCall>>;
+    try {
+      exec = await withTotalDeadline(
+        dispatchToolCall(call, entry),
+        "file evidence",
+        () => void options.shell.cancel(),
+      );
+    } catch (err) {
+      if (err instanceof AgentDeadlineError) {
+        return {
+          toolCallId: `tc_${Date.now()}_deadline`,
+          toolId: call.toolId,
+          toolName: entry.definition.name,
+          inputs: call.inputs,
+          result: {
+            status: "timeout",
+            success: false,
+            message: `Agent timed out after ${totalTimeoutMs}ms while acquiring file evidence`,
+            data: {},
+          },
+          durationMs: Date.now() - startTime,
+        };
+      }
+      throw err;
+    }
+    return recordToolOutcome(call, entry, exec);
+  };
+
   // ─── Unknown tool bounded retry ──────────────────────────────────
   // Track consecutive unknown-tool errors. After MAX_UNKNOWN_TOOL_RETRIES,
   // the loop terminates as failed rather than looping forever asking the
@@ -1713,8 +1832,8 @@ export async function runAgentLoop(
   // there, and in a mocked/remote tool environment checking THIS
   // process's disk for it is meaningless — only whether the mutation
   // ran matters, which mutationSucceeded/mutationFailed already track).
-  const creationRequested = detectCreationRequest(prompt);
-  const mutationRequested = detectMutationRequest(prompt);
+  const creationRequested = !options.directAnswer && detectCreationRequest(prompt);
+  const mutationRequested = !options.directAnswer && detectMutationRequest(prompt);
   let mutationSucceeded = false;
   let mutationFailed = false;
 
@@ -1916,8 +2035,14 @@ export async function runAgentLoop(
       const canonical = canonicalizeToolId(c.toolId, toolDefs);
       return canonical === c.toolId ? c : { ...c, toolId: canonical };
     });
-    let allToolCalls = filterRedundantToolCalls(rawToolCalls, toolCalls);
-    if (allToolCalls.length === 0 && rawToolCalls.length > 0 && !stripToolCallBlocks(modelContent).trim()) {
+    // Direct-answer turns register ZERO tools. A weak local model can
+    // still imitate the tool-call protocol; with an empty registry every
+    // emitted call resolves to "unknown tool" and burns the bounded
+    // retry budget before failing. Strip the markup and let the prose
+    // stand as the final answer instead.
+    const effectiveRawCalls = toolDefs.length === 0 ? [] : rawToolCalls;
+    let allToolCalls = filterRedundantToolCalls(effectiveRawCalls, toolCalls);
+    if (allToolCalls.length === 0 && effectiveRawCalls.length > 0 && !stripToolCallBlocks(modelContent).trim()) {
       // Every call in this turn was a redundant repeat AND there is no
       // prose to return as a final answer. Falling through to the
       // "no tool call" branch here would terminate the loop as
@@ -1935,9 +2060,15 @@ export async function runAgentLoop(
       // is not evidence — a failed/unavailable tool must never be masked
       // as a successful repository inspection.
       const requiresProjectEvidence =
-        /\b(inspect|working tree|git status|project status|current project|use (?:your )?(?:project )?tools|verify (?:the )?(?:project|repo|build|tests?)|run (?:the )?(?:build|tests?|typecheck)|read (?:the )?(?:repo|repository|file)|search (?:the )?(?:repo|repository|codebase)|scan(?:\s+(?:the\s+)?(?:project|repo|repository|codebase))?|audit(?:\s+(?:the\s+)?(?:project|repo|repository))?|diagnose(?:\s+(?:this|the)\s+(?:project|repo|repository))?)\b/i.test(prompt);
+        !options.directAnswer &&
+        /\b(inspect|working tree|git status|project status|current project|use (?:your )?(?:project )?tools|verify (?:the )?(?:project|repo|build|tests?)|run (?:the )?(?:build|tests?|typecheck)|read (?:the )?(?:repo|repository|file)|search (?:the )?(?:repo|repository|codebase)|scan(?:\s+(?:the\s+)?(?:project|repo|repository|codebase))?|audit(?:\s+(?:the\s+)?(?:project|repo|repository))?|diagnose(?:\s+(?:this|the)\s+(?:project|repo|repository))?|list (?:the )?(?:files|dirs?|directory|folder)|what files)\b/i.test(prompt);
+      const requiresFileEvidence =
+        !options.directAnswer && promptRequiresFileEvidence(prompt);
 
-      const hasSuccessfulToolEvidence = toolCalls.some((tc) => tc.result.success);
+      const hasSuccessfulToolEvidence = toolCalls.some(
+        (tc) => tc.result.success && tc.toolId.startsWith(PROJECT_TOOL_PREFIX),
+      );
+      const hasFileEvidence = toolCalls.some(toolCallHasFileEvidence);
       const cleanContent = stripToolCallBlocks(modelContent);
 
       // A response that strips down to nothing user-visible — an empty
@@ -1989,7 +2120,7 @@ export async function runAgentLoop(
         const acknowledgesFailure =
           lastFailure !== undefined &&
           !lastFailure.result.success &&
-          /\b(could not|couldn't|failed|unable|not available|not able|did not (?:run|execute)|was not (?:run|executed)|error)\b/i.test(cleanContent);
+          /\b(could not|couldn't|failed|unable|not available|not able|did not (?:run|execute)|was not (?:run|executed)|not found|does not exist|no such file|missing|error)\b/i.test(cleanContent);
 
         if (acknowledgesFailure) {
           // Accept the honest failure — the loop records it and never
@@ -2102,6 +2233,82 @@ export async function runAgentLoop(
             failureContext,
         });
 
+        continue;
+      }
+
+      if (requiresFileEvidence && !hasFileEvidence) {
+        const lastFailure = toolCalls[toolCalls.length - 1];
+        const acknowledgesFailure =
+          lastFailure !== undefined &&
+          !lastFailure.result.success &&
+          /\b(could not|couldn't|failed|unable|not available|not able|did not (?:run|execute)|was not (?:run|executed)|not found|does not exist|no such file|missing|error)\b/i.test(cleanContent);
+
+        if (acknowledgesFailure) {
+          return {
+            content: cleanContent,
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "verification_failed",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+
+        const acquired = await acquireFileEvidence();
+        if (acquired && toolCallHasFileEvidence(acquired)) {
+          const entry = options.tools.get(acquired.toolId);
+          messages.push({ role: "assistant", content: modelContent });
+          messages.push({
+            role: "user",
+            content:
+              (entry
+                ? renderToolResult(entry, acquired.result)
+                : `Tool "${acquired.toolName}" returned:\n${acquired.result.message}`) +
+              `\n\nLiTT ran this file inspection for you — it is verified runtime evidence. ` +
+              `Answer only what this evidence shows. Do not claim a file exists or is missing ` +
+              `unless this result proves it.`,
+          });
+          continue;
+        }
+
+        if (acquired) {
+          return {
+            content:
+              `LiTT could not obtain file evidence: ${acquired.result.message}\n\n` +
+              `No file-existence claim is being made.`,
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "verification_failed",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+
+        if (round >= maxRounds - 1) {
+          return {
+            content:
+              "LiTT could not obtain required file evidence before reaching the tool-call round limit. " +
+              "No file-existence claim is being made.",
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: toolCalls.length > 0 ? "verification_failed" : "max_rounds",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+
+        messages.push({ role: "assistant", content: modelContent });
+        messages.push({
+          role: "user",
+          content:
+            "You have not gathered file evidence yet. Do not answer from memory. " +
+            "Call project.read_file, project.list_files, project.inspect_package, or project.search " +
+            "for the file/path in the request, then answer only from that result. " +
+            "If the tool cannot prove existence, say verification failed.",
+        });
         continue;
       }
 
@@ -2250,7 +2457,7 @@ export async function runAgentLoop(
         const failedTools = toolCalls.filter((tc) => !tc.result.success);
         if (failedTools.length > 0) {
           // Check if the model's response acknowledges the failure.
-          const acknowledgesFailure = /\b(could not|couldn't|failed|unable|not able|did not (?:run|execute|succeed)|was not (?:run|executed|successful)|error|not completed|did not (?:complete|succeed))\b/i.test(cleanContent);
+          const acknowledgesFailure = /\b(could not|couldn't|failed|unable|not able|did not (?:run|execute|succeed)|was not (?:run|executed|successful)|not found|does not exist|no such file|missing|error|not completed|did not (?:complete|succeed))\b/i.test(cleanContent);
           if (!acknowledgesFailure) {
             // The model is claiming success despite a failed tool call.
             // Feed the failure back — do not accept "complete".
@@ -2589,6 +2796,64 @@ export async function runAgentLoop(
     for (let i = 0; i < execResults.length; i++) {
       const { call, entry } = callsToExecute[i];
       recordToolOutcome(call, entry!, execResults[i]);
+      // Identical FAILED executions get the same hard-stop treatment as
+      // identical INVALID calls: same tool + same inputs + same failure
+      // message repeated past the bound is a retry loop, not progress.
+      // Exception: when an escalation hook is configured it is the
+      // DESIGNED recovery for a too-weak model — give it bounded chances
+      // to swap models before the hard stop fires.
+      if (!execResults[i].result.success && !repeatedInvalidCall && !options.escalation) {
+        const fsig = `${entry!.definition.id}::${JSON.stringify(call.inputs)}::${execResults[i].result.message.slice(0, 120)}`;
+        const fseen = (failedCallCounts.get(fsig) ?? 0) + 1;
+        failedCallCounts.set(fsig, fseen);
+        if (fseen >= MAX_IDENTICAL_INVALID_CALLS) {
+          repeatedInvalidCall = { toolId: entry!.definition.id, count: fseen, kind: "failing" };
+        }
+      }
+    }
+
+    // ─── Repeated-invalid-call hard stop ───────────────────────────
+    // A model that emits the same invalid signature past the bound is
+    // in a retry loop it cannot escape — terminate truthfully now
+    // rather than burning the round limit. (Cast: the flag is set inside
+    // the dispatchToolCall closure, which CFA cannot see.)
+    const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" } | null;
+    if (invalidStop) {
+      return {
+        content:
+          `Stopped: the model repeated the same ${invalidStop.kind === "invalid" ? "invalid" : "failing"} ` +
+          `${invalidStop.toolId} call ${invalidStop.count} times without producing a ` +
+          `valid invocation. The task was NOT completed.`,
+        toolCalls,
+        rounds,
+        durationMs: Date.now() - startTime,
+        usage: { total_tokens: totalTokens },
+        termination: "failed",
+        escalations: escalationEvents.length ? escalationEvents : undefined,
+      };
+    }
+
+    // A human denial is a terminal decision for this operation. Feeding it
+    // back to the model invites repeated requests for the same action and
+    // repeated approval prompts; stop immediately and report the refusal.
+    const explicitApprovalDenial = execResults.find(({ result }) =>
+      result.success === false &&
+      result.data?.denied === true &&
+      (result.data?.reason === "Approval denied or not available" ||
+        result.message === "Approval denied or not available"),
+    );
+    if (explicitApprovalDenial) {
+      return {
+        content:
+          "LiTT stopped because approval was denied. The requested action was not retried, " +
+          "and the task was not completed.",
+        toolCalls,
+        rounds,
+        durationMs: Date.now() - startTime,
+        usage: { total_tokens: totalTokens },
+        termination: "failed",
+        escalations: escalationEvents.length ? escalationEvents : undefined,
+      };
     }
 
     // ─── Stagnation accounting ──────────────────────────────────────
@@ -2755,6 +3020,7 @@ All tool calls execute in this project. Do not assume a different project.`
     return `You are LiTT, a coding agent. Be concise and evidence-driven.
 
 Rules:
+- If asked who you are, who made you, or what model/company underlies you, answer as LiTT (LiTTree Lab Studios) and name the active local/cloud route if asked which engine is serving the request — never claim a different assistant identity or developer.
 - Use project tools before claiming project, git, build, test, or file state.
 - Discover a path with project.list_files or project.search before project.read_file unless that exact path was already returned earlier in this run.
 - Never invent paths or claim an edit/test/build succeeded without tool evidence.
@@ -2771,6 +3037,7 @@ ${toolSection}`;
 You help users build software by calling tools and providing insights.
 
 CRITICAL OPERATOR RULES:
+- If asked who you are, who made you, or what model/company underlies you, answer as LiTT (LiTTree Lab Studios) and name the active local/cloud route if asked which engine is serving the request — never claim a different assistant identity or developer.
 - Never return an empty response.
 - When the user asks you to inspect, verify, check, test, build, search, read, or examine the current project, you MUST gather evidence with the available project tools before giving the final answer.
 - Before project.read_file, discover/confirm the path with project.list_files or project.search unless that exact path was already returned earlier in this run. Never invent a path.

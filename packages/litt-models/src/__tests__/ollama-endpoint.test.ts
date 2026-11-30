@@ -259,3 +259,39 @@ describe("normalizeOllamaEndpoint — unspecified bind hosts", () => {
     assert.equal(normalizeOllamaEndpoint("http://[::]:11434"), "http://[::1]:11434");
   });
 });
+
+
+describe("strict shared endpoint resolution", () => {
+  const strictEnv = (values: Record<string, string>) =>
+    (key: string) => values[key];
+
+  it("never defaults to localhost without permitted routes", () => {
+    assert.throws(() => resolveOllamaEndpoint(strictEnv({
+      OLLAMA_ROUTE_STRICT: "1",
+      OLLAMA_ROUTE_ORDER: "tailscale,lan",
+    })));
+  });
+
+  it("respects strict PC-first routing", () => {
+    assert.equal(
+      resolveOllamaEndpoint(strictEnv({
+        OLLAMA_ROUTE_STRICT: "1",
+        OLLAMA_ROUTE_ORDER: "tailscale,lan",
+        OLLAMA_TAILSCALE_URL: "100.107.123.73:11434",
+        OLLAMA_LAN_URL: "192.168.0.112:11434",
+      })),
+      "http://100.107.123.73:11434",
+    );
+  });
+
+  it("rejects unauthorized explicit overrides", () => {
+    assert.throws(() => resolveOllamaEndpoint(
+      strictEnv({
+        OLLAMA_ROUTE_STRICT: "1",
+        OLLAMA_ROUTE_ORDER: "tailscale",
+        OLLAMA_TAILSCALE_URL: "100.107.123.73:11434",
+      }),
+      "http://localhost:11434",
+    ));
+  });
+});
