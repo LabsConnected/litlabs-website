@@ -31,7 +31,12 @@ import {
   localRoutePolicy,
   resolveRequestedLocalModel,
 } from "../lib/local-model-resolution.js";
-import { modelDefaultDisplayLabel, resolveModelDefault, type ResolvedModelDefault } from "../lib/model-default.js";
+import {
+  modelDefaultDisplayLabel,
+  modelSelectionResolutionIssue,
+  resolveModelDefault,
+  type ResolvedModelDefault,
+} from "../lib/model-default.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
 import { ok, fail, warn, header, c, detectProject } from "../lib/utils.js";
 import { resolveActiveProject } from "../lib/active-project.js";
@@ -40,7 +45,12 @@ import { getAuthSession } from "../lib/auth/auth-session.js";
 import { getTerminalUrl } from "../lib/auth/auth-config.js";
 import { ApprovalBridge } from "../ink/approval-bridge.js";
 import { getGitState } from "../lib/git-state.js";
-import { porcelainPaths, computeMissionDelta } from "../lib/mission-delta.js";
+import {
+  captureFilesystemMissionBaseline,
+  computeFilesystemMissionDelta,
+  porcelainPaths,
+  computeMissionDelta,
+} from "../lib/mission-delta.js";
 import { toolLabel } from "../lib/tool-labels.js";
 import * as readline from "node:readline/promises";
 
@@ -92,6 +102,9 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   const localLane = providerConfigured ? null : await probeLocalLane();
   const resolvedDefault = resolveModelDefault();
   const selectedModel = resolvedDefault.selectedModel;
+  const executionTarget = resolveExecutionTarget();
+  const selectionIssue = modelSelectionResolutionIssue(resolvedDefault, executionTarget);
+  if (selectionIssue) return problem(selectionIssue);
 
   if (!providerConfigured && !localLane?.available) {
     if (selectedModel) {
@@ -187,7 +200,6 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       process.env.DEEPSEEK_API_KEY ||
       process.env.MISTRAL_API_KEY
     );
-    const executionTarget = resolveExecutionTarget();
     const localOnly = resolveLocalOnly();
     const modelRuntime = new ModelRuntime(authState.signedIn && !hasLocalKey);
     await modelRuntime.refresh();
@@ -251,7 +263,13 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // terminal receipt can truthfully say "files changed: none" instead
     // of silently omitting the fact when nothing changed, or attributing
     // pre-existing dirty files to this ask.
-    const missionBaselineFiles = porcelainPaths(getGitState(projectRoot).porcelain);
+    const initialGitState = getGitState(projectRoot);
+    const missionBaselineFiles = initialGitState.isGitRepo
+      ? porcelainPaths(initialGitState.porcelain)
+      : null;
+    const missionFilesystemBaseline = initialGitState.isGitRepo
+      ? null
+      : captureFilesystemMissionBaseline(projectRoot);
 
     const result = await runAgentLoop(question, {
       model,
@@ -342,10 +360,16 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // actually changed on disk — not silent about it. Pre-existing dirty
     // files are never attributed to this ask (computeMissionDelta), and
     // "files changed: none" is said explicitly rather than omitted.
-    const missionDelta = computeMissionDelta(
-      missionBaselineFiles,
-      porcelainPaths(getGitState(projectRoot).porcelain),
-    );
+    const currentGitState = getGitState(projectRoot);
+    const missionDelta = missionBaselineFiles && currentGitState.isGitRepo
+      ? computeMissionDelta(
+          missionBaselineFiles,
+          porcelainPaths(currentGitState.porcelain),
+        )
+      : computeFilesystemMissionDelta(
+          missionFilesystemBaseline ?? new Map(),
+          captureFilesystemMissionBaseline(projectRoot),
+        );
 
     const exitCode = interrupted || result.termination === "cancelled" ? 130 : result.termination === "complete" ? 0 : 1;
     if (output.structured) {

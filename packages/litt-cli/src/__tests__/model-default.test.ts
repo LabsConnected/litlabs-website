@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { loadModelPrefs } from "../lib/provider-registry.js";
 import {
   BUILT_IN_DEFAULT_MODEL,
+  isRecognizedModelId,
   loadAccountModelDefaultCache,
+  modelSelectionResolutionIssue,
   resolveModelDefault,
   saveAccountModelDefaultCache,
 } from "../lib/model-default.js";
@@ -24,6 +26,29 @@ afterEach(() => {
 });
 
 describe("model default resolution", () => {
+  it("recognizes every addressable form from the shared canonical catalog", () => {
+    expect(isRecognizedModelId("gemini-3.5-flash-lite")).toBe(true);
+    expect(isRecognizedModelId("google/gemini-3.5-flash-lite")).toBe(true);
+    expect(isRecognizedModelId("ollama:litt-builder:8k")).toBe(true);
+    expect(isRecognizedModelId("retired-model-that-is-not-in-the-catalog")).toBe(false);
+  });
+
+  it("requires explicit resolution for an incompatible stored model instead of authorizing substitution", () => {
+    expect(modelSelectionResolutionIssue({
+      routingMode: "fixed",
+      selectedModel: "gemini-3.5-flash-lite",
+      source: "prefs",
+      sourceDetail: "local preference cache",
+    }, "local")).toMatch(/resolution required.*\/model.*No model was substituted/i);
+
+    expect(modelSelectionResolutionIssue({
+      routingMode: "fixed",
+      selectedModel: "ollama:litt-builder:8k",
+      source: "built-in",
+      sourceDetail: "LiTT strong local default",
+    }, "local")).toBeNull();
+  });
+
   it("normalizes and re-saves Larry's exact fixed/null prefs fixture", () => {
     const dir = tempDir();
     const prefsPath = join(dir, "model-prefs.json");
