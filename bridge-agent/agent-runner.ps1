@@ -25,7 +25,14 @@ Set-Location $RepoRoot
 if ($cfg.relayUrl -match 'litreeceo\.tail04f279\.ts\.net') {
   $pin = Join-Path $RepoRoot "bridge-agent\dns-pin-funnel.cjs"
   if (Test-Path $pin) {
-    $env:NODE_OPTIONS = "--require `"$pin`""
+    # The NODE_OPTIONS --require path must use forward slashes: this
+    # Node build's option parser consumes backslashes as escapes inside
+    # the quoted value, mangling C:\... into C:... so the preload fails
+    # with MODULE_NOT_FOUND (reproduced 2026-11-30 against node and
+    # pnpm; the unquoted and forward-slash forms both load). Forward
+    # slashes work identically in a Windows require path.
+    $pinFwd = $pin -replace '\\', '/'
+    $env:NODE_OPTIONS = "--require `"$pinFwd`""
   }
 }
 # Process-tree containment (acceptance finding, 2026-11-29 Step 5):
