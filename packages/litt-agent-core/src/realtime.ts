@@ -606,6 +606,14 @@ export interface WebSearchResult {
   via: "instant" | "lite" | "none";
   /** True when no instant answer was found (truthful empty state). */
   empty: boolean;
+  /**
+   * Why the lite fallback produced nothing, when it ran and failed or
+   * was challenged (bot-check page, network error, unparseable page).
+   * Null when lite was not attempted or returned results. Recorded so
+   * an empty fallback is never indistinguishable from a failed one in
+   * logs and audit records.
+   */
+  liteError: string | null;
 }
 
 interface DuckDuckGoResponse {
@@ -687,6 +695,7 @@ export async function webSearch(
   // nothing.
   let results: WebSearchResult["results"] = [];
   let via: WebSearchResult["via"] = empty ? "none" : "instant";
+  let liteError: string | null = null;
   if (empty) {
     try {
       results = await liteDuckDuckGo(q, opts);
@@ -694,12 +703,16 @@ export async function webSearch(
         via = "lite";
         empty = false;
       }
-    } catch {
-      // Lite is best-effort — a failure leaves the truthful empty state.
+    } catch (err) {
+      // Lite is best-effort — a failure leaves the truthful empty state —
+      // but it is NOT silent: the reason is recorded on the payload (and
+      // from there into callers' audit records) so an empty fallback can
+      // never again masquerade as a successful zero-result search.
+      liteError = err instanceof Error ? err.message : String(err);
     }
   }
 
-  return { query: q, answer, abstract, abstractSource, abstractUrl, relatedTopics, results, via, empty };
+  return { query: q, answer, abstract, abstractSource, abstractUrl, relatedTopics, results, via, empty, liteError };
 }
 
 /** Minimal HTML entity decoding for lite-endpoint text. */
@@ -714,12 +727,31 @@ function decodeEntities(s: string): string {
 }
 
 /**
+ * User-Agent the lite endpoint is queried with. DuckDuckGo serves its
+ * bot-check challenge (HTTP 202, an "anomaly-modal" page with zero
+ * results) to non-browser agents — verified live 2026-11-29 from a
+ * datacenter IP: the previous "LiTT-CLI/0.1" UA received the challenge
+ * page while a browser UA received HTTP 200 with real result links for
+ * the same query ("Grand Haven State Park phone number"). The lite
+ * endpoint only answers browser-shaped requests, so present one.
+ */
+const LITE_BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+/** Markers of DuckDuckGo's bot-check challenge page (carries no results). */
+const LITE_CHALLENGE_MARKERS = [
+  "anomaly-modal",
+  "Please complete the following challenge",
+];
+
+/**
  * DuckDuckGo lite HTML endpoint — real web result titles, snippets, and
  * destination URLs for queries the Instant Answer API cannot cover.
  * Parses the stable `result-link`/`result-snippet` markup; returns at
- * most `max` hits. Throws on network failure so the caller can decide
- * whether to treat the whole search as failed (it currently swallows
- * it — the instant-answer empty state remains truthful).
+ * most `max` hits. Throws on network failure, on a bot-check challenge
+ * response, and when the page yields no parseable results — the caller
+ * (webSearch) records the reason on the payload's `liteError` field
+ * instead of letting the failure pass as a silent empty.
  */
 async function liteDuckDuckGo(
   q: string,
@@ -730,7 +762,7 @@ async function liteDuckDuckGo(
   const res = await safeFetch(url, {
     timeoutMs: 12_000,
     acceptContentTypes: ["text/html"],
-    headers: { "User-Agent": "LiTT-CLI/0.1 (+https://litlabs.net)" },
+    headers: { "User-Agent": LITE_BROWSER_USER_AGENT },
     dnsResolver: opts.dnsResolver,
   });
   if (!res.ok || !res.content) {
@@ -741,6 +773,20 @@ async function liteDuckDuckGo(
     .map((m) => ({ href: decodeEntities(m[1]), title: decodeEntities(m[2].replace(/<[^>]+>/g, "").trim()) }));
   const snippets = [...html.matchAll(/class=['"]result-snippet['"][^>]*>([\s\S]*?)<\/td>/g)]
     .map((m) => decodeEntities(m[1].replace(/<[^>]+>/g, "").trim()));
+  if (titles.length === 0) {
+    // No parseable results. DuckDuckGo answers suspected bots with a
+    // challenge page (HTTP 202, or a 200 page carrying the challenge
+    // markup) instead of results — that is a FAILURE of the fallback,
+    // not an honest "no results", and it must stay visible as one.
+    const challenged =
+      res.status === 202 || LITE_CHALLENGE_MARKERS.some((m) => html.includes(m));
+    throw new SafeFetchError(
+      challenged
+        ? `Lite search blocked by DuckDuckGo bot-check challenge (status ${res.status})`
+        : `Lite search returned no parseable results (status ${res.status})`,
+      "network",
+    );
+  }
   return titles.slice(0, max).map((t, i) => {
     // Result links route through /l/?uddg=<urlencoded> — decode the real
     // destination; a non-redirect href is used as-is.

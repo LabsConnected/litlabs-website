@@ -258,6 +258,7 @@ export function detectWebSearchIntent(message: string): boolean {
  */
 export function extractSearchQuery(message: string): string {
   const patterns = [
+    /(?:search\s+(?:the\s+)?(?:web|internet|online)\s+for)\s+(.+)/i,
     /(?:search for|google|look up|find online)\s+(.+)/i,
     /(?:what's the latest|what is the latest|what's happening|what is happening)\s+(?:on|with|in|about)?\s*(.+)/i,
     /(?:what's the|what is the|current)\s+(?:price of|cost of)?\s*(.+)/i,
@@ -275,6 +276,128 @@ export function extractSearchQuery(message: string): string {
 
   // Fallback: use the full message as the query
   return message.trim();
+}
+
+/* ── Search query construction (context-separated) ──────────────── */
+
+const REFERENCE_PRONOUN = /\b(it|its|that|this)\b/i;
+
+/**
+ * True when a short message leans on a pronoun whose antecedent lives
+ * in an earlier turn ("What is its phone number?"). A message that
+ * names its own subject is self-contained even when it also contains a
+ * pronoun ("…for Grand Haven State Park…and where you found it") — its
+ * query must be built from its own words alone.
+ */
+export function hasDanglingReference(message: string): boolean {
+  const trimmed = message.trim();
+  if (trimmed.length >= 80) return false;
+  if (!REFERENCE_PRONOUN.test(trimmed)) return false;
+  const withoutFirstWord = trimmed.replace(/^\S+\s+/, "");
+  if (/[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+/.test(withoutFirstWord)) return false;
+  return true;
+}
+
+/**
+ * Extract ONLY the referent of the most recent substantive user turn —
+ * the single piece of context a referential follow-up needs. Returns a
+ * noun-phrase-sized string ("Grand Haven State Park"), never the prior
+ * turn's full text: history is mined for the referent, not spliced
+ * into the query. Mirrors the weather lane's extractLocationFromHistory.
+ */
+export function extractSearchReferent(
+  history: ConversationTurn[],
+): string | null {
+  const recent = history.slice(-6);
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const turn = recent[i];
+    if (turn.role !== "user") continue;
+    const text = turn.content.trim();
+    if (text.length <= 3) continue;
+
+    // A prior search turn yields its topic through the same extractor
+    // ("Search for electric bikes" → "electric bikes").
+    const extracted = extractSearchQuery(text);
+    const base = (extracted !== text ? extracted : text)
+      .replace(/^(tell me about|i want to know about|show me|find me)\s+/i, "")
+      .replace(/\?+\s*$/, "")
+      .trim();
+    if (!base) continue;
+
+    // Prefer the longest capitalized phrase — the named thing the user
+    // was talking about ("Grand Haven State Park").
+    const phrases = base.match(/[A-Z][A-Za-z'.]*(?:\s+[A-Z][A-Za-z'.]*)+/g);
+    if (phrases && phrases.length > 0) {
+      return phrases.reduce((a, b) => (b.length > a.length ? b : a));
+    }
+    // No named entity: a short topic phrase is the referent; a long
+    // sentence is not a referent at all.
+    if (base.length <= 60) return base;
+  }
+  return null;
+}
+
+/**
+ * The turn resolver annotates messages for the LLM ("[Context: …] …",
+ * "… — referring to: …"). Those annotations are conversation
+ * understanding, not user text, and a deterministic tool query must
+ * never be built from them — an extractor pattern matching inside the
+ * annotation is exactly how a prior weather question became the head
+ * of a park phone-number query in production. Strip the known shapes
+ * so the separation holds at the tool layer even if a caller passes
+ * resolved text.
+ */
+function stripResolverAnnotations(message: string): string {
+  return message
+    .replace(/^\[Context:[^\]]*\]\s*/, "")
+    .replace(/\s+—\s+(?:referring to|in the context of):[\s\S]*$/, "")
+    .trim();
+}
+
+/**
+ * Build the web-search query for a turn. The query is constructed from
+ * the CURRENT user message; history contributes only the referent when
+ * the message carries a dangling reference, substituted for the
+ * pronoun — never whole prior turns. A self-contained message (an
+ * explicit search included) passes through extractSearchQuery exactly
+ * as before.
+ */
+export function buildSearchQuery(
+  message: string,
+  history?: ConversationTurn[],
+): string {
+  const current = stripResolverAnnotations(message);
+
+  if (history && history.length > 0 && hasDanglingReference(current)) {
+    const referent = extractSearchReferent(history);
+    if (referent) {
+      const substituted = current.replace(/\b(its|it|that|this)\b/i, referent);
+      const cleaned = extractSearchQuery(substituted)
+        .replace(
+          /^(what is|what's|what are|who is|where is|when is|when does|how much is)\s+/i,
+          "",
+        )
+        .replace(/\?+\s*$/, "")
+        .trim();
+      if (cleaned.length > 2) return cleaned;
+    }
+  }
+
+  return extractSearchQuery(current);
+}
+
+/**
+ * A search follow-up: a short, question-shaped message whose subject
+ * is a pronoun pointing at an earlier turn ("What is its phone
+ * number?" after asking about a park).
+ */
+function isReferentialSearchFollowUp(message: string): boolean {
+  if (!hasDanglingReference(message)) return false;
+  const trimmed = message.trim();
+  return (
+    trimmed.endsWith("?") ||
+    /^(what|what's|when|where|who|how|is|does|do|can)\b/i.test(trimmed)
+  );
 }
 
 /**
@@ -357,6 +480,17 @@ export function detectToolIntent(
     }
   }
 
+  // Search follow-up: a short referential question ("What is its phone
+  // number?") whose subject was named in a recent turn. Runs last so
+  // self-contained intents and the weather follow-up keep priority.
+  // The query is built by buildSearchQuery, which substitutes only the
+  // extracted referent — history text is never spliced into the query.
+  if (history && history.length > 0 && isReferentialSearchFollowUp(message)) {
+    if (extractSearchReferent(history)) {
+      return { tool: "web_search" };
+    }
+  }
+
   return null;
 }
 
@@ -394,7 +528,7 @@ export async function detectAndExecuteTool(
   }
 
   if (intent.tool === "web_search") {
-    return executeWebSearchTool(userId, message, options?.headers);
+    return executeWebSearchTool(userId, message, options?.headers, options?.history);
   }
 
   if (intent.tool === "browser_screenshot") {
@@ -562,8 +696,9 @@ async function executeWebSearchTool(
   userId: string,
   message: string,
   headers?: Headers,
+  history?: ConversationTurn[],
 ): Promise<ToolExecutionResult> {
-  const query = extractSearchQuery(message);
+  const query = buildSearchQuery(message, history);
 
   const ctx = await getUserContext(userId, {
     capabilities: ["web.search"],

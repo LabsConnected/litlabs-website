@@ -100,7 +100,31 @@ export interface SendResult {
    * the agent — the card would read as a fake generation success.
    */
   suppressCompletion?: boolean;
+  /**
+   * Terminal presentation contract (conversational lifecycle repair,
+   * 2026-11-29): the kind of turn the server says just finished, carried
+   * on the `done` event. The composer uses it for landing shape only —
+   * execution state (landed changes, preview/repair outcomes, terminal
+   * status) stays the authority for completion controls. Absent on
+   * pre-contract servers and on reconciled (transport-loss) results.
+   */
+  turnKind?: TurnKind;
 }
+
+/**
+ * The named terminal kinds a send can land as. `tool_answer` is the
+ * classifier fast-path (weather/search/stock answers); `conversation` is
+ * the read-only V1 text lane; `inspection` / `exec` / `media` / `deploy`
+ * mirror the kernel task kinds; `build` is the general execution lane.
+ */
+export type TurnKind =
+  | "tool_answer"
+  | "conversation"
+  | "inspection"
+  | "exec"
+  | "media"
+  | "deploy"
+  | "build";
 
 const ACTIVE_PROJECT_KEY_PREFIX = "litt:active-project-id";
 
@@ -1226,13 +1250,14 @@ export function useCanonicalConversation({
           accepted: true,
           persisted: true,
           reply: intentMessage,
-          // P1-1: an intent that opens a tool surface is not an agent run,
-          // so the "Done · No files changed" completion card must not
-          // render (it would fake a generation success). generate_music
-          // opens the Music Studio that way (ART-20261111-035).
-          // generate_image no longer reaches this branch — it falls
-          // through to the real agent run above.
-          suppressCompletion: intent.intent === "generate_music",
+          // P1-1 + conversational lifecycle repair (2026-11-29): EVERY
+          // short-circuited deterministic intent lands here — none of them
+          // is an agent run, so none of them may render the "Done · No
+          // files changed" completion card (it would fake a generation
+          // success). generate_music opens the Music Studio that way
+          // (ART-20261111-035). generate_image no longer reaches this
+          // branch — it falls through to the real agent run above.
+          suppressCompletion: true,
         };
       }
 
@@ -1920,8 +1945,16 @@ export function useCanonicalConversation({
             setFallbackNotice(`${selectedModel.label} was unavailable. This response used ${donePayload.usedFallbackModel}.`);
           }
 
+          // Terminal presentation contract (2026-11-29): carry the
+          // server-named turn kind through to the composer on BOTH
+          // accepted exits so the landing shape never depends on which
+          // branch the send took.
+          const turnKind = typeof donePayload.turnKind === "string"
+            ? (donePayload.turnKind as TurnKind)
+            : undefined;
+
           if (pendingApprovalState) {
-            return { accepted: true, persisted: true, reply: assistantMsg.content, pendingApproval: pendingApprovalState };
+            return { accepted: true, persisted: true, reply: assistantMsg.content, pendingApproval: pendingApprovalState, turnKind };
           }
 
           return {
@@ -1929,6 +1962,7 @@ export function useCanonicalConversation({
             persisted: true,
             reply: assistantMsg.content,
             awaitingInput: endsWithClarifyingQuestion(assistantMsg.content),
+            turnKind,
           };
         }
 
