@@ -2535,6 +2535,10 @@ async function maybeEnrichStaticSiteVisuals(
     const { enrichStaticSiteVisuals } = await import("@/lib/site-enrich/enrich");
     const report = await enrichStaticSiteVisuals(transport, {
       topicKeywords: qualitySession?.userRequest,
+      // Media Tranche 1: materialized images register as project assets.
+      projectId: transport.projectId,
+      userId: transport.userId,
+      workspaceId: transport.workspaceId,
     });
     // Feed the audit's surviving placeholder refs into the quality
     // loop: while any remain, the run cannot earn a clean pass — the
@@ -2554,12 +2558,21 @@ async function maybeEnrichStaticSiteVisuals(
         report.audit?.brokenRefs ?? [],
       );
     }
-    if (report.imagesResolved > 0 || report.imagesFailed > 0 || report.filesChanged.length > 0) {
+    if (
+      report.imagesResolved > 0 ||
+      report.imagesFailed > 0 ||
+      report.filesChanged.length > 0 ||
+      report.registrationFailures.length > 0
+    ) {
       localProgress.emit({
         type: "status",
         summary:
           `Visual enrichment: ${report.imagesResolved} image(s) resolved` +
           (report.imagesFailed > 0 ? `, ${report.imagesFailed} unavailable` : "") +
+          (report.assetsRegistered > 0 ? `, ${report.assetsRegistered} registered in Media` : "") +
+          (report.registrationFailures.length > 0
+            ? `, asset registration failed: ${report.registrationFailures.join("; ")}`
+            : "") +
           (report.placeholdersUsed > 0 ? `, ${report.placeholdersUsed} placeholder fallback(s)` : "") +
           (report.unresolvedPlaceholders.length > 0
             ? `, ${report.unresolvedPlaceholders.length} unresolved placeholder(s): ${report.unresolvedPlaceholders.join(", ")}`
