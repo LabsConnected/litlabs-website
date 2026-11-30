@@ -2833,6 +2833,29 @@ export async function runAgentLoop(
       };
     }
 
+    // A human denial is a terminal decision for this operation. Feeding it
+    // back to the model invites repeated requests for the same action and
+    // repeated approval prompts; stop immediately and report the refusal.
+    const explicitApprovalDenial = execResults.find(({ result }) =>
+      result.success === false &&
+      result.data?.denied === true &&
+      (result.data?.reason === "Approval denied or not available" ||
+        result.message === "Approval denied or not available"),
+    );
+    if (explicitApprovalDenial) {
+      return {
+        content:
+          "LiTT stopped because approval was denied. The requested action was not retried, " +
+          "and the task was not completed.",
+        toolCalls,
+        rounds,
+        durationMs: Date.now() - startTime,
+        usage: { total_tokens: totalTokens },
+        termination: "failed",
+        escalations: escalationEvents.length ? escalationEvents : undefined,
+      };
+    }
+
     // ─── Stagnation accounting ──────────────────────────────────────
     // A round counts as stale when it produced no successful call with
     // a signature not already seen. Successful signatures are recorded

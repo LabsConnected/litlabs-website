@@ -23,7 +23,11 @@ import { checkCanonicalMain } from "../lib/canonical-main.js";
 import { checkLease } from "../lib/worktree-lease.js";
 import { checkStaleBuild } from "../lib/build-metadata.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
-import { isRecognizedModelId, modelDefaultDisplayLabel, resolveModelDefault } from "../lib/model-default.js";
+import {
+  modelDefaultDisplayLabel,
+  modelSelectionResolutionIssue,
+  resolveModelDefault,
+} from "../lib/model-default.js";
 import { resolveEffectiveProvider } from "../lib/startup-status.js";
 import { probeLocalLane } from "../lib/local-lane.js";
 import { REMOTE_LITT_LABEL } from "@litt/models";
@@ -267,11 +271,8 @@ export async function doctorCommand(args: string[]): Promise<number> {
   const modelLabel = modelDefault.selectedModel;
   ok(`Model: ${modelDefaultDisplayLabel(modelDefault)}`);
   ok(`Routing: ${modelDefault.routingMode}`);
-  if (!isRecognizedModelId(modelLabel)) {
-    warn(
-      `"${modelLabel}" matches no cloud catalog entry and no local (ollama:) model — this ${modelDefault.source} selection is unrecognized. It cannot actually be served; run 'litt model' to reselect.`,
-    );
-  }
+  const modelResolutionIssue = modelSelectionResolutionIssue(modelDefault, execTarget);
+  if (modelResolutionIssue) warn(modelResolutionIssue);
 
   // Determine the EFFECTIVE provider via the single shared resolver
   // (lib/startup-status.ts) that the startup banner also uses — this is
