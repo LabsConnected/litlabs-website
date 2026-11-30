@@ -2653,10 +2653,14 @@ async function verifyStaticSiteAssetReferences(
     if (htmlFiles.length === 0) return [];
     const broken = new Set<string>();
     const placeholders = new Set<string>();
+    let rasterImageCount = 0;
+    let marketingPage = false;
     for (const file of htmlFiles) {
       const read = await transport.readFile(file).catch(() => null);
       if (!read?.content) continue;
       const audit = auditStaticSiteHtml(read.content, fileSet);
+      rasterImageCount += audit.imageCount;
+      if (!marketingPage && MARKETING_SECTION_RE.test(read.content)) marketingPage = true;
       // Judge each broken ref the way it will actually be served:
       // resolved against the referencing page's directory (the deploy
       // validator's semantics), so a nested page's "../assets/…"
@@ -2691,6 +2695,20 @@ async function verifyStaticSiteAssetReferences(
         broken.add(ref);
       }
     }
+    // Thin-coverage gate (golden acceptance visual_images_verified):
+    // a page carrying commercial section markers (hero, gallery,
+    // product, pricing, menu, team, testimonial, portfolio, showcase)
+    // must ship at least three real photographs — the same bar the
+    // acceptance journey enforces and the build prompts now state.
+    // The finding rides the existing placeholder channel so the TEST
+    // stage cannot pass on a visually thin marketing build; the scope
+    // is bounded to marketing-marked pages so text-only workspaces
+    // (docs, notes, app shells) are unaffected.
+    if (marketingPage && rasterImageCount < 3) {
+      placeholders.add(
+        `(thin image coverage: ${rasterImageCount} image element(s), >=3 required for a visual marketing page)`,
+      );
+    }
     if (qualitySession) {
       noteStaticVisualAudit(qualitySession, [...placeholders], [...broken]);
     }
@@ -2699,6 +2717,13 @@ async function verifyStaticSiteAssetReferences(
     return [];
   }
 }
+
+/** Commercial-section markers that scope the thin-image-coverage gate
+ *  to visual marketing pages. Deliberately excludes generic terms like
+ *  "contact"/"about" so documentation and app-shell workspaces stay
+ *  out of scope. */
+const MARKETING_SECTION_RE =
+  /hero|gallery|product|pricing|menu|team|testimonial|portfolio|showcase/i;
 
 /**
  * P0 R4: record one model transition on the run — appended to the

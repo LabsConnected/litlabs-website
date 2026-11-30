@@ -287,3 +287,89 @@ describe("P0 failure truthfulness — model exhaustion is not an unverified buil
     expect(finished && "success" in finished ? finished.success : undefined).toBe(false);
   });
 });
+
+describe("thin image coverage — marketing pages need >=3 photographs", () => {
+  beforeEach(() => {
+    vi.mocked(callLLMWithTools).mockReset();
+  });
+
+  const PIXEL =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+  // A commercial page (hero + menu sections) carrying only two images —
+  // the shape the golden acceptance journey's visual_images_verified
+  // check rejects. The completion audit must surface it through the
+  // visual-audit placeholder channel so the TEST stage cannot pass.
+  const THIN_MARKETING_PAGE = [
+    "<!DOCTYPE html>",
+    '<html><head><title>Sunny Crust Bakery</title>',
+    "<style>body { font-family: sans-serif; }</style></head>",
+    '<body><section class="hero"><h1>Sunny Crust Bakery</h1>',
+    `<img src="${PIXEL}" alt="Bakery hero">`,
+    "<p>Fresh from the oven.</p></section>",
+    '<section class="menu"><h2>Our Menu</h2><ul><li>Croissant</li><li>Sourdough</li></ul>',
+    `<img src="${PIXEL}" alt="Sourdough loaf">`,
+    "</section></body></html>",
+  ].join("\n");
+
+  it("records thin image coverage on a marketing page in the visual audit", async () => {
+    const { transport } = makeTransport();
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(
+        toolCallReply("tc-1", "files.write", { projectId: "p-test", path: "index.html", content: THIN_MARKETING_PAGE }),
+      )
+      .mockResolvedValueOnce(doneReply);
+
+    const result = await runAgentLoopV2(
+      "Build a one-page website for a bakery called Sunny Crust Bakery",
+      transport,
+      {
+        ...autoConfig,
+        qualityLoop: {
+          enabled: true,
+          runId: "run-thin-coverage",
+          projectId: "p-test",
+          userId: "u-test",
+          userRequest: "Build a one-page website for a bakery called Sunny Crust Bakery",
+        },
+      },
+    );
+
+    const refs =
+      result.qualityLoopState?.state?.visualAudit?.placeholderRefs ?? [];
+    expect(refs.some((r) => /thin image coverage/.test(r))).toBe(true);
+  });
+
+  it("does not flag a text-only page without marketing sections", async () => {
+    const { transport } = makeTransport();
+    const NOTES_PAGE = [
+      "<!DOCTYPE html>",
+      "<html><head><title>Meeting Notes</title></head>",
+      "<body><h1>Meeting Notes</h1><p>Agenda and action items.</p></body></html>",
+    ].join("\n");
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(
+        toolCallReply("tc-1", "files.write", { projectId: "p-test", path: "index.html", content: NOTES_PAGE }),
+      )
+      .mockResolvedValueOnce(doneReply);
+
+    const result = await runAgentLoopV2(
+      "Write up the meeting notes as a simple page",
+      transport,
+      {
+        ...autoConfig,
+        qualityLoop: {
+          enabled: true,
+          runId: "run-notes",
+          projectId: "p-test",
+          userId: "u-test",
+          userRequest: "Write up the meeting notes as a simple page",
+        },
+      },
+    );
+
+    const refs =
+      result.qualityLoopState?.state?.visualAudit?.placeholderRefs ?? [];
+    expect(refs.some((r) => /thin image coverage/.test(r))).toBe(false);
+  });
+});
