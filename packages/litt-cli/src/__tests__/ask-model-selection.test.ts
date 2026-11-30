@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROVIDERS } from "@litt/models";
@@ -67,7 +67,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/api/tags")) {
-      return Response.json({ models: [{ name: "qwen3:4b" }, { name: "qwen3:4b-instruct" }, { name: "litt-builder:8k" }] });
+      return Response.json({ models: [{ name: "qwen3:4b" }, { name: "qwen3:4b-instruct" }, { name: "litt-builder:8k" }, { name: "litt-fast:2k" }] });
     }
     if (url.endsWith("/api/show")) {
       return Response.json({ capabilities: ["completion", "tools"] });
@@ -118,6 +118,30 @@ describe("litt ask explicit model selection", () => {
     expect(await askCommand(["Say OK"], session)).toBe(1);
     expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/v1/chat/completions"))).toBe(false);
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining("missing:model"));
+  });
+
+  it("does not replace a stored Gemini preference with an installed local model", async () => {
+    const stateHome = mkdtempSync(join(tmpdir(), "litt-ask-stale-pref-"));
+    vi.stubEnv("LITT_STATE_HOME", stateHome);
+    vi.stubEnv("LITT_MODEL", "");
+    writeFileSync(join(stateHome, "model-prefs.json"), JSON.stringify({
+      prefsVersion: 2,
+      routingMode: "fixed",
+      selectedModel: "gemini-3.5-flash-lite",
+      capabilityOverrides: {},
+      lastUsedModel: "gemini-3.5-flash-lite",
+      showFallbackNotifications: true,
+    }));
+
+    try {
+      expect(await askCommand(["Say OK"], session)).toBe(1);
+      expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/v1/chat/completions"))).toBe(false);
+      expect(console.log).toHaveBeenCalledWith(expect.stringMatching(
+        /resolution required.*\/model.*No model was substituted/i,
+      ));
+    } finally {
+      rmSync(stateHome, { recursive: true, force: true });
+    }
   });
 });
 

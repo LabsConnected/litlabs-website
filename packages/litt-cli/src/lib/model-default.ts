@@ -20,7 +20,7 @@ import {
   loadModelPrefs,
   type ModelPrefs,
 } from "./provider-registry.js";
-import { MODEL_CATALOG } from "./model-routing.js";
+import { MODEL_CATALOG } from "@litt/models";
 
 export const BUILT_IN_DEFAULT_MODEL = "ollama:litt-builder:8k";
 
@@ -37,7 +37,10 @@ export const BUILT_IN_DEFAULT_MODEL = "ollama:litt-builder:8k";
 export function isRecognizedModelId(selectedModel: string): boolean {
   if (selectedModel.toLowerCase().startsWith("ollama:")) return true;
   return MODEL_CATALOG.some(
-    (m) => m.id === selectedModel || m.providerModelId === selectedModel,
+    (model) =>
+      model.canonicalId === selectedModel ||
+      model.providerModelId === selectedModel ||
+      model.openRouterModelId === selectedModel,
   );
 }
 
@@ -56,6 +59,40 @@ export interface ResolvedModelDefault {
   selectedModel: string;
   source: ModelDefaultSource;
   sourceDetail: string;
+}
+
+/**
+ * Explain a stored selection that cannot be honored without choosing a
+ * different model. Callers must stop and ask the operator to resolve it;
+ * this function never authorizes substitution.
+ */
+export function modelSelectionResolutionIssue(
+  resolved: ResolvedModelDefault,
+  executionTarget: "local" | "remote",
+): string | null {
+  // One-run environment values are explicit operator choices. The strict
+  // local/catalog router validates availability and fails without fallback.
+  if (resolved.source === "environment") return null;
+
+  if (!isRecognizedModelId(resolved.selectedModel)) {
+    return (
+      `Model resolution required: stored ${resolved.source} selection ` +
+      `"${resolved.selectedModel}" is not recognized. Open LiTT and use /model ` +
+      `to choose an available model. No model was substituted.`
+    );
+  }
+
+  const isStoredSelection = resolved.source === "prefs" || resolved.source === "account";
+  const isLocalModel = resolved.selectedModel.toLowerCase().startsWith("ollama:");
+  if (executionTarget === "local" && isStoredSelection && !isLocalModel) {
+    return (
+      `Model resolution required: stored ${resolved.source} selection ` +
+      `"${resolved.selectedModel}" is not a LOCAL model. Open LiTT and use /model ` +
+      `to choose a local model, or explicitly approve /remote. No model was substituted.`
+    );
+  }
+
+  return null;
 }
 
 export interface ResolveModelDefaultOptions {

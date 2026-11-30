@@ -105,6 +105,17 @@ describe("litt ask — files-changed terminal receipt", () => {
     expect(loggedLines()).not.toContain("Files changed: none");
   });
 
+  it("reports a created file when the project is not a Git repository", async () => {
+    rmSync(join(repoDir, ".git"), { recursive: true, force: true });
+    fileToWriteDuringRun = "notes.txt";
+
+    const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
+    expect(await askCommand(["hello"], session)).toBe(0);
+
+    expect(loggedLines()).toContain("Files changed: 1 (notes.txt)");
+    expect(loggedLines()).not.toContain("Files changed: none");
+  });
+
   it("never attributes a pre-existing dirty file to this ask", async () => {
     // Dirty the repo BEFORE the ask runs — pre-existing, not caused by it.
     writeFileSync(join(repoDir, "already-dirty.txt"), "dirty before the ask ever ran\n");
@@ -117,6 +128,17 @@ describe("litt ask — files-changed terminal receipt", () => {
     fileToWriteDuringRun = "notes.txt";
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
     expect(await askCommand(["--json", "hello"], session)).toBe(0);
+    const payload = JSON.parse(stdoutSpy.mock.calls.map((c) => String(c[0])).join(""));
+    expect(payload.filesChanged).toEqual(["notes.txt"]);
+  });
+
+  it("includes non-Git file changes in the structured (--json) result", async () => {
+    rmSync(join(repoDir, ".git"), { recursive: true, force: true });
+    fileToWriteDuringRun = "notes.txt";
+
+    const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
+    expect(await askCommand(["--json", "hello"], session)).toBe(0);
+
     const payload = JSON.parse(stdoutSpy.mock.calls.map((c) => String(c[0])).join(""));
     expect(payload.filesChanged).toEqual(["notes.txt"]);
   });
