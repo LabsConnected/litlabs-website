@@ -1099,20 +1099,14 @@ function hasLandedBuildWrite(calls: AgentToolCallLogEntry[]): boolean {
 }
 
 /**
- * P0 F1 (production runs c2963c68 / 8efba402, 2026-11-27): true when
- * the log HAS failure entries and every one of them is a read-only
- * call the loop refused before execution (an input-validation
- * bounce). A bounced call never ran — it is steering feedback, not
- * build failure evidence. When a workspace write verifiably landed
- * alongside only such bounces, the build-verification stamp must not
- * settle the run failed on its diff channel alone: in both production
- * runs the page file was written while the persisted diff evidence
- * came back empty, and the stamp converted a correctable tool error
- * into a failed build with no completion message.
+ * ACC-06: per-write read-back is stronger evidence than a Git diff
+ * channel that reports clean or unavailable. Stand the diff-only stamp
+ * down only when every successful file-writing call explicitly read back
+ * as persisted; an absent or contradicted read-back must still fail closed.
  */
-function onlyBouncedReadOnlyFailures(calls: AgentToolCallLogEntry[]): boolean {
-  const failed = calls.filter((call) => !call.success);
-  return failed.length > 0 && failed.every((call) => call.bounced === true && call.bouncedReadOnly === true);
+function hasOnlyReadBackVerifiedBuildWrites(calls: AgentToolCallLogEntry[]): boolean {
+  const writes = calls.filter((call) => call.success && isFileWritingTool(call.toolId));
+  return writes.length > 0 && writes.every((call) => call.persisted === true);
 }
 
 function unverifiedBuildMessage(change: WorkspaceChangeEvidence | undefined): string | undefined {
@@ -5637,14 +5631,10 @@ async function runAgentLoopV2Inner(
   const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
-  // P0 F1: the stamp judges only the diff channel. When a workspace
-  // write verifiably landed (read-back evidence in the log) and the
-  // run's ONLY failure entries are read-only calls bounced before
-  // execution, the diff channel is what failed — not the build — so
-  // the stamp stands down and the bounces remain ordinary failure
-  // contributors instead of settling the run failed.
+  // ACC-06: explicit per-write read-back evidence outranks a false-negative
+  // diff channel. Fail closed when any successful write lacks that evidence.
   const buildVerificationFailure =
-    unverifiedBuild && hasLandedBuildWrite(toolCallLog) && onlyBouncedReadOnlyFailures(toolCallLog)
+    unverifiedBuild && hasOnlyReadBackVerifiedBuildWrites(toolCallLog)
       ? undefined
       : unverifiedBuild;
   if (buildVerificationFailure) failedHonestly = buildVerificationFailure;
@@ -8991,11 +8981,10 @@ async function resumeAgentLoopV2Inner(
   const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
-  // P0 F1: identical stand-down to the initial loop — a verifiably
-  // landed write plus only bounced read-only failures is not an
-  // unverified build (see onlyBouncedReadOnlyFailures).
+  // ACC-06 resume parity: use the same explicit per-write read-back
+  // evidence after approval resume.
   const buildVerificationFailure =
-    unverifiedBuild && hasLandedBuildWrite(toolCallLog) && onlyBouncedReadOnlyFailures(toolCallLog)
+    unverifiedBuild && hasOnlyReadBackVerifiedBuildWrites(toolCallLog)
       ? undefined
       : unverifiedBuild;
   if (buildVerificationFailure) failedHonestly = buildVerificationFailure;

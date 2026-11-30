@@ -47,7 +47,7 @@ const PAGE = [
   "</head><body><h1>Harbor Lights Coffee</h1><p>Your daily dose of coastal calm.</p></body></html>",
 ].join("\n");
 
-function diskTransport(initial: Record<string, string> = {}, opts: { cleanGit?: boolean } = {}) {
+function diskTransport(initial: Record<string, string> = {}, opts: { cleanGit?: boolean; dropWritePaths?: Set<string> } = {}) {
   const disk = new Map<string, string>(Object.entries(initial));
   const transport = {
     workspaceId: "ws-test",
@@ -60,7 +60,7 @@ function diskTransport(initial: Record<string, string> = {}, opts: { cleanGit?: 
       return { content, size: content.length };
     }),
     writeFile: vi.fn(async (path: string, content: string) => {
-      disk.set(path, content);
+      if (!opts.dropWritePaths?.has(path)) disk.set(path, content);
     }),
     mkdir: vi.fn(async () => ({ created: true })),
     createCheckpointBeforeMutation: vi.fn(async (label: string) => ({ checkpointId: "cp-1", label, gitSha: "a".repeat(40) })),
@@ -207,6 +207,45 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
 
     expect(result.failedHonestly).toBeUndefined();
     expect(result.cancelled).toBe(false);
+  });
+
+  it("does not fail a read-back-verified build solely because the git diff channel is clean", async () => {
+    const { transport, disk } = diskTransport({}, { cleanGit: true });
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(toolReply("files.write", { projectId: "p-test", path: "index.html", content: PAGE }, "tc-write-only"))
+      .mockResolvedValueOnce(textReply("Page built."));
+
+    const result = await runAgentLoopV2("build a one-page coffee shop site", transport, {
+      ...BASE_CFG,
+      buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+    });
+
+    expect(disk.get("index.html")).toBe(PAGE);
+    expect(result.toolCalls.find((c) => c.toolId === "files.write")?.persisted).toBe(true);
+    expect(result.events.some((e) => e.type === "workspace_change" && e.status === "unchanged")).toBe(true);
+    expect(result.failedHonestly).toBeUndefined();
+    expect(result.cancelled).toBe(false);
+  });
+
+  it("still fails closed when any successful file-writing call is contradicted by read-back", async () => {
+    const { transport } = diskTransport(
+      { "app.js": "stale();" },
+      { cleanGit: true, dropWritePaths: new Set(["app.js"]) },
+    );
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(toolReply("files.write", { projectId: "p-test", path: "index.html", content: PAGE }, "tc-write-good"))
+      .mockResolvedValueOnce(toolReply("files.write", { projectId: "p-test", path: "app.js", content: "fresh();" }, "tc-write-dropped"))
+      .mockResolvedValueOnce(textReply("Page built."));
+
+    const result = await runAgentLoopV2("build a page with a script", transport, {
+      ...BASE_CFG,
+      buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+    });
+
+    const writes = result.toolCalls.filter((c) => c.toolId === "files.write");
+    expect(writes.find((c) => c.paths?.includes("index.html"))?.persisted).toBe(true);
+    expect(writes.find((c) => c.paths?.includes("app.js"))?.persisted).toBe(false);
+    expect(result.failedHonestly).toBe("The build is not complete: no files were changed.");
   });
 });
 
