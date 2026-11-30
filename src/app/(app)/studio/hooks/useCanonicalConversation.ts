@@ -100,7 +100,31 @@ export interface SendResult {
    * the agent — the card would read as a fake generation success.
    */
   suppressCompletion?: boolean;
+  /**
+   * Terminal presentation contract (conversational lifecycle repair,
+   * 2026-11-29): the kind of turn the server says just finished, carried
+   * on the `done` event. The composer uses it for landing shape only —
+   * execution state (landed changes, preview/repair outcomes, terminal
+   * status) stays the authority for completion controls. Absent on
+   * pre-contract servers and on reconciled (transport-loss) results.
+   */
+  turnKind?: TurnKind;
 }
+
+/**
+ * The named terminal kinds a send can land as. `tool_answer` is the
+ * classifier fast-path (weather/search/stock answers); `conversation` is
+ * the read-only V1 text lane; `inspection` / `exec` / `media` / `deploy`
+ * mirror the kernel task kinds; `build` is the general execution lane.
+ */
+export type TurnKind =
+  | "tool_answer"
+  | "conversation"
+  | "inspection"
+  | "exec"
+  | "media"
+  | "deploy"
+  | "build";
 
 const ACTIVE_PROJECT_KEY_PREFIX = "litt:active-project-id";
 
@@ -538,6 +562,32 @@ export function useCanonicalConversation({
       // flight) would otherwise leave busy/streaming stuck true forever.
       getStore().setStreaming(false);
       setBusy(false);
+      // ACC-05 item 5b: a terminal canonical state must also END the
+      // execution-store run. This reconcile path is the only finisher
+      // for runs whose send already returned still-active
+      // (approval-resumed runs observed via the repoll) — without
+      // endRun the store kept isRunning=true forever and the worktab
+      // showed "Run in progress" after the run had finished
+      // (Acceptance Run 1 on 8935b2a9). "awaiting_approval" is a pause,
+      // not an end: the execution run (and its preserved approval
+      // gate) must survive until the resumed run settles.
+      if (
+        result.state === "completed" ||
+        result.state === "failed" ||
+        result.state === "cancelled"
+      ) {
+        useExecutionStore.getState().endRun(
+          result.state === "cancelled"
+            ? "cancelled"
+            : result.state === "failed"
+              ? "failed"
+              : undefined,
+          // ACC-06a item 2: settle the run's OWNING worktab too —
+          // the reconciled conversation is not necessarily the
+          // active tab (production "Run in progress" wart).
+          run.conversationId,
+        );
+      }
     }
 
     // Non-terminal canonical states get a slow re-poll so a long-running
@@ -1200,13 +1250,14 @@ export function useCanonicalConversation({
           accepted: true,
           persisted: true,
           reply: intentMessage,
-          // P1-1: an intent that opens a tool surface is not an agent run,
-          // so the "Done · No files changed" completion card must not
-          // render (it would fake a generation success). generate_music
-          // opens the Music Studio that way (ART-20261111-035).
-          // generate_image no longer reaches this branch — it falls
-          // through to the real agent run above.
-          suppressCompletion: intent.intent === "generate_music",
+          // P1-1 + conversational lifecycle repair (2026-11-29): EVERY
+          // short-circuited deterministic intent lands here — none of them
+          // is an agent run, so none of them may render the "Done · No
+          // files changed" completion card (it would fake a generation
+          // success). generate_music opens the Music Studio that way
+          // (ART-20261111-035). generate_image no longer reaches this
+          // branch — it falls through to the real agent run above.
+          suppressCompletion: true,
         };
       }
 
@@ -1894,8 +1945,16 @@ export function useCanonicalConversation({
             setFallbackNotice(`${selectedModel.label} was unavailable. This response used ${donePayload.usedFallbackModel}.`);
           }
 
+          // Terminal presentation contract (2026-11-29): carry the
+          // server-named turn kind through to the composer on BOTH
+          // accepted exits so the landing shape never depends on which
+          // branch the send took.
+          const turnKind = typeof donePayload.turnKind === "string"
+            ? (donePayload.turnKind as TurnKind)
+            : undefined;
+
           if (pendingApprovalState) {
-            return { accepted: true, persisted: true, reply: assistantMsg.content, pendingApproval: pendingApprovalState };
+            return { accepted: true, persisted: true, reply: assistantMsg.content, pendingApproval: pendingApprovalState, turnKind };
           }
 
           return {
@@ -1903,6 +1962,7 @@ export function useCanonicalConversation({
             persisted: true,
             reply: assistantMsg.content,
             awaitingInput: endsWithClarifyingQuestion(assistantMsg.content),
+            turnKind,
           };
         }
 
@@ -1972,7 +2032,15 @@ export function useCanonicalConversation({
     const conversationId = s.selectedConversationId;
     // Optimistic "pending_*" ids have no server row — nothing to
     // regenerate against until the canonical conversation exists.
-    if (!conversationId || isOptimisticConversationId(conversationId) || busy) return;
+    if (!conversationId || isOptimisticConversationId(conversationId)) return;
+    if (busy) {
+      // ACC-03 item 5: a Retry press while a run is still settling used
+      // to die here silently — the button looked dead (the first press
+      // did nothing; a later one, after busy cleared, worked). The press
+      // still cannot queue a second run, but it must say why.
+      setSendError("LiTT is still finishing the current run — Retry will work as soon as it settles.");
+      return;
+    }
 
     const allMessages = s.getMessages();
     // Retry targets the exact failed turn the user pressed Retry on. The
@@ -1993,12 +2061,25 @@ export function useCanonicalConversation({
     // carried into that resolution as a failed ref instead of dying.
     const targetRef = target ?? { id: assistantMessageId, status: "failed" };
 
+    // A rejected re-send only earns the "busy" message when send turned
+    // it away silently: its pre-flight busy guard returns no errorKind
+    // and sets no error of its own. Every classified rejection (expired
+    // session, rate limit, server error) already set the real, more
+    // useful error inside send — overwriting it with "busy" hid the
+    // cause and sent the user waiting on a run that did not exist
+    // (Greptile PR #1109). Both re-send paths below share this rule.
+    const noteResendRejected = (sent: SendResult) => {
+      if (!sent.accepted && !sent.errorKind) {
+        setSendError("Couldn't re-run that turn — LiTT is busy with the current run. Try Retry again once it settles.");
+      }
+    };
+
     // A failed turn means the work never completed — re-send the parent user
     // message through the normal send pipeline so the turn is genuinely
     // re-run (see findRetryResendText).
     const resendText = target ? findRetryResendText(target, allMessages) : null;
     if (resendText) {
-      await send(resendText);
+      noteResendRejected(await send(resendText));
       return;
     }
 
@@ -2019,7 +2100,7 @@ export function useCanonicalConversation({
       if (canonicalTarget?.status === "failed") {
         const canonicalResendText = findRetryResendText(canonicalTarget, freshMessages);
         if (canonicalResendText) {
-          await send(canonicalResendText);
+          noteResendRejected(await send(canonicalResendText));
           return;
         }
         // Canonically failed and no parent exists anywhere to re-send:
@@ -2150,7 +2231,7 @@ export function useCanonicalConversation({
           }
           getStore().setStreaming(false);
           setBusy(false);
-          useExecutionStore.getState().endRun(state === "cancelled" ? "cancelled" : undefined);
+          useExecutionStore.getState().endRun(state === "cancelled" ? "cancelled" : undefined, run.conversationId);
         }
         // "running": the server hasn't confirmed the stop yet — keep the
         // run tracked and the composer in Stop mode ("Stopping…").

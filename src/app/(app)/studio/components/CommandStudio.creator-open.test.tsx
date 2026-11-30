@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { useBoardSettingsStore } from "../stores/useBoardSettingsStore";
 import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
@@ -273,6 +274,7 @@ const execState = vi.hoisted(() => {
     // Mirrors the real store: a fresh gate mounts at approvalPhase "idle".
     setPendingApproval: vi.fn((approval: unknown) => { state.pendingApproval = approval; state.approvalPhase = "idle"; }),
     resolveApproval: vi.fn(() => { state.pendingApproval = null; }),
+    settleResumedRun: vi.fn(),
     beginApprovalSubmit: vi.fn(() => { state.approvalPhase = "submitting"; }),
     approvalAccepted: vi.fn(() => { state.approvalPhase = "executing"; }),
     failApproval: vi.fn((error: string, retryable?: boolean, opts?: { expired?: boolean }) => {
@@ -352,7 +354,7 @@ vi.mock("../stores/useExecutionStore", () => {
     (selector: (s: Record<string, unknown>) => unknown) => selector(execState.state),
     { getState: () => execState.state },
   );
-  return { useExecutionStore };
+  return { useExecutionStore, approvalForConversation: (approval: { conversationId?: string } | null, conversationId?: string | null) => (approval && approval.conversationId && approval.conversationId !== conversationId ? null : approval) };
 });
 
 vi.mock("../stores/useConversationStore", () => ({
@@ -399,6 +401,7 @@ vi.mock("../tools/BuilderTool", () => ({ default: () => <div data-testid="builde
 vi.mock("../tools/CanvasTool", () => ({ default: () => <div data-testid="canvas-tool" /> }));
 vi.mock("../tools/AgentTool", () => ({ default: () => <div data-testid="agent-tool" /> }));
 vi.mock("../tools/GalleryTool", () => ({ default: () => <div data-testid="gallery-tool" /> }));
+vi.mock("../tools/AgentsTerminalTool", () => ({ default: () => <div data-testid="terminal-tool" /> }));
 vi.mock("../tools/MissionForge", () => ({ default: () => <div data-testid="mission-forge" /> }));
 vi.mock("../tools/CLIBridgeTool", () => ({ default: () => <div data-testid="cli-bridge" /> }));
 vi.mock("../tools/SpaceTool", () => ({ default: () => <div data-testid="space-tool" /> }));
@@ -467,6 +470,10 @@ async function settle() {
 
 describe("CommandStudio — ?tool=images lands on the board's Media panel (board-only)", () => {
   beforeEach(() => {
+    // Board-only contract: Board is the Settings opt-in now (Regular is
+    // the default), so this suite enables the advanced workspace
+    // explicitly instead of relying on the old board-by-default entry.
+    useBoardSettingsStore.getState().setLayoutMode("board");
     vi.clearAllMocks();
     sendMock.mockResolvedValue({ accepted: true });
     capState.projectId = "project-1";
@@ -485,6 +492,10 @@ describe("CommandStudio — ?tool=images lands on the board's Media panel (board
       },
       configurable: true,
     });
+  });
+
+  afterEach(() => {
+    useBoardSettingsStore.getState().resetBoardSettings();
   });
 
   it("opens the board with the Media panel — the Images station and its stage are retired", async () => {

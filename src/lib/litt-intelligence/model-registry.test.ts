@@ -165,6 +165,51 @@ describe("model registry — eligibility", () => {
   });
 });
 
+describe("model registry — direct-provider records (groq / mistral / cloudflare)", () => {
+  // The exact model strings the provider-registry defs carry (hardcoded
+  // defaults). Until these records existed, a step served by one of
+  // these routes was unmapped by construction — the Journey 3 failure.
+  const DIRECT_PROVIDER_MODELS: Array<[string, string, string]> = [
+    ["groq", "openai/gpt-oss-120b", "groq-gpt-oss-120b"],
+    ["groq", "openai/gpt-oss-20b", "groq-gpt-oss-20b"],
+    ["mistral", "mistral-small-latest", "mistral-small-latest"],
+    ["mistral", "open-mistral-nemo", "mistral-open-mistral-nemo"],
+    ["cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "cloudflare-llama-3.3-70b-fp8-fast"],
+    ["cloudflare", "@cf/mistralai/mistral-small-3.1-24b-instruct", "cloudflare-mistral-small-3.1-24b"],
+  ];
+
+  it("maps every direct-provider def string to a registry record", () => {
+    for (const [provider, modelId, canonicalId] of DIRECT_PROVIDER_MODELS) {
+      expect(findModelRecord(provider, modelId)?.canonicalId).toBe(canonicalId);
+    }
+  });
+
+  it("records them as tool-capable but NOT proven file writers", () => {
+    for (const [provider, modelId] of DIRECT_PROVIDER_MODELS) {
+      const rec = findModelRecord(provider, modelId);
+      expect(rec, `${provider}/${modelId}`).toBeDefined();
+      expect(rec!.capabilities.toolCalling).toBe(true);
+      // Evidence doctrine: no proven file-writing build run yet, so
+      // reliableFileWriting stays FALSE until a real build proves it.
+      expect(rec!.capabilities.reliableFileWriting).toBe(false);
+    }
+  });
+
+  it("keeps them eligible for tool chat but never for BUILD selection", () => {
+    const chatIds = getEligibleModels({ tools: true }).map((m) => m.canonicalId);
+    const buildIds = getEligibleModels({ tools: true, reliableFileWriting: true }).map(
+      (m) => m.canonicalId,
+    );
+    for (const [, , canonicalId] of DIRECT_PROVIDER_MODELS) {
+      expect(chatIds).toContain(canonicalId);
+      expect(buildIds).not.toContain(canonicalId);
+    }
+    // Even with every proven writer excluded, selection is null — never
+    // an unproven direct-provider model as a silent fallback.
+    expect(selectBuildModel(buildIds)).toBeNull();
+  });
+});
+
 describe("model registry — env override validation", () => {
   it("accepts a known providerModelId", () => {
     const r = validateEnvOverride("GEMINI_PRIMARY_MODEL", "gemini-flash-latest", { tools: true });

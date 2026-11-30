@@ -1,0 +1,483 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# litt-pc-ai — POCKETOS PC inference bridge.
+#
+# Runs `litt ask` ON the PC (full agent loop + project tools execute
+# against the PC workspace) with strict Ollama-only routing — no cloud
+# fallback, no phone-local inference.
+#
+# Usage:
+#   litt-pc-ai "<prompt>"                 auto mode (chat|code|agent)
+#   litt-pc-ai chat|code|build|agent "<prompt>"  explicit lane
+#   litt-pc-ai quick "<prompt>"           lightweight chat (via pocket ai quick)
+#   litt-pc-ai --yes agent "<prompt>"      authorize approval-required work
+#   litt-pc-ai --cwd <win-path> "<prompt>" run against another workspace
+#   litt-pc-ai --session <name> "<prompt>" persistent conversation (PC-side)
+#   litt-pc-ai --new --session <name> "…"  restart that session fresh
+#   litt-pc-ai --sessions                 list saved sessions, no prompt
+#   litt-pc-ai --stats "<prompt>"         emit @@STATS@@<json> on stderr
+#   echo "multi-line prompt" | litt-pc-ai   prompt via stdin (no size cap)
+#   POCKET_MODEL=<tag>                    override model (default: per-mode)
+#
+# Lanes (model pins resolved by pocket-runtime.sh):
+#   chat  — conversational, zero tools            (default litt-builder:8k)
+#   quick — lightweight chat                      (default litt-hermes-fast:4k)
+#   code  — codegen, zero tools                   (default litt-coder:16k)
+#   build — bounded generation, zero tools        (default litt-builder:8k)
+#   agent — project tools + ExecutionGateway      (default litt-hermes:16k)
+set -eo pipefail
+
+# Supervisor revive (2026-11-28): one flock probe when healthy; respawns
+# the litt-svc watchdog if Android killed the service group. Covers
+# non-interactive entry (ssh/cron/job-scheduler) where .bashrc never runs.
+_SVC=/data/data/com.termux/files/home/bin/litt-svc
+[ -x "$_SVC" ] && "$_SVC" ensure >/dev/null 2>&1 || true
+unset _SVC
+
+# Shared runtime/model-pin resolution — installed beside this script by
+# tools/pocket-os/install.sh. Fail loudly when absent: guessing a runtime
+# root is worse than refusing to run.
+_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pocket-runtime.sh"
+[ -f "$_LIB" ] || { echo "litt-pc-ai: pocket-runtime.sh missing — run tools/pocket-os/install.sh" >&2; exit 1; }
+# shellcheck source=/dev/null
+. "$_LIB"
+
+MODE=""
+BUILD=0
+QUICK=0
+YES=0
+CWD=""
+SESSION=""
+NEW_SESSION=0
+SESSIONS_LIST=0
+STATS=0
+PROMPT_ARGS=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        chat|code|agent) MODE="$1"; shift ;;
+        build)          MODE="code"; BUILD=1; shift ;;
+        quick)          MODE="chat"; QUICK=1; shift ;;
+        --yes|-y)        YES=1; shift ;;
+        --cwd)           CWD="${2:?--cwd needs a path}"; shift 2 ;;
+        --session)       SESSION="${2:?--session needs a name}"; shift 2 ;;
+        --new|--new-session) NEW_SESSION=1; shift ;;
+        --sessions|--list-sessions) SESSIONS_LIST=1; shift ;;
+        --stats)         STATS=1; shift ;;
+        --)              shift; PROMPT_ARGS+=("$@"); break ;;
+        -h|--help)       sed -n '2,24p' "$0"; exit 0 ;;
+        *)               PROMPT_ARGS+=("$@"); shift ;;
+    esac
+done
+
+# Prompt transport: the prompt is staged on the PC via scp at a
+# per-request path, then passed to `litt ask --prompt-file`. This removes
+# the cmd.exe ~8191-char remote-command cap entirely -- prompts may be
+# multiline, Unicode, or arbitrarily large (bounded only by sanity cap).
+# With no argv prompt and stdin not a TTY, stdin itself is the prompt.
+if [ "$SESSIONS_LIST" -eq 0 ] && [ ${#PROMPT_ARGS[@]} -eq 0 ] && [ ! -t 0 ]; then
+    PROMPT_TEXT="$(cat)"
+else
+    PROMPT_TEXT="${PROMPT_ARGS[*]}"
+fi
+if [ "$SESSIONS_LIST" -eq 0 ] && [ -z "$PROMPT_TEXT" ]; then
+    echo "Usage: litt-pc-ai [chat|quick|code|build|agent] [--yes] [--cwd <path>] [--session <name>] [--new] [--stats] <prompt>" >&2
+    exit 1
+fi
+# Sanity bound: far above any context window (~16k tokens ~= 64KB), so
+# legitimate oversized requests still reach context-aware routing.
+if [ ${#PROMPT_TEXT} -gt 8388608 ]; then
+    echo "litt-pc-ai: prompt too large (${#PROMPT_TEXT} bytes, max 8MiB)" >&2
+    exit 1
+fi
+
+# Session names are interpolated into the PowerShell payload — restrict
+# to the same safe alphabet litt-cli's sessionIdForName accepts so a
+# quote can never break out of the string literal.
+if [ -n "$SESSION" ] && ! [[ "$SESSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || [[ "$SESSION" == *..* ]]; then
+    echo "litt-pc-ai: invalid session name '$SESSION' (use [A-Za-z0-9._-], no '..')" >&2
+    exit 1
+fi
+
+# Stable INFERENCE runtime root: versioned clone on the PC, independent
+# of any worktree. Resolution is shared with pocket-ai via
+# pocket-runtime.sh (POCKET_ROOT env > runtime-root file > pocket-rc).
+# The CLI is invoked by absolute path from this runtime, but the agent
+# WORKSPACE is resolved separately below — it is never allowed to
+# silently default back to the runtime repository.
+RUNTIME="$(pocket_runtime_root)"
+WORKSPACE_MAP="${POCKET_WORKSPACE_MAP:-$HOME/.config/pocket/workspace-map}"
+CALLER_CWD="$(pwd -P)"
+REQUEST_CWD="${CWD:-$CALLER_CWD}"
+
+ps_quote() { printf '%s' "$1" | sed "s/'/''/g"; }
+
+# Translate a Termux-side path into the matching PC workspace path.
+# Explicit PC paths (drive-letter or UNC) pass through unchanged; POSIX
+# paths are resolved against WORKSPACE_MAP prefix rules (longest match).
+termux_to_pc_path() {
+    local input="$1" path="$1" line src dst rel best_src="" best_dst="" best_len=-1
+    case "$input" in
+        [A-Za-z]:[\\/]*|\\\\*) printf '%s\n' "$input"; return 0 ;;
+    esac
+    case "$input" in
+        ~/*) path="$HOME/${input#~/}" ;;
+        ~)   path="$HOME" ;;
+        /*)  path="$input" ;;
+        *)   # Relative input is caller-relative, never PC-home-relative:
+              # anchor it to the Termux cwd so the workspace map decides.
+              path="$CALLER_CWD/$input" ;;
+    esac
+    while [ "$path" != "/" ] && [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+    # Refuse '..' segments outright — a relative --cwd must never resolve
+    # to a PC parent outside the mapped workspace.
+    case "/$path/" in */../*) return 1 ;; esac
+
+    if [ -f "$WORKSPACE_MAP" ]; then
+        while IFS= read -r line; do
+            line="${line%%#*}"
+            [ -z "${line//[[:space:]]/}" ] && continue
+            src="${line%%=*}"; dst="${line#*=}"
+            [ "$src" = "$line" ] && continue
+            [ -z "$src" ] || [ -z "$dst" ] && continue
+            case "$path" in
+                "$src"|"$src"/*)
+                    if [ ${#src} -gt "$best_len" ]; then
+                        best_len=${#src}; best_src="$src"; best_dst="$dst"
+                    fi
+                    ;;
+            esac
+        done < "$WORKSPACE_MAP"
+    fi
+    [ -n "$best_src" ] || return 1
+
+    rel="${path#"$best_src"}"
+    rel="${rel#/}"
+    while [ "${rel#./}" != "$rel" ]; do rel="${rel#./}"; done
+    if [ "$rel" = "." ]; then rel=""; fi
+    if [ -n "$rel" ]; then
+        rel="$(printf '%s' "$rel" | tr '/' '\\')"
+        printf '%s\\%s\n' "${best_dst%\\}" "$rel"
+    else
+        printf '%s\n' "$best_dst"
+    fi
+}
+
+resolve_workspace() {
+    local requested="$1" resolved=""
+    if ! resolved="$(termux_to_pc_path "$requested")"; then
+        echo "litt-pc-ai: cannot map workspace '$requested' to a PC path." >&2
+        echo "  Pass --cwd <win-path>, or add a prefix mapping to $WORKSPACE_MAP" >&2
+        return 1
+    fi
+    if [ -z "$CWD" ] && [ "$resolved" = "$RUNTIME" ]; then
+        echo "litt-pc-ai: refusing to use the inference runtime as the agent workspace." >&2
+        echo "  Run from a mapped workspace or pass --cwd <win-path>." >&2
+        return 1
+    fi
+    printf '%s\n' "$resolved"
+}
+
+# Workspace is only mandatory when the run can inspect it: explicit agent
+# mode, auto mode (which may classify as agent), or an explicit --cwd.
+# chat/code never touch the workspace, so they keep the legacy runtime cwd
+# instead of failing on unmapped directories.
+if [ "$SESSIONS_LIST" -eq 1 ]; then
+    WS="$RUNTIME"
+elif [ -n "$CWD" ] || [ "$MODE" = "agent" ] || [ -z "$MODE" ]; then
+    WS="$(resolve_workspace "$REQUEST_CWD")"
+else
+    WS="$RUNTIME"
+fi
+# Unique request id: every invocation gets its own orphan mark + stats
+# file, so concurrent asks can never cancel or clobber each other.
+REQ_ID="$(date +%s)-$$-$RANDOM"
+# Per-request orphan-tracking filename (matches the PS mark file).
+TRACK_NAME="litt-ask-$(printf '%s' "$RUNTIME$REQ_ID" | md5sum | cut -c1-10).pid"
+STATS_NAME="litt-ask-stats-$REQ_ID.json"
+
+# SSH connection reuse: a multiplexed master survives between asks
+# (ControlPersist auto-exits after 60s idle), cutting the per-call
+# handshake from ~400ms to ~100ms over Tailscale. Verified: a stale
+# socket after an ungraceful master death is recovered transparently by
+# the next connect, so no pre-flight check is needed. The cleanup call
+# sets ControlPath only — it rides a live master but never spawns one
+# for a one-shot kill sweep.
+MUX_SOCK="$HOME/.ssh/litt-pc-ai-mux"
+SSH_OPTS=(
+    -T -i "$HOME/.ssh/litt_pc" -p 2222
+    -o BatchMode=yes -o ConnectTimeout=8
+    -o ControlPath="$MUX_SOCK"
+)
+SSH_MAIN_OPTS=("${SSH_OPTS[@]}" -o ControlMaster=auto -o ControlPersist=60
+    -o ServerAliveInterval=10 -o ServerAliveCountMax=2)
+# scp uses -P (uppercase) for port and has no -T; share the rest.
+SCP_OPTS=(
+    -i "$HOME/.ssh/litt_pc" -P 2222
+    -o BatchMode=yes -o ConnectTimeout=8
+    -o ControlPath="$MUX_SOCK" -o ControlMaster=auto -o ControlPersist=60
+)
+
+# Stage the prompt on the PC at a per-request path. scp (not ssh stdin)
+# is the transport: deterministic for any payload size and immune to
+# sshd stdin-forwarding stalls observed with large streams.
+PROMPT_PC_FILE="litt-prompt-$REQ_ID.txt"
+if [ "$SESSIONS_LIST" -eq 0 ]; then
+    PROMPT_TMP="$(mktemp)"
+    printf '%s' "$PROMPT_TEXT" > "$PROMPT_TMP"
+    if ! scp "${SCP_OPTS[@]}" "$PROMPT_TMP" "litbi@100.107.123.73:$PROMPT_PC_FILE"; then
+        rm -f "$PROMPT_TMP"
+        echo "litt-pc-ai: failed to stage prompt on PC" >&2
+        exit 1
+    fi
+    rm -f "$PROMPT_TMP"
+fi
+
+SCRIPT=$(cat <<'PS'
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try {
+    $Workspace = '__WS__'
+    if (-not (Test-Path -LiteralPath $Workspace)) { throw "Workspace not found: $Workspace" }
+    if (-not (Get-Item -LiteralPath $Workspace).PSIsContainer) { throw "Workspace is not a directory: $Workspace" }
+    Set-Location -LiteralPath $Workspace
+    $env:LITT_CWD = $Workspace
+    $env:LITT_REQUEST_CWD = '__REQUEST_CWD__'
+    $Node = "$HOME\AppData\Local\hermes\node\node.exe"
+    $Cli = '__RUNTIME__/packages/litt-cli/dist/index.js'
+    $env:OLLAMA_ROUTE_STRICT = '1'
+    $env:OLLAMA_ROUTE_ORDER = 'local'
+    $env:OLLAMA_LOCAL_URL = 'http://127.0.0.1:11434'
+    $env:LITT_OLLAMA_URL = $env:OLLAMA_LOCAL_URL
+    $env:LITT_LOCAL_ONLY = '1'
+    $env:LITT_OLLAMA_REASONING_EFFORT = 'none'
+    $env:LITT_MAX_TOKENS = '512'
+    $env:LITT_DIAG = '0'
+    $env:NODE_COMPILE_CACHE = '__RUNTIME__\.node-compile-cache'
+    # Keep served model resident (Ollama 5m default would evict it).
+    $env:OLLAMA_KEEP_ALIVE = '__KEEP_ALIVE__'
+__EXTRA_ENV__
+    $AskArgs = @('ask')
+__ASK_FLAGS__
+    if ('__SESS_LIST__' -eq '1') { $AskArgs = @('ask', '--sessions') }
+    # Orphan mark: phone EXIT trap taskkills this PID only if still powershell.
+    $markFile = Join-Path $env:TEMP '__TRACK_NAME__'
+    Set-Content -Path $markFile -Value "$PID|__REQ_ID__|$(Get-Date -Format o)"
+    $promptFile = $null
+    try {
+        if ('__SESS_LIST__' -ne '1') {
+            # Prompt staged by the phone bridge via scp at a per-request
+            # path; --prompt-file reads it verbatim (any size/encoding).
+            $promptFile = Join-Path $HOME 'litt-prompt-__REQ_ID__.txt'
+            if (-not (Test-Path -LiteralPath $promptFile)) { throw "prompt file missing: $promptFile" }
+            $AskArgs += '--prompt-file'
+            $AskArgs += $promptFile
+        }
+        & $Node $Cli @AskArgs
+        $rc = $LASTEXITCODE
+    } finally {
+        if ($promptFile) { Remove-Item $promptFile -Force -ErrorAction SilentlyContinue }
+        Remove-Item $markFile -Force -ErrorAction SilentlyContinue
+    }
+    if ('__STATS_FLAG__' -eq '1') {
+        $statsFile = Join-Path $env:TEMP '__STATS_NAME__'
+        if (Test-Path $statsFile) {
+            $statsJson = (Get-Content $statsFile -Raw).Trim()
+            [Console]::Error.WriteLine('@@STATS@@' + $statsJson)
+            Remove-Item $statsFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+    exit $rc
+}
+catch {
+    [Console]::Error.WriteLine("litt-pc-ai: " + $_.Exception.Message)
+    exit 1
+}
+PS
+)
+
+# Per-lane model pins via pocket-runtime.sh (POCKET_MODEL overrides all).
+# AGENT must stay 16k-capable + tool-compatible (8k windows overflow the
+# agent loop's system prompt + tool schemas); litt-hermes:16k is the pin.
+CHAT_MODEL="$(pocket_chat_model)"
+CODE_MODEL="$(pocket_code_model)"
+BUILD_MODEL="$(pocket_build_model)"
+QUICK_MODEL="$(pocket_quick_model)"
+AGENT_MODEL="$(pocket_agent_model)"
+MODEL="${POCKET_MODEL:-}"
+# build = bounded generation on the code exec lane with the builder pin.
+[ "$BUILD" -eq 1 ] && [ -z "$MODEL" ] && MODEL="$BUILD_MODEL"
+# quick = lightweight chat on the chat exec lane with the fast pin.
+[ "$QUICK" -eq 1 ] && [ -z "$MODEL" ] && MODEL="$QUICK_MODEL"
+
+EXTRA_ENV=""
+if [ -n "$MODE" ]; then
+    EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_EXEC_MODE = '$MODE'"
+fi
+if [ "$YES" -eq 1 ]; then
+    EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_ASK_YES = '1'"
+fi
+if [ -n "$MODEL" ]; then
+    EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_MODEL = 'ollama:$MODEL'"
+else
+    EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_MODEL_CHAT = 'ollama:$CHAT_MODEL'"
+    EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_MODEL_CODE = 'ollama:$CODE_MODEL'"
+    EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_MODEL_AGENT = 'ollama:$AGENT_MODEL'"
+fi
+if [ "$STATS" -eq 1 ]; then
+    EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_ASK_STATS_FILE = (Join-Path \$env:TEMP '__STATS_NAME__')"
+fi
+# Agent/auto/build need headroom beyond the chat/code 512-token cap.
+if [ "$MODE" = "agent" ] || [ -z "$MODE" ] || [ "$BUILD" -eq 1 ]; then
+    EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_MAX_TOKENS = '2048'"
+    EXTRA_ENV="$EXTRA_ENV"$'\n'"    \$env:LITT_ASK_TIMEOUT_MS = '300000'"
+fi
+
+# Remote ask flags.
+ASK_FLAGS=""
+if [ -n "$SESSION" ]; then
+    ASK_FLAGS="$ASK_FLAGS"$'\n'"    \$AskArgs += '--session'; \$AskArgs += '$SESSION'"
+fi
+if [ "$NEW_SESSION" -eq 1 ]; then
+    ASK_FLAGS="$ASK_FLAGS"$'\n'"    \$AskArgs += '--new'"
+fi
+
+SCRIPT=${SCRIPT/__WS__/$(ps_quote "$WS")}
+SCRIPT=${SCRIPT/__REQUEST_CWD__/$(ps_quote "$REQUEST_CWD")}
+SCRIPT=${SCRIPT//__RUNTIME__/$RUNTIME}
+SCRIPT=${SCRIPT/__KEEP_ALIVE__/${POCKET_OLLAMA_KEEP_ALIVE:-30m}}
+SCRIPT=${SCRIPT/__EXTRA_ENV__/$EXTRA_ENV}
+SCRIPT=${SCRIPT/__ASK_FLAGS__/$ASK_FLAGS}
+SCRIPT=${SCRIPT//__SESS_LIST__/$SESSIONS_LIST}
+SCRIPT=${SCRIPT/__STATS_FLAG__/$STATS}
+SCRIPT=${SCRIPT/__TRACK_NAME__/$TRACK_NAME}
+SCRIPT=${SCRIPT//__STATS_NAME__/$STATS_NAME}
+SCRIPT=${SCRIPT//__REQ_ID__/$REQ_ID}
+
+# UTF-16LE base64 for -EncodedCommand (iconv fast path, python3 fallback).
+if command -v iconv >/dev/null 2>&1; then
+    ENCODED=$(printf '%s' "$SCRIPT" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
+else
+    ENCODED=$(printf '%s' "$SCRIPT" |
+        python3 -c 'import sys,base64; print(base64.b64encode(sys.stdin.buffer.read().decode("utf-8").encode("utf-16le")).decode())')
+fi
+
+if [ -z "$ENCODED" ]; then
+    echo "ERROR: PowerShell encoding failed"
+    exit 1
+fi
+# cmd.exe caps the remote command line at ~8191 chars; the sshd-spawned
+# `powershell -EncodedCommand <b64>` line adds ~57 chars of prefix. The
+# prompt no longer rides in this payload (it travels on stdin), so this
+# guard now only bounds script/env overhead — fail loudly regardless.
+if [ "${#ENCODED}" -gt 8100 ]; then
+    echo "litt-pc-ai: encoded payload too long (${#ENCODED} chars)" >&2
+    exit 1
+fi
+
+# Kill a still-running remote ask tree after an abnormal local exit.
+# Normal completions remove the mark file themselves → this is a no-op.
+pc_cleanup() {
+    # Kill THIS request's remote tree (own mark only — concurrent asks are
+    # isolated). Verified ownership: the PID is only taskkilled when it is
+    # still a powershell/pwsh process, so PID reuse can never hit an
+    # unrelated process. Then sweep mark files stale >60min (asks are
+    # capped ~2min; a mark that old belongs to a kill -9'd bridge whose
+    # remote tree would otherwise linger) — same ownership check applies.
+    ssh "${SSH_OPTS[@]}" -o ConnectTimeout=5 \
+        litbi@100.107.123.73 \
+        "powershell -NoProfile -Command \"function Kill-Marked(\$f){ \$c=(Get-Content \$f -Raw).Trim() -split '\\|'; \$procId=0; if(-not [int]::TryParse(\$c[0],[ref]\$procId)){Remove-Item \$f -Force -ErrorAction SilentlyContinue; return}; \$p=Get-Process -Id \$procId -ErrorAction SilentlyContinue; if(\$p -and \$p.ProcessName -match '^(powershell|pwsh)$'){ taskkill /PID \$procId /T /F 2>\$null | Out-Null }; Remove-Item \$f -Force -ErrorAction SilentlyContinue }; \$f = Join-Path \$env:TEMP '$TRACK_NAME'; if (Test-Path \$f) { Kill-Marked \$f }; Get-ChildItem \$env:TEMP -Filter 'litt-ask-*.pid' | Where-Object { \$_.LastWriteTime -lt (Get-Date).AddMinutes(-60) } | ForEach-Object { Kill-Marked \$_.FullName }\"" \
+        >/dev/null 2>&1 || true
+}
+
+# Run ssh as a child (not exec) so the EXIT trap can kill it when this
+# script is terminated — otherwise pkill/kill of litt-pc-ai orphans the
+# ssh session and the remote PC request keeps running. On abnormal exit
+# the trap also cleans up the remote process tree via the mark file.
+# The trap preserves the real exit status (a bare failing `kill` would
+# mask it).
+on_exit() {
+    rc=$?
+    if [ -n "${SSH_PID:-}" ]; then kill "$SSH_PID" 2>/dev/null || true; fi
+    if [ -n "${HB_PID:-}" ]; then kill "$HB_PID" 2>/dev/null || true; fi
+    case "$rc" in
+        0|1) ;;  # clean remote completion — nothing to clean
+        *)     pc_cleanup ;;
+    esac
+    exit "$rc"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Resource-aware scheduling: the GTX 1050 serves ONE resident model
+# (MAX_LOADED_MODELS=1). Concurrent asks for different lanes would thrash
+# VRAM with reload stalls, so requests serialize on a phone-side flock --
+# they queue instead of racing. No daemon: the lock is just an open fd,
+# released automatically when this script exits. --sessions is metadata
+# only and skips the lock.
+if [ "$SESSIONS_LIST" -eq 0 ]; then
+    LOCK_FILE="$HOME/.cache/pocket/litt-pc-ai.lock"
+    mkdir -p "$(dirname "$LOCK_FILE")"
+    exec 9>"$LOCK_FILE"
+    if ! flock -w "${POCKET_AI_LOCK_WAIT:-600}" 9; then
+        echo "litt-pc-ai: timed out waiting for model lock (${POCKET_AI_LOCK_WAIT:-600}s) -- another ask is still running" >&2
+        exit 1
+    fi
+fi
+
+ssh "${SSH_MAIN_OPTS[@]}" \
+    litbi@100.107.123.73 \
+    "powershell.exe -NoProfile -NonInteractive -EncodedCommand $ENCODED" &
+SSH_PID=$!
+
+# Remote execution lease: a detached PC-side watchdog kills this ask's
+# node tree when mark-file heartbeats stop (bridge SIGKILL/crash/network
+# loss). Spawned via WMI so it is NOT a child of the ssh session — it
+# survives the bridge dying, which is exactly the failure it covers.
+# It waits for the mark file (created inside the remote script), then
+# requires POCKET_LEASE_TTL seconds of heartbeat silence before killing.
+# Best-effort: a spawn failure leaves only the EXIT-trap + 60min sweep.
+LEASE_TTL="${POCKET_LEASE_TTL:-24}"
+WD_SCRIPT=$(cat <<'PS'
+$mf=Join-Path $env:TEMP '__TRACK_NAME__';$rid='__REQ_ID__';$t=0
+while(-not(Test-Path $mf)){$t++;if($t -gt 90){exit};sleep 1}
+while(Test-Path $mf){if(((Get-Date)-(Get-Item $mf).LastWriteTime).TotalSeconds -gt __LEASE_TTL__){Get-CimInstance Win32_Process -Filter "Name='node.exe'"|Where-Object{$_.CommandLine -match $rid}|ForEach-Object{taskkill /PID $_.ProcessId /T /F 2>$null|Out-Null};Remove-Item $mf -Force -ErrorAction SilentlyContinue;break};sleep 4}
+PS
+)
+WD_SCRIPT=${WD_SCRIPT//__TRACK_NAME__/$TRACK_NAME}
+WD_SCRIPT=${WD_SCRIPT//__REQ_ID__/$REQ_ID}
+WD_SCRIPT=${WD_SCRIPT//__LEASE_TTL__/$LEASE_TTL}
+if command -v iconv >/dev/null 2>&1; then
+    WD_B64=$(printf '%s' "$WD_SCRIPT" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
+    WD_OUTER=$(printf '%s' "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand $WD_B64'} | Out-Null" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
+else
+    WD_B64=$(printf '%s' "$WD_SCRIPT" | python3 -c 'import sys,base64; print(base64.b64encode(sys.stdin.buffer.read().decode("utf-8").encode("utf-16le")).decode())')
+    WD_OUTER=$(printf '%s' "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand $WD_B64'} | Out-Null" | python3 -c 'import sys,base64; print(base64.b64encode(sys.stdin.buffer.read().decode("utf-8").encode("utf-16le")).decode())')
+fi
+ssh "${SSH_OPTS[@]}" -o ConnectTimeout=8 \
+    litbi@100.107.123.73 \
+    "powershell.exe -NoProfile -NonInteractive -EncodedCommand $WD_OUTER" \
+    >/dev/null 2>&1 &
+WD_SPAWN_PID=$!
+
+# `wait` does not return promptly on a trapped signal in this shell —
+# poll instead so INT/TERM run the EXIT trap (and remote cleanup) within
+# ~0.3s instead of after the remote ask finishes on its own. Every ~8s
+# (27 ticks) refresh the remote lease mark's write time over the mux so
+# the PC-side watchdog knows this bridge is still alive.
+LEASE_TICKS=0
+HB_PID=""
+while kill -0 "$SSH_PID" 2>/dev/null; do
+    sleep 0.3
+    LEASE_TICKS=$((LEASE_TICKS + 1))
+    if [ "$LEASE_TICKS" -ge "${POCKET_LEASE_HB_TICKS:-27}" ]; then
+        LEASE_TICKS=0
+        if [ -z "$HB_PID" ] || ! kill -0 "$HB_PID" 2>/dev/null; then
+            ssh "${SSH_OPTS[@]}" -o ConnectTimeout=5 \
+                litbi@100.107.123.73 \
+                "powershell.exe -NoProfile -Command \"\$f=Join-Path \$env:TEMP '$TRACK_NAME'; if(Test-Path \$f){(Get-Item \$f).LastWriteTime=Get-Date}\"" \
+                >/dev/null 2>&1 &
+            HB_PID=$!
+        fi
+    fi
+done
+wait "$SSH_PID"

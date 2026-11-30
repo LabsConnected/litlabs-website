@@ -1,0 +1,723 @@
+#!/usr/bin/env bash
+# lan — lightweight LiTT command center.
+# Read-only by default: no service startup, no inference unless `lan ai --test`,
+# no package installs, no project script execution, no remote Ollama endpoints.
+set -u
+LC_ALL=C
+PROG="lan"
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
+  C_B=$'\e[1m'; C_C=$'\e[36m'; C_P=$'\e[38;5;135m'; C_G=$'\e[32m'
+  C_Y=$'\e[33m'; C_R=$'\e[31m'; C_D=$'\e[90m'; C_N=$'\e[0m'
+else
+  C_B=''; C_C=''; C_P=''; C_G=''; C_Y=''; C_R=''; C_D=''; C_N=''
+fi
+
+have() { command -v "$1" >/dev/null 2>&1; }
+have_exe() { [ -x "$1" ] || have "$1"; }
+
+say()  { printf '%s\n' "$*"; }
+sub()  { printf '  %s\n' "$*"; }
+hdr()  { printf '\n%s%s%s\n' "$C_B$C_C" "$1" "$C_N"; }
+line() { printf '%s\n' "  ------------------------------------------------------------"; }
+
+disp_path() {
+  case "$1" in
+    "$HOME"/*) printf '~%s' "${1#"$HOME"}" ;;
+    "$HOME")   printf '~' ;;
+    *)         printf '%s' "$1" ;;
+  esac
+}
+
+repo_root() {
+  have git || return 1
+  git -C "$1" rev-parse --show-toplevel 2>/dev/null
+}
+
+# ---------- shared local health probes ----------
+
+mem_info() {
+  if have free; then
+    free -m 2>/dev/null | awk 'NR==2 {printf "%d/%d MiB used · %d MiB avail", $3, $2, $7}'
+    return
+  fi
+  if [ -r /proc/meminfo ]; then
+    awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{if(t){printf "%d/%d MiB used · %d MiB avail",(t-a)/1024,t/1024,a/1024}}' /proc/meminfo 2>/dev/null
+    return
+  fi
+  printf 'unavailable'
+}
+
+df_human() {
+  local path="$1"
+  have df || { printf 'unavailable'; return; }
+  df -h "$path" 2>/dev/null | awk 'NR==2 {printf "%s total · %s used · %s avail (%s) on %s", $2,$3,$4,$5,$6}'
+}
+
+disk_status() {
+  local cur home cur_raw home_raw
+  cur="$(pwd -P)"
+  home="${HOME:-/}"
+  if have df; then
+    cur_raw="$(df -P "$cur" 2>/dev/null | sed -n '2p')"
+    home_raw="$(df -P "$home" 2>/dev/null | sed -n '2p')"
+  else
+    cur_raw=''; home_raw=''
+  fi
+  sub "disk cwd:  $(df_human "$cur")"
+  if [ -z "$home_raw" ]; then
+    sub "disk home: unavailable"
+  elif [ "$home_raw" = "$cur_raw" ]; then
+    sub "disk home: same filesystem as cwd"
+  else
+    sub "disk home: $(df_human "$home")"
+  fi
+}
+
+load_info() {
+  local l1 l2 l3 rest n
+  if [ -r /proc/loadavg ]; then
+    read -r l1 l2 l3 rest < /proc/loadavg
+    n="$(nproc 2>/dev/null || echo '?')"
+    printf 'load %s %s %s · %s cpu(s)' "$l1" "$l2" "$l3" "$n"
+  else
+    printf 'unavailable'
+  fi
+}
+
+process_info() {
+  have ps || { printf 'ps unavailable'; return; }
+  ps -eo pid=,comm=,args= 2>/dev/null | awk '
+    BEGIN{IGNORECASE=1}
+    /ollama|llama-server|devin|litt-(local|cli|menu)|node .*litt/ && !/awk/ {
+      if (seen[$2]++ < 1 && c < 6) { printf "%s%s(%s)", (c?", ":""), $2, $1; c++ }
+    }
+    END{ if (c) print ""; else print "none detected" }
+  '
+}
+
+# ---------- lan status ----------
+
+git_counts() {
+  local root="$1" out
+  out="$(git -C "$root" status --porcelain=v1 2>/dev/null)" || return 1
+  printf '%s\n' "$out" | awk '
+    /^[MADRCU?!][ MADRCU?! ]/ || /^..../ {
+      xy=substr($0,1,2); x1=substr(xy,1,1); x2=substr(xy,2,1)
+      if (xy ~ /^(DD|AU|UD|UA|DU|AA|UU)$/) { conflicts++; next }
+      if (x1 != " " && x1 != "?") staged++
+      if (x2 != " " && x2 != "?") unstaged++
+      if (xy == "??") untracked++
+    }
+    END{ printf "%d %d %d %d", staged+0, unstaged+0, untracked+0, conflicts+0 }
+  '
+}
+
+cmd_status() {
+  local dir top name branch head short upstream counts ahead behind
+  local staged unstaged untracked conflicts merge_state repo_note
+  dir="$(pwd -P)"
+
+  hdr "LAN STATUS"
+  sub "dir: $(disp_path "$dir")"
+
+  if ! have git; then
+    sub "git: unavailable (install git for repository details)"
+    repo_note='git unavailable'
+  else
+    top="$(repo_root "$dir" || true)"
+    if [ -z "$top" ]; then
+      sub "git: not a repository"
+      repo_note='not a git repository'
+    else
+      name="${top##*/}"
+      [ -n "$name" ] || name="$top"
+      sub "repo: $(disp_path "$top")"
+      sub "name: $name"
+
+      branch="$(git -C "$top" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+      head="$(git -C "$top" rev-parse --short=8 HEAD 2>/dev/null || true)"
+      if [ -z "$branch" ]; then
+        if [ -n "$head" ]; then branch="detached @ $head"; else branch='unborn/detached'; fi
+      fi
+      [ -n "$head" ] || head='no commits'
+      sub "branch: $branch"
+      sub "HEAD:   $head"
+
+      upstream="$(git -C "$top" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)"
+      if [ -n "$upstream" ] && [ -n "$(git -C "$top" rev-parse --verify HEAD 2>/dev/null || true)" ]; then
+        counts="$(git -C "$top" rev-list --left-right --count 'HEAD...@{upstream}' 2>/dev/null || true)"
+        if [ -n "$counts" ]; then
+          ahead="${counts%%[[:space:]]*}"; behind="${counts##*[[:space:]]}"
+          sub "upstream: $upstream · ahead $ahead behind $behind (last fetch)"
+        else
+          sub "upstream: $upstream · counts unavailable"
+        fi
+      else
+        sub "upstream: none"
+      fi
+
+      if counts_out="$(git_counts "$top")"; then
+        staged="${counts_out%% *}"; counts_out="${counts_out#* }"
+        unstaged="${counts_out%% *}"; counts_out="${counts_out#* }"
+        untracked="${counts_out%% *}"; conflicts="${counts_out#* }"
+        sub "changes: staged $staged · unstaged $unstaged · untracked $untracked · conflicts $conflicts"
+        merge_state='none'
+        git -C "$top" rev-parse --verify -q MERGE_HEAD >/dev/null 2>&1 && merge_state='merge in progress'
+        [ "$conflicts" != "0" ] && merge_state="unmerged paths: $conflicts"
+        sub "merge:   $merge_state"
+        if [ "$staged$unstaged$untracked$conflicts" = "0000" ]; then
+          repo_note='clean working tree (not a test/health verdict)'
+        else
+          repo_note='dirty working tree'
+        fi
+      else
+        sub "changes: unavailable"
+        repo_note='git status unavailable'
+      fi
+      sub "summary: $repo_note"
+    fi
+  fi
+
+  hdr "SYSTEM"
+  sub "ram:      $(mem_info)"
+  disk_status
+  sub "cpu/load: $(load_info)"
+  sub "procs:    $(process_info) (detected ≠ healthy)"
+  return 0
+}
+
+# ---------- lan ai ----------
+
+ollama_url() {
+  local u="${OLLAMA_LOCAL_URL:-http://127.0.0.1:11434}"
+  u="${u%/}"
+  case "$u" in
+    http://127.0.0.1|http://127.0.0.1:*|http://localhost|http://localhost:*|http://\[::1\]|http://\[::1\]:*)
+      printf '%s' "$u" ;;
+    *)
+      printf 'http://127.0.0.1:11434' ;;
+  esac
+}
+
+models_from_tags() {
+  if have jq; then
+    jq -r '.models[]? | (.name // .model) // empty' 2>/dev/null
+  elif have python3; then
+    python3 -c 'import sys,json
+try:
+ d=json.load(sys.stdin)
+ for m in d.get("models",[]):
+  n=m.get("name") or m.get("model")
+  if n: print(n)
+except Exception: pass' 2>/dev/null
+  else
+    tr -d '[:space:]' | grep -oE '"(name|model)":"[^"]+"' | cut -d'"' -f4 | sort -u
+  fi
+}
+
+api_get() {
+  local url="$1" path="$2" max="$3"
+  curl -fsS --max-time "$max" "${url}${path}" 2>/dev/null
+}
+
+cmd_ai() {
+  local test_model='' url cli='missing' version=''
+  if [ "${1:-}" = '--test' ]; then
+    test_model="${2:-}"
+    if [ -z "$test_model" ] || [ $# -ne 2 ]; then
+      say 'usage: lan ai --test MODEL'
+      return 2
+    fi
+    case "$test_model" in
+      *[!A-Za-z0-9._:/@+-]*) say 'lan ai: invalid model name'; return 2 ;;
+    esac
+  elif [ $# -gt 0 ]; then
+    say 'usage: lan ai [--test MODEL]'; return 2
+  fi
+
+  url="$(ollama_url)"
+  hdr 'LAN AI'
+  sub "endpoint: $url (local only)"
+
+  if have ollama; then
+    cli="$(command -v ollama)"
+    if have timeout; then
+      version="$(timeout 3 ollama --version 2>/dev/null | head -n1 || true)"
+    else
+      version="$(ollama --version 2>/dev/null | head -n1 || true)"
+    fi
+    [ -n "$version" ] || version='installed (version probe failed)'
+    sub "cli:      $cli · $version"
+  else
+    sub "cli:      missing (ollama not on PATH)"
+  fi
+
+  if ! have curl; then
+    sub 'endpoint: unavailable (curl missing)'
+    sub 'inference: not tested'
+    return 1
+  fi
+
+  local ver
+  if ver="$(api_get "$url" '/api/version' 2)" && [ -n "$ver" ]; then
+    sub "endpoint: responding ($(printf '%s' "$ver" | tr -d '\n' | cut -c1-80))"
+  else
+    sub 'endpoint: unavailable (no response within 2s)'
+    sub 'models:   not discoverable'
+    sub 'inference: not tested'
+    return 1
+  fi
+
+  local tags models all_models
+  all_models=''
+  if tags="$(api_get "$url" '/api/tags' 3)" && [ -n "$tags" ]; then
+    all_models="$(printf '%s' "$tags" | models_from_tags | sed '/^$/d')"
+    models="$(printf '%s\n' "$all_models" | head -20)"
+    if [ -n "$models" ]; then
+      sub 'models:'
+      printf '%s\n' "$models" | sed 's/^/    /'
+      [ "$(printf '%s\n' "$all_models" | wc -l)" -gt 20 ] && sub '    … (truncated at 20)'
+    else
+      sub 'models:   none reported'
+    fi
+  else
+    sub 'models:   not discoverable (tags endpoint failed)'
+  fi
+
+  if [ -z "$test_model" ]; then
+    sub 'inference: not tested (read-only check; use: lan ai --test MODEL)'
+    return 0
+  fi
+
+  # Explicit, bounded inference test against an already-installed model.
+  if [ -z "$tags" ] || [ -z "$all_models" ]; then
+    sub 'test:     skipped — model list unavailable'
+    return 1
+  fi
+  if ! printf '%s\n' "$all_models" | grep -Fxq "$test_model"; then
+    sub "test:     model not installed: $test_model"
+    return 1
+  fi
+
+  local timeout_s meta curl_rc http_code elapsed body ok
+  timeout_s="${LITT_LAN_AI_TIMEOUT:-30}"
+  case "$timeout_s" in ''|*[!0-9]*) timeout_s=30 ;; esac
+  [ "$timeout_s" -lt 5 ] && timeout_s=5
+  [ "$timeout_s" -gt 120 ] && timeout_s=120
+
+  tmp="$(mktemp "${TMPDIR:-/tmp}/lan-ai.XXXXXX")" || { sub 'test:     failed (no temp file)'; return 1; }
+  trap 'rm -f "$tmp"' EXIT
+
+  meta="$(curl -sS --max-time "$timeout_s" -o "$tmp" -w '%{http_code} %{time_total}' \
+    -H 'Content-Type: application/json' \
+    -d "{\"model\":\"$test_model\",\"prompt\":\"ping\",\"stream\":false,\"options\":{\"num_predict\":1,\"num_ctx\":512}}" \
+    "${url}/api/generate" 2>/dev/null)"
+  curl_rc=$?
+  http_code="${meta%% *}"; elapsed="${meta##* }"
+  body="$(cat "$tmp" 2>/dev/null)"
+
+  if [ "$curl_rc" -eq 28 ]; then
+    sub "test:     timed out after ${timeout_s}s (model=$test_model, http=$http_code, ${elapsed}s)"
+    return 1
+  fi
+  if [ "$curl_rc" -ne 0 ]; then
+    case "$curl_rc" in
+      6|7|35) sub "test:     endpoint unavailable (curl rc=$curl_rc)" ;;
+      *)     sub "test:     request failed (curl rc=$curl_rc)" ;;
+    esac
+    return 1
+  fi
+
+  ok=0
+  if have jq; then
+    printf '%s' "$body" | jq -e '.done == true' >/dev/null 2>&1 && ok=1
+  elif have python3; then
+    printf '%s' "$body" | python3 -c 'import sys,json
+try: raise SystemExit(0 if json.load(sys.stdin).get("done") is True else 1)
+except Exception: raise SystemExit(1)' 2>/dev/null && ok=1
+  else
+    printf '%s' "$body" | grep -Eq '"done"[[:space:]]*:[[:space:]]*true' && ok=1
+  fi
+
+  if [ "$ok" -eq 1 ]; then
+    sub "test:     inference succeeded (model=$test_model, http=$http_code, ${elapsed}s, num_predict=1)"
+    return 0
+  fi
+
+  if [ "$http_code" = '404' ] || printf '%s' "$body" | grep -qi 'not found'; then
+    sub "test:     model not installed: $test_model"
+  else
+    local err
+    err="$(printf '%s' "$body" | tr '\n' ' ' | cut -c1-120)"
+    sub "test:     inference failed (http=$http_code, ${elapsed}s)${err:+ · $err}"
+  fi
+  return 1
+}
+
+# ---------- lan dev ----------
+
+MANIFESTS='package.json pyproject.toml setup.py requirements.txt Pipfile Cargo.toml go.mod pubspec.yaml pom.xml build.gradle settings.gradle composer.json Gemfile'
+LOCKS='pnpm-lock.yaml package-lock.json yarn.lock bun.lock bun.lockb poetry.lock uv.lock Cargo.lock go.sum pubspec.lock composer.lock Gemfile.lock'
+SKIP_DIRS='node_modules .git dist build vendor .venv venv __pycache__ .next coverage tmp temp .turbo .cache'
+
+has_manifest() {
+  local d="$1" f
+  for f in $MANIFESTS; do [ -f "$d/$f" ] && return 0; done
+  return 1
+}
+
+manifest_list() {
+  local d="$1" f out=''
+  for f in $MANIFESTS; do [ -f "$d/$f" ] && out="$out $f"; done
+  printf '%s' "${out# }"
+}
+
+lock_list() {
+  local d="$1" f out=''
+  for f in $LOCKS; do [ -f "$d/$f" ] && out="$out $f"; done
+  printf '%s' "${out# }"
+}
+
+skip_dir_name() {
+  local n="${1##*/}" x
+  for x in $SKIP_DIRS; do [ "$n" = "$x" ] && return 0; done
+  return 1
+}
+
+find_project_root() {
+  local d="$1" depth=0
+  while [ "$depth" -lt 8 ]; do
+    has_manifest "$d" && { printf '%s\n' "$d"; return 0; }
+    [ "$d" = '/' ] && break
+    d="$(dirname "$d")"
+    depth=$((depth+1))
+  done
+  return 1
+}
+
+child_projects() {
+  local base="$1" d
+  for d in "$base"/*/; do
+    [ -d "$d" ] || continue
+    skip_dir_name "$d" && continue
+    has_manifest "${d%/}" && printf '%s\n' "${d%/}"
+  done
+}
+
+package_scripts() {
+  local file="$1/package.json"
+  if have jq; then
+    jq -r '.scripts // {} | to_entries[] | "\(.key)\t\(.value)"' "$file" 2>/dev/null
+  elif have python3; then
+    python3 - "$file" <<'PY' 2>/dev/null
+import json,sys
+try:
+ d=json.load(open(sys.argv[1]))
+ for k,v in (d.get('scripts') or {}).items(): print(f'{k}\t{v}')
+except Exception: pass
+PY
+  elif have node; then
+    node -e 'const fs=require("fs");try{const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));for(const [k,v] of Object.entries(p.scripts||{}))console.log(k+"\t"+v)}catch(e){}' "$file" 2>/dev/null
+  fi
+}
+
+package_manager() {
+  local d="$1" pm=''
+  if have jq && [ -f "$d/package.json" ]; then
+    pm="$(jq -r '.packageManager // empty' "$d/package.json" 2>/dev/null | cut -d@ -f1)"
+  fi
+  if [ -z "$pm" ] || [ "$pm" = 'null' ]; then
+    if [ -f "$d/pnpm-lock.yaml" ]; then pm=pnpm
+    elif [ -f "$d/package-lock.json" ]; then pm=npm
+    elif [ -f "$d/yarn.lock" ]; then pm=yarn
+    elif [ -f "$d/bun.lock" ] || [ -f "$d/bun.lockb" ]; then pm=bun
+    else pm=npm; fi
+  fi
+  printf '%s' "$pm"
+}
+
+report_node_project() {
+  local d="$1" scripts pm s count=0
+  scripts="$(package_scripts "$d")"
+  pm="$(package_manager "$d")"
+  sub "node:    package.json · pm=$pm"
+  if [ -n "$scripts" ]; then
+    sub 'scripts:'
+    printf '%s\n' "$scripts" | head -14 | while IFS=$'\t' read -r k v; do
+      printf '    %-14s %s\n' "$k" "$v"
+    done
+    count="$(printf '%s\n' "$scripts" | wc -l)"
+    [ "$count" -gt 14 ] && sub "    … ($((count-14)) more; not executed)"
+    for s in dev start test build lint typecheck check; do
+      if printf '%s\n' "$scripts" | awk -F '\t' -v s="$s" '$1==s{found=1}END{exit !found}'; then
+        sub "suggest: $pm run $s"
+      fi
+    done
+  else
+    sub 'scripts: none declared (or parser unavailable)'
+  fi
+}
+
+report_python_project() {
+  local d="$1" py="$d/pyproject.toml"
+  sub 'python:  pyproject/setup detected'
+  if [ -f "$py" ]; then
+    if grep -Eiq 'pytest|testpaths|\[tool\.pytest' "$py" 2>/dev/null || [ -d "$d/tests" ] || [ -d "$d/test" ]; then
+      sub 'suggest: python3 -m pytest'
+    fi
+    if grep -Eiq 'ruff|flake8|black|mypy|pyright' "$py" 2>/dev/null; then
+      sub 'suggest: python3 -m ruff check .  (if ruff configured/installed)'
+    fi
+    if grep -Eiq 'poetry|uv|hatch|flit|pdm|setuptools' "$py" 2>/dev/null; then
+      sub 'note:    inspect pyproject.toml build-system before running package commands'
+    fi
+  else
+    sub 'suggest: python3 -m pytest  (if tests exist)'
+  fi
+}
+
+report_rust_project() {
+  have cargo && sub 'suggest: cargo test && cargo build' || sub 'rust:    Cargo.toml detected · cargo missing'
+}
+
+report_go_project() {
+  have go && sub 'suggest: go test ./... && go build ./...' || sub 'go:      go.mod detected · go missing'
+}
+
+report_flutter_project() {
+  have flutter && sub 'suggest: flutter analyze && flutter test' || sub 'flutter: pubspec.yaml detected · flutter missing'
+}
+
+report_java_project() {
+  local d="$1"
+  if [ -x "$d/gradlew" ]; then sub 'suggest: ./gradlew test && ./gradlew build'
+  elif have gradle; then sub 'suggest: gradle test && gradle build'
+  elif have mvn; then sub 'suggest: mvn test && mvn -DskipTests package'
+  else sub 'jvm:     build file detected · gradle/maven missing'
+  fi
+}
+
+report_composer_project() {
+  have composer && sub 'suggest: composer validate && composer test (if scripts exist)' || sub 'php:     composer.json detected · composer missing'
+}
+
+report_ruby_project() {
+  have bundle && sub 'suggest: bundle exec rake test (if Rakefile present)' || sub 'ruby:    Gemfile detected · bundler missing'
+}
+
+cmd_dev() {
+  local start primary kids kcount=0 kid_list='' d manifests locks
+  start="$(pwd -P)"
+  hdr 'LAN DEV'
+  sub "cwd: $(disp_path "$start")"
+
+  primary="$(find_project_root "$start" || true)"
+  if [ -n "$primary" ]; then
+    sub "project: $(disp_path "$primary")"
+    manifests="$(manifest_list "$primary")"
+    locks="$(lock_list "$primary")"
+    [ -n "$manifests" ] && sub "manifests: $manifests"
+    [ -n "$locks" ] && sub "lockfiles: $locks"
+    [ -f "$primary/package.json" ] && report_node_project "$primary"
+    { [ -f "$primary/pyproject.toml" ] || [ -f "$primary/setup.py" ] || [ -f "$primary/requirements.txt" ] || [ -f "$primary/Pipfile" ]; } && report_python_project "$primary"
+    [ -f "$primary/Cargo.toml" ] && report_rust_project
+    [ -f "$primary/go.mod" ] && report_go_project
+    [ -f "$primary/pubspec.yaml" ] && report_flutter_project
+    { [ -f "$primary/pom.xml" ] || [ -f "$primary/build.gradle" ] || [ -f "$primary/settings.gradle" ]; } && report_java_project "$primary"
+    [ -f "$primary/composer.json" ] && report_composer_project
+    [ -f "$primary/Gemfile" ] && report_ruby_project
+    kid_list="$(child_projects "$primary" | head -12)"
+    if [ -n "$kid_list" ]; then
+      kcount="$(printf '%s\n' "$kid_list" | wc -l)"
+      sub "nested projects under root: $kcount (not executed)"
+      printf '%s\n' "$kid_list" | sed 's/^/    /'
+    fi
+    return 0
+  fi
+
+  kid_list="$(child_projects "$start" | head -12)"
+  kcount="$(printf '%s\n' "$kid_list" | grep -c . || true)"
+  if [ "$kcount" -eq 1 ]; then
+    primary="$(printf '%s\n' "$kid_list")"
+    sub "project: $(disp_path "$primary") (detected in ./$(basename "$primary"))"
+    manifests="$(manifest_list "$primary")"; locks="$(lock_list "$primary")"
+    [ -n "$manifests" ] && sub "manifests: $manifests"
+    [ -n "$locks" ] && sub "lockfiles: $locks"
+    [ -f "$primary/package.json" ] && report_node_project "$primary"
+    { [ -f "$primary/pyproject.toml" ] || [ -f "$primary/setup.py" ] || [ -f "$primary/requirements.txt" ] || [ -f "$primary/Pipfile" ]; } && report_python_project "$primary"
+    [ -f "$primary/Cargo.toml" ] && report_rust_project
+    [ -f "$primary/go.mod" ] && report_go_project
+    [ -f "$primary/pubspec.yaml" ] && report_flutter_project
+    { [ -f "$primary/pom.xml" ] || [ -f "$primary/build.gradle" ] || [ -f "$primary/settings.gradle" ]; } && report_java_project "$primary"
+    [ -f "$primary/composer.json" ] && report_composer_project
+    [ -f "$primary/Gemfile" ] && report_ruby_project
+    return 0
+  elif [ "$kcount" -gt 1 ]; then
+    sub 'multiple project roots detected — choose one explicitly:'
+    printf '%s\n' "$kid_list" | sed 's/^/    /'
+    sub 'next: cd <path> && lan dev'
+    return 0
+  fi
+
+  sub 'no project manifest found (package.json, pyproject.toml, Cargo.toml, go.mod, …)'
+  sub 'next: create a project or cd into one, then run: lan dev'
+  return 0
+}
+
+# ---------- lan doctor ----------
+
+DOCTOR_PASS=0; DOCTOR_WARN=0; DOCTOR_FAIL=0; DOCTOR_SKIP=0
+dpass() { DOCTOR_PASS=$((DOCTOR_PASS+1)); printf '%sPASS%s  %s\n' "$C_G" "$C_N" "$*"; }
+dwarn() { DOCTOR_WARN=$((DOCTOR_WARN+1)); printf '%sWARN%s  %s\n' "$C_Y" "$C_N" "$*"; }
+dfail() { DOCTOR_FAIL=$((DOCTOR_FAIL+1)); printf '%sFAIL%s  %s\n' "$C_R" "$C_N" "$*"; }
+dskip() { DOCTOR_SKIP=$((DOCTOR_SKIP+1)); printf '%sSKIP%s  %s\n' "$C_D" "$C_N" "$*"; }
+dinfo() { printf '  ·   %s\n' "$*"; }
+
+cmd_doctor() {
+  local impl functions_file rc
+  DOCTOR_PASS=0; DOCTOR_WARN=0; DOCTOR_FAIL=0; DOCTOR_SKIP=0
+  hdr 'LAN DOCTOR'
+
+  hdr 'IMPLEMENTATION'
+  impl="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
+  if [ -f "$impl" ] && [ -x "$impl" ]; then
+    if bash -n "$impl" 2>/dev/null; then dpass "implementation syntax ok: $impl"; else dfail "implementation syntax error: $impl"; fi
+  else
+    dfail "implementation missing/not executable: $impl"
+  fi
+  if command -v lan >/dev/null 2>&1; then
+    dpass "lan resolves: $(command -v lan)"
+  else
+    dwarn 'lan not on PATH in this non-interactive check (shell function may still provide it)'
+  fi
+
+  functions_file='/data/data/com.termux/files/home/.litt-functions'
+  [ -f "$functions_file" ] || functions_file="$HOME/.litt-functions"
+  if [ -f "$functions_file" ]; then
+    if grep -q 'LITT LAN STARTUP' "$functions_file" && grep -q 'LITT_STARTUP' "$functions_file"; then
+      dpass "startup block present: $functions_file"
+    else
+      dwarn "startup block missing: $functions_file"
+    fi
+    local marker_count
+    marker_count="$(grep -c '>>> LITT LAN STARTUP >>>' "$functions_file" 2>/dev/null || true)"
+    if [ "$marker_count" = '1' ]; then dpass 'startup marker appears once'
+    elif [ "$marker_count" = '0' ]; then dwarn 'startup marker absent'
+    else dwarn "startup marker appears $marker_count times (possible duplicate)"; fi
+    if bash -n "$functions_file" 2>/dev/null; then dpass '.litt-functions bash syntax ok'
+    else dfail '.litt-functions bash syntax error'; fi
+  else
+    dwarn '.litt-functions not found — lan command may be unavailable in shells'
+  fi
+
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    [ -f "$rc" ] || continue
+    if grep -q 'litt-functions' "$rc"; then dpass "$(basename "$rc") sources .litt-functions"
+    else dwarn "$(basename "$rc") does not source .litt-functions"; fi
+  done
+
+  hdr 'COMMANDS / PATH'
+  local t
+  for t in git curl awk; do
+    if have "$t"; then dpass "$t: $(command -v "$t")"; else dfail "$t missing (required for full lan features)"; fi
+  done
+  for t in timeout jq python3 node ollama free df ps nproc; do
+    if have "$t"; then dpass "$t available"; else dwarn "$t missing — related lan output will be limited"; fi
+  done
+  for t in systemctl service; do
+    if have "$t"; then dinfo "$t present (not assumed healthy)"; else dskip "$t absent (fine on non-systemd/Android)"; fi
+  done
+
+  hdr 'GIT'
+  if ! have git; then
+    dfail 'git missing'
+  elif top="$(repo_root "$PWD" 2>/dev/null || true)" && [ -n "$top" ]; then
+    branch="$(git -C "$top" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
+    [ -n "$branch" ] || branch='detached'
+    if git -C "$top" rev-parse --verify HEAD >/dev/null 2>&1; then
+      if [ -z "$(git -C "$top" status --porcelain 2>/dev/null)" ]; then
+        dpass "repo ok: $(basename "$top") · $branch · clean"
+      else
+        dwarn "repo ok: $(basename "$top") · $branch · dirty (working state, not a failure)"
+      fi
+    else
+      dwarn "repo ok: $(basename "$top") · $branch · no commits yet"
+    fi
+  else
+    dskip 'not inside a git repository'
+  fi
+
+  hdr 'SYSTEM DATA'
+  [ -r /proc/meminfo ] && dpass '/proc/meminfo readable' || dwarn '/proc/meminfo unavailable'
+  [ -r /proc/loadavg ] && dpass '/proc/loadavg readable' || dwarn '/proc/loadavg unavailable'
+  have df && dpass 'df available' || dwarn 'df missing — disk checks limited'
+  have ps && dpass 'ps available' || dwarn 'ps missing — process observations limited'
+
+  hdr 'OLLAMA (LOCAL ONLY)'
+  if have ollama; then dpass "ollama cli: $(command -v ollama)"; else dwarn 'ollama cli missing (optional)'; fi
+  local url
+  url="$(ollama_url)"
+  if have curl && api_get "$url" '/api/version' 2 >/dev/null; then
+    dpass "local endpoint responds: $url"
+  else
+    dwarn "local endpoint not responding: $url (inference not tested)"
+  fi
+  if have curl && tags="$(api_get "$url" '/api/tags' 3)" && [ -n "$tags" ]; then
+    if printf '%s' "$tags" | models_from_tags | grep -q .; then dpass 'installed models discoverable'
+    else dwarn 'endpoint up but no models reported'; fi
+  else
+    dskip 'model list not checked (endpoint/tags unavailable)'
+  fi
+  dskip 'inference not run by doctor (use: lan ai --test MODEL)'
+
+  hdr 'CONFIGURATION'
+  case "$0" in
+    *.config/litt/lan|*/.config/litt/lan) dpass 'running from LiTT config path' ;;
+    *) dwarn "running from unexpected path: $0" ;;
+  esac
+  if grep -nE 'OLLAMA_LAN_URL|OLLAMA_TAILSCALE_URL|http://192\.168\.|http://100\.107\.' "$impl" 2>/dev/null | grep -v 'grep -qE' | grep -q .; then
+    dwarn 'implementation references non-local Ollama routes (review)'
+  else
+    dpass 'implementation is local-endpoint only'
+  fi
+
+  hdr 'RESULT'
+  printf '%s%d PASS%s · %s%d WARN%s · %s%d FAIL%s · %s%d SKIP%s\n' \
+    "$C_G" "$DOCTOR_PASS" "$C_N" "$C_Y" "$DOCTOR_WARN" "$C_N" \
+    "$C_R" "$DOCTOR_FAIL" "$C_N" "$C_D" "$DOCTOR_SKIP" "$C_N"
+  printf '%sExit codes: 0 ok · 1 failures or unavailable required checks · 2 usage%s\n' "$C_D" "$C_N"
+  [ "$DOCTOR_FAIL" -gt 0 ] && return 1
+  return 0
+}
+
+# ---------- help / dispatch ----------
+
+cmd_help() {
+  cat <<'EOF'
+lan — LiTT command center (local, read-only by default)
+
+  lan status          directory + git state + compact system health
+  lan ai              Ollama CLI/endpoint/models (no inference)
+  lan ai --test M     one bounded inference test for installed model M
+  lan dev             detect project manifests/scripts (executes nothing)
+  lan doctor          bounded PASS/WARN/FAIL/SKIP diagnostics
+  lan help            this help
+
+Startup: a once-per-terminal summary is shown by .litt-functions.
+Opt out: LITT_STARTUP=0
+
+Exit codes: 0 success/info · 1 check failed/unavailable · 2 usage error
+EOF
+}
+
+case "${1:-help}" in
+  status)  shift; [ $# -eq 0 ] || { say 'usage: lan status'; exit 2; }; cmd_status ;;
+  ai)      shift; cmd_ai "$@" ;;
+  dev)     shift; [ $# -eq 0 ] || { say 'usage: lan dev'; exit 2; }; cmd_dev ;;
+  doctor)  shift; [ $# -eq 0 ] || { say 'usage: lan doctor'; exit 2; }; cmd_doctor ;;
+  help|-h|--help) cmd_help ;;
+  version|--version) say 'lan 1.0' ;;
+  *) say "unknown command: ${1:-}"; say 'try: lan help'; exit 2 ;;
+esac
+exit $?

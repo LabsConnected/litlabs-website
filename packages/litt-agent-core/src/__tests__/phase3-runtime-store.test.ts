@@ -238,6 +238,18 @@ describe("Phase 3 — RuntimeStore Mission State", () => {
   });
 
   describe("getState serialization", () => {
+    it("preserves the original mission heartbeat", async () => {
+      const store = new RuntimeStore();
+      const mission = createTestMission();
+      mission.lastHeartbeatAt = Date.now() - 5000;
+
+      await store.setMission(mission);
+
+      const state = store.getState();
+      assert.equal(state.lastMissionHeartbeatAt, mission.lastHeartbeatAt);
+      assert.equal(state.mission?.lastHeartbeatAt, mission.lastHeartbeatAt);
+    });
+
     it("includes mission in state", () => {
       const store = new RuntimeStore();
       store.setMission(createTestMission());

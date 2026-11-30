@@ -25,7 +25,7 @@ import { getGitState } from "./git-state.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "./execution-target.js";
 import { checkCanonicalMain } from "./canonical-main.js";
 import { checkLease } from "./worktree-lease.js";
-import { loadModelPrefs, getDefaultPrefsPath } from "./provider-registry.js";
+import { modelDefaultDisplayLabel, resolveModelDefault, type ModelDefaultSource } from "./model-default.js";
 import { getAuthSession } from "./auth/auth-session.js";
 import { checkStaleBuild } from "./build-metadata.js";
 import { probeLocalLane } from "./local-lane.js";
@@ -43,6 +43,7 @@ export interface StartupStatus {
   localOnly: boolean;
   provider: string;
   model: string;
+  modelSource: ModelDefaultSource;
   authSignedIn: boolean | null;
   toolsReady: boolean;
   worktreeAvailable: boolean;
@@ -67,10 +68,22 @@ export interface StartupStatus {
  * LOCAL + ollama: model → Ollama
  * REMOTE + OpenAI key → OpenAI
  * LOCAL + no ollama model → none (local/credentialless)
+ *
+ * `source` matters: resolveModelDefault() always has SOME answer — when
+ * nothing else is configured it falls all the way to the "built-in"
+ * strong local default (ollama:litt-builder:8k), which is an intent, not
+ * evidence that Ollama is actually configured or reachable. Only an
+ * explicit choice (account/prefs/environment) or an actual configured
+ * endpoint counts as proof of a live Ollama route; a bare "built-in"
+ * source must not alone turn into "Provider: Ollama".
  */
-function resolveEffectiveProvider(execution: string, model: string): string {
+export function resolveEffectiveProvider(
+  execution: string,
+  model: string,
+  source: ModelDefaultSource,
+): string {
   const isLocal = execution === "local";
-  const modelIsOllama = model.toLowerCase().startsWith("ollama:");
+  const modelIsOllama = model.toLowerCase().startsWith("ollama:") && source !== "built-in";
   const hasOllamaEndpoint = !!(process.env.OLLAMA_BASE_URL || process.env.OLLAMA_HOST_PC);
 
   if (isLocal && (modelIsOllama || hasOllamaEndpoint)) {
@@ -98,12 +111,12 @@ export function collectStartupStatus(cwd?: string): StartupStatus {
   const gitState = getGitState(project.rootDir);
   const execution = resolveExecutionTarget();
   const localOnly = resolveLocalOnly();
-  const prefs = loadModelPrefs(getDefaultPrefsPath());
-  const model = prefs.selectedModel ?? "qwen3:4b-instruct";
+  const modelDefault = resolveModelDefault();
+  const model = modelDefault.selectedModel;
   // Use the EFFECTIVE provider — the one that actually serves inference
   // for the current execution target + selected model. Not just which
   // API key exists.
-  const provider = resolveEffectiveProvider(execution, model);
+  const provider = resolveEffectiveProvider(execution, model, modelDefault.source);
 
   const canonicalCheck = checkCanonicalMain(project.rootDir);
   const leaseCheck = checkLease(project.rootDir);
@@ -130,6 +143,7 @@ export function collectStartupStatus(cwd?: string): StartupStatus {
     localOnly,
     provider,
     model,
+    modelSource: modelDefault.source,
     authSignedIn: null, // set by async variant
     toolsReady: true,
     worktreeAvailable: leaseCheck.available,
@@ -186,7 +200,12 @@ export function formatStartupStatus(status: StartupStatus): string {
   if (status.ollamaRoute) {
     lines.push(`${label("Route:")} ${value(status.ollamaRoute, c.green)}`);
   }
-  lines.push(`${label("Model:")} ${value(status.model, c.dim)}`);
+  lines.push(`${label("Model:")} ${value(modelDefaultDisplayLabel({
+    routingMode: "fixed",
+    selectedModel: status.model,
+    source: status.modelSource,
+    sourceDetail: status.modelSource,
+  }), c.dim)}`);
   lines.push(`${label("Auth:")} ${status.authSignedIn === null ? value("unknown", c.dim) : status.authSignedIn ? value("signed in", c.green) : value("signed out", c.yellow)}`);
   lines.push(`${label("Tools:")} ${status.toolsReady ? value("ready", c.green) : value("not ready", c.red)}`);
   lines.push(`${label("Worktree:")} ${status.worktreeAvailable ? value("available", c.green) : value("in use", c.red)}`);

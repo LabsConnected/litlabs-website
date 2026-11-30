@@ -821,6 +821,155 @@ describe("regenerate() Retry honesty", () => {
     expect(regenerateBodies).toHaveLength(0);
   });
 
+  it("Retry works after a timeout failure: the timed-out turn re-sends and the retry settles (ACC-06a item 2)", async () => {
+    // The run failed because its preview-inspection session could
+    // not start/finish in time (ACC-06a item 2's capture timeout
+    // settles the inspection as unavailable with this reason). The
+    // failed turn carries that reason; Retry must re-run the
+    // original request through the agent pipeline — not the
+    // chat-only regenerate endpoint — and the retried send must
+    // settle, not strand the conversation in a busy state.
+    const TIMEOUT_REASON =
+      "Verification unavailable: The preview-inspection session did not start or finish within the time limit (browser capture timed out).";
+    canonicalMessages = [
+      makeMsg({ id: "u1", role: "user", content: PROMPT }),
+      makeMsg({ id: "asst-1", content: "We hit a snag — try again.", status: "failed", parentMessageId: "u1", failureReason: TIMEOUT_REASON }),
+    ];
+    const result = await renderAndSeed([
+      makeChatMsg({ id: "u1", role: "user", content: PROMPT, status: "completed" }),
+      makeChatMsg({
+        id: "asst-1",
+        content: "We hit a snag — try again.",
+        status: "failed",
+        parentMessageId: "u1",
+        execution: { mode: "unknown", toolCalls: [], failureReason: TIMEOUT_REASON },
+      }),
+    ]);
+
+    await act(async () => { await result.current.regenerate("asst-1"); });
+
+    // The original turn re-ran through the agent pipeline.
+    expect(postMessageBodies).toHaveLength(1);
+    expect(postMessageBodies[0].message).toBe(PROMPT);
+    expect(regenerateBodies).toHaveLength(0);
+    // And it settled: not busy, no send error, the new assistant
+    // turn is in the transcript as completed.
+    expect(result.current.busy).toBe(false);
+    expect(result.current.sendError).toBeNull();
+    const msgs = useConversationStore.getState().messagesByConversationId["conv-1"] ?? [];
+    expect(msgs.some((m) => m.id === "a-new" && m.status === "completed")).toBe(true);
+  });
+
+  it("surfaces feedback instead of dying silently when Retry is pressed while a run is still in flight (ACC-03 item 5)", async () => {
+    const result = await renderAndSeed([
+      makeChatMsg({ id: "u1", role: "user", content: PROMPT, status: "completed" }),
+      makeChatMsg({ id: "asst-1", content: "Task failed.", status: "failed", parentMessageId: "u1" }),
+    ]);
+
+    // Put the hook into its busy state: a send whose POST never resolves
+    // until the test releases it. This is the acceptance shape — the
+    // failed run's settlement is still draining when the user hits
+    // Retry, and the old guard swallowed the press with no feedback at
+    // all (the button looked dead; a later press worked).
+    let releaseSend: (() => void) | undefined;
+    let retryPosts = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "POST" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        retryPosts += 1;
+        if (retryPosts === 1) {
+          await new Promise<void>((resolve) => { releaseSend = resolve; });
+        }
+        const body = JSON.parse(String(init?.body));
+        return jsonResponse({
+          userMessage: makeMsg({ id: "u-new", role: "user", content: body.message }),
+          assistantMessage: makeMsg({ id: "a-new", content: "Re-running the task." }),
+          revision: 3,
+        });
+      }
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+
+    let sendPromise: Promise<unknown> | undefined;
+    act(() => { sendPromise = result.current.send("another task"); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(result.current.busy).toBe(true);
+
+    await act(async () => { await result.current.regenerate("asst-1"); });
+
+    // No second run was queued, and the press was NOT silent.
+    expect(retryPosts).toBe(1);
+    expect(result.current.sendError).toContain("still finishing");
+
+    await act(async () => { releaseSend?.(); await sendPromise; });
+  });
+
+  it("keeps send's rate-limit error when the direct re-send is rejected — does not overwrite it with 'busy' (Greptile PR #1109)", async () => {
+    // The resend paths replaced EVERY rejected send's error with
+    // "LiTT is busy", including rejections where send had already set
+    // the real, more useful error (expired session, rate limit, server
+    // error). A rate-limited Retry told the user to wait for a run that
+    // did not exist instead of waiting out the limit.
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "POST" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        return new Response(JSON.stringify({ error: "rate limited" }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "30" },
+        });
+      }
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+    const result = await renderAndSeed([
+      makeChatMsg({ id: "u1", role: "user", content: PROMPT, status: "completed" }),
+      makeChatMsg({ id: "asst-1", content: "Task failed.", status: "failed", parentMessageId: "u1" }),
+    ]);
+
+    await act(async () => { await result.current.regenerate("asst-1"); });
+
+    expect(result.current.sendError).toContain("sending messages too fast");
+    expect(result.current.sendError).not.toContain("LiTT is busy");
+  });
+
+  it("keeps send's session-expired error when the canonical re-send is rejected — does not overwrite it with 'busy' (Greptile PR #1109)", async () => {
+    canonicalMessages = [
+      makeMsg({ id: "u1", role: "user", content: PROMPT, clientRequestId: "req-1" }),
+      makeMsg({ id: "asst-1", content: "Task failed.", status: "failed", parentMessageId: "u1", clientRequestId: "req-1" }),
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "GET" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        return jsonResponse({ messages: canonicalMessages, revision: 2 });
+      }
+      if (method === "POST" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+    // Hazard shape again: the store's copy lost the linkage, so Retry
+    // resolves the parent canonically before re-sending.
+    const result = await renderAndSeed([
+      makeChatMsg({ id: "asst-1", content: "Task failed.", status: "failed", parentMessageId: null }),
+    ]);
+
+    await act(async () => { await result.current.regenerate("asst-1"); });
+
+    expect(result.current.sendError).toContain("Your Studio session expired");
+    expect(result.current.sendError).not.toContain("LiTT is busy");
+  });
+
   it("keeps plain Regenerate (no id, completed turn) on the chat-only endpoint", async () => {
     const result = await renderAndSeed([
       makeChatMsg({ id: "u1", role: "user", content: "Say hi", status: "completed" }),
@@ -1252,5 +1401,317 @@ describe("send() generate_image — no Image Studio bounce", () => {
     // intent message ("Opening the Image Studio…").
     expect(sendResult?.reply).toBe("Here is your sunset — saved to the project media.");
     expect(sendResult?.suppressCompletion).toBeFalsy();
+  });
+});
+
+// ─── ACC-05 item 5b: a run that finishes via the reconcile/repoll path
+// must END in the execution store. reconcileAndApply released the
+// streaming/busy flags on a terminal canonical state but never called
+// endRun, so the worktab kept showing "Run in progress" forever after
+// exactly the runs that end this way (approval-resumed runs whose send
+// already returned still-active). Acceptance Run 1 on 8935b2a9.
+describe("reconciled terminal state ends the execution run (ACC-05)", () => {
+  const CONVERSATION: Conversation = {
+    id: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    title: "Test",
+    activeAgentSlug: "litt",
+    activeAgentMode: "standard",
+    agentInstanceId: null,
+    revision: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    archivedAt: null,
+  };
+
+  const makeMsg = (overrides: Partial<ConversationMessage>): ConversationMessage => ({
+    id: "msg-x",
+    conversationId: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    role: "assistant",
+    agentSlug: "litt",
+    agentMode: "standard",
+    agentInstanceId: null,
+    content: "",
+    status: "completed",
+    parentMessageId: null,
+    regenerationOfMessageId: null,
+    clientRequestId: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  });
+
+  const jsonResponse = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  let capturedClientRequestId: string | null = null;
+  let assistantStatus: string = "streaming";
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    capturedClientRequestId = null;
+    assistantStatus = "streaming";
+    useConversationStore.getState().resetForProject();
+    useExecutionStore.setState({ isRunning: false, phase: "idle", pendingApproval: null });
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "POST" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        capturedClientRequestId = (JSON.parse(String(init?.body)) as { clientRequestId: string }).clientRequestId;
+        throw new TypeError("fetch failed");
+      }
+      if (method === "GET" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        return jsonResponse({
+          messages: capturedClientRequestId
+            ? [
+                makeMsg({ id: "user-1", role: "user", clientRequestId: capturedClientRequestId, content: "Build a bakery site" }),
+                makeMsg({ id: "asst-1", role: "assistant", parentMessageId: "user-1", status: assistantStatus as ConversationMessage["status"], content: assistantStatus === "completed" ? "Done." : "" }),
+              ]
+            : [],
+          revision: 2,
+        });
+      }
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    useConversationStore.getState().resetForProject();
+  });
+
+  it("ends the run when the repoll reconciles a terminal state", async () => {
+    const { result } = renderHook(() =>
+      useCanonicalConversation({ serverProjectId: "proj-1" }),
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    act(() => {
+      const st = useConversationStore.getState();
+      st.setConversations([CONVERSATION]);
+      st.selectConversation("conv-1");
+    });
+
+    // Send: transport dies; the reconcile budget burns against a
+    // still-streaming snapshot and reports the run as still active, so
+    // the send path deliberately does NOT end the execution run.
+    let sendPromise: Promise<SendResult> | undefined;
+    await act(async () => {
+      sendPromise = result.current.send("Build a bakery site");
+      await vi.advanceTimersByTimeAsync(120_000);
+    });
+    await act(async () => { await sendPromise; });
+    expect(useExecutionStore.getState().isRunning).toBe(true);
+
+    // The run finishes server-side; the 30s repoll reconciles the
+    // terminal snapshot. The execution store must end with it.
+    assistantStatus = "completed";
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(useExecutionStore.getState().isRunning).toBe(false);
+    expect(useExecutionStore.getState().phase).toBe("done");
+  });
+});
+
+// ── Conversational lifecycle repair (2026-11-29): the done event's
+// turnKind must reach the composer through SendResult, on the plain
+// accepted exit AND on the pending-approval exit (the approval branch
+// stays first in the composer either way).
+describe("send() turnKind contract (2026-11-29)", () => {
+  const CONVERSATION: Conversation = {
+    id: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    title: "Test",
+    activeAgentSlug: "litt",
+    activeAgentMode: "standard",
+    agentInstanceId: null,
+    revision: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    archivedAt: null,
+  };
+
+  const makeMsg = (overrides: Partial<ConversationMessage>): ConversationMessage => ({
+    id: "msg-x",
+    conversationId: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    role: "assistant",
+    agentSlug: "litt",
+    agentMode: "standard",
+    agentInstanceId: null,
+    content: "",
+    status: "completed",
+    parentMessageId: null,
+    regenerationOfMessageId: null,
+    clientRequestId: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  });
+
+  let doneTurnKind: string | undefined;
+  let includeApprovalEvent: boolean;
+
+  const jsonResponse = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  beforeEach(() => {
+    doneTurnKind = "tool_answer";
+    includeApprovalEvent = false;
+    useConversationStore.getState().resetForProject();
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "POST" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        const clientRequestId = (JSON.parse(String(init?.body)) as { clientRequestId: string }).clientRequestId;
+        const events: Record<string, unknown>[] = [
+          { type: "text", text: "It is 72°F and sunny in Grand Haven." },
+        ];
+        if (includeApprovalEvent) {
+          events.push({
+            type: "pending_approval",
+            toolId: "files.write",
+            reason: "Mutation requires approval in ACT mode",
+            pausedRunId: "paused-kind-1",
+          });
+        }
+        events.push({
+          type: "done",
+          userMessage: makeMsg({ id: "user-1", role: "user", clientRequestId, content: "explain how tides work" }),
+          assistantMessage: makeMsg({
+            id: "asst-1",
+            role: "assistant",
+            parentMessageId: "user-1",
+            status: includeApprovalEvent ? "awaiting_approval" : "completed",
+            content: "It is 72°F and sunny in Grand Haven.",
+          }),
+          revision: 2,
+          turnKind: doneTurnKind,
+        });
+        const body = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") + "data: [DONE]\n\n";
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+        });
+      }
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    useConversationStore.getState().resetForProject();
+  });
+
+  async function renderAndSend(text: string): Promise<SendResult | undefined> {
+    const { result } = renderHook(() => useCanonicalConversation({ serverProjectId: "proj-1" }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    act(() => {
+      const st = useConversationStore.getState();
+      st.setConversations([CONVERSATION]);
+      st.selectConversation("conv-1");
+    });
+    let sendResult: SendResult | undefined;
+    await act(async () => {
+      sendResult = await result.current.send(text);
+    });
+    return sendResult;
+  }
+
+  it("carries turnKind from the done event onto the accepted SendResult", async () => {
+    doneTurnKind = "tool_answer";
+    const sendResult = await renderAndSend("explain how tides work");
+    expect(sendResult?.accepted).toBe(true);
+    expect(sendResult?.turnKind).toBe("tool_answer");
+  });
+
+  it("carries turnKind on the pending-approval exit too — approval state is not lost", async () => {
+    doneTurnKind = "build";
+    includeApprovalEvent = true;
+    const sendResult = await renderAndSend("explain how tides work");
+    expect(sendResult?.accepted).toBe(true);
+    expect(sendResult?.pendingApproval?.toolId).toBe("files.write");
+    expect(sendResult?.turnKind).toBe("build");
+  });
+});
+
+// ── Conversational lifecycle repair (2026-11-29): EVERY short-circuited
+// deterministic intent suppresses the completion card, not only
+// generate_music. An "open the terminal" turn is not an agent run and
+// must never land a "Done · No files changed" card.
+describe("send() short-circuited intents suppress completion (2026-11-29)", () => {
+  const CONVERSATION: Conversation = {
+    id: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    title: "Test",
+    activeAgentSlug: "litt",
+    activeAgentMode: "standard",
+    agentInstanceId: null,
+    revision: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    archivedAt: null,
+  };
+
+  const jsonResponse = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  beforeEach(() => {
+    useConversationStore.getState().resetForProject();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    useConversationStore.getState().resetForProject();
+  });
+
+  it("suppresses completion for a non-music intent (open_terminal)", async () => {
+    const onRouteToolAction = vi.fn();
+    const { result } = renderHook(() =>
+      useCanonicalConversation({ serverProjectId: "proj-1", onRouteToolAction }),
+    );
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    act(() => {
+      const st = useConversationStore.getState();
+      st.setConversations([CONVERSATION]);
+      st.selectConversation("conv-1");
+    });
+
+    let sendResult: SendResult | undefined;
+    await act(async () => {
+      sendResult = await result.current.send("open the terminal");
+    });
+
+    expect(sendResult?.accepted).toBe(true);
+    expect(sendResult?.suppressCompletion).toBe(true);
   });
 });

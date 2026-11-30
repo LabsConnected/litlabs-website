@@ -249,13 +249,26 @@ let capturedConversationOptions: {
   onRouteToolAction?: (tool: "image" | "video" | "audio" | "music", command?: string) => void;
 } | null = null;
 
+// ACC-05 item 4: every value the mocked conversation controller's send
+// is called with — used to prove the Static View Publish auto-send
+// chain actually starts a run instead of only drafting.
+const capturedSendValues: string[] = [];
+
+// Greptile round on PR #1114 (thread 3): whether the mocked send
+// accepts — flipped to false to simulate a busy conversation rejecting
+// the auto-send while another run is in flight.
+let mockSendAccepted = true;
+
 vi.mock("../hooks/useCanonicalConversation", () => ({
   useCanonicalConversation: (options: { serverProjectId?: string | null }) => {
     capturedConversationOptions = options;
     return {
     messages: [],
     busy: false,
-    send: vi.fn().mockResolvedValue({ accepted: true }),
+    send: vi.fn().mockImplementation(async (value: string) => {
+      capturedSendValues.push(value);
+      return { accepted: mockSendAccepted };
+    }),
     regenerate: vi.fn(),
     clear: vi.fn(),
     activeAgentId: "litt",
@@ -304,6 +317,7 @@ vi.mock("../stores/useExecutionStore", () => {
     setPhase: vi.fn(),
     setPendingApproval: vi.fn(),
     resolveApproval: vi.fn(),
+    settleResumedRun: vi.fn(),
     setCheckpoint: vi.fn(),
     collapseEvent: vi.fn(),
     collapseLowLevel: vi.fn(),
@@ -318,7 +332,7 @@ vi.mock("../stores/useExecutionStore", () => {
     (selector: (s: Record<string, unknown>) => unknown) => selector(state),
     { getState: () => state },
   );
-  return { useExecutionStore };
+  return { useExecutionStore, approvalForConversation: (approval: { conversationId?: string } | null, conversationId?: string | null) => (approval && approval.conversationId && approval.conversationId !== conversationId ? null : approval) };
 });
 
 vi.mock("../stores/useConversationStore", () => ({
@@ -393,6 +407,7 @@ vi.mock("../tools/BuilderTool", () => ({ default: () => <div data-testid="builde
 vi.mock("../tools/CanvasTool", () => ({ default: () => <div data-testid="canvas-tool" /> }));
 vi.mock("../tools/AgentTool", () => ({ default: () => <div data-testid="agent-tool" /> }));
 vi.mock("../tools/GalleryTool", () => ({ default: () => <div data-testid="gallery-tool" /> }));
+vi.mock("../tools/AgentsTerminalTool", () => ({ default: () => <div data-testid="terminal-tool" /> }));
 vi.mock("../tools/MissionForge", () => ({ default: () => <div data-testid="mission-forge" /> }));
 vi.mock("../tools/CLIBridgeTool", () => ({ default: () => <div data-testid="cli-bridge" /> }));
 vi.mock("../tools/SpaceTool", () => ({ default: () => <div data-testid="space-tool" /> }));
@@ -468,6 +483,8 @@ describe("CommandStudio — mounted Work-surface routing", () => {
     mockCapabilities = defaultCapabilities();
     mockRuntime = undefined;
     capturedConversationOptions = null;
+    capturedSendValues.length = 0;
+    mockSendAccepted = true;
     toolMounts.image = 0;
     toolMounts.video = 0;
     // The dock persists open/tab/height in sessionStorage (intentional
@@ -878,26 +895,22 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       expect(codeBtn.className).toContain("glass-active");
     });
 
-    it("opening and closing Files (right rail tab) does not leave Builder", async () => {
+    it("opening Files routes to the Code workspace (Files' one home)", async () => {
       setUrl("tool=build");
-      const view = await renderCommandStudio();
+      await renderCommandStudio();
       expectBuilderSurfaceActive();
       const user = userEvent.setup();
-      // Files lives in the right rail now (mockup port, 2026-11-18;
-      // the dock's Files tab is retired and the LiTT panel is
-      // Chat-only in the Regular layout) — opening it must not change
-      // the active Builder surface or the canonical URL.
-      await user.click(screen.getByTestId("studio-rail-tab-files"));
-      expect(screen.getByTestId("studio-rail-pane-files")).toHaveAttribute("data-active", "true");
-      act(() => view.rerender(<CommandStudio />));
-      expectBuilderSurfaceActive();
-      expect(currentTool()).toBe("build");
-      // Switch the rail away to Activity — still on Builder.
-      await user.click(screen.getByTestId("studio-rail-tab-activity"));
-      expect(screen.getByTestId("studio-rail-pane-files")).toHaveAttribute("data-active", "false");
-      act(() => view.rerender(<CommandStudio />));
-      expectBuilderSurfaceActive();
-      expect(currentTool()).toBe("build");
+      // Rail consolidation (2026-11-25): the right rail is gone, so
+      // Files no longer opens beside the workspace — its ONLY home is
+      // the Code box, and the dock's Files LAUNCHER entry routes
+      // there. (The pre-consolidation contract — "opening Files does
+      // not leave Builder" — was a property of the rail Larry
+      // removed. The CodeWorkspace-internal landing is asserted in
+      // the preview-singleton suite, whose harness renders the real
+      // CodeWorkspace; this harness stubs dynamic chunks.)
+      await user.click(screen.getByTestId("studio-dock-toggle"));
+      await user.click(screen.getByTestId("dock-open-files"));
+      await waitFor(() => expect(currentTool()).toBe("code"));
     });
 
     it("project metadata refresh does not eject the Builder surface", async () => {
@@ -1236,7 +1249,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       await renderCommandStudio();
       // The old desktop Context Drawer is gone from the desktop topology;
       // Activity/Terminal/Inspector/Media live in the bottom dock;
-      // Files lives in the right rail (mockup port, 2026-11-18).
+      // Files lives in the Code box (rail consolidation, 2026-11-25).
       expect(screen.queryByTestId("context-drawer")).toBeNull();
     });
 
@@ -1248,19 +1261,25 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       expect(screen.getByTestId("dock-content-activity")).toBeTruthy();
     });
 
-    it("the right rail Files tab activates the Files pane; the dock has no Files tab", async () => {
+    it("no right rail; the dock offers a Files launcher into the Code box, never a Files tab", async () => {
       const { user } = await renderCommandStudio();
+      // Rail consolidation (2026-11-25): the permanent right rail is
+      // removed — the right side of Regular stays free.
+      expect(screen.queryByTestId("studio-right-rail")).toBeNull();
+      expect(screen.queryByTestId("studio-rail-tab-files")).toBeNull();
+      // The bottom dock (by Developer tools) offers launcher entries
+      // for Files / Checks / Approvals that OPEN their Code-box homes
+      // — they are not dock tabs (Files is not a dock tab, Larry
+      // 2026-11-13) and Files itself is never mounted twice.
       await user.click(screen.getByTestId("studio-dock-toggle"));
       expect(screen.queryByTestId("dock-tab-files")).toBeNull();
-      // Mockup port (2026-11-18): Files is the right rail's default
-      // tab in the Regular layout.
-      expect(screen.getByTestId("studio-rail-tab-files")).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByTestId("studio-rail-pane-files")).toHaveAttribute("data-active", "true");
-      await user.click(screen.getByTestId("studio-rail-tab-activity"));
-      expect(screen.getByTestId("studio-rail-pane-files")).toHaveAttribute("data-active", "false");
-      await user.click(screen.getByTestId("studio-rail-tab-files"));
-      expect(screen.getByTestId("studio-rail-tab-files")).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByTestId("studio-rail-pane-files")).toHaveAttribute("data-active", "true");
+      expect(screen.queryByTestId("dock-tab-checks")).toBeNull();
+      expect(screen.queryByTestId("dock-tab-approvals")).toBeNull();
+      expect(screen.getByTestId("dock-open-files")).toBeTruthy();
+      expect(screen.getByTestId("dock-open-checks")).toBeTruthy();
+      expect(screen.getByTestId("dock-open-approvals")).toBeTruthy();
+      await user.click(screen.getByTestId("dock-open-files"));
+      await waitFor(() => expect(currentTool()).toBe("code"));
     });
 
     it("Ctrl+Shift+A opens the dock on the Activity tab", async () => {
@@ -1538,15 +1557,11 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       expect(localStorage.getItem("littree:studio:litt-collapsed")).toBe("false");
     });
 
-    it("exactly one LiTTLiveActivity instance is rendered", async () => {
-      await renderCommandStudio();
-      // The Live activity component is always mounted in the LiTT panel
-      // (preserved across collapse); there must be exactly one instance.
-      // The Work tab in the ContextDrawer shows a lightweight summary
-      // (LiTTWorkSummary), NOT a second LiTTLiveActivity instance.
-      const liveActivities = screen.getAllByTestId("litt-live-activity");
-      expect(liveActivities.length).toBe(1);
-    });
+    // "exactly one LiTTLiveActivity instance is rendered" moved to
+    // CommandStudio.preview-singleton.test.tsx (rail consolidation,
+    // 2026-11-25): the feed's home is now the Code box's Run section,
+    // and this harness's dynamic-chunk stub never renders the real
+    // CodeWorkspace — the singleton suite's harness does.
 
     it("no obsolete side-panel localStorage keys are written on mount", async () => {
       localStorage.removeItem("littree:studio:side-panel");
@@ -1556,4 +1571,48 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       expect(localStorage.getItem("littree:studio:activity-rail-open")).toBeNull();
     });
   });
+
+  describe("Static View Publish auto-send (ACC-05 item 4)", () => {
+    it("a deploy request carrying autoSend SENDS the deploy prompt — a run starts, not a draft", async () => {
+      await renderCommandStudio();
+      // Exactly what StudioPreviewPanel's Publish button dispatches.
+      window.dispatchEvent(
+        new CustomEvent("studio:request-deploy", { detail: { target: "litt", autoSend: true } }),
+      );
+      await waitFor(() => {
+        expect(capturedSendValues).toContain("Deploy this project to production");
+      });
+    });
+
+    it("a busy-rejected autoSend falls back to drafting the deploy prompt in the composer", async () => {
+      // Another run is busy: conversation.send refuses the auto-send
+      // with { accepted: false }. The Publish click must not vanish —
+      // the deploy request stays drafted in the composer (the same
+      // fallback used when no sender is mounted) so the user can send
+      // it when the current run finishes.
+      mockSendAccepted = false;
+      await renderCommandStudio();
+      window.dispatchEvent(
+        new CustomEvent("studio:request-deploy", { detail: { target: "litt", autoSend: true } }),
+      );
+      await waitFor(() => {
+        expect(capturedSendValues).toContain("Deploy this project to production");
+      });
+      await waitFor(() => {
+        const input = screen.getByTestId("studio-command-input") as HTMLTextAreaElement;
+        expect(input.value).toBe("Deploy this project to production");
+      });
+    });
+
+    it("a deploy request WITHOUT autoSend still only drafts (ActionPanel semantics unchanged)", async () => {
+      await renderCommandStudio();
+      window.dispatchEvent(
+        new CustomEvent("studio:request-deploy", { detail: { target: "litt" } }),
+      );
+      // Give the event chain a beat to (not) send.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(capturedSendValues).not.toContain("Deploy this project to production");
+    });
+  });
 });
+

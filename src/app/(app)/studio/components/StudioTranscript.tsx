@@ -85,20 +85,50 @@ function deriveWorkLog(
       };
     }
 
-    // Only claim nothing happened when the diff actually says so. Without a
-    // diff we report the failure without asserting anything about the files.
-    // Only claim nothing happened when the diff actually says so. When the
-    // comparison could not be made we say that plainly rather than guessing.
-    if (change?.status === "unknown" || change === null) {
+    // The verification label is only truthful when file verification is
+    // actually what failed: either a workspace comparison was attempted
+    // and came back "unknown", or the run attempted a mutation and no
+    // evidence came back at all. A run that died before attempting any
+    // file work (a failed model call on a first build, say) settled with
+    // change === null too — blaming file verification for it sent the
+    // user (and the operator) hunting a verification bug that never
+    // happened (ACC-03 item 5). Those runs fall through to the plain
+    // failure labels below.
+    const attemptedMutation = execution?.toolCalls.some((call) => call.mutating) ?? false;
+    if (change?.status === "unknown" || (change === null && attemptedMutation)) {
       return {
         label: "Failed — could not verify whether files changed",
         color: "#ef4444",
       };
     }
+    // Count the steps that actually succeeded: this fallback never goes
+    // through verdict evaluation, and hardcoding 0 erased successful
+    // work — a run that read files fine and then failed elsewhere was
+    // recorded as "0 of N steps complete" (Greptile PR #1109). The
+    // transcript's own convention (workLogLabel) counts successes.
+    const completed = (execution?.toolCalls ?? []).filter((call) => call.success).length;
+    // ACC-05 item 1: when the run recorded WHY it failed, the label
+    // carries that reason — a bare "no work completed" sent the user
+    // (and the operator) hunting a cause the loop already knew
+    // (Acceptance Run 1 on 8935b2a9). The evidence-specific labels
+    // above (changed / could-not-verify) already name their cause and
+    // are not suffixed.
+    // ACC-06a item 3: with a reason present but NO tool-call evidence
+    // on this record, the label must not assert "no work completed" —
+    // the resumed-run record persists only the reason, and the reason
+    // itself may state that work landed (Acceptance Run 1 on
+    // 8cd7728c: the page WAS written while the label claimed no work
+    // completed, contradicting its own suffix). "Failed — no work
+    // completed" survives only when there is no reason and no
+    // attempted step: a run that died before any tool call.
+    const reason = execution?.failureReason?.trim();
+    const base = attempted > 0
+      ? `${completed} of ${attempted} steps complete — failed`
+      : reason
+        ? "Failed"
+        : "Failed — no work completed";
     return {
-      label: attempted > 0
-        ? `0 of ${attempted} steps complete — failed`
-        : "Failed — no work completed",
+      label: reason ? `${base} · ${reason}` : base,
       color: "#ef4444",
     };
   }
@@ -786,6 +816,24 @@ export default function StudioTranscript({
     ? completion.changes.added + completion.changes.modified + completion.changes.deleted + completion.changes.renamed
     : 0;
 
+  // Conversational lifecycle repair (2026-11-29), defense in depth: the
+  // completion card presents landed work only. Even if a caller sets a
+  // completion with no landed changes, no preview update, and no repair,
+  // the card must not render — a "Done · No files changed" card on a
+  // plain chat turn is the approval-fatigue defect this repair removes.
+  // Execution state is the authority, here as at the composer.
+  const completionIsChangeBearing = Boolean(
+    completion && (completedMutationCount > 0 || completion.previewUpdated || completion.repaired),
+  );
+  // Continue is a recovery action: it belongs to runs whose real terminal
+  // state is failed, paused at an approval gate, or still in flight —
+  // never to a cleanly completed turn.
+  const lastAssistantStatus = [...messages].reverse().find((m) => m.role === "assistant")?.status;
+  const runNeedsContinue =
+    lastAssistantStatus === "failed" ||
+    lastAssistantStatus === "awaiting_approval" ||
+    lastAssistantStatus === "streaming";
+
   return (
     <div
       ref={scrollRef}
@@ -819,10 +867,20 @@ export default function StudioTranscript({
             !typedMessageIds.has(message.id);
           // Collapsible only for settled assistant messages — never while
           // streaming or mid-typewriter, so live output is never clipped.
+          // ACC-05 item 5a: a FAILED message is never collapsible. Its
+          // displayed text is already the short failure summary, but
+          // the clip was judged on the RAW content length — a failed
+          // run that streamed a long narration before dying got a
+          // 320px-clipped bubble whose fade edge sat exactly where the
+          // persistent Retry and the work-log bar begin, partly
+          // covering the Retry (Acceptance Run 1 on 8935b2a9; the
+          // owner's rule is that controls stay fully in view at any
+          // scale).
           const isCollapsible =
             !isUser &&
             !isStreaming &&
             !isTypingTarget &&
+            !isFailed &&
             (message.content ?? "").length > 600;
           const longExpanded = expandedLongIds.has(key);
           const displayContent = isTypingTarget
@@ -1014,7 +1072,7 @@ export default function StudioTranscript({
                   <button
                     type="button"
                     onClick={() => onRegenerateAction(message.id)}
-                    className="inline-flex min-h-11 items-center gap-1.5 self-start rounded-lg border px-4 text-[12px] font-bold transition hover:opacity-80"
+                    className="mt-2 inline-flex min-h-11 shrink-0 items-center gap-1.5 self-start rounded-lg border px-4 text-[12px] font-bold transition hover:opacity-80"
                     style={{
                       borderColor: "color-mix(in srgb, var(--litt-primary) 45%, transparent)",
                       backgroundColor: "color-mix(in srgb, var(--litt-primary) 10%, transparent)",
@@ -1118,7 +1176,7 @@ export default function StudioTranscript({
             </div>
           </div>
         )}
-        {completion && !busy && (
+        {completion && completionIsChangeBearing && !busy && (
           <div
             className="mx-auto w-full max-w-[88%] rounded-xl border px-3 py-2.5"
             style={{ borderColor: "rgba(114,242,56,0.22)", backgroundColor: "rgba(114,242,56,0.05)" }}
@@ -1165,7 +1223,9 @@ export default function StudioTranscript({
                   Open Preview
                 </button>
               )}
-              <button type="button" onClick={onContinueCompletion} className="rounded-md px-2 py-1 text-[10px] font-bold" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}>Continue</button>
+              {runNeedsContinue && (
+                <button type="button" onClick={onContinueCompletion} className="rounded-md px-2 py-1 text-[10px] font-bold" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}>Continue</button>
+              )}
             </div>
           </div>
         )}

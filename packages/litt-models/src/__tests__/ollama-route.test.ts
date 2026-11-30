@@ -60,6 +60,48 @@ describe("resolveOllamaRouteCandidates — priority and shape", () => {
     assert.equal(candidates[2].endpoint, "http://pc.tailnet-name.ts.net:11434");
   });
 
+  it("OLLAMA_ROUTE_ORDER re-prioritises tiers (PC-first for phone->PC setups)", () => {
+    const candidates = resolveOllamaRouteCandidates(
+      envFromMap({
+        OLLAMA_LOCAL_URL: "127.0.0.1:11434",
+        OLLAMA_LAN_URL: "192.168.0.77:11434",
+        OLLAMA_TAILSCALE_URL: "pc.tailnet-name.ts.net:11434",
+        OLLAMA_ROUTE_ORDER: "tailscale,lan,local",
+      }),
+    );
+    assert.deepEqual(
+      candidates.map((c) => c.tier),
+      ["tailscale", "lan", "local"],
+    );
+  });
+
+  it("OLLAMA_ROUTE_ORDER appends unlisted tiers in canonical order", () => {
+    const candidates = resolveOllamaRouteCandidates(
+      envFromMap({
+        OLLAMA_LAN_URL: "192.168.0.77:11434",
+        OLLAMA_TAILSCALE_URL: "pc.tailnet-name.ts.net:11434",
+        OLLAMA_ROUTE_ORDER: "tailscale",
+      }),
+    );
+    assert.deepEqual(
+      candidates.map((c) => c.tier),
+      ["tailscale", "local", "lan"],
+    );
+  });
+
+  it("OLLAMA_ROUTE_ORDER ignores invalid tokens and dedupes", () => {
+    const candidates = resolveOllamaRouteCandidates(
+      envFromMap({
+        OLLAMA_LAN_URL: "192.168.0.77:11434",
+        OLLAMA_ROUTE_ORDER: "bogus,lan,lan,nonsense",
+      }),
+    );
+    assert.deepEqual(
+      candidates.map((c) => c.tier),
+      ["lan", "local"],
+    );
+  });
+
   it("falls back to legacy OLLAMA_HOST_PC for the LAN tier", () => {
     const candidates = resolveOllamaRouteCandidates(
       envFromMap({ OLLAMA_HOST_PC: "192.168.0.77:11434" }),
@@ -351,5 +393,240 @@ describe("probeOllamaRoute — timeout behavior", () => {
     const result = await probeOllamaRoute({ candidates, fetchImpl, timeoutMs: 50 });
     assert.equal(result.ok, false);
     assert.match(result.attempts[0].error ?? "", /abort/i);
+  });
+});
+
+describe("strict Ollama route order", () => {
+  it("excludes unlisted local fallback", () => {
+    const candidates = resolveOllamaRouteCandidates(
+      envFromMap({
+        OLLAMA_ROUTE_STRICT: "1",
+        OLLAMA_ROUTE_ORDER: "tailscale,lan",
+        OLLAMA_TAILSCALE_URL: "100.107.123.73:11434",
+        OLLAMA_LAN_URL: "192.168.0.112:11434",
+        OLLAMA_LOCAL_URL: "127.0.0.1:11434",
+      }),
+    );
+    assert.deepEqual(
+      candidates.map((c) => c.tier),
+      ["tailscale", "lan"],
+    );
+  });
+
+  it("fails closed when strict order is missing", () => {
+    assert.deepEqual(
+      resolveOllamaRouteCandidates(
+        envFromMap({ OLLAMA_ROUTE_STRICT: "1" }),
+      ),
+      [],
+    );
+  });
+
+  it("fails closed when strict order is invalid", () => {
+    assert.deepEqual(
+      resolveOllamaRouteCandidates(
+        envFromMap({
+          OLLAMA_ROUTE_STRICT: "1",
+          OLLAMA_ROUTE_ORDER: "invalid",
+        }),
+      ),
+      [],
+    );
+  });
+
+  it("preserves explicit standalone routing", () => {
+    const candidates = resolveOllamaRouteCandidates(
+      envFromMap({
+        OLLAMA_ROUTE_STRICT: "1",
+        OLLAMA_ROUTE_ORDER: "local",
+      }),
+    );
+    assert.deepEqual(
+      candidates.map((c) => c.tier),
+      ["local"],
+    );
+  });
+});
+
+
+describe("strict endpoint override enforcement", () => {
+  it("rejects overrides outside permitted routes", () => {
+    const candidates = resolveOllamaRouteCandidates(
+      envFromMap({
+        OLLAMA_ROUTE_STRICT: "1",
+        OLLAMA_ROUTE_ORDER: "tailscale,lan",
+        OLLAMA_TAILSCALE_URL: "100.107.123.73:11434",
+        LITT_OLLAMA_URL: "127.0.0.1:11434",
+      }),
+    );
+    assert.deepEqual(candidates, []);
+  });
+
+  it("preserves the actual tier for an allowed override", () => {
+    const candidates = resolveOllamaRouteCandidates(
+      envFromMap({
+        OLLAMA_ROUTE_STRICT: "1",
+        OLLAMA_ROUTE_ORDER: "tailscale,lan",
+        OLLAMA_TAILSCALE_URL: "100.107.123.73:11434",
+        LITT_OLLAMA_URL: "100.107.123.73:11434",
+      }),
+    );
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].tier, "tailscale");
+  });
+});
+
+
+describe("strict remote endpoint protection", () => {
+  it("rejects loopback disguised as a LAN endpoint", () => {
+    const candidates = resolveOllamaRouteCandidates(
+      envFromMap({
+        OLLAMA_ROUTE_STRICT: "1",
+        OLLAMA_ROUTE_ORDER: "tailscale,lan",
+        OLLAMA_LAN_URL: "127.0.0.1:11434",
+        OLLAMA_TAILSCALE_URL: "100.107.123.73:11434",
+      }),
+    );
+    assert.deepEqual(
+      candidates.map((c) => c.tier),
+      ["tailscale"],
+    );
+  });
+
+  it("rejects loopback disguised as Tailscale", () => {
+    assert.deepEqual(
+      resolveOllamaRouteCandidates(
+        envFromMap({
+          OLLAMA_ROUTE_STRICT: "1",
+          OLLAMA_ROUTE_ORDER: "tailscale",
+          OLLAMA_TAILSCALE_URL: "localhost:11434",
+        }),
+      ),
+      [],
+    );
+  });
+
+  it("rejects IPv6 loopback as a remote endpoint", () => {
+    assert.deepEqual(
+      resolveOllamaRouteCandidates(
+        envFromMap({
+          OLLAMA_ROUTE_STRICT: "1",
+          OLLAMA_ROUTE_ORDER: "lan",
+          OLLAMA_LAN_URL: "http://[::1]:11434",
+        }),
+      ),
+      [],
+    );
+  });
+
+  it("cannot inject an unauthorized candidate", async () => {
+    let calls = 0;
+
+    const result = await probeOllamaRoute({
+      getEnv: envFromMap({
+        OLLAMA_ROUTE_STRICT: "1",
+        OLLAMA_ROUTE_ORDER: "tailscale",
+      }),
+      candidates: [{
+        tier: "local",
+        label: "LOCAL OLLAMA",
+        endpoint: "http://localhost:11434",
+      }],
+      fetchImpl: (async () => {
+        calls++;
+        throw new Error("Unexpected network request");
+      }) as typeof fetch,
+    });
+
+    assert.equal(result.ok, false);
+    assert.equal(calls, 0);
+  });
+});
+
+
+describe("strict PC failover acceptance", () => {
+  const config = {
+    OLLAMA_ROUTE_STRICT: "1",
+    OLLAMA_ROUTE_ORDER: "tailscale,lan",
+    OLLAMA_TAILSCALE_URL: "100.107.123.73:11434",
+    OLLAMA_LAN_URL: "192.168.0.112:11434",
+    OLLAMA_LOCAL_URL: "127.0.0.1:11434",
+  };
+
+  it("fails offline without touching the local daemon", async () => {
+    const calls: string[] = [];
+
+    const result = await probeOllamaRoute({
+      getEnv: envFromMap(config),
+      fetchImpl: (async (input: string | URL) => {
+        calls.push(String(input));
+        throw new Error("PC unavailable");
+      }) as typeof fetch,
+    });
+
+    assert.equal(result.ok, false);
+    assert.deepEqual(calls, [
+      "http://100.107.123.73:11434/api/tags",
+      "http://192.168.0.112:11434/api/tags",
+    ]);
+  });
+
+  it("falls back to LAN without permitting redirects", async () => {
+    const calls: string[] = [];
+
+    const result = await probeOllamaRoute({
+      getEnv: envFromMap(config),
+      fetchImpl: (async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push(url);
+        assert.equal(init?.redirect, "error");
+
+        if (url.includes("100.107.123.73")) {
+          throw new Error("Tailscale unavailable");
+        }
+
+        return new Response(JSON.stringify({
+          models: [{ name: "litt-coder:8k" }],
+        }), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.tier, "lan");
+    assert.equal(calls.length, 2);
+  });
+});
+
+
+describe("strict private IPv4 routing", () => {
+  it("rejects public addresses and DNS aliases", () => {
+    const routes = resolveOllamaRouteCandidates(envFromMap({
+      OLLAMA_ROUTE_STRICT: "1",
+      OLLAMA_ROUTE_ORDER: "tailscale,lan",
+      OLLAMA_TAILSCALE_URL: "example.com:11434",
+      OLLAMA_LAN_URL: "8.8.8.8:11434",
+    }));
+    assert.deepEqual(routes, []);
+  });
+
+  it("does not inherit legacy LAN endpoints", () => {
+    const routes = resolveOllamaRouteCandidates(envFromMap({
+      OLLAMA_ROUTE_STRICT: "1",
+      OLLAMA_ROUTE_ORDER: "lan",
+      OLLAMA_HOST_PC: "192.168.0.112:11434",
+    }));
+    assert.deepEqual(routes, []);
+  });
+
+  it("accepts configured private PC routes", () => {
+    const routes = resolveOllamaRouteCandidates(envFromMap({
+      OLLAMA_ROUTE_STRICT: "1",
+      OLLAMA_ROUTE_ORDER: "tailscale,lan",
+      OLLAMA_TAILSCALE_URL: "100.107.123.73:11434",
+      OLLAMA_LAN_URL: "192.168.0.112:11434",
+    }));
+    assert.deepEqual(routes.map((route) => route.tier), [
+      "tailscale", "lan",
+    ]);
   });
 });

@@ -22,16 +22,33 @@ import { calculateLlmCost } from "@/lib/llm-cost-engine";
 import type { CheckpointInfo, WorkspaceTransport } from "./workspace-transport";
 import { ProgressEmitter, type ProgressEvent } from "./progress-events";
 import { PermissionEngine, type ExecutionMode, type ToolPermissionInfo } from "./permission-engine";
-import { callLLMWithTools, buildToolResultMessage, buildAssistantToolCallMessage, summarizeToolResult, AllRoutesFailedError, AgentBudgetExhaustedError, type ToolDefinition, type ToolCallRequest, type ToolCallResult, type LLMMessage, type RoutePlanSummary } from "./llm-tool-calling";
+import { buildScopeApprovalReason, buildScopeCoversTool, isBuildScopeTool } from "./build-scope";
+import { callLLMWithTools, buildToolResultMessage, buildAssistantToolCallMessage, summarizeToolResult, AllRoutesFailedError, AgentBudgetExhaustedError, sanitizeRouteAttempts, type ToolDefinition, type ToolCallRequest, type ToolCallResult, type LLMMessage, type RoutePlanSummary, type ModelTransitionRecord, type RouteAttemptFailure } from "./llm-tool-calling";
 // Re-exported so launch-flow can seed a continued loop's messages.
 export type { LLMMessage };
 import type { LLMCallMetadata } from "@/lib/evals/braintrust";
 import { runBuildFixLoop, type BuildFixLoopResult } from "./build-fix-loop";
-import { buildPatchRecoveryMessage, existingPageOverwriteError, validateApplyPatchInputs, validateFilesWriteInputs } from "./patch-validation";
+import { buildFilesWriteRecoveryMessage, buildPatchRecoveryMessage, existingPageOverwriteError, simulatePatchResult, validateApplyPatchInputs, validateFilesWriteInputs } from "./patch-validation";
 import { computeWorkspaceChange, workspaceChangeFromVolumeListing, workspaceChangeFromDirectReads } from "./workspace-change-producer";
 import { checkRequestedLiteral, requestedLiteralFailureMessage, requestedLiteralRepairPrompt } from "./requested-literal";
-import { checkTextContrast, textContrastFailureMessage, textContrastRepairPrompt, textContrastUnverifiableMessage, textContrastUnverifiableRepairPrompt } from "./text-contrast";
-import { DEPLOY_ONLY_PROMPT_NOTE, deployOnlyRefusalError, isBlockedInDeployOnlyRun, isDeployOnlyInstruction } from "./deploy-intent";
+import { checkInstructionLeakage, instructionLeakageFailureMessage } from "./instruction-leakage";
+import {
+  DESTRUCTIVE_GATE_STREAK_LIMIT,
+  assessDestructiveAction,
+  destructiveApprovalReason,
+  destructiveLoopError,
+  destructiveTargetFor,
+  isDestructiveTool,
+  trailingDestructiveStreak,
+  unidentifiedDestructiveTargetError,
+  type DestructiveActionAssessment,
+} from "./destructive-action";
+import { extractLocalAssetRefs } from "@/lib/deployments/user-deployment";
+import { checkTextContrast, textContrastFailureMessage, textContrastRepairPrompt, textContrastUnverifiableNote } from "./text-contrast";
+import { checkRenderedLayout, renderedLayoutFailureMessage, renderedLayoutRepairPrompt } from "./rendered-layout";
+import { checkSiteQuality, siteQualityFailureMessage } from "./site-quality";
+import { studioLog } from "@/lib/studio/logger";
+import { DEPLOY_ONLY_PROMPT_NOTE, DEPLOY_TOOL_IDS, NO_DEPLOY_PROMPT_NOTE, deployOnlyRefusalError, instructionRequestsDeploy, isBlockedInDeployOnlyRun, isDeployOnlyInstruction, isDeployTool, noDeployRefusalError } from "./deploy-intent";
 import { settleRunOutcome, type RunFailureContributor } from "./run-settlement";
 import type { WorkspaceChangeEvidence } from "@/lib/studio/completion-evidence";
 import { recordModelFailure } from "./provider-registry";
@@ -73,6 +90,9 @@ import {
   type QualityLoopSnapshot,
   formatQualityVerdictBlock,
   stripQualityStageMarkers,
+  stripWrittenFileDumps,
+  userAskedToSeeFileContents,
+  type WrittenFileContent,
 } from "./quality-loop-flow";
 import type { QualityTaskScope } from "./quality-loop";
 // LiTT Tool Orchestrator (fix/litt-tool-orchestrator): goal → capability
@@ -212,6 +232,14 @@ export interface AgentLoopConfig {
   /** Parent ActionRun owning this work; injected server-side. */
   actionRunId?: string;
   /**
+   * ACC-07 build scope (build-scope.ts): true when this run already
+   * holds the user's one-approval build authorization. The resume
+   * path sets it from the paused-run record; a fresh run starts
+   * unscoped, and its first gated build-scope call asks for the
+   * scope with the scope text on the card.
+   */
+  buildScopeApproved?: boolean;
+  /**
    * Item 5a — optional durable event sink for the Activity truth.
    * When set, every ProgressEvent emitted through this run's
    * `localProgress` is also offered to the hook. The loop invokes it in
@@ -312,6 +340,27 @@ export interface PendingApproval {
    * verification sees the full mutation history across the boundary.
    */
   priorToolCalls?: AgentToolCallLogEntry[];
+  /**
+   * ACC-07: approving THIS gate grants the run's build scope (the
+   * gated call is a build-scope tool and the run does not hold scope
+   * yet). The card's reason carries the scope text — what the
+   * approval authorizes is displayed before the user decides.
+   */
+  grantsBuildScope?: boolean;
+  /**
+   * ACC-07: the run already held build scope when it paused here
+   * (e.g. a deploy gate mid-build). Carried on the pause so the
+   * scope survives pauses for out-of-scope actions.
+   */
+  buildScopeApproved?: boolean;
+  /**
+   * P0 R6: the destructive-action card data for THIS gate, when the
+   * gated tool is destructive (destructive-action.ts) — exact target,
+   * dependencies, blocked status, consequences, recovery, actions.
+   * Persisted on the paused-run record so the client can render the
+   * founder's approval-card standard. Absent for every other gate.
+   */
+  destructiveAction?: DestructiveActionAssessment;
 }
 
 /**
@@ -334,6 +383,16 @@ export interface AgentToolCallLogEntry {
    * Absent when not checked or not checkable for this tool.
    */
   persisted?: boolean;
+  /**
+   * P0 F1: set when the loop refused this call BEFORE execution
+   * (unknown tool or failed input validation). The call never ran, so
+   * its failure is a steering event the model can correct — not an
+   * execution failure. The build-verification stamp consults this: a
+   * bounced call is not evidence that a build failed.
+   */
+  bounced?: boolean;
+  /** For a bounced entry: whether the refused tool is read-only. */
+  bouncedReadOnly?: boolean;
 }
 
 /**
@@ -366,6 +425,51 @@ export interface AgentLoopResult {
    */
   baselineCheckpoint?: { checkpointId: string; label: string; gitSha: string };
   /**
+   * P0 R1 (execution integrity): set when a pre-mutation workspace
+   * checkpoint was attempted for this run but creation FAILED (the
+   * transport recorded an error) and the run holds no checkpoint to
+   * resume or diff against. Carried visibly on the result — including
+   * the pause result, whose persisted record stores it — instead of
+   * being swallowed by `?? undefined`: a paused run carrying this is
+   * NOT safely resumable, and the approvals route refuses its resume
+   * explicitly. Absent when a checkpoint exists, when none was
+   * attempted, and for static (gitless) workspaces, where creation
+   * returns null WITHOUT an error ("not applicable", not "failed").
+   */
+  checkpointFailure?: string;
+  /**
+   * P0 R4 (execution integrity, audit D6): every model transition of
+   * the run — previous model, current model, fallback reason, and the
+   * sanitized provider failures behind the change (route failover and
+   * build-guard switches). Threaded into the persisted run result by
+   * the routes and mirrored as model_transition action events, so the
+   * run record explains its own provider history. Absent when the
+   * requested model served every step without a failed attempt.
+   */
+  modelTransitions?: ModelTransitionRecord[];
+  /**
+   * P0 R5 (execution integrity, audit D7): the run's ONE stable
+   * logical identity — the initial segment's metering run id (in
+   * production, the billing agent run id threaded through the
+   * metering context). Persisted on the paused-run record at a pause
+   * and threaded back into the resume, so every segment of a run
+   * shares one identity and one observability record. Additive
+   * correlation only: no existing id is renamed or retyped.
+   */
+  logicalRunId?: string;
+  /**
+   * P0 R8 (publishing integrity): the run's completed deployment —
+   * the deployment record's own outcome (id, URLs, status, URL
+   * verification, reuse) for the publish this run completed, or null
+   * when the run published nothing (or its deploy's recorded outcome
+   * was not verified-ready — see readDeploymentOutcome). Threaded
+   * into the persisted run result beside the R5 logical run ID, so
+   * the publishing operation correlates with its billing record on
+   * the one run record. Segment-local: the segment that performed
+   * the publish carries it.
+   */
+  deployment?: CompletedDeployment | null;
+  /**
    * Post-run checkpoint: created once the run's changes landed (workspace
    * status "changed"). Paired with `checkpoint` (the pre-run baseline) so
    * the Studio can Accept (keep this) or Revert (restore the baseline),
@@ -381,6 +485,18 @@ export interface AgentLoopResult {
   workspaceChange?: WorkspaceChangeEvidence;
   cancelled: boolean;
   cancelReason?: string;
+  /**
+   * Cancellation honesty: set when the run was cancelled while a
+   * MUTATING tool call was in flight and the execution layer had to
+   * abandon its await — the underlying work (a WorkspaceTransport call
+   * to the terminal service, which carries its own timeout) could not
+   * be confirmed stopped, so the run must not claim it stopped cleanly.
+   * The closing text carries the matching plain-language note whenever
+   * this is set. Absent when cancellation caught the run between calls
+   * or during read-only work — i.e. everything started is known to be
+   * finished, and "fully stopped" is the truth.
+   */
+  cleanupPending?: boolean;
   events: ProgressEvent[];
   /** Set when the loop ended because every model call failed (provider outage, billing, etc.) — sanitized, no secrets */
   modelFailed?: string;
@@ -405,6 +521,22 @@ export interface AgentLoopResult {
    * this before treating `modelFailed` as the run's verdict.
    */
   completedWithWarning?: string;
+  /**
+   * ACC-06a item 1: set when a completed run's page colors were
+   * runtime-decided (Tailwind browser compiler), so the contrast
+   * verifier could not statically judge them. The run PASSES; this
+   * note is appended to the closing text so the unverifiable scope
+   * is stated, never hidden. Never set on a failed run.
+   */
+  contrastNote?: string;
+  /**
+   * ACC-08: set when a completed run's automatic project checks
+   * could not run (or their results could not be saved). Larry's
+   * ruling (2026-11-25): the build still counts, but the fact is
+   * LOUD — this note is appended to the closing text so the missing
+   * verification is stated, never hidden. Never set on a failed run.
+   */
+  checksNote?: string;
   /**
    * Round 11: every failure observed during the run (failed tool calls,
    * unknown workspace verification, honest failure, model/route
@@ -456,6 +588,15 @@ interface ToolCallRecord {
   // leave success undefined — unknown, never a proven success.
   success?: boolean;
   mutating?: boolean;
+  /**
+   * P0 F1: the call was refused BEFORE execution (unknown tool or
+   * failed input validation) and fed back as a correctable tool
+   * result. Bounced records make repeated identical invalid calls
+   * visible to detectRepeatedCalls, but they are NOT executions: the
+   * gated-repeat breaker (which counts executions of gated mutations)
+   * skips them.
+   */
+  bounced?: boolean;
 }
 
 // Canonical JSON for hashing: object keys sorted recursively, so two
@@ -512,6 +653,9 @@ export function countGatedRepeatExecutions(
   let count = 0;
   for (let i = records.length - 1; i >= 0; i--) {
     const record = records[i];
+    // P0 F1: a bounced call never executed and never entered a gate —
+    // it neither counts as an execution nor resets the streak.
+    if (record.bounced) continue;
     if (record.toolId === toolId && record.inputsHash === inputsHash) {
       // A successful same-tool execution ends the streak: anything older
       // belongs to a request that already completed.
@@ -568,6 +712,83 @@ function detectRepeatedCalls(
   );
 
   return identical.length >= 3;
+}
+
+// ─── Same-tool streak breaker (coordination fix) ──────────────────
+// detectRepeatedCalls keys on IDENTICAL inputs, so it misses the
+// varying-arguments loop: the same tool called again and again with
+// different inputs, every call succeeding, and no project file ever
+// written (acceptance trace: image.stock x4 post-approval, all
+// success, zero file writes — only the build guard's zero-write
+// step count stopped that run, at step 6, and non-build runs have no
+// such guard). This counter extends the same breaker machinery with
+// the zero-write guard's own definition of progress: a successful
+// FILE-WRITING call (isFileWritingTool — the FILE_GENERATION set) is
+// the mutation that resets the streak. The streak is the trailing
+// run of consecutive successful calls to the same non-writing tool:
+// any other record — a different tool, a failed call, a file write —
+// ends it, so legitimate varied work that writes files can never
+// trip it, and a tool that writes files has a streak of 0 by
+// definition. Seeded records with an unknown outcome (success
+// undefined) end the streak too: unknown is not a proven success.
+// The bound mirrors detectRepeatedCalls: 3 proven successes are a
+// working set; the 4th consecutive call is answered with the bounded
+// corrective nudge, and the run cancels honestly once the nudge
+// budget (READ_LOOP_NUDGE_MAX, shared with the read-loop path) is
+// spent — never an unbounded loop, never a silent success.
+//
+// SCOPE — the streak is consulted only for the class no other
+// breaker governs, and only where the build guard is not the
+// designated stopper (the call sites enforce both):
+//   - read-only tools belong to the identical-call breaker above
+//     (its per-input design deliberately allows varied research —
+//     the rotating-signatures test pins that varied reads across
+//     files are legitimate, bounded per input with a shared nudge
+//     budget);
+//   - in a build-guarded run, write-less chains belong to the
+//     guard, whose response (switch models, then
+//     NO_BUILD_CAPABLE_MODEL) is stronger than a cancel and must
+//     not be pre-empted;
+//   - what remains — and what the acceptance trace showed — is a
+//     NON-read-only, non-file-writing tool (image.stock,
+//     image.generate) succeeding repeatedly with varying inputs in
+//     a run with no build guard: previously invisible to every
+//     breaker.
+export const SAME_TOOL_STREAK_LIMIT = 3;
+
+export function countSameToolNonWritingStreak(
+  records: ToolCallRecord[],
+  toolId: string,
+): number {
+  if (isFileWritingTool(toolId)) return 0;
+  let streak = 0;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
+    if (record.toolId !== toolId) return streak;
+    if (record.success !== true) return streak;
+    streak += 1;
+  }
+  return streak;
+}
+
+function buildSameToolStreakNudgeResult(toolCall: ToolCallRequest, streak: number): ToolCallResult {
+  return {
+    toolCallId: toolCall.toolCallId,
+    toolId: toolCall.toolId,
+    result: null,
+    success: false,
+    error:
+      `${toolCall.toolId} has already succeeded ${streak} times in a row with different inputs ` +
+      `and no file has been written — the results of those calls are in context and repeating ` +
+      `the call returns more of the same. Do NOT call ${toolCall.toolId} again until a ` +
+      `file-writing call has landed. Use what you already fetched to make the change now: ` +
+      `apply_patch with an exact verbatim search string from the content already in context, ` +
+      `or files.write with the complete new content.`,
+  };
+}
+
+export function sameToolStreakCancelReason(toolId: string, streak: number): string {
+  return `Repeated tool call detected: ${toolId} succeeded ${streak} times in a row with different inputs and no intervening file write`;
 }
 
 /**
@@ -685,6 +906,185 @@ export function seedToolCallRecordsFromHistory(
   return records;
 }
 
+/**
+ * Denied-write memory (Larry's pre-merge hardening requirements): a
+ * write the user DENIED at an approval gate in this run must not
+ * execute through any path — no re-escalation through the recovery
+ * marking, no alternate route in the deferred batch, no retry that
+ * re-asks for the same write. Identity is the tool plus a hash of
+ * its inputs with the loop's own recovery marking stripped: the
+ * escalation adds allowOverwrite to a write's inputs before it
+ * reaches the gate, and a model re-emitting the same write without
+ * that marking is still proposing the same write.
+ */
+export function deniedWriteKey(
+  toolId: string,
+  inputs: Record<string, unknown> | undefined,
+): string {
+  const normalized: Record<string, unknown> = { ...(inputs ?? {}) };
+  delete normalized.allowOverwrite;
+  return `${toolId}:${hashInputs(normalized)}`;
+}
+
+/**
+ * Seed the denied-write set for a resumed segment from (a) the
+ * resume decision itself — the segment was created BECAUSE the user
+ * rejected the frozen call — and (b) the run's history, where
+ * earlier segments' rejections survive as "Error: REJECTED: …" tool
+ * results paired with their calls by tool_call_id (the same pairing
+ * seedToolCallRecordsFromHistory uses).
+ */
+/** The denied calls themselves (shared by the exact-key and effect-key seeders). */
+export function collectDeniedCalls(
+  messages: LLMMessage[],
+  resume: { toolId: string; inputs: Record<string, unknown>; decision: string },
+): Array<{ toolId: string; inputs: Record<string, unknown> }> {
+  const calls: Array<{ toolId: string; inputs: Record<string, unknown> }> = [];
+  if (resume.decision === "rejected") {
+    calls.push({ toolId: resume.toolId, inputs: resume.inputs });
+  }
+  const wireNameToToolId = new Map<string, string>();
+  for (const tool of toolRegistry.listEnabled()) {
+    wireNameToToolId.set(tool.id.replace(/\./g, "_"), tool.id);
+  }
+  const callById = new Map<
+    string,
+    { toolId: string; inputs: Record<string, unknown> }
+  >();
+  for (const m of messages) {
+    if (m.role !== "assistant" || !m.tool_calls) continue;
+    for (const call of m.tool_calls) {
+      let inputs: Record<string, unknown> = {};
+      try {
+        inputs = JSON.parse(call.function.arguments || "{}");
+      } catch {
+        inputs = {};
+      }
+      callById.set(call.id, {
+        toolId: wireNameToToolId.get(call.function.name) ?? call.function.name,
+        inputs,
+      });
+    }
+  }
+  for (const m of messages) {
+    if (
+      m.role === "tool" &&
+      m.tool_call_id &&
+      (m.content ?? "").startsWith("Error: REJECTED:")
+    ) {
+      const call = callById.get(m.tool_call_id);
+      if (call) calls.push(call);
+    }
+  }
+  return calls;
+}
+
+export function seedDeniedWriteKeys(
+  messages: LLMMessage[],
+  resume: { toolId: string; inputs: Record<string, unknown>; decision: string },
+): Set<string> {
+  return new Set(
+    collectDeniedCalls(messages, resume).map((call) =>
+      deniedWriteKey(call.toolId, call.inputs),
+    ),
+  );
+}
+
+/**
+ * Effect identity for a write call (final merge gate, 2026-11-27):
+ * the target path plus a hash of the file content the call WOULD
+ * produce. The exact denied-write key is tool-scoped, so a model
+ * could re-propose the very change the user denied through a
+ * different write tool (deny a files.write of content X to path P,
+ * then apply_patch P into exactly X). Effect keys close that route
+ * across every write tool whose result is computable before
+ * execution: files.write / code.writeFile (the content itself),
+ * apply_patch / code.refactor (simulated against the current file),
+ * site.patch (the section edit applied in memory), and site.compose
+ * (the plan compiled by the same pure compiler the handler runs).
+ * Returns null when the effect cannot be determined — the exact-key
+ * memory still applies, and an indeterminate effect is never treated
+ * as a match. Deliberately narrow: a genuinely different edit to the
+ * same path produces a different effect and is NOT blocked.
+ */
+export async function deniedEffectKey(
+  toolId: string,
+  inputs: Record<string, unknown> | undefined,
+  transport: WorkspaceTransport,
+): Promise<string | null> {
+  if (!inputs) return null;
+  const rawPath = inputs.path;
+  const path =
+    typeof rawPath === "string" && rawPath.trim() ? rawPath.trim() : null;
+  try {
+    if (toolId === "files.write" || toolId === "code.writeFile") {
+      if (!path || typeof inputs.content !== "string") return null;
+      return `effect:${path}:${hashInputs({ content: inputs.content })}`;
+    }
+    if (toolId === "apply_patch" || toolId === "code.refactor") {
+      if (!path || !Array.isArray(inputs.patches)) return null;
+      const { content } = await transport.readFile(path);
+      const result = simulatePatchResult(
+        content,
+        inputs.patches as Array<{ search?: unknown; replace?: unknown }>,
+      );
+      return result === null
+        ? null
+        : `effect:${path}:${hashInputs({ content: result })}`;
+    }
+    if (toolId === "site.patch") {
+      const target = path ?? "index.html";
+      const section = inputs.section;
+      if (typeof section !== "string" || !section.trim()) return null;
+      const { content } = await transport.readFile(target);
+      const { applySectionEdit } = await import("./site-compose");
+      const fields = Object.fromEntries(
+        Object.entries(inputs).filter(
+          ([k]) =>
+            k !== "path" && k !== "projectId" && k !== "section" && k !== "allowOverwrite",
+        ),
+      );
+      const probe = applySectionEdit(content, section, fields);
+      return probe.ok && typeof probe.html === "string"
+        ? `effect:${target}:${hashInputs({ content: probe.html })}`
+        : null;
+    }
+    if (toolId === "site.compose") {
+      const target = path ?? "index.html";
+      const { validateSitePlan, composeSiteHtml } = await import("./site-compose");
+      const planInput =
+        inputs.plan !== undefined
+          ? inputs.plan
+          : Object.fromEntries(
+              Object.entries(inputs).filter(
+                ([k]) =>
+                  k !== "path" && k !== "projectId" && k !== "allowOverwrite" && k !== "pack",
+              ),
+            );
+      const v = validateSitePlan(planInput);
+      if (!v.ok || !v.plan) return null;
+      return `effect:${target}:${hashInputs({ content: composeSiteHtml(v.plan) })}`;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Seed the effect-key denied set for a resumed segment (see deniedEffectKey). */
+export async function seedDeniedEffectKeys(
+  messages: LLMMessage[],
+  resume: { toolId: string; inputs: Record<string, unknown>; decision: string },
+  transport: WorkspaceTransport,
+): Promise<Set<string>> {
+  const keys = new Set<string>();
+  for (const call of collectDeniedCalls(messages, resume)) {
+    const key = await deniedEffectKey(call.toolId, call.inputs, transport);
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
 // site.compose/site.patch generate and edit the canvas page artifact
 // (compiled to index.html on save) — they ARE the file-writing path for a
 // canvas-first build, even though they never touch files.write directly.
@@ -696,6 +1096,23 @@ export function isFileWritingTool(toolId: string): boolean { return FILE_GENERAT
 
 function hasLandedBuildWrite(calls: AgentToolCallLogEntry[]): boolean {
   return calls.some((call) => call.success && isFileWritingTool(call.toolId) && call.persisted !== false);
+}
+
+/**
+ * P0 F1 (production runs c2963c68 / 8efba402, 2026-11-27): true when
+ * the log HAS failure entries and every one of them is a read-only
+ * call the loop refused before execution (an input-validation
+ * bounce). A bounced call never ran — it is steering feedback, not
+ * build failure evidence. When a workspace write verifiably landed
+ * alongside only such bounces, the build-verification stamp must not
+ * settle the run failed on its diff channel alone: in both production
+ * runs the page file was written while the persisted diff evidence
+ * came back empty, and the stamp converted a correctable tool error
+ * into a failed build with no completion message.
+ */
+function onlyBouncedReadOnlyFailures(calls: AgentToolCallLogEntry[]): boolean {
+  const failed = calls.filter((call) => !call.success);
+  return failed.length > 0 && failed.every((call) => call.bounced === true && call.bouncedReadOnly === true);
 }
 
 function unverifiedBuildMessage(change: WorkspaceChangeEvidence | undefined): string | undefined {
@@ -773,6 +1190,27 @@ export function buildPatchRecoveryForceMessage(rejection: { path: string; error:
     `Rejection detail: ${rejection.error} ` +
     `Your last reply contained no tool call, so the requested edit is still not done and this run cannot finish yet. ` +
     `Recover now — do not answer in prose: either (1) emit a corrected apply_patch for ${path} whose search text is copied ` +
+    `verbatim from the current file content provided in the rejection feedback (a short search string that appears exactly ` +
+    `once), re-reading the file with files.read first if you need the exact bytes, or (2) use files.write to write the ` +
+    `complete corrected contents of ${path}.`
+  );
+}
+
+/**
+ * The files.write counterpart of buildPatchRecoveryForceMessage
+ * (P0 F2): the corrective step injected when a response that follows
+ * a files.write rejection contains no tool call. Same shape — the
+ * rejection detail plus the two recovery routes (a patch derived
+ * from the current file content the rejection feedback carried, or a
+ * corrected full write).
+ */
+export function buildWriteRecoveryForceMessage(rejection: { toolId: string; path: string; error: string }): string {
+  const path = rejection.path || "the requested file";
+  return (
+    `Your ${rejection.toolId} for ${path} was rejected before execution — no file was changed. ` +
+    `Rejection detail: ${rejection.error} ` +
+    `Your last reply contained no tool call, so the requested edit is still not done and this run cannot finish yet. ` +
+    `Recover now — do not answer in prose: either (1) emit apply_patch for ${path} whose search text is copied ` +
     `verbatim from the current file content provided in the rejection feedback (a short search string that appears exactly ` +
     `once), re-reading the file with files.read first if you need the exact bytes, or (2) use files.write to write the ` +
     `complete corrected contents of ${path}.`
@@ -1014,10 +1452,15 @@ const LOCAL_SITE_QUALITY_CONTRACT =
   "## Website quality contract\n" +
   "A NEW index.html MUST be a complete styled page, never a bare document:\n" +
   "- <style> block defining a design system: :root{--bg,--surface,--text,--muted,--accent,--radius:12px,--shadow},\n" +
-  "  a system font stack, body{margin:0} reset, and a max-width container.\n" +
+  "  a system font stack, body{margin:0} reset, and a WIDE max-width container (at least ~64rem, e.g. max-width:72rem)\n" +
+  "  centred with margin-inline:auto — never cap the whole page at phone width, and never use fixed pixel widths\n" +
+  "  on layout containers.\n" +
   "- Semantic structure: <header> with site name + <nav>, a hero <section> with headline, tagline and a call-to-action,\n" +
   "  at least 2 more content <section>s relevant to the request (e.g. menu/features/about), and a <footer>.\n" +
-  "- Layout: cards/items in a responsive grid (repeat(auto-fit,minmax(220px,1fr))), buttons/links with a :hover state.\n" +
+  "- Layout: cards/items in a responsive grid (repeat(auto-fit,minmax(220px,1fr))) that expands to 2-4 columns on\n" +
+  "  wide screens, buttons/links with a :hover state. Cards are laid out by the grid — never absolute positioning\n" +
+  "  or negative margins that can pull cards over each other — and the hero uses padding/min-height, never a\n" +
+  "  fixed height that truncates its heading.\n" +
   "- Real copy specific to the request — never lorem ipsum, never placeholder text like 'Add your text here'.\n" +
   "- If the request names a theme/brand, express it through the tokens (background, accent, typography).\n" +
   "A page missing the <style> block, the semantic sections, or real copy is incomplete — write it fully the first time.";
@@ -1060,6 +1503,95 @@ const LOCAL_SMALL_LANE_PROMPT =
   "- Emit only tool_call blocks — no prose, no explanations.\n" +
   "- Available: site.compose, site.patch, files.list, files.read, files.write, files.patch, apply_patch, files.delete, files.rename, files.mkdir, preview.start, preview.status.\n\n" +
   LOCAL_SITE_QUALITY_CONTRACT;
+
+// ── Topic packs (TOPIC-PACKS-SPEC-2026-11-19) ─────────────────────
+
+/**
+ * Topic packs are live only behind LITT_TOPIC_PACKS=1 (§4.6.1) — in
+ * production AND in the local lane alike. The flag is the single
+ * rollout/rollback switch for pack selection, briefs, and
+ * enforcement; site.compose tool AVAILABILITY is a separate switch
+ * (the registry's local-lane predicate), so the local lane's
+ * pack-free behavior is unchanged until the flag is set.
+ */
+export function topicPacksEnabled(): boolean {
+  return process.env.LITT_TOPIC_PACKS === "1";
+}
+
+export interface TopicPackRunContext {
+  pack: import("./topic-packs/types").TopicPack;
+  /** Next.js projects: brief + post-run checklist only (§4.6.4). */
+  checklistOnly: boolean;
+}
+
+/**
+ * Production prompt parity (§4.6.2): the local lane's prompt teaches
+ * site.compose inline; cloud models get the equivalent instruction
+ * here, so new-site generation behaves the same in both lanes.
+ */
+const TOPIC_PACK_COMPOSE_PROMPT =
+  "## Building a new site page with site.compose\n" +
+  "For a NEW website page, prefer ONE site.compose call over hand-writing HTML: " +
+  "give it the site title, a theme, a hero (heading, subheading, call to action, image keywords) " +
+  "and the full ordered section list with real copy — never lorem ipsum or placeholder text. " +
+  "Photos are placed from the plan's image keywords automatically; do not call image tools for a composed page. " +
+  "If site.compose returns a validation error, fix the plan and emit it again corrected. " +
+  "site.compose replaces the whole page — use it for new pages or an explicit full redesign only; " +
+  "edits to an existing page go through files.read + apply_patch, or site.patch for a whole-section change.";
+
+/**
+ * Resolve the run's topic pack, inject its brief into the system
+ * prompt, and persist a fresh selection on the project record
+ * (§4.2.4, §4.3.1). Selection order: deterministic scoring of the
+ * user's message; then the pack already stored on the project.
+ * Everything is best-effort — a storage or registry failure degrades
+ * to "no pack" and never blocks a run.
+ */
+async function applyTopicPackContext(
+  cfg: AgentLoopConfig,
+  userMessage: string,
+  transport: WorkspaceTransport,
+): Promise<TopicPackRunContext | null> {
+  if (!topicPacksEnabled()) return null;
+  try {
+    const { selectTopicPack, getPack, buildPackBrief } = await import("./topic-packs");
+    let pack = selectTopicPack(userMessage)?.pack;
+    let project: import("@/lib/projects/types").CanonicalProject | null = null;
+    try {
+      const { getProject } = await import("@/lib/projects/project-repository");
+      project = await getProject(transport.projectId, transport.userId);
+    } catch {
+      project = null;
+    }
+    if (!pack && project?.topicPackId) {
+      pack = getPack(project.topicPackId);
+    }
+    if (!pack) return null;
+
+    const checklistOnly = !!project?.framework && /next/i.test(project.framework);
+    cfg.systemPrompt += "\n\n" + buildPackBrief(pack);
+    if (!isLocalSmallLane()) {
+      cfg.systemPrompt += "\n\n" + TOPIC_PACK_COMPOSE_PROMPT;
+    }
+    if (checklistOnly) {
+      cfg.systemPrompt +=
+        "\n\nThis project is a Next.js app: the pack above is a CONTENT CHECKLIST, not a compose plan. " +
+        "Build with the project's normal tools and cover every required section, block, image rule, and copy rule from the brief in the generated pages.";
+    }
+    if (project && project.topicPackId !== pack.id) {
+      try {
+        const { updateProjectTopicPack } = await import("@/lib/projects/project-repository");
+        await updateProjectTopicPack(transport.projectId, transport.userId, pack.id);
+      } catch {
+        // Best-effort persistence — the run proceeds with the pack
+        // either way; only later runs lose the memory.
+      }
+    }
+    return { pack, checklistOnly };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Narrow the offered tools to LOCAL_BUILD_TOOL_IDS when:
@@ -1123,6 +1655,21 @@ function toToolDefinition(tool: LiTTToolDefinition): ToolDefinition {
  * server-authenticated config and passed DOWN through ToolRegistry.
  * The ActionRun identity is never a model-visible tool input.
  */
+/**
+ * P0 R1: interpret a checkpoint-creation attempt. A null result is a
+ * FAILURE only when the transport recorded an error on
+ * lastCheckpointError — static (gitless) workspaces return null with
+ * no error by design ("not applicable"), and a successful creation
+ * clears it. Returns the failure to record on the run, or undefined.
+ */
+function checkpointAttemptFailure(
+  created: { checkpointId: string } | null | undefined,
+  transport: { lastCheckpointError?: string | null },
+): string | undefined {
+  if (created) return undefined;
+  return transport.lastCheckpointError ?? undefined;
+}
+
 function actionContextFrom(cfg: {
   actionContext?: ActionExecutionContext;
   actionRunId?: string;
@@ -1195,6 +1742,61 @@ async function pauseReasonFor(
   }
 }
 
+/**
+ * P0 R6 — destructive-action gate preparation, shared by all three
+ * approval-gate sites (initial loop, deferred batch, resume loop) so
+ * the safety rules cannot drift between them. For a non-destructive
+ * tool this returns an empty outcome and the gate proceeds exactly as
+ * before. For a destructive tool (files.delete) it decides, in order:
+ *
+ *   1. Unidentified target → `refusalError`: NO approval is created.
+ *      The caller feeds the refusal back to the model and ledgers it
+ *      as a failed mutating call, so an identical blind repeat counts
+ *      toward the gated-repeat breaker (§6.1) as well.
+ *   2. The run's destructive streak is already at the limit →
+ *      `loopError`: the run ends honestly instead of asking again
+ *      (the four-delete loop from the 2026-11-26 acceptance run).
+ *   3. Otherwise → the structured card `assessment` (target,
+ *      dependencies, blocked status, consequences, recovery,
+ *      actions) and the founder-standard `reason` text for the card.
+ */
+interface DestructiveGateOutcome {
+  assessment?: DestructiveActionAssessment;
+  reason?: string;
+  refusalError?: string;
+  loopError?: string;
+}
+
+async function prepareDestructiveGate(opts: {
+  toolId: string;
+  inputs: Record<string, unknown>;
+  fallbackReason: string;
+  transport: WorkspaceTransport;
+  recoveryAvailable: boolean;
+  toolCallLog: ReadonlyArray<{ toolId: string; success: boolean; mutating: boolean }>;
+}): Promise<DestructiveGateOutcome> {
+  if (!isDestructiveTool(opts.toolId)) return {};
+  if (!destructiveTargetFor(opts.toolId, opts.inputs)) {
+    return { refusalError: unidentifiedDestructiveTargetError(opts.toolId) };
+  }
+  const streak = trailingDestructiveStreak(opts.toolCallLog);
+  if (streak >= DESTRUCTIVE_GATE_STREAK_LIMIT) {
+    return { loopError: destructiveLoopError(opts.toolId, streak) };
+  }
+  const assessment = await assessDestructiveAction({
+    toolId: opts.toolId,
+    inputs: opts.inputs,
+    reason: opts.fallbackReason,
+    transport: opts.transport,
+    recoveryAvailable: opts.recoveryAvailable,
+    gateStreak: streak + 1,
+  });
+  // The target was verified non-null above; a null assessment here is
+  // defensive only — refuse rather than create an unassessed approval.
+  if (!assessment) return { refusalError: unidentifiedDestructiveTargetError(opts.toolId) };
+  return { assessment, reason: destructiveApprovalReason(assessment, opts.fallbackReason) };
+}
+
 // ─── Quality loop hooks ───────────────────────────────────────────
 
 /**
@@ -1221,6 +1823,182 @@ function successfulMutationPaths(
         .flatMap((c) => c.paths ?? []),
     ),
   ];
+}
+
+/**
+ * ACC-07 Item 2 — automatic project checks at build completion.
+ *
+ * When a run lands successful mutations in a project workspace, all
+ * seven project checks (Build, TypeScript, Lint, Test, Security,
+ * Accessibility, Performance) run before the run may settle: their
+ * results are emitted as build_result events (the Jobs tab's Checks
+ * section reads these live, with the persisted set as its durable
+ * fallback), persisted to project_check_runs (the Checks panel reads
+ * the latest persisted set), and any FAILED check settles the run
+ * honestly failed with a plain-language reason — a run never reports
+ * successful completion while its checks failed.
+ *
+ * ACC-08 Defect 1 — never silent again. Acceptance Run 1 on ba16d435
+ * settled as a clean success with all seven checks at "Not run"
+ * because this function's bare `catch { return {} }` swallowed
+ * whatever threw inside the checks and left no trace anywhere. Now
+ * every exit path is logged with studioLog, and the cannot-run paths
+ * follow Larry's ruling (2026-11-25): the build still counts, but
+ * the checks' absence is persisted as an "unavailable" set (so the
+ * panel and Jobs show Unavailable with the reason, never a bare
+ * "Not run") and announced in a loud note on the run's closing text.
+ * The unavailable set is NOT streamed as build_result events: that
+ * channel's only states are passed/failed, and labelling a check
+ * that never ran as "failed" would be its own untruth — the status
+ * event, the persisted set, and the closing note carry the fact.
+ *
+ * ACC-09 — persistence itself was broken (project_check_runs.user_id
+ * was uuid; every identity here is a Clerk ID string, so every save
+ * and read-back failed with 22P02 — see project-checks.ts) and the
+ * not-saved note could still mislead: it claimed the results were in
+ * the Jobs tab (Jobs' durable source is the same persisted set, so
+ * it was empty too). Now notes only claim what was actually
+ * persisted. The no-context skip stays note-free by design: a run
+ * without project context is not a project build — it has no Checks
+ * panel and nothing to persist against — so the skip is only logged.
+ */
+async function runCompletionChecks(opts: {
+  cfg: AgentLoopConfig;
+  localProgress: ProgressEmitter;
+  loop: "initial" | "resume";
+}): Promise<{ failureMessage?: string; note?: string }> {
+  const ctx = actionContextFrom(opts.cfg);
+  const projectId = ctx?.projectId ?? opts.cfg.qualityLoop?.projectId;
+  const userId = ctx?.userId ?? opts.cfg.userId ?? opts.cfg.qualityLoop?.userId;
+  const conversationId = ctx?.conversationId ?? opts.cfg.conversationId ?? null;
+  if (!projectId || !userId) {
+    studioLog(`agent-loop:completion_checks_skipped:${opts.loop}`, { errorClass: "no_project_context" });
+    // No project context: this run is not a project build, so there
+    // is no Checks panel or Jobs tab for it and nothing to persist
+    // against. The skip stays logged (ACC-08 observability) but
+    // carries no closing note — the loud-note rule covers project
+    // builds whose checks could not run or could not be saved.
+    // The module import stays BELOW this guard: loading the checks
+    // stack (Supabase clients and all) is wasted work — and a real
+    // async boundary — for runs that can never use it.
+    return {};
+  }
+  let checksModule: typeof import("@/lib/projects/project-checks");
+  try {
+    checksModule = await import("@/lib/projects/project-checks");
+  } catch (error) {
+    studioLog(`agent-loop:completion_checks_threw:${opts.loop}`, {
+      ...(projectId ? { projectId } : {}),
+      errorClass: error instanceof Error ? `${error.name} (import)` : "unknown (import)",
+    });
+    return {
+      note:
+        "IMPORTANT — the automatic checks did NOT run for this build: the checks module " +
+        "could not be loaded. Nothing verified the finished site, so treat this build as unchecked.",
+    };
+  }
+  const {
+    runAllProjectChecks,
+    saveProjectCheckRun,
+    completionChecksFailureMessage,
+    completionChecksUnavailableNote,
+    completionChecksUnavailableNotSavedNote,
+    completionChecksNotSavedNote,
+    completionChecksNotConfiguredNote,
+    completionChecksPartiallyNotConfiguredNote,
+    unavailableCheckSet,
+    unavailableCheckSetFromError,
+    ProjectChecksUnavailableError,
+  } = checksModule;
+  try {
+    const outcome = await runAllProjectChecks({ projectId, userId });
+    for (const check of outcome.checks) {
+      opts.localProgress.emit({
+        type: "build_result",
+        check: check.label,
+        passed: check.status === "passed",
+        ...(check.status === "failed" ? { errorCount: 1 } : {}),
+      });
+    }
+    const persisted = await saveProjectCheckRun({
+      projectId,
+      userId,
+      conversationId,
+      checks: outcome.checks,
+      summary: outcome.summary,
+    });
+    if (!persisted) {
+      studioLog(`agent-loop:completion_checks_persist_failed:${opts.loop}`, { projectId });
+      return { note: completionChecksNotSavedNote() };
+    }
+    studioLog(`agent-loop:completion_checks_completed:${opts.loop}`, {
+      projectId,
+      latencyMs: outcome.totalDurationMs,
+      errorClass: `passed=${outcome.summary.passed} failed=${outcome.summary.failed}`,
+    });
+    const failed = outcome.checks.filter((c) => c.status === "failed");
+    if (failed.length > 0) {
+      return { failureMessage: completionChecksFailureMessage(failed) };
+    }
+    // ACC-10 Defect 1: a persisted set where nothing actually ran —
+    // every check "not configured" (a script-less project) — used to
+    // fall through to a silent clean return, so the closing message
+    // said nothing about checks and the build read as verified
+    // (Acceptance Run 1 on 4adcdd4c). Under Larry's ACC-08 ruling the
+    // build still counts, but the absence of verification is LOUD.
+    // The partial case (some passed, some not configured) names the
+    // checks that did not run.
+    const notConfigured = outcome.checks.filter((c) => c.status === "not_configured");
+    if (notConfigured.length > 0 && notConfigured.length === outcome.checks.length) {
+      studioLog(`agent-loop:completion_checks_not_configured:${opts.loop}`, { projectId });
+      return { note: completionChecksNotConfiguredNote() };
+    }
+    if (notConfigured.length > 0 && outcome.summary.passed > 0) {
+      studioLog(`agent-loop:completion_checks_partially_not_configured:${opts.loop}`, { projectId });
+      return { note: completionChecksPartiallyNotConfiguredNote(notConfigured) };
+    }
+    return {};
+  } catch (error) {
+    const isUnavailable = error instanceof ProjectChecksUnavailableError;
+    const reason = error instanceof Error ? error.message : "the checks stopped before they could run";
+    studioLog(
+      isUnavailable
+        ? `agent-loop:completion_checks_unavailable:${opts.loop}`
+        : `agent-loop:completion_checks_threw:${opts.loop}`,
+      {
+        projectId,
+        errorClass: error instanceof Error ? `${error.name}: ${reason}` : "unknown",
+      },
+    );
+    const set = isUnavailable ? unavailableCheckSetFromError(error) : unavailableCheckSet(reason);
+    const persisted = await saveProjectCheckRun({
+      projectId,
+      userId,
+      conversationId,
+      checks: set.checks,
+      summary: set.summary,
+    }).catch(() => false);
+    if (!persisted) {
+      studioLog(`agent-loop:completion_checks_persist_failed:${opts.loop}`, {
+        projectId,
+        errorClass: "unavailable_set",
+      });
+    }
+    opts.localProgress.emit({
+      type: "status",
+      summary: `The automatic checks could not run for this build: ${reason}`,
+    });
+    // ACC-09 — truthfulness: the plain unavailable note states the
+    // Checks panel shows the checks as unavailable, which is only
+    // true when the unavailable set was actually persisted. When
+    // the fallback save also failed, the panel shows "Not run" and
+    // the note must say that instead.
+    return {
+      note: persisted
+        ? completionChecksUnavailableNote(reason)
+        : completionChecksUnavailableNotSavedNote(reason),
+    };
+  }
 }
 
 /**
@@ -1757,24 +2535,50 @@ async function maybeEnrichStaticSiteVisuals(
     const { enrichStaticSiteVisuals } = await import("@/lib/site-enrich/enrich");
     const report = await enrichStaticSiteVisuals(transport, {
       topicKeywords: qualitySession?.userRequest,
+      // Media Tranche 1: materialized images register as project assets.
+      projectId: transport.projectId,
+      userId: transport.userId,
+      workspaceId: transport.workspaceId,
     });
     // Feed the audit's surviving placeholder refs into the quality
     // loop: while any remain, the run cannot earn a clean pass — the
     // enrichment report alone never reached the gate before, so a page
     // shipping placeholder imagery still completed "successfully"
     // (production defect 2026-11-11).
+    // P0 R3: the audit's BROKEN refs (local assets the page references
+    // that do not exist — enrichment has already attempted its bounded
+    // repair by this point, so these are the survivors) feed the gate
+    // too. Before R3 they were computed and dropped, and the first
+    // existence check a missing file ever met was the deploy
+    // validator at publish (audit D3).
     if (qualitySession) {
-      noteStaticVisualAudit(qualitySession, report.unresolvedPlaceholders);
+      noteStaticVisualAudit(
+        qualitySession,
+        report.unresolvedPlaceholders,
+        report.audit?.brokenRefs ?? [],
+      );
     }
-    if (report.imagesResolved > 0 || report.imagesFailed > 0 || report.filesChanged.length > 0) {
+    if (
+      report.imagesResolved > 0 ||
+      report.imagesFailed > 0 ||
+      report.filesChanged.length > 0 ||
+      report.registrationFailures.length > 0
+    ) {
       localProgress.emit({
         type: "status",
         summary:
           `Visual enrichment: ${report.imagesResolved} image(s) resolved` +
           (report.imagesFailed > 0 ? `, ${report.imagesFailed} unavailable` : "") +
+          (report.assetsRegistered > 0 ? `, ${report.assetsRegistered} registered in Media` : "") +
+          (report.registrationFailures.length > 0
+            ? `, asset registration failed: ${report.registrationFailures.join("; ")}`
+            : "") +
           (report.placeholdersUsed > 0 ? `, ${report.placeholdersUsed} placeholder fallback(s)` : "") +
           (report.unresolvedPlaceholders.length > 0
             ? `, ${report.unresolvedPlaceholders.length} unresolved placeholder(s): ${report.unresolvedPlaceholders.join(", ")}`
+            : "") +
+          ((report.audit?.brokenRefs.length ?? 0) > 0
+            ? `, ${report.audit!.brokenRefs.length} broken asset reference(s) still missing: ${report.audit!.brokenRefs.join(", ")}`
             : "") +
           ` (${report.providersUsed.join(", ") || "no providers"}` +
           (report.providersFailed.length > 0 ? `; failed: ${report.providersFailed.join(", ")}` : "") +
@@ -1785,6 +2589,174 @@ async function maybeEnrichStaticSiteVisuals(
     // Enrichment is additive — it must never break the run.
     console.warn("[enrich] maybeEnrichStaticSiteVisuals failed:", err instanceof Error ? err.message : err);
   }
+}
+
+/**
+ * P0 R3 — build-completion asset verification (audit D3/D4).
+ *
+ * The per-mutation enrichment pass only runs after a successful
+ * HTML-touching mutation, so whole classes of runs never met any
+ * asset-existence check before publish: deploy-only runs ("Publish
+ * the site."), runs whose last mutation touched no HTML, and refs in
+ * files enrichment does not repair. This tail check closes that gap
+ * with the ONE existing audit (auditStaticSiteHtml — no second audit
+ * system): every HTML file in the workspace (root and nested, the
+ * same depth the enrichment pass collects) is audited against the
+ * workspace file set, the result is noted into the quality session
+ * (so the verdict sees it), and the surviving broken references are
+ * returned for the settlement condition — a build that references
+ * missing local assets cannot settle as success.
+ *
+ * Enrichment has already attempted its bounded repair by the time
+ * this runs (it executes inside the loop, per mutation), so refs
+ * returned here are repair survivors, not first sightings.
+ * Never throws: a verification failure degrades to "no evidence"
+ * rather than breaking the run.
+ *
+ * P0 R8 extends the scan with the deploy validator's own reference
+ * extractor over HTML and CSS files, so script/stylesheet/srcset/
+ * poster references and standalone-CSS references are verified at
+ * completion too — R3's boundary (those classes relied on the deploy
+ * validator alone) is closed in the same settlement channel.
+ */
+async function verifyStaticSiteAssetReferences(
+  transport: WorkspaceTransport,
+  qualitySession: QualityLoopSession | null,
+  isStaticWorkspace: boolean | undefined,
+  attributeToRun: boolean,
+): Promise<string[]> {
+  if (!isStaticWorkspace) return [];
+  // P0 truthfulness (staging J2, 2026-11-28): the audit scans whatever
+  // HTML/CSS exists in the workspace at finale time — including files
+  // that predate the run (a fresh project ships a starter page). Its
+  // findings may only be attributed to THIS run when the run actually
+  // produced or shipped content: a landed build write, or a deploy
+  // attempt (deploy-only runs ship the pre-existing page, so the audit
+  // is theirs). A run that wrote and shipped nothing — e.g. one that
+  // died on model unavailability after two reads — must not carry the
+  // starter page's defects in its verdict.
+  if (!attributeToRun) return [];
+  try {
+    const { auditStaticSiteHtml, resolveRefAgainstDir } = await import("@/lib/site-enrich/audit");
+    const fileSet = new Set<string>();
+    const htmlFiles: string[] = [];
+    const cssFiles: string[] = [];
+    const collect = async (dir: string, prefix: string, depth: number): Promise<void> => {
+      if (depth > 3) return;
+      const res = await transport.listFiles(dir).catch(() => null);
+      for (const e of res?.entries ?? []) {
+        const p = prefix ? `${prefix}/${e.name}` : e.name;
+        if (e.type === "file") {
+          fileSet.add(p);
+          if (/\.html?$/i.test(e.name)) htmlFiles.push(p);
+          else if (/\.css$/i.test(e.name)) cssFiles.push(p);
+        } else if (e.type === "directory" || e.type === "folder") {
+          // Workspace transports disagree on the directory label —
+          // the terminal server's /ws-files emits "folder" (same
+          // divergence deploy-service.ts already handles). Accepting
+          // only "directory" silently skipped EVERY subdirectory, so
+          // all nested assets were condemned as missing (staging
+          // acceptance 2026-11-28: two golden runs failed settlement
+          // on assets that existed and shipped in the deployment).
+          await collect(p, p, depth + 1);
+        }
+      }
+    };
+    await collect("", "", 0);
+    if (htmlFiles.length === 0) return [];
+    const broken = new Set<string>();
+    const placeholders = new Set<string>();
+    for (const file of htmlFiles) {
+      const read = await transport.readFile(file).catch(() => null);
+      if (!read?.content) continue;
+      const audit = auditStaticSiteHtml(read.content, fileSet);
+      // Judge each broken ref the way it will actually be served:
+      // resolved against the referencing page's directory (the deploy
+      // validator's semantics), so a nested page's "../assets/…"
+      // reference to a real file is not condemned. The reported
+      // missing path is the resolved workspace path — the file that
+      // must exist for the page to work.
+      const dir = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+      for (const r of audit.brokenRefs) {
+        const resolved = resolveRefAgainstDir(r, dir);
+        if (fileSet.has(resolved) || fileSet.has(`public/${resolved}`)) continue;
+        broken.add(resolved);
+      }
+      for (const r of audit.placeholderRefs) placeholders.add(r);
+    }
+    // P0 R8 — close R3's stated boundary: the audit above extracts
+    // image and CSS-url references only, so a missing SCRIPT or
+    // STYLESHEET (or srcset/poster target, or an asset referenced
+    // from a standalone CSS file) survived completion and was caught
+    // only by the deploy validator at publish time. The SAME
+    // extractor the validator uses (extractLocalAssetRefs — no
+    // second audit system) now scans every HTML and CSS file here,
+    // at build completion; its refs come back already resolved
+    // against the referencing file's directory, and missing ones
+    // fold into the same settlement channel. The deploy validator
+    // stays as the last line; completion is now the first.
+    for (const file of [...htmlFiles, ...cssFiles]) {
+      const read = await transport.readFile(file).catch(() => null);
+      if (!read?.content) continue;
+      const dir = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+      for (const ref of extractLocalAssetRefs(read.content, dir)) {
+        if (fileSet.has(ref) || fileSet.has(`public/${ref}`)) continue;
+        broken.add(ref);
+      }
+    }
+    if (qualitySession) {
+      noteStaticVisualAudit(qualitySession, [...placeholders], [...broken]);
+    }
+    return [...broken];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * P0 R4: record one model transition on the run — appended to the
+ * run's transition list (carried on the result into the persisted run
+ * record) and emitted as a model_transition progress event, which the
+ * persistence layer stores as an action event (unlike the
+ * model_routing stream noise). The record is the run's provider
+ * history: previous model, current model, and the reason it changed.
+ */
+function recordModelTransition(
+  transitions: ModelTransitionRecord[],
+  progress: ProgressEmitter,
+  record: ModelTransitionRecord,
+): void {
+  transitions.push(record);
+  progress.emit({ type: "model_transition", ...record });
+}
+
+/**
+ * P0 R4: build a transition record from a step's route attempts. The
+ * reason is the attempts' failure classes (the structured cause —
+ * rate_limited, timeout, server_error…), or "route_fallback" when the
+ * router served a different model than requested without a recorded
+ * attempt failure. Raw upstream failure messages are never carried:
+ * sanitizeRouteAttempts keeps provider/model/class/status only.
+ */
+function transitionFromAttempts(
+  requestedModel: string | undefined,
+  servedModel: string,
+  servedProvider: string,
+  attempts: readonly RouteAttemptFailure[],
+  step: number,
+): ModelTransitionRecord {
+  const failover = sanitizeRouteAttempts(attempts);
+  return {
+    from: requestedModel ?? "unknown",
+    to: servedModel,
+    provider: servedProvider,
+    reason:
+      failover.length > 0
+        ? [...new Set(failover.map((f) => f.class))].join(", ")
+        : "route_fallback",
+    ...(failover.length > 0 ? { failover } : {}),
+    step,
+  };
 }
 
 /**
@@ -1829,6 +2801,7 @@ async function maybeInspectBeforeFinal(
       });
       llmMessages.push({
         role: "user",
+        origin: "internal",
         content: buildMissingStageDeclarationPrompt(missingDecl),
       });
       return true;
@@ -1859,6 +2832,7 @@ async function maybeInspectBeforeFinal(
       });
       llmMessages.push({
         role: "user",
+        origin: "internal",
         content: buildRedesignPrompt(inspection, qualitySession.state.designPasses),
       });
       return true;
@@ -1911,6 +2885,515 @@ async function finalizeQualityGatedRun(
 }
 
 // ─── Agent Loop ───────────────────────────────────────────────────
+
+/**
+ * Record a tool call the loop refused to execute — unknown tool or failed
+ * input validation. These calls previously vanished: no progress event, no
+ * toolCallLog entry, so post-mortems could not see what the model tried
+ * (staging run da4307a2: two consecutive rejected batches were invisible
+ * and only the zero-write guard's symptom survived). Emit a failed
+ * tool_result (persists as tool.failed) and log the rejection so the run's
+ * evidence shows the attempt and the reason.
+ */
+function recordRejectedToolCall(
+  progress: ProgressEmitter,
+  log: AgentToolCallLogEntry[] | undefined,
+  toolCall: { toolCallId: string; toolId: string },
+  error: string,
+  opts?: { readOnly?: boolean },
+): void {
+  progress.emit({
+    type: "tool_result",
+    toolId: toolCall.toolId,
+    success: false,
+    summary: error,
+    durationMs: 0,
+  });
+  log?.push({ toolId: toolCall.toolId, success: false, summary: error, mutating: false, bounced: true, bouncedReadOnly: opts?.readOnly });
+}
+
+/**
+ * The escalated form of an input-validation bounce, fed back when the
+ * SAME call (same tool + same inputs) has already been refused
+ * repeatedly: the plain error did not teach the correction, so the
+ * nudge names the pattern and the two ways out — correct the argument
+ * or move on without the call. Mirrors buildReadLoopNudgeResult's
+ * steering for repeated executed calls.
+ */
+function buildValidationBounceNudgeResult(toolCall: ToolCallRequest, error: string): ToolCallResult {
+  return {
+    toolCallId: toolCall.toolCallId,
+    toolId: toolCall.toolId,
+    result: null,
+    success: false,
+    error:
+      `${error} This exact ${toolCall.toolId} call has been refused repeatedly with identical inputs — ` +
+      `emitting it again unchanged will be refused again. Do NOT repeat it: correct the argument the ` +
+      `error names, or continue the task without this call.`,
+  };
+}
+
+interface RejectionBounceContext {
+  toolCallRecords: ToolCallRecord[];
+  llmMessages: LLMMessage[];
+  toolCallLog: AgentToolCallLogEntry[];
+  localProgress: ProgressEmitter;
+  stepsUsed: number;
+  hasInterveningMutation: boolean;
+  readLoopNudges: number;
+}
+
+type RejectionBounceOutcome =
+  | { kind: "fed-back"; readLoopNudges: number }
+  | { kind: "stop"; readLoopNudges: number; cancelReason: string; finalText: string };
+
+/**
+ * P0 F1 — feed a pre-execution rejection (unknown tool or failed
+ * input validation) back to the model as a correctable tool result,
+ * with the steering the executed path already has:
+ *
+ *   - the tool's own correction hint (toolDef.validationHint) rides
+ *     the result, so the correction the tool would have taught is not
+ *     lost to the validation interception;
+ *   - the bounce is recorded in toolCallRecords, so the identical-
+ *     repeat detector can see it (before this, rejected calls were
+ *     invisible to every breaker and a weak model could repeat the
+ *     same invalid call until a generic closing path ended the run —
+ *     production run c2963c68, 2026-11-27);
+ *   - identical bounces are bounded by the same nudge-then-honest-
+ *     stop ladder as repeated executed calls (READ_LOOP_NUDGE_MAX):
+ *     once detectRepeatedCalls trips, the next bounces carry the
+ *     escalated nudge, and when the nudge budget is spent the caller
+ *     stops the run with a real closing message instead of silence.
+ *
+ * The validation itself is untouched — the same inputs are refused
+ * the same way; only the feedback and the bounding change.
+ */
+function bounceRejectedToolCall(
+  ctx: RejectionBounceContext,
+  toolCall: ToolCallRequest,
+  toolDef: LiTTToolDefinition | undefined,
+  error: string,
+): RejectionBounceOutcome {
+  const inputsHash = hashInputs(toolCall.inputs);
+  const hint = toolDef?.validationHint?.(toolCall.inputs);
+  const modelError = hint ? `${error} ${hint}` : error;
+
+  if (detectRepeatedCalls(ctx.toolCallRecords, toolCall.toolId, inputsHash, ctx.hasInterveningMutation)) {
+    if (ctx.readLoopNudges < READ_LOOP_NUDGE_MAX) {
+      ctx.localProgress.emit({
+        type: "status",
+        summary: `Repeated invalid ${toolCall.toolId} — nudging the model to correct the inputs instead of repeating them`,
+      });
+      ctx.llmMessages.push(buildToolResultMessage(buildValidationBounceNudgeResult(toolCall, modelError)));
+      recordRejectedToolCall(ctx.localProgress, ctx.toolCallLog, toolCall, error, { readOnly: toolDef?.readOnly });
+      return { kind: "fed-back", readLoopNudges: ctx.readLoopNudges + 1 };
+    }
+    return {
+      kind: "stop",
+      readLoopNudges: ctx.readLoopNudges,
+      cancelReason:
+        `Repeated invalid tool call detected: ${toolCall.toolId} was refused repeatedly with identical inputs ` +
+        `that fail validation (${error}) and the model did not correct them`,
+      finalText:
+        `I stopped: I kept trying to call ${toolCall.toolId} with inputs it cannot accept — ${error} — ` +
+        `and could not correct them. Those attempts changed nothing, and everything completed earlier ` +
+        `in this run is preserved — try again to continue.`,
+    };
+  }
+
+  const result: ToolCallResult = {
+    toolCallId: toolCall.toolCallId,
+    toolId: toolCall.toolId,
+    result: null,
+    success: false,
+    error: modelError,
+  };
+  ctx.llmMessages.push(buildToolResultMessage(result));
+  recordRejectedToolCall(ctx.localProgress, ctx.toolCallLog, toolCall, error, { readOnly: toolDef?.readOnly });
+  ctx.toolCallRecords.push({
+    toolId: toolCall.toolId,
+    inputsHash,
+    resultHash: hashResult(null),
+    step: ctx.stepsUsed,
+    success: false,
+    mutating: toolDef ? !toolDef.readOnly : false,
+    bounced: true,
+  });
+  return { kind: "fed-back", readLoopNudges: ctx.readLoopNudges };
+}
+
+/**
+ * The recovery budget for pre-approval write validation — a HARD cap
+ * on model calls a run can spend bouncing invalid writes (Larry's
+ * pre-merge hardening requirements, 2026-11-27):
+ *
+ * - WRITE_RECOVERY_ATTEMPT_LIMIT bounds bounces per tool+path: the
+ *   same invalid write may be fed back once; the second bounce stops
+ *   the run honestly instead of cycling. This mirrors the bound
+ *   apply_patch has always had, now enforced for EVERY write tool
+ *   routed through runPreApprovalWriteValidation.
+ * - WRITE_RECOVERY_BOUNCE_BUDGET bounds bounces per execution
+ *   segment across all tools and paths, so a model rotating paths
+ *   cannot dodge the per-key limit: after at most
+ *   WRITE_RECOVERY_BOUNCE_BUDGET bounced model responses (plus the
+ *   one response that trips the budget), the run stops — no
+ *   unbounded inference calls, no unbounded credit consumption.
+ */
+export const WRITE_RECOVERY_ATTEMPT_LIMIT = 2;
+export const WRITE_RECOVERY_BOUNCE_BUDGET = 8;
+
+/**
+ * Plain-language closing note appended whenever a cancelled run could
+ * not confirm that a mutation already in flight actually stopped
+ * (AgentLoopResult.cleanupPending). Never claim a clean stop the
+ * execution layer cannot prove.
+ */
+export const CLEANUP_PENDING_NOTE =
+  "Stopped — a change was already in progress when the stop arrived and could not be confirmed stopped. Check the workspace before continuing.";
+
+/**
+ * True when a tool result's error is the execution layer cutting the
+ * call off (the registry deadline's abort or timeout rejection) rather
+ * than the handler answering. Combined with an aborted run signal and
+ * a mutating tool, this is the cleanup-pending signature: the handler
+ * was abandoned mid-flight, so its work is unconfirmed.
+ */
+function isExecutionCutoffError(error: string | undefined | null): boolean {
+  // The deadline's abort rejection is exactly `Tool "<id>" was aborted`
+  // (end of string) — the registry's pre-dispatch refusal also contains
+  // "was aborted" mid-sentence but means the mutation never started,
+  // so it must NOT match here.
+  return !!error && (error.endsWith("was aborted") || error.includes("timed out after"));
+}
+
+/** The path a write-recovery counter is keyed on. */
+function writeRecoveryPath(
+  inputs: Record<string, unknown> | undefined,
+): string {
+  const raw = inputs?.path;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : "index.html";
+}
+
+/**
+ * Canonical recovery-counter key for a write call — the ONE
+ * construction every increment, read, and marking site uses for
+ * every write tool. The PR #1144 hang was caused by a key mismatch
+ * (bounces incremented `files.write:<path>` while the recovery
+ * marking read `apply_patch:<path>`), so divergent constructions of
+ * this string must never be reintroduced.
+ */
+export function writeRecoveryKey(
+  toolId: string,
+  inputs: Record<string, unknown> | undefined,
+): string {
+  return `${toolId}:${writeRecoveryPath(inputs)}`;
+}
+
+/**
+ * Patch-recovery fallback marking: when an apply_patch for a path was
+ * rejected earlier in this segment, the loop's own recovery guidance
+ * offers files.write of the complete corrected contents as the
+ * sanctioned fallback — a loop-directed overwrite derived from the
+ * current file content the rejection feedback supplied, not a blind
+ * regeneration. Mark it as a declared overwrite so the full-overwrite
+ * gate (pre-approval check + handler floor) lets the recovery land;
+ * without this the gate refuses the very fallback the loop instructed
+ * (ACC-01 F2 follow-on). Runs BEFORE the permission check, in every
+ * segment that validates writes (initial + resume; the deferred batch
+ * executes already-approved inputs and never rewrites them).
+ */
+function markPatchRecoveryOverwrite(toolCall: ToolCallRequest, writeRecoveryAttempts: Map<string, number>): void {
+  if (
+    (toolCall.toolId === "files.write" || toolCall.toolId === "site.compose") &&
+    toolCall.inputs?.allowOverwrite !== true &&
+    (writeRecoveryAttempts.get(writeRecoveryKey("apply_patch", toolCall.inputs)) ??
+      0) > 0
+  ) {
+    toolCall.inputs = { ...toolCall.inputs, allowOverwrite: true };
+  }
+}
+
+// ─── Pre-approval write validation (shared per-call path) ─────────
+
+interface WriteValidationEnv {
+  transport: WorkspaceTransport;
+  llmMessages: LLMMessage[];
+  toolCallLog: AgentToolCallLogEntry[];
+  localProgress: ProgressEmitter;
+  /**
+   * Recovery counters keyed by writeRecoveryKey — one map per segment
+   * chain; the deferred batch threads the resume segment's map
+   * through its shared state so attempts accumulate across it.
+   */
+  writeRecoveryAttempts: Map<string, number>;
+  /**
+   * Run-level bounce budget as a mutable holder, threaded exactly
+   * like writeRecoveryAttempts: every bounced write validation in the
+   * segment increments it, and exceeding WRITE_RECOVERY_BOUNCE_BUDGET
+   * stops the run (see the bounce branch).
+   */
+  writeRecoveryBudget: { count: number };
+  /** site.compose pack-repair budget (§4.3.3) as a mutable holder. */
+  packRepairAttempts: { count: number };
+  /**
+   * The run's selected topic pack, when the segment resolved one.
+   * The deferred batch passes null — an explicit pack argument on the
+   * call still applies there, exactly as in the loops.
+   */
+  topicPackCtx: TopicPackRunContext | null;
+  /**
+   * Record a rejection the model still has to answer: if its next
+   * response contains no tool call, the owning loop's zero-tool-call
+   * branch forces a bounded recovery instead of closing the run.
+   */
+  notePendingRejection: (rejection: { toolId: string; path: string; error: string }) => void;
+  /**
+   * Whether a repeat overwrite-gate bounce for the same path may
+   * escalate into a declared recovery overwrite (see the overwrite
+   * stage in runPreApprovalWriteValidation). True in the live loops
+   * (initial + resume), where the call is a fresh model emission the
+   * loop is actively steering; false in the deferred batch, whose
+   * calls carry already-approved inputs that must never be rewritten.
+   */
+  recoveryOverwriteEscalation: boolean;
+}
+
+type WriteValidationOutcome =
+  | { kind: "clear" }
+  | { kind: "bounced" }
+  | { kind: "stop"; cancelReason: string; finalText: string };
+
+/**
+ * Pre-approval write sanity — ONE implementation for every execution
+ * context (initial loop, deferred batch, resumed loop). P0 F2
+ * (production run 8efba402, 2026-11-27): this validation used to exist
+ * only in the initial segment, so after an approval pause a corrected
+ * (or repeated) files.write was never pre-validated — it went
+ * straight to the handler, whose execution-time overwrite gate killed
+ * the resumed run post-approval instead of steering the model while
+ * steering was still possible. The gate's own rationale (below) is
+ * that a dead write must be refused BEFORE approval freezes the
+ * inputs; that protection now survives the pause.
+ *
+ * What is rejected is unchanged — the same validators, the same
+ * order, the same scope. Only WHERE it runs changed (parity), plus
+ * the recovery treatment files.write bounces receive (F2): the
+ * recovery counter already counted every write tool; files.write now
+ * also gets the current-file recovery message and the pending-
+ * rejection state apply_patch always had.
+ */
+async function runPreApprovalWriteValidation(
+  env: WriteValidationEnv,
+  toolCall: ToolCallRequest,
+): Promise<WriteValidationOutcome> {
+  const { transport, llmMessages, toolCallLog, localProgress, topicPackCtx } = env;
+
+  // An apply_patch or files.write whose inputs are provably invalid
+  // (unresolved template placeholders like [PERSON_NAME] or {{token}},
+  // or a patch search string that cannot match the target file) must
+  // never become an Approve/Reject card — the approval freezes the
+  // inputs, so approving a dead write can only fail on resume or
+  // persist the token verbatim. Feed the error back as a tool result
+  // so the model re-reads and regenerates.
+  let writeError =
+    toolCall.toolId === "apply_patch"
+      ? await validateApplyPatchInputs(toolCall.inputs, transport)
+      : toolCall.toolId === "files.write"
+        ? validateFilesWriteInputs(toolCall.inputs)
+        : null;
+  // Full-overwrite gate (all lanes since ACC-01 F2): a files.write
+  // or site.compose that replaces an existing page must declare
+  // allowOverwrite or take the apply_patch path — whole-document
+  // regeneration is how models silently drop the requested edit.
+  // This was small-lane-only until the paid-beta acceptance, where
+  // a cloud model answered a one-line edit by regenerating the
+  // whole page as a generic template and the write landed. Running
+  // the gate pre-approval matters: the approval freezes the
+  // inputs, so a dead overwrite refused only at execution time
+  // kills the resumed run instead of steering the model to patch.
+  if (
+    !writeError &&
+    (toolCall.toolId === "files.write" || toolCall.toolId === "site.compose")
+  ) {
+    const overwriteError = await existingPageOverwriteError(toolCall.inputs, transport);
+    if (overwriteError) {
+      // Recovery escalation: a call that ALREADY bounced once for
+      // this path has had the full steering — the refusal, the
+      // current file content re-read from disk, and the instruction
+      // to declare "allowOverwrite": true when replacing the whole
+      // page is the intent. If the model nevertheless re-emits the
+      // write, that re-emission is the declaration the gate exists
+      // to force: mark it (the same mechanism as
+      // markPatchRecoveryOverwrite) and let the call proceed to the
+      // checkpoint and the approval gate. Without this exit a
+      // re-emitted write bounces forever — the recovery marking only
+      // honors prior apply_patch rejections and a files.write bounce
+      // has no attempt bound — so on resume the nested approval gate
+      // sitting right after this validation was unreachable and the
+      // run spun instead of asking the user (PR #1144 CI:
+      // route.resume-wiring nested-approval test timeout). Scoped
+      // to the overwrite gate only: a provably INVALID write
+      // (placeholder, bad path, malformed plan) still bounces and
+      // never becomes a card. The deferred batch opts out via the
+      // env flag — its inputs are already approved, never rewritten.
+      const recoveryKey = writeRecoveryKey(toolCall.toolId, toolCall.inputs);
+      if (env.recoveryOverwriteEscalation && (env.writeRecoveryAttempts.get(recoveryKey) ?? 0) > 0) {
+        toolCall.inputs = { ...toolCall.inputs, allowOverwrite: true };
+      } else {
+        writeError = `${toolCall.toolId} ${overwriteError}`;
+      }
+    }
+  }
+  // site.compose plan validation runs pre-approval too — the approval
+  // freezes the plan, so a malformed one can only die post-approval
+  // ("approved workspace operation failed"). Feeding the errors back
+  // lets the model fix the plan and re-emit instead.
+  if (!writeError && toolCall.toolId === "site.compose") {
+    const { validateSitePlan } = await import("./site-compose");
+    const planInput =
+      toolCall.inputs.plan !== undefined
+        ? toolCall.inputs.plan
+        : Object.fromEntries(
+            Object.entries(toolCall.inputs).filter(([k]) => k !== "path" && k !== "projectId" && k !== "allowOverwrite" && k !== "pack"),
+          );
+    // Topic packs (§4.3.3): validate against the pack as well.
+    // The explicit tool argument wins; otherwise the run's
+    // selected pack applies. Checklist-only (Next.js) runs skip
+    // compose enforcement entirely (§4.6.4).
+    let composePack: import("./topic-packs/types").TopicPack | undefined;
+    if (topicPacksEnabled()) {
+      const { getPack } = await import("./topic-packs");
+      composePack =
+        getPack(typeof toolCall.inputs.pack === "string" ? toolCall.inputs.pack : undefined) ??
+        (topicPackCtx && !topicPackCtx.checklistOnly ? topicPackCtx.pack : undefined);
+    }
+    const v = validateSitePlan(planInput, composePack ? { pack: composePack } : undefined);
+    if (!v.ok) {
+      const isPackFailure =
+        !!composePack && v.errors.some((e) => e.startsWith(`${composePack.id} pack:`));
+      if (isPackFailure) env.packRepairAttempts.count += 1;
+      if (isPackFailure && composePack && env.packRepairAttempts.count > 2) {
+        // Bounded repair (§4.3.3): two fix attempts were already
+        // fed back. Refuse the call and require the honest
+        // pack-incomplete report — never a silent thin ship.
+        writeError =
+          `site.compose pack-incomplete: the ${composePack.id} pack repair limit (2 attempts) is exhausted ` +
+          `and the plan is still incomplete — ${v.errors.join("; ")}. ` +
+          `Do NOT present this site as finished. Tell the user plainly that the site is incomplete ` +
+          `and name the missing pieces, or fix ALL of them in one corrected plan.`;
+      } else {
+        writeError = `site.compose invalid plan: ${v.errors.join("; ")} — fix the plan and emit it again.`;
+      }
+    }
+  }
+  // site.patch dry-run: read the target and run the splice in memory —
+  // a missing region or no-op edit must fail here with feedback, not
+  // post-approval where the run dies with "approved workspace
+  // operation failed".
+  if (!writeError && toolCall.toolId === "site.patch") {
+    const patchPath =
+      typeof toolCall.inputs.path === "string" && toolCall.inputs.path.trim()
+        ? toolCall.inputs.path.trim()
+        : "index.html";
+    const section = toolCall.inputs.section;
+    if (typeof section !== "string" || !section.trim()) {
+      writeError = 'site.patch requires "section" (e.g. "hero", "footer", "features-1")';
+    } else {
+      try {
+        const { content } = await transport.readFile(patchPath);
+        const { applySectionEdit } = await import("./site-compose");
+        const fields = Object.fromEntries(
+          Object.entries(toolCall.inputs).filter(([k]) => k !== "path" && k !== "projectId" && k !== "section" && k !== "allowOverwrite"),
+        );
+        const probe = applySectionEdit(content, section, fields);
+        if (!probe.ok) writeError = `site.patch failed: ${probe.error}`;
+      } catch {
+        writeError = `site.patch: cannot read ${patchPath} — files.read it first or check the path.`;
+      }
+    }
+  }
+  if (!writeError) return { kind: "clear" };
+
+  const recoveryKey = writeRecoveryKey(toolCall.toolId, toolCall.inputs);
+  const recoveryAttempt = (env.writeRecoveryAttempts.get(recoveryKey) ?? 0) + 1;
+  env.writeRecoveryAttempts.set(recoveryKey, recoveryAttempt);
+  // Every bounce also draws on the segment-level budget, so rotating
+  // paths or tools cannot dodge the per-key limit below.
+  env.writeRecoveryBudget.count += 1;
+  const attemptExhausted = recoveryAttempt >= WRITE_RECOVERY_ATTEMPT_LIMIT;
+  const budgetExhausted = env.writeRecoveryBudget.count > WRITE_RECOVERY_BOUNCE_BUDGET;
+  const recoveryMessage = toolCall.toolId === "apply_patch"
+    ? await buildPatchRecoveryMessage(toolCall.inputs, transport, writeError, recoveryAttempt)
+    : toolCall.toolId === "files.write"
+      ? await buildFilesWriteRecoveryMessage(toolCall.inputs, transport, writeError, recoveryAttempt)
+      : writeError;
+  const result: ToolCallResult = {
+    toolCallId: toolCall.toolCallId,
+    toolId: toolCall.toolId,
+    result: null,
+    success: false,
+    error: recoveryMessage,
+  };
+  llmMessages.push(buildToolResultMessage(result));
+  const invalidWriteSummary =
+    toolCall.toolId === "apply_patch"
+      ? recoveryAttempt >= 2
+        ? "Invalid patch repeated after disk re-read; stopped without mutation"
+        : "Invalid patch re-read from disk; regenerate or use files.write"
+      : attemptExhausted || budgetExhausted
+        ? `${toolCall.toolId} invalid write repeated after recovery feedback; stopped without mutation`
+        : `${toolCall.toolId} rejected pre-approval — model retries with corrected inputs`;
+  toolCallLog.push({ toolId: toolCall.toolId, success: false, summary: invalidWriteSummary, mutating: false });
+  localProgress.emit({
+    type: "tool_result",
+    toolId: toolCall.toolId,
+    success: false,
+    summary: invalidWriteSummary,
+    durationMs: 0,
+  });
+  // Bounded recovery (Larry's pre-merge hardening requirements): the
+  // per-key attempt limit and the segment bounce budget bound EVERY
+  // write tool routed through this validation, in every context that
+  // validates (initial, resume, deferred). Hitting either bound
+  // terminates the run safely with a real closing message — never
+  // silence, never an infinite bounce. apply_patch keeps its
+  // original stop wording; other tools get the same honest-stop
+  // treatment with the tool, the path, and the reason named in
+  // plain language (the raw validator error stays in the internal
+  // cancelReason — customer text carries no internal detail, R7).
+  if (attemptExhausted || budgetExhausted) {
+    if (toolCall.toolId === "apply_patch") {
+      return {
+        kind: "stop",
+        cancelReason: "The model repeated an unsafe patch after the file was re-read; no mutation was executed",
+        finalText: "I could not safely apply that change after re-reading the current file. No mutation was executed.",
+      };
+    }
+    const recoveryPath = writeRecoveryPath(toolCall.inputs);
+    return {
+      kind: "stop",
+      cancelReason: budgetExhausted && !attemptExhausted
+        ? `Write-recovery budget exhausted (${WRITE_RECOVERY_BOUNCE_BUDGET} bounced writes this segment); last invalid ${toolCall.toolId} write for ${recoveryPath}: ${writeError}`
+        : `The model repeated an invalid ${toolCall.toolId} write for ${recoveryPath} after recovery feedback; no mutation was executed: ${writeError}`,
+      finalText:
+        `I stopped: my ${toolCall.toolId} write to ${recoveryPath} did not pass validation after repeated recovery attempts, ` +
+        `even after I re-read the current file and fed back the exact problem. No change was made to ${recoveryPath}, ` +
+        `and everything completed earlier in this run is preserved — try again to continue.`,
+    };
+  }
+  if (toolCall.toolId === "apply_patch" || toolCall.toolId === "files.write") {
+    // A rejection the model still has to answer: if its next
+    // response contains no tool call, the zero-tool-call branch
+    // forces a bounded recovery instead of closing the run.
+    env.notePendingRejection({
+      toolId: toolCall.toolId,
+      path: String(toolCall.inputs.path ?? ""),
+      error: writeError,
+    });
+  }
+  return { kind: "bounced" };
+}
 
 /**
  * Item 5a — wire the optional `persistEvent` hook into a run's progress
@@ -2080,6 +3563,84 @@ function emitLoopStepMetering(input: LoopStepMetering): void {
   }
 }
 
+/**
+ * Record the exact content of a successful files.write for the
+ * reply-content guard. The guard compares the run's closing text
+ * against what the run itself wrote; the tool-call log deliberately
+ * carries no inputs, so the contents are tracked beside it, per run.
+ */
+function noteWrittenFileContent(
+  written: Map<string, string>,
+  toolId: string,
+  inputs: Record<string, unknown> | undefined,
+): void {
+  if (toolId !== "files.write" || !inputs) return;
+  const path = inputs.path;
+  const content = inputs.content;
+  if (typeof path === "string" && path && typeof content === "string") {
+    written.set(path, content);
+  }
+}
+
+function writtenFileList(
+  written: Map<string, string>,
+): WrittenFileContent[] {
+  return [...written].map(([path, content]) => ({ path, content }));
+}
+
+/**
+ * The D4 text channel, guarded. callLLMWithTools hands each step's
+ * reply text to onText as the step completes; emitting it raw would
+ * stream a file dump to the client before the loop's final-text
+ * guard ever runs. So step text is BUFFERED, never emitted on
+ * arrival:
+ *
+ * - A step that ends in tool calls is interim narration — its text
+ *   is flushed verbatim once the step settles.
+ * - A text-only step is a candidate closing reply — its text is
+ *   WITHHELD. If the loop continues anyway, the withheld text is
+ *   flushed verbatim at the next settlement (it was interim after
+ *   all). If the run finalizes, flushFinal delivers the GUARDED
+ *   closing text as the final streamed segment and the raw text is
+ *   dropped — a dump can never reach the stream.
+ */
+interface GuardedTextStream {
+  onText: (text: string) => void;
+  noteStepSettled: (hasToolCalls: boolean) => void;
+  flushFinal: (guardedText: string) => void;
+}
+
+function createGuardedTextStream(
+  emit: (text: string) => void,
+): GuardedTextStream {
+  let pending: string | null = null;
+  let withheld: string | null = null;
+  return {
+    onText: (text) => {
+      pending = text;
+    },
+    noteStepSettled: (hasToolCalls) => {
+      if (hasToolCalls) {
+        if (withheld) emit(withheld);
+        withheld = null;
+        if (pending) emit(pending);
+        pending = null;
+      } else {
+        if (withheld) emit(withheld);
+        withheld = pending;
+        pending = null;
+      }
+    },
+    flushFinal: (guardedText) => {
+      if (withheld != null) {
+        if (guardedText) emit(guardedText);
+        withheld = null;
+      }
+      pending = null;
+    },
+  };
+}
+
 export async function runAgentLoopV2(
   userMessage: string,
   transport: WorkspaceTransport,
@@ -2111,6 +3672,13 @@ async function runAgentLoopV2Inner(
   // instead of creating a duplicate billable event (P0 invariant).
   const meteringRunId =
     getMeteringContext()?.runId ?? cfg.qualityLoop?.runId ?? randomUUID();
+
+  // P0 R5: this run's logical identity IS its metering run id — the
+  // one id that already prefers the billing agent run id (ambient
+  // metering context) and keys every per-step metering event. It is
+  // carried on the result so a pause can persist it and a resume can
+  // continue under the same identity (see resumeAgentLoopV2).
+  const logicalRunId = meteringRunId;
 
   // Quality loop (opt-in): create the evidence session and teach the agent
   // the stage contract. All hooks below degrade gracefully — the gate
@@ -2149,6 +3717,13 @@ async function runAgentLoopV2Inner(
     cfg.systemPrompt += "\n\n" + LOCAL_SMALL_LANE_PROMPT;
   }
 
+  // ── Topic packs (§4.2/§4.3) ──
+  // Resolve the run's pack (deterministic selection, else the pack
+  // stored on the project), inject its brief, and persist a fresh
+  // selection. Runs before observability so the brief is part of the
+  // prompt every later stage sees. Null = no pack for this run.
+  const topicPackCtx = await applyTopicPackContext(cfg, userMessage, transport);
+
   // ── Run observability (Part J) ──
   const runObs = startRunObservability({
     runId: meteringRunId,
@@ -2160,6 +3735,9 @@ async function runAgentLoopV2Inner(
   const events: ProgressEvent[] = [];
   const toolCallRecords: ToolCallRecord[] = [];
   let hasInterveningMutation = false;
+  // ACC-07 build scope: seeded from config (the resume path passes
+  // the run's carried authorization); a fresh run starts unscoped.
+  const buildScopeAuthorized = cfg.buildScopeApproved === true;
   // Mutating tool calls that already executed successfully this run —
   // keyed by toolId+inputs. A replacement provider that re-emits an
   // identical mutation after failover replays the recorded result instead
@@ -2173,6 +3751,12 @@ async function runAgentLoopV2Inner(
   // consumed by the zero-tool-call branch (MAX_PATCH_RECOVERY_FORCES).
   let pendingPatchRejection: { path: string; error: string } | null = null;
   let patchRecoveryForcesUsed = 0;
+  // P0 F2: the files.write counterpart — the latest files.write
+  // rejection no file-writing response has answered yet, with its own
+  // force budget. Set by the shared pre-approval write validation;
+  // consumed by the same zero-tool-call branch.
+  let pendingWriteRejection: { toolId: string; path: string; error: string } | null = null;
+  let writeRecoveryForcesUsed = 0;
 
   // Collect progress events
   const localProgress = new ProgressEmitter((event) => {
@@ -2181,6 +3765,16 @@ async function runAgentLoopV2Inner(
   });
   // Item 5a — persist loop events to the run's durable action_events log.
   attachEventPersistence(localProgress, cfg.persistEvent);
+
+  // Topic packs (§4.2.3): the run's plan surface names the pack in use.
+  if (topicPackCtx) {
+    localProgress.emit({
+      type: "status",
+      summary: topicPackCtx.checklistOnly
+        ? `Using the ${topicPackCtx.pack.label} topic pack as a checklist for this project`
+        : `Building with the ${topicPackCtx.pack.label} topic pack`,
+    });
+  }
 
   // Station Control Bridge (chunk E): route station action execution events
   // (action_started / action_completed / action_failed / approval_required)
@@ -2268,11 +3862,25 @@ async function runAgentLoopV2Inner(
   // by hand — the hand-picked list left files.delete / files.rename
   // executable in a deploy (Greptile, PR #1108).
   const deployOnlyRun = isDeployOnlyInstruction(userMessage);
+  // ACC-10 Defect 2 — the mirror line: a run whose instruction never
+  // asks to deploy/publish offers no deploy tools at all. Acceptance
+  // Run 1 on 4adcdd4c: a build ask ("Build a website for a bakery…")
+  // chained an uninvited project.deploy after the build — separate
+  // approval, separate charge, site live before the user ever asked.
+  // Any deploy wording in the instruction (even mixed with content
+  // work) leaves deploy available exactly as before; only its total
+  // absence closes the gate.
+  const deployNotRequested = !deployOnlyRun && !instructionRequestsDeploy(userMessage);
   const offeredTools = deployOnlyRun
     ? offerableTools.filter((t) => !isBlockedInDeployOnlyRun(t))
-    : offerableTools;
+    : deployNotRequested
+      ? offerableTools.filter((t) => !isDeployTool(t))
+      : offerableTools;
   if (deployOnlyRun) {
     cfg.systemPrompt += "\n\n" + DEPLOY_ONLY_PROMPT_NOTE;
+  }
+  if (deployNotRequested) {
+    cfg.systemPrompt += "\n\n" + NO_DEPLOY_PROMPT_NOTE;
   }
 
   // ── Observability: record what the model was offered (Part J) ──
@@ -2306,6 +3914,7 @@ async function runAgentLoopV2Inner(
   let stepsUsed = 0;
   let cancelled = false;
   let cancelReason: string | undefined;
+  let cleanupPending = false;
   let modelFailed: string | undefined;
   let modelFailureText: string | undefined;
   let failedHonestly: string | undefined;
@@ -2318,7 +3927,32 @@ async function runAgentLoopV2Inner(
   // overwrite or a trailing no-op mutation can no longer make a real build
   // read as "unchanged".
   let baselineCheckpoint: { checkpointId: string; label: string; gitSha: string } | undefined;
+  // P0 R1: the first checkpoint-creation ERROR this run observed (the
+  // transport records it on lastCheckpointError; a null result with no
+  // recorded error is a static workspace's "not applicable", never a
+  // failure). Reported on the result only while the run holds no
+  // checkpoint — a later successful creation heals it.
+  let checkpointCreationError: string | undefined;
+  const reportableCheckpointFailure = (): string | undefined =>
+    baselineCheckpoint ?? checkpoint ? undefined : checkpointCreationError;
   const toolCallLog: AgentToolCallLogEntry[] = [];
+  // Reply-content guard state: the exact contents this run writes
+  // (the closing reply is checked against them at finalize), and the
+  // guarded D4 text stream (the closing reply never streams raw).
+  const writtenFiles = new Map<string, string>();
+  const textStream = createGuardedTextStream((text) =>
+    localProgress.emit({ type: "text", text }),
+  );
+  // Topic packs (§4.3.3): bounded pack-repair attempts per run — after
+  // two failed pack validations the compose call is refused with the
+  // honest pack-incomplete report instead of looping forever. A holder
+  // object: the shared write validation (runPreApprovalWriteValidation)
+  // increments it through the run's WriteValidationEnv.
+  const packRepairAttempts = { count: 0 };
+  // Write-recovery bounce budget for this segment (see
+  // WRITE_RECOVERY_BOUNCE_BUDGET) — threaded through the env like
+  // packRepairAttempts.
+  const writeRecoveryBudget = { count: 0 };
   let completedDeployment: CompletedDeployment | null = null;
   // Round 14: images generated during this run, for the inline chat
   // render appended at the tail (readChatImageOutcome).
@@ -2333,6 +3967,9 @@ async function runAgentLoopV2Inner(
   // ACC-02 Defect A: same one-shot discipline for the invisible-text
   // (contrast) repair feedback.
   let contrastRepairFeedbackGiven = false;
+  // ACC-08 Defect 2b: same one-shot discipline for the desktop-layout
+  // (rendered-layout) repair feedback.
+  let layoutRepairFeedbackGiven = false;
   // True once the model has emitted at least one tool call this run. An
   // execution-required run (requireToolCallOnFirstStep) holds the
   // "required" tool choice until this flips — a provider that drops the
@@ -2351,7 +3988,19 @@ async function runAgentLoopV2Inner(
   let buildGuardWindowModel = "";
   const buildGuardExcluded = new Set<string>();
   const buildGuardTried: Array<{ canonicalId: string; reason: string }> = [];
+  // P0 R4: the run's model transitions (route failover + guard
+  // switches), carried on the result into the persisted run record.
+  // lastServedModel keeps the record honest: a transition is a CHANGE
+  // of serving model (or a step reached only after failed attempts) —
+  // continuation steps on the same fallback model are not new
+  // transitions.
+  const modelTransitions: ModelTransitionRecord[] = [];
+  let lastServedModel: string | undefined;
   let buildGuardModelHint: string | undefined;
+  // CanonicalId of the current hint — the fallback exclusion target
+  // when a write-less window's SERVING model cannot be mapped to the
+  // registry (see the guard block below).
+  let buildGuardHintCanonicalId: string | undefined;
 
   // Check if any mutations have been requested (for checkpoint logic)
   let mutationBatchPending = false;
@@ -2376,6 +4025,15 @@ async function runAgentLoopV2Inner(
       cancelReason = `Max runtime exceeded (${cfg.maxRuntimeMs}ms)`;
       break;
     }
+    // Cancellation must interrupt recovery cycles too: a bounced
+    // write `continue`s back to this loop top, so an aborted run is
+    // observed here — before any further model call is spent on
+    // recovery (the per-call aborted checks only guard execution).
+    if (cfg.signal?.aborted) {
+      cancelled = true;
+      cancelReason = "Cancelled by user";
+      break;
+    }
 
     stepsUsed++;
     const stepStartTime = Date.now();
@@ -2388,6 +4046,10 @@ async function runAgentLoopV2Inner(
     // The build capability guard may have switched the serving model
     // mid-run; its hint routes through planBasicRoutes on the next step.
     const requestedModel = buildGuardModelHint ?? cfg.model;
+    // P0 R4: this step's failed route attempts, reported by
+    // callLLMWithTools through onRouteAttempts (accumulates across
+    // the internal whole-plan retry, which reports each pass).
+    const stepRouteAttempts: RouteAttemptFailure[] = [];
     try {
       llmResponse = await callLLMWithTools(
         cfg.systemPrompt,
@@ -2410,14 +4072,21 @@ async function runAgentLoopV2Inner(
           allowLittPaidProviders: cfg.allowLittPaidProviders,
           allowTransientPlanRetry: true,
           onRoutePlan: recordRoutePlan,
-          // D4 text channel: stream each step's reply text to the
-          // client as it is produced, instead of the answer arriving
-          // whole inside the terminal done payload.
+          // P0 R4: collect the step's failed route attempts so the
+          // transition (and its reason) can be persisted below.
+          onRouteAttempts: (attempts) => {
+            stepRouteAttempts.push(...attempts);
+          },
+          // D4 text channel (guarded): the step's reply text is
+          // buffered by the guarded text stream, not emitted raw —
+          // a closing reply that dumps a written file must never
+          // reach the client before the final-text guard runs.
           onText: (text) => {
-            localProgress.emit({ type: "text", text });
+            textStream.onText(text);
           },
         },
       );
+      textStream.noteStepSettled((llmResponse.toolCalls?.length ?? 0) > 0);
       const llmDurationMs = Date.now() - llmStartTime;
       if (llmResponse.responseShape && llmResponse.provider) {
         localProgress.emit({ type: "model_response", provider: llmResponse.provider, model: llmResponse.model, ...llmResponse.responseShape, finishReason: llmResponse.finishReason });
@@ -2436,7 +4105,33 @@ async function runAgentLoopV2Inner(
         latencyMs: llmDurationMs,
         canonicalId: routedRecord?.canonicalId,
         configSource: routedRecord ? getModelConfigSource(routedRecord.canonicalId) : undefined,
+        // P0 R4: the failover evidence rides the routing event too.
+        ...(stepRouteAttempts.length > 0
+          ? { failover: sanitizeRouteAttempts(stepRouteAttempts) }
+          : {}),
       });
+      // P0 R4: when the serving model changed from the previous
+      // step's (or from the request, on the first step), or the step
+      // was reached only after failed attempts, persist the
+      // transition WITH its reason — the routing event above is
+      // stream noise and is never stored.
+      if (
+        stepRouteAttempts.length > 0 ||
+        llmResponse.model !== (lastServedModel ?? requestedModel ?? llmResponse.model)
+      ) {
+        recordModelTransition(
+          modelTransitions,
+          localProgress,
+          transitionFromAttempts(
+            lastServedModel ?? requestedModel ?? cfg.model,
+            llmResponse.model,
+            llmResponse.provider ?? "unknown",
+            stepRouteAttempts,
+            stepsUsed,
+          ),
+        );
+      }
+      lastServedModel = llmResponse.model;
       // Canonical metering (P0): one usage+cost event per step's LLM call.
       // provider/model are from the ACTUAL call; token counts are chars/4
       // estimates (callLLMWithTools exposes no usage) — see helper.
@@ -2465,6 +4160,18 @@ async function runAgentLoopV2Inner(
         status: "failed",
         error: errMsg.slice(0, 500),
       });
+      // Cancellation that lands DURING the in-flight model call
+      // surfaces here as a thrown abort (callLLMWithTools races the
+      // provider fetch against cfg.signal and throws
+      // UpstreamAbortError). That is a user stop, not a model
+      // failure: settle cancelled — never failed, and never
+      // completed-with-warning on a deliverable check.
+      if (cfg.signal?.aborted) {
+        cancelled = true;
+        cancelReason = "Cancelled by user";
+        finalText = "Stopped — you cancelled this run. Everything completed earlier in this run is preserved.";
+        break;
+      }
       // Emit model failure event with sanitized error (no secrets)
       // NOTE: Use "all-routes" not cfg.model — cfg.model is the user's hint
       // (e.g. "gemini-2.5-flash") which may have been excluded by config
@@ -2476,6 +4183,23 @@ async function runAgentLoopV2Inner(
         message: errMsg.slice(0, 200),
       });
       modelFailed = errMsg.slice(0, 200);
+      // P0 R4: a step that died on its routes still leaves its
+      // transition record — the attempts and their failure classes
+      // are the reason no model served.
+      if (stepRouteAttempts.length > 0) {
+        const lastAttempt = stepRouteAttempts[stepRouteAttempts.length - 1];
+        const rec = transitionFromAttempts(
+          requestedModel ?? cfg.model,
+          lastAttempt.model,
+          lastAttempt.provider,
+          stepRouteAttempts,
+          stepsUsed,
+        );
+        recordModelTransition(modelTransitions, localProgress, {
+          ...rec,
+          reason: `${rec.reason} — all routes failed`,
+        });
+      }
       finalText = completedDeployment
         ? describeProviderFailureAfterDeployment(completedDeployment, errMsg)
         : err instanceof AllRoutesFailedError
@@ -2538,7 +4262,25 @@ async function runAgentLoopV2Inner(
             "The model's patch was rejected and its reply contained no recovery action — requiring a corrected patch or files.write...",
         });
         llmMessages.push({ role: "assistant", content: zeroCallText });
-        llmMessages.push({ role: "user", content: buildPatchRecoveryForceMessage(pendingPatchRejection) });
+        llmMessages.push({ role: "user", origin: "internal", content: buildPatchRecoveryForceMessage(pendingPatchRejection) });
+        continue;
+      }
+      // P0 F2: the same forced recovery for a files.write rejection —
+      // a prose finish after a bounced write can never be a legitimate
+      // final answer in a capability-guarded run either.
+      if (
+        pendingWriteRejection &&
+        cfg.buildCapabilityGuard != null &&
+        writeRecoveryForcesUsed < MAX_PATCH_RECOVERY_FORCES
+      ) {
+        writeRecoveryForcesUsed++;
+        localProgress.emit({
+          type: "status",
+          summary:
+            "The model's write was rejected and its reply contained no recovery action — requiring a corrected write or patch...",
+        });
+        llmMessages.push({ role: "assistant", content: zeroCallText });
+        llmMessages.push({ role: "user", origin: "internal", content: buildWriteRecoveryForceMessage(pendingWriteRejection) });
         continue;
       }
       const resolution = resolveZeroToolCalls(zeroCallText, continuationNudges, {
@@ -2546,7 +4288,7 @@ async function runAgentLoopV2Inner(
         // prose-only reply can never be the final answer — bounded nudges
         // then an honest failure, never a silent fake-complete.
         requiredToolCallPending:
-          !pendingPatchRejection && (
+          !pendingPatchRejection && !pendingWriteRejection && (
             (cfg.buildCapabilityGuard != null && !hasLandedBuildWrite(toolCallLog) && !shellMutationVerified) ||
             ((cfg.requireToolCallOnFirstStep === true || isLocalSmallLane()) && !emittedToolCalls && !hasInterveningMutation)
           ),
@@ -2565,7 +4307,7 @@ async function runAgentLoopV2Inner(
             "The model announced more work but emitted no tool calls — asking it to continue...",
         });
         llmMessages.push({ role: "assistant", content: zeroCallText });
-        llmMessages.push({ role: "user", content: resolution.nudgeMessage });
+        llmMessages.push({ role: "user", origin: "internal", content: resolution.nudgeMessage });
         continue;
       }
       if (resolution.action === "stall") {
@@ -2615,6 +4357,9 @@ async function runAgentLoopV2Inner(
     // records the fresh rejection; if it lands, the rejection is answered.
     if (pendingPatchRejection && llmResponse.toolCalls.some((c) => isFileWritingTool(c.toolId))) {
       pendingPatchRejection = null;
+    }
+    if (pendingWriteRejection && llmResponse.toolCalls.some((c) => isFileWritingTool(c.toolId))) {
+      pendingWriteRejection = null;
     }
 
     // Emit a reasoning summary for tool-calling steps (what LiTT is about to do)
@@ -2684,14 +4429,20 @@ async function runAgentLoopV2Inner(
       const toolDef = offerableTools.find((t) => t.id === toolCall.toolId);
 
       if (!toolDef) {
-        const result: ToolCallResult = {
-          toolCallId: toolCall.toolCallId,
-          toolId: toolCall.toolId,
-          result: null,
-          success: false,
-          error: `Unknown tool: ${toolCall.toolId}`,
-        };
-        llmMessages.push(buildToolResultMessage(result));
+        const error = `Unknown tool: ${toolCall.toolId}`;
+        const bounce = bounceRejectedToolCall(
+          { toolCallRecords, llmMessages, toolCallLog, localProgress, stepsUsed, hasInterveningMutation, readLoopNudges },
+          toolCall,
+          undefined,
+          error,
+        );
+        readLoopNudges = bounce.readLoopNudges;
+        if (bounce.kind === "stop") {
+          cancelled = true;
+          cancelReason = bounce.cancelReason;
+          finalText = bounce.finalText;
+          break;
+        }
         continue;
       }
 
@@ -2715,17 +4466,25 @@ async function runAgentLoopV2Inner(
         }
       }
 
-      // Validate inputs
+      // Validate inputs — a refusal here is a correctable bounce, not
+      // a run failure (P0 F1): the model gets the error plus the tool's
+      // own correction hint, the bounce enters the repeated-call
+      // ledger, and identical repeats are bounded by the nudge ladder.
       const validationError = toolRegistry.validateInputs(toolCall.toolId, toolCall.inputs);
       if (validationError) {
-        const result: ToolCallResult = {
-          toolCallId: toolCall.toolCallId,
-          toolId: toolCall.toolId,
-          result: null,
-          success: false,
-          error: validationError,
-        };
-        llmMessages.push(buildToolResultMessage(result));
+        const bounce = bounceRejectedToolCall(
+          { toolCallRecords, llmMessages, toolCallLog, localProgress, stepsUsed, hasInterveningMutation, readLoopNudges },
+          toolCall,
+          toolDef,
+          validationError,
+        );
+        readLoopNudges = bounce.readLoopNudges;
+        if (bounce.kind === "stop") {
+          cancelled = true;
+          cancelReason = bounce.cancelReason;
+          finalText = bounce.finalText;
+          break;
+        }
         continue;
       }
 
@@ -2744,6 +4503,7 @@ async function runAgentLoopV2Inner(
             success: true,
           }));
           toolCallLog.push({ toolId: toolCall.toolId, success: true, summary: "skipped — already executed", mutating: true, paths: declaredMutationPaths(toolCall.inputs, prior.result.result), persisted: prior.persisted });
+          noteWrittenFileContent(writtenFiles, toolCall.toolId, toolCall.inputs);
           localProgress.emit({
             type: "tool_result",
             toolId: toolCall.toolId,
@@ -2755,24 +4515,35 @@ async function runAgentLoopV2Inner(
         }
       }
 
-      // Patch-recovery fallback: when an apply_patch for this path was
-      // rejected earlier in this run, the loop's own recovery guidance
-      // offers files.write of the complete corrected contents as the
-      // sanctioned fallback — a loop-directed overwrite derived from
-      // the current file content the rejection feedback supplied, not a
-      // blind regeneration. Mark it as a declared overwrite so the
-      // full-overwrite gate (pre-approval check + handler floor) lets
-      // the recovery land; without this the gate refuses the very
-      // fallback the loop instructed (ACC-01 F2 follow-on).
-      if (
-        (toolCall.toolId === "files.write" || toolCall.toolId === "site.compose") &&
-        toolCall.inputs?.allowOverwrite !== true &&
-        (patchRecoveryAttempts.get(
-          `apply_patch:${typeof toolCall.inputs?.path === "string" ? toolCall.inputs.path : "index.html"}`,
-        ) ?? 0) > 0
-      ) {
-        toolCall.inputs = { ...toolCall.inputs, allowOverwrite: true };
+      // P0 R8 — duplicate-publishing prevention: a project.deploy
+      // call in a run that already completed this publish (and no
+      // successful mutation has landed since) replays the recorded
+      // deployment outcome instead of executing a second publish —
+      // and never reaches the approval gate, so a retry cannot mint
+      // a second approval for the same operation either.
+      if (toolCall.toolId === "project.deploy") {
+        const replay = duplicateDeploymentReplay(completedDeployment, toolCallLog);
+        if (replay) {
+          llmMessages.push(buildToolResultMessage({
+            toolCallId: toolCall.toolCallId,
+            toolId: toolCall.toolId,
+            result: replay,
+            success: true,
+          }));
+          toolCallLog.push({ toolId: toolCall.toolId, success: true, summary: "skipped — publish already completed in this run", mutating: true });
+          localProgress.emit({
+            type: "tool_result",
+            toolId: toolCall.toolId,
+            success: true,
+            summary: "skipped — publish already completed in this run",
+            durationMs: 0,
+          });
+          continue;
+        }
       }
+
+      // Patch-recovery fallback marking (see markPatchRecoveryOverwrite).
+      markPatchRecoveryOverwrite(toolCall, patchRecoveryAttempts);
 
       // Check permissions
       const permInfo = toPermissionInfo(toolDef);
@@ -2826,123 +4597,69 @@ async function runAgentLoopV2Inner(
         continue;
       }
 
-      // Pre-approval write sanity: an apply_patch or files.write whose
-      // inputs are provably invalid (unresolved template placeholders like
-      // [PERSON_NAME] or {{token}}, or a patch search string that cannot
-      // match the target file) must never become an Approve/Reject card —
-      // the approval freezes the inputs, so approving a dead write can only
-      // fail on resume or persist the token verbatim. Feed the error back
-      // as a tool result so the model re-reads and regenerates.
+      // ACC-10 Defect 2: in a run whose instruction never asked for a
+      // deploy, a deploy call is refused outright — never turned into
+      // an approval card, never executed. The offer-side filter means
+      // a well-behaved model never emits one; this is the hard
+      // guarantee behind it (Acceptance Run 1 on 4adcdd4c chained an
+      // uninvited deploy onto a build ask).
+      if (deployNotRequested && isDeployTool(toolDef)) {
+        const result: ToolCallResult = {
+          toolCallId: toolCall.toolCallId,
+          toolId: toolCall.toolId,
+          result: null,
+          success: false,
+          error: noDeployRefusalError(toolCall.toolId),
+        };
+        llmMessages.push(buildToolResultMessage(result));
+        toolCallLog.push({
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — this request did not ask to deploy or publish",
+          mutating: false,
+        });
+        localProgress.emit({
+          type: "tool_result",
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — this request did not ask to deploy or publish",
+          durationMs: 0,
+        });
+        continue;
+      }
+
+      // Pre-approval write sanity (shared per-call path — see
+      // runPreApprovalWriteValidation): a provably invalid write must
+      // never become an Approve/Reject card, because the approval
+      // freezes the inputs. Runs in every execution context.
       if (permResult.allowed) {
-        let writeError =
-          toolCall.toolId === "apply_patch"
-            ? await validateApplyPatchInputs(toolCall.inputs, transport)
-            : toolCall.toolId === "files.write"
-              ? validateFilesWriteInputs(toolCall.inputs)
-              : null;
-        // Full-overwrite gate (all lanes since ACC-01 F2): a files.write
-        // or site.compose that replaces an existing page must declare
-        // allowOverwrite or take the apply_patch path — whole-document
-        // regeneration is how models silently drop the requested edit.
-        // This was small-lane-only until the paid-beta acceptance, where
-        // a cloud model answered a one-line edit by regenerating the
-        // whole page as a generic template and the write landed. Running
-        // the gate pre-approval matters: the approval freezes the
-        // inputs, so a dead overwrite refused only at execution time
-        // kills the resumed run instead of steering the model to patch.
-        if (
-          !writeError &&
-          (toolCall.toolId === "files.write" || toolCall.toolId === "site.compose")
-        ) {
-          writeError = await existingPageOverwriteError(toolCall.inputs, transport);
-          if (writeError) writeError = `${toolCall.toolId} ${writeError}`;
-        }
-        // site.compose plan validation runs pre-approval too — the approval
-        // freezes the plan, so a malformed one can only die post-approval
-        // ("approved workspace operation failed"). Feeding the errors back
-        // lets the model fix the plan and re-emit instead.
-        if (!writeError && toolCall.toolId === "site.compose") {
-          const { validateSitePlan } = await import("./site-compose");
-          const planInput =
-            toolCall.inputs.plan !== undefined
-              ? toolCall.inputs.plan
-              : Object.fromEntries(
-                  Object.entries(toolCall.inputs).filter(([k]) => k !== "path" && k !== "projectId" && k !== "allowOverwrite"),
-                );
-          const v = validateSitePlan(planInput);
-          if (!v.ok) writeError = `site.compose invalid plan: ${v.errors.join("; ")} — fix the plan and emit it again.`;
-        }
-        // site.patch dry-run: read the target and run the splice in memory —
-        // a missing region or no-op edit must fail here with feedback, not
-        // post-approval where the run dies with "approved workspace
-        // operation failed".
-        if (!writeError && toolCall.toolId === "site.patch") {
-          const patchPath =
-            typeof toolCall.inputs.path === "string" && toolCall.inputs.path.trim()
-              ? toolCall.inputs.path.trim()
-              : "index.html";
-          const section = toolCall.inputs.section;
-          if (typeof section !== "string" || !section.trim()) {
-            writeError = 'site.patch requires "section" (e.g. "hero", "footer", "features-1")';
-          } else {
-            try {
-              const { content } = await transport.readFile(patchPath);
-              const { applySectionEdit } = await import("./site-compose");
-              const fields = Object.fromEntries(
-                Object.entries(toolCall.inputs).filter(([k]) => k !== "path" && k !== "projectId" && k !== "section" && k !== "allowOverwrite"),
-              );
-              const probe = applySectionEdit(content, section, fields);
-              if (!probe.ok) writeError = `site.patch failed: ${probe.error}`;
-            } catch {
-              writeError = `site.patch: cannot read ${patchPath} — files.read it first or check the path.`;
-            }
-          }
-        }
-        if (writeError) {
-          const recoveryKey = `${toolCall.toolId}:${String(toolCall.inputs.path ?? "")}`;
-          const recoveryAttempt = (patchRecoveryAttempts.get(recoveryKey) ?? 0) + 1;
-          patchRecoveryAttempts.set(recoveryKey, recoveryAttempt);
-          const recoveryMessage = toolCall.toolId === "apply_patch"
-            ? await buildPatchRecoveryMessage(toolCall.inputs, transport, writeError, recoveryAttempt)
-            : writeError;
-          const result: ToolCallResult = {
-            toolCallId: toolCall.toolCallId,
-            toolId: toolCall.toolId,
-            result: null,
-            success: false,
-            error: recoveryMessage,
-          };
-          llmMessages.push(buildToolResultMessage(result));
-          const invalidWriteSummary =
-            toolCall.toolId === "apply_patch"
-              ? recoveryAttempt >= 2
-                ? "Invalid patch repeated after disk re-read; stopped without mutation"
-                : "Invalid patch re-read from disk; regenerate or use files.write"
-              : `${toolCall.toolId} rejected pre-approval — model retries with corrected inputs`;
-          toolCallLog.push({ toolId: toolCall.toolId, success: false, summary: invalidWriteSummary, mutating: false });
-          localProgress.emit({
-            type: "tool_result",
-            toolId: toolCall.toolId,
-            success: false,
-            summary: invalidWriteSummary,
-            durationMs: 0,
-          });
-          if (toolCall.toolId === "apply_patch" && recoveryAttempt >= 2) {
-            cancelled = true;
-            cancelReason = "The model repeated an unsafe patch after the file was re-read; no mutation was executed";
-            finalText = "I could not safely apply that change after re-reading the current file. No mutation was executed.";
-            break;
-          }
-          if (toolCall.toolId === "apply_patch") {
-            // A rejection the model still has to answer: if its next
-            // response contains no tool call, the zero-tool-call branch
-            // forces a bounded recovery instead of closing the run.
-            pendingPatchRejection = {
-              path: String(toolCall.inputs.path ?? ""),
-              error: writeError,
-            };
-          }
-          continue;
+        const writeOutcome = await runPreApprovalWriteValidation(
+          {
+            transport,
+            llmMessages,
+            toolCallLog,
+            localProgress,
+            writeRecoveryAttempts: patchRecoveryAttempts,
+            writeRecoveryBudget,
+            packRepairAttempts,
+            topicPackCtx,
+            notePendingRejection: (rejection) => {
+              if (rejection.toolId === "apply_patch") {
+                pendingPatchRejection = { path: rejection.path, error: rejection.error };
+              } else if (rejection.toolId === "files.write") {
+                pendingWriteRejection = rejection;
+              }
+            },
+            recoveryOverwriteEscalation: true,
+          },
+          toolCall,
+        );
+        if (writeOutcome.kind === "bounced") continue;
+        if (writeOutcome.kind === "stop") {
+          cancelled = true;
+          cancelReason = writeOutcome.cancelReason;
+          finalText = writeOutcome.finalText;
+          break;
         }
       }
 
@@ -2964,19 +4681,92 @@ async function runAgentLoopV2Inner(
             label: checkpoint.label,
             gitSha: checkpoint.gitSha,
           });
+        } else if (!checkpointCreationError) {
+          // P0 R1: stop swallowing a failed creation — record it (and
+          // say so live) so the pause result can carry it and a resume
+          // can refuse a run with no verified baseline.
+          checkpointCreationError = checkpointAttemptFailure(checkpoint, transport);
+          if (checkpointCreationError) {
+            localProgress.emit({
+              type: "status",
+              summary: `Workspace checkpoint could not be created (${checkpointCreationError}). The failure is recorded on this run; if it pauses for approval, it cannot be resumed safely.`,
+            });
+          }
         }
         mutationBatchPending = true;
         batchHasMutation = true;
       }
 
-      if (permResult.requiresApproval) {
+      // ACC-07: a granted build scope covers in-scope calls — they
+      // proceed without re-prompting. Out-of-scope and
+      // always-separate calls still gate exactly as before.
+      const requiresApproval =
+        permResult.requiresApproval && !buildScopeCoversTool(buildScopeAuthorized, toolCall.toolId);
+
+      if (requiresApproval) {
+        // P0 R6 — destructive-action safety (see prepareDestructiveGate):
+        // an unidentified target creates NO approval; a run already at
+        // the destructive-streak limit ends honestly instead of asking
+        // again; otherwise the gate carries the structured card data.
+        const destructivePrep = await prepareDestructiveGate({
+          toolId: toolCall.toolId,
+          inputs: toolCall.inputs,
+          fallbackReason: permResult.reason ?? "Approval required",
+          transport,
+          recoveryAvailable: (baselineCheckpoint ?? checkpoint) != null,
+          toolCallLog,
+        });
+        if (destructivePrep.refusalError) {
+          const result: ToolCallResult = {
+            toolCallId: toolCall.toolCallId,
+            toolId: toolCall.toolId,
+            result: null,
+            success: false,
+            error: destructivePrep.refusalError,
+          };
+          llmMessages.push(buildToolResultMessage(result));
+          toolCallLog.push({
+            toolId: toolCall.toolId,
+            success: false,
+            summary: "Refused — destructive action without an identified target",
+            mutating: true,
+          });
+          toolCallRecords.push({
+            toolId: toolCall.toolId,
+            inputsHash: hashInputs(toolCall.inputs),
+            resultHash: hashResult(null),
+            step: stepsUsed,
+            success: false,
+            mutating: true,
+          });
+          localProgress.emit({
+            type: "tool_result",
+            toolId: toolCall.toolId,
+            success: false,
+            summary: "Refused — destructive action without an identified target",
+            durationMs: 0,
+          });
+          continue;
+        }
+        if (destructivePrep.loopError) {
+          failedHonestly = destructivePrep.loopError;
+          finalText = destructivePrep.loopError;
+          localProgress.emit({ type: "status", summary: destructivePrep.loopError });
+          break;
+        }
+        // ACC-07: the first gated build-scope call of a run asks for
+        // the SCOPE, not just the step — its card carries the scope
+        // text stating what the approval authorizes.
+        const grantsBuildScope = !buildScopeAuthorized && isBuildScopeTool(toolCall.toolId);
         // Phase 3: browser mutations get an action-and-target description
         // so the in-chat approval card says what is being approved.
-        const approvalReason = await pauseReasonFor(
-          toolCall.toolId,
-          toolCall.inputs,
-          permResult.reason ?? "Approval required",
-        );
+        const approvalReason = destructivePrep.reason ?? (grantsBuildScope
+          ? buildScopeApprovalReason(toolCall.toolId)
+          : await pauseReasonFor(
+              toolCall.toolId,
+              toolCall.inputs,
+              permResult.reason ?? "Approval required",
+            ));
         localProgress.emit({
           type: "approval_required",
           toolId: toolCall.toolId,
@@ -3016,6 +4806,12 @@ async function runAgentLoopV2Inner(
             // landed after the gate — instead of reporting "unchanged"
             // while pre-pause writes sit inside the pause-side commit.
             baselineCheckpoint: baselineCheckpoint ?? checkpoint ?? undefined,
+            // P0 R1: a failed checkpoint creation rides the pause
+            // result into the persisted paused-run record, so the
+            // resume can refuse this run explicitly.
+            checkpointFailure: reportableCheckpointFailure(),
+    modelTransitions: modelTransitions.length > 0 ? [...modelTransitions] : undefined,
+    logicalRunId,
             // Observability (Part J): the run pauses here awaiting approval.
             runObservability: finishRunObservability(runObs, "awaiting_approval"),
             // The quality session snapshot rides at the TOP level too,
@@ -3038,6 +4834,10 @@ async function runAgentLoopV2Inner(
               stepsUsedAtPause: stepsUsed,
               hadInterveningMutationAtPause: hasInterveningMutation,
               priorToolCalls: [...toolCallLog],
+              grantsBuildScope,
+              buildScopeApproved: buildScopeAuthorized,
+              // P0 R6: the destructive-action card data rides the pause.
+              destructiveAction: destructivePrep.assessment,
             },
             finalMessages: [...llmMessages],
           };
@@ -3060,19 +4860,34 @@ async function runAgentLoopV2Inner(
       // corrective nudge (the content is already in context; spend the
       // step mutating). Exhausted read nudges still cancel honestly;
       // failed writes are bounded by the step budget instead.
+      // The same-tool streak breaker (coordination fix) shares this
+      // site and its nudge budget: identical inputs are not required
+      // — a streak of successful calls to one non-writing tool with
+      // varying inputs and no file written is the same loop wearing
+      // different arguments.
       const inputsHash = hashInputs(toolCall.inputs);
-      if (toolDef.readOnly && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation)) {
+      const identicalRepeat = toolDef.readOnly && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation);
+      const sameToolStreak = identicalRepeat || toolDef.readOnly || cfg.buildCapabilityGuard
+        ? 0
+        : countSameToolNonWritingStreak(toolCallRecords, toolCall.toolId);
+      if (identicalRepeat || sameToolStreak >= SAME_TOOL_STREAK_LIMIT) {
         if (readLoopNudges < READ_LOOP_NUDGE_MAX) {
           readLoopNudges += 1;
           localProgress.emit({
             type: "status",
-            summary: `Repeated ${toolCall.toolId} — nudging the model to apply the change instead of re-reading`,
+            summary: identicalRepeat
+              ? `Repeated ${toolCall.toolId} — nudging the model to apply the change instead of re-reading`
+              : `Repeated ${toolCall.toolId} — nudging the model to use the results already in context instead of fetching more`,
           });
-          llmMessages.push(buildToolResultMessage(buildReadLoopNudgeResult(toolCall)));
+          llmMessages.push(buildToolResultMessage(
+            identicalRepeat ? buildReadLoopNudgeResult(toolCall) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
+          ));
           continue;
         }
         cancelled = true;
-        cancelReason = `Repeated tool call detected: ${toolCall.toolId} called 3+ times with same inputs and no intervening mutation`;
+        cancelReason = identicalRepeat
+          ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with same inputs and no intervening mutation`
+          : sameToolStreakCancelReason(toolCall.toolId, sameToolStreak);
         break;
       }
 
@@ -3093,7 +4908,7 @@ async function runAgentLoopV2Inner(
       try {
         // Use the registry's execute method, passing transport for V2 handlers
         const execResult = await toolRegistry.execute(toolCall.toolId, withUserScopeForBrowserTools(toolCall.toolId, toolCall.inputs, cfg.userId ?? actionContextFrom(cfg)?.userId, cfg.conversationId ?? actionContextFrom(cfg)?.conversationId), {
-          hasApproval: !permResult.requiresApproval,
+          hasApproval: !requiresApproval,
           availableCapabilities,
           transport,
           signal: cfg.signal,
@@ -3131,6 +4946,13 @@ async function runAgentLoopV2Inner(
           success: false,
           error: err instanceof Error ? err.message : String(err),
         };
+      }
+
+      // Cancellation honesty: the abort fired while this MUTATING call
+      // was in flight and the execution layer cut it off — the work
+      // behind it is unconfirmed, so the run cannot claim a clean stop.
+      if (!toolDef.readOnly && cfg.signal?.aborted && !result.success && isExecutionCutoffError(result.error)) {
+        cleanupPending = true;
       }
 
       const toolDuration = Date.now() - toolStartTime;
@@ -3176,6 +4998,9 @@ async function runAgentLoopV2Inner(
         paths: !toolDef.readOnly ? declaredMutationPaths(toolCall.inputs, result.result) : undefined,
         persisted: mutationCheck?.verified ?? undefined,
       });
+      if (result.success) {
+        noteWrittenFileContent(writtenFiles, toolCall.toolId, toolCall.inputs);
+      }
       // Observability (Part J): record the tool call for the run record.
       recordObsToolCall(runObs, {
         toolId: toolCall.toolId,
@@ -3236,6 +5061,10 @@ async function runAgentLoopV2Inner(
     }
 
     if (cancelled) break;
+    // P0 R6: a destructive-loop stop inside the batch settles the run
+    // failed — exit before any further step (the resume loop's
+    // post-batch check does the same for its breaker).
+    if (failedHonestly) break;
 
     // Early bounded capability guard (BUILD runs only): a model that keeps
     // emitting tool calls but never file-writing calls is ruled out within
@@ -3244,12 +5073,29 @@ async function runAgentLoopV2Inner(
     // what this prevents. Zero-tool-call steps never reach here — they go
     // through the resolveZeroToolCalls stall handling above.
     if (buildGuardMaxSteps > 0) {
+      // J3 repair (2026-11-27): the guard answers one question — can
+      // any available model write files at all? Once a build write has
+      // verifiably landed, the run itself has answered yes, and the
+      // guard stands down for the rest of the run: post-write steps
+      // (preview polls, verification reads) must not consume the
+      // build-model chain or settle the run NO_BUILD_CAPABLE_MODEL.
+      // Staging Journey 3 wrote index.html twice, then polled
+      // preview.status 60 times; the purely consecutive streak walked
+      // all nine build models and failed a built site with a sentence
+      // its own log disproved. The evidence pair is the same one the
+      // post-loop guard verdict below consults. Pre-write behavior is
+      // unchanged: threshold, exclusions, health recording, hint
+      // charging, and exhaustion proceed exactly as before until a
+      // write lands.
+      const buildWriteLanded =
+        hasLandedBuildWrite(toolCallLog) ||
+        hasSuccessfulFileWriteInHistory(cfg.initialMessages ?? []);
       const stepCalls = toolCallLog.slice(toolCallLogLenBeforeBatch);
       const fileWrites = stepCalls.filter((c) => isFileWritingTool(c.toolId)).length;
       if (fileWrites > 0) {
         buildGuardZeroWriteSteps = 0;
         buildGuardWindowModels.clear();
-      } else {
+      } else if (!buildWriteLanded) {
         buildGuardZeroWriteSteps++;
         const serving = findModelRecord(llmResponse.provider ?? "unknown", llmResponse.model);
         buildGuardWindowModels.add(serving?.canonicalId ?? "");
@@ -3257,7 +5103,7 @@ async function runAgentLoopV2Inner(
         buildGuardWindowModel = llmResponse.model;
       }
 
-      if (buildGuardZeroWriteSteps >= buildGuardMaxSteps) {
+      if (!buildWriteLanded && buildGuardZeroWriteSteps >= buildGuardMaxSteps) {
         const distinctModels = [...buildGuardWindowModels].filter((id) => id !== "");
         const reason = `${buildGuardZeroWriteSteps} consecutive steps with tool calls but zero file-writing calls`;
         let excludedCanonicalId: string | undefined;
@@ -3271,6 +5117,25 @@ async function runAgentLoopV2Inner(
           recordHealthOutcome(excludedCanonicalId, false, "no_file_write_calls");
           recordModelFailure(buildGuardWindowProvider, buildGuardWindowModel);
           buildGuardTried.push({ canonicalId: excludedCanonicalId, reason });
+        } else if (
+          distinctModels.length === 0 &&
+          buildGuardHintCanonicalId &&
+          !buildGuardExcluded.has(buildGuardHintCanonicalId)
+        ) {
+          // The window's serving model is not in the registry (a
+          // substituted or custom route), so there is no serving
+          // model to rule out — without a growing exclusion the guard
+          // would re-switch to the same hint until the run budget
+          // died. Charge the window to the model the guard itself
+          // requested for it (the active hint): run-local exclusion
+          // only, no health recording — the hinted model did not
+          // provably fail, the route simply never served it.
+          excludedCanonicalId = buildGuardHintCanonicalId;
+          buildGuardExcluded.add(excludedCanonicalId);
+          buildGuardTried.push({
+            canonicalId: excludedCanonicalId,
+            reason: `${reason} (serving model unmapped; charged to the requested build model)`,
+          });
         } else {
           buildGuardTried.push({
             canonicalId: distinctModels.length === 0 ? "unmapped" : distinctModels.join("+"),
@@ -3295,21 +5160,43 @@ async function runAgentLoopV2Inner(
         if (!next) {
           const listing = buildGuardTried.map((t) => `- ${t.canonicalId}: ${t.reason}`).join("\n");
           modelFailed = NO_BUILD_CAPABLE_MODEL;
-          modelFailureText =
-            `No build-capable model is available. Models tried:\n${listing}\n` +
-            `No model produced a file-writing tool call within the bounded window, so the run stops instead of burning the budget.`;
-          finalText =
-            "I couldn't complete this build: none of the available models produced file-writing tool calls. " +
-            "Your project and everything completed so far are preserved — try again later or pick a different model.";
+          // J3 repair, Rank 2 (truthfulness, defense in depth): the
+          // stand-down above makes this assembly unreachable once a
+          // write has landed — but if landed-write evidence exists
+          // here anyway, the verdict must not claim no model produced
+          // a file-writing call when the run's own log proves one did
+          // (the staging J3 failure_message was false about the run).
+          modelFailureText = buildWriteLanded
+            ? `No build-capable model is available. Models tried:\n${listing}\n` +
+              `Files were written during this run, but no model produced further file-writing calls within the bounded window, so the run stops instead of burning the budget.`
+            : `No build-capable model is available. Models tried:\n${listing}\n` +
+              `No model produced a file-writing tool call within the bounded window, so the run stops instead of burning the budget.`;
+          finalText = buildWriteLanded
+            ? "I couldn't finish this build: files were written, but the run stalled before completing. " +
+              "Your project and everything completed so far are preserved — try again later or pick a different model."
+            : "I couldn't complete this build: none of the available models produced file-writing tool calls. " +
+              "Your project and everything completed so far are preserved — try again later or pick a different model.";
           localProgress.emit({
             type: "status",
-            summary: "Stopping: no build-capable model produced file-writing tool calls.",
+            summary: buildWriteLanded
+              ? "Stopping: the build stalled after files were written."
+              : "Stopping: no build-capable model produced file-writing tool calls.",
           });
           break;
         }
         // Continue the SAME conversation on the next eligible build model —
         // the hint routes through planBasicRoutes on the following step.
         buildGuardModelHint = next.providerModelId;
+        buildGuardHintCanonicalId = next.canonicalId;
+        // P0 R4: the guard switch is a model transition — record it
+        // with its reason (the excluded model produced no file writes).
+        recordModelTransition(modelTransitions, localProgress, {
+          from: excludedCanonicalId ?? requestedModel ?? "unknown",
+          to: next.canonicalId,
+          provider: next.provider,
+          reason: "no_file_write_calls",
+          step: stepsUsed,
+        });
         localProgress.emit({
           type: "status",
           summary: `Switching build model to ${next.canonicalId} — the previous model produced no file writes in ${buildGuardZeroWriteSteps} steps.`,
@@ -3346,6 +5233,7 @@ async function runAgentLoopV2Inner(
         literalRepairFeedbackGiven = true;
         llmMessages.push({
           role: "user",
+          origin: "internal",
           content: requestedLiteralRepairPrompt(literalCheck.literal, literalCheck.checkedFiles),
         });
         localProgress.emit({
@@ -3377,24 +5265,47 @@ async function runAgentLoopV2Inner(
         contrastRepairFeedbackGiven = true;
         llmMessages.push({
           role: "user",
+          origin: "internal",
           content: textContrastRepairPrompt(contrastCheck.violations),
         });
         localProgress.emit({
           type: "status",
           summary: "Some text in the page would be invisible — asking for a fix before this can be called done.",
         });
-      } else if (contrastCheck.applies && contrastCheck.unverifiableFiles.length > 0) {
-        // ACC-03: colors decided by the Tailwind runtime beyond the
-        // checker's judgment are UNVERIFIABLE, not clean — same one
-        // repair chance, asking for plain-CSS colors.
-        contrastRepairFeedbackGiven = true;
+      }
+      // ACC-06a item 1: runtime-decided colors get NO repair feedback.
+      // The checker cannot judge them, so pressuring the model to
+      // rewrite a page it cannot verify only invites destructive
+      // churn; the tail check records a pass-with-note instead.
+    }
+
+    // ACC-08 Defect 2b: after a mutation batch, judge the page's
+    // declared layout for the desktop-collapse shape — a page-level
+    // wrapper capped at phone width (Run 1 on ba16d435 rendered in a
+    // ~230px column at desktop width while looking right on a phone).
+    // On a proven cap, feed the fix back ONCE so the model can repair
+    // its own HTML before finishing; the tail check has the final word.
+    if (
+      batchHasMutation &&
+      !layoutRepairFeedbackGiven &&
+      !cancelled &&
+      !modelFailed &&
+      !failedHonestly
+    ) {
+      const layoutCheck = await checkRenderedLayout({
+        candidatePaths: successfulMutationPaths(toolCallLog),
+        readFile: (path) => transport.readFile(path),
+      });
+      if (layoutCheck.applies && layoutCheck.violations.length > 0) {
+        layoutRepairFeedbackGiven = true;
         llmMessages.push({
           role: "user",
-          content: textContrastUnverifiableRepairPrompt(contrastCheck.unverifiableFiles),
+          origin: "internal",
+          content: renderedLayoutRepairPrompt(layoutCheck.violations),
         });
         localProgress.emit({
           type: "status",
-          summary: "Some page colors couldn't be verified — asking for plain-CSS colors before this can be called done.",
+          summary: "The page layout would collapse into a narrow column on desktop — asking for a fix before this can be called done.",
         });
       }
     }
@@ -3449,7 +5360,7 @@ async function runAgentLoopV2Inner(
   // honestly as failed instead of reporting a corrupted edit as
   // success. Runs that specified no literal, or whose files can't be
   // read back, are untouched by this check.
-  if (!cancelled && !modelFailed && !failedHonestly) {
+  if (!cancelled && !failedHonestly) {
     const literalCheck = await checkRequestedLiteral({
       instruction: userMessage,
       candidatePaths: successfulMutationPaths(toolCallLog),
@@ -3461,17 +5372,43 @@ async function runAgentLoopV2Inner(
     }
   }
 
+  // P0 R7 — content/instruction separation: the run's own instruction
+  // text and internal execution markers must never appear in a
+  // generated page. The 2026-11-26 acceptance rebuild pasted the
+  // user's repair message verbatim into the site's footer and the run
+  // reported success; a proven leak settles the run honestly as
+  // failed instead of shipping internal text as website content.
+  if (!cancelled && !failedHonestly) {
+    const leakCheck = await checkInstructionLeakage({
+      instructions: [userMessage],
+      // Coordination fix (c): the loop's own injected messages are
+      // internal content (provenance marker) — checked with no
+      // quoted-content exemption, never treated as the customer's.
+      internalInstructions: llmMessages
+        .filter((m) => m.origin === "internal")
+        .map((m) => m.content),
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+    });
+    if (leakCheck.applies && leakCheck.leaked.length > 0) {
+      failedHonestly = instructionLeakageFailureMessage(leakCheck.leaked);
+      finalText = failedHonestly;
+    }
+  }
+
   // ACC-02 Defect A — the final word on invisible text: if a page the
   // run wrote still declares text with almost no contrast against
   // the background behind it (read back from the workspace, judged on
   // the document's own CSS), the page is not readable and the run has
   // NOT produced a finished site — settle it honestly as failed
   // instead of reporting an invisible page as a successful build.
-  // Pages the checker cannot reason about for non-runtime reasons
-  // are untouched by this; a page whose colors are runtime-decided
-  // beyond judgment (ACC-03) settles the same honest way — an
-  // unverifiable page is not a clean page.
-  if (!cancelled && !modelFailed && !failedHonestly) {
+  // ACC-06a item 1 (supersedes the ACC-03 settlement): colors decided
+  // at runtime by the Tailwind compiler are NOT statically decidable
+  // evidence, so they can never fail the build — the run passes and
+  // the unverifiable scope rides the closing text as a note. Only a
+  // statically decidable violation fails the run.
+  let contrastNote: string | undefined;
+  if (!cancelled && !failedHonestly) {
     const contrastCheck = await checkTextContrast({
       candidatePaths: successfulMutationPaths(toolCallLog),
       readFile: (path) => transport.readFile(path),
@@ -3480,8 +5417,80 @@ async function runAgentLoopV2Inner(
       failedHonestly = textContrastFailureMessage(contrastCheck.violations);
       finalText = failedHonestly;
     } else if (contrastCheck.applies && contrastCheck.unverifiableFiles.length > 0) {
-      failedHonestly = textContrastUnverifiableMessage(contrastCheck.unverifiableFiles);
+      contrastNote = textContrastUnverifiableNote(contrastCheck.unverifiableFiles);
+    }
+  }
+
+  // ACC-08 Defect 2b — the final word on desktop layout: if a page
+  // the run wrote wraps its whole content in a wrapper capped at
+  // phone width, the site collapses into a narrow column on every
+  // desktop screen — settle honestly failed, exactly like a contrast
+  // violation. The verdict streams as a "Layout" build_result so
+  // Jobs shows it beside the project checks.
+  if (!cancelled && !failedHonestly) {
+    const layoutCheck = await checkRenderedLayout({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+    });
+    if (layoutCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Layout",
+        passed: layoutCheck.violations.length === 0,
+        ...(layoutCheck.violations.length > 0 ? { errorCount: layoutCheck.violations.length } : {}),
+      });
+      if (layoutCheck.violations.length > 0) {
+        failedHonestly = renderedLayoutFailureMessage(layoutCheck.violations);
+        finalText = failedHonestly;
+      }
+    }
+  }
+
+  // ACC-10 Defect 3 — the quality floor, beside the layout judge: a
+  // full page with no styling at all, or raw markdown left in the
+  // HTML, is not a finished site and must not settle as one
+  // (Acceptance Run 1 on 4adcdd4c settled "Complete" on bare HTML).
+  // The verdict streams as a "Site quality" build_result so Jobs
+  // shows it beside the layout verdict.
+  if (!cancelled && !failedHonestly) {
+    const qualityCheck = await checkSiteQuality({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+    });
+    if (qualityCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Site quality",
+        passed: qualityCheck.violations.length === 0,
+        ...(qualityCheck.violations.length > 0 ? { errorCount: qualityCheck.violations.length } : {}),
+      });
+      if (qualityCheck.violations.length > 0) {
+        failedHonestly = siteQualityFailureMessage(qualityCheck.violations);
+        finalText = failedHonestly;
+      }
+    }
+  }
+
+  // ACC-07 Item 2 — automatic checks: a build that landed mutations
+  // runs all seven project checks before it may settle (see
+  // runCompletionChecks). A failed check settles the run honestly
+  // failed, exactly like a contrast violation. ACC-08: checks that
+  // could not run settle the run completed with a LOUD note (Larry's
+  // ruling) — checksNote rides the closing text below.
+  let checksNote: string | undefined;
+  if (
+    !cancelled &&
+    !failedHonestly &&
+    hasInterveningMutation &&
+    toolCallLog.some((t) => t.success && t.mutating)
+  ) {
+    const completionChecks = await runCompletionChecks({ cfg, localProgress, loop: "initial" });
+    if (completionChecks.failureMessage) {
+      failedHonestly = completionChecks.failureMessage;
       finalText = failedHonestly;
+    }
+    if (completionChecks.note) {
+      checksNote = completionChecks.note;
     }
   }
 
@@ -3504,11 +5513,45 @@ async function runAgentLoopV2Inner(
   // accidentally report success when validation did not pass.
   // Never fabricate a completion claim. When the model produced no text,
   // report what the evidence supports instead of asserting success.
+  // Closing-summary repair: a run that landed real changes but whose
+  // model produced no closing text gets ONE forced summary completion
+  // before the factual placeholder is allowed to stand. The build-fix
+  // failure message keeps precedence — it is already an honest closing.
+  let forcedClosingSummary: string | null = null;
+  if (
+    !finalText &&
+    !cancelled &&
+    !(buildFixResult && !buildFixResult.allPassed) &&
+    toolCallLog.some((t) => t.success && t.mutating)
+  ) {
+    forcedClosingSummary = await attemptForcedClosingSummary({
+      cfg,
+      userMessage,
+      toolCallLog,
+      model: lastServedModel ?? cfg.model,
+      startTime,
+      localProgress,
+    });
+  }
   const effectiveFinalText =
     finalText ||
     (buildFixResult && !buildFixResult.allPassed
       ? `The build checks did not all pass after ${buildFixResult.repairAttempts} repair attempts.`
-      : describeSilentOutcome(toolCallLog, cancelled, cancelReason));
+      : forcedClosingSummary ?? describeSilentOutcome(toolCallLog, cancelled, cancelReason));
+
+  // P0 R3: verify referenced assets exist before completion can be
+  // declared — noted into the quality session first so the verdict
+  // below sees it, and carried into settlement as its asset
+  // condition. Runs for every static run that produced or shipped
+  // content, including deploy-only runs the per-mutation enrichment
+  // pass never fired for.
+  const missingAssetRefs = await verifyStaticSiteAssetReferences(
+    transport,
+    qualitySession,
+    cfg.isStaticWorkspace,
+    hasLandedBuildWrite(toolCallLog) ||
+      toolCallLog.some((t) => t.toolId === "project.deploy"),
+  );
 
   // Quality gate: finalize the evidence ledger and compute the verdict.
   // When the verdict refuses success, say so plainly in the closing text
@@ -3529,11 +5572,27 @@ async function runAgentLoopV2Inner(
   const visibleFinalText = qualitySession
     ? stripQualityStageMarkers(effectiveFinalText)
     : effectiveFinalText;
-  const userFinalText =
+  const rawUserFinalText =
     visibleFinalText ||
     (qualitySession
       ? describeSilentOutcome(toolCallLog, cancelled, cancelReason)
       : visibleFinalText);
+  // Reply-content guard (2026-11-25): the closing reply must
+  // summarize, never paste a file this run just wrote — strip any
+  // dump against the run's own written contents before the quality
+  // verdict suffix (system text, not model prose) is appended. The
+  // silent-outcome fallback is factual prose with no code spans, so
+  // it passes through untouched.
+  const userFinalText = stripWrittenFileDumps(
+    rawUserFinalText,
+    writtenFileList(writtenFiles),
+    { userAskedForContents: userAskedToSeeFileContents(userMessage) },
+  );
+  // Streaming: the final step's raw text was withheld by the guarded
+  // text stream; deliver the guarded closing text as the last
+  // streamed segment so the live bubble and the persisted message
+  // carry the same guarded copy.
+  textStream.flushFinal(userFinalText);
   const gatedFinalText =
     qualityFinale && !qualityFinale.verdict.ok
       ? `${userFinalText}${formatQualityVerdictBlock(qualityFinale)}`
@@ -3560,14 +5619,49 @@ async function runAgentLoopV2Inner(
   if (workspaceChange) {
     localProgress.emit({ type: "workspace_change", ...workspaceChange });
   }
-  const buildVerificationFailure = cfg.buildCapabilityGuard && !cancelled && !failedHonestly
+  // P0 truthfulness (staging J2, 2026-11-28): the stamp exists to catch
+  // FALSE success claims — it must not fire when a terminal model
+  // failure is itself the reason no build exists. A run whose models
+  // were all unavailable (all Gemini routes in cooldown, free fallbacks
+  // failing) and that therefore never executed a successful file write
+  // settled with "file changes could not be verified" — blaming the
+  // build for a provider outage and burying the real cause; there the
+  // stamp stands down and settlement carries modelFailed as the
+  // verdict. But when a file write DID execute successfully and the
+  // workspace still shows no change, the stamp is the honest verdict
+  // even if a later step died on a model error — the write that
+  // verifiably changed nothing is the fact the user needs.
+  const modelFailureExplainsNoBuild =
+    modelFailed !== undefined &&
+    !toolCallLog.some((c) => c.success && isFileWritingTool(c.toolId));
+  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
+  // P0 F1: the stamp judges only the diff channel. When a workspace
+  // write verifiably landed (read-back evidence in the log) and the
+  // run's ONLY failure entries are read-only calls bounced before
+  // execution, the diff channel is what failed — not the build — so
+  // the stamp stands down and the bounces remain ordinary failure
+  // contributors instead of settling the run failed.
+  const buildVerificationFailure =
+    unverifiedBuild && hasLandedBuildWrite(toolCallLog) && onlyBouncedReadOnlyFailures(toolCallLog)
+      ? undefined
+      : unverifiedBuild;
   if (buildVerificationFailure) failedHonestly = buildVerificationFailure;
   // Round 11: settle from the run's evidence (run-settlement.ts). A
   // wrap-up route failure after the deliverable landed settles
   // completed-with-warning instead of failing work that succeeded;
   // every failure contributor is recorded either way.
+  // Milestone-aware settlement (coordination fix): the publish
+  // milestone is in this run's authorized scope when the user asked
+  // to publish/deploy, the run is deploy-only, or a deploy was
+  // attempted in the run — and it counts as reached only on R8's
+  // verified deployment record (completedDeployment). A build never
+  // asked to publish gains no deployment requirement (ACC-10).
+  const deploymentRequired =
+    deployOnlyRun ||
+    instructionRequestsDeploy(userMessage) ||
+    toolCallLog.some((call) => DEPLOY_TOOL_IDS.has(call.toolId));
   const settlement = settleRunOutcome({
     cancelled,
     modelFailed,
@@ -3575,6 +5669,11 @@ async function runAgentLoopV2Inner(
     toolCalls: toolCallLog,
     qualityVerdictOk: qualityFinale ? qualityFinale.verdict.ok : null,
     workspaceChange,
+    // P0 R3: surviving broken asset references — success is
+    // impossible while any remain (see run-settlement.ts).
+    missingAssetRefs,
+    deploymentRequired,
+    deploymentVerified: completedDeployment != null,
   });
   if (settlement.completedWithWarning) {
     localProgress.emit({ type: "status", summary: settlement.completedWithWarning });
@@ -3588,10 +5687,33 @@ async function runAgentLoopV2Inner(
       : gatedFinalText);
   // Round 14: generated images render inline in the settled text —
   // appended here, by the loop, only on a completed settlement.
+  // ACC-05 item 3: the same guarantee for a completed deployment's
+  // stable public URL.
   const finalTextWithChatImages =
     settlement.outcome === "completed"
-      ? appendChatImagesToFinalText(settledFinalText, chatImages)
+      ? ensureStableUrlInFinalText(appendChatImagesToFinalText(settledFinalText, chatImages), completedDeployment)
       : settledFinalText;
+  // ACC-06a item 1: a completed run whose page colors were
+  // runtime-decided carries the unverifiable note in its closing
+  // text — stated plainly, never hidden, never a failure.
+  const finalTextWithContrastNote =
+    settlement.outcome === "completed" && contrastNote
+      ? `${finalTextWithChatImages}\n\n${contrastNote}`
+      : finalTextWithChatImages;
+  // ACC-08: a completed run whose automatic checks could not run
+  // carries the loud checks note in its closing text — the build
+  // counts (Larry's ruling), the missing verification is stated.
+  const finalTextWithChecksNote =
+    settlement.outcome === "completed" && checksNote
+      ? `${finalTextWithContrastNote}\n\n${checksNote}`
+      : finalTextWithContrastNote;
+  // Cancellation honesty: a cancelled run whose in-flight mutation
+  // could not be confirmed stopped says so in its closing text —
+  // never a clean-stop claim the execution layer cannot prove.
+  const finalTextWithCleanupNote =
+    cancelled && cleanupPending
+      ? `${finalTextWithChecksNote}\n\n${CLEANUP_PENDING_NOTE}`
+      : finalTextWithChecksNote;
   // Round 14: "finished" is emitted BEFORE the after-run checkpoint,
   // and the checkpoint is time-bounded — settlement must never wait
   // on a sandbox transport operation (createAfterRunCheckpointBounded).
@@ -3614,8 +5736,38 @@ async function runAgentLoopV2Inner(
   } as ProgressEvent);
   const afterCheckpoint = await createAfterRunCheckpointBounded(transport, workspaceChange, userMessage, localProgress);
 
+  // Topic packs §4.6.4 (Next.js checklist mode): scan the files this
+  // run actually wrote against the pack's requirements and report the
+  // gaps in the run summary — a checklist report, never a hard fail.
+  if (topicPackCtx?.checklistOnly) {
+    try {
+      const { checkPackPresence } = await import("./topic-packs");
+      const files: { path: string; content: string }[] = [];
+      for (const p of successfulMutationPaths(toolCallLog).slice(0, 24)) {
+        try {
+          const { content } = await transport.readFile(p);
+          if (typeof content === "string" && content) files.push({ path: p, content });
+        } catch {
+          // An unreadable file simply contributes no evidence.
+        }
+      }
+      if (files.length > 0) {
+        const presence = checkPackPresence(topicPackCtx.pack, files);
+        localProgress.emit({
+          type: "status",
+          summary:
+            presence.missing.length === 0
+              ? `Topic pack checklist (${topicPackCtx.pack.label}): all required pieces present`
+              : `Topic pack checklist (${topicPackCtx.pack.label}): missing ${presence.missing.join("; ")}`,
+        });
+      }
+    } catch {
+      // Checklist reporting is best-effort and must never fail a run.
+    }
+  }
+
   return {
-    finalText: finalTextWithChatImages,
+    finalText: finalTextWithCleanupNote,
     stepsUsed,
     totalDurationMs: Date.now() - startTime,
     toolCalls: toolCallLog,
@@ -3625,13 +5777,23 @@ async function runAgentLoopV2Inner(
     workspaceChange,
     cancelled,
     cancelReason,
+    cleanupPending: cleanupPending || undefined,
     events,
     modelFailed,
     modelFailureText,
     failedHonestly,
+    contrastNote,
+    checksNote,
     completedWithWarning: settlement.completedWithWarning,
     failureContributors: settlement.failureContributors,
     baselineCheckpoint,
+    checkpointFailure: reportableCheckpointFailure(),
+    modelTransitions: modelTransitions.length > 0 ? [...modelTransitions] : undefined,
+    logicalRunId,
+    // P0 R8: the completed deployment's recorded outcome rides the
+    // result beside the logical run ID (publishing ↔ billing
+    // correlation on the persisted run record).
+    deployment: completedDeployment,
     qualityLoop: qualityFinale
       ? {
           verdict: qualityFinale.verdict,
@@ -3672,6 +5834,78 @@ function describeSilentOutcome(
   return `I completed ${succeeded.length} step(s), including ${mutations.length} change(s) to the workspace, but produced no closing summary. Review the work log for what changed.`;
 }
 
+/**
+ * Closing-summary repair (2026-11-29): when a run landed real changes
+ * but the model produced NO closing text, the run used to settle with
+ * the factual placeholder above — truthful, but useless to a user who
+ * asked for work and got a shrug (staging Journey 2, 2026-11-28: the
+ * site was fully built and the chat still closed with "produced no
+ * closing summary"). Make ONE forced, tool-free completion through
+ * the run's own model route chain, grounded in the run's tool log,
+ * so the user gets a real summary of what changed. Any failure —
+ * routes exhausted, deadline passed, empty reply — returns null and
+ * the caller keeps the honest placeholder. This path can improve the
+ * closing text; it can never invent one, and the reply still passes
+ * through the same content guards as any model closing text.
+ */
+async function attemptForcedClosingSummary(opts: {
+  cfg: AgentLoopConfig;
+  userMessage: string;
+  toolCallLog: AgentToolCallLogEntry[];
+  model: string | undefined;
+  startTime: number;
+  localProgress: ProgressEmitter;
+}): Promise<string | null> {
+  const succeeded = opts.toolCallLog.filter((t) => t.success);
+  if (!succeeded.some((t) => t.mutating)) return null;
+
+  const evidence = succeeded
+    .slice(0, 40)
+    .map((t) => {
+      const paths =
+        t.paths && t.paths.length > 0 ? ` [${t.paths.slice(0, 6).join(", ")}]` : "";
+      const summary = t.summary ? ` — ${t.summary.slice(0, 200)}` : "";
+      return `- ${t.toolId}${t.mutating ? " (changed the workspace)" : ""}${paths}${summary}`;
+    })
+    .join("\n");
+
+  const summaryMessages: LLMMessage[] = [
+    {
+      role: "user",
+      origin: "internal",
+      content: [
+        `The user asked: ${opts.userMessage}`,
+        "",
+        "You carried out the work with tools, but the run ended without a closing message. The completed steps were:",
+        evidence,
+        "",
+        "Write the closing summary for the user now, in plain language: what was built or changed, where it lives, and anything that did not work. Be specific and brief. Do not claim anything the steps above do not support, and do not paste file contents.",
+      ].join("\n"),
+    },
+  ];
+
+  try {
+    opts.localProgress.emit({
+      type: "status",
+      summary: "Writing the closing summary",
+    });
+    const response = await callLLMWithTools(opts.cfg.systemPrompt, summaryMessages, [], {
+      model: opts.model,
+      temperature: 0.3,
+      maxTokens: 1024,
+      toolChoice: "none",
+      evalMetadata: opts.cfg.evalMetadata,
+      deadlineMs: opts.startTime + opts.cfg.maxRuntimeMs,
+      signal: opts.cfg.signal,
+      allowLittPaidProviders: opts.cfg.allowLittPaidProviders,
+    });
+    const text = response.text?.trim();
+    return text ? text : null;
+  } catch {
+    return null;
+  }
+}
+
 
 /**
  * A deployment that already completed during this run.
@@ -3682,21 +5916,50 @@ function describeSilentOutcome(
  * "I encountered an error" would hide completed work — and would also invite
  * a retry that deploys a second time.
  */
-interface CompletedDeployment {
+export interface CompletedDeployment {
   deploymentId: string | null;
   publicUrl: string;
+  /** The project's stable public URL when the deploy produced one —
+   *  carried separately from publicUrl (which already prefers it) so
+   *  the settled reply can GUARANTEE its presence (ACC-05 item 3). */
+  stablePublicUrl: string | null;
+  /** P0 R8: the deployment record's own status ("ready" for a
+   *  completed publish), url verification, and content-reuse flags —
+   *  the recorded outcome the run's completion claim rests on.
+   *  Null when the deploy result carried no deployment record. */
+  status: string | null;
+  urlVerified: boolean | null;
+  reused: boolean;
 }
 
 /** Extract a completed deployment from a successful project.deploy result. */
-function readDeploymentOutcome(toolId: string, result: unknown): CompletedDeployment | null {
+export function readDeploymentOutcome(toolId: string, result: unknown): CompletedDeployment | null {
   if (toolId !== "project.deploy" || !result || typeof result !== "object") return null;
   const payload = result as {
     success?: boolean;
     liveUrl?: unknown;
     stablePublicUrl?: unknown;
-    deployment?: { deploymentId?: unknown; publicUrl?: unknown; stablePublicUrl?: unknown; status?: unknown };
+    deployment?: {
+      deploymentId?: unknown;
+      publicUrl?: unknown;
+      stablePublicUrl?: unknown;
+      status?: unknown;
+      urlVerified?: unknown;
+      reused?: unknown;
+    };
   };
   if (payload.success !== true) return null;
+  // P0 R8 — publishing integrity: the run's completion claim must
+  // rest on the deployment's RECORDED outcome, not on the tool's
+  // success flag alone. A deployment record that is not "ready", or
+  // whose live URL was never verified, is not a completed publish —
+  // the deploy service verifies the URL before it may claim success,
+  // so a success payload carrying an unverified or non-ready record
+  // is contradictory evidence and grounds no completion claim.
+  const status = typeof payload.deployment?.status === "string" ? payload.deployment.status : null;
+  const urlVerified = typeof payload.deployment?.urlVerified === "boolean" ? payload.deployment.urlVerified : null;
+  if (status !== null && status !== "ready") return null;
+  if (urlVerified === false) return null;
   // ACC-03 item 1: the URL a deploy reports is the project's STABLE
   // address (/sites/project/<projectId>/, F8a) — the one that keeps
   // serving the latest publish — not the per-deployment snapshot URL.
@@ -3716,7 +5979,78 @@ function readDeploymentOutcome(toolId: string, result: unknown): CompletedDeploy
   return {
     deploymentId: typeof payload.deployment?.deploymentId === "string" ? payload.deployment.deploymentId : null,
     publicUrl: url,
+    stablePublicUrl: stableUrl,
+    status,
+    urlVerified,
+    reused: payload.deployment?.reused === true,
   };
+}
+
+/**
+ * P0 R8 — duplicate-publishing prevention at the operation level.
+ * When this run already holds a completed deployment and no
+ * successful non-deploy mutation has landed since that publish, a
+ * further project.deploy call is the SAME publish operation being
+ * retried (a model retry, a UI double-submit replayed into the run,
+ * a provider re-emission): executing it again would publish twice
+ * for one authorized operation. The caller feeds back the recorded
+ * outcome instead — the model sees the deployment that already
+ * exists and the run keeps exactly one publish. A successful
+ * mutation after the publish changes the content, so a later deploy
+ * is a genuinely new operation and returns null here.
+ *
+ * Cross-segment duplicates (a second deploy approved in a later
+ * segment) are covered one layer down by the deploy service's own
+ * idempotency: identical content reuses the ready deployment record
+ * instead of creating a second one. This guard closes the
+ * within-segment gap that layer cannot see.
+ */
+export function duplicateDeploymentReplay(
+  completedDeployment: CompletedDeployment | null,
+  toolCallLog: ReadonlyArray<{ toolId: string; success: boolean; mutating: boolean }>,
+): Record<string, unknown> | null {
+  if (!completedDeployment) return null;
+  for (let i = toolCallLog.length - 1; i >= 0; i--) {
+    const entry = toolCallLog[i];
+    if (entry.toolId === "project.deploy" && entry.success) {
+      return {
+        success: true,
+        duplicatePrevented: true,
+        deployment: {
+          deploymentId: completedDeployment.deploymentId,
+          status: completedDeployment.status ?? "ready",
+          publicUrl: completedDeployment.publicUrl,
+          stablePublicUrl: completedDeployment.stablePublicUrl,
+          urlVerified: completedDeployment.urlVerified,
+          reused: true,
+        },
+        liveUrl: completedDeployment.publicUrl,
+        stablePublicUrl: completedDeployment.stablePublicUrl,
+      };
+    }
+    if (entry.mutating && entry.success && entry.toolId !== "project.deploy") return null;
+  }
+  return null;
+}
+
+/**
+ * ACC-05 item 3 — guarantee the stable public URL in a completed
+ * deploy run's settled text. Acceptance Run 1 on 8935b2a9: the
+ * transport-only chat deploy succeeded and the tool result carried
+ * the stable URL, but the model's closing reply cited only the
+ * per-deployment /sites/<uuid>/ URL — whether the user ever saw the
+ * address that keeps working depended on the model's narration. Like
+ * appendChatImagesToFinalText, the loop appends the stable URL itself
+ * when the settled text lacks it; a reply that already cites it is
+ * left untouched.
+ */
+export function ensureStableUrlInFinalText(
+  finalText: string,
+  deployment: CompletedDeployment | null,
+): string {
+  const stable = deployment?.stablePublicUrl;
+  if (!stable || finalText.includes(stable)) return finalText;
+  return `${finalText}\n\nStable public URL: ${stable}`;
 }
 
 /** A generated image that should render inline in the chat outcome. */
@@ -3835,6 +6169,14 @@ export interface ResumeInput {
   /** Existing checkpoint (if created before pause) */
   existingCheckpoint?: { checkpointId: string; label: string; gitSha: string };
   /**
+   * P0 R5: the paused run's stable logical identity, read from the
+   * paused-run record by the approvals route. When present, this
+   * segment adopts it as its metering identity and continues the
+   * SAME observability record; when absent (legacy record), the
+   * segment derives a local identity exactly as before.
+   */
+  logicalRunId?: string;
+  /**
    * Calls deferred from the batch that hit the approval gate. Executed
    * after the approved tool on resume (in batch order), through the same
    * validate → permission → dedupe → execute machinery as a live batch.
@@ -3855,6 +6197,13 @@ export interface ResumeInput {
    * resets the resumed counter.
    */
   zeroWriteStepsAtPause?: number;
+  /**
+   * ACC-07: whether the resumed run holds build-scope authorization
+   * (build-scope.ts) — computed by the approvals route from the
+   * paused-run record: scope the run already held, or scope this
+   * decision just granted by approving a scope-granting gate.
+   */
+  buildScopeApproved?: boolean;
 }
 
 /**
@@ -3884,6 +6233,8 @@ export interface DeferredToolBatchState {
   hasInterveningMutation: boolean;
   cancelled: boolean;
   cancelReason?: string;
+  /** Cancellation honesty (see AgentLoopResult.cleanupPending), accumulated inside the batch and merged back by the resume path. */
+  cleanupPending?: boolean;
   checkpoint?: { checkpointId: string; label: string; gitSha: string };
   /** The run's first pre-mutation checkpoint — the whole-run diff baseline. */
   baselineCheckpoint?: { checkpointId: string; label: string; gitSha: string };
@@ -3901,6 +6252,39 @@ export interface DeferredToolBatchState {
    * and settles the run failed instead of creating another gate.
    */
   failedHonestly?: string;
+  /**
+   * P0 R1: the first checkpoint-creation error observed inside the
+   * deferred batch (see checkpointAttemptFailure). The resume path
+   * merges it into its own checkpoint-failure record.
+   */
+  checkpointError?: string;
+  /**
+   * P0 F2: the resume segment's write-recovery counters, threaded
+   * through the batch so the shared pre-approval write validation
+   * accumulates attempts across the boundary instead of restarting.
+   */
+  writeRecoveryAttempts?: Map<string, number>;
+  /** Write-recovery bounce budget, threaded like the counters. */
+  writeRecoveryBudget?: { count: number };
+  /**
+   * Denied-write memory, threaded like the counters: a deferred call
+   * that re-proposes a write the user already rejected in this run is
+   * refused inside the batch, never executed.
+   */
+  deniedWriteKeys?: Set<string>;
+  /** Denied-write EFFECT keys (path + resulting-content hash), threaded like the exact keys. */
+  deniedEffectKeys?: Set<string>;
+  /** Per-key count of denied-write re-emissions inside the batch. */
+  deniedReemissions?: Map<string, number>;
+  /** P0 F2: the resume segment's site.compose pack-repair budget. */
+  packRepairAttempts?: { count: number };
+  /**
+   * P0 F2: a files.write bounce inside the batch leaves its pending
+   * rejection here; the resume path reads it back so its
+   * zero-tool-call branch can force the same bounded recovery as a
+   * bounce in the live loop.
+   */
+  pendingWriteRejection?: { toolId: string; path: string; error: string } | null;
 }
 
 export interface DeferredToolBatchContext {
@@ -3909,6 +6293,8 @@ export interface DeferredToolBatchContext {
   transport: WorkspaceTransport;
   llmMessages: LLMMessage[];
   toolCallLog: AgentToolCallLogEntry[];
+  /** Reply-content guard: shared with the owning loop when present. */
+  writtenFiles?: Map<string, string>;
   toolCallRecords: ToolCallRecord[];
   executedMutations: Map<string, ExecutedMutation>;
   localProgress: ProgressEmitter;
@@ -3918,6 +6304,13 @@ export interface DeferredToolBatchContext {
   maxOutputChars: number;
   /** Upstream/client abort signal. Deferred execution must honor the same stop request as the resumed loop. */
   signal?: AbortSignal;
+  /**
+   * Coordination fix (b): the owning run carries the build
+   * capability guard — write-less chains there belong to the
+   * guard's model-switching, so the same-tool streak breaker
+   * stands down in the deferred batch exactly as in the loops.
+   */
+  buildGuardActive?: boolean;
   state: DeferredToolBatchState;
   /**
    * Authenticated user id — injected into user-scoped tools (browser.*)
@@ -3935,6 +6328,9 @@ export interface DeferredToolBatchContext {
   isStaticWorkspace?: boolean;
   /** Full trusted context propagated to ToolRegistry.execute. */
   actionContext?: ActionExecutionContext;
+  /** ACC-07: the owning run's build-scope authorization, so deferred
+   *  in-scope calls execute without re-prompting. */
+  buildScopeApproved?: boolean;
 }
 
 export interface DeferredToolBatchResult {
@@ -3979,27 +6375,36 @@ export async function executeDeferredToolCalls(
     const toolDef = ctx.availableTools.find((t) => t.id === toolCall.toolId);
 
     if (!toolDef) {
-      const result: ToolCallResult = {
-        toolCallId: toolCall.toolCallId,
-        toolId: toolCall.toolId,
-        result: null,
-        success: false,
-        error: `Unknown tool: ${toolCall.toolId}`,
-      };
-      ctx.llmMessages.push(buildToolResultMessage(result));
+      const error = `Unknown tool: ${toolCall.toolId}`;
+      const bounce = bounceRejectedToolCall(
+        { toolCallRecords: ctx.toolCallRecords, llmMessages: ctx.llmMessages, toolCallLog: ctx.toolCallLog, localProgress: ctx.localProgress, stepsUsed: ctx.stepsUsed, hasInterveningMutation: state.hasInterveningMutation, readLoopNudges: state.readLoopNudges ?? 0 },
+        toolCall,
+        undefined,
+        error,
+      );
+      state.readLoopNudges = bounce.readLoopNudges;
+      if (bounce.kind === "stop") {
+        state.cancelled = true;
+        state.cancelReason = bounce.cancelReason;
+        break;
+      }
       continue;
     }
 
     const validationError = toolRegistry.validateInputs(toolCall.toolId, toolCall.inputs);
     if (validationError) {
-      const result: ToolCallResult = {
-        toolCallId: toolCall.toolCallId,
-        toolId: toolCall.toolId,
-        result: null,
-        success: false,
-        error: validationError,
-      };
-      ctx.llmMessages.push(buildToolResultMessage(result));
+      const bounce = bounceRejectedToolCall(
+        { toolCallRecords: ctx.toolCallRecords, llmMessages: ctx.llmMessages, toolCallLog: ctx.toolCallLog, localProgress: ctx.localProgress, stepsUsed: ctx.stepsUsed, hasInterveningMutation: state.hasInterveningMutation, readLoopNudges: state.readLoopNudges ?? 0 },
+        toolCall,
+        toolDef,
+        validationError,
+      );
+      state.readLoopNudges = bounce.readLoopNudges;
+      if (bounce.kind === "stop") {
+        state.cancelled = true;
+        state.cancelReason = bounce.cancelReason;
+        break;
+      }
       continue;
     }
 
@@ -4016,11 +6421,38 @@ export async function executeDeferredToolCalls(
           success: true,
         }));
         ctx.toolCallLog.push({ toolId: toolCall.toolId, success: true, summary: "skipped — already executed", mutating: true, paths: declaredMutationPaths(toolCall.inputs, prior.result.result), persisted: prior.persisted });
+        if (ctx.writtenFiles) {
+          noteWrittenFileContent(ctx.writtenFiles, toolCall.toolId, toolCall.inputs);
+        }
         ctx.localProgress.emit({
           type: "tool_result",
           toolId: toolCall.toolId,
           success: true,
           summary: "skipped — already executed",
+          durationMs: 0,
+        });
+        continue;
+      }
+    }
+
+    // P0 R8 — duplicate-publishing prevention in the deferred batch
+    // too: replay the recorded deployment instead of a second
+    // publish (see duplicateDeploymentReplay).
+    if (toolCall.toolId === "project.deploy") {
+      const replay = duplicateDeploymentReplay(state.completedDeployment, ctx.toolCallLog);
+      if (replay) {
+        ctx.llmMessages.push(buildToolResultMessage({
+          toolCallId: toolCall.toolCallId,
+          toolId: toolCall.toolId,
+          result: replay,
+          success: true,
+        }));
+        ctx.toolCallLog.push({ toolId: toolCall.toolId, success: true, summary: "skipped — publish already completed in this run", mutating: true });
+        ctx.localProgress.emit({
+          type: "tool_result",
+          toolId: toolCall.toolId,
+          success: true,
+          summary: "skipped — publish already completed in this run",
           durationMs: 0,
         });
         continue;
@@ -4040,6 +6472,54 @@ export async function executeDeferredToolCalls(
       state.failedHonestly = gatedRepeatLoopError(toolCall.toolId);
       ctx.localProgress.emit({ type: "status", summary: state.failedHonestly });
       break;
+    }
+
+    // Denied-write memory (see the resume loop): a deferred call
+    // that re-proposes a write the user already rejected in this run
+    // is refused here too — the batch is an alternate route and must
+    // not become a bypass. First re-emission gets refusal feedback;
+    // a second stops the batch honestly via state.failedHonestly.
+    if (!toolDef.readOnly && ((state.deniedWriteKeys && state.deniedWriteKeys.size > 0) || (state.deniedEffectKeys && state.deniedEffectKeys.size > 0))) {
+      const exactKey = deniedWriteKey(toolCall.toolId, toolCall.inputs);
+      let deniedKey: string | null =
+        state.deniedWriteKeys && state.deniedWriteKeys.has(exactKey) ? exactKey : null;
+      if (!deniedKey && state.deniedEffectKeys && state.deniedEffectKeys.size > 0) {
+        // Alternate-tool bypass check: the same effective change
+        // (same target path, same resulting content) proposed through
+        // a different write tool is the denied change, whatever tool
+        // carries it.
+        const effectKey = await deniedEffectKey(toolCall.toolId, toolCall.inputs, ctx.transport);
+        if (effectKey && state.deniedEffectKeys.has(effectKey)) deniedKey = effectKey;
+      }
+      if (deniedKey) {
+        const reemissionsMap = (state.deniedReemissions ??= new Map<string, number>());
+        const reemissions = (reemissionsMap.get(deniedKey) ?? 0) + 1;
+        reemissionsMap.set(deniedKey, reemissions);
+        if (reemissions >= 2) {
+          state.failedHonestly = `The model kept proposing a ${toolCall.toolId} write the user already rejected in this run; stopped without executing it`;
+          ctx.localProgress.emit({ type: "status", summary: state.failedHonestly });
+          break;
+        }
+        const deniedResult: ToolCallResult = {
+          toolCallId: toolCall.toolCallId,
+          toolId: toolCall.toolId,
+          result: null,
+          success: false,
+          error: "This exact write was already rejected by the user earlier in this run. It will not be executed and must not be proposed again in this run — choose a different approach, or explain to the user why you cannot continue without it.",
+        };
+        ctx.llmMessages.push(buildToolResultMessage(deniedResult));
+        ctx.toolCallLog.push({ toolId: toolCall.toolId, success: false, summary: "Refused — this exact write was already rejected by the user in this run", mutating: false });
+        ctx.toolCallRecords.push({
+          toolId: toolCall.toolId,
+          inputsHash,
+          resultHash: hashResult(null),
+          step: ctx.stepsUsed,
+          success: false,
+          mutating: true,
+        });
+        ctx.localProgress.emit({ type: "tool_result", toolId: toolCall.toolId, success: false, summary: "Refused — already rejected by the user in this run", durationMs: 0 });
+        continue;
+      }
     }
 
     const permInfo = toPermissionInfo(toolDef);
@@ -4062,14 +6542,104 @@ export async function executeDeferredToolCalls(
       continue;
     }
 
-    if (permResult.requiresApproval) {
+    // P0 F2: pre-approval write validation runs in the deferred batch
+    // too (shared per-call path — see runPreApprovalWriteValidation):
+    // a deferred write that is provably invalid bounces with recovery
+    // feedback BEFORE it can become a nested approval card or die at
+    // the handler post-approval. The batch has no topic-pack context
+    // of its own; an explicit pack argument on the call still applies.
+    const writeOutcome = await runPreApprovalWriteValidation(
+      {
+        transport: ctx.transport,
+        llmMessages: ctx.llmMessages,
+        toolCallLog: ctx.toolCallLog,
+        localProgress: ctx.localProgress,
+        writeRecoveryAttempts: (state.writeRecoveryAttempts ??= new Map<string, number>()),
+        writeRecoveryBudget: (state.writeRecoveryBudget ??= { count: 0 }),
+        packRepairAttempts: (state.packRepairAttempts ??= { count: 0 }),
+        topicPackCtx: null,
+        notePendingRejection: (rejection) => {
+          if (rejection.toolId === "files.write") {
+            state.pendingWriteRejection = rejection;
+          }
+        },
+        // Deferred calls carry already-approved inputs — never
+        // rewrite them, so no recovery-overwrite escalation here.
+        recoveryOverwriteEscalation: false,
+      },
+      toolCall,
+    );
+    if (writeOutcome.kind === "bounced") continue;
+    if (writeOutcome.kind === "stop") {
+      state.cancelled = true;
+      state.cancelReason = writeOutcome.cancelReason;
+      break;
+    }
+
+    // ACC-07: the owning run's build scope covers in-scope deferred
+    // calls too — no re-prompt inside the same build.
+    const requiresApproval =
+      permResult.requiresApproval && !buildScopeCoversTool(ctx.buildScopeApproved === true, toolCall.toolId);
+
+    if (requiresApproval) {
+      // P0 R6 — destructive-action safety on the nested gate too (see
+      // prepareDestructiveGate): no approval for an unidentified
+      // target, no re-asking past the destructive-streak limit.
+      const destructivePrep = await prepareDestructiveGate({
+        toolId: toolCall.toolId,
+        inputs: toolCall.inputs,
+        fallbackReason: permResult.reason ?? "Approval required",
+        transport: ctx.transport,
+        recoveryAvailable: (state.baselineCheckpoint ?? state.checkpoint) != null,
+        toolCallLog: ctx.toolCallLog,
+      });
+      if (destructivePrep.refusalError) {
+        const result: ToolCallResult = {
+          toolCallId: toolCall.toolCallId,
+          toolId: toolCall.toolId,
+          result: null,
+          success: false,
+          error: destructivePrep.refusalError,
+        };
+        ctx.llmMessages.push(buildToolResultMessage(result));
+        ctx.toolCallLog.push({
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — destructive action without an identified target",
+          mutating: true,
+        });
+        ctx.toolCallRecords.push({
+          toolId: toolCall.toolId,
+          inputsHash,
+          resultHash: hashResult(null),
+          step: ctx.stepsUsed,
+          success: false,
+          mutating: true,
+        });
+        ctx.localProgress.emit({
+          type: "tool_result",
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — destructive action without an identified target",
+          durationMs: 0,
+        });
+        continue;
+      }
+      if (destructivePrep.loopError) {
+        state.failedHonestly = destructivePrep.loopError;
+        ctx.localProgress.emit({ type: "status", summary: destructivePrep.loopError });
+        break;
+      }
+      const grantsBuildScope = ctx.buildScopeApproved !== true && isBuildScopeTool(toolCall.toolId);
       // Phase 3: browser mutations get an action-and-target description
       // on the nested gate too.
-      const approvalReason = await pauseReasonFor(
-        toolCall.toolId,
-        toolCall.inputs,
-        permResult.reason ?? "Approval required",
-      );
+      const approvalReason = destructivePrep.reason ?? (grantsBuildScope
+        ? buildScopeApprovalReason(toolCall.toolId)
+        : await pauseReasonFor(
+            toolCall.toolId,
+            toolCall.inputs,
+            permResult.reason ?? "Approval required",
+          ));
       ctx.localProgress.emit({
         type: "approval_required",
         toolId: toolCall.toolId,
@@ -4091,6 +6661,10 @@ export async function executeDeferredToolCalls(
             stepsUsedAtPause: ctx.stepsUsed,
             hadInterveningMutationAtPause: state.hasInterveningMutation,
             priorToolCalls: [...ctx.toolCallLog],
+            grantsBuildScope,
+            buildScopeApproved: ctx.buildScopeApproved === true,
+            // P0 R6: the destructive-action card data rides the pause.
+            destructiveAction: destructivePrep.assessment,
           },
         };
       }
@@ -4109,18 +6683,30 @@ export async function executeDeferredToolCalls(
     // Loop detection — same bounded read-loop nudge as the main loop;
     // nudge budget lives on `state` so it carries across the boundary.
     // inputsHash was computed above, before the permission check.
-    if (toolDef.readOnly && detectRepeatedCalls(ctx.toolCallRecords, toolCall.toolId, inputsHash, state.hasInterveningMutation)) {
+    // The same-tool streak breaker shares the site and budget,
+    // exactly as in the main loop (see there).
+    const identicalRepeat = toolDef.readOnly && detectRepeatedCalls(ctx.toolCallRecords, toolCall.toolId, inputsHash, state.hasInterveningMutation);
+    const sameToolStreak = identicalRepeat || toolDef.readOnly || ctx.buildGuardActive
+      ? 0
+      : countSameToolNonWritingStreak(ctx.toolCallRecords, toolCall.toolId);
+    if (identicalRepeat || sameToolStreak >= SAME_TOOL_STREAK_LIMIT) {
       if ((state.readLoopNudges ?? 0) < READ_LOOP_NUDGE_MAX) {
         state.readLoopNudges = (state.readLoopNudges ?? 0) + 1;
         ctx.localProgress.emit({
           type: "status",
-          summary: `Repeated ${toolCall.toolId} — nudging the model to apply the change instead of re-reading`,
+          summary: identicalRepeat
+            ? `Repeated ${toolCall.toolId} — nudging the model to apply the change instead of re-reading`
+            : `Repeated ${toolCall.toolId} — nudging the model to use the results already in context instead of fetching more`,
         });
-        ctx.llmMessages.push(buildToolResultMessage(buildReadLoopNudgeResult(toolCall)));
+        ctx.llmMessages.push(buildToolResultMessage(
+          identicalRepeat ? buildReadLoopNudgeResult(toolCall) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
+        ));
         continue;
       }
       state.cancelled = true;
-      state.cancelReason = `Repeated tool call detected: ${toolCall.toolId} called 3+ times with same inputs and no intervening mutation`;
+      state.cancelReason = identicalRepeat
+        ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with same inputs and no intervening mutation`
+        : sameToolStreakCancelReason(toolCall.toolId, sameToolStreak);
       break;
     }
 
@@ -4141,6 +6727,15 @@ export async function executeDeferredToolCalls(
           label: state.checkpoint.label,
           gitSha: state.checkpoint.gitSha,
         });
+      } else if (!state.checkpointError) {
+        // P0 R1: record a failed creation instead of swallowing it.
+        state.checkpointError = checkpointAttemptFailure(state.checkpoint, ctx.transport);
+        if (state.checkpointError) {
+          ctx.localProgress.emit({
+            type: "status",
+            summary: `Workspace checkpoint could not be created (${state.checkpointError}). The failure is recorded on this run; if it pauses for approval, it cannot be resumed safely.`,
+          });
+        }
       }
     }
 
@@ -4149,7 +6744,7 @@ export async function executeDeferredToolCalls(
     let result: ToolCallResult;
     try {
       const execResult = await toolRegistry.execute(toolCall.toolId, withUserScopeForBrowserTools(toolCall.toolId, toolCall.inputs, ctx.userId ?? ctx.actionContext?.userId, ctx.conversationId ?? ctx.actionContext?.conversationId), {
-        hasApproval: !permResult.requiresApproval,
+        hasApproval: !requiresApproval,
         transport: ctx.transport,
         signal: ctx.signal,
         actionContext: ctx.actionContext ?? actionContextFrom(ctx),
@@ -4162,6 +6757,14 @@ export async function executeDeferredToolCalls(
       }
     } catch (err) {
       result = { toolCallId: toolCall.toolCallId, toolId: toolCall.toolId, result: null, success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+
+    // Cancellation honesty: an abort that cut off a mutating deferred
+    // execution leaves its completion unconfirmed (merged back by the
+    // resume path like the other batch state).
+    const deferredRunAborted = ctx.signal !== undefined && ctx.signal.aborted;
+    if (!toolDef.readOnly && deferredRunAborted && !result.success && isExecutionCutoffError(result.error)) {
+      state.cleanupPending = true;
     }
 
     ctx.toolCallRecords.push({ toolId: toolCall.toolId, inputsHash, resultHash: hashResult(result.result), step: ctx.stepsUsed, success: mutationSucceeded(result), mutating: !toolDef.readOnly });
@@ -4190,6 +6793,9 @@ export async function executeDeferredToolCalls(
       paths: !toolDef.readOnly ? declaredMutationPaths(toolCall.inputs, result.result) : undefined,
       persisted: mutationCheck?.verified ?? undefined,
     });
+    if (result.success && ctx.writtenFiles) {
+      noteWrittenFileContent(ctx.writtenFiles, toolCall.toolId, toolCall.inputs);
+    }
     state.completedDeployment = readDeploymentOutcome(toolCall.toolId, result.result) ?? state.completedDeployment;
     const deferredChatImage = readChatImageOutcome(toolCall.toolId, result.result);
     if (deferredChatImage) state.chatImages.push(deferredChatImage);
@@ -4264,8 +6870,21 @@ async function resumeAgentLoopV2Inner(
 
   // Canonical metering (P0): same per-step emission as the fresh loop —
   // stable per-resume id so resumed steps stay idempotent.
+  // P0 R5: the paused run's logical identity outranks the quality
+  // session's id and the random fallback — the resumed segment meters
+  // under the SAME id as the initial segment (an ambient metering
+  // context, when a route provides one, still wins: it is the
+  // billing run the route is settling). Step indices continue from
+  // stepsUsedBeforePause, so per-step metering keys cannot collide
+  // across segments. The billing reservation itself
+  // (approval-resume:<pausedRunId>) is untouched by this identity.
   const meteringRunId =
-    getMeteringContext()?.runId ?? cfg.qualityLoop?.runId ?? randomUUID();
+    getMeteringContext()?.runId ?? resume.logicalRunId ?? cfg.qualityLoop?.runId ?? randomUUID();
+  // The identity this segment carries forward (onto its result, and
+  // onto any nested paused-run record): the threaded logical id when
+  // present, else this segment's metering id — so the identity
+  // stabilizes from the first R5-aware pause onward.
+  const logicalRunId = resume.logicalRunId ?? meteringRunId;
 
   // Quality loop (opt-in): restore the server-persisted evidence session from
   // before the approval pause. The paused messages are still re-harvested for
@@ -4302,12 +6921,24 @@ async function resumeAgentLoopV2Inner(
     cfg.systemPrompt += "\n\n" + LOCAL_SMALL_LANE_PROMPT;
   }
 
+  // Topic packs: same treatment as the orchestrator prompts above —
+  // the resume rebuilds cfg, so re-resolve the pack deterministically
+  // from the original user message (selection is deterministic, and
+  // the project record carries the stored pack as a fallback).
+  // P0 F2: keep the resolved topic-pack context — the shared write
+  // validation validates site.compose plans against the run's pack in
+  // this segment too (the initial segment always passed it).
+  const topicPackCtx = await applyTopicPackContext(cfg, resumeUserMessage, transport);
+
   // ── Run observability on resume (Part J, D) ──
-  // The approval pause breaks the original run's observability record
-  // (not yet persisted across pauses); start a continuation record linked
-  // by runId so the resumed segment's tool use is still captured.
+  // P0 R5: when the paused record carried the run's logical identity,
+  // the resumed segment continues the SAME observability record (same
+  // runId as the initial segment) — the ":resume" offshoot existed
+  // only because the identity was never persisted across the pause.
+  // Legacy records (no logicalRunId) keep the historical offshoot
+  // name exactly as before.
   const resumeRunObs = startRunObservability({
-    runId: `${meteringRunId}:resume`,
+    runId: resume.logicalRunId ?? `${meteringRunId}:resume`,
     goal: resumeUserMessage.slice(0, 500),
     agentMode: cfg.executionMode,
     capabilityPlan: resumeCapabilityPlan,
@@ -4321,7 +6952,36 @@ async function resumeAgentLoopV2Inner(
     resume.pausedMessages,
   );
   let hasInterveningMutation = resume.hadInterveningMutation;
+  // ACC-07 build scope: the approvals route computed this run's
+  // authorization from the paused-run record (scope already held, or
+  // granted by approving the scope-granting gate).
+  const buildScopeAuthorized = resume.buildScopeApproved === true;
   const executedMutations = new Map<string, ExecutedMutation>();
+  // P0 F2: write-recovery state for the shared pre-approval write
+  // validation (runPreApprovalWriteValidation) — the resume segment
+  // runs the same validation as the initial segment, so it needs the
+  // same counters and pending-rejection state. The deferred batch
+  // threads these through its shared state.
+  const patchRecoveryAttempts = new Map<string, number>();
+  const packRepairAttempts = { count: 0 };
+  // Write-recovery bounce budget for this segment (see
+  // WRITE_RECOVERY_BOUNCE_BUDGET) — threaded through the env and the
+  // deferred batch's shared state like the counters above.
+  const writeRecoveryBudget = { count: 0 };
+  // Denied-write memory for this segment: writes the user already
+  // rejected in this run (seeded from the resume decision and the
+  // run's history) are refused before validation, marking, or the
+  // gate — see the enforcement in the resume loop.
+  const deniedWriteKeys = seedDeniedWriteKeys(resume.pausedMessages, resume);
+  // Effect-key half of the denied-write memory: the same denied
+  // change re-proposed through a different write tool is refused too
+  // (see deniedEffectKey).
+  const deniedEffectKeys = await seedDeniedEffectKeys(resume.pausedMessages, resume, transport);
+  const deniedReemissions = new Map<string, number>();
+  let pendingPatchRejection: { path: string; error: string } | null = null;
+  let pendingWriteRejection: { toolId: string; path: string; error: string } | null = null;
+  let patchRecoveryForcesUsed = 0;
+  let writeRecoveryForcesUsed = 0;
 
   const localProgress = new ProgressEmitter((event) => {
     events.push(event);
@@ -4399,11 +7059,24 @@ async function resumeAgentLoopV2Inner(
   // approved tool (already executed above) is the user's explicit
   // act and is untouched; only NEW calls are gated.
   const resumeDeployOnlyRun = isDeployOnlyInstruction(resumeUserMessage);
+  // ACC-10 Defect 2 (resume half): the no-deploy line also holds
+  // across the approval pause — a build run must not gain the power
+  // to deploy in its continuation when the original instruction never
+  // asked for it. The run's own approved tool (already executed
+  // above) is the user's explicit act and is untouched; only NEW
+  // calls are gated, exactly like the deploy-only half above.
+  const resumeDeployNotRequested =
+    !resumeDeployOnlyRun && !instructionRequestsDeploy(resumeUserMessage);
   const resumeOfferedTools = resumeDeployOnlyRun
     ? resumeOfferableTools.filter((t) => !isBlockedInDeployOnlyRun(t))
-    : resumeOfferableTools;
+    : resumeDeployNotRequested
+      ? resumeOfferableTools.filter((t) => !isDeployTool(t))
+      : resumeOfferableTools;
   if (resumeDeployOnlyRun) {
     cfg.systemPrompt += "\n\n" + DEPLOY_ONLY_PROMPT_NOTE;
+  }
+  if (resumeDeployNotRequested) {
+    cfg.systemPrompt += "\n\n" + NO_DEPLOY_PROMPT_NOTE;
   }
 
   const toolDefs = resumeOfferedTools.map(toToolDefinition);
@@ -4421,6 +7094,7 @@ async function resumeAgentLoopV2Inner(
   let stepsUsed = resume.stepsUsedBeforePause;
   let cancelled = false;
   let cancelReason: string | undefined;
+  let cleanupPending = false;
   let modelFailed: string | undefined;
   let modelFailureText: string | undefined;
   let failedHonestly: string | undefined;
@@ -4432,10 +7106,23 @@ async function resumeAgentLoopV2Inner(
   // already committed. Legacy rows stored the latest pre-pause checkpoint
   // instead; seeding from it keeps the pre-change "post-gate only" view.
   let baselineCheckpoint = resume.existingCheckpoint;
+  // P0 R1: first checkpoint-creation error observed during THIS
+  // resumed segment (same semantics as the initial loop). Reported
+  // only while the segment holds no checkpoint — a run that resumed
+  // with a valid baseline, or creates one here, is not marked.
+  let checkpointCreationError: string | undefined;
+  const reportableCheckpointFailure = (): string | undefined =>
+    baselineCheckpoint ?? checkpoint ? undefined : checkpointCreationError;
   // Seed the evidence log with pre-pause calls: a resumed run's
   // persisted/complete verdict must cover the full mutation history, not
   // just what ran after the gate.
   const toolCallLog: AgentToolCallLogEntry[] = [...(resume.priorToolCalls ?? [])];
+  // Reply-content guard state — same contract as the main loop: the
+  // contents this run writes, and the guarded D4 text stream.
+  const writtenFiles = new Map<string, string>();
+  const textStream = createGuardedTextStream((text) =>
+    localProgress.emit({ type: "text", text }),
+  );
   let shellProbeAt = 0;
   let shellMutationVerified = false;
   let completedDeployment: CompletedDeployment | null = null;
@@ -4458,6 +7145,9 @@ async function resumeAgentLoopV2Inner(
   // ACC-02 Defect A: same one-shot discipline for the invisible-text
   // (contrast) repair feedback.
   let contrastRepairFeedbackGiven = false;
+  // ACC-08 Defect 2b: same one-shot discipline for the desktop-layout
+  // (rendered-layout) repair feedback.
+  let layoutRepairFeedbackGiven = false;
   // A paused run exists BECAUSE the model emitted an approval-gated tool
   // call — the required-first-call contract was satisfied pre-pause, so
   // the resumed loop runs under "auto" tool choice throughout.
@@ -4545,6 +7235,12 @@ async function resumeAgentLoopV2Inner(
     // A resumed call is one that required approval, so treat an unknown
     // tool as mutating rather than silently crediting a read-only step.
     const resumedReadOnly = availableTools.find((t) => t.id === resume.toolId)?.readOnly ?? false;
+    // Cancellation honesty (frozen approved call): same rule as the
+    // live loops — an abort that cut off a mutating execution leaves
+    // its completion unconfirmed.
+    if (!resumedReadOnly && cfg.signal?.aborted && !result.success && isExecutionCutoffError(result.error)) {
+      cleanupPending = true;
+    }
     // Read-back verification of the approved mutation — the same
     // persisted-truth check as the live loop, and the only channel that
     // proves anything on a gitless (static) workspace.
@@ -4563,6 +7259,9 @@ async function resumeAgentLoopV2Inner(
       paths: !resumedReadOnly ? declaredMutationPaths(resume.inputs, result.result) : undefined,
       persisted: mutationCheck?.verified ?? undefined,
     });
+    if (result.success) {
+      noteWrittenFileContent(writtenFiles, resume.toolId, resume.inputs);
+    }
     // Observability (Part J): record the approved tool execution.
     recordObsToolCall(resumeRunObs, {
       toolId: resume.toolId,
@@ -4670,6 +7369,33 @@ async function resumeAgentLoopV2Inner(
   // are not model steps and never count; the counter persists across
   // approval cycles via pendingApproval.zeroWriteStepsAtPause.
   let resumeZeroWriteSteps = resume.zeroWriteStepsAtPause ?? 0;
+  // P0 R2 (execution integrity, audit D5): the resumed loop gets the
+  // SAME bounded model-switch escape as the initial loop's build
+  // guard — a window of write-less steps rules out the serving model
+  // and continues the SAME conversation on the next eligible build
+  // model instead of failing the run outright. The bookkeeping mirrors
+  // the initial loop exactly (window model set, exclusion set, tried
+  // list, hint): the chain is bounded by the registry's finite
+  // build-capable models, and exhaustion ends the run with
+  // NO_BUILD_CAPABLE_MODEL. Like the initial loop's, this state is
+  // per-segment — an approval pause carries only the zero-write
+  // counter, so a nested segment re-derives its own window.
+  let resumeBuildGuardModelHint: string | undefined;
+  // CanonicalId of the current hint — the fallback exclusion target
+  // when a write-less window's SERVING model cannot be mapped to the
+  // registry (identical to the initial loop's mechanism).
+  let resumeBuildGuardHintCanonicalId: string | undefined;
+  const resumeGuardWindowModels = new Set<string>(); // canonicalIds ("" = unmapped)
+  let resumeGuardWindowProvider = "";
+  let resumeGuardWindowModel = "";
+  const resumeGuardExcluded = new Set<string>();
+  const resumeGuardTried: Array<{ canonicalId: string; reason: string }> = [];
+  // P0 R4: this segment's model transitions (route failover + guard
+  // switches), carried on the result into the persisted run record —
+  // the same record the initial loop produces. lastServedModel is
+  // segment-local, mirroring the initial loop's change semantics.
+  const modelTransitions: ModelTransitionRecord[] = [];
+  let lastServedModel: string | undefined;
 
   // Re-inject the deferred remainder of the batch that hit the approval
   // gate: these calls were never executed before the pause, and approving
@@ -4689,6 +7415,13 @@ async function resumeAgentLoopV2Inner(
       completedDeployment,
       chatImages,
       readLoopNudges,
+      writeRecoveryAttempts: patchRecoveryAttempts,
+      writeRecoveryBudget,
+      deniedWriteKeys,
+      deniedEffectKeys,
+      deniedReemissions,
+      packRepairAttempts,
+      pendingWriteRejection: null,
     };
     const deferredResult = await executeDeferredToolCalls(resume.deferredToolCalls, {
       availableTools: resumeOfferableTools,
@@ -4696,6 +7429,7 @@ async function resumeAgentLoopV2Inner(
       transport,
       llmMessages,
       toolCallLog,
+      writtenFiles,
       toolCallRecords,
       executedMutations,
       localProgress,
@@ -4710,16 +7444,29 @@ async function resumeAgentLoopV2Inner(
       actionRunId: cfg.actionRunId,
       actionContext: actionContextFrom(cfg),
       isStaticWorkspace: cfg.isStaticWorkspace,
+      buildScopeApproved: buildScopeAuthorized,
+      buildGuardActive: cfg.buildCapabilityGuard != null,
     });
     hasInterveningMutation = deferredState.hasInterveningMutation;
     cancelled = deferredState.cancelled;
     cancelReason = deferredState.cancelReason;
+    if (deferredState.cleanupPending) cleanupPending = true;
     checkpoint = deferredState.checkpoint;
     baselineCheckpoint = deferredState.baselineCheckpoint;
     mutationBatchPending = deferredState.mutationBatchPending;
     batchHasMutation = deferredState.batchHasMutation;
     completedDeployment = deferredState.completedDeployment;
     readLoopNudges = deferredState.readLoopNudges ?? readLoopNudges;
+    // P0 F2: a files.write bounced inside the deferred batch leaves
+    // its pending rejection for this segment's zero-tool-call branch.
+    if (deferredState.pendingWriteRejection) {
+      pendingWriteRejection = deferredState.pendingWriteRejection;
+    }
+    // P0 R1: a checkpoint failure inside the deferred batch is this
+    // segment's failure too.
+    if (!checkpointCreationError && deferredState.checkpointError) {
+      checkpointCreationError = deferredState.checkpointError;
+    }
     // The gated-repeat breaker (§6.1) may have tripped inside the
     // deferred batch: settle the run failed instead of entering the
     // main loop or creating another gate.
@@ -4742,6 +7489,9 @@ async function resumeAgentLoopV2Inner(
         events,
         checkpoint: checkpoint ?? undefined,
         baselineCheckpoint: baselineCheckpoint ?? checkpoint ?? undefined,
+        checkpointFailure: reportableCheckpointFailure(),
+    modelTransitions: modelTransitions.length > 0 ? [...modelTransitions] : undefined,
+    logicalRunId,
         pendingApproval: deferredResult.nestedApproval,
       };
     }
@@ -4784,6 +7534,7 @@ async function resumeAgentLoopV2Inner(
       literalRepairFeedbackGiven = true;
       llmMessages.push({
         role: "user",
+        origin: "internal",
         content: requestedLiteralRepairPrompt(literalCheck.literal, literalCheck.checkedFiles),
       });
       localProgress.emit({
@@ -4811,23 +7562,44 @@ async function resumeAgentLoopV2Inner(
       contrastRepairFeedbackGiven = true;
       llmMessages.push({
         role: "user",
+        origin: "internal",
         content: textContrastRepairPrompt(contrastCheck.violations),
       });
       localProgress.emit({
         type: "status",
         summary: "Some text in the page would be invisible — asking for a fix before this can be called done.",
       });
-    } else if (contrastCheck.applies && contrastCheck.unverifiableFiles.length > 0) {
-      // ACC-03: unverifiable runtime-decided colors get the same
-      // up-front repair offer — never a silent pass.
-      contrastRepairFeedbackGiven = true;
+    }
+    // ACC-06a item 1: runtime-decided colors get NO repair offer —
+    // the checker cannot judge them; the tail check records a
+    // pass-with-note instead of pressuring a rewrite.
+  }
+
+  // ACC-08 Defect 2b: the same up-front repair offer for the
+  // desktop-collapse shape — the approved mutation executed above
+  // never passes a mutation batch inside this loop, so without this
+  // the continuation could settle failed at the tail without the one
+  // repair attempt.
+  if (
+    resume.decision === "approved" &&
+    !layoutRepairFeedbackGiven &&
+    !cancelled &&
+    !failedHonestly
+  ) {
+    const layoutCheck = await checkRenderedLayout({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+    });
+    if (layoutCheck.applies && layoutCheck.violations.length > 0) {
+      layoutRepairFeedbackGiven = true;
       llmMessages.push({
         role: "user",
-        content: textContrastUnverifiableRepairPrompt(contrastCheck.unverifiableFiles),
+        origin: "internal",
+        content: renderedLayoutRepairPrompt(layoutCheck.violations),
       });
       localProgress.emit({
         type: "status",
-        summary: "Some page colors couldn't be verified — asking for plain-CSS colors before this can be called done.",
+        summary: "The page layout would collapse into a narrow column on desktop — asking for a fix before this can be called done.",
       });
     }
   }
@@ -4835,6 +7607,18 @@ async function resumeAgentLoopV2Inner(
   // Route honesty: record the resumed run's first route plan too —
   // a resume is a fresh observability record for the continuation.
   const recordRoutePlan = makeRoutePlanRecorder(localProgress);
+
+  // J3 repair (2026-11-27): the build-capability guard stands down
+  // once a build write has landed — but only writes from the loop's
+  // own model batches count (the slice from this index onward), plus
+  // completed writes in the pre-pause history. The approval-phase
+  // executions above (the gated call itself and deferred batch-mates)
+  // are verified progress — they reset the stall counter at the
+  // reset block above — but they were proposed by a PRIOR segment's
+  // model, so they do not prove THIS segment's serving model can
+  // write, and they must not disarm the guard that measures it (the
+  // stall-guard approval-accounting contract).
+  const resumeLoopLogStart = toolCallLog.length;
 
   // Continue the loop
   while (stepsUsed < cfg.maxSteps && !cancelled && !failedHonestly) {
@@ -4850,18 +7634,34 @@ async function resumeAgentLoopV2Inner(
       cancelReason = `Max runtime exceeded (${cfg.maxRuntimeMs}ms)`;
       break;
     }
+    // Cancellation must interrupt recovery cycles too: a bounced
+    // write `continue`s back to this loop top, so an aborted run is
+    // observed here — before any further model call is spent on
+    // recovery (the per-call aborted checks only guard execution).
+    if (cfg.signal?.aborted) {
+      cancelled = true;
+      cancelReason = "Cancelled by user";
+      break;
+    }
 
     stepsUsed++;
+    const stepStartTime = Date.now();
     localProgress.emit({ type: "phase", phase: "call_llm", step: stepsUsed });
 
     let llmResponse;
+    // P0 R2: the build guard may have switched the serving model
+    // mid-segment; its hint routes through planBasicRoutes on the
+    // next step, exactly as in the initial loop.
+    const requestedModel = resumeBuildGuardModelHint ?? cfg.model;
+    // P0 R4: this step's failed route attempts (see the initial loop).
+    const stepRouteAttempts: RouteAttemptFailure[] = [];
     try {
       llmResponse = await callLLMWithTools(
         cfg.systemPrompt,
         llmMessages,
         toolDefs,
         {
-          model: cfg.model,
+          model: requestedModel,
           temperature: 0.15,
           maxTokens: 4096,
           toolChoice: (cfg.buildCapabilityGuard && !hasLandedBuildWrite(toolCallLog) && !shellMutationVerified) ||
@@ -4876,16 +7676,62 @@ async function resumeAgentLoopV2Inner(
           allowLittPaidProviders: cfg.allowLittPaidProviders,
           allowTransientPlanRetry: true,
           onRoutePlan: recordRoutePlan,
-          // D4 text channel: same streaming as the main loop — resumed
-          // runs share the text channel instead of arriving whole.
+          // P0 R4: collect the step's failed route attempts so the
+          // transition (and its reason) can be persisted below.
+          onRouteAttempts: (attempts) => {
+            stepRouteAttempts.push(...attempts);
+          },
+          // D4 text channel (guarded): same treatment as the main
+          // loop — resumed runs buffer step text through the guarded
+          // text stream instead of emitting it raw.
           onText: (text) => {
-            localProgress.emit({ type: "text", text });
+            textStream.onText(text);
           },
         },
       );
       if (llmResponse.responseShape && llmResponse.provider) {
         localProgress.emit({ type: "model_response", provider: llmResponse.provider, model: llmResponse.model, ...llmResponse.responseShape, finishReason: llmResponse.finishReason });
       }
+      // P0 R2/R4 parity: the resumed loop emits the same model_routing
+      // event as the initial loop — before this, a provider fallback
+      // inside a resumed segment left no routing trace at all, so the
+      // Activity view could not show which model actually served the
+      // continuation (the exact blind spot of the 2026-11-26 run).
+      const routedRecord = findModelRecord(llmResponse.provider ?? "unknown", llmResponse.model);
+      localProgress.emit({
+        type: "model_routing",
+        model: llmResponse.model,
+        provider: llmResponse.provider ?? "unknown",
+        fallbackFrom: requestedModel && llmResponse.model !== requestedModel ? requestedModel : undefined,
+        latencyMs: Date.now() - stepStartTime,
+        canonicalId: routedRecord?.canonicalId,
+        configSource: routedRecord ? getModelConfigSource(routedRecord.canonicalId) : undefined,
+        // P0 R4: the failover evidence rides the routing event too.
+        ...(stepRouteAttempts.length > 0
+          ? { failover: sanitizeRouteAttempts(stepRouteAttempts) }
+          : {}),
+      });
+      // P0 R4: persist the transition WITH its reason, exactly as the
+      // initial loop does — a resumed segment's provider history is
+      // part of the same run record.
+      if (
+        stepRouteAttempts.length > 0 ||
+        llmResponse.model !== (lastServedModel ?? requestedModel ?? llmResponse.model)
+      ) {
+        recordModelTransition(
+          modelTransitions,
+          localProgress,
+          transitionFromAttempts(
+            lastServedModel ?? requestedModel ?? cfg.model,
+            llmResponse.model,
+            llmResponse.provider ?? "unknown",
+            stepRouteAttempts,
+            stepsUsed,
+          ),
+        );
+      }
+      lastServedModel = llmResponse.model;
+      textStream.noteStepSettled((llmResponse.toolCalls?.length ?? 0) > 0);
       // Canonical metering (P0): one usage+cost event per resumed step's
       // LLM call. provider/model are from the ACTUAL call; token counts
       // are chars/4 estimates — see emitLoopStepMetering.
@@ -4907,12 +7753,21 @@ async function resumeAgentLoopV2Inner(
         stepIndex: stepsUsed,
         meteringRunId,
         provider: "unknown",
-        model: cfg.model ?? "unknown",
+        model: requestedModel ?? "unknown",
         inputChars: loopInputChars(llmMessages),
         outputChars: 0,
         status: "failed",
         error: errMsg.slice(0, 500),
       });
+      // Cancellation during the in-flight model call — same
+      // treatment as the initial loop: a user stop settles
+      // cancelled, never as a model failure.
+      if (cfg.signal?.aborted) {
+        cancelled = true;
+        cancelReason = "Cancelled by user";
+        finalText = "Stopped — you cancelled this run. Everything completed earlier in this run is preserved.";
+        break;
+      }
       localProgress.emit({
         type: "model_failed",
         model: "all-routes",
@@ -4920,6 +7775,22 @@ async function resumeAgentLoopV2Inner(
         message: errMsg.slice(0, 200),
       });
       modelFailed = errMsg.slice(0, 200);
+      // P0 R4: a step that died on its routes still leaves its
+      // transition record (same as the initial loop).
+      if (stepRouteAttempts.length > 0) {
+        const lastAttempt = stepRouteAttempts[stepRouteAttempts.length - 1];
+        const rec = transitionFromAttempts(
+          requestedModel ?? cfg.model,
+          lastAttempt.model,
+          lastAttempt.provider,
+          stepRouteAttempts,
+          stepsUsed,
+        );
+        recordModelTransition(modelTransitions, localProgress, {
+          ...rec,
+          reason: `${rec.reason} — all routes failed`,
+        });
+      }
       finalText = completedDeployment
         ? describeProviderFailureAfterDeployment(completedDeployment, errMsg)
         : err instanceof AllRoutesFailedError
@@ -4955,13 +7826,49 @@ async function resumeAgentLoopV2Inner(
         continue;
       }
       const zeroCallText = llmResponse.text ?? "";
+      // P0 F2: forced recovery after a bounced write — the resume
+      // segment previously had NO recovery force at all, so a prose
+      // reply after a rejection closed the run with the edit undone.
+      // Mirrors the initial segment's patch/write forces exactly.
+      if (
+        pendingPatchRejection &&
+        cfg.buildCapabilityGuard != null &&
+        patchRecoveryForcesUsed < MAX_PATCH_RECOVERY_FORCES
+      ) {
+        patchRecoveryForcesUsed++;
+        localProgress.emit({
+          type: "status",
+          summary:
+            "The model's patch was rejected and its reply contained no recovery action — requiring a corrected patch or files.write...",
+        });
+        llmMessages.push({ role: "assistant", content: zeroCallText });
+        llmMessages.push({ role: "user", origin: "internal", content: buildPatchRecoveryForceMessage(pendingPatchRejection) });
+        continue;
+      }
+      if (
+        pendingWriteRejection &&
+        cfg.buildCapabilityGuard != null &&
+        writeRecoveryForcesUsed < MAX_PATCH_RECOVERY_FORCES
+      ) {
+        writeRecoveryForcesUsed++;
+        localProgress.emit({
+          type: "status",
+          summary:
+            "The model's write was rejected and its reply contained no recovery action — requiring a corrected write or patch...",
+        });
+        llmMessages.push({ role: "assistant", content: zeroCallText });
+        llmMessages.push({ role: "user", origin: "internal", content: buildWriteRecoveryForceMessage(pendingWriteRejection) });
+        continue;
+      }
       const resolution = resolveZeroToolCalls(zeroCallText, continuationNudges, {
         // Small lane exists to mutate files: until a mutation lands, a
         // prose-only reply can never be the final answer — bounded nudges
         // then an honest failure, never a silent fake-complete.
         requiredToolCallPending:
-          (cfg.buildCapabilityGuard != null && !hasLandedBuildWrite(toolCallLog) && !shellMutationVerified) ||
-          ((cfg.requireToolCallOnFirstStep === true || isLocalSmallLane()) && !emittedToolCalls && !hasInterveningMutation),
+          !pendingPatchRejection && !pendingWriteRejection && (
+            (cfg.buildCapabilityGuard != null && !hasLandedBuildWrite(toolCallLog) && !shellMutationVerified) ||
+            ((cfg.requireToolCallOnFirstStep === true || isLocalSmallLane()) && !emittedToolCalls && !hasInterveningMutation)
+          ),
         // Prose approval-asks can only stall a turn that was dispatched
         // to execute: on chat/plan turns the same wording is a valid
         // final answer, not a missing tool call. Execution intent rides
@@ -4977,7 +7884,7 @@ async function resumeAgentLoopV2Inner(
             "The model announced more work but emitted no tool calls — asking it to continue...",
         });
         llmMessages.push({ role: "assistant", content: zeroCallText });
-        llmMessages.push({ role: "user", content: resolution.nudgeMessage });
+        llmMessages.push({ role: "user", origin: "internal", content: resolution.nudgeMessage });
         continue;
       }
       if (resolution.action === "stall") {
@@ -5015,6 +7922,17 @@ async function resumeAgentLoopV2Inner(
       harvestStageMarkers(qualitySession, [{ role: "assistant" as const, content: llmResponse.text ?? "" }]);
     }
 
+    // P0 F2: a response carrying any file-writing call IS the model's
+    // recovery attempt for a pending write rejection — clear the
+    // pending state (mirrors the initial segment). If that attempt is
+    // itself rejected, the validation below records the fresh one.
+    if (pendingPatchRejection && llmResponse.toolCalls.some((c) => isFileWritingTool(c.toolId))) {
+      pendingPatchRejection = null;
+    }
+    if (pendingWriteRejection && llmResponse.toolCalls.some((c) => isFileWritingTool(c.toolId))) {
+      pendingWriteRejection = null;
+    }
+
     let batchHasMutation = false;
     const logBeforeBatch = toolCallLog.length;
 
@@ -5022,27 +7940,38 @@ async function resumeAgentLoopV2Inner(
       const toolDef = resumeOfferableTools.find((t) => t.id === toolCall.toolId);
 
       if (!toolDef) {
-        const result: ToolCallResult = {
-          toolCallId: toolCall.toolCallId,
-          toolId: toolCall.toolId,
-          result: null,
-          success: false,
-          error: `Unknown tool: ${toolCall.toolId}`,
-        };
-        llmMessages.push(buildToolResultMessage(result));
+        const error = `Unknown tool: ${toolCall.toolId}`;
+        const bounce = bounceRejectedToolCall(
+          { toolCallRecords, llmMessages, toolCallLog, localProgress, stepsUsed, hasInterveningMutation, readLoopNudges },
+          toolCall,
+          undefined,
+          error,
+        );
+        readLoopNudges = bounce.readLoopNudges;
+        if (bounce.kind === "stop") {
+          cancelled = true;
+          cancelReason = bounce.cancelReason;
+          finalText = bounce.finalText;
+          break;
+        }
         continue;
       }
 
       const validationError = toolRegistry.validateInputs(toolCall.toolId, toolCall.inputs);
       if (validationError) {
-        const result: ToolCallResult = {
-          toolCallId: toolCall.toolCallId,
-          toolId: toolCall.toolId,
-          result: null,
-          success: false,
-          error: validationError,
-        };
-        llmMessages.push(buildToolResultMessage(result));
+        const bounce = bounceRejectedToolCall(
+          { toolCallRecords, llmMessages, toolCallLog, localProgress, stepsUsed, hasInterveningMutation, readLoopNudges },
+          toolCall,
+          toolDef,
+          validationError,
+        );
+        readLoopNudges = bounce.readLoopNudges;
+        if (bounce.kind === "stop") {
+          cancelled = true;
+          cancelReason = bounce.cancelReason;
+          finalText = bounce.finalText;
+          break;
+        }
         continue;
       }
 
@@ -5057,7 +7986,26 @@ async function resumeAgentLoopV2Inner(
             success: true,
           }));
           toolCallLog.push({ toolId: toolCall.toolId, success: true, summary: "skipped — already executed", mutating: true, paths: declaredMutationPaths(toolCall.inputs, prior.result.result), persisted: prior.persisted });
+          noteWrittenFileContent(writtenFiles, toolCall.toolId, toolCall.inputs);
           localProgress.emit({ type: "tool_result", toolId: toolCall.toolId, success: true, summary: "skipped — already executed", durationMs: 0 });
+          continue;
+        }
+      }
+
+      // P0 R8 — duplicate-publishing prevention in the resumed loop
+      // too: replay the recorded deployment instead of a second
+      // publish (see duplicateDeploymentReplay).
+      if (toolCall.toolId === "project.deploy") {
+        const replay = duplicateDeploymentReplay(completedDeployment, toolCallLog);
+        if (replay) {
+          llmMessages.push(buildToolResultMessage({
+            toolCallId: toolCall.toolCallId,
+            toolId: toolCall.toolId,
+            result: replay,
+            success: true,
+          }));
+          toolCallLog.push({ toolId: toolCall.toolId, success: true, summary: "skipped — publish already completed in this run", mutating: true });
+          localProgress.emit({ type: "tool_result", toolId: toolCall.toolId, success: true, summary: "skipped — publish already completed in this run", durationMs: 0 });
           continue;
         }
       }
@@ -5075,6 +8023,59 @@ async function resumeAgentLoopV2Inner(
         localProgress.emit({ type: "status", summary: failedHonestly });
         break;
       }
+
+      // Denied-write memory: a write the user already rejected in
+      // this run is refused HERE — before the recovery marking (no
+      // re-escalation), before validation (no bounce-budget spend),
+      // and before the approval gate (no re-asking). The first
+      // re-emission gets refusal feedback; a second one stops the
+      // run honestly. The denied write never executes.
+      if (!toolDef.readOnly && (deniedWriteKeys.size > 0 || deniedEffectKeys.size > 0)) {
+        const exactKey = deniedWriteKey(toolCall.toolId, toolCall.inputs);
+        let deniedKey: string | null = deniedWriteKeys.has(exactKey) ? exactKey : null;
+        if (!deniedKey && deniedEffectKeys.size > 0) {
+          // Alternate-tool bypass check: the same effective change
+          // (same target path, same resulting content) proposed
+          // through a different write tool is the denied change,
+          // whatever tool carries it.
+          const effectKey = await deniedEffectKey(toolCall.toolId, toolCall.inputs, transport);
+          if (effectKey && deniedEffectKeys.has(effectKey)) deniedKey = effectKey;
+        }
+        if (deniedKey) {
+          const reemissions = (deniedReemissions.get(deniedKey) ?? 0) + 1;
+          deniedReemissions.set(deniedKey, reemissions);
+          if (reemissions >= 2) {
+            failedHonestly = `The model kept proposing a ${toolCall.toolId} write the user already rejected in this run; stopped without executing it`;
+            finalText = "I stopped: I kept proposing a change you already rejected in this run, so I will not ask again. That change was never made, and everything completed earlier in this run is preserved.";
+            localProgress.emit({ type: "status", summary: failedHonestly });
+            break;
+          }
+          const deniedResult: ToolCallResult = {
+            toolCallId: toolCall.toolCallId,
+            toolId: toolCall.toolId,
+            result: null,
+            success: false,
+            error: "This exact write was already rejected by the user earlier in this run. It will not be executed and must not be proposed again in this run — choose a different approach, or explain to the user why you cannot continue without it.",
+          };
+          llmMessages.push(buildToolResultMessage(deniedResult));
+          toolCallLog.push({ toolId: toolCall.toolId, success: false, summary: "Refused — this exact write was already rejected by the user in this run", mutating: false });
+          toolCallRecords.push({
+            toolId: toolCall.toolId,
+            inputsHash: hashInputs(toolCall.inputs),
+            resultHash: hashResult(null),
+            step: stepsUsed,
+            success: false,
+            mutating: true,
+          });
+          localProgress.emit({ type: "tool_result", toolId: toolCall.toolId, success: false, summary: "Refused — already rejected by the user in this run", durationMs: 0 });
+          continue;
+        }
+      }
+
+      // P0 F2: patch-recovery fallback marking (see
+      // markPatchRecoveryOverwrite) — before the permission check,
+      // exactly as in the initial segment.
+      markPatchRecoveryOverwrite(toolCall, patchRecoveryAttempts);
 
       const permInfo = toPermissionInfo(toolDef);
       const permResult = permissionEngine.check(permInfo, toolCall.inputs, cfg.executionMode, availableCapabilities);
@@ -5120,6 +8121,73 @@ async function resumeAgentLoopV2Inner(
         continue;
       }
 
+      // ACC-10 Defect 2 (resume half): a deploy call in a run whose
+      // original instruction never asked for one is refused outright —
+      // never an approval card, never executed (mirror of the initial
+      // loop's guarantee).
+      if (resumeDeployNotRequested && isDeployTool(toolDef)) {
+        const result: ToolCallResult = {
+          toolCallId: toolCall.toolCallId,
+          toolId: toolCall.toolId,
+          result: null,
+          success: false,
+          error: noDeployRefusalError(toolCall.toolId),
+        };
+        llmMessages.push(buildToolResultMessage(result));
+        toolCallLog.push({
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — this request did not ask to deploy or publish",
+          mutating: false,
+        });
+        localProgress.emit({
+          type: "tool_result",
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — this request did not ask to deploy or publish",
+          durationMs: 0,
+        });
+        continue;
+      }
+
+      // P0 F2: pre-approval write validation (shared per-call path —
+      // see runPreApprovalWriteValidation). This segment previously
+      // had NONE: after an approval pause, a files.write that trips
+      // the overwrite gate went straight to the handler and killed
+      // the resumed run post-approval (production run 8efba402). Now
+      // it bounces here with the same recovery feedback as before the
+      // pause — before any checkpoint or nested approval card.
+      if (permResult.allowed) {
+        const writeOutcome = await runPreApprovalWriteValidation(
+          {
+            transport,
+            llmMessages,
+            toolCallLog,
+            localProgress,
+            writeRecoveryAttempts: patchRecoveryAttempts,
+            writeRecoveryBudget,
+            packRepairAttempts,
+            topicPackCtx,
+            notePendingRejection: (rejection) => {
+              if (rejection.toolId === "apply_patch") {
+                pendingPatchRejection = { path: rejection.path, error: rejection.error };
+              } else if (rejection.toolId === "files.write") {
+                pendingWriteRejection = rejection;
+              }
+            },
+            recoveryOverwriteEscalation: true,
+          },
+          toolCall,
+        );
+        if (writeOutcome.kind === "bounced") continue;
+        if (writeOutcome.kind === "stop") {
+          cancelled = true;
+          cancelReason = writeOutcome.cancelReason;
+          finalText = writeOutcome.finalText;
+          break;
+        }
+      }
+
       // Create the pre-mutation checkpoint BEFORE the approval gate, ahead of
       // EVERY mutating tool call (same per-mutation guarantee as the initial
       // loop): a nested approval pause carries the latest checkpoint so the
@@ -5130,17 +8198,83 @@ async function resumeAgentLoopV2Inner(
         if (checkpoint) {
           baselineCheckpoint ??= checkpoint;
           localProgress.emit({ type: "checkpoint", label: checkpoint.label, gitSha: checkpoint.gitSha });
+        } else if (!checkpointCreationError) {
+          // P0 R1: record a failed creation instead of swallowing it.
+          checkpointCreationError = checkpointAttemptFailure(checkpoint, transport);
+          if (checkpointCreationError) {
+            localProgress.emit({
+              type: "status",
+              summary: `Workspace checkpoint could not be created (${checkpointCreationError}). The failure is recorded on this run; if it pauses for approval, it cannot be resumed safely.`,
+            });
+          }
         }
       }
 
-      if (permResult.requiresApproval) {
+      // ACC-07: build scope carried into the resume covers in-scope
+      // calls here exactly as in the initial loop.
+      const requiresApproval =
+        permResult.requiresApproval && !buildScopeCoversTool(buildScopeAuthorized, toolCall.toolId);
+
+      if (requiresApproval) {
+        // P0 R6 — destructive-action safety on the resumed-run gate
+        // too (see prepareDestructiveGate): no approval for an
+        // unidentified target, no re-asking past the streak limit.
+        const destructivePrep = await prepareDestructiveGate({
+          toolId: toolCall.toolId,
+          inputs: toolCall.inputs,
+          fallbackReason: permResult.reason ?? "Approval required",
+          transport,
+          recoveryAvailable: (baselineCheckpoint ?? checkpoint) != null,
+          toolCallLog,
+        });
+        if (destructivePrep.refusalError) {
+          const result: ToolCallResult = {
+            toolCallId: toolCall.toolCallId,
+            toolId: toolCall.toolId,
+            result: null,
+            success: false,
+            error: destructivePrep.refusalError,
+          };
+          llmMessages.push(buildToolResultMessage(result));
+          toolCallLog.push({
+            toolId: toolCall.toolId,
+            success: false,
+            summary: "Refused — destructive action without an identified target",
+            mutating: true,
+          });
+          toolCallRecords.push({
+            toolId: toolCall.toolId,
+            inputsHash: hashInputs(toolCall.inputs),
+            resultHash: hashResult(null),
+            step: stepsUsed,
+            success: false,
+            mutating: true,
+          });
+          localProgress.emit({
+            type: "tool_result",
+            toolId: toolCall.toolId,
+            success: false,
+            summary: "Refused — destructive action without an identified target",
+            durationMs: 0,
+          });
+          continue;
+        }
+        if (destructivePrep.loopError) {
+          failedHonestly = destructivePrep.loopError;
+          finalText = destructivePrep.loopError;
+          localProgress.emit({ type: "status", summary: destructivePrep.loopError });
+          break;
+        }
+        const grantsBuildScope = !buildScopeAuthorized && isBuildScopeTool(toolCall.toolId);
         // Phase 3: browser mutations get an action-and-target description
         // on the resumed-run gate too.
-        const approvalReason = await pauseReasonFor(
-          toolCall.toolId,
-          toolCall.inputs,
-          permResult.reason ?? "Approval required",
-        );
+        const approvalReason = destructivePrep.reason ?? (grantsBuildScope
+          ? buildScopeApprovalReason(toolCall.toolId)
+          : await pauseReasonFor(
+              toolCall.toolId,
+              toolCall.inputs,
+              permResult.reason ?? "Approval required",
+            ));
         localProgress.emit({ type: "approval_required", toolId: toolCall.toolId, reason: approvalReason });
 
         // Pause for approval in AUTO as well as ACT — the same contract as
@@ -5161,6 +8295,9 @@ async function resumeAgentLoopV2Inner(
           events,
           checkpoint: checkpoint ?? undefined,
           baselineCheckpoint: baselineCheckpoint ?? checkpoint ?? undefined,
+          checkpointFailure: reportableCheckpointFailure(),
+    modelTransitions: modelTransitions.length > 0 ? [...modelTransitions] : undefined,
+    logicalRunId,
           // Top-level snapshot, same as the initial loop's pause
           // return: the approvals route reads result.qualityLoopState
           // for the resumed run's settlement, and a nested pause must
@@ -5180,25 +8317,41 @@ async function resumeAgentLoopV2Inner(
             // Pausing FOR a file write is write intent in flight — reset
             // the stall counter so the resumed segment starts clean.
             zeroWriteStepsAtPause: isFileWritingTool(toolCall.toolId) ? 0 : resumeZeroWriteSteps,
+            grantsBuildScope,
+            buildScopeApproved: buildScopeAuthorized,
+            // P0 R6: the destructive-action card data rides the pause.
+            destructiveAction: destructivePrep.assessment,
           },
         };
       }
 
       // Loop detection — same bounded read-loop nudge as the initial
       // loop; nudges spent in the deferred batch carry over here.
+      // The same-tool streak breaker shares the site and budget,
+      // exactly as in the initial loop (see there).
       const inputsHash = hashInputs(toolCall.inputs);
-      if (toolDef.readOnly && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation)) {
+      const identicalRepeat = toolDef.readOnly && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation);
+      const sameToolStreak = identicalRepeat || toolDef.readOnly || cfg.buildCapabilityGuard
+        ? 0
+        : countSameToolNonWritingStreak(toolCallRecords, toolCall.toolId);
+      if (identicalRepeat || sameToolStreak >= SAME_TOOL_STREAK_LIMIT) {
         if (readLoopNudges < READ_LOOP_NUDGE_MAX) {
           readLoopNudges += 1;
           localProgress.emit({
             type: "status",
-            summary: `Repeated ${toolCall.toolId} — nudging the model to apply the change instead of re-reading`,
+            summary: identicalRepeat
+              ? `Repeated ${toolCall.toolId} — nudging the model to apply the change instead of re-reading`
+              : `Repeated ${toolCall.toolId} — nudging the model to use the results already in context instead of fetching more`,
           });
-          llmMessages.push(buildToolResultMessage(buildReadLoopNudgeResult(toolCall)));
+          llmMessages.push(buildToolResultMessage(
+            identicalRepeat ? buildReadLoopNudgeResult(toolCall) : buildSameToolStreakNudgeResult(toolCall, sameToolStreak),
+          ));
           continue;
         }
         cancelled = true;
-        cancelReason = `Repeated tool call detected: ${toolCall.toolId} called 3+ times with same inputs and no intervening mutation`;
+        cancelReason = identicalRepeat
+          ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with same inputs and no intervening mutation`
+          : sameToolStreakCancelReason(toolCall.toolId, sameToolStreak);
         break;
       }
 
@@ -5215,7 +8368,7 @@ async function resumeAgentLoopV2Inner(
       let result: ToolCallResult;
       try {
         const execResult = await toolRegistry.execute(toolCall.toolId, withUserScopeForBrowserTools(toolCall.toolId, toolCall.inputs, cfg.userId ?? actionContextFrom(cfg)?.userId, cfg.conversationId ?? actionContextFrom(cfg)?.conversationId), {
-          hasApproval: !permResult.requiresApproval,
+          hasApproval: !requiresApproval,
           availableCapabilities,
           transport,
           signal: cfg.signal,
@@ -5241,6 +8394,10 @@ async function resumeAgentLoopV2Inner(
         result = { toolCallId: toolCall.toolCallId, toolId: toolCall.toolId, result: null, success: false, error: err instanceof Error ? err.message : String(err) };
       }
 
+      // Cancellation honesty: same rule as the initial loop.
+      if (!toolDef.readOnly && cfg.signal?.aborted && !result.success && isExecutionCutoffError(result.error)) {
+        cleanupPending = true;
+      }
       toolCallRecords.push({ toolId: toolCall.toolId, inputsHash, resultHash: hashResult(result.result), step: stepsUsed, success: mutationSucceeded(result), mutating: !toolDef.readOnly });
 
       if (!toolDef.readOnly) {
@@ -5267,6 +8424,9 @@ async function resumeAgentLoopV2Inner(
         paths: !toolDef.readOnly ? declaredMutationPaths(toolCall.inputs, result.result) : undefined,
         persisted: mutationCheck?.verified ?? undefined,
       });
+      if (result.success) {
+        noteWrittenFileContent(writtenFiles, toolCall.toolId, toolCall.inputs);
+      }
       completedDeployment = readDeploymentOutcome(toolCall.toolId, result.result) ?? completedDeployment;
       const batchChatImage = readChatImageOutcome(toolCall.toolId, result.result);
       if (batchChatImage) chatImages.push(batchChatImage);
@@ -5306,13 +8466,128 @@ async function resumeAgentLoopV2Inner(
     if (failedHonestly) break;
     if (cfg.buildCapabilityGuard) {
       const wroteFile = toolCallLog.slice(logBeforeBatch).some((call) => call.success && isFileWritingTool(call.toolId));
-      resumeZeroWriteSteps = wroteFile ? 0 : resumeZeroWriteSteps + 1;
-      if ((cfg.buildCapabilityGuard.maxStepsWithoutFileWrite ?? 3) > 0 &&
-          resumeZeroWriteSteps >= (cfg.buildCapabilityGuard.maxStepsWithoutFileWrite ?? 3)) {
-        failedHonestly = `The resumed build made no successful file writes in ${resumeZeroWriteSteps} steps; stopping to preserve the remaining budget.`;
-        finalText = failedHonestly;
-        localProgress.emit({ type: "status", summary: failedHonestly });
-        break;
+      const resumeGuardMaxSteps = cfg.buildCapabilityGuard.maxStepsWithoutFileWrite ?? 3;
+      // J3 repair (2026-11-27): the same stand-down as the initial
+      // loop — once a build write has verifiably landed in the loop's
+      // own model batches (the slice from resumeLoopLogStart, which
+      // excludes the approval-phase executions) or in the pre-pause
+      // history the tail verdict consults, the guard stops counting
+      // and cannot trip: post-write polling must not walk the chain
+      // to NO_BUILD_CAPABLE_MODEL. Pre-write behavior is unchanged.
+      const resumeBuildWriteLanded =
+        hasLandedBuildWrite(toolCallLog.slice(resumeLoopLogStart)) ||
+        hasSuccessfulFileWriteInHistory(resume.pausedMessages);
+      if (wroteFile) {
+        resumeZeroWriteSteps = 0;
+        resumeGuardWindowModels.clear();
+      } else if (!resumeBuildWriteLanded) {
+        resumeZeroWriteSteps++;
+        const serving = findModelRecord(llmResponse.provider ?? "unknown", llmResponse.model);
+        resumeGuardWindowModels.add(serving?.canonicalId ?? "");
+        resumeGuardWindowProvider = llmResponse.provider ?? "unknown";
+        resumeGuardWindowModel = llmResponse.model;
+      }
+      if (!resumeBuildWriteLanded && resumeGuardMaxSteps > 0 && resumeZeroWriteSteps >= resumeGuardMaxSteps) {
+        // P0 R2 (audit D5): the initial loop ESCAPES this state by
+        // ruling out the serving model and switching; the resumed loop
+        // used to fail the run here — a resumed build served by a weak
+        // fallback model had no way out (the 2026-11-26 bakery run).
+        // The escape below mirrors the initial loop's mechanism
+        // exactly: same exclusion/cooldown recording, same
+        // entitlement-aware selection, same evidence event. The run
+        // fails only when the build-model chain is exhausted.
+        const distinctModels = [...resumeGuardWindowModels].filter((id) => id !== "");
+        const reason = `${resumeZeroWriteSteps} consecutive steps with tool calls but zero file-writing calls`;
+        let excludedCanonicalId: string | undefined;
+        if (distinctModels.length === 1) {
+          excludedCanonicalId = distinctModels[0];
+          resumeGuardExcluded.add(excludedCanonicalId);
+          recordHealthOutcome(excludedCanonicalId, false, "no_file_write_calls");
+          recordModelFailure(resumeGuardWindowProvider, resumeGuardWindowModel);
+          resumeGuardTried.push({ canonicalId: excludedCanonicalId, reason });
+        } else if (
+          distinctModels.length === 0 &&
+          resumeBuildGuardHintCanonicalId &&
+          !resumeGuardExcluded.has(resumeBuildGuardHintCanonicalId)
+        ) {
+          // Serving model unmapped — charge the window to the model
+          // the guard itself requested for it (the active hint), so
+          // the exclusion set grows every window and the chain still
+          // exhausts in bounded steps. Run-local exclusion only, no
+          // health recording (identical to the initial loop).
+          excludedCanonicalId = resumeBuildGuardHintCanonicalId;
+          resumeGuardExcluded.add(excludedCanonicalId);
+          resumeGuardTried.push({
+            canonicalId: excludedCanonicalId,
+            reason: `${reason} (serving model unmapped; charged to the requested build model)`,
+          });
+        } else {
+          resumeGuardTried.push({
+            canonicalId: distinctModels.length === 0 ? "unmapped" : distinctModels.join("+"),
+            reason: `${reason} (serving model changed mid-window)`,
+          });
+        }
+        localProgress.emit({
+          type: "build_model_incompatible",
+          canonicalId: excludedCanonicalId ?? "unmapped",
+          provider: resumeGuardWindowProvider,
+          stepsObserved: resumeZeroWriteSteps,
+          zeroWriteSteps: resumeZeroWriteSteps,
+          reason: "no_file_write_calls_in_window",
+        });
+
+        // P1 parity: never switch an unentitled run onto a LITT_PAID
+        // registry model the router would refuse (see initial loop).
+        const next = selectBuildModel(resumeGuardExcluded, {
+          allowLittPaidProviders: cfg.allowLittPaidProviders,
+        });
+        if (!next) {
+          const listing = resumeGuardTried.map((t) => `- ${t.canonicalId}: ${t.reason}`).join("\n");
+          modelFailed = NO_BUILD_CAPABLE_MODEL;
+          // J3 repair, Rank 2 (truthfulness, defense in depth): as in
+          // the initial loop, the stand-down above makes this assembly
+          // unreachable once a write has landed — but if landed-write
+          // evidence exists here anyway, the verdict must not claim
+          // no model produced a file-writing call when the run's own
+          // log proves one did.
+          modelFailureText = resumeBuildWriteLanded
+            ? `No build-capable model is available. Models tried:\n${listing}\n` +
+              `Files were written during this run, but no model produced further file-writing calls within the bounded window, so the run stops instead of burning the budget.`
+            : `No build-capable model is available. Models tried:\n${listing}\n` +
+              `No model produced a file-writing tool call within the bounded window, so the run stops instead of burning the budget.`;
+          finalText = resumeBuildWriteLanded
+            ? "I couldn't finish this build: files were written, but the run stalled before completing. " +
+              "Your project and everything completed so far are preserved — try again later or pick a different model."
+            : "I couldn't complete this build: none of the available models produced file-writing tool calls. " +
+              "Your project and everything completed so far are preserved — try again later or pick a different model.";
+          localProgress.emit({
+            type: "status",
+            summary: resumeBuildWriteLanded
+              ? "Stopping: the build stalled after files were written."
+              : "Stopping: no build-capable model produced file-writing tool calls.",
+          });
+          break;
+        }
+        // Continue the SAME conversation on the next eligible build
+        // model — context, completed work, and approved scope are
+        // loop state and carry across the switch untouched.
+        resumeBuildGuardModelHint = next.providerModelId;
+        resumeBuildGuardHintCanonicalId = next.canonicalId;
+        // P0 R4: the guard switch is a model transition — record it
+        // with its reason (the excluded model produced no file writes).
+        recordModelTransition(modelTransitions, localProgress, {
+          from: excludedCanonicalId ?? requestedModel ?? "unknown",
+          to: next.canonicalId,
+          provider: next.provider,
+          reason: "no_file_write_calls",
+          step: stepsUsed,
+        });
+        localProgress.emit({
+          type: "status",
+          summary: `Switching build model to ${next.canonicalId} — the previous model produced no file writes in ${resumeZeroWriteSteps} steps.`,
+        });
+        resumeZeroWriteSteps = 0;
+        resumeGuardWindowModels.clear();
       }
     }
     // ACC-01 F9: same requested-literal feedback as the initial loop —
@@ -5337,6 +8612,7 @@ async function resumeAgentLoopV2Inner(
         literalRepairFeedbackGiven = true;
         llmMessages.push({
           role: "user",
+          origin: "internal",
           content: requestedLiteralRepairPrompt(literalCheck.literal, literalCheck.checkedFiles),
         });
         localProgress.emit({
@@ -5364,23 +8640,41 @@ async function resumeAgentLoopV2Inner(
         contrastRepairFeedbackGiven = true;
         llmMessages.push({
           role: "user",
+          origin: "internal",
           content: textContrastRepairPrompt(contrastCheck.violations),
         });
         localProgress.emit({
           type: "status",
           summary: "Some text in the page would be invisible — asking for a fix before this can be called done.",
         });
-      } else if (contrastCheck.applies && contrastCheck.unverifiableFiles.length > 0) {
-        // ACC-03: unverifiable runtime-decided colors — same one
-        // repair chance as a proven violation.
-        contrastRepairFeedbackGiven = true;
+      }
+      // ACC-06a item 1: runtime-decided colors get NO repair feedback
+      // (see the initial loop) — pass-with-note at the tail check.
+    }
+    // ACC-08 Defect 2b: same desktop-collapse feedback as the initial
+    // loop — after a mutation batch, a proven page-level narrow cap
+    // earns ONE repair attempt before the tail check's final word.
+    if (
+      batchHasMutation &&
+      !layoutRepairFeedbackGiven &&
+      !cancelled &&
+      !modelFailed &&
+      !failedHonestly
+    ) {
+      const layoutCheck = await checkRenderedLayout({
+        candidatePaths: successfulMutationPaths(toolCallLog),
+        readFile: (path) => transport.readFile(path),
+      });
+      if (layoutCheck.applies && layoutCheck.violations.length > 0) {
+        layoutRepairFeedbackGiven = true;
         llmMessages.push({
           role: "user",
-          content: textContrastUnverifiableRepairPrompt(contrastCheck.unverifiableFiles),
+          origin: "internal",
+          content: renderedLayoutRepairPrompt(layoutCheck.violations),
         });
         localProgress.emit({
           type: "status",
-          summary: "Some page colors couldn't be verified — asking for plain-CSS colors before this can be called done.",
+          summary: "The page layout would collapse into a narrow column on desktop — asking for a fix before this can be called done.",
         });
       }
     }
@@ -5417,7 +8711,7 @@ async function resumeAgentLoopV2Inner(
   // that text is actually in a file the run mutated (read back from
   // the workspace). Otherwise settle honestly as failed — never
   // report a corrupted edit as success.
-  if (!cancelled && !modelFailed && !failedHonestly) {
+  if (!cancelled && !failedHonestly) {
     const literalCheck = await checkRequestedLiteral({
       instruction: resumeUserMessage,
       candidatePaths: successfulMutationPaths(toolCallLog),
@@ -5429,13 +8723,38 @@ async function resumeAgentLoopV2Inner(
     }
   }
 
+  // P0 R7 — content/instruction separation, identical to the initial
+  // loop: the resumed segment's instruction text (the repair message
+  // that resumed the run is exactly the shape that leaked in the
+  // 2026-11-26 acceptance run) must never land in a generated page.
+  if (!cancelled && !failedHonestly) {
+    const leakCheck = await checkInstructionLeakage({
+      instructions: [resumeUserMessage],
+      // Coordination fix (c) — identical to the initial loop: the
+      // logical run's internal messages (this segment's injections
+      // plus any carried through the pause snapshot) are internal
+      // content, checked with no quoted-content exemption.
+      internalInstructions: llmMessages
+        .filter((m) => m.origin === "internal")
+        .map((m) => m.content),
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+    });
+    if (leakCheck.applies && leakCheck.leaked.length > 0) {
+      failedHonestly = instructionLeakageFailureMessage(leakCheck.leaked);
+      finalText = failedHonestly;
+    }
+  }
+
   // ACC-02 Defect A — the final word, identical to the initial loop:
   // a page whose text is invisible under its own declared colors is
   // not a finished page, so the run settles honestly as failed —
-  // never report an invisible page as success. ACC-03: a page whose
-  // colors are runtime-decided beyond judgment settles the same
-  // honest way — unverifiable is not clean.
-  if (!cancelled && !modelFailed && !failedHonestly) {
+  // never report an invisible page as success. ACC-06a item 1
+  // (supersedes the ACC-03 settlement): runtime-decided colors are
+  // not statically decidable evidence — the run passes with a note,
+  // never failedHonestly.
+  let contrastNote: string | undefined;
+  if (!cancelled && !failedHonestly) {
     const contrastCheck = await checkTextContrast({
       candidatePaths: successfulMutationPaths(toolCallLog),
       readFile: (path) => transport.readFile(path),
@@ -5444,8 +8763,74 @@ async function resumeAgentLoopV2Inner(
       failedHonestly = textContrastFailureMessage(contrastCheck.violations);
       finalText = failedHonestly;
     } else if (contrastCheck.applies && contrastCheck.unverifiableFiles.length > 0) {
-      failedHonestly = textContrastUnverifiableMessage(contrastCheck.unverifiableFiles);
+      contrastNote = textContrastUnverifiableNote(contrastCheck.unverifiableFiles);
+    }
+  }
+
+  // ACC-08 Defect 2b — the final word on desktop layout, identical
+  // to the initial loop: a proven page-level narrow cap settles the
+  // resumed run honestly failed; the verdict streams as a "Layout"
+  // build_result so Jobs shows it.
+  if (!cancelled && !failedHonestly) {
+    const layoutCheck = await checkRenderedLayout({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+    });
+    if (layoutCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Layout",
+        passed: layoutCheck.violations.length === 0,
+        ...(layoutCheck.violations.length > 0 ? { errorCount: layoutCheck.violations.length } : {}),
+      });
+      if (layoutCheck.violations.length > 0) {
+        failedHonestly = renderedLayoutFailureMessage(layoutCheck.violations);
+        finalText = failedHonestly;
+      }
+    }
+  }
+
+  // ACC-10 Defect 3 — the quality floor, identical to the initial
+  // loop: a resumed build whose page is bare unstyled HTML or carries
+  // raw markdown settles honestly failed, never a clean Complete.
+  if (!cancelled && !failedHonestly) {
+    const qualityCheck = await checkSiteQuality({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+    });
+    if (qualityCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Site quality",
+        passed: qualityCheck.violations.length === 0,
+        ...(qualityCheck.violations.length > 0 ? { errorCount: qualityCheck.violations.length } : {}),
+      });
+      if (qualityCheck.violations.length > 0) {
+        failedHonestly = siteQualityFailureMessage(qualityCheck.violations);
+        finalText = failedHonestly;
+      }
+    }
+  }
+
+  // ACC-07 Item 2 — automatic checks, identical to the initial loop:
+  // a resumed build that landed mutations runs all seven project
+  // checks before it may settle; a failed check settles it honestly
+  // failed. ACC-08: checks that could not run settle completed with
+  // a LOUD note (Larry's ruling) — checksNote rides the closing text.
+  let checksNote: string | undefined;
+  if (
+    !cancelled &&
+    !failedHonestly &&
+    hasInterveningMutation &&
+    toolCallLog.some((t) => t.success && t.mutating)
+  ) {
+    const completionChecks = await runCompletionChecks({ cfg, localProgress, loop: "resume" });
+    if (completionChecks.failureMessage) {
+      failedHonestly = completionChecks.failureMessage;
       finalText = failedHonestly;
+    }
+    if (completionChecks.note) {
+      checksNote = completionChecks.note;
     }
   }
 
@@ -5463,11 +8848,31 @@ async function resumeAgentLoopV2Inner(
     cancelReason = `Max steps reached (${cfg.maxSteps})`;
   }
 
+  // Closing-summary repair: same contract as the initial loop — a
+  // resumed run that landed real changes but produced no closing text
+  // gets ONE forced summary completion before the factual placeholder
+  // is allowed to stand.
+  let forcedClosingSummary: string | null = null;
+  if (
+    !finalText &&
+    !cancelled &&
+    !(buildFixResult && !buildFixResult.allPassed) &&
+    toolCallLog.some((t) => t.success && t.mutating)
+  ) {
+    forcedClosingSummary = await attemptForcedClosingSummary({
+      cfg,
+      userMessage: resumeUserMessage,
+      toolCallLog,
+      model: lastServedModel ?? cfg.model,
+      startTime,
+      localProgress,
+    });
+  }
   const effectiveFinalText =
     finalText ||
     (buildFixResult && !buildFixResult.allPassed
       ? `The build checks did not all pass after ${buildFixResult.repairAttempts} repair attempts.`
-      : describeSilentOutcome(toolCallLog, cancelled, cancelReason));
+      : forcedClosingSummary ?? describeSilentOutcome(toolCallLog, cancelled, cancelReason));
 
   // Artifact-verified BUILD evidence on resume: the live loop files this
   // inside launch-flow's preview prep, which a resumed run never passes
@@ -5511,6 +8916,19 @@ async function resumeAgentLoopV2Inner(
     }
   }
 
+  // P0 R3: same build-completion asset verification as the initial
+  // loop — noted into the quality session before the verdict, and
+  // carried into settlement as its asset condition. Same attribution
+  // boundary as the initial loop: only when this segment produced or
+  // shipped content.
+  const missingAssetRefs = await verifyStaticSiteAssetReferences(
+    transport,
+    qualitySession,
+    cfg.isStaticWorkspace,
+    hasLandedBuildWrite(toolCallLog) ||
+      toolCallLog.some((t) => t.toolId === "project.deploy"),
+  );
+
   // Quality gate: finalize the evidence ledger and compute the verdict.
   const qualityFinale = await finalizeQualityGatedRun(qualitySession, {
     buildFixResult,
@@ -5526,11 +8944,23 @@ async function resumeAgentLoopV2Inner(
   const visibleFinalText = qualitySession
     ? stripQualityStageMarkers(effectiveFinalText)
     : effectiveFinalText;
-  const userFinalText =
+  const rawUserFinalText =
     visibleFinalText ||
     (qualitySession
       ? describeSilentOutcome(toolCallLog, cancelled, cancelReason)
       : visibleFinalText);
+  // Reply-content guard (2026-11-25): same contract as the initial
+  // loop — a resumed run's closing reply must not paste a file this
+  // run wrote (including the approved call and the deferred batch,
+  // whose writes are recorded in the same map).
+  const userFinalText = stripWrittenFileDumps(
+    rawUserFinalText,
+    writtenFileList(writtenFiles),
+    { userAskedForContents: userAskedToSeeFileContents(resumeUserMessage) },
+  );
+  // Streaming: deliver the guarded closing text as the last streamed
+  // segment (the raw final step text was withheld — see the main loop).
+  textStream.flushFinal(userFinalText);
   const gatedFinalText =
     qualityFinale && !qualityFinale.verdict.ok
       ? `${userFinalText}${formatQualityVerdictBlock(qualityFinale)}`
@@ -5555,15 +8985,33 @@ async function resumeAgentLoopV2Inner(
   if (workspaceChange) {
     localProgress.emit({ type: "workspace_change", ...workspaceChange });
   }
-  const buildVerificationFailure = cfg.buildCapabilityGuard && !cancelled && !failedHonestly
+  const modelFailureExplainsNoBuild =
+    modelFailed !== undefined &&
+    !toolCallLog.some((c) => c.success && isFileWritingTool(c.toolId));
+  const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
+  // P0 F1: identical stand-down to the initial loop — a verifiably
+  // landed write plus only bounced read-only failures is not an
+  // unverified build (see onlyBouncedReadOnlyFailures).
+  const buildVerificationFailure =
+    unverifiedBuild && hasLandedBuildWrite(toolCallLog) && onlyBouncedReadOnlyFailures(toolCallLog)
+      ? undefined
+      : unverifiedBuild;
   if (buildVerificationFailure) failedHonestly = buildVerificationFailure;
   // Round 11: settle from the run's evidence (run-settlement.ts) —
   // identical rule to the initial loop. The lion proof's failed run was
   // a resume: the deliverable (an approved, saved image generation)
   // landed and the gate passed, then the wrap-up model call exhausted
   // its routes and the old outcome expression failed the whole run.
+  // Milestone-aware settlement — identical computation to the
+  // initial loop: publish in scope (asked / deploy-only / deploy
+  // attempted anywhere in this logical run's log, pauses included)
+  // requires R8's verified deployment record to settle success.
+  const deploymentRequired =
+    resumeDeployOnlyRun ||
+    instructionRequestsDeploy(resumeUserMessage) ||
+    toolCallLog.some((call) => DEPLOY_TOOL_IDS.has(call.toolId));
   const settlement = settleRunOutcome({
     cancelled,
     modelFailed,
@@ -5571,6 +9019,11 @@ async function resumeAgentLoopV2Inner(
     toolCalls: toolCallLog,
     qualityVerdictOk: qualityFinale ? qualityFinale.verdict.ok : null,
     workspaceChange,
+    // P0 R3: surviving broken asset references — success is
+    // impossible while any remain (see run-settlement.ts).
+    missingAssetRefs,
+    deploymentRequired,
+    deploymentVerified: completedDeployment != null,
   });
   if (settlement.completedWithWarning) {
     localProgress.emit({ type: "status", summary: settlement.completedWithWarning });
@@ -5584,10 +9037,32 @@ async function resumeAgentLoopV2Inner(
       : gatedFinalText);
   // Round 14: generated images render inline in the settled text —
   // appended here, by the loop, only on a completed settlement.
+  // ACC-05 item 3: the same guarantee for a completed deployment's
+  // stable public URL.
   const finalTextWithChatImages =
     settlement.outcome === "completed"
-      ? appendChatImagesToFinalText(settledFinalText, chatImages)
+      ? ensureStableUrlInFinalText(appendChatImagesToFinalText(settledFinalText, chatImages), completedDeployment)
       : settledFinalText;
+  // ACC-06a item 1: same pass-with-note composition as the initial
+  // loop — a completed resumed run carries the unverifiable note.
+  const finalTextWithContrastNote =
+    settlement.outcome === "completed" && contrastNote
+      ? `${finalTextWithChatImages}\n\n${contrastNote}`
+      : finalTextWithChatImages;
+  // ACC-08: same loud-note composition as the initial loop — a
+  // completed resumed run whose checks could not run carries the
+  // checks note in its closing text (Larry's ruling).
+  const finalTextWithChecksNote =
+    settlement.outcome === "completed" && checksNote
+      ? `${finalTextWithContrastNote}\n\n${checksNote}`
+      : finalTextWithContrastNote;
+  // Cancellation honesty: a cancelled run whose in-flight mutation
+  // could not be confirmed stopped says so in its closing text —
+  // never a clean-stop claim the execution layer cannot prove.
+  const finalTextWithCleanupNote =
+    cancelled && cleanupPending
+      ? `${finalTextWithChecksNote}\n\n${CLEANUP_PENDING_NOTE}`
+      : finalTextWithChecksNote;
   // Round 14: "finished" before the bounded after-run checkpoint —
   // identical to the initial loop's tail (see there).
   localProgress.emit({
@@ -5614,7 +9089,7 @@ async function resumeAgentLoopV2Inner(
   );
 
   return {
-    finalText: finalTextWithChatImages,
+    finalText: finalTextWithCleanupNote,
     stepsUsed,
     totalDurationMs: Date.now() - startTime,
     toolCalls: toolCallLog,
@@ -5624,13 +9099,23 @@ async function resumeAgentLoopV2Inner(
     workspaceChange,
     cancelled,
     cancelReason,
+    cleanupPending: cleanupPending || undefined,
     events,
     modelFailed,
     modelFailureText,
     failedHonestly,
+    contrastNote,
+    checksNote,
     completedWithWarning: settlement.completedWithWarning,
     failureContributors: settlement.failureContributors,
     baselineCheckpoint,
+    checkpointFailure: reportableCheckpointFailure(),
+    modelTransitions: modelTransitions.length > 0 ? [...modelTransitions] : undefined,
+    logicalRunId,
+    // P0 R8: the completed deployment's recorded outcome rides the
+    // result beside the logical run ID (publishing ↔ billing
+    // correlation on the persisted run record).
+    deployment: completedDeployment,
     qualityLoop: qualityFinale
       ? {
           verdict: qualityFinale.verdict,
@@ -5673,6 +9158,7 @@ export function createAutonomousRepairCallback(
     const repairMessages: LLMMessage[] = [
       {
         role: "user",
+        origin: "internal",
         content: `The build/check failed with the following output. Please inspect the relevant code, fix the issue, and verify your fix.\n\n--- Error output ---\n${errors}\n--- End error output ---\n\nRepair attempt ${attempt}/3. Use the available tools to read the failing files, identify the issue, and write the fix.`,
       },
     ];

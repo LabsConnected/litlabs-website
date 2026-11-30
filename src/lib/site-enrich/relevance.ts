@@ -1,0 +1,174 @@
+import "server-only";
+
+/**
+ * Image relevance gate for the static-site enrichment pass.
+ *
+ * Why this exists (proven live 2026-11-28): the resolver's provider chain
+ * returned the first FETCHABLE url and nothing ever scored a candidate
+ * against the slot's topic — so a keyword-agnostic random photo (Picsum)
+ * or an unchecked Openverse result could land a hot-spring picture in a
+ * bike-shop gallery. This gate scores the signals a candidate carries
+ * (alt text, title, tags, URL tokens) against the slot topic and only
+ * lets on-topic candidates through. Rejection falls through to the next
+ * candidate, then the next provider, and finally to the caller's honest
+ * placeholder — an off-topic photo is never better than no photo.
+ *
+ * The scorer is deliberately an interface: this metadata implementation
+ * is the default today; a semantic (CLIP-style) scorer can sit behind the
+ * same interface later without touching the selection logic. The resolver
+ * never downloads image bytes before selection, so a pixel-based scorer
+ * needs a fetch/decode budget decision first — that is future work, not
+ * a silent dependency added here.
+ */
+
+export interface ImageCandidateSignals {
+  altText?: string;
+  title?: string;
+  tags?: string[];
+  url?: string;
+}
+
+export interface RelevanceVerdict {
+  /** Weighted topic coverage, 0..1. */
+  score: number;
+  accept: boolean;
+  /** True when the candidate carried no usable signals at all. */
+  unknown: boolean;
+  reasons: string[];
+}
+
+export interface RelevanceScorer {
+  score(
+    topic: string,
+    signals: ImageCandidateSignals,
+  ): Promise<RelevanceVerdict>;
+}
+
+/** A candidate must cover at least this share of the topic's tokens
+ *  (weighted) to pass. One-token topics pass on any genuine match. */
+export const RELEVANCE_THRESHOLD = 0.34;
+
+const STOPWORDS = new Set([
+  "the", "a", "an", "and", "or", "of", "in", "on", "at", "to", "for",
+  "with", "by", "from", "photo", "photograph", "image", "picture",
+  "professional", "high", "quality", "natural", "lighting",
+]);
+
+/** Minimal synonym expansion for the pairs real slots actually use.
+ *  Keep this tiny and obvious — it is a recall aid, not a thesaurus. */
+const SYNONYMS: Record<string, string[]> = {
+  bike: ["bicycle"],
+  bicycle: ["bike"],
+  car: ["automobile"],
+  automobile: ["car"],
+};
+
+function stem(word: string): string {
+  if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) {
+    return word.slice(0, -1);
+  }
+  return word;
+}
+
+export function tokenize(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/[\s-]+/)
+    .map((w) => stem(w.trim()))
+    .filter((w) => w.length > 2 && !STOPWORDS.has(w));
+}
+
+function topicTokens(topic: string): string[] {
+  const raw = tokenize(topic.replace(/,/g, " "));
+  const expanded = new Set<string>();
+  for (const token of raw) {
+    expanded.add(token);
+    for (const syn of SYNONYMS[token] ?? []) expanded.add(syn);
+  }
+  return [...expanded];
+}
+
+function signalTokens(signals: ImageCandidateSignals): {
+  weighted: Map<string, number>;
+  any: boolean;
+} {
+  const weighted = new Map<string, number>();
+  let any = false;
+  const add = (text: string | undefined, weight: number) => {
+    if (!text) return;
+    const tokens = tokenize(text);
+    if (tokens.length > 0) any = true;
+    for (const token of tokens) {
+      weighted.set(token, Math.max(weighted.get(token) ?? 0, weight));
+    }
+  };
+  // Tags are the provider's own topic labels — strongest signal.
+  for (const tag of signals.tags ?? []) add(tag, 3);
+  add(signals.title, 2);
+  add(signals.altText, 2);
+  add(signals.url, 1);
+  return { weighted, any };
+}
+
+/**
+ * Metadata relevance scorer. Token-equality matching only (no substring
+ * matching — "motorcycle" must never satisfy a "bicycle" topic).
+ */
+export function scoreRelevance(
+  topic: string,
+  signals: ImageCandidateSignals,
+  threshold: number = RELEVANCE_THRESHOLD,
+): RelevanceVerdict {
+  const wanted = topicTokens(topic);
+  const { weighted, any } = signalTokens(signals);
+  if (wanted.length === 0) {
+    return {
+      score: 0,
+      accept: false,
+      unknown: true,
+      reasons: ["topic carried no usable tokens"],
+    };
+  }
+  if (!any) {
+    return {
+      score: 0,
+      accept: false,
+      unknown: true,
+      reasons: ["candidate carried no relevance signals"],
+    };
+  }
+  let covered = 0;
+  let maxWeight = 0;
+  const matched: string[] = [];
+  for (const token of wanted) {
+    const weight = weighted.get(token);
+    if (weight !== undefined) {
+      covered += 1;
+      maxWeight = Math.max(maxWeight, weight);
+      matched.push(token);
+    }
+  }
+  // Coverage is the primary measure; a match carried only by weak URL
+  // tokens counts for less than one backed by tags/title/alt text.
+  const coverage = covered / wanted.length;
+  const score = coverage * (maxWeight >= 2 ? 1 : 0.5);
+  const accept = score >= threshold;
+  return {
+    score,
+    accept,
+    unknown: false,
+    reasons: [
+      accept
+        ? `matched ${matched.join(", ")} (coverage ${coverage.toFixed(2)})`
+        : `only matched ${matched.length ? matched.join(", ") : "nothing"} (coverage ${coverage.toFixed(2)}, needs ${threshold})`,
+    ],
+  };
+}
+
+export const metadataRelevanceScorer: RelevanceScorer = {
+  async score(topic, signals) {
+    return scoreRelevance(topic, signals);
+  },
+};

@@ -1,0 +1,161 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# litt-backup-sched — Termux-side scheduler daemon for litt-backup.
+# Runs due tiers serially (incremental 29m, gitsnap 6h, daily 04:17, verify Sun 05:42).
+# Reliability: single instance via pidfile+cmdline identity, flock'd ticks,
+# stale-lock cleanup, crash-loop backoff, bounded log rotation, stable cwd.
+# NOTE: Android can still kill this process at any time — Termux:Boot,
+# .bashrc revive, and termux-services are best-effort restarts, not guarantees.
+set -uo pipefail
+
+TH=/data/data/com.termux/files/home
+PREFIX=/data/data/com.termux/files/usr
+LB=${LITT_BACKUP_BIN:-$TH/bin/litt-backup}
+STATE=${LITT_BACKUP_STATE:-$TH/litt-backup/state}
+PIDF=$STATE/sched.pid
+SLOG=$STATE/sched.log
+TICKLOCK=$STATE/sched-tick.lock
+LOG_MAX=${SCHED_LOG_MAX:-1048576}      # rotate at 1 MiB, keep one generation
+BACKOFF_BASE=60
+BACKOFF_CAP=3600
+mkdir -p "$STATE"; export PATH="$PREFIX/bin:$PATH"
+cd "$TH" 2>/dev/null || cd /          # deleted cwd caused getcwd spam
+
+rotate(){ # bounded: file > LOG_MAX -> keep single .1 generation
+  local f=$1 sz
+  [ -f "$f" ] || return 0
+  sz=$(stat -c %s "$f" 2>/dev/null || echo 0)
+  [ "${sz:-0}" -gt "$LOG_MAX" ] && { mv -f "$f" "$f.1"; : > "$f"; }
+}
+
+alive(){ # pid is running AND belongs to this scheduler (guards pid reuse)
+  local p=$1
+  [ -n "$p" ] && kill -0 "$p" 2>/dev/null || return 1
+  tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q "litt-backup-sched"
+}
+
+due(){ # $1 marker-file $2 interval-seconds
+  # markers are either bare epoch or "ISO-timestamp <extra>" — take first field
+  local last; last=$(head -1 "$STATE/$1" 2>/dev/null | awk '{print $1}')
+  [ -z "$last" ] && return 0
+  case "$last" in
+    *[!0-9]*) last=$(date -d "$last" +%s 2>/dev/null) ;;   # ISO form
+    *)        last=$(date -d "@$last" +%s 2>/dev/null) ;; # epoch needs @
+  esac
+  [ -n "$last" ] || last=0
+  [ $(( $(date +%s) - last )) -ge "$2" ]
+}
+
+late_by(){ # seconds overdue for a marker (for catch-up reporting)
+  local last; last=$(head -1 "$STATE/$1" 2>/dev/null | awk '{print $1}')
+  [ -z "$last" ] && { echo unknown; return; }
+  case "$last" in
+    *[!0-9]*) last=$(date -d "$last" +%s 2>/dev/null) ;;
+    *)        last=$(date -d "@$last" +%s 2>/dev/null) ;;
+  esac
+  echo $(( $(date +%s) - ${last:-0} - $2 ))
+}
+
+tick(){
+  rotate "$SLOG"; rotate "$STATE/litt-backup.log"
+  exec 8>"$TICKLOCK"
+  flock -n 8 || { echo "$(date '+%m-%d %H:%M:%S') tick skipped — another tick in progress" >>"$SLOG"; return 0; }
+  # Supervisor self-heal: this daemon is the longest-lived service, so it
+  # doubles as the watchdog's reviver — covers litt-svc watch dying with no
+  # interactive login to trigger the .bashrc revive (seen 2026-11-28: 56-min
+  # supervision gap). watch is flock-single-instance; a redundant spawn
+  # exits harmlessly. 8>&- so the child never holds our ticklock.
+  pgrep -f 'litt-svc watch' >/dev/null 2>&1 || \
+    ( exec 8>&-; setsid nohup "$TH/bin/litt-svc" watch >>"$TH/litt-supervisor/state/supervisor.log" 2>&1 & )
+  # serialized — litt-backup's flock also guards; one tier per wake to stay light
+  if due last_incremental 1740; then
+    local l; l=$(late_by last_incremental 1740)
+    [ "${l:-0}" -gt 1740 ] 2>/dev/null && echo "$(date '+%m-%d %H:%M:%S') catch-up: incremental ${l}s overdue" >>"$SLOG"
+    "$LB" run incremental >>"$SLOG" 2>&1 8>&-; sleep 5 8>&-
+  elif due last_gitsnap 21600;    then "$LB" run gitsnap     >>"$SLOG" 2>&1 8>&-; sleep 5 8>&-
+  elif [ "$(date +%H%M)" -ge 0417 ] && due last_daily 79200; then "$LB" run daily >>"$SLOG" 2>&1 8>&-; sleep 5 8>&-
+  elif [ "$(date +%u)" = 7 ] && [ "$(date +%H%M)" -ge 0542 ] && due last_verify 561600; then
+    "$LB" verify >>"$SLOG" 2>&1 8>&-
+  fi
+  "$LB" check-alerts >>"$SLOG" 2>&1 8>&-
+  "$LB" health >>"$SLOG" 2>&1 8>&-   # refresh health record every tick
+}
+
+supervise(){ # tick loop with bounded backoff on consecutive failures
+  local fails=0 wait=$BACKOFF_BASE
+  while true; do
+    if tick; then fails=0; wait=$BACKOFF_BASE
+    else
+      fails=$((fails+1)); wait=$((BACKOFF_BASE << fails)); [ $wait -gt $BACKOFF_CAP ] && wait=$BACKOFF_CAP
+      echo "$(date '+%m-%d %H:%M:%S') tick failed x$fails — backoff ${wait}s" >>"$SLOG"
+    fi
+    sleep $wait 8>&-
+  done
+}
+
+case ${1:-} in
+  start)
+    if [ -f "$PIDF" ]; then
+      p=$(cat "$PIDF" 2>/dev/null)
+      if alive "$p"; then
+        echo "litt-backup-sched already running (pid $p)"; exit 0
+      fi
+      echo "$(date '+%m-%d %H:%M:%S') stale pidfile (pid ${p:-?}) — cleaned" >>"$SLOG"
+      rm -f "$PIDF"
+    fi
+    setsid nohup bash -c 'cd "'"$TH"'" || exit 1; echo $$ > "'"$PIDF"'"; exec "'"$0"'" supervise' >>"$SLOG" 2>&1 &
+    sleep 1; echo "litt-backup-sched started (pid $(cat "$PIDF" 2>/dev/null))"
+    ;;
+  supervise) supervise ;;
+  tick)   tick ;;
+  stop)   [ -f "$PIDF" ] && kill "$(cat "$PIDF")" 2>/dev/null && rm -f "$PIDF" && echo stopped ;;
+  status)
+    if [ -f "$PIDF" ]; then
+      p=$(cat "$PIDF")
+      if alive "$p"; then echo "running (pid $p)"; else echo "not running (stale pidfile $p)"; fi
+    else echo "not running"; fi
+    tail -5 "$SLOG" 2>/dev/null ;;
+  install)
+    mkdir -p "$TH/.termux/boot" "$PREFIX/etc/sv/litt-backup" "$PREFIX/var/service"
+    # 1) Termux:Boot hook (active if the Termux:Boot app is installed).
+    # sshd first — the remote-rescue path must never be starved by a
+    # stalling later step; every step is logged to $STATE/boot.log.
+    cat > "$TH/.termux/boot/99-litt-backup" <<'EOF'
+#!/data/data/com.termux/files/usr/bin/sh
+PREFIX=/data/data/com.termux/files/usr
+TH=/data/data/com.termux/files/home
+STATE="$TH/litt-backup/state"
+LOG="$STATE/boot.log"
+mkdir -p "$STATE" 2>/dev/null
+ts() { date '+%Y-%m-%d %H:%M:%S'; }
+echo "$(ts) 99-litt-backup: start" >>"$LOG" 2>/dev/null
+if "$PREFIX/bin/pgrep" -x sshd >/dev/null 2>&1 \
+   || "$PREFIX/bin/pgrep" -f "/usr/bin/sshd" >/dev/null 2>&1; then
+  echo "$(ts) sshd already running" >>"$LOG" 2>/dev/null
+elif "$PREFIX/bin/sshd" 2>>"$LOG"; then
+  echo "$(ts) sshd started" >>"$LOG" 2>/dev/null
+else
+  echo "$(ts) sshd FAILED rc=$?" >>"$LOG" 2>/dev/null
+fi
+"$PREFIX/bin/timeout" 15 "$PREFIX/bin/termux-wake-lock" >>"$LOG" 2>&1
+"$TH/bin/litt-backup-sched" start >>"$LOG" 2>&1
+echo "$(ts) 99-litt-backup: done" >>"$LOG" 2>/dev/null
+EOF
+    chmod +x "$TH/.termux/boot/99-litt-backup"
+    # 2) termux-services definition (supervised auto-restart when runsvdir is used)
+    cat > "$PREFIX/etc/sv/litt-backup/run" <<EOF
+#!/data/data/com.termux/files/usr/bin/sh
+exec $TH/bin/litt-backup-sched supervise
+EOF
+    chmod +x "$PREFIX/etc/sv/litt-backup/run"
+    ln -sfn "$PREFIX/etc/sv/litt-backup" "$PREFIX/var/service/litt-backup"
+    # 3) .bashrc auto-revive (idempotent; revives on every interactive Termux shell)
+    if ! grep -q 'litt-backup-sched start' "$TH/.bashrc" 2>/dev/null; then
+      printf '\n# >>> litt-backup-sched (auto-revive; remove this block to disable) >>>\n%s\n# <<< litt-backup-sched <<<\n' \
+        'litt-backup-sched start >/dev/null 2>&1 &' >> "$TH/.bashrc"
+    fi
+    "$0" start
+    echo "installed: Termux:Boot hook + sv service + .bashrc revive + started now"
+    ;;
+  tick-forever) supervise ;;   # alias kept for the previously installed sv unit
+  *) echo "usage: litt-backup-sched {start|stop|status|install|tick|supervise}" ;;
+esac

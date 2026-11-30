@@ -47,6 +47,8 @@ import { getActiveExecution, registerExecution, unregisterExecution } from "@/li
 import { getOwnerAwareEntitlements } from "@/lib/entitlements";
 import type { SimulatedPlan } from "@/lib/owner";
 import { resolveTurn } from "@/lib/litt-intelligence/turn-resolver";
+import { isDeployOnlyInstruction } from "@/lib/litt-intelligence/deploy-intent";
+import { primaryFailureReason } from "@/lib/litt-intelligence/run-settlement";
 import {
   buildCanonicalRuntimeContext,
   buildRuntimeContextBlock,
@@ -58,12 +60,14 @@ import { detectAndExecuteTool } from "@/lib/litt-intelligence/tool-executor";
 import { deploymentEvidenceFrom, evaluateCompletion } from "@/lib/studio/completion-evidence";
 import {
   createActionRun,
+  listActionRuns,
   requestActionRunCancellation,
   transitionActionRun,
   transitionActionRunEventActivity,
   type ActionExecutionContext,
   type ActionRun,
 } from "@/lib/action-runtime";
+import { failureReasonByMessageId } from "@/lib/studio/message-failure-reason";
 // Item 5a — deep import on purpose: the barrel is mocked in route tests,
 // and the persistence hook must stay the real one.
 import { makePersistProgressEvent } from "@/lib/action-runtime/progress-event-persistence";
@@ -621,7 +625,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // 7.6. Real-time tool execution (weather, web search, etc.)
   // Runs BEFORE the agent loop. If a tool fires, the live result is returned
   // directly and the LLM is never called — LiTT must never guess real-time data.
-  const toolResult = await detectAndExecuteTool(userId, resolvedMessage, {
+  //
+  // The fast path receives the RAW message, not resolvedMessage: tool
+  // inputs are constructed from the current turn, and the executor
+  // resolves references by extracting only the datum it needs from
+  // history (a weather location, a search referent). The resolver's
+  // annotations are conversation understanding for the agent loop —
+  // feeding them to the deterministic query builder let a prior turn's
+  // text become the head of a search query (the weather question that
+  // bled into a park phone-number search, 2026-11-29).
+  const toolResult = await detectAndExecuteTool(userId, message, {
     headers: req.headers,
     history,
   });
@@ -696,6 +709,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           },
           revision: newRevision,
           toolMetadata: toolResult.metadata,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): a classifier fast-path tool answer is a
+          // conversation turn, not a build — the client lands it plain,
+          // with no completion card, regardless of credits spent.
+          turnKind: "tool_answer",
         }));
         controller.enqueue(toolEncoder.encode("data: [DONE]\n\n"));
         controller.close();
@@ -835,6 +853,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // media either.
   const mediaTurn =
     built.kernelResult.decision.routing.taskKind === "media" && !detcodegenPinned;
+  // Deploy-only turn (ACC-05 item 3): the deterministic deploy-intent
+  // classifier — the same system signal that withholds the mutation
+  // tools in the agent loop — says this turn only publishes the
+  // workspace as it stands. The quality session scopes to the stages
+  // a transport publish can evidence ("deploy"); without the signal
+  // the session defaulted to the "standard" build scope and a
+  // completed deploy logged a quality-gate failure demanding
+  // build/test evidence (Acceptance Run 1 on 8935b2a9). A codegen pin
+  // is an explicit file-generating act, so it is never deploy-only.
+  const deployTurn = !detcodegenPinned && isDeployOnlyInstruction(resolvedMessage);
 
   const useV2 = canonicalCtx.workspaceExecutionAvailable
     && !!runProjectId
@@ -934,9 +962,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // evidence is the generated media result, never a build.
           taskScope: mediaTurn
             ? ("media" as const)
-            : inspectionTurn || execTurn
-              ? ("inspection" as const)
-              : undefined,
+            : deployTurn
+              ? ("deploy" as const)
+              : inspectionTurn || execTurn
+                ? ("inspection" as const)
+                : undefined,
         }
       : undefined,
     evalMetadata: {
@@ -1055,7 +1085,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     );
 
     if (!reserveResult.ok) {
-      // Insufficient balance — abort BEFORE the model call. Persist the
+      // Reserve failed — abort BEFORE the model call. Persist the
       // reason so a reload shows what actually happened, not an empty
       // failed bubble.
       await updateMessageStatus(
@@ -1064,15 +1094,23 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         "failed",
         reserveResult.error || "Insufficient LiTTBits balance — purchase credits to run this agent.",
       );
+      const reserveStatus = reserveResult.status || 402;
       return NextResponse.json(
         {
           error: reserveResult.error || "Insufficient LiTTBits balance",
-          detail: "This agent requires LiTTBits to run. Purchase credits in your wallet.",
+          // The purchase-credits wording is only honest for a genuine
+          // 402 (insufficient balance). Any other reserve failure (500
+          // run-row insert, 503 reservation RPC) must not present as a
+          // billing refusal (ACC-04).
+          detail:
+            reserveStatus === 402
+              ? "This agent requires LiTTBits to run. Purchase credits in your wallet."
+              : "LiTT couldn't start this run — no credits were charged.",
           userMessage,
           assistantMessage: { ...assistantMessage, status: "failed" as const },
           revision: conversation.revision,
         },
-        { status: reserveResult.status || 402 },
+        { status: reserveStatus },
       );
     }
 
@@ -1556,6 +1594,18 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               // report "unchanged". Legacy rows kept the latest — their
               // resumes keep the pre-change post-gate-only view.
               checkpointId: v2Result.baselineCheckpoint?.checkpointId ?? v2Result.checkpoint?.checkpointId ?? null,
+              // P0 R1: a checkpoint creation failure recorded by the
+              // loop rides the record, so the approval resume refuses
+              // this run explicitly instead of continuing on an
+              // unverified baseline.
+              checkpointFailure: v2Result.checkpointFailure ?? null,
+              // P0 R5: the run's stable logical identity rides the
+              // record, so the resume continues under the same id.
+              logicalRunId: v2Result.logicalRunId ?? null,
+              // P0 R6: the destructive-action card data rides the
+              // record, so the approval card can render the target,
+              // dependencies, and blocked status.
+              destructiveAction: v2Result.pendingApproval.destructiveAction ?? null,
               actionRunId: actionContext?.actionRunId ?? null,
               qualityLoopState: v2Result.qualityLoopState,
               deferredToolCalls: v2Result.pendingApproval.deferredToolCalls,
@@ -1565,6 +1615,12 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               // read-backs) — without it the resumed run's verdict would
               // only see post-resume claims.
               priorToolCalls: v2Result.pendingApproval.priorToolCalls,
+              // ACC-07 build scope: whether approving this gate grants
+              // the build scope, and whether the run already held it.
+              buildScope: {
+                grants: v2Result.pendingApproval.grantsBuildScope === true,
+                authorized: v2Result.pendingApproval.buildScopeApproved === true,
+              },
             });
             pausedRunId = pausedRun.id;
             if (actionContext) {
@@ -1741,6 +1797,14 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 : "failed";
 
         const statusPersisted = await updateMessageStatus(assistantMessage.id, userId, finalMessageStatus, assistantText);
+        // PR #1114 Greptile thread 2: the primary failure reason is the
+        // durable form of the item-1 live reason — record it on the
+        // action run so the messages GET can re-attach it to this
+        // message on every reload. Falls back to the assistant text
+        // (the previous behavior) when the loop recorded no reason.
+        const failureReason = finalMessageStatus === "failed" && v2Result
+          ? primaryFailureReason(v2Result)
+          : null;
         let actionRunPersistenceFailed = false;
         if (actionContext && finalMessageStatus !== "awaiting_approval") {
           try {
@@ -1752,7 +1816,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                   : "Task failed",
               approvalReference: null,
               failureCode: finalMessageStatus === "failed" ? "TASK_FAILED" : null,
-              failureMessage: finalMessageStatus === "failed" ? assistantText.slice(0, 500) : null,
+              failureMessage: finalMessageStatus === "failed"
+                ? failureReason ?? assistantText.slice(0, 500)
+                : null,
             });
           } catch (settleErr) {
             actionRunPersistenceFailed = true;
@@ -1875,6 +1941,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 })),
                 deployment: deploymentEvidenceFrom(v2Result.toolCalls),
                 workspaceChange: v2Result.workspaceChange ?? null,
+                // ACC-05 item 1: a failed run's primary reason rides
+                // the evidence so the work log can name the cause —
+                // the loop recorded it (contributors / modelFailed /
+                // failedHonestly) and only the status used to survive.
+                failureReason,
               },
             } : {}),
           },
@@ -1889,6 +1960,23 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           actionRunPersistence: actionRunPersistenceFailed ? "failed" : "ok",
           previewUrl: launchFlowResult?.previewUrl ?? undefined,
           productionUrl: launchFlowResult?.productionUrl ?? undefined,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): name the turn's kind from the classifier
+          // flags already computed for this run. The client uses it for
+          // landing shape only — execution state (landed changes,
+          // preview/repair outcomes, terminal status) stays the authority
+          // for completion controls.
+          turnKind: rerouted
+            ? "build"
+            : mediaTurn
+              ? "media"
+              : deployTurn
+                ? "deploy"
+                : inspectionTurn
+                  ? "inspection"
+                  : execTurn
+                    ? "exec"
+                    : "build",
         });
       };
 
@@ -2183,6 +2271,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               provider: r?.provider,
               model: r?.model,
               latencyMs: r?.latencyMs ?? 0,
+              // Terminal presentation contract (2026-11-29): the V1 lane
+              // is the read-only text fallback — a conversation turn by
+              // construction; it can never land changes.
+              turnKind: "conversation",
             });
           }
         }
@@ -2471,6 +2563,28 @@ async function getHandler(req: NextRequest, routeCtx: RouteParams) {
     } catch {
       // Non-fatal — transcript still loads; the approval card just won't remount.
     }
+  }
+
+  // PR #1114 Greptile thread 2: re-attach failure reasons. The live
+  // send's done event carries the reason once; message storage does
+  // not, so without this a reload loses it — and approval-resume
+  // failures never reach the client as execution data at all. The
+  // durable record is the action run's failureMessage, written at
+  // settle on BOTH paths (initial send + approval resume) with the
+  // run's primary failure reason. Pair runs back onto the failed
+  // messages they produced. Best-effort: a transcript must never fail
+  // to load because reason read-back did.
+  try {
+    if (messages.some((m) => m.role === "assistant" && m.status === "failed" && !m.failureReason)) {
+      const runs = await listActionRuns(userId, { conversationId: conversation.id, limit: 100 });
+      const reasons = failureReasonByMessageId(messages, runs);
+      for (const message of messages) {
+        const reason = reasons.get(message.id);
+        if (reason && !message.failureReason) message.failureReason = reason;
+      }
+    }
+  } catch {
+    // Non-fatal — transcript still loads, just without restored reasons.
   }
 
   return NextResponse.json({ messages, revision: conversation.revision });

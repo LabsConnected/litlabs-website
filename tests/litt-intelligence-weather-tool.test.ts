@@ -205,4 +205,71 @@ describe("LiTT Weather Tool", () => {
       expect(result.formatted).toContain("25\u00B0C");
     }
   });
+
+  function mockDailyWeatherResponse() {
+    return {
+      daily: {
+        time: ["2026-11-28", "2026-11-29"],
+        weather_code: [3, 61],
+        temperature_2m_max: [8, 12],
+        temperature_2m_min: [1, 4],
+        precipitation_sum: [0, 2.1],
+        precipitation_probability_max: [10, 80],
+        wind_speed_10m_max: [15, 22],
+        sunrise: ["2026-11-28T07:45", "2026-11-29T07:46"],
+        sunset: ["2026-11-28T17:05", "2026-11-29T17:04"],
+      },
+    };
+  }
+
+  it("daily forecast answers the day asked about (tomorrow), not today", async () => {
+    const ctx = makeCtx({
+      capabilities: { "weather.current": "ready", "weather.daily": "ready" },
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => mockDailyWeatherResponse(),
+    });
+
+    const result = await fetchWeatherForUser(ctx, {
+      type: "daily",
+      dayOffset: 1,
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      // Tomorrow is code 61 "Slight rain", 12°C/4°C → 54°F/39°F, 80% rain
+      expect(result.formatted).toContain("Tomorrow");
+      expect(result.formatted).toContain("Slight rain");
+      expect(result.formatted).toContain("54\u00B0F");
+      expect(result.formatted).toContain("39\u00B0F");
+      expect(result.formatted).toContain("80%");
+      // Tomorrow's numbers lead; today appears only as a reference line
+      expect(result.formatted.indexOf("Slight rain")).toBeLessThan(
+        result.formatted.indexOf("Overcast"),
+      );
+      // Daily data has no humidity reading — none may be printed
+      expect(result.formatted).not.toContain("Humidity");
+    }
+  });
+
+  it("daily forecast for today labels today and shows today's numbers", async () => {
+    const ctx = makeCtx({
+      capabilities: { "weather.current": "ready", "weather.daily": "ready" },
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => mockDailyWeatherResponse(),
+    });
+
+    const result = await fetchWeatherForUser(ctx, {
+      type: "daily",
+      dayOffset: 0,
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.formatted).toContain("Today");
+      expect(result.formatted).toContain("Overcast");
+      expect(result.formatted).not.toContain("Humidity");
+    }
+  });
 });
