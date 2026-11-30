@@ -123,6 +123,42 @@ export const VisualPlanSchema = z.object({
   updatedAt: z.string().min(1),
 });
 
+/**
+ * Where an asset lives on a built page (Media Tranche 1, 2026-11-30).
+ * Recorded at registration time by the agent materialization paths
+ * (enrichment, image.stock, project.insert_asset) so a placed image keeps
+ * its page/section/purpose identity instead of becoming an anonymous file.
+ * Rides inside the inspection JSONB — no schema migration.
+ */
+export interface AssetPlacement {
+  /** Workspace-relative page the image was placed into; "" when the asset
+   *  was materialized by a tool call and not yet placed on a page. */
+  page: string;
+  /** Nearest preceding section/heading hint on the page, when detectable. */
+  sectionKey: string | null;
+  /** How the image entered the page. */
+  slotKind: "img" | "bg" | "gallery" | "rehost" | "tool";
+  /** Authored purpose (a `data-litt-slot` attribute) when the markup
+   *  declared one; null when the slot carried keywords only. */
+  purpose: string | null;
+  /** Authored aspect (`data-litt-aspect`) or the measured ratio as "W:H". */
+  aspectRatio: string | null;
+  /** Focal point, 0..1 across / down. Center (0.5, 0.5) until an editor
+   *  sets it; consumers render it as CSS object-position. */
+  focalX: number;
+  focalY: number;
+}
+
+export const AssetPlacementSchema = z.object({
+  page: z.string(),
+  sectionKey: z.string().nullable(),
+  slotKind: z.enum(["img", "bg", "gallery", "rehost", "tool"]),
+  purpose: z.string().nullable(),
+  aspectRatio: z.string().nullable(),
+  focalX: z.number().min(0).max(1),
+  focalY: z.number().min(0).max(1),
+});
+
 export interface AssetInspection {
   reachable: boolean;
   statusCode: number;
@@ -136,6 +172,9 @@ export interface AssetInspection {
   checksum: string;
   quality: AssetQuality;
   rejectionReasons: string[];
+  /** Placement record (Media Tranche 1). Optional: assets registered by
+   *  the visual-build pipeline itself predate it. */
+  placement?: AssetPlacement;
 }
 
 export const AssetInspectionSchema = z.object({
@@ -151,6 +190,7 @@ export const AssetInspectionSchema = z.object({
   checksum: z.string().min(1),
   quality: z.enum(["usable", "weak", "invalid"]),
   rejectionReasons: z.array(z.string()),
+  placement: AssetPlacementSchema.optional(),
 });
 
 export interface ProjectAsset {
