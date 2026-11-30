@@ -198,6 +198,7 @@ import {
 } from "@/lib/studio/execution-registry";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { createWorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
+import { detectAndExecuteTool } from "@/lib/litt-intelligence/tool-executor";
 import { buildCanonicalRuntimeContext } from "@/lib/litt-intelligence/canonical-runtime-context";
 import { buildStudioContext } from "@/lib/studio/project-resolver";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
@@ -2904,5 +2905,196 @@ describe("POST /api/studio/conversations/[conversationId]/messages — built-in 
     // slugToMode("coder") — a valid agent_runs.agent_mode value, never
     // the model name ("test-model" here).
     expect(reserveCtx.agentMode).toBe("builder");
+  });
+
+  it("settles a failed built-in run as 'failed' so the reservation is released, not charged", async () => {
+    // Qualification item: zero charges for failed runs without verified
+    // deliverables. The route must pass the terminal failure status to
+    // settleRun — agent-billing releases the full reservation on
+    // status "failed" (release_bits), it never settles a debit.
+    vi.mocked(runLaunchFlow).mockImplementation(async (opts: any) => {
+      opts.progress.emit({ type: "phase", phase: "call_llm", step: 1 });
+      return {
+        success: false,
+        status: "failed",
+        finalText: "The build could not be completed — no deliverable was produced.",
+        agentLoopResult: {
+          stepsUsed: 1,
+          toolCalls: [],
+          cancelled: false,
+          pendingApproval: null,
+        } as any,
+        cancelled: false,
+        totalDurationMs: 200,
+      } as any;
+    });
+
+    const res = await POST(makeRequest({}), routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    expect(reserveCredits).toHaveBeenCalledTimes(1);
+    expect(settleRun).toHaveBeenCalledTimes(1);
+    const [, result] = vi.mocked(settleRun).mock.calls[0] as any[];
+    expect(result.status).toBe("failed");
+  });
+});
+
+// ── Conversational lifecycle repair (2026-11-29): every send lane names
+// its terminal kind on the `done` event so the client can land the turn
+// correctly. The kind is presentation/routing data only — execution
+// state stays the authority for completion controls client-side.
+describe("POST /api/studio/conversations/[conversationId]/messages — turnKind terminal contract", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: "proj-123",
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-123",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: "proj-123",
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+    vi.mocked(detectAndExecuteTool).mockResolvedValue({ executed: false } as any);
+  });
+
+  const successfulLaunch = {
+    success: true,
+    status: "preview_ready",
+    previewUrl: "https://preview.example.com",
+    productionUrl: null,
+    finalText: "Done.",
+    agentLoopResult: {
+      stepsUsed: 1,
+      toolCalls: [
+        { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+      ],
+      workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+      cancelled: false,
+      pendingApproval: null,
+    },
+    cancelled: false,
+    totalDurationMs: 500,
+  };
+
+  it("names the classifier fast-path done as turnKind tool_answer", async () => {
+    vi.mocked(detectAndExecuteTool).mockResolvedValue({
+      executed: true,
+      text: "It is 72°F and sunny in Grand Haven.",
+      toolId: "weather.current",
+      metadata: { provider: "open-meteo" },
+    } as any);
+
+    const res = await POST(makeRequest({ message: "what is the weather in Grand Haven" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("tool_answer");
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+  });
+
+  it("names a V2 execution done as turnKind build", async () => {
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue(successfulLaunch as any);
+
+    const res = await POST(makeRequest({ message: "build a landing page" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("build");
+  });
+
+  it("names a V2 inspection done with the kernel taskKind", async () => {
+    vi.mocked(buildPrompt).mockReturnValueOnce({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: {
+        decision: {
+          routing: { requiresExecution: true, mode: "build", taskKind: "inspection" },
+        },
+      },
+    } as any);
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue(successfulLaunch as any);
+
+    const res = await POST(makeRequest({ message: "what files are in this project" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("inspection");
+  });
+
+  it("names the V1 read-only fallback done as turnKind conversation", async () => {
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: false,
+      executionMode: "auto",
+    } as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+    vi.mocked(buildPrompt).mockReturnValueOnce({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: false, mode: "think" } } },
+    } as any);
+    vi.mocked(streamText).mockImplementation(async (_p, onChunk: any) => {
+      onChunk("Here is the answer.");
+      return { provider: "groq", model: "m", latencyMs: 5, failover: [], finishReason: "stop" } as any;
+    });
+
+    const res = await POST(makeRequest({ message: "hello there" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("conversation");
   });
 });

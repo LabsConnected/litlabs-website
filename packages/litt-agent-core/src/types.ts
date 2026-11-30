@@ -194,6 +194,8 @@ export interface ProjectContext {
   name: string;
   isGitRepo?: boolean;
   branch: string | null;
+  /** Full commit SHA of the workspace HEAD, when detectable. */
+  sha?: string | null;
   remote?: string | null;
   /** Authenticated user's email (null when signed out). */
   authEmail?: string | null;

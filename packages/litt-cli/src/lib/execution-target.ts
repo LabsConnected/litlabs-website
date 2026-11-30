@@ -60,7 +60,10 @@ export interface RuntimeMode {
  */
 export function resolveRuntimeMode(flagTarget?: ExecutionTarget): RuntimeMode {
   // Emergency/offline mode: hard lock to local, block all remote
-  if (process.env.LITT_LOCAL_ONLY === "1") {
+  if (
+    process.env.OLLAMA_ROUTE_STRICT === "1" ||
+    process.env.LITT_LOCAL_ONLY === "1"
+  ) {
     return { executionTarget: "local", localOnly: true };
   }
   // Legacy compat: LITT_LOCAL_MODE=1 behaves as local-only lock

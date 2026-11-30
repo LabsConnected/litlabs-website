@@ -47,6 +47,15 @@ export default function AboutPage() {
               </div>
               
               <div>
+                <h2 className="text-3xl font-black tracking-tight mb-4">Who is behind it?</h2>
+                <p className="text-[#37463a] leading-relaxed">
+                  LiTTree LabStudios is founded and run by <strong>Larry Bol</strong>, Founder @ LiTTree LabStudios.
+                  He builds LiTT hands-on — the product, the platform, and real customer sites like the
+                  Grand Haven Roofing build featured in the Showcase.
+                </p>
+              </div>
+
+              <div>
                 <h2 className="text-3xl font-black tracking-tight mb-4">Who is LiTT?</h2>
                 <p className="text-[#37463a] leading-relaxed">
                   <strong>LiTT</strong> is the AI Project Operator at the center of the platform. LiTT handles the heavy lifting: 
@@ -122,7 +131,7 @@ export default function AboutPage() {
               { label: "Terminal Access", status: "Live" },
               { label: "Visual Canvas", status: "Live" },
               { label: "Image Forge", status: "Live" },
-              { label: "Audio & Music", status: "Live" },
+              { label: "Audio & Music", status: "Parked" },
               { label: "File Checkpoints", status: "Beta" },
               { label: "Publishing", status: "Beta" },
             ].map(feature => (

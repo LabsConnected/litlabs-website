@@ -19,7 +19,12 @@ import {
   detectAndExecuteTool,
   extractExplicitLocation,
   detectWebSearchIntent,
+  detectExplicitWebSearchIntent,
+  extractWeatherDayOffset,
   extractSearchQuery,
+  buildSearchQuery,
+  hasDanglingReference,
+  extractSearchReferent,
 } from "@/lib/litt-intelligence/tool-executor";
 import type { UserContext } from "@/lib/litt-intelligence/user-context";
 import type { ConversationTurn } from "@/lib/litt-intelligence/turn-resolver";
@@ -136,7 +141,11 @@ describe("LiTT Tool Executor — Intent Detection", () => {
 
   it("detectToolIntent returns weather for weather messages", () => {
     const intent = detectToolIntent("What's the weather?");
-    expect(intent).toEqual({ tool: "weather", weatherType: "current" });
+    expect(intent).toEqual({
+      tool: "weather",
+      weatherType: "current",
+      weatherDayOffset: 0,
+    });
   });
 
   it("detectToolIntent returns null for normal chat", () => {
@@ -157,6 +166,41 @@ describe("LiTT Tool Executor — Intent Detection", () => {
     expect(detectToolIntent("search for electric bikes")?.tool).toBe(
       "web_search",
     );
+  });
+
+  it("explicit 'search the web' beats the weather shortcut", () => {
+    const intent = detectToolIntent(
+      "Search the web and tell me the current weather forecast for Grand Haven, Michigan for tomorrow. Use a real web search and tell me what you found.",
+    );
+    expect(intent).toEqual({ tool: "web_search" });
+  });
+
+  it("detectExplicitWebSearchIntent matches directives, not topics", () => {
+    expect(detectExplicitWebSearchIntent("search the web for bike shops")).toBe(true);
+    expect(detectExplicitWebSearchIntent("Search online for the score")).toBe(true);
+    expect(detectExplicitWebSearchIntent("just google it")).toBe(true);
+    expect(detectExplicitWebSearchIntent("What's the weather tomorrow?")).toBe(false);
+    expect(detectExplicitWebSearchIntent("search for electric bikes")).toBe(false);
+  });
+
+  it("plain weather questions still route to weather, with the asked day", () => {
+    expect(detectToolIntent("What's the weather in Grand Haven tomorrow?")).toEqual({
+      tool: "weather",
+      weatherType: "daily",
+      weatherDayOffset: 1,
+    });
+    expect(detectToolIntent("What's the weather today?")).toEqual({
+      tool: "weather",
+      weatherType: "current",
+      weatherDayOffset: 0,
+    });
+  });
+
+  it("extractWeatherDayOffset reads the asked day", () => {
+    expect(extractWeatherDayOffset("weather tomorrow")).toBe(1);
+    expect(extractWeatherDayOffset("forecast for the day after tomorrow")).toBe(2);
+    expect(extractWeatherDayOffset("weather today")).toBe(0);
+    expect(extractWeatherDayOffset("what's the weather")).toBe(0);
   });
 });
 
@@ -558,5 +602,147 @@ describe("LiTT Tool Executor — Web Search Execution", () => {
     expect(result.text.toLowerCase()).toMatch(/fail|error/);
 
     delete process.env.BRAVE_SEARCH_API_KEY;
+  });
+});
+
+describe("LiTT Tool Executor — Search Query Contamination", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  // Production, 2026-11-29 (fcff9669): in one conversation, a weather
+  // question was followed by an explicit park phone-number search. The
+  // route fed the turn resolver's annotated text to the fast path, the
+  // resolver's fallback had prepended "[Context: <weather question>]",
+  // and extractSearchQuery's "what's the" pattern matched INSIDE that
+  // annotation — so Brave received the weather question as the head of
+  // the query and the reply was a dump of stale weather results.
+  const weatherTurn: ConversationTurn = {
+    role: "user",
+    content: "What's the weather in Grand Haven, Michigan tomorrow?",
+  };
+  const weatherHistory: ConversationTurn[] = [
+    weatherTurn,
+    { role: "assistant", content: "Tomorrow in Grand Haven: overcast, high 40°F." },
+  ];
+  const parkMessage =
+    "Search the web for the phone number for Grand Haven State Park in Michigan, and tell me the number and where you found it.";
+
+  it("builds the production query from the current message only — no weather bleed", () => {
+    const query = buildSearchQuery(parkMessage, weatherHistory);
+    expect(query).toBe(
+      "the phone number for Grand Haven State Park in Michigan, and tell me the number and where you found it.",
+    );
+    expect(query.toLowerCase()).not.toContain("weather");
+    expect(query.toLowerCase()).not.toContain("tomorrow");
+  });
+
+  it("strips resolver annotations if resolved text is ever passed to query construction", () => {
+    const resolved = `[Context: ${weatherTurn.content}] ${parkMessage}`;
+    const query = buildSearchQuery(resolved, weatherHistory);
+    expect(query.toLowerCase()).not.toContain("weather");
+    expect(query).not.toContain("[Context:");
+    expect(query).toContain("Grand Haven State Park");
+  });
+
+  it("sends Brave a query with no trace of the prior weather turn (end to end)", async () => {
+    process.env.BRAVE_SEARCH_API_KEY = "test-brave-key";
+    vi.mocked(getUserContext).mockResolvedValue(makeCtx({
+      capabilities: { "web.search": "ready" },
+    }));
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        web: {
+          results: [
+            { title: "Grand Haven State Park", url: "https://www.michigan.gov/grandhaven", description: "Phone 616-847-1309" },
+          ],
+        },
+      }),
+    });
+
+    const result = await detectAndExecuteTool("user_test1", parkMessage, { history: weatherHistory });
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("web_search");
+
+    const calledUrl = String(mockFetch.mock.calls[0][0]);
+    const q = new URL(calledUrl).searchParams.get("q") ?? "";
+    expect(q).toContain("Grand Haven State Park");
+    expect(q.toLowerCase()).not.toContain("weather");
+    expect(q.toLowerCase()).not.toContain("tomorrow");
+
+    delete process.env.BRAVE_SEARCH_API_KEY;
+  });
+
+  it("treats the self-contained production message as having no dangling reference", () => {
+    expect(hasDanglingReference(parkMessage)).toBe(false);
+    expect(hasDanglingReference("What is its phone number?")).toBe(true);
+  });
+
+  it("passes an explicit self-contained search query through unchanged", () => {
+    expect(buildSearchQuery("Search for the best pizza in Chicago")).toBe(
+      "the best pizza in Chicago",
+    );
+    expect(buildSearchQuery("Search the web for Grand Haven State Park hours")).toBe(
+      "Grand Haven State Park hours",
+    );
+    // History must not alter a self-contained query either.
+    expect(buildSearchQuery("Search for the best pizza in Chicago", weatherHistory)).toBe(
+      "the best pizza in Chicago",
+    );
+  });
+
+  it("extracts only the referent from history", () => {
+    expect(
+      extractSearchReferent([
+        { role: "user", content: "Search the web for Grand Haven State Park" },
+        { role: "assistant", content: "Grand Haven State Park is a 48-acre park…" },
+      ]),
+    ).toBe("Grand Haven State Park");
+    expect(extractSearchReferent(weatherHistory)).toBe("Grand Haven");
+    expect(extractSearchReferent([])).toBeNull();
+  });
+
+  it("resolves a genuine reference follow-up and searches the right thing", async () => {
+    const history: ConversationTurn[] = [
+      { role: "user", content: "Search the web for Grand Haven State Park" },
+      { role: "assistant", content: "Grand Haven State Park is a state park in Grand Haven, Michigan." },
+    ];
+
+    expect(buildSearchQuery("What is its phone number?", history)).toBe(
+      "Grand Haven State Park phone number",
+    );
+    expect(detectToolIntent("What is its phone number?", history)).toEqual({
+      tool: "web_search",
+    });
+
+    process.env.BRAVE_SEARCH_API_KEY = "test-brave-key";
+    vi.mocked(getUserContext).mockResolvedValue(makeCtx({
+      capabilities: { "web.search": "ready" },
+    }));
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        web: {
+          results: [
+            { title: "Grand Haven State Park", url: "https://www.michigan.gov/grandhaven", description: "Phone 616-847-1309" },
+          ],
+        },
+      }),
+    });
+
+    const result = await detectAndExecuteTool("user_test1", "What is its phone number?", { history });
+    expect(result.executed).toBe(true);
+    expect(result.toolId).toBe("web_search");
+    const q = new URL(String(mockFetch.mock.calls[0][0])).searchParams.get("q") ?? "";
+    expect(q).toBe("Grand Haven State Park phone number");
+
+    delete process.env.BRAVE_SEARCH_API_KEY;
+  });
+
+  it("does not fire the search follow-up without history or a referent", async () => {
+    const noHistory = await detectAndExecuteTool("user_test1", "What is its phone number?");
+    expect(noHistory.executed).toBe(false);
+    expect(detectToolIntent("What is its phone number?", [])).toBeNull();
   });
 });

@@ -19,6 +19,8 @@ import { findAssetReferences, normalizeWorkspacePath } from "./destructive-actio
 import { normalizeWorkspaceRelativePath, workspacePathError } from "./workspace-path";
 import { fitImageForPublish, PUBLISH_MAX_IMAGE_BYTES } from "./asset-image-fit";
 import { sniffImageMimeType } from "@/lib/image-sniff";
+import { inspectAssetBuffer } from "@/lib/visual-builds/security";
+import type { AssetInspection } from "@/lib/visual-builds/types";
 import { EXEC_TIMEOUT_MS, type WorkspaceTransport } from "./workspace-transport";
 
 // ─── Tool Handler Signature ───────────────────────────────────────
@@ -916,6 +918,10 @@ export interface InsertAssetResult {
   sitePath?: string;
   contentType?: string;
   sizeBytes?: number;
+  /** Inspection of the FINAL persisted bytes (sha256 checksum, measured
+   *  dimensions) — Media Tranche 1: callers register the asset against
+   *  this, so the checksum identifies the bytes that actually shipped. */
+  inspection?: AssetInspection;
   error?: string;
   /** Which save step failed, when success is false. Lets a failed
    *  auto-insert name itself in the run record (the approval-loop
@@ -1263,7 +1269,11 @@ export async function insertAssetFromUrl(
     const sitePath = path.startsWith("public/")
       ? `/${path.slice("public/".length)}`
       : path;
-    return { success: true, path, sitePath, contentType, sizeBytes: buffer.length };
+    // Inspect the fitted bytes that were actually persisted (Media
+    // Tranche 1). inspectAssetBuffer never throws — metadata degrades to
+    // nulls when sharp is unavailable — so this cannot fail the insert.
+    const inspection = await inspectAssetBuffer(buffer, contentType);
+    return { success: true, path, sitePath, contentType, sizeBytes: buffer.length, inspection };
   } catch (err) {
     return {
       success: false,
@@ -1282,6 +1292,60 @@ export async function insertAssetFromUrl(
  * the model references the returned sitePath. Use for photography;
  * image.generate remains for custom art stock cannot supply.
  */
+/**
+ * Media Tranche 1 — register an image that a tool just persisted into
+ * the project so it exists as a real project asset (Media panel) and not
+ * only as a workspace file. Best-effort by contract: the insert already
+ * succeeded, so a registration failure is REPORTED in the tool result,
+ * never thrown and never silent. Placement is the bare tool shape (not
+ * yet placed on a page); enrichment registers its own placements when it
+ * binds slots.
+ */
+async function registerInsertedImage(
+  transport: WorkspaceTransport,
+  saved: InsertAssetResult,
+  meta: {
+    sourceType: "stock" | "uploaded";
+    provider: string;
+    originalUrl: string | null;
+    attribution?: string | null;
+    query?: string | null;
+  },
+): Promise<{ assetId?: string; registrationError?: string }> {
+  if (!saved.inspection || !saved.sitePath) {
+    return { registrationError: "asset registration skipped: inspection unavailable" };
+  }
+  const { registerProjectImageAsset } = await import("@/lib/site-enrich/registration");
+  const reg = await registerProjectImageAsset(
+    {
+      projectId: transport.projectId,
+      userId: transport.userId,
+      workspaceId: transport.workspaceId,
+    },
+    {
+      sourceType: meta.sourceType,
+      provider: meta.provider,
+      originalUrl: meta.originalUrl,
+      storedUrl: saved.sitePath,
+      attribution: meta.attribution ?? null,
+      query: meta.query ?? null,
+      inspection: saved.inspection,
+      placement: {
+        page: "",
+        sectionKey: null,
+        slotKind: "tool",
+        purpose: null,
+        aspectRatio: null,
+        focalX: 0.5,
+        focalY: 0.5,
+      },
+    },
+  );
+  return reg.assetId
+    ? { assetId: reg.assetId }
+    : { registrationError: reg.error ?? "asset registration failed" };
+}
+
 export const handleImageStock: ToolHandler = async (inputs, transport) => {
   const query = typeof inputs.query === "string" ? inputs.query.trim() : "";
   if (query.length < 2) {
@@ -1300,12 +1364,20 @@ export const handleImageStock: ToolHandler = async (inputs, transport) => {
   if (!saved.success || !saved.sitePath) {
     return { success: false, error: saved.error ?? "Failed to save stock image into project" };
   }
+  const registration = await registerInsertedImage(transport, saved, {
+    sourceType: "stock",
+    provider: resolved.provider,
+    originalUrl: resolved.url,
+    attribution: resolved.attribution,
+    query,
+  });
   return {
     success: true,
     provider: resolved.provider,
     attribution: resolved.attribution,
     sitePath: saved.sitePath,
     path: saved.path,
+    ...registration,
     siteReference:
       `Reference this image in the site's HTML as <img src="${saved.sitePath}" /> — ` +
       `the file already exists in the project.`,
@@ -1325,12 +1397,24 @@ export const handleProjectInsertAsset: ToolHandler = async (inputs, transport) =
   if (!result.success) {
     return { success: false, error: result.error ?? "Failed to insert asset" };
   }
+  let provider = "external";
+  try {
+    provider = new URL(url).hostname || "external";
+  } catch {
+    // data: URLs and malformed hosts keep the generic provider label.
+  }
+  const registration = await registerInsertedImage(transport, result, {
+    sourceType: "uploaded",
+    provider,
+    originalUrl: url,
+  });
   return {
     success: true,
     path: result.path,
     sitePath: result.sitePath,
     contentType: result.contentType,
     sizeBytes: result.sizeBytes,
+    ...registration,
     hint: `Reference this image in the site's HTML as <img src="${result.sitePath}" />.`,
   };
 };

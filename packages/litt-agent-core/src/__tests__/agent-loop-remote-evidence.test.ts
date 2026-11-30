@@ -417,3 +417,68 @@ describe("agent loop — existing maxRounds safety is unchanged", () => {
     assert.equal(result.termination, "verification_failed");
   });
 });
+
+// ─── Evidence category discipline (defect #001) ─────────────────────
+
+describe("agent loop — evidence category discipline", () => {
+  it("a successful non-project tool cannot satisfy repository evidence", async () => {
+    const registry = createDefaultRegistry();
+    registry.register({
+      definition: {
+        id: "web.lookup",
+        name: "lookup",
+        description: "Non-project lookup tool",
+        inputSchema: { type: "object", properties: {} },
+        readOnly: true,
+      },
+      handler: async () => ({ status: "success", success: true, message: "ok", data: {} }),
+      metadata: { projectScoped: false, mutating: false, readOnly: true },
+    });
+    const model = makeRemoteShapedModel([
+      { prose: "", nativeToolCalls: [{ tool: "web.lookup" }] },
+      { prose: "Repository verified: branch main, working tree clean." },
+    ]);
+
+    const result = await runAgentLoop(INSPECT_PROMPT, {
+      ...baseOptions(model, registry),
+      maxRounds: 2,
+    });
+
+    assert.notEqual(result.termination, "complete");
+    assert.match(result.content, /could not obtain required project evidence/i);
+  });
+
+  it("file-existence claims cannot complete without file evidence", async () => {
+    const model = makeRemoteShapedModel([
+      { prose: "package.json does not exist in this workspace." },
+    ]);
+
+    const result = await runAgentLoop("Does package.json exist in this workspace?", {
+      model,
+      tools: new EmptyRegistry(),
+      shell: SHELL,
+      cwd: process.cwd(),
+      maxRounds: 2,
+    });
+
+    assert.notEqual(result.termination, "complete");
+    assert.match(result.content, /file evidence/i);
+    assert.doesNotMatch(result.content, /package\.json does not exist/);
+  });
+
+  it("accepts a file-existence answer backed by real file evidence", async () => {
+    const model = makeRemoteShapedModel([
+      { prose: "", nativeToolCalls: [{ tool: "project.inspect_package" }] },
+      { prose: "package.json exists in this workspace." },
+    ]);
+
+    const result = await runAgentLoop("Does package.json exist in this workspace?", {
+      ...baseOptions(model, createDefaultRegistry()),
+      maxRounds: 3,
+    });
+
+    assert.equal(result.termination, "complete");
+    assert.equal(result.toolCalls[0]?.toolId, "project.inspect_package");
+    assert.match(result.content, /package\.json exists/);
+  });
+});

@@ -232,10 +232,13 @@ describe("runAgentLoopV2 — reply-content guard (normal completion)", () => {
     expect(result.finalText).not.toContain(REFERENCE);
   });
 
-  it("leaves the silent-outcome fallback untouched when the model gives no closing text", async () => {
+  it("falls back to the silent-outcome text when the model gives no closing text and the forced summary is also empty", async () => {
     const { transport } = memoryTransport();
     scriptLLM([
       toolCallReply("tc-1", "files.write", { projectId: "p-test", path: "index.html", content: PAGE }),
+      { text: "", toolCalls: [], finishReason: "stop", model: "test-model" },
+      // The forced closing-summary completion also produces nothing —
+      // only then may the factual placeholder stand.
       { text: "", toolCalls: [], finishReason: "stop", model: "test-model" },
     ]);
 
@@ -243,6 +246,28 @@ describe("runAgentLoopV2 — reply-content guard (normal completion)", () => {
 
     expect(result.finalText).toContain("produced no closing summary");
     expect(result.finalText).not.toContain(REFERENCE);
+  });
+
+  it("replaces the silent-outcome placeholder with a forced closing summary", async () => {
+    const { transport } = memoryTransport();
+    scriptLLM([
+      toolCallReply("tc-1", "files.write", { projectId: "p-test", path: "index.html", content: PAGE }),
+      // The model ends the run with tool work done but no closing text
+      // (the staging Journey 2 shape, 2026-11-28).
+      { text: "", toolCalls: [], finishReason: "stop", model: "test-model" },
+      // The forced summary completion answers with a real summary.
+      {
+        text: "Built your Sunny Crust Bakery page — index.html is written with the menu and hours.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "test-model",
+      },
+    ]);
+
+    const result = await runAgentLoopV2(INSTRUCTION, transport, CONFIG);
+
+    expect(result.finalText).toContain("Built your Sunny Crust Bakery page");
+    expect(result.finalText).not.toContain("produced no closing summary");
   });
 });
 
@@ -292,5 +317,26 @@ describe("resumeAgentLoopV2 — reply-content guard (approval-resume)", () => {
     expect(streamed).not.toContain(TAGLINE);
     expect(streamed).toContain(REFERENCE);
     expect(result.finalText).toContain(REFERENCE);
+  });
+
+  it("replaces the silent-outcome placeholder with a forced closing summary on resume", async () => {
+    const { transport, files } = memoryTransport();
+    scriptLLM([
+      // After the approved write lands, the model ends silently.
+      { text: "", toolCalls: [], finishReason: "stop", model: "test-model" },
+      // The forced summary completion answers with a real summary.
+      {
+        text: "Done — the Sunny Crust Bakery page is written to index.html.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "test-model",
+      },
+    ]);
+
+    const result = await resumeAgentLoopV2(makeResume(), transport);
+
+    expect(files.get("index.html")).toBe(PAGE);
+    expect(result.finalText).toContain("the Sunny Crust Bakery page is written");
+    expect(result.finalText).not.toContain("produced no closing summary");
   });
 });

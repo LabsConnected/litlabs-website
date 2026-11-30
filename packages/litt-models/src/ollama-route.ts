@@ -32,74 +32,24 @@
  * Never reads process.env directly — the caller passes an env getter.
  */
 
-import { DEFAULT_OLLAMA_URL, normalizeOllamaEndpoint, type EnvGetter } from "./ollama-endpoint.js";
+import {
+  resolveOllamaRouteCandidates,
+  type EnvGetter,
+  type OllamaRouteTier,
+  type OllamaRouteCandidate,
+} from "./ollama-endpoint.js";
 
-/** Which tier of the network a candidate endpoint belongs to. */
-export type OllamaRouteTier = "local" | "lan" | "tailscale";
+export {
+  OLLAMA_ROUTE_LABELS,
+  REMOTE_LITT_LABEL,
+  OLLAMA_ROUTE_ENV_VARS,
+  resolveOllamaRouteCandidates,
+} from "./ollama-endpoint.js";
 
-/** The label LiTT displays for the active route. */
-export const OLLAMA_ROUTE_LABELS: Record<OllamaRouteTier, string> = {
-  local: "LOCAL OLLAMA",
-  lan: "LAN OLLAMA",
-  tailscale: "TAILSCALE OLLAMA",
-};
-
-/** Label shown when execution falls through to LiTT's remote/cloud lane. */
-export const REMOTE_LITT_LABEL = "REMOTE LITT";
-
-export interface OllamaRouteCandidate {
-  tier: OllamaRouteTier;
-  label: string;
-  endpoint: string;
-}
-
-/** Env vars this module reads, exported for tests and diagnostics. */
-export const OLLAMA_ROUTE_ENV_VARS = {
-  override: "LITT_OLLAMA_URL",
-  local: "OLLAMA_LOCAL_URL",
-  lan: "OLLAMA_LAN_URL",
-  lanLegacy: ["OLLAMA_HOST_PC", "OLLAMA_HOST", "OLLAMA_BASE_URL"],
-  tailscale: "OLLAMA_TAILSCALE_URL",
-} as const;
-
-/**
- * Build the ordered list of endpoints to try.
- *
- * Pure and synchronous — no network I/O. Duplicate endpoints across
- * tiers (e.g. LAN and Tailscale vars pointed at the same host) are
- * collapsed to their first, highest-priority occurrence so a route is
- * never probed twice.
- */
-export function resolveOllamaRouteCandidates(getEnv: EnvGetter): OllamaRouteCandidate[] {
-  const override = normalizeOllamaEndpoint(getEnv(OLLAMA_ROUTE_ENV_VARS.override));
-  if (override) {
-    return [{ tier: "local", label: OLLAMA_ROUTE_LABELS.local, endpoint: override }];
-  }
-
-  const seen = new Set<string>();
-  const candidates: OllamaRouteCandidate[] = [];
-
-  const push = (tier: OllamaRouteTier, endpoint: string | null) => {
-    if (!endpoint || seen.has(endpoint)) return;
-    seen.add(endpoint);
-    candidates.push({ tier, label: OLLAMA_ROUTE_LABELS[tier], endpoint });
-  };
-
-  const localUrl = normalizeOllamaEndpoint(getEnv(OLLAMA_ROUTE_ENV_VARS.local)) ?? DEFAULT_OLLAMA_URL;
-  push("local", localUrl);
-
-  const lanUrl =
-    normalizeOllamaEndpoint(getEnv(OLLAMA_ROUTE_ENV_VARS.lan)) ??
-    OLLAMA_ROUTE_ENV_VARS.lanLegacy.reduce<string | null>(
-      (found, key) => found ?? normalizeOllamaEndpoint(getEnv(key)),
-      null,
-    );
-  push("lan", lanUrl);
-
-  push("tailscale", normalizeOllamaEndpoint(getEnv(OLLAMA_ROUTE_ENV_VARS.tailscale)));
-
-  return candidates;
-}
+export type {
+  OllamaRouteTier,
+  OllamaRouteCandidate,
+} from "./ollama-endpoint.js";
 
 /** One candidate's probe outcome — kept even on failure, for diagnostics. */
 export interface OllamaRouteAttempt {
@@ -138,7 +88,7 @@ export interface ProbeOllamaRouteOptions {
   candidates?: OllamaRouteCandidate[];
 }
 
-const DEFAULT_ROUTE_TIMEOUT_MS = 1_200;
+const DEFAULT_ROUTE_TIMEOUT_MS = 3_000;
 
 /** Extract model tags from an Ollama /api/tags body. */
 function parseTagNames(body: unknown): string[] {
@@ -172,7 +122,11 @@ export async function probeOllamaRoute(
   options: ProbeOllamaRouteOptions = {},
 ): Promise<OllamaRouteResult> {
   const getEnv = options.getEnv ?? ((key: string) => process.env[key]);
-  const candidates = options.candidates ?? resolveOllamaRouteCandidates(getEnv);
+  const configuredCandidates = resolveOllamaRouteCandidates(getEnv);
+  const strict = getEnv("OLLAMA_ROUTE_STRICT") === "1";
+  const candidates = strict
+    ? configuredCandidates
+    : options.candidates ?? configuredCandidates;
   const doFetch = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_ROUTE_TIMEOUT_MS;
 
@@ -192,6 +146,7 @@ export async function probeOllamaRoute(
     }, timeoutMs);
     try {
       const response = await doFetch(`${candidate.endpoint}/api/tags`, {
+        redirect: "error",
         signal: controller.signal,
       });
       if (!response.ok) {
