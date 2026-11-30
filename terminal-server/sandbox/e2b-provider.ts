@@ -1277,7 +1277,7 @@ export class E2bSandboxProvider implements SandboxProvider {
     // never to cut a long command (the 900 s install runs through
     // here).
     const commandTimeoutMs = input.timeoutMs ?? 60_000;
-    const result = await withRequestDeadline(
+    const commandPromise = withRequestDeadline(
       entry.handle.runCommand(input.command, {
         cwd: input.cwd ?? "/workspace",
         timeoutMs: input.timeoutMs ?? 60_000,
@@ -1288,6 +1288,14 @@ export class E2bSandboxProvider implements SandboxProvider {
       commandTimeoutMs + E2B_COMMAND_DEADLINE_GRACE_MS,
       "runCommand",
     );
+    // Caller cancellation (run abort → exec-route disconnect): a
+    // runCommand cannot be killed individually, so containment is
+    // destroying the sandbox — the command dies with it, the registry
+    // entry is dropped, and the caller gets an AbortError instead of
+    // a result for work that was cancelled mid-flight.
+    const result = input.signal
+      ? await this.raceCommandAgainstAbort(sandboxId, commandPromise, input.signal)
+      : await commandPromise;
     entry.instance.lastActiveAt = this.isoNow();
     return {
       exitCode: result.exitCode,
@@ -1295,6 +1303,49 @@ export class E2bSandboxProvider implements SandboxProvider {
       stderr: result.stderr,
       durationMs: Math.max(0, this.now() - startedMs),
     };
+  }
+
+  /**
+   * Race an in-flight runCommand against the caller's abort signal.
+   * On abort the sandbox is destroyed BEFORE the AbortError is
+   * raised, so by the time the caller observes the rejection the
+   * command is already dead and the registry entry is gone. The
+   * command promise itself is left to settle detached — its handlers
+   * are attached, so a late rejection is never unhandled.
+   */
+  private async raceCommandAgainstAbort<T>(
+    sandboxId: string,
+    commandPromise: Promise<T>,
+    signal: AbortSignal,
+  ): Promise<T> {
+    const abortError = () => {
+      const reason = signal.reason;
+      return reason instanceof Error
+        ? reason
+        : Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+    };
+    if (signal.aborted) {
+      await this.destroy(sandboxId).catch(() => {});
+      throw abortError();
+    }
+    return await new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        void this.destroy(sandboxId)
+          .catch(() => {})
+          .then(() => reject(abortError()));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      commandPromise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
   }
 
   async exposePort(sandboxId: string, port: number): Promise<PreviewEndpoint> {
