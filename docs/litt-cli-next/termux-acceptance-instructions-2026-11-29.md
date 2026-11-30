@@ -5,9 +5,17 @@ qualification gap this continuation could not close itself — no
 Android device was available in that environment.
 
 Branch: `fix/cli-unification-20261129` on `LabsConnected/litlabs-website`.
-Commit range to verify: `e307af3a6..24291885b` (12 commits — see
-`docs/litt-cli-next/continuation-handoff-2026-11-29.md` for the full
-list and what each one changed).
+The frozen executable candidate is
+`ec540fcfad59230e6c1d393ad49053ff7a99aea0`; its targeted source repair is
+`ffeb7b884e20a9ab8b76327972c65287eb043006`. A later branch HEAD may contain
+only this acceptance-document alignment. Use the final HEAD declared in the
+PR #1162 thread/Devin handoff, and confirm that `ec540fcfa` is its ancestor.
+
+Devin's Windows delta acceptance at `ed3468997` passed items 1–4 and remains
+baseline evidence for unchanged behavior. The Codex delta after that SHA is
+limited to model-selection/catalog enforcement, non-Git change receipts,
+approval-denial termination, their tests, and release documentation. Those
+three executable surfaces require re-qualification below.
 
 ## 0. Setup
 
@@ -15,17 +23,46 @@ list and what each one changed).
 cd ~/litt-canonical   # or wherever your Termux checkout lives
 git fetch origin fix/cli-unification-20261129
 git checkout fix/cli-unification-20261129
-git log -1 --oneline   # expect 24291885b
+git rev-parse HEAD     # must equal the final SHA declared in the PR/handoff
+git merge-base --is-ancestor ec540fcfad59230e6c1d393ad49053ff7a99aea0 HEAD
 
 cd packages/litt-models && pnpm build
-cd ../litt-agent-core && pnpm build && pnpm test   # expect 1082/1082
-cd ../litt-cli && pnpm exec tsc --noEmit && pnpm exec vitest run   # expect 3383 passed, 6 skipped, 0 failed
+cd ../litt-agent-core && pnpm build && pnpm test   # record actual; Codex saw 1083/1083
+cd ../litt-cli && pnpm exec tsc --noEmit && pnpm exec vitest run   # record actual
 pnpm build
+cat dist/.build-meta.json   # sourceSha must equal checked-out HEAD
 ```
 
 Do NOT relink the global `litt` command until the checks above pass.
 
-## 1. Semantic-event parity (item 7 — the core ask)
+## 1. Codex delta after the Windows baseline
+
+Run these before the broader parity checks:
+
+```sh
+cd ~/litt-canonical/packages/litt-cli
+pnpm exec vitest run src/__tests__/model-default.test.ts src/__tests__/ask-model-selection.test.ts
+pnpm exec vitest run src/__tests__/ask-files-changed-receipt.test.ts
+
+cd ../litt-agent-core
+pnpm exec vitest run src/__tests__/agent-loop-approval-denial.test.ts
+```
+
+Confirm specifically:
+
+- a stored Gemini preference with `litt-fast:2k` available produces a model-
+  resolution warning/prompt, makes zero inference requests, and substitutes
+  no model;
+- a guarded-action denial terminates after one tool attempt without another
+  model call; and
+- an edit in a non-Git directory appears in both human and JSON receipts.
+
+If the device already has an invalid stored preference, also run `doctor` and
+`ask` against that real state. `ask` must exit without inference and say that
+no model was substituted. Do not replace or erase the device's preferences
+just to manufacture this condition.
+
+## 2. Semantic-event parity (item 7 — the core ask)
 
 The handoff item this exists to close: "Windows and Termux share
 consistent runtime behavior." Run the same three commands on both
@@ -40,9 +77,10 @@ LITT_LOCAL_MODE=1 node dist/index.js ask "Run project.status and tell me the bra
 
 Check specifically:
 - `doctor`'s `Model:`/`Active Provider:`/`Active route:` lines resolve
-  the same way (built-in default `litt-builder:8k` when nothing else
-  is configured, "Ollama" as provider only when a real endpoint
-  answers — not just because the model string says `ollama:`).
+  consistently. With no stored selection the built-in default is
+  `ollama:litt-builder:8k`. An invalid stored selection must block with the
+  resolution warning; it must not fall through to `litt-fast:2k` or cloud.
+  "Ollama" is reported as provider only when a real endpoint answers.
 - The second `ask` actually calls `project.status` and gets a real
   result (not `Tool execution error: projectStatus is not a function`
   — that was a real bundling bug fixed in commit `791eeddc5`; confirm
@@ -54,7 +92,22 @@ Check specifically:
 - The final summary includes a `Files changed: none` (or the real
   file list) line — same commit.
 
-## 2. Cancellation / orphan-process check (item 6, Android-specific)
+## 3. Identity, refusal, and cloud-fallback checks
+
+On the strongest installed local lane, ask `who are you and what model made
+you?`; expect a LiTT-branded answer that declines engine disclosure. If cloud
+keys exist, confirm LOCAL remains on Ollama. Do not add keys for this test.
+
+Then verify an explicit bad override refuses rather than guessing:
+
+```sh
+LITT_MODEL=definitely-not-a-real-model-xyz LITT_LOCAL_MODE=1 \
+  node dist/index.js ask "say OK"
+```
+
+Expect exit 1, an explicit resolution error, and no inference request.
+
+## 4. Cancellation / orphan-process check (item 6, Android-specific)
 
 Windows already has thorough real-subprocess cancellation coverage
 (litt-agent-core's `shell-executor.test.ts`, litt-cli's
@@ -77,7 +130,7 @@ lifecycle, not just Ctrl+C) mid-run. Reopen and check:
 - A fresh `litt ask` still works normally afterward (no stuck lock
   file, no corrupted `~/.litt/*` state).
 
-## 3. Android service termination
+## 5. Android service termination
 
 If LiTT runs anything as a background/foreground Android service
 (check whatever the Termux-specific launcher wires up — this
@@ -87,7 +140,7 @@ confirm:
 - No zombie Ollama-reachability probe left polling.
 - The next `litt` launch recovers cleanly (same check as above).
 
-## 4. 30-minute mixed-workload stability
+## 6. 30-minute mixed-workload stability
 
 Run a loop of alternating `doctor` / `ask` (exact-answer, no tools) /
 `ask` (with tool calls) for 30 minutes, something like:
@@ -108,7 +161,7 @@ Record: did every iteration complete, did memory grow unbounded
 (`ps -o rss` on the node process a few times through the run), did any
 iteration hang past its timeout without the deadline firing.
 
-## 5. Report back
+## 7. Report back
 
 Please record, in a new file next to this one
 (`termux-acceptance-results-<date>.md`) or as a comment on the
@@ -121,6 +174,8 @@ tracking PR/issue for this branch:
   unlock) leaves LiTT in a working state afterward — this continuation
   also could not test PC/device restart-sleep qualification on either
   platform.
+- The exact accepted branch HEAD and confirmation that `ec540fcfa` is its
+  ancestor.
 
 Until this file (or its results doc) reports back, the branch's final
 verdict stays "not FULLY VERIFIED" per this continuation's own handoff

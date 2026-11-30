@@ -112,8 +112,10 @@ must use a combined candidate containing the final PR #1162 SHA, not the old
 
 ## Devin final delta acceptance
 
-Windows acceptance at `ed3468997` remains useful baseline evidence, but the
-following delta must be run at the exact final SHA:
+Devin completed Windows items 1–4 at `ed3468997`; evidence is recorded in
+`.devin/windows-delta-acceptance-20261129.md`. Those results remain baseline
+evidence for unchanged behavior. The catalog warning/refusal surfaces changed
+after that run, so the following delta must be run at the exact final SHA:
 
 1. With a stored Gemini preference and `litt-fast:2k` installed, run `ask` and
    confirm zero inference requests, a clear resolution warning/prompt, and no
@@ -125,6 +127,12 @@ following delta must be run at the exact final SHA:
 5. Repeat the relevant Windows parity checks and the physical Termux sections
    in `termux-acceptance-instructions-2026-11-29.md` against a combined tree
    containing the exact final PR #1162 SHA.
+
+The native Termux operator handoff at
+`.devin/termux-acceptance-handoff-20261129.md` and the tracked Termux
+instructions above are aligned on runtime location, constraints, and the
+Codex delta. The `.devin` handoff's `ed3468997` candidate label is provisional;
+the PR thread/this release record supplies the final SHA.
 
 Do not relink the global CLI or change the active Pocket runtime pointer during
 acceptance.
