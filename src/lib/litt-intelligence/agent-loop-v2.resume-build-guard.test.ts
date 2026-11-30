@@ -46,7 +46,10 @@ import { buildAssistantToolCallMessage, buildToolResultMessage, callLLMWithTools
 
 const PAGE = [
   "<!DOCTYPE html>",
-  "<html><head><title>Sunny Crust Bakery</title>",
+  // The viewport meta is part of the page a conforming model writes —
+  // without it the enrich responsive floor inserts one and the
+  // byte-equality assertions below stop measuring loop fidelity.
+  '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunny Crust Bakery</title>',
   "<style>body { background: #ffffff; color: #1c1917; }</style>",
   "</head><body><h1>Sunny Crust Bakery</h1><p>Fresh from the oven.</p></body></html>",
 ].join("\n");

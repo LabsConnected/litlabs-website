@@ -40,7 +40,10 @@ import { runAgentLoopV2, resumeAgentLoopV2, type ResumeInput } from "./agent-loo
 import { callLLMWithTools, type LLMMessage } from "./llm-tool-calling";
 
 const PAGE =
-  "<!DOCTYPE html><html><head><title>Sunny Crust Bakery</title></head>" +
+  // Viewport meta included: without it the enrich responsive floor
+  // inserts one and the byte-equality assertions stop measuring the
+  // loop behavior this file exists to pin.
+  '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sunny Crust Bakery</title></head>' +
   "<body><h1>Sunny Crust Bakery</h1><p>Fresh from the oven.</p></body></html>";
 const REQUEST = "Build a one-page website for a bakery called Sunny Crust Bakery";
 
