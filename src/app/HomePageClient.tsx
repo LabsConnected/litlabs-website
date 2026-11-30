@@ -10,6 +10,7 @@ import {
   Bot,
   BrainCircuit,
   Braces,
+  Building2,
   Check,
   ChevronDown,
   Code2,
@@ -18,7 +19,6 @@ import {
   FileCheck2,
   FileStack,
   Mic,
-  MoonStar,
   Palette,
   Rocket,
   ShieldCheck,
@@ -105,7 +105,7 @@ const HOME_FAQS = [
   },
   {
     q: "What happens if a build fails?",
-    a: "You are charged 0 LiTTBits on a failed build. The workspace keeps the context, shows what went wrong, and helps you retry without starting over.",
+    a: "The workspace keeps the context, shows what went wrong, and helps you retry without starting over.",
   },
   {
     q: "Can I export or leave with my work?",
@@ -151,10 +151,10 @@ function HeroSection() {
               Start Building <ArrowRight size={18} />
             </Link>
             <a
-              href="#after-midnight"
+              href="#case-study"
               className="hm-btn-ghost flex items-center gap-2 rounded-full border border-white/20 px-6 py-3.5 font-bold"
             >
-              See After Midnight <MoonStar size={18} />
+              See a real build <Building2 size={18} />
             </a>
           </div>
           <div className="mt-7 flex flex-wrap gap-x-5 gap-y-2 text-xs text-zinc-400">
@@ -242,7 +242,7 @@ function HeroSection() {
             ["6", "Plain steps", "One clear path from idea to launch"],
             ["1", "Workspace", "Everything in one connected place"],
             ["Every", "Build checked", "Quality is part of the loop"],
-            ["0", "LiTTBits on failed build", "You only pay for work that lands"],
+            ["Free", "Starter plan", "No credit card required to begin"],
           ].map(([n, l, d]) => (
             <div key={l} className="rounded-2xl border border-white/10 bg-black/30 p-4">
               <p className="text-2xl font-black text-[var(--hm-green)] sm:text-3xl">{n}</p>
@@ -256,37 +256,40 @@ function HeroSection() {
   );
 }
 
-function AfterMidnightSection() {
+function CaseStudySection() {
   return (
-    <section id="after-midnight" className="border-b border-white/10 bg-[#0a0a14]">
+    <section id="case-study" className="border-b border-white/10 bg-[#0a0a14]">
       <div className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 sm:py-20">
         <div className="grid gap-8 lg:grid-cols-[.9fr_1.1fr]">
           <div>
-            <MpPill tone="purple">
-              <MoonStar size={13} /> Concept page
+            <MpPill>
+              <Building2 size={13} /> Real customer build
             </MpPill>
             <h2 className="mt-4 text-[clamp(2rem,5vw,3.5rem)] font-black leading-none">
-              After Midnight
+              Grand Haven Roofing
               <br />
-              <span className="text-purple-300">— a site, start to finish.</span>
+              <span className="text-[var(--hm-green)]">— a real site, live today.</span>
             </h2>
             <p className="mt-4 leading-relaxed text-zinc-400">
-              Concept page — not a real artist release. Follow one idea as it becomes a complete, atmospheric site
-              with story, visuals, and a launch-ready structure.
+              No concept, no simulation — a working roofing company in Grand Haven, Michigan. LiTT built the
+              site: services up front, one clear free-estimate call to action, and a headline that says it
+              plainly — “Your Roof, Our Priority.”
             </p>
-            <Link
-              href="/showcase/artist-launch-site"
+            <a
+              href="https://www.litlabs.net/sites/e15fb697-03a1-43c5-a4d4-71f163ef2d79/"
+              target="_blank"
+              rel="noreferrer"
               className="hm-btn-ghost mt-6 inline-flex items-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
             >
-              Open the case study <ArrowUpRight size={18} />
-            </Link>
+              Visit the live site <ArrowUpRight size={18} />
+            </a>
           </div>
           <div className="space-y-3">
             {[
-              ["01", "The brief", "A late-night world. Cinematic, neon, a little haunted — and easy to explore."],
-              ["02", "The direction", "Deep blacks, electric green, violet fog. Big type. Room to breathe."],
-              ["03", "The build", "Story, visuals, navigation, and launch checks — shaped together, not bolted on."],
-              ["04", "The result", "A site that feels like the world it describes — and is ready to share."],
+              ["01", "The brief", "A local roofing company needed a website that turns visitors into estimate requests."],
+              ["02", "The direction", "Trust first: services up front, plain language, and one clear call to action — get a free estimate."],
+              ["03", "The build", "Pages, copy, and launch checks shaped together in LiTT — then published, not screenshotted."],
+              ["04", "The result", "Live today at its own address. Open it — what you see is exactly what LiTT shipped."],
             ].map(([n, t, d]) => (
               <div key={n} className="hm-card-hover flex gap-4 rounded-2xl border border-white/10 bg-white/[0.02] p-4 sm:p-5">
                 <span className="hm-mono text-2xl font-bold text-[var(--hm-green)]">{n}</span>
@@ -416,22 +419,11 @@ function FastStartSection() {
   const [faq, setFaq] = useState(0);
   return (
     <section className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 sm:py-20">
-      <MpSectionHead kicker="Fast start" title="From signup to first mission in minutes" />
-      <ol className="mt-10 grid gap-3 md:grid-cols-5">
-        {[
-          "Create your workspace",
-          "Describe your first idea",
-          "Review the plan",
-          "Preview the build",
-          "Launch or keep shaping",
-        ].map((s, i) => (
-          <li key={s} className="rounded-2xl border border-white/10 bg-white/[0.02] p-4">
-            <span className="hm-mono text-2xl font-black text-purple-300">0{i + 1}</span>
-            <p className="mt-3 font-bold leading-snug">{s}</p>
-            <p className="mt-1 text-xs text-zinc-500">Step {i + 1} of 5</p>
-          </li>
-        ))}
-      </ol>
+      <MpSectionHead
+        kicker="Fast start"
+        title="From signup to first mission in minutes"
+        copy="One path, no second system to learn — the six-step loop above starts the moment you sign up: describe your first idea and LiTT takes it from there."
+      />
       <div className="mt-10 grid gap-4 lg:grid-cols-[1.1fr_.9fr]">
         <div className="rounded-3xl border border-white/10 bg-[var(--hm-surface)] p-6 sm:p-8">
           <div className="flex items-center gap-2">
@@ -442,7 +434,7 @@ function FastStartSection() {
             <MpCheckItem>Approvals before anything important ships.</MpCheckItem>
             <MpCheckItem>Export anytime — your files stay yours.</MpCheckItem>
             <MpCheckItem>Clear project memory, not a black box.</MpCheckItem>
-            <MpCheckItem>0 LiTTBits charged on a failed build.</MpCheckItem>
+            <MpCheckItem>Real preview before anything goes live.</MpCheckItem>
           </ul>
         </div>
         <div className="rounded-3xl border border-white/10 bg-gradient-to-br from-[#17112a] to-[#07130f] p-6 sm:p-8">
@@ -512,7 +504,7 @@ function LandingPage() {
   return (
     <main id="main-content" className="litt-home-mockup min-h-dvh overflow-x-clip text-white">
       <HeroSection />
-      <AfterMidnightSection />
+      <CaseStudySection />
       <EverythingSection />
       <LoopSection />
       <FastStartSection />
