@@ -92,7 +92,7 @@ const homeSchema = {
           priceCurrency: "USD",
           url: absoluteUrl("/pricing"),
           description:
-            "Research, write, and market with AI agents. 7,500 AI credits monthly, 5 active projects.",
+            "Research, write, and market with AI agents. 7,500 LiTTBits monthly, 5 active projects.",
         },
         {
           "@type": "Offer",
@@ -101,7 +101,7 @@ const homeSchema = {
           priceCurrency: "USD",
           url: absoluteUrl("/pricing"),
           description:
-            "Build, debug, and deploy with full AI tooling. 18,000 AI credits monthly, 25 active projects.",
+            "Build, debug, and deploy with full AI tooling. 18,000 LiTTBits monthly, 25 active projects.",
         },
       ],
     },
