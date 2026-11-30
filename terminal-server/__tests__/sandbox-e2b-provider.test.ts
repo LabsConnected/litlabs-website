@@ -53,6 +53,8 @@ class FakeE2bHandle implements E2bSandboxHandle {
   forceNotRunning = false;
   /** Test knob: readFileBytes never settles (deadline tests). */
   hangReads = false;
+  /** Test knob: runCommand never settles until the sandbox is killed. */
+  hangCommands = false;
   /** What getExpiry reports; null = cannot report. */
   expiryMs: number | null = null;
   timeoutExtensions: number[] = [];
@@ -134,6 +136,7 @@ class FakeE2bHandle implements E2bSandboxHandle {
     },
   ) {
     this.runCommandUsers.push(opts.user);
+    if (this.hangCommands) return new Promise<never>(() => {});
     const env = { ...this.createEnvs, ...(opts.envs ?? {}) };
     const printenv = command.match(/^printenv (\S+)$/);
     if (printenv) {
@@ -307,6 +310,25 @@ function makeProvider(client: FakeE2bClient): E2bSandboxProvider {
 }
 
 describe("E2bSandboxProvider — lifecycle", () => {
+  it("destroys a sandbox and rejects promptly when command execution is aborted", async () => {
+    const client = new FakeE2bClient();
+    const provider = makeProvider(client);
+    const instance = await provider.create({ workspaceId: "ws-abort", userId: "user-1", projectId: "proj-1" });
+    const handle = client.handles.get(instance.sandboxId)!;
+    handle.hangCommands = true;
+    const controller = new AbortController();
+
+    const pending = provider.execute(instance.sandboxId, {
+      command: "node long-running.js",
+      signal: controller.signal,
+    });
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(handle.killed).toBe(true);
+    await expect(provider.get(instance.sandboxId)).resolves.toBeNull();
+  });
+
   it("creates with limits, identity metadata, and allowlisted env; get echoes them", async () => {
     const client = new FakeE2bClient();
     const provider = makeProvider(client);

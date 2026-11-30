@@ -198,4 +198,24 @@ describe("workspace transport exec heal (round 10)", () => {
     expect(ensureWorkspaceAlive).not.toHaveBeenCalled();
     expect(execCallCount()).toBe(1);
   });
+
+  it("aborts the terminal request when the caller signal fires", async () => {
+    globalThis.fetch = vi.fn((url: unknown, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("/internal/workspace/")) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        });
+      }
+      if (u.includes("/health")) return Promise.resolve(jsonResponse({}));
+      return Promise.resolve(jsonResponse({ entries: [] }));
+    }) as unknown as typeof fetch;
+
+    const transport = await createWorkspaceTransport("proj_test", "user_test");
+    const controller = new AbortController();
+    const pending = transport.exec("node long-running.js", 120_000, undefined, controller.signal);
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
 });
