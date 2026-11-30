@@ -4,7 +4,7 @@ import { terminalHealthOf } from "@/lib/studio/terminal-health";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { Image as ImageIcon, LoaderCircle, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
+import { Image as ImageIcon, LoaderCircle, MessageSquare, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { useTheme } from "@/context/ThemeContext";
 import { useProfile } from "@/context/ProfileContext";
@@ -53,7 +53,11 @@ import {
 import CommandStudioHeader from "./CommandStudioHeader";
 import StudioDock, { type StudioDockTab } from "./StudioDock";
 import StudioHealthPanel from "./StudioHealthPanel";
-import StudioRightRail, { type StudioRailTab } from "./StudioRightRail";
+import StudioBrowserSideDock, {
+  clampBrowserDockWidth,
+  BROWSER_DOCK_DEFAULT_WIDTH,
+  type BrowserDockSide,
+} from "./StudioBrowserSideDock";
 import { ApprovalCard } from "./ApprovalCard";
 import MissionCards from "./MissionCards";
 import PersistentMusicPlayer from "./PersistentMusicPlayer";
@@ -87,7 +91,7 @@ import { useStudioTasks } from "../hooks/useStudioTasks";
 import { useProjectIsolation } from "../hooks/useProjectIsolation";
 import type { StudioTask } from "@/lib/studio/task-types";
 import { useResizableWidth } from "../hooks/useResizableWidth";
-import { useExecutionStore, type MutationSummary } from "../stores/useExecutionStore";
+import { approvalForConversation, useExecutionStore, type MutationSummary } from "../stores/useExecutionStore";
 import { submitApprovalAndPoll, watchApprovalResolution, type ApprovalRunResult } from "../lib/approval-polling";
 import { createApprovalOutcomeGuard } from "../lib/approval-outcome-guard";
 import { StudioActivityPanel, StudioInspector, type StudioInspectorData } from "./StudioWorkspaceFrame";
@@ -101,6 +105,9 @@ import { useBoardProjectType } from "./board/useBoardProjectType";
 import { boardScopeKey, type BoardPanelId } from "./board/board-types";
 import { useBoardLayoutStore } from "../stores/useBoardLayoutStore";
 import { useStudioLayoutMode } from "../stores/useStudioLayoutMode";
+import { popupsAllowed, usePopupAreaStore } from "../stores/usePopupAreaStore";
+import { PopupAreaChrome, PopupAreaRestoreTab } from "./PopupAreaControls";
+import BrowserPeekCard from "./BrowserPeekCard";
 import ContextInspector from "./shell/ContextInspector";
 import ResizeHandle from "./shell/ResizeHandle";
 import StudioDeploySurface from "./shell/StudioDeploySurface";
@@ -518,16 +525,17 @@ function CommandStudioContent() {
   const viewportTier = useViewportTier();
   const isMobileLitt = viewportTier === "mobile";
 
-  // The crossbreed layout switch (Amendment 8, Larry 2026-11-17):
-  // Studio offers BOTH layouts — the board (flagship default) and the
-  // regular (classic) layout, which is also the mobile/non-studio
-  // body — behind a real, visible toggle in the header and in Board
-  // Settings. The effective mode resolves in useStudioLayoutMode
+  // The layout choice (Amendment 8, Larry 2026-11-17; default
+  // superseded by Larry's 2026-11-22 ruling): Studio offers BOTH
+  // layouts — Regular (classic), the default landing layout and also
+  // the mobile/non-studio body, and the Board, opt-in only via
+  // Settings ("Enable advanced workspace") or the Board Settings
+  // menu. The effective mode resolves in useStudioLayoutMode
   // (explicit persisted choice → the pre-switch escape-hatch key
-  // `litt:studio:layout-mode` → board) and is reactive: flipping the
-  // switch swaps the body branch in place, so the conversation,
+  // `litt:studio:layout-mode` → classic) and is reactive: flipping
+  // the choice swaps the body branch in place, so the conversation,
   // project, and preview session this component owns never unmount.
-  const { layoutMode, setLayoutMode } = useStudioLayoutMode();
+  const { layoutMode } = useStudioLayoutMode();
   const classicOverride = layoutMode === "classic";
 
   const studioShellActive =
@@ -620,6 +628,55 @@ function CommandStudioContent() {
     },
     [userId, boardProjectId, boardProjectType],
   );
+  // Rail consolidation (Larry, 2026-11-25): the Regular layout's
+  // permanent right rail is retired. Its surfaces moved — Files into
+  // the Code box, Checks/Approvals/Changes/Activity/Deploy into the
+  // Code box's run section, and Checks/Approvals plus a Files jump
+  // into the bottom dock by Developer tools. What remains here is the
+  // Browser side dock's state: on-demand (never a permanent rail),
+  // right side by default, side + width persisted across sessions.
+  const [browserDockOpen, setBrowserDockOpen] = useState(false);
+  // The right-side pop-up area's visibility (Larry, 2026-11-25): the
+  // Browser dock lives in that area when docked right or free. The
+  // area's own switches (hide + Auto pop-ups) live in
+  // usePopupAreaStore; intent-driven opens consult popupsAllowed().
+  const popupAreaVisible = usePopupAreaStore((s) => s.areaVisible);
+  // Two-stage pop-outs (Larry, 2026-11-25): a LiTT-driven Browser
+  // open lands in PEEK — a small card in the pop-up area that never
+  // auto-expands. Only the user's click (the card's Open button, or
+  // a direct launcher) promotes it to the full dock. User-initiated
+  // opens skip the peek: asking for the browser IS asking for it.
+  const [browserDockPeek, setBrowserDockPeek] = useState(false);
+  const [browserDockSide, setBrowserDockSide] = useState<BrowserDockSide>(() => {
+    if (typeof window === "undefined") return "right";
+    try {
+      return window.localStorage.getItem("studio-browser-dock-side") === "left"
+        ? "left"
+        : "right";
+    } catch {
+      return "right";
+    }
+  });
+  const [browserDockWidth, setBrowserDockWidth] = useState<number>(() => {
+    if (typeof window === "undefined") return BROWSER_DOCK_DEFAULT_WIDTH;
+    try {
+      const stored = Number(window.localStorage.getItem("studio-browser-dock-width"));
+      if (Number.isFinite(stored) && stored > 0) return clampBrowserDockWidth(stored);
+    } catch { /* noop */ }
+    return BROWSER_DOCK_DEFAULT_WIDTH;
+  });
+  const [browserDockFree, setBrowserDockFree] = useState(false);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("studio-browser-dock-side", browserDockSide);
+    } catch { /* noop */ }
+  }, [browserDockSide]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("studio-browser-dock-width", String(browserDockWidth));
+    } catch { /* noop */ }
+  }, [browserDockWidth]);
+
   // Inspector-tab opens, with the retired "browser" tab re-driven:
   // a "browser" inspector intent no longer lands in inspector-tab
   // state (that InspectorTab member is being removed). It activates
@@ -632,12 +689,27 @@ function CommandStudioContent() {
       if ((tab as string) === "browser") {
         setBrowserJobsSurfaceActive(true);
         if (studioShellActive) summonBoardPanel("browser");
+        // Rail consolidation: in desktop Regular the browser intent
+        // opens the Browser side dock (the stage browser surface is
+        // not rendered by the classic body, so the intent used to
+        // land nowhere visible). Mobile keeps its existing routing.
+        // Pop-up area rule (Larry, 2026-11-25): this is a LiTT-driven
+        // open — with Auto pop-ups off or the area hidden, nothing
+        // appears uninvited; the user opens the Browser manually.
+        // When it does open, it opens as the small peek (stage one),
+        // never the full dock.
+        else if (!isMobileLitt) {
+          if (popupsAllowed()) {
+            setBrowserDockPeek(true);
+            setBrowserDockOpen(true);
+          }
+        }
         else openStageSurface("browser");
         return;
       }
       setInspectorTab(tab);
     },
-    [studioShellActive, summonBoardPanel, openStageSurface],
+    [studioShellActive, summonBoardPanel, openStageSurface, isMobileLitt],
   );
   // The browser-jobs surface flag follows the stage surface: leaving
   // the browser surface deactivates it, so the plain local state never
@@ -651,6 +723,10 @@ function CommandStudioContent() {
   // board-only successor to landing on a stage surface. Runs once per
   // project + tool pair; following the link is the user's gesture.
   const handledToolLinkRef = useRef<string | null>(null);
+  // ACC-05 item 4: the ask-litt listener (registered before
+  // handleComposerSend exists in this component) sends through this
+  // ref when an event carries autoSend.
+  const composerSendRef = useRef<((value: string) => Promise<unknown>) | null>(null);
   useEffect(() => {
     if (!studioShellActive || !userId || !boardProjectId) return;
     const tool = searchParams.get("tool");
@@ -731,7 +807,7 @@ function CommandStudioContent() {
     }
     setDockOpen((v) => !v);
   }, [studioShellActive]);
-  const handleOpenDockTab = useCallback((tab: StudioDockTab) => {
+  const handleOpenDockTab = useCallback((tab: StudioDockTab, opts?: { userInitiated?: boolean }) => {
     if (studioShellActive) {
       // Board-only: dock tabs are board panels now — summon the panel.
       const panelByTab: Record<StudioDockTab, BoardPanelId> = {
@@ -746,9 +822,27 @@ function CommandStudioContent() {
       summonBoardPanel(panelByTab[tab]);
       return;
     }
+    // Rail consolidation: in Regular the Browser is the side dock,
+    // not a bottom-dock pane — open it directly. Drawer intents reach
+    // here from chat routing too, so the pop-up area rule applies:
+    // LiTT-driven opens are held while Auto pop-ups are off or the
+    // area is hidden. A direct user click (the header menu passes
+    // userInitiated) always opens — asking is asking — and brings
+    // the pop-up area back if it was hidden.
+    if (tab === "browser" && !isMobileLitt) {
+      if (opts?.userInitiated) {
+        usePopupAreaStore.getState().setAreaVisible(true);
+        setBrowserDockPeek(false);
+        setBrowserDockOpen(true);
+      } else if (popupsAllowed()) {
+        setBrowserDockPeek(true);
+        setBrowserDockOpen(true);
+      }
+      return;
+    }
     setDockTab(tab);
     setDockOpen(true);
-  }, [studioShellActive, summonBoardPanel]);
+  }, [studioShellActive, summonBoardPanel, isMobileLitt]);
 
   // Media routing for the Files panel (Kimi wiring item 7): opening an
   // image/video/audio file brings the Media surface forward (board:
@@ -983,6 +1077,31 @@ function CommandStudioContent() {
     }
   }, [littCollapsed]);
 
+  // Hideable chat (Larry's ruling, 2026-11-25): beyond collapse, the
+  // chat panel can fold away ENTIRELY so the workspace (Code) takes
+  // the full width for focused editing; a slim Chat tab on the left
+  // edge brings it back. Same session-scoped persistence as collapse:
+  // a manual hide sticks for the session, a fresh visit always starts
+  // with chat showing — chat is the front door, hiding is a view
+  // choice, never a removal (the panel stays mounted, display:none,
+  // so the conversation, SSE streams, and drafts survive).
+  const LITT_HIDDEN_KEY = "littree:studio:litt-hidden";
+  const [littHidden, setLittHidden] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return sessionStorage.getItem(LITT_HIDDEN_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(LITT_HIDDEN_KEY, String(littHidden));
+    } catch {
+      // ignore
+    }
+  }, [littHidden]);
+
   // Chat lives in exactly ONE place: the left LiTT panel (Larry's rule,
   // 2026-11-12). The bottom command layer and the left/bottom dock
   // switcher were removed entirely — there is no dock-position state
@@ -993,11 +1112,23 @@ function CommandStudioContent() {
   // desktop rail, the mobile sheet, and header/activity actions.
   const [littActiveTab, setLittActiveTab] = useState<LiTTTab>("chat");
 
-  // Mockup port (2026-11-18): the Regular layout's right rail
-  // (Files · Activity · Checks · Approvals, from Larry's locked
-  // mockup) — its active tab. Desktop Regular only; the board has its
-  // own panels and mobile its sheet/drawer for the same surfaces.
-  const [railTab, setRailTab] = useState<StudioRailTab>("files");
+  // Code-view requests (rail consolidation): entry points that target
+  // a surface whose home is now inside the Code box record a request
+  // here; the classic CodeWorkspace receives it as a prop and applies
+  // it on mount and on every new nonce — no event/timing race with a
+  // freshly mounted Code box.
+  const [codeViewRequest, setCodeViewRequest] = useState<{
+    view: "files" | "run";
+    section?: string;
+    nonce: number;
+  } | null>(null);
+  const requestCodeView = useCallback((view: "files" | "run", section?: string) => {
+    setDestination("studio");
+    setStudioMode("code");
+    // Any explicit stage selection exits the Builder surface.
+    setWorkSurface("conversation");
+    setCodeViewRequest((prev) => ({ view, section, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
 
   // Board mode (B3): the single Files instance relocates onto the board,
   // so the LiTT panel's Files/Components tab has no content while the
@@ -1036,14 +1167,42 @@ function CommandStudioContent() {
       return false;
     }
   });
+  // ACC-06b — entry-surface truthfulness. The legacy router's own
+  // resolution decides what this entry IS: entries that canonicalize
+  // to the LiTT chat surface (no ?tool=, ?tool=chat / ?tool=home, and
+  // the creative tools that normalize to chat) report legacyTool
+  // "chat". Every explicitly named surface — ?tool=preview / canvas /
+  // design / build / terminal, a ?creator= deep link, the non-studio
+  // destinations — reports something else (or nothing), and that
+  // surface owns the phone screen on entry: the chat sheet must not
+  // open over it. Before this, the entry default below opened the
+  // sheet on EVERY fresh mobile entry, and the surface-change effect
+  // further down only closes the sheet when the surface changes after
+  // mount — so a ?tool=preview deep link landed with the sheet
+  // covering the Preview station (a blank-looking page holding only
+  // the conversation's cards) while the top bar, seeing chatOpen
+  // true, hid its Back to chat button. The way back vanished exactly
+  // when it was needed (Larry's screenshots, 2026-11-25).
+  //
+  // Captured ONCE at mount (same pattern as mobileLittHadStoredPref):
+  // the state→URL sync canonicalizes a chat entry's URL to
+  // ?tool=preview shortly after mount, so a live read would flip a
+  // chat entry into a "tool entry" mid-flight and the sheet would
+  // never open on plain chat entries.
+  const [entryNamesToolSurface] = useState<boolean>(() => initial.legacyTool !== "chat");
   const mobileLittDefaultAppliedRef = useRef(false);
   useEffect(() => {
     if (mobileLittDefaultAppliedRef.current) return;
     if (viewportTier === null) return;
     mobileLittDefaultAppliedRef.current = true;
     if (!isMobileLitt) return;
-    if (!mobileLittHadStoredPref) setMobileLittOpen(true);
-  }, [viewportTier, isMobileLitt, mobileLittHadStoredPref]);
+    if (mobileLittHadStoredPref) return;
+    // A tool-surface entry keeps the sheet closed — the named surface
+    // is the visible one, and the top bar's Back to chat (rendered
+    // while chatOpen is false) is the labeled way back in.
+    if (entryNamesToolSurface) return;
+    setMobileLittOpen(true);
+  }, [viewportTier, isMobileLitt, mobileLittHadStoredPref, entryNamesToolSurface]);
   useEffect(() => {
     // Only persist once the entry default has been applied — otherwise the
     // mount-time write would immediately masquerade as a stored preference.
@@ -1263,7 +1422,7 @@ function CommandStudioContent() {
   const mobileSurfaceLabel = (() => {
     if (dockOpen) {
       return (
-        { activity: "Activity", terminal: "Terminal", inspector: "Inspector", media: "Media", browser: "Browser" }[dockTab] ??
+        { activity: "Activity", files: "Files", checks: "Checks", approvals: "Approvals", terminal: "Terminal", inspector: "Inspector", media: "Media", browser: "Browser" }[dockTab] ??
         "Tools"
       );
     }
@@ -1303,13 +1462,13 @@ function CommandStudioContent() {
       setMobileLittOpen(true);
       setLittActiveTab("files");
     } else if (!studioShellActive) {
-      // The right rail is mounted in this same non-shell desktop body.
-      setRailTab("files");
+      // Rail consolidation: Files' home is the Code box's Files view.
+      requestCodeView("files");
     } else {
       setLittCollapsed(false);
       setLittActiveTab("files");
     }
-  }, [isMobileLitt, studioShellActive]);
+  }, [isMobileLitt, studioShellActive, requestCodeView]);
 
   // Listen for "Ask LiTT" events from Canvas and other surfaces.
   // Opens LiTT, switches to Chat, and optionally pre-fills the composer
@@ -1325,7 +1484,7 @@ function CommandStudioContent() {
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail as
-        | { context?: string; prompt?: string; selection?: StudioSelectionPayload }
+        | { context?: string; prompt?: string; selection?: StudioSelectionPayload; autoSend?: boolean }
         | undefined;
       if (isMobileLitt) {
         setMobileLittOpen(true);
@@ -1338,7 +1497,34 @@ function CommandStudioContent() {
       }
       setLittActiveTab("chat");
       if (detail?.prompt) {
-        setComposerValue(detail.prompt);
+        // ACC-05 item 4: an explicit ACTION surface (Static View
+        // Publish) marks its request autoSend — the prompt is SENT
+        // through the same composer send path a user's own send takes
+        // (the deploy still pauses at the ApprovalCard gate), not
+        // merely drafted into the composer. Drafting left the Publish
+        // click reading as a no-op (Acceptance Run 1 on 8935b2a9).
+        // Plain ask-litt intents keep draft semantics: pre-fill, the
+        // user confirms. If no sender is mounted yet, fall back to
+        // drafting rather than dropping the request.
+        const sender = detail.autoSend ? composerSendRef.current : null;
+        if (sender) {
+          const prompt = detail.prompt;
+          void (async () => {
+            const result = await sender(prompt).catch(() => null);
+            // PR #1114 Greptile thread 3: a send the conversation
+            // refuses (busy with another run → { accepted: false })
+            // must not silently vanish — Publish stays enabled during
+            // a build, so the click lands here. Fall back to the same
+            // draft the no-sender path uses, so the deploy request is
+            // retained in the composer for the user to send when the
+            // current run finishes.
+            if (!result || (result as { accepted?: boolean }).accepted !== true) {
+              setComposerValue(prompt);
+            }
+          })();
+        } else {
+          setComposerValue(detail.prompt);
+        }
       }
       if (detail?.selection) {
         // Read the active task id fresh (no stale closure): the shell keeps
@@ -1366,14 +1552,18 @@ function CommandStudioContent() {
     setComposerValue((current) => (current.trim() ? current : prompt));
     markFirstRunPromptConsumed();
     if (isMobileLitt) {
-      setMobileLittOpen(true);
+      // ACC-06b: the prompt still lands in the composer, but on a
+      // tool-surface entry (?tool=preview&prompt=…) the sheet stays
+      // closed — the named surface owns the screen, and Back to chat
+      // in the top bar opens the sheet with the prompt waiting in it.
+      if (!entryNamesToolSurface) setMobileLittOpen(true);
     } else if (studioShellActive) {
       setLittCollapsed(false);
     } else {
       setLittCollapsed(false);
     }
     setLittActiveTab("chat");
-  }, [searchParams, isMobileLitt, studioShellActive]);
+  }, [searchParams, isMobileLitt, studioShellActive, entryNamesToolSurface]);
 
   // Canvas ActionPanel events — the studio.* ArtifactActions execute
   // client-side: executeAction dispatches these DOM events and the owning
@@ -1389,9 +1579,11 @@ function CommandStudioContent() {
         handleOpenFilesPanel();
         return;
       }
-      if (tab === "activity" || tab === "terminal" || tab === "inspector" || tab === "media") {
+      if (tab === "activity" || tab === "terminal" || tab === "inspector" || tab === "media" || tab === "browser") {
         // Agent intents preselect only — they never open the dock
-        // (Phase 0). The dock opens only by the user's hand.
+        // (Phase 0). The dock opens only by the user's hand. For
+        // "browser" the preselection highlights the dock's Browser
+        // launcher tab; the side dock itself opens only by hand too.
         handlePreselectDockTab(tab);
       }
     };
@@ -1399,7 +1591,11 @@ function CommandStudioContent() {
       // The Deploy surface passes the user's chosen target; the prompt
       // names it so the agent calls project.deploy with that target and
       // the approval card can name it before anything publishes.
-      const target = (e as CustomEvent).detail?.target as string | undefined;
+      // ACC-05 item 4: an autoSend flag from the source surface (Static
+      // View Publish) passes through — that click IS the user's
+      // publish confirmation, so the request is sent, not drafted.
+      const deployDetail = (e as CustomEvent).detail as { target?: string; autoSend?: boolean } | undefined;
+      const target = deployDetail?.target;
       window.dispatchEvent(
         new CustomEvent("studio:ask-litt", {
           detail: {
@@ -1407,6 +1603,7 @@ function CommandStudioContent() {
               target === "netlify"
                 ? "Deploy this project to Netlify"
                 : "Deploy this project to production",
+            ...(deployDetail?.autoSend ? { autoSend: true } : {}),
           },
         }),
       );
@@ -1678,6 +1875,15 @@ function CommandStudioContent() {
   // current conversation's run. The existing studio_tasks mapping carries it
   // (activeActionRunId while working, latestActionRunId after settle); no
   // parallel mapping is introduced.
+  // ACC-06a item 4: the approval gate this session may SEE and ACT
+  // on. The store's pendingApproval is global, but a gate belongs to
+  // the conversation (project) whose run requested it — every
+  // approval surface below renders this scoped value, never the raw
+  // store gate, so another project's gate cannot render or be
+  // actioned here (not even for the frames before the
+  // project-isolation reset effect runs).
+  const visiblePendingApproval = approvalForConversation(pendingApproval, conversation.selectedConversationId);
+
   const activityTask = studioTasks.tasks.find((task) => task.conversationId === conversation.selectedConversationId);
   const activityRunId = activityTask?.activeActionRunId ?? activityTask?.latestActionRunId ?? null;
 
@@ -1737,6 +1943,15 @@ function CommandStudioContent() {
   const createStudioTask = useCallback(async () => {
     const task = await studioTasks.createTask({ title: "New conversation", taskType: "general" });
     if (!task?.conversationId) return;
+    // Duplicate-row guard (Larry's photographed duplicate "New
+    // conversation" rows, 2026-11-25): this task already owns the
+    // conversation, so mark it seeded BEFORE selecting — otherwise
+    // the adoption effect above can fire for the same conversation
+    // in a render where the task list has not caught up yet and
+    // issue a second createTask POST for it. The server adoption is
+    // idempotent and the list dedupes by conversation, but the
+    // client must not ask twice in the first place.
+    taskSeededRef.current = task.conversationId;
     conversation.selectConversation(task.conversationId);
     await conversation.loadMessages(task.conversationId);
   }, [conversation, studioTasks]);
@@ -2007,18 +2222,32 @@ function CommandStudioContent() {
           // "Done · No files changed" here would fake a generation success.
           setLittActiveTab("chat");
         } else {
-          setCompletion({ changes, previewUpdated: previewReady, repaired });
-          setContextDrawerOpen(false);
-          setLittActiveTab("chat");
-          // The golden path ends with the user looking at the result, not
-          // just a "Done" card — when the run finished with a live preview,
-          // switch the workspace surface to it automatically.
-          if (previewReady) {
-            setDestination("studio");
-            setStudioMode("preview");
-            // Shell: the live preview takes the stage.
-            if (studioShellActive) openStageSurface("preview");
+          // Conversational lifecycle repair (2026-11-29): EXECUTION STATE,
+          // NOT INTENT, IS THE AUTHORITY for the completion card. The card
+          // exists to present landed work (Keep / Undo / Open Preview), so
+          // it is set only when this turn actually landed changes, readied
+          // a preview, or repaired something. A plain conversation, a
+          // read-only tool answer, an inspection, or a credit-spending but
+          // non-mutating turn lands as an ordinary chat reply — no card —
+          // whatever its turnKind says and however many tools it ran.
+          // Failed sends never reach this branch: the hook returns
+          // accepted:false for them, and the transcript offers Continue
+          // from the failed run's own terminal state.
+          const changeBearing = filesChanged > 0 || previewReady || repaired;
+          if (changeBearing) {
+            setCompletion({ changes, previewUpdated: previewReady, repaired });
+            setContextDrawerOpen(false);
+            // The golden path ends with the user looking at the result,
+            // not just a "Done" card — when the run finished with a live
+            // preview, switch the workspace surface to it automatically.
+            if (previewReady) {
+              setDestination("studio");
+              setStudioMode("preview");
+              // Shell: the live preview takes the stage.
+              if (studioShellActive) openStageSurface("preview");
+            }
           }
+          setLittActiveTab("chat");
         }
         if (!capabilities.projectId) {
           // Fire-and-forget: awaiting the health-check round-trip here holds
@@ -2042,6 +2271,11 @@ function CommandStudioContent() {
       return { accepted: false, persisted: false, errorKind: "network" as const };
     }
   }, [conversation, capabilities.projectId, refreshCapabilities, isMobileLitt, studioShellActive, openStageSurface, studioTasks]);
+
+  // ACC-05 item 4: keep the ask-litt listener's send ref current.
+  useEffect(() => {
+    composerSendRef.current = handleComposerSend;
+  }, [handleComposerSend]);
 
   // Approval decisions resume the SAME paused server-side execution — never
   // a new run. The approval lifecycle only settles when the resumed run
@@ -2092,6 +2326,12 @@ function CommandStudioContent() {
       // The resumed run's outcome was written back onto the conversation
       // transcript server-side — pull it instead of fabricating anything.
       void conversation.loadMessages(opts.conversationId);
+      // A rejection is terminal: nothing resumes. End the execution
+      // phase, or the run keeps showing as working (PR #1114 Greptile
+      // thread 1 — resolveApproval alone leaves phase "editing").
+      // ACC-06a item 2: attribute the settle to the run's own
+      // conversation so its worktab clears even if another is active.
+      exec.settleResumedRun("rejected", opts.conversationId);
       setLittActiveTab("chat");
       return;
     }
@@ -2151,6 +2391,13 @@ function CommandStudioContent() {
       setLittActiveTab("chat");
       return;
     }
+    // Approved and finished, with no follow-up gate mounted above: the
+    // resumed run is over. End the execution phase — resolveApproval
+    // leaves it at "editing", so without this the completed run shows
+    // as working forever (PR #1114 Greptile thread 1).
+    // ACC-06a item 2: attribute the settle to the run's own
+    // conversation so its worktab clears even if another is active.
+    exec.settleResumedRun("completed", opts.conversationId);
     setLittActiveTab("chat");
   }, [conversation, capabilities.projectId]);
 
@@ -2165,6 +2412,16 @@ function CommandStudioContent() {
   const handleResolveApproval = useCallback((decision: "approved" | "rejected") => {
     const exec = useExecutionStore.getState();
     const pending = exec.pendingApproval;
+    // ACC-06a item 4: a gate bound to a DIFFERENT conversation must
+    // never be actioned from this session, even if a stale surface
+    // still invokes this handler. The gate stays pending in its own
+    // conversation, where it can be decided; nothing is posted.
+    if (pending?.conversationId && pending.conversationId !== conversation.selectedConversationId) {
+      conversation.reportSendError?.(
+        "This approval belongs to a different conversation — open that conversation to approve or reject it.",
+      );
+      return;
+    }
     // The gate's OWN conversation wins: a pausedRunId posted to a different
     // conversation deterministic-403s ("Conversation mismatch") and used to
     // dead-end the card as unretryable. Falls back to the current selection
@@ -2228,6 +2485,12 @@ function CommandStudioContent() {
   const handleReRequestApproval = useCallback(async () => {
     const exec = useExecutionStore.getState();
     const pending = exec.pendingApproval;
+    // ACC-06a item 4: same scope rule as handleResolveApproval — a
+    // gate from another conversation is never re-requested from
+    // this session; it stays pending in its own conversation.
+    if (pending?.conversationId && pending.conversationId !== conversation.selectedConversationId) {
+      return;
+    }
     // Same gate-bound conversation rule as handleResolveApproval — the
     // re-request must recreate the gate in its own conversation.
     const resolved = pending?.conversationId ?? conversation.selectedConversationId;
@@ -2872,10 +3135,12 @@ function CommandStudioContent() {
 
   // An approval gate must never strand hidden: a paused run expands the
   // left LiTT panel so the approve/reject decision stays reachable.
+  // ACC-06a item 4: only THIS conversation's gate expands the panel —
+  // another project's gate must not reach into this session at all.
   useEffect(() => {
-    if (!studioShellActive || !pendingApproval) return;
+    if (!studioShellActive || !visiblePendingApproval) return;
     setLittCollapsed(false);
-  }, [studioShellActive, pendingApproval]);
+  }, [studioShellActive, visiblePendingApproval]);
 
   // ── LiTT Live session context (must be after contextLine) ──
   const liveContext = useMemo<LiTTLiveSessionContext>(() => ({
@@ -3167,12 +3432,15 @@ function CommandStudioContent() {
     </div>
   ) : null;
 
-  const chatApprovalCard = pendingApproval ? (
+  // ACC-06a item 4: the card renders ONLY for this conversation's
+  // own gate (visiblePendingApproval) — another project's gate
+  // derives to null and never mounts here.
+  const chatApprovalCard = visiblePendingApproval ? (
     <div className="shrink-0 px-3 pt-2">
       <ApprovalCard
-        approval={pendingApproval}
+        approval={visiblePendingApproval}
         onResolve={handleResolveApproval}
-        isDeploy={pendingApproval.toolId === "project.deploy"}
+        isDeploy={visiblePendingApproval.toolId === "project.deploy"}
         phase={approvalPhase}
         error={approvalError}
         retryable={approvalRetryable}
@@ -3403,6 +3671,9 @@ function CommandStudioContent() {
       }}
       onRollback={handleRollback}
       onResolveApproval={handleResolveApproval}
+      // ACC-06a item 4: the Activity card scopes its gate to this
+      // conversation — another project's gate never renders there.
+      conversationId={conversation.selectedConversationId}
     />
   );
 
@@ -3422,7 +3693,10 @@ function CommandStudioContent() {
         conversation.cancel();
         useExecutionStore.getState().endRun("cancelled");
       }}
-      onResolveApproval={handleResolveApproval}
+      // ACC-06a item 4: the operator bar reads the store gate itself;
+      // withholding the resolve handler for another conversation's
+      // gate keeps its Approve/Reject actions from mounting here.
+      onResolveApproval={visiblePendingApproval ? handleResolveApproval : undefined}
       terminalStatus={terminalHealthOf(capabilities).label}
       modelLabel={modelLabel}
       lastRunFailed={lastRunFailed}
@@ -3455,15 +3729,16 @@ function CommandStudioContent() {
   // The Regular layout's Jobs tab body: the SAME shared ChatJobsView
   // the board chat panel's Jobs tab renders (Larry's decided chat
   // structure, 2026-11-18 — Chat | Jobs in both layouts, the run-status
-  // strip mounted only inside Jobs). Its Checks summon opens the right
-  // rail's Checks tab, the Regular layout's one Checks home.
+  // strip mounted only inside Jobs). Its Checks summon opens the Code
+  // box's run section on its Checks tab — the Regular layout's one
+  // Checks home after the rail consolidation (2026-11-25).
   const littJobsContent = (
     <ChatJobsView
       projectId={capabilities.projectId}
       conversationId={conversation.selectedConversationId}
       jobsBusy={conversation.busy}
       jobsRefreshKey={workspaceRevision}
-      onOpenChecks={() => setRailTab("checks")}
+      onOpenChecks={() => requestCodeView("run", "checks")}
     />
   );
 
@@ -3574,10 +3849,11 @@ function CommandStudioContent() {
 
   // The project-files composition (header + StudioProjectFiles) —
   // ONE element definition mounted in exactly one home per layout:
-  // the Regular layout's right rail Files tab (desktop, mockup port
-  // 2026-11-18 — it previously lived in the LiTT panel's top-row
-  // Files tab), the board's own Files panel (shell), the mobile
-  // LiTT sheet's Files tab, and the mobile ContextDrawer's Files tab.
+  // the Regular layout's Code box Files view (rail consolidation,
+  // 2026-11-25 — it previously lived in the right rail's Files tab,
+  // and before that in the LiTT panel's top-row Files tab), the
+  // board's own Files panel (shell), the mobile LiTT sheet's Files
+  // tab, and the mobile ContextDrawer's Files tab.
   // The shell's standalone Files sidebar slot was retired 2026-11-14
   // (Larry: Files already lives in the chat tab) — it mounted this
   // same element a second time beside the chat, running two live
@@ -3996,6 +4272,31 @@ function CommandStudioContent() {
   const studioSessionId = conversation.selectedConversationId
     ?? (capabilities.projectId ? `project:${capabilities.projectId}` : "studio:default");
 
+  // Rail consolidation: the Regular layout's Browser side dock
+  // element — rendered by the classic body only, in one of two
+  // mutually exclusive slots: docked-left (before <main>) or
+  // docked-right / free (after </main>, where the retired rail sat).
+  // It mounts only while open, and the browser panel inside it is
+  // the ONE BoardBrowserPanel (its tabs live in the browser store,
+  // so a flip that remounts it loses nothing).
+  const browserSideDockElement = browserDockOpen ? (
+    <StudioBrowserSideDock
+      side={browserDockSide}
+      onSideChange={setBrowserDockSide}
+      width={browserDockWidth}
+      onWidthChange={setBrowserDockWidth}
+      free={browserDockFree}
+      onFreeChange={setBrowserDockFree}
+      onClose={() => {
+        setBrowserDockOpen(false);
+        setBrowserDockFree(false);
+        setBrowserDockPeek(false);
+      }}
+    >
+      <BoardBrowserPanel />
+    </StudioBrowserSideDock>
+  ) : null;
+
   return (
     <StudioContextProvider
       projectId={capabilities.projectId ?? null}
@@ -4085,7 +4386,10 @@ function CommandStudioContent() {
         <CommandStudioHeader
           onPreviewAction={handlePreview}
           onToggleDockAction={studioShellActive ? undefined : handleToggleDock}
-          onOpenDockTabAction={handleOpenDockTab}
+          // Header menu items are direct user clicks — they carry
+          // userInitiated so the pop-up area's Auto pop-ups gate
+          // never blocks the user opening a surface manually.
+          onOpenDockTabAction={(tab) => handleOpenDockTab(tab, { userInitiated: true })}
           dockOpen={dockOpen}
           onProjectSelectAction={handleSelectProject}
           onCreateProjectAction={openProjectNameDialog}
@@ -4116,24 +4420,16 @@ function CommandStudioContent() {
           // decision already landed (submitting/executing) is not
           // "Approval needed" anymore, even though pendingApproval
           // stays mounted while the resumed run executes.
-          approvalPending={approvalAwaitingDecision(pendingApproval, approvalPhase)}
+          approvalPending={approvalAwaitingDecision(visiblePendingApproval, approvalPhase)}
           lastRunFailed={lastRunFailed}
           executionMode={executionMode}
           onExecutionModeChange={setExecutionMode}
           onOpenSelectorAction={openSelector}
-          // The crossbreed switch shows only where the choice exists:
-          // the desktop Studio destination (mobile keeps its sheet/nav
-          // model; other destinations have no layout to switch).
-          layoutMode={
-            destination === "studio" && viewportTier !== null && !isMobileLitt
-              ? layoutMode
-              : undefined
-          }
-          onLayoutModeChange={
-            destination === "studio" && viewportTier !== null && !isMobileLitt
-              ? setLayoutMode
-              : undefined
-          }
+          // No layout props for the header: the Board demotion
+          // (Larry, 2026-11-22) removed the header's layout switch —
+          // the Board is enabled from Settings ("Enable advanced
+          // workspace"), and this component keeps owning the choice
+          // through useStudioLayoutMode above.
           onReconnectWorkspaceAction={handlePrepareWorkspace}
         />
         )}
@@ -4189,8 +4485,8 @@ function CommandStudioContent() {
         {viewportTier === null && destination === "studio" ? (
           // First paint before the viewport tier resolves (Studio
           // entry fix, Larry 2026-11-18): render the CHOSEN layout's
-          // skeleton in place — board-shaped by default, classic when
-          // Regular is the persisted choice — instead of falling
+          // skeleton in place — classic-shaped by default, board when
+          // the advanced workspace is enabled — instead of falling
           // through to the classic body (whose chat column is gated
           // on a resolved tier, which is what produced the brief
           // centered-chat flash before the real layout took over).
@@ -4250,6 +4546,32 @@ function CommandStudioContent() {
               drafts survive the toggle. Below 1024px, LiTT is NOT
               rendered here at all — it is accessed via the mobile
               trigger + overlay sheet below (Phase C2.1). */}
+          {/* Hideable chat (Larry, 2026-11-25): while chat is hidden,
+              this slim tab is its only footprint on the left edge —
+              one click brings the panel back, content untouched. */}
+          {viewportTier !== null && !isMobileLitt && littHidden && (
+            <button
+              type="button"
+              onClick={() => setLittHidden(false)}
+              className="flex w-9 shrink-0 flex-col items-center gap-2 border-r py-3 transition-colors hover:bg-black/5"
+              style={{
+                borderColor: "var(--studio-border)",
+                backgroundColor: "var(--studio-surface)",
+                color: "var(--text-secondary)",
+              }}
+              aria-label="Show chat"
+              title="Show chat"
+              data-testid="litt-chat-restore-tab"
+            >
+              <MessageSquare size={15} className="pointer-events-none" />
+              <span
+                className="text-[10px] font-black uppercase tracking-[0.18em]"
+                style={{ writingMode: "vertical-rl" }}
+              >
+                Chat
+              </span>
+            </button>
+          )}
           {viewportTier !== null && !isMobileLitt && (
             <LiTTPanel
               // Integrated, never a detached pop-out (Larry's ruling,
@@ -4261,6 +4583,8 @@ function CommandStudioContent() {
               collapsed={littCollapsed}
               onCollapse={() => setLittCollapsed(true)}
               onExpand={() => setLittCollapsed(false)}
+              hidden={littHidden}
+              onHide={() => setLittHidden(true)}
               activeTab={littActiveTab}
               onTabChange={setLittActiveTab}
               voiceConnected={liveSession.isLive}
@@ -4269,15 +4593,24 @@ function CommandStudioContent() {
               jobsContent={littJobsContent}
               // Mockup port (2026-11-18): no liveContent / filesContent
               // here anymore — in this non-shell desktop body the
-              // Activity feed and the Files surface live in the right
-              // rail (StudioRightRail, mounted beside <main> below),
-              // so this panel carries Chat + Jobs only, matching the
-              // mockup's Regular layout (chat column = conversation +
-              // composer, Jobs tab = the run's settlement home). The
-              // mobile sheet keeps its own tabs and contents.
+              // Activity feed lives in the Code box's run section and
+              // the Files surface in the Code box's Files view (rail
+              // consolidation, 2026-11-25 — both were in the retired
+              // right rail), so this panel carries Chat + Jobs only,
+              // matching the mockup's Regular layout (chat column =
+              // conversation + composer, Jobs tab = the run's
+              // settlement home). The mobile sheet keeps its own tabs
+              // and contents.
               expandedWidth={littResize.width}
             />
           )}
+
+          {/* Browser side dock, docked on the LEFT (rail
+              consolidation, 2026-11-25): the left slot of the
+              on-demand Browser dock — it renders only while open and
+              only when flipped to this side. The right/free slot is
+              after </main>, where the retired right rail sat. */}
+          {viewportTier !== null && !isMobileLitt && !browserDockFree && browserDockSide === "left" && browserSideDockElement}
 
           <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden">
             {/* F1 Worktabs — directly above the workspace. Each tab binds
@@ -4443,6 +4776,57 @@ function CommandStudioContent() {
                       writeAccess={capabilities.writeAccess ?? true}
                       previewContent={previewContent}
                       canvasContent={renderCanvasDesignStage()}
+                      // Rail consolidation (2026-11-25): in Regular,
+                      // Files' only home is this box's Files view, and
+                      // the run section (Plan · Checks · Approvals ·
+                      // Changes · Activity · Deploy) lives in this
+                      // box's Run view. The contents are the same
+                      // surfaces the retired right rail carried.
+                      filesContent={projectFilesContent}
+                      viewRequest={codeViewRequest}
+                      runContent={{
+                        checks: (
+                          <StudioHealthPanel
+                            mode="checks"
+                            projectId={capabilities.projectId}
+                            refreshKey={workspaceRevision}
+                            runTrigger={healthRunTrigger}
+                          />
+                        ),
+                        approvals: (
+                          <StudioHealthPanel
+                            mode="approvals"
+                            projectId={capabilities.projectId}
+                            conversationId={conversation.selectedConversationId ?? null}
+                            refreshKey={workspaceRevision}
+                          />
+                        ),
+                        changes: capabilities.projectId ? (
+                          <RunChangesPanel
+                            projectId={capabilities.projectId}
+                            busy={executionRunning || conversation.busy}
+                            refreshKey={workspaceRevision}
+                          />
+                        ) : (
+                          <div
+                            className="flex h-full items-center justify-center px-4 text-center text-[12px] font-medium"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            Select a project to see its run changes.
+                          </div>
+                        ),
+                        activity: littLiveContent,
+                        deploy: (
+                          <StudioDeploySurface
+                            projectId={capabilities.projectId}
+                            onDeployRequest={(target) => {
+                              window.dispatchEvent(
+                                new CustomEvent(STUDIO_EVENT_REQUEST_DEPLOY, { detail: { target } }),
+                              );
+                            }}
+                          />
+                        ),
+                      }}
                       planCapabilities={capabilities}
                       planModelLabel={modelLabel}
                       onPreviewRefreshRequest={handlePreviewRefreshRequest}
@@ -4600,44 +4984,99 @@ function CommandStudioContent() {
                 />
               }
               mediaContent={<MediaUtilityDock />}
+              // Rail consolidation (2026-11-25), desktop Regular only:
+              // the bottom drawer by Developer tools offers LAUNCHER
+              // entries for Files / Checks / Approvals — not dock
+              // tabs (Files is not a dock tab, Larry 2026-11-13; the
+              // hardening test pins it). Each launcher closes the
+              // dock and opens the surface in its one home: the Code
+              // box's Files view, or the Run section's Checks /
+              // Approvals panes — the same StudioHealthPanel instances
+              // the Code box already mounts, never a second copy. The
+              // Browser rides as a launcher for the side dock. Mobile
+              // passes none of these and keeps its current dock exactly.
+              onOpenFiles={
+                isMobileLitt
+                  ? undefined
+                  : () => { setDockOpen(false); handleOpenFilesPanel(); }
+              }
+              onOpenChecks={
+                isMobileLitt
+                  ? undefined
+                  : () => { setDockOpen(false); requestCodeView("run", "checks"); }
+              }
+              onOpenApprovals={
+                isMobileLitt
+                  ? undefined
+                  : () => { setDockOpen(false); requestCodeView("run", "approvals"); }
+              }
+              onBrowserLaunch={
+                isMobileLitt
+                  ? undefined
+                  : () => {
+                      // A direct launcher click always opens the
+                      // Browser (asking is asking) and brings the
+                      // pop-up area back if it was hidden. It opens
+                      // the full dock — no peek for an explicit ask.
+                      usePopupAreaStore.getState().setAreaVisible(true);
+                      setBrowserDockPeek(false);
+                      setBrowserDockOpen(true);
+                    }
+              }
+              browserActive={!isMobileLitt && browserDockOpen}
               browserContent={<BoardBrowserPanel />}
             />
             </div>
           </main>
 
-          {/* Right rail — the Regular layout's third column (mockup
-              port, 2026-11-18): Files · Activity · Checks · Approvals
-              at 300px, from Larry's locked Studio mockup. It takes
-              over the Files and Activity contents the desktop LiTT
-              panel used to carry as tabs, so each of those surfaces
-              still exists exactly once in this body; Checks and
-              Approvals are the same StudioHealthPanel read models the
-              board and the inspector frame mount. Desktop-only (the
-              component hides below lg) and non-shell only — the board
-              has its own panels for all four. */}
-          {viewportTier !== null && !isMobileLitt && (
-            <StudioRightRail
-              activeTab={railTab}
-              onTabChange={setRailTab}
-              filesContent={projectFilesContent}
-              activityContent={littLiveContent}
-              checksContent={
-                <StudioHealthPanel
-                  mode="checks"
-                  projectId={capabilities.projectId}
-                  refreshKey={workspaceRevision}
-                  runTrigger={healthRunTrigger}
-                />
-              }
-              approvalsContent={
-                <StudioHealthPanel
-                  mode="approvals"
-                  projectId={capabilities.projectId}
-                  conversationId={conversation.selectedConversationId ?? null}
-                  refreshKey={workspaceRevision}
-                />
-              }
-            />
+          {/* Browser side dock, docked on the RIGHT or popped out
+              free (rail consolidation, 2026-11-25) — this slot
+              replaces the retired permanent right rail (Files ·
+              Activity · Checks · Approvals at 300px, mockup port
+              2026-11-18). Those surfaces now live in the Code box
+              (Files view + Run section) and the bottom dock; the
+              right side is free unless the user opens the Browser,
+              which docks here on demand — side-by-side with the
+              workspace — and closes away again. Desktop-only and
+              non-shell only; the board has its own Browser panel. */}
+          {/* The pop-up area's hidden state (Larry, 2026-11-25): a
+              slim right-edge tab is the area's only footprint — one
+              click brings the area and its open surface back. */}
+          {viewportTier !== null && !isMobileLitt && !popupAreaVisible && (
+            <PopupAreaRestoreTab />
+          )}
+          {/* Two-stage pop-outs, stage one (Larry, 2026-11-25): a
+              LiTT-driven Browser open shows ONLY this small peek card
+              in the area — it never auto-expands. The full dock below
+              replaces it when the user clicks Open. */}
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && browserDockOpen && browserDockPeek && !browserDockFree && browserDockSide === "right" && (
+            <div className="flex shrink-0 flex-col" data-testid="popup-area">
+              <PopupAreaChrome />
+              <BrowserPeekCard
+                conversationId={conversation.selectedConversationId}
+                onExpand={() => setBrowserDockPeek(false)}
+                onClose={() => {
+                  setBrowserDockOpen(false);
+                  setBrowserDockPeek(false);
+                }}
+              />
+            </div>
+          )}
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockPeek && (browserDockFree || browserDockSide === "right") && browserSideDockElement && (
+            browserDockFree ? (
+              // Free pop-out: the panel floats with its own header
+              // chrome; the area gate above still applies (hiding the
+              // area hides the pop-out; the tab brings it back).
+              browserSideDockElement
+            ) : (
+              // Docked right: the area carries its own chrome — the
+              // "Auto pop-ups" switch and the Hide control live ON
+              // the area, never in Settings (Larry, 2026-11-25).
+              <div className="flex shrink-0 flex-col" data-testid="popup-area">
+                <PopupAreaChrome />
+                {browserSideDockElement}
+              </div>
+            )
           )}
 
           {/* Mobile Context Drawer — right-side fixed overlay (unchanged).

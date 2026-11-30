@@ -531,7 +531,14 @@ const DEGRADE_THRESHOLD = 2;
 const MODEL_COOLDOWN_MS = 10 * 60_000;
 
 const providerHealth = new Map<string, ProviderHealth>();
-const modelCooldowns = new Map<string, number>(); // "provider:model" → until
+// "provider:model" → bench state. `failures` counts CONSECUTIVE failures
+// with no provider-stated wait (a success, or a gap longer than the full
+// cooldown, resets it) so the bench can be proportionate — see
+// recordModelFailure.
+const modelCooldowns = new Map<
+  string,
+  { until: number; failures: number; lastFailureAt: number }
+>();
 
 function defaultHealth(): ProviderHealth {
   return { state: "healthy", consecutiveFailures: 0 };
@@ -555,9 +562,9 @@ export function getProviderHealth(provider: string): ProviderHealth {
 }
 
 export function isModelCoolingDown(provider: string, model: string): boolean {
-  const until = modelCooldowns.get(`${provider}:${model}`);
-  if (!until) return false;
-  if (Date.now() >= until) {
+  const entry = modelCooldowns.get(`${provider}:${model}`);
+  if (!entry) return false;
+  if (Date.now() >= entry.until) {
     modelCooldowns.delete(`${provider}:${model}`);
     return false;
   }
@@ -624,14 +631,45 @@ export function recordModelFailure(
   model: string,
   retryAfterMs?: number,
 ): void {
+  const key = `${provider}:${model}`;
+  const now = Date.now();
+  const prior = modelCooldowns.get(key);
   // A provider-stated retry delay is authoritative (Google daily-quota 429s
   // carry "retry in 9h48m…" hints): honour it up to the same cap the
   // provider path uses so a saturated model isn't re-probed every 10 min —
   // and so a 20s wait doesn't over-penalise a briefly-limited model.
-  const wait = retryAfterMs !== undefined
-    ? Math.min(retryAfterMs, RATE_LIMIT_STATED_MAX_MS)
-    : MODEL_COOLDOWN_MS;
-  modelCooldowns.set(`${provider}:${model}`, Date.now() + wait);
+  if (retryAfterMs !== undefined) {
+    modelCooldowns.set(key, {
+      until: now + Math.min(retryAfterMs, RATE_LIMIT_STATED_MAX_MS),
+      failures: (prior?.failures ?? 0) + 1,
+      lastFailureAt: now,
+    });
+    return;
+  }
+  // No stated wait: the bench is proportionate, mirroring the provider
+  // health doctrine above (a single transient failure degrades; a second
+  // consecutive one cools down). The previous flat 10-minute bench for
+  // ANY unstated failure let one bad_response from each Gemini model
+  // during a single build darken the whole primary family for the next
+  // ten minutes — the following journeys inherited the outage and died
+  // on free-tier fallbacks (staging acceptance J2, 2026-11-28: no 429,
+  // no stated retry-after anywhere in the record; the bench was ours).
+  // First consecutive failure: TRANSIENT_COOLDOWN_MS. Second within the
+  // full-cooldown window: MODEL_COOLDOWN_MS. A success clears the entry
+  // outright (recordModelSuccess), and a failure after the window has
+  // fully passed counts as a first failure again.
+  const consecutive =
+    prior && now - prior.lastFailureAt <= MODEL_COOLDOWN_MS
+      ? prior.failures + 1
+      : 1;
+  const wait =
+    consecutive >= DEGRADE_THRESHOLD ? MODEL_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS;
+  modelCooldowns.set(key, { until: now + wait, failures: consecutive, lastFailureAt: now });
+}
+
+/** A model that just completed a call has proven itself: clear its bench. */
+export function recordModelSuccess(provider: string, model: string): void {
+  modelCooldowns.delete(`${provider}:${model}`);
 }
 
 /** Test seam: clear all circuit-breaker state. */
@@ -967,6 +1005,25 @@ export function planBasicRoutes(
       } else {
         models.unshift(hint.model);
       }
+    }
+
+    if (requirements.reliableFileWriting === true) {
+      // BUILD runs: the writer requirement applies to EVERY provider's
+      // candidate list — not only the hint (above) and OpenRouter's list
+      // construction. The groq / mistral / cloudflare defs carry
+      // hardcoded/env model strings; without this filter a build step
+      // could be served by a model the registry does not prove is a
+      // file writer — in the worst case a model with no registry record
+      // at all: unmapped by construction, invisible to the
+      // build-capability guard's attribution and to health learning
+      // (Journey 3, 2026-11-27: the guard switched hints four times
+      // while in-call failover kept serving unmapped routes, and zero
+      // files were written). Only registry-proven file writers may
+      // serve a build step. Non-build runs never reach this filter —
+      // their routing is unchanged.
+      models = models.filter(
+        (m) => findModelRecord(def.provider, m)?.capabilities.reliableFileWriting === true,
+      );
     }
 
     providers.push({

@@ -81,6 +81,7 @@ import type { WorkspaceTransport } from "./workspace-transport";
 
 const NEWLINE = String.fromCharCode(10);
 const LIVE_URL = "https://litlabs.example/sites/dep_abc123/";
+const STABLE_URL = "https://litlabs.example/sites/project/proj_ember/";
 
 function transport(): WorkspaceTransport {
   return {
@@ -116,6 +117,7 @@ const deploySuccess = {
     reused: false,
   },
   liveUrl: LIVE_URL,
+  stablePublicUrl: STABLE_URL,
 };
 
 beforeEach(() => {
@@ -206,6 +208,39 @@ describe("H. the model's next turn receives the deployment result and URL", () =
     expect(result.finalText).toContain(LIVE_URL);
   });
 
+  it("ACC-05: the settled reply always carries the stable URL, even when the model cites only the deployment URL", async () => {
+    // Acceptance Run 1 on 8935b2a9: the transport-only chat deploy
+    // succeeded, but the reply reported ONLY the /sites/<deploymentId>/
+    // URL — the stable /sites/project/<id>/ address existed in the tool
+    // result and the model simply didn't cite it. The loop guarantees
+    // the stable URL in the settled text, the same way it guarantees
+    // generated images render (appendChatImagesToFinalText).
+    execute.mockResolvedValue({ ok: true, result: deploySuccess });
+    callLLMWithTools.mockResolvedValueOnce({
+      text: `The project is deployed and live at ${LIVE_URL}.`,
+      toolCalls: [],
+      model: "test-model",
+    });
+
+    const result = await resumeAgentLoopV2(approvedDeploy(), transport());
+
+    expect(result.finalText).toContain(LIVE_URL);
+    expect(result.finalText).toContain(STABLE_URL);
+  });
+
+  it("ACC-05: the stable URL is not duplicated when the model's reply already cites it", async () => {
+    execute.mockResolvedValue({ ok: true, result: deploySuccess });
+    callLLMWithTools.mockResolvedValueOnce({
+      text: `Live at ${LIVE_URL} — stable address: ${STABLE_URL}`,
+      toolCalls: [],
+      model: "test-model",
+    });
+
+    const result = await resumeAgentLoopV2(approvedDeploy(), transport());
+
+    expect(result.finalText.split(STABLE_URL).length - 1).toBe(1);
+  });
+
   it("records the deploy call as a successful mutating step", async () => {
     execute.mockResolvedValue({ ok: true, result: deploySuccess });
     callLLMWithTools.mockResolvedValueOnce({ text: `Live: ${LIVE_URL}`, toolCalls: [], model: "test-model" });
@@ -236,6 +271,51 @@ describe("B. a build with no deploy call leaves no deployment evidence", () => {
     expect(result.toolCalls.map((c) => c.toolId)).toEqual(["files.write"]);
     expect(result.toolCalls.some((c) => c.toolId === "project.deploy")).toBe(false);
     expect(result.finalText).not.toMatch(/deployed|live at/i);
+  });
+});
+
+/* ── Case ACC-10: a build run must not deploy uninvited ─────────── */
+
+describe("ACC-10 Defect 2 — a run whose instruction never asked to deploy cannot deploy", () => {
+  it("refuses a project.deploy call chained onto a build ask — no approval, no execution", async () => {
+    execute.mockResolvedValue({ ok: true, result: { success: true, path: "index.html" } });
+    callLLMWithTools
+      .mockResolvedValueOnce({
+        text: "Writing the page.",
+        toolCalls: [{ toolCallId: "c1", toolId: "files.write", inputs: { path: "index.html", content: "<h1>hi</h1>" } }],
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({
+        text: "Now I will publish it.",
+        toolCalls: [{ toolCallId: "c2", toolId: "project.deploy", inputs: { projectId: "proj_ember" } }],
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({ text: "Built the page.", toolCalls: [], model: "test-model" });
+
+    const result = await runAgentLoopV2("build a landing page", transport(), config);
+
+    // The deploy never executed and never became an approval card.
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(result.pendingApproval).toBeUndefined();
+    const refusal = result.toolCalls.find((t) => t.toolId === "project.deploy");
+    expect(refusal?.success).toBe(false);
+    expect(refusal?.summary).toMatch(/did not ask to deploy/i);
+    // The build itself stands, reported as built — not published.
+    expect(result.toolCalls.map((c) => c.toolId)).toContain("files.write");
+    expect(result.finalText).toBe("Built the page.");
+  });
+
+  it("still deploys when the instruction asks for it alongside content work", async () => {
+    callLLMWithTools.mockResolvedValueOnce({
+      text: "",
+      toolCalls: [{ toolCallId: "c1", toolId: "project.deploy", inputs: { projectId: "proj_ember" } }],
+      model: "test-model",
+    });
+
+    const result = await runAgentLoopV2("build a landing page and deploy it", transport(), config);
+
+    // Mixed ask: deploy keeps its own approval gate, exactly as before.
+    expect(result.pendingApproval?.toolId).toBe("project.deploy");
   });
 });
 
@@ -273,8 +353,11 @@ describe("I. a provider failure after deployment neither repeats nor loses it", 
     const result = await resumeAgentLoopV2(approvedDeploy(), transport());
 
     // The user's site IS live — losing the URL to a provider error would
-    // hide completed work.
-    expect(result.finalText).toContain(LIVE_URL);
+    // hide completed work. The URL reported is the deployment's STABLE
+    // public URL (ACC-03 item 1: readDeploymentOutcome prefers it over
+    // the per-deployment snapshot URL, which this fixture's deploy
+    // result now carries like the real handler's).
+    expect(result.finalText).toContain(STABLE_URL);
     expect(result.finalText).toMatch(/live/i);
   });
 
@@ -394,5 +477,92 @@ describe("I. a provider failure after deployment neither repeats nor loses it", 
 
     expect(result.finalText).toContain(STABLE_URL);
     expect(result.finalText).not.toContain(LIVE_URL);
+  });
+});
+
+/* ── Case II: milestone-aware settlement — timeout and retry ─────────
+ *
+ * P0 hardening (2026-11-27): the deployment-verification gate
+ * (run-settlement.ts deploymentRequired/deploymentVerified) already
+ * covers plain failure, cancellation and success. These two cases
+ * pin the remaining asked-for scenarios: a deploy that TIMES OUT
+ * must settle exactly like any other unverified deploy (no special
+ * leniency for "it might still be running"), and a deploy that
+ * FAILS then is RETRIED and succeeds must settle on the retry's
+ * verified evidence, not be poisoned by the earlier failed attempt.
+ */
+
+describe("II. milestone-aware settlement: timeout and retry", () => {
+  function approvedDeploy(toolCallId = "c1") {
+    return {
+      pausedMessages: [{ role: "user" as const, content: "deploy it live" }],
+      toolId: "project.deploy",
+      toolCallId,
+      inputs: {},
+      decision: "approved" as const,
+      config,
+      stepsUsedBeforePause: 1,
+      hadInterveningMutation: true,
+    };
+  }
+
+  it("a deploy that times out settles exactly like any other unverified deploy — no leniency", async () => {
+    execute.mockResolvedValue({
+      ok: true,
+      result: {
+        success: false,
+        deployment: { deploymentId: "dep_timeout", status: "building", publicUrl: null },
+        errorClass: "timeout",
+        error: "Deployment timed out waiting for build output after 60000ms.",
+        retryable: true,
+      },
+    });
+    callLLMWithTools.mockRejectedValue(new Error("All tool-calling models failed"));
+
+    const result = await resumeAgentLoopV2(approvedDeploy(), transport());
+
+    expect(result.deployment ?? null).toBeNull();
+    expect(result.finalText).not.toMatch(/https?:\/\/\S*\/sites\//);
+    expect(result.finalText).not.toMatch(/is live|deployed successfully/i);
+    const missing = (result.failureContributors ?? []).find((c) => c.kind === "deployment_missing");
+    expect(missing).toBeDefined();
+  });
+
+  it("a failed deploy that is then retried settles on the retry's verified evidence, not the earlier failure", async () => {
+    // Attempt 1: the same pause/approve/resume cycle a real retry goes
+    // through — the user (or the model, on being told it failed) asks
+    // again and a fresh approval authorizes a second project.deploy.
+    execute.mockResolvedValueOnce({
+      ok: true,
+      result: {
+        success: false,
+        deployment: { deploymentId: "dep_try1", status: "failed", publicUrl: null },
+        errorClass: "transport",
+        error: "Deployment transport unavailable.",
+        retryable: true,
+      },
+    });
+    callLLMWithTools.mockRejectedValue(new Error("All tool-calling models failed"));
+
+    const firstAttempt = await resumeAgentLoopV2(approvedDeploy("c1"), transport());
+    expect(firstAttempt.deployment ?? null).toBeNull();
+    expect(
+      (firstAttempt.failureContributors ?? []).some((c) => c.kind === "deployment_missing"),
+    ).toBe(true);
+
+    // Attempt 2 (the retry): a fresh approved deploy call succeeds with
+    // R8-verified evidence.
+    execute.mockReset();
+    execute.mockResolvedValueOnce({ ok: true, result: deploySuccess });
+    callLLMWithTools.mockRejectedValue(new Error("All tool-calling models failed"));
+
+    const retry = await resumeAgentLoopV2(approvedDeploy("c2"), transport());
+
+    expect(retry.deployment).toBeDefined();
+    expect(retry.deployment!.deploymentId).toBe("dep_abc123");
+    expect(retry.finalText).toContain(STABLE_URL);
+    expect(
+      (retry.failureContributors ?? []).some((c) => c.kind === "deployment_missing"),
+    ).toBe(false);
   });
 });

@@ -25,7 +25,37 @@ export interface VisualAudit {
   externalRefs: string[];
   placeholderRefs: string[];
   hasHeroImagery: boolean;
+  /** ACC-10 Defect 3: the page carries SOME styling — a <style> block
+   *  with rules, a stylesheet link, a utility-framework CDN script, or
+   *  several inline style attributes. A full page with none of these
+   *  renders as bare unstyled HTML (Acceptance Run 1 on 4adcdd4c). */
+  hasStyling: boolean;
+  /** ACC-10 Defect 3: raw markdown link syntax ([text](url)) left in
+   *  the HTML — it renders literally in the browser and is never valid
+   *  output (Acceptance Run 1 on 4adcdd4c shipped one as the contact
+   *  email). */
+  markdownLeaks: string[];
   issues: string[];
+}
+
+const STYLE_BLOCK_RE = /<style\b[^>]*>[\s\S]*?\{[^}]*\}/i;
+const STYLESHEET_LINK_RE = /<link\b[^>]*\brel\s*=\s*["']stylesheet["']/i;
+const FRAMEWORK_CDN_RE = /<script\b[^>]*\bsrc\s*=\s*["'][^"']*(?:tailwind|bootstrap)[^"']*["']/i;
+const INLINE_STYLE_RE = /\bstyle\s*=\s*["'][^"']+["']/gi;
+const MARKDOWN_LINK_RE = /\[[^\]\n]{1,80}\]\((?:https?:\/\/|mailto:)[^)\s]+\)/g;
+
+/** True when the document carries any styling signal at all. */
+export function detectStyling(html: string): boolean {
+  if (STYLE_BLOCK_RE.test(html)) return true;
+  if (STYLESHEET_LINK_RE.test(html)) return true;
+  if (FRAMEWORK_CDN_RE.test(html)) return true;
+  const inline = html.match(INLINE_STYLE_RE);
+  return (inline?.length ?? 0) >= 3;
+}
+
+/** Raw markdown link syntax left in the document (capped list). */
+export function detectMarkdownLeaks(html: string): string[] {
+  return [...html.matchAll(MARKDOWN_LINK_RE)].map((m) => m[0]).slice(0, 5);
 }
 
 const IMG_TAG_RE = /<img\b[^>]*>/gi;
@@ -85,6 +115,42 @@ function normalizeRelative(src: string): string {
 }
 
 /**
+ * Resolve a page-relative reference against the directory of the file
+ * that references it — standard relative-URL resolution, the same
+ * semantics the deploy validator applies at publish. The audit itself
+ * judges refs root-relative (the convention generated entry pages
+ * use); callers auditing a NESTED page use this to avoid condemning
+ * "../assets/…" references that resolve to real files. ".." pops a
+ * segment and clamps at the root; the ref is expected pre-normalized
+ * (no query/hash, no leading slash).
+ */
+export function resolveRefAgainstDir(ref: string, dir: string): string {
+  if (!dir) return ref;
+  const out = dir.split("/").filter(Boolean);
+  for (const seg of ref.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      out.pop();
+      continue;
+    }
+    out.push(seg);
+  }
+  return out.join("/");
+}
+
+/**
+ * Whether a referenced asset exists in the workspace file set under
+ * EITHER reading: as written (root-relative) or resolved against the
+ * referencing file's directory — each with the `public/` prefix
+ * variant the audit accepts. Used on repair paths, which must never
+ * rewrite a reference that exists under any legitimate reading.
+ */
+export function refExistsInFileSet(ref: string, dir: string, files: ReadonlySet<string>): boolean {
+  const candidates = dir ? [ref, resolveRefAgainstDir(ref, dir)] : [ref];
+  return candidates.some((c) => files.has(c) || files.has(`public/${c}`));
+}
+
+/**
  * Audit an HTML document against the workspace file set.
  * `files` is the set of workspace-relative paths that exist on disk.
  */
@@ -129,12 +195,17 @@ export function auditStaticSiteHtml(html: string, files: ReadonlySet<string>): V
   }
   if (PLACEHOLDER_TEXT.test(html)) placeholders.push("(placeholder text)");
 
+  const hasStyling = detectStyling(html);
+  const markdownLeaks = detectMarkdownLeaks(html);
+
   const issues: string[] = [];
   if (broken.length) issues.push(`${broken.length} broken image reference(s)`);
   if (external.length) issues.push(`${external.length} external hotlinked image(s)`);
   if (placeholders.length) issues.push(`${placeholders.length} placeholder image/text item(s)`);
   if (imgCount === 0) issues.push("no imagery in page");
   if (!hasHeroImagery) issues.push("hero/lead section has no imagery");
+  if (!hasStyling) issues.push("page has no styling (unstyled HTML)");
+  if (markdownLeaks.length) issues.push(`${markdownLeaks.length} raw markdown link(s) in page`);
 
   return {
     imageCount: imgCount,
@@ -143,6 +214,8 @@ export function auditStaticSiteHtml(html: string, files: ReadonlySet<string>): V
     externalRefs: external,
     placeholderRefs: placeholders,
     hasHeroImagery,
+    hasStyling,
+    markdownLeaks,
     issues,
   };
 }

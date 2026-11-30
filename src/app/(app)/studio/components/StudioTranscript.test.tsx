@@ -310,6 +310,45 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
     expect(onRegenerate).toHaveBeenCalledWith("assistant-failed");
   });
 
+  it("ACC-05: a long FAILED message is never height-clipped, so its Retry stays fully in view", () => {
+    // Acceptance Run 1 on 8935b2a9: a Retry under a failed message was
+    // partly overlapped by the work-log bar. Cause: the bubble's
+    // collapsible clip (max-h-80) is judged on the RAW message length,
+    // while a failed message displays only its short snag line — the
+    // clip still applied and crushed the bubble (and the Retry at its
+    // bottom edge) against the Execution block below. The owner's
+    // standing rule: controls stay fully in view at any scale.
+    const onRegenerate = vi.fn();
+    const messages: ChatMessage[] = [
+      { role: "user", content: "Build my site", createdAt: Date.now() },
+      {
+        id: "assistant-failed-long",
+        role: "assistant",
+        content: `partial output ${"x".repeat(700)}`,
+        status: "failed",
+        createdAt: Date.now(),
+      },
+    ];
+    const { container } = render(
+      <StudioTranscript
+        messages={messages}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+        onRegenerateAction={onRegenerate}
+      />,
+    );
+    const retry = screen.getByTestId("retry-assistant-failed-long");
+    expect(retry).toBeTruthy();
+    // The only long message on screen is the failed one: NOTHING may
+    // carry the collapsible height clip — a clipped failed bubble puts
+    // its fade/clip edge exactly where the Retry and the work-log bar
+    // begin (the overlap seen live).
+    expect(container.querySelectorAll('[class*="max-h-80"]')).toHaveLength(0);
+    fireEvent.click(retry);
+    expect(onRegenerate).toHaveBeenCalledWith("assistant-failed-long");
+  });
+
   it("keeps Retry visible when the failed assistant has no response text", () => {
     const onRegenerate = vi.fn();
     const messages: ChatMessage[] = [
@@ -945,6 +984,27 @@ describe("StudioTranscript — failed-run work log truthfulness (ACC-03 item 5)"
     );
   }
 
+  it("ACC-05 + ACC-06a item 3: a failed run's work log carries the reason without claiming no work completed", () => {
+    // Acceptance Run 1 on 8935b2a9: the first build failed after its
+    // approval and the work log said only "Failed — no work
+    // completed" — the loop knew why it died and the reason never
+    // reached the message. ACC-05 attached the reason; ACC-06a item 3
+    // removes the false half of the label: when the paired record
+    // carries no tool-call evidence (the resumed-run record persists
+    // only the reason), the label must not assert "no work
+    // completed" — the reason itself may state that work landed
+    // (Acceptance Run 1 on 8cd7728c, where the page WAS written).
+    // With no reason at all, the ACC-03 label below still applies.
+    renderFailed({
+      mode: "build",
+      toolCalls: [],
+      workspaceChange: null,
+      failureReason: "files.write: workspace transport unavailable",
+    });
+    expect(screen.queryByText(/no work completed/)).toBeNull();
+    expect(screen.getByText(/Failed · files\.write: workspace transport unavailable/)).toBeTruthy();
+  });
+
   it("does NOT blame file verification when the failed run attempted no work at all", () => {
     // ACC-03 item 5: a first build that died before any tool call (e.g.
     // the model call itself failed) settled with workspaceChange null,
@@ -986,5 +1046,86 @@ describe("StudioTranscript — failed-run work log truthfulness (ACC-03 item 5)"
       workspaceChange: { status: "unknown" },
     });
     expect(screen.getByText(/could not verify whether files changed/)).toBeTruthy();
+  });
+});
+
+// ── Conversational lifecycle repair (2026-11-29): defense in depth ──
+// The completion card presents landed work only, and Continue is a
+// recovery action for failed/paused/incomplete runs — never a fixture
+// of a cleanly completed turn. These tests pin the transcript-side
+// guard independently of the composer's own gating.
+describe("StudioTranscript — completion card lifecycle guard (2026-11-29)", () => {
+  const changeBearingCompletion = {
+    changes: { added: 1, modified: 0, deleted: 0, renamed: 0 },
+    previewUpdated: false,
+    repaired: false,
+  };
+
+  it("does NOT render the card for a zero-change completion (plain chat turn)", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "It is 72°F and sunny.", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={{
+          changes: { added: 0, modified: 0, deleted: 0, renamed: 0 },
+          previewUpdated: false,
+          repaired: false,
+        }}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("studio-completion")).toBeNull();
+  });
+
+  it("renders the card for a change-bearing completion but offers NO Continue on a completed run", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Finished the build.", status: "completed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("studio-completion")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Keep" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("offers Continue when the run's terminal state is failed", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "The build failed at the preview step.", status: "failed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("studio-completion")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  it("offers Continue when the run is paused at an approval gate", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Waiting for your approval.", status: "awaiting_approval", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
   });
 });

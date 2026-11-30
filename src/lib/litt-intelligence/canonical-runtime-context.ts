@@ -283,6 +283,13 @@ export function buildRuntimeContextBlock(ctx: CanonicalRuntimeContext): string {
         "Load Google Fonts with <link>, never with @import. " +
         "LAYOUT RULE: a fixed/sticky header (fixed top-0) MUST be paired with matching top padding on the following content " +
         "(e.g. pt-16/pt-20 on the first section or main) — never let fixed navigation overlap the hero or headings. " +
+        "RESPONSIVE LAYOUT RULE (ACC-08): page content lives in a full-width shell; sections centre their content in a " +
+        "WIDE container (w-full max-w-6xl or max-w-7xl, mx-auto, px-4 or px-6) — the container caps at desktop content " +
+        "width, never at phone width. No top-level wrapper may cap the page below about 64rem, and no layout container " +
+        "may use a fixed pixel width. Card and item grids must expand with the screen: 1 column on phones, 2 to 4 " +
+        "columns at md/lg (e.g. grid md:grid-cols-2 lg:grid-cols-3). Lay cards out with normal flow or grid — never " +
+        "absolute positioning or negative margins that can pull cards over each other — and give the hero padding " +
+        "and min-height, never a fixed height that truncates its heading. " +
         "DESIGN QUALITY (LiTT Black Label): default to a premium dark aesthetic — near-black background, ONE accent color, " +
         "generous whitespace, restrained borders (white/5-white/10), soft glass surfaces, consistent spacing rhythm, " +
         "responsive stacking below md. Avoid template-looking centered walls of text; use real headings, hierarchy, and section padding. " +
@@ -290,6 +297,11 @@ export function buildRuntimeContextBlock(ctx: CanonicalRuntimeContext): string {
         "light text is allowed ONLY where the element itself, a section ancestor, or body declares a dark background in the same CSS; " +
         "if that dark background is not declared, the text must be dark. Describing a dark theme in your reply does not make it so: " +
         "a page whose words cannot be read on its own declared colors is a failed build. " +
+        "ACCENT RULE (ACC-07): every text color must meet WCAG AA against its declared background — at least 4.5:1 for " +
+        "normal text, 3:1 for large text (24px+, or 18.66px+ bold). A bright theme primary/accent (a lime, yellow, or neon) " +
+        "almost never meets that bar on a light background: never use the primary/accent for small text — prices, captions, " +
+        "links, labels, body copy — on a background it fails against. Accents are for large headings, buttons with their own " +
+        "passing pairing, borders, and decoration; small text gets a color that passes on the background behind it. " +
         "PLAIN-CSS FLOOR (ACC-03): the page's core presentation must not depend on the runtime compiler — " +
         "ALWAYS also declare the body's background and text colors as plain CSS in a regular <style> block " +
         "(e.g. <style>body { background-color: #03050a; color: #f5f5f4; }</style>), so the page renders its theme " +

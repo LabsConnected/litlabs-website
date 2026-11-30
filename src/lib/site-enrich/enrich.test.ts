@@ -8,7 +8,7 @@ vi.mock("@/lib/litt-intelligence/tool-handlers-v2", () => ({
 }));
 
 import { auditStaticSiteHtml } from "./audit";
-import { enrichStaticSiteVisuals } from "./enrich";
+import { applyResponsiveFloor, enrichStaticSiteVisuals } from "./enrich";
 import { resolveSlotImage } from "./resolver";
 
 // Openverse is a JSON API, not an image URL — default it to an empty
@@ -65,7 +65,9 @@ function makeTransport(files: Record<string, string>): FakeTransport {
         if (dir && !k.startsWith(prefix)) continue;
         const rest = k.slice(prefix.length);
         const seg = rest.split("/")[0];
-        names.set(seg, rest.includes("/") ? "directory" : "file");
+        // Terminal /ws-files emits "folder" for directories — match the
+        // production label so the collect recursion is actually tested.
+        names.set(seg, rest.includes("/") ? "folder" : "file");
       }
       if (!dir) names.delete(""); // root
       return { entries: [...names].map(([name, type]) => ({ name, type })) };
@@ -192,8 +194,8 @@ describe("resolveSlotImage", () => {
           headers: new Map([["content-type", "application/json"]]),
           json: async () => ({
             results: [
-              { url: "https://a.example/1.jpg", license: "by" },
-              { url: "https://b.example/2.jpg", license: "by" },
+              { url: "https://a.example/1.jpg", license: "by", title: "Coffee cup on a table" },
+              { url: "https://b.example/2.jpg", license: "by", title: "Coffee beans close up" },
             ],
           }),
         };
@@ -798,14 +800,16 @@ describe("enrichStaticSiteVisuals", () => {
   it("lets the photo floor retry beyond needed*2 attempts when resolves keep failing", async () => {
     // The other half of run 42726578836: needed=2 with the old needed*2
     // cap gave the floor only 4 attempts — 1 success + 3 flaky failures
-    // shipped a 2-photo page. Each failed resolve below burns its 3
+    // shipped a 2-photo page. Each failed resolve below burns its 2
     // provider lanes (probe ok, download fails, fall through) before it
-    // counts as failed. The floor buys the 2 owed photos in concurrent
-    // batches of 2: two batches burn all 3 lanes each (12 failed
-    // downloads, 4 failed resolves), and in the third batch the last
-    // failed download (15th) is one resolve's first lane — the two
-    // photos then land on downloads 16 and 17 as lane fallthroughs. The
-    // floor must keep going past the old cap to get there.
+    // counts as failed. (Picsum was the third lane until the relevance
+    // gate removed it by policy — it is keyword-agnostic by design.)
+    // The floor buys the 2 owed photos in concurrent batches of 2: two
+    // batches burn both lanes each (8 failed downloads, 4 failed
+    // resolves), and in the third batch the last failed download (9th)
+    // is one resolve's first lane — the two photos then land on
+    // downloads 10 and 11 as lane fallthroughs. The floor must keep
+    // going past the old cap to get there.
     const transport = makeTransport({
       "index.html": `<html><head><title>Ember Roast</title></head><body>
         <h1>Ember Roast Coffee</h1><img src="assets/images/hero.jpg"></body></html>`,
@@ -814,7 +818,7 @@ describe("enrichStaticSiteVisuals", () => {
     let n = 0;
     mockInsertAssetFromUrl.mockImplementation(async () => {
       n += 1;
-      if (n <= 15) return { success: false, error: "HTTP 503" };
+      if (n <= 9) return { success: false, error: "HTTP 503" };
       return { success: true, path: `assets/images/g${n}.jpg`, sitePath: `assets/images/g${n}.jpg`, sizeBytes: 120_000 };
     });
     vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
@@ -824,8 +828,8 @@ describe("enrichStaticSiteVisuals", () => {
     expect(report.imagesResolved).toBe(2);
     expect(report.imagesFailed).toBe(4);
     expect(html).toContain("litt-gallery");
-    expect(html).toContain('src="assets/images/g16.jpg"');
-    expect(html).toContain('src="assets/images/g17.jpg"');
+    expect(html).toContain('src="assets/images/g10.jpg"');
+    expect(html).toContain('src="assets/images/g11.jpg"');
   });
 
   it("tops the photo floor up from unreferenced workspace images before any network resolve", async () => {
@@ -883,7 +887,9 @@ describe("enrichStaticSiteVisuals", () => {
     process.env.ENRICH_TOTAL_TIMEOUT_MS = "200";
     try {
       const transport = makeTransport({
-        "index.html": `<html><head><title>Ember Roast</title></head><body>
+        // Viewport meta included so the responsive floor is a no-op
+        // here — this test is about concurrent image-floor buying.
+        "index.html": `<html><head><title>Ember Roast</title><meta name="viewport" content="width=device-width, initial-scale=1"></head><body>
           <h1>Ember Roast Coffee</h1><img src="assets/images/hero.jpg"></body></html>`,
         "assets/images/hero.jpg": "binary-stub",
       });
@@ -979,7 +985,10 @@ describe("enrichStaticSiteVisuals", () => {
     process.env.ENRICH_TOTAL_TIMEOUT_MS = "200";
     try {
       const transport = makeTransport({
-        "index.html": `<html><head><title>Ember Roast</title></head><body>
+        // Viewport meta + an img max-width rule included so the
+        // responsive floor is a no-op here — this test is about the
+        // image batch's abort semantics.
+        "index.html": `<html><head><title>Ember Roast</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>img{max-width:100%}</style></head><body>
           <h1>Ember Roast Coffee</h1><img src="assets/images/hero.jpg"></body></html>`,
         "assets/images/hero.jpg": "binary-stub",
       });
@@ -1026,5 +1035,173 @@ describe("enrichStaticSiteVisuals", () => {
     } finally {
       delete process.env.ENRICH_TOTAL_TIMEOUT_MS;
     }
+  });
+});
+
+describe("responsive floor (applyResponsiveFloor)", () => {
+  const FREEFORM = [
+    "<!DOCTYPE html>",
+    '<html lang="en"><head>',
+    '<meta charset="UTF-8">',
+    "<title>Lakeshore Roofing Co.</title>",
+    "<style>",
+    "  .container { width: 1100px; margin: 0 auto; }",
+    "  .services-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }",
+    "  .plans { display: flex; gap: 20px; }",
+    "  .plans .plan { flex: 1; border: 1px solid #ddd; padding: 24px; }",
+    "  .card img { width: 320px; height: 200px; }",
+    "</style>",
+    "</head><body>",
+    '<div class="container"><div class="services-grid"><div class="card"><img src="assets/images/a.jpg" width="320" height="200" alt="Crew"></div></div>',
+    '<div class="plans"><div class="plan">Repair</div><div class="plan">Replacement</div></div></div>',
+    "</body></html>",
+  ].join("\n");
+
+  it("repairs the measured squish shapes: viewport, container, grid, flex, media", () => {
+    const { html, repairs } = applyResponsiveFloor(FREEFORM);
+    expect(repairs).toContain("viewport");
+    expect(repairs).toContain("container:.container");
+    expect(repairs).toContain("grid:.services-grid");
+    expect(repairs).toContain("flex:.plans");
+    expect(repairs).toContain("media-fluid");
+    expect(html).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">');
+    expect(html).toContain("data-litt-responsive-floor");
+    // Fluid container conversion preserves the desktop cap.
+    expect(html).toContain(".container{width:100%;max-width:1100px}");
+    // Grid + flex collapses live inside the phone media block.
+    expect(html).toContain("@media (max-width:700px){.services-grid{grid-template-columns:1fr}.plans{flex-wrap:wrap}.plans .plan{flex:1 1 230px}}");
+    expect(html).toContain("img,video,iframe{max-width:100%}");
+    // Author CSS is never rewritten — the original rules survive verbatim.
+    expect(html).toContain(".container { width: 1100px; margin: 0 auto; }");
+    expect(html).toContain("grid-template-columns: repeat(3, 1fr)");
+  });
+
+  it("is idempotent — a second pass changes nothing", () => {
+    const once = applyResponsiveFloor(FREEFORM);
+    const twice = applyResponsiveFloor(once.html);
+    expect(twice.repairs).toEqual([]);
+    expect(twice.html).toBe(once.html);
+  });
+
+  it("leaves an existing viewport meta alone (no duplicate)", () => {
+    const page = FREEFORM.replace(
+      '<meta charset="UTF-8">',
+      '<meta charset="UTF-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">',
+    );
+    const { html, repairs } = applyResponsiveFloor(page);
+    expect(repairs).not.toContain("viewport");
+    expect(html.match(/name="viewport"/g)).toHaveLength(1);
+  });
+
+  it("does not touch a composed-shape page (viewport + fluid CSS already present)", () => {
+    const composed = [
+      "<!DOCTYPE html>",
+      '<html><head><meta charset="utf-8">',
+      '<meta name="viewport" content="width=device-width, initial-scale=1">',
+      "<style>",
+      "img{max-width:100%;height:auto;display:block}",
+      ".container{max-width:1120px;margin:0 auto;padding:0 24px}",
+      ".grid{display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}",
+      ".split-2{display:grid;grid-template-columns:1fr 1fr;gap:48px}",
+      ".menu-row{display:flex;align-items:baseline;gap:12px}",
+      ".menu-row .m-dots{flex:1;border-bottom:2px dotted #999}",
+      "@media (max-width:760px){.split-2{grid-template-columns:1fr}}",
+      "</style></head><body>",
+      '<div class="container"><div class="grid"><div class="card"><img src="assets/images/a.jpg" alt="x"></div></div></div>',
+      "</body></html>",
+    ].join("\n");
+    const { html, repairs } = applyResponsiveFloor(composed);
+    expect(repairs).toEqual([]);
+    expect(html).toBe(composed);
+  });
+
+  it("does not collapse a grid the author already collapses in a media query", () => {
+    const page = [
+      "<!DOCTYPE html><html><head>",
+      '<meta name="viewport" content="width=device-width, initial-scale=1">',
+      "<style>",
+      ".cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}",
+      "@media (max-width:640px){.cards{grid-template-columns:1fr}}",
+      "</style></head><body><div class=\"cards\"></div></body></html>",
+    ].join("\n");
+    const { repairs } = applyResponsiveFloor(page);
+    expect(repairs.filter((r) => r.startsWith("grid:"))).toEqual([]);
+  });
+
+  it("ignores fragments without a head and fixed widths that are not centred containers", () => {
+    expect(applyResponsiveFloor("<div><p>fragment</p></div>").repairs).toEqual([]);
+    const sidebar = [
+      "<!DOCTYPE html><html><head>",
+      '<meta name="viewport" content="width=device-width, initial-scale=1">',
+      "<style>.rail{width:1100px;float:left}</style>",
+      "</head><body><div class=\"rail\"></div></body></html>",
+    ].join("\n");
+    const { repairs } = applyResponsiveFloor(sidebar);
+    expect(repairs.filter((r) => r.startsWith("container:"))).toEqual([]);
+  });
+
+  it("repairs a freeform page end to end through enrichStaticSiteVisuals", async () => {
+    const photo = "x".repeat(9000);
+    const transport = makeTransport({
+      "index.html": FREEFORM,
+      "assets/images/a.jpg": photo,
+      "assets/images/b.jpg": photo,
+      "assets/images/c.jpg": photo,
+    });
+    const report = await enrichStaticSiteVisuals(transport as never, {});
+    const written = transport.files.get("index.html") ?? "";
+    expect(report.responsiveRepairs).toBeGreaterThanOrEqual(5);
+    expect(report.filesChanged).toContain("index.html");
+    expect(written).toContain('name="viewport"');
+    expect(written).toContain("data-litt-responsive-floor");
+    expect(written).toContain(".container{width:100%;max-width:1100px}");
+  });
+});
+
+describe("responsive floor — sibling-class flex and fixed image boxes", () => {
+  it("wraps a flex row written as sibling classes (.plans wrapping .plan elements)", () => {
+    const page = [
+      "<!DOCTYPE html><html><head>",
+      '<meta name="viewport" content="width=device-width, initial-scale=1">',
+      "<style>",
+      ".plans{display:flex;gap:20px}",
+      ".plan{flex:1;border:1px solid #ddd;padding:24px;text-align:center}",
+      "</style></head><body>",
+      '<div class="plans"><div class="plan">Repair</div><div class="plan">Replacement</div><div class="plan">Metal</div></div>',
+      "</body></html>",
+    ].join("\n");
+    const { html, repairs } = applyResponsiveFloor(page);
+    expect(repairs).toContain("flex:.plans");
+    expect(html).toContain(".plans{flex-wrap:wrap}");
+    expect(html).toContain(".plan{flex:1 1 230px}");
+  });
+
+  it("does not wrap a flex row whose growing class is never inside the parent in the document", () => {
+    const page = [
+      "<!DOCTYPE html><html><head>",
+      '<meta name="viewport" content="width=device-width, initial-scale=1">',
+      "<style>",
+      ".toolbar{display:flex;gap:8px}",
+      ".plan{flex:1;border:1px solid #ddd;padding:24px}",
+      "</style></head><body>",
+      '<div class="toolbar"><button>One</button></div><div class="plan">Standalone</div>',
+      "</body></html>",
+    ].join("\n");
+    const { repairs } = applyResponsiveFloor(page);
+    expect(repairs.filter((r) => r.startsWith("flex:"))).toEqual([]);
+  });
+
+  it("unsquishes a fixed image box (width+height pinned on an img rule)", () => {
+    const page = [
+      "<!DOCTYPE html><html><head>",
+      '<meta name="viewport" content="width=device-width, initial-scale=1">',
+      "<style>.card img{width:320px;height:200px}</style>",
+      "</head><body>",
+      '<div class="card"><img src="assets/images/a.jpg" alt="Crew"></div>',
+      "</body></html>",
+    ].join("\n");
+    const { html, repairs } = applyResponsiveFloor(page);
+    expect(repairs).toContain("imgbox:.card img");
+    expect(html).toContain(".card img{height:auto;max-width:100%}");
   });
 });

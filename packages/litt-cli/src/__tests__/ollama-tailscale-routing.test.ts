@@ -24,6 +24,8 @@ const ENV_KEYS = [
   "OLLAMA_LOCAL_URL",
   "OLLAMA_LAN_URL",
   "OLLAMA_TAILSCALE_URL",
+  "OLLAMA_ROUTE_ORDER",
+  "OLLAMA_ROUTE_STRICT",
   "OLLAMA_HOST_PC",
   "OLLAMA_HOST",
   "OLLAMA_BASE_URL",
@@ -273,5 +275,48 @@ describe("probeLocalLane — caching", () => {
     await probeLocalLane({ fetchImpl, force: true });
     await probeLocalLane({ fetchImpl, force: true });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});
+
+
+describe("strict routing cache protection", () => {
+  it("rejects an unverified static endpoint", () => {
+    process.env.OLLAMA_ROUTE_STRICT = "1";
+    process.env.OLLAMA_ROUTE_ORDER = "tailscale,lan";
+    expect(() => resolveLocalLaneEndpoint()).toThrow();
+  });
+
+  it("invalidates the cache after switching routing policy", async () => {
+    const fetchImpl = scriptedFetch({
+      "http://localhost:11434": async () => tagsOk(["local-model"]),
+      "http://100.107.123.73:11434": async () => tagsOk(["pc-model"]),
+    });
+
+    await probeLocalLane({ fetchImpl, force: true });
+    expect(resolveLocalLaneEndpoint()).toBe("http://localhost:11434");
+
+    process.env.OLLAMA_ROUTE_STRICT = "1";
+    process.env.OLLAMA_ROUTE_ORDER = "tailscale,lan";
+    process.env.OLLAMA_TAILSCALE_URL = "100.107.123.73:11434";
+
+    expect(() => resolveLocalLaneEndpoint()).toThrow();
+
+    const status = await probeLocalLane({ fetchImpl });
+    expect(status.route).toBe("tailscale");
+    expect(resolveLocalLaneEndpoint()).toBe(status.endpoint);
+  });
+
+  it("rejects explicit probe overrides in strict mode", async () => {
+    process.env.OLLAMA_ROUTE_STRICT = "1";
+    const fetchImpl = vi.fn();
+
+    const status = await probeLocalLane({
+      endpoint: "http://localhost:11434",
+      fetchImpl,
+      force: true,
+    });
+
+    expect(status.available).toBe(false);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

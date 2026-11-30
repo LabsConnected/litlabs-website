@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, FlaskConical } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Building2, FlaskConical } from "lucide-react";
 import { PROJECT_LIST } from "./projects";
 import {
   formatBits,
@@ -25,14 +25,43 @@ export default function PublicShowcaseGallery() {
       <h1 className="mb-4 text-4xl font-black tracking-tight text-[#0e1510] md:text-6xl">
         See what LiTT can build.
       </h1>
-      <p className="mb-3 max-w-2xl text-base leading-relaxed text-[#0e1510]/60 md:text-lg">
-        Walk through full product demonstrations — from the first prompt to
-        the finished result. Each demo shows the mission, the plan, and every
-        build step along the way.
+      <p className="mb-8 max-w-2xl text-base leading-relaxed text-[#0e1510]/60 md:text-lg">
+        Start with a real customer site — live today. Then walk through full
+        product demonstrations, from the first prompt to the finished result.
+        Each demo shows the mission, the plan, and every build step along the
+        way.
       </p>
-      <p className="mb-10 inline-flex items-center gap-2 rounded-full border border-[#cfdec4] bg-[#f2f7ea] px-3 py-1.5 text-xs font-bold text-[#0e1510]/55">
+
+      <a
+        href="https://www.litlabs.net/sites/e15fb697-03a1-43c5-a4d4-71f163ef2d79/"
+        target="_blank"
+        rel="noreferrer"
+        className="group mb-12 flex flex-col gap-4 rounded-2xl border border-[#8fd14f] bg-[#f2f7ea] p-6 shadow-[0_20px_54px_rgba(14,60,26,0.08)] transition-all hover:-translate-y-1 sm:p-8"
+      >
+        <span className="inline-flex w-fit items-center gap-2 rounded-full bg-accent px-3 py-1.5 text-xs font-bold text-on-accent">
+          <Building2 size={13} /> Live customer work
+        </span>
+        <h2 className="text-2xl font-black text-[#0e1510] md:text-3xl">
+          Grand Haven Roofing
+        </h2>
+        <p className="max-w-2xl text-sm leading-relaxed text-[#0e1510]/60 md:text-base">
+          A real roofing company in Grand Haven, Michigan. Their website was
+          built with LiTT and is live today — services up front, a
+          free-estimate call to action, and the headline “Your Roof, Our
+          Priority.”
+        </p>
+        <span className="inline-flex items-center gap-2 text-sm font-bold text-[#0e7490]">
+          Visit the live site
+          <ArrowUpRight
+            size={14}
+            className="transition-transform group-hover:translate-x-1"
+          />
+        </span>
+      </a>
+
+      <p className="mb-6 inline-flex items-center gap-2 rounded-full border border-[#cfdec4] bg-[#f2f7ea] px-3 py-1.5 text-xs font-bold text-[#0e1510]/55">
         <FlaskConical size={13} className="text-[#0e7490]" />
-        Illustrative simulations — not live customer work
+        Product demonstrations — illustrative simulations, not live customer work
       </p>
 
       <div className="grid gap-4 md:grid-cols-3">
@@ -86,7 +115,7 @@ export default function PublicShowcaseGallery() {
           Ready to run your own mission?
         </h2>
         <p className="mx-auto mb-6 max-w-xl text-sm leading-relaxed text-[#0e1510]/60">
-          Start free with {formatBits(getPlanCreditAllowance("starter"))} AI credits. Give LiTT a brief and watch it plan,
+          Start free with {formatBits(getPlanCreditAllowance("starter"))} LiTTBits. Give LiTT a brief and watch it plan,
           build, and verify — the same loop you just walked through.
         </p>
         <Link

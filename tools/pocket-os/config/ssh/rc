@@ -1,0 +1,12 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# ~/.ssh/rc — runs on EVERY sshd session (interactive AND non-interactive,
+# incl. `ssh host cmd`, scp, sftp) before the session command.
+#
+# Supervisor revive for the non-interactive path: if Android killed the
+# litt-svc watchdog group, the next ssh connection brings it back.
+# Detached + instant-return so a fast-exiting session cannot take the
+# reviver down; litt-svc ensure is a single flock probe when healthy.
+# Cannot help when sshd itself is dead — watch/job-scheduler cover that.
+SVC=/data/data/com.termux/files/home/bin/litt-svc
+[ -x "$SVC" ] && setsid "$SVC" ensure >/dev/null 2>&1 </dev/null &
+exit 0

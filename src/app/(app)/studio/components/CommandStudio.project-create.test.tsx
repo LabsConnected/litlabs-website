@@ -262,6 +262,7 @@ const execState = vi.hoisted(() => {
     setPhase: vi.fn(),
     setPendingApproval: vi.fn((approval: unknown) => { state.pendingApproval = approval; }),
     resolveApproval: vi.fn(() => { state.pendingApproval = null; }),
+    settleResumedRun: vi.fn(),
     setCheckpoint: vi.fn(),
     collapseEvent: vi.fn(),
     collapseLowLevel: vi.fn(),
@@ -328,7 +329,7 @@ vi.mock("../stores/useExecutionStore", () => {
     (selector: (s: Record<string, unknown>) => unknown) => selector(execState.state),
     { getState: () => execState.state },
   );
-  return { useExecutionStore };
+  return { useExecutionStore, approvalForConversation: (approval: { conversationId?: string } | null, conversationId?: string | null) => (approval && approval.conversationId && approval.conversationId !== conversationId ? null : approval) };
 });
 
 vi.mock("../stores/useConversationStore", () => ({

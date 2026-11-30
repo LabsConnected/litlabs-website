@@ -134,7 +134,7 @@ const homeSchema = {
           priceCurrency: "USD",
           url: absoluteUrl("/pricing"),
           description:
-            `Research, write, and market with AI agents. ${formatBits(getPlanCreditAllowance("creator_beta"))} AI credits monthly, 5 active projects.`,
+            `Research, write, and market with AI agents. ${formatBits(getPlanCreditAllowance("creator_beta"))} LiTTBits monthly, 5 active projects.`,
         },
         {
           "@type": "Offer",
@@ -143,7 +143,7 @@ const homeSchema = {
           priceCurrency: "USD",
           url: absoluteUrl("/pricing"),
           description:
-            `Build, debug, and deploy with full AI tooling. ${formatBits(getPlanCreditAllowance("pro_builder_beta"))} AI credits monthly, 25 active projects.`,
+            `Build, debug, and deploy with full AI tooling. ${formatBits(getPlanCreditAllowance("pro_builder_beta"))} LiTTBits monthly, 25 active projects.`,
         },
       ],
     },
