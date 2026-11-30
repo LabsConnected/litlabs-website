@@ -32,6 +32,7 @@ import { isCtrl, isRawF2, ctrlDAction } from "./keyboard-utils.js";
 import { useTerminalSize } from "./use-terminal-size.js";
 import { Header } from "./header.js";
 import { LiTTShell } from "./shell/shell.js";
+import { filterSlashCommands } from "./shell/slash-command-panel.js";
 import { ApprovalUX } from "./approval-ux.js";
 import { HelpOverlay } from "./help-overlay.js";
 import { ModelPicker } from "./model-picker.js";
@@ -311,6 +312,10 @@ export function CockpitApp({
     if (key.home) { store.actions.scrollHome(); return; }
     if (key.end) { store.actions.scrollEnd(); return; }
     if (key.tab) {
+      // The inline slash panel owns Tab while it has matches. Composer will
+      // move the highlighted row; the global Plan/Act shortcut must stand
+      // down for the same keypress.
+      if (filterSlashCommands(store.state.composerValue).length > 0) return;
       // Tab → Plan/Act toggle. Never mid-processing.
       if (!store.state.isProcessing) controller.toggleMode();
       return;

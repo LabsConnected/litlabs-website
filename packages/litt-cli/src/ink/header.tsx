@@ -75,7 +75,6 @@ export function Header({
   branch,
   brain,
   activeModel,
-  defaultSource,
   providerLane,
   laneReady,
   laneError,
@@ -110,7 +109,7 @@ export function Header({
   // "model [source]" string (which always has that space) silently
   // skipped the title-casing it exists to do.
   const rawModel = activeModel ?? brain;
-  const model = w !== "narrow" ? formatHeaderModel(shortModelName(rawModel), activeModel && shortModelName(activeModel), defaultSource) : null;
+  const model = w !== "narrow" ? shortModelName(rawModel) : null;
   const laneText = model ? `${model} · ${laneCore}` : laneCore;
 
   const dirty = gitModified + gitUntracked;
