@@ -33,6 +33,7 @@ import { inspectAssetBuffer } from "@/lib/visual-builds/security";
 import type { AssetInspection, AssetPlacement } from "@/lib/visual-builds/types";
 import { createProjectImageRegistrar, type ProjectImageRegistrar } from "./registration";
 import { resolveSlotImage, type ProviderAttempt, type ResolvedImage } from "./resolver";
+import { tokenize } from "./relevance";
 import {
   auditStaticSiteHtml,
   extractImageRefs,
@@ -538,6 +539,44 @@ function placementFromTag(
     aspectRatio: tagAttr(raw, "data-litt-aspect"),
     ...focalFromTag(raw),
   };
+}
+
+/** Site-chrome vocabulary: frequent on every page, never describes the
+ *  subject, and dilutes provider-side relevance matching. */
+const FLOOR_CHROME_TOKENS = new Set([
+  "menu", "contact", "home", "about", "shop", "blog", "cart", "search",
+  "login", "signup", "signin", "register", "account", "copyright",
+  "rights", "reserved", "follow", "share", "read", "more", "learn",
+  "welcome", "hello", "skip", "content",
+]);
+
+/**
+ * Stock-photo-friendly keywords for the real-photo floor: the page's
+ * most frequent BODY-content tokens. Title/h1 strings lead with the
+ * site's brand name ("Ember Roast — Premium Coffee Roastery"), which
+ * stock providers can never match — the relevance gate then rejects
+ * every candidate and the floor ships short. Body copy repeats the
+ * actual subject matter, so its frequent tokens are what stock
+ * metadata can satisfy. Returns "" when the page carries too little
+ * text to measure — the caller falls back to the title/h1 base.
+ */
+function stockKeywordsFromHtml(html: string, limit = 6): string {
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<[^>]+>/g, " ");
+  const freq = new Map<string, number>();
+  for (const token of tokenize(text)) {
+    freq.set(token, (freq.get(token) ?? 0) + 1);
+  }
+  const picked = [...freq.entries()]
+    .filter(([token, n]) => n >= 2 && !FLOOR_CHROME_TOKENS.has(token))
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, limit)
+    .map(([token]) => token);
+  // Fewer than three measurable content tokens means the page is too
+  // sparse to distill — the caller's title/h1 base carries more signal.
+  return picked.length >= 3 ? picked.join(" ") : "";
 }
 
 async function ensurePlaceholderSvg(transport: TransportLike): Promise<string | null> {
@@ -1069,6 +1108,16 @@ export async function enrichStaticSiteVisuals(
         const title = html.match(/<title[^>]*>([^<]{3,120})<\/title>/i)?.[1] ?? "";
         const h1 = html.match(/<h1[^>]*>([^<]{3,120})<\/h1>/i)?.[1] ?? "";
         const base = `${title} ${h1}`.trim() || topic;
+        // Floor keywords for provider queries: title/h1 lead with the
+        // site's brand name, which stock providers can never match —
+        // "Ember Roast — Premium Coffee Roastery" relevance-rejected
+        // every Openverse candidate, pollinations' 1-image/45s free cap
+        // starved the concurrent batch, and the 2026-11-30 golden runs
+        // shipped 1/3 photos. Body copy repeats the actual subject
+        // matter, so query providers with the page's most frequent
+        // content tokens instead; fall back to title/h1 when the page
+        // carries too little text to measure.
+        const floorKeywords = stockKeywordsFromHtml(html) || base;
         const vary = ["", " detail", " texture", " interior"];
         const imgs: string[] = [];
         const galleryImg = (sitePath: string, n: number, assetId?: string | null) => {
@@ -1208,7 +1257,7 @@ export async function enrichStaticSiteVisuals(
             floorAttempts += 1;
             const attemptIndex = batchBase + k;
             batch.push(
-              resolveImage(`${base}${vary[attemptIndex % vary.length]}`.trim(), floorSignal, {
+              resolveImage(`${floorKeywords}${vary[attemptIndex % vary.length]}`.trim(), floorSignal, {
                 page: entry,
                 slotKind: "gallery",
                 sectionKey: "gallery",

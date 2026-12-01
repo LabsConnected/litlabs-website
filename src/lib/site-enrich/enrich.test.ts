@@ -870,6 +870,48 @@ describe("enrichStaticSiteVisuals", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("queries the photo floor with body-content keywords, not the brand-heavy title", async () => {
+    // Golden runs 2026-11-30: the floor queried providers with the
+    // title/h1 ("Ember Roast — Premium Coffee Roastery") — brand tokens
+    // stock metadata can never match, so Openverse relevance-rejected
+    // every candidate and the run shipped 1/3 photos. The floor must
+    // distill keywords from repeated BODY-content tokens instead.
+    const transport = makeTransport({
+      "index.html": `<html><head><title>Ember Roast — Premium Coffee Roastery</title></head><body>
+        <h1>Ember Roast</h1>
+        <p>Single origin coffee beans, roasted in small batches. Our coffee
+        comes from Ethiopian coffee farms; every coffee roast is cupped
+        before it ships. Coffee subscriptions, coffee gifts, coffee
+        brewing gear — all coffee, all roasted fresh.</p>
+        <p>Visit the roastery: coffee tastings, coffee workshops, coffee
+        classes. The coffee bar serves coffee all day.</p>
+        </body></html>`,
+    });
+    let n = 0;
+    mockInsertAssetFromUrl.mockImplementation(async () => {
+      n += 1;
+      return {
+        success: true,
+        path: `assets/images/f${n}.jpg`,
+        sitePath: `assets/images/f${n}.jpg`,
+        sizeBytes: 120_000,
+      };
+    });
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => {
+      seen.push(String(u));
+      return isOpenverse(String(u)) ? openverseEmpty() : fakeImageResponse(String(u));
+    }));
+
+    await enrichStaticSiteVisuals(transport as never, {});
+    const floorUrls = seen.filter((u) => u.includes("loremflickr.com") || u.includes("pollinations.ai"));
+    expect(floorUrls.length).toBeGreaterThan(0);
+    const kw = decodeURIComponent(floorUrls[0]);
+    // Body-content tokens made it into the provider query...
+    expect(kw).toMatch(/coffee/);
+    expect(kw).toMatch(/roast|beans|ethiopia|origin|fresh/);
+  });
+
   it("buys owed floor photos concurrently so two slow resolutions fit one base budget", async () => {
     // The other half of run 42744941482 iteration 4: #859 gave the floor
     // a fresh 30s clock, but with needed=2 one worst-case resolution
