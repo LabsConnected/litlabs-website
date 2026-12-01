@@ -119,11 +119,27 @@ export interface WorkspaceChangeEvidence {
    * enumerating the workspace volume directly (the Files panel's read
    * path) — real files, but no diff and no rollback.
    */
-  evidenceSource?: "git-diff" | "volume-listing";
+  evidenceSource?: "git-diff" | "volume-listing" | "direct-read";
+}
+
+/**
+ * What the preview subsystem actually reports — started/ready only when the
+ * preview process verified itself, never from a tool's self-report. Absent
+ * when no preview was attempted; a build that never launched a preview
+ * cannot use that absence to claim a working site.
+ */
+export interface PreviewEvidence {
+  /** The preview process was launched. */
+  started: boolean;
+  /** The preview verified itself ready and serving. */
+  ready: boolean;
+  /** Failed or timed out — a failed preview can never support "complete". */
+  failed?: boolean;
 }
 
 export interface ExecutionEvidence {
   toolCalls: ToolCallEvidence[];
+  preview?: PreviewEvidence | null;
   deployment?: DeploymentEvidence | null;
   /**
    * Absent when no checkpoint existed (no mutation was ever attempted) or
@@ -640,6 +656,29 @@ function evaluateCompletionState(
     }
   }
 
+  // A preview that demonstrably failed or never became ready cannot support
+  // a "complete" verdict on work that produced it. Absent preview evidence
+  // is NOT proof of a working preview — file-only and non-preview workflows
+  // never set this field, so they are unaffected. Ship requests are also
+  // unaffected by absence specifically: the deployment gate above already
+  // demanded a fetched, verified live URL (deployment.urlVerified), which
+  // is itself live evidence the site works — project.deploy's approval-
+  // resume completion (a separate call from the one that ran the build
+  // preview) legitimately carries deployment evidence with no preview
+  // field at all, and that must stay "complete".
+  const preview = evidence.preview ?? null;
+  if (preview && !preview.ready) {
+    missing.push("working preview");
+    return {
+      ...base,
+      state: preview.failed ? "failed" : "partial",
+      missing,
+      reason: preview.failed
+        ? "The required preview failed — the generated site cannot be verified working."
+        : "The required preview never reported ready — the generated site is unverified.",
+    };
+  }
+
   return {
     ...base,
     state: "complete",
@@ -660,10 +699,22 @@ export function workLogLabel(verdict: CompletionVerdict): string | null {
       return null;
     case "not_started":
       return "No action taken — work not started";
-    case "failed":
+    case "failed": {
+      // ACC-06a item 3: the label must reflect what actually
+      // happened. A verdict whose own evidence proves files changed
+      // never claims "no work completed" — it names the change, with
+      // the transcript's changed-files wording. Otherwise the step
+      // count comes from the verdict itself: the old label hardcoded
+      // 0, erasing steps that succeeded before the failure.
+      if (verdict.workspaceChange === "changed") {
+        const files = verdict.changedFiles ?? [];
+        const detail = files.length === 1 ? files[0] : files.length > 1 ? `${files.length} files` : "changes";
+        return `Failed after changing ${detail} — review or roll back`;
+      }
       return verdict.totalSteps > 0
-        ? `0 of ${verdict.totalSteps} steps complete — failed`
+        ? `${verdict.completedSteps} of ${verdict.totalSteps} steps complete — failed`
         : "Failed — no work completed";
+    }
     case "partial": {
       const missing = verdict.missing[0] ? ` · ${verdict.missing[0]} missing` : "";
       return `${verdict.completedSteps} of ${verdict.totalSteps} steps complete${missing}`;

@@ -1,0 +1,659 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# litt-backup — automatic backup & recovery for the LiTT phone dev environment.
+# Tiers: incremental (30m) | gitsnap (6h) | daily | verify (weekly)
+# Layers: phone (restricted dir) -> PC (tailscale ssh) -> cloud (rclone, optional)
+set -uo pipefail
+
+TH=/data/data/com.termux/files/home
+PREFIX=/data/data/com.termux/files/usr
+CONF=${LITT_BACKUP_CONF:-$TH/litt-backup/config.env}
+[ -f "$CONF" ] && . "$CONF"
+
+CANON=${CANON:-$TH/litt-canonical}
+ROOT=${LITT_BACKUP_ROOT:-$TH/litt-backups/system}
+STATE=${LITT_BACKUP_STATE:-$TH/litt-backup/state}
+QUEUE=$STATE/queue
+LOCK=$STATE/lock
+LOG=$STATE/litt-backup.log
+PC_TARGET=${PC_TARGET:-litbi@100.107.123.73}
+PC_PORT=${PC_PORT:-2222}
+PC_KEY=${PC_KEY:-$TH/.ssh/litt_pc}
+PC_DIR=${PC_DIR:-litt-phone-backups}
+CLOUD_REMOTE=${CLOUD_REMOTE:-}
+CLOUD_PATH=${CLOUD_PATH:-litt-phone-backups}
+CLOUD_CRYPT=${CLOUD_CRYPT:-littcrypt}
+CLOUD_PASS=${CLOUD_PASS:-$TH/litt-backup/cloud.pass}
+MIN_FREE_GB=${MIN_FREE_GB:-3}
+NTFY_TOPIC=${NTFY_TOPIC:-}   # ntfy.sh topic = channel secret; minimal content only
+KEEP_DAILY=${KEEP_DAILY:-7}
+KEEP_SNAP=${KEEP_SNAP:-4}
+KEEP_INCR=${KEEP_INCR:-48}
+PC_KEEP_DAILY=${PC_KEEP_DAILY:-14}
+PC_KEEP_WEEKLY=${PC_KEEP_WEEKLY:-4}
+# off-device retry policy: bounded attempts, exponential backoff
+MAX_QUEUE_ATTEMPTS=${MAX_QUEUE_ATTEMPTS:-8}
+RETRY_BASE_S=${RETRY_BASE_S:-300}
+RETRY_CAP_S=${RETRY_CAP_S:-7200}
+# health monitoring thresholds
+WARN_FREE_GB=${WARN_FREE_GB:-5}
+HEALTH_WARN_S=${HEALTH_WARN_S:-86400}
+HEALTH_CRIT_S=${HEALTH_CRIT_S:-172800}
+HEALTH=$STATE/health.json
+TS=$(date +%Y%m%d-%H%M%S)
+DAY=$(date +%Y%m%d)
+
+mkdir -p "$ROOT"/{increments,git-snapshots,daily,verify} "$STATE" "$QUEUE"
+chmod 700 "$ROOT" "$STATE" 2>/dev/null
+export PATH="$PREFIX/bin:$PATH"
+
+log(){ echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG"; }
+say(){ echo "$*"; log "$*"; }
+die(){ say "FAIL: $*"; exit 1; }
+
+ALERTS=$STATE/alerts.log
+
+# external minimal-content heartbeat/alert via ntfy (free, no account).
+# Message text must never contain secrets, paths, or credentials.
+remote_notify(){
+  [ -z "$NTFY_TOPIC" ] && return 0
+  curl -s -m 10 -X POST "https://ntfy.sh/$NTFY_TOPIC" \
+    -H "Title: LiTT backup" -d "$1" >/dev/null 2>&1 || true
+}
+
+# termux-notification when available; every alert is also persisted to state
+notify(){
+  log "ALERT: $1"
+  echo "$(date -Iseconds) $1" >> "$ALERTS"
+  remote_notify "ALERT $1"
+  command -v termux-notification >/dev/null 2>&1 && \
+    termux-notification --id litt-backup --title "LiTT backup" \
+      --content "$1" --priority high >/dev/null 2>&1 || true
+}
+
+# fire at most once per 6h per key
+alert_once(){
+  local f=$STATE/alert-$1 now prev
+  now=$(date +%s); prev=$(cat "$f" 2>/dev/null || echo 0)
+  [ $(( now - ${prev:-0} )) -lt 21600 ] && return 0
+  echo "$now" > "$f"; notify "$2"
+}
+
+with_lock(){
+  exec 9>"$LOCK"
+  flock -n 9 || { say "SKIP: another backup job holds the lock"; exit 75; }
+  "$@"
+}
+
+guard(){
+  local tier=$1
+  local avail
+  avail=$(df -Pk "$ROOT" | awk 'END{print int($4/1048576)}')
+  [ "${avail:-0}" -lt "$MIN_FREE_GB" ] && die "low disk: ${avail}G free (< ${MIN_FREE_GB}G)"
+  # battery: only gate heavy tiers when a readable battery source says discharging-low
+  if [ "$tier" != incremental ]; then
+    for b in /sys/class/power_supply/battery /sys/class/power_supply/Battery; do
+      [ -r "$b/capacity" ] || continue
+      cap=$(cat "$b/capacity"); st=$(cat "$b/status" 2>/dev/null)
+      [ "$cap" -lt 15 ] && [ "$st" = "Discharging" ] && die "battery ${cap}% discharging — heavy tier paused"
+    done
+  fi
+}
+
+worktrees(){ git -C "$CANON" worktree list --porcelain | awk '/^worktree /{print $2}'; }
+
+# porcelain file list incl. whitelisted ignored files (.env*, *.local) minus heavy dirs
+dirty_files(){
+  local wt=$1
+  git -C "$wt" -c status.showUntrackedFiles=all status --porcelain -z --ignored=matching 2>/dev/null |
+  python3 -c "
+import sys
+d=sys.stdin.buffer.read().split(b'\0')
+out=[]; i=0
+while i<len(d):
+    e=d[i]
+    if not e: i+=1; continue
+    code=e[:2]; fn=e[3:]
+    if code[:1] in (b'R',b'C'): i+=1
+    i+=1
+    s=fn.decode('utf-8','replace')
+    if code==b'!!':
+        import re
+        if not re.search(r'\.env|\.local$|secrets?\.|\.key$|\.pem$',s): continue
+    if re := __import__('re'):
+        if re.search(r'node_modules/|\.next/|/dist/|/build/|coverage/|\.turbo/|__pycache__|\.tsbuildinfo$|\.ollama/models',s): continue
+    out.append(s)
+sys.stdout.write('\0'.join(out))
+"
+}
+
+stash_set(){ git -C "$CANON" rev-parse $(git -C "$CANON" stash list | sed 's/^\(stash@{[0-9]*}\).*/\1/' | tr '\n' ' ') 2>/dev/null; }
+unpushed(){ git -C "$CANON" rev-list --branches --not --remotes 2>/dev/null | sort; }
+
+# reflog syntax can't be bundled — pin each stash to refs/heads/backup/stash-N
+# (the backup/stash-* branch convention) and emit full ref paths as bundle args
+stash_refs(){
+  local i=0
+  while git -C "$CANON" rev-parse --verify -q "stash@{$i}" >/dev/null 2>&1; do
+    git -C "$CANON" update-ref "refs/heads/backup/stash-$(printf %02d $i)" "stash@{$i}"
+    printf 'refs/heads/backup/stash-%02d ' $i
+    i=$((i+1))
+  done
+}
+
+mk_tar(){ # wt files -> tar.gz at $2
+  local wt=$1 out=$2
+  dirty_files "$wt" | python3 -c "
+import sys,tarfile,os
+files=[f for f in sys.stdin.buffer.read().split(b'\0') if f]
+if not files: sys.exit(0)
+with tarfile.open('$out','w:gz') as t:
+    for f in files:
+        p=os.path.join('$wt',f.decode('utf-8','replace'))
+        if os.path.exists(p): t.add(p,arcname=f.decode('utf-8','replace'))
+"
+}
+
+run_incremental(){
+  guard incremental
+  local dst=$ROOT/increments/$TS; mkdir -p "$dst"; chmod 700 "$dst"
+  local n=0 h newshas=""
+  while IFS= read -r wt; do
+    [ -d "$wt" ] || continue
+    local name=$(basename "$wt") hf=$STATE/hashes-$(echo "$wt"|md5sum|cut -c1-8).tsv
+    # hash current dirty set; tar only changed-vs-last
+    local cf=$STATE/changed.$$.$n
+    dirty_files "$wt" | python3 -c "
+import sys,hashlib,os
+old={}
+try:
+    for l in open('$hf'): p,h=l.rstrip('\n').split('\t'); old[p]=h
+except FileNotFoundError: pass
+out=[]; new={}
+for f in sys.stdin.buffer.read().split(b'\0'):
+    if not f: continue
+    s=f.decode('utf-8','replace'); p=os.path.join('$wt',s)
+    if not os.path.isfile(p): continue
+    h=hashlib.sha256(open(p,'rb').read()).hexdigest()
+    new[s]=h
+    if old.get(s)!=h: out.append(s)
+open('$hf','w').write(''.join(f'{p}\t{h}\n' for p,h in new.items()))
+open('$cf','wb').write(b'\0'.join(x.encode() for x in out))
+"
+    [ -s "$cf" ] || { rm -f "$cf"; continue; }
+    python3 -c "
+import sys,tarfile,os
+with tarfile.open('$dst/${name}.tar.gz','w:gz') as t:
+    for f in open('$cf','rb').read().split(b'\0'):
+        if not f: continue
+        p=os.path.join('$wt',f.decode('utf-8','replace'))
+        if os.path.exists(p): t.add(p,arcname=f.decode('utf-8','replace'))
+"
+    rm -f "$cf"
+    n=$((n+1))
+  done < <(worktrees)
+  # new unpushed commits / new stash tips -> small incremental bundle
+  local cur; cur=$( (unpushed; stash_set) | sort | sha256sum | cut -d' ' -f1)
+  local last; last=$(cat $STATE/unpushed-hash 2>/dev/null)
+  if [ "$cur" != "$last" ]; then
+    git -C "$CANON" bundle create "$dst/git-inc.bundle" --branches --not --remotes >/dev/null 2>&1
+    git -C "$CANON" bundle create "$dst/stash-inc.bundle" $(stash_refs) --not --remotes >/dev/null 2>&1
+    echo "$cur" > $STATE/unpushed-hash
+  fi
+  if [ -z "$(ls -A "$dst" 2>/dev/null)" ]; then rmdir "$dst"; else
+    echo "$n worktrees" > "$dst/INFO"; echo "$(date -Iseconds)" >> "$dst/INFO"
+  fi
+  echo "$(date +%s)" > $STATE/last_incremental; echo 0 > $STATE/fail_incremental
+  say "incremental: $n worktrees captured -> ${dst#$ROOT/}"
+}
+
+run_gitsnap(){
+  guard gitsnap
+  local dst=$ROOT/git-snapshots/$TS; mkdir -p "$dst"; chmod 700 "$dst"
+  git -C "$CANON" bundle create "$dst/unpushed-branches.bundle" --branches --not --remotes 2>/dev/null
+  local ss; ss=$(stash_set | sha256sum | cut -d' ' -f1)
+  if [ "$ss" != "$(cat $STATE/stash-hash 2>/dev/null)" ]; then
+    git -C "$CANON" bundle create "$dst/stashes.bundle" $(stash_refs) --not --remotes >/dev/null 2>&1
+    echo "$ss" > $STATE/stash-hash
+  fi
+  while IFS= read -r wt; do
+    [ -d "$wt" ] || continue
+    mk_tar "$wt" "$dst/$(basename "$wt").tar.gz"
+  done < <(worktrees)
+  git -C "$CANON" stash list > "$dst/stash-list.txt"
+  (cd "$dst" && sha256sum * > CHECKSUMS.sha256 2>/dev/null)
+  echo "$(date +%s)" > $STATE/last_gitsnap
+  say "gitsnap: -> ${dst#$ROOT/}"
+}
+
+config_tar(){
+  local out=$1; shift
+  tar -czf "$out" --ignore-failed-read -C "$TH" \
+    --exclude='.ollama/models' --exclude='.ollama/history' --exclude='cache' \
+    .litt .config/litt .config/devin .config/gh .litt-env.sh .litt-functions .litt-install-path.sh \
+    .litt-startup.sh .bashrc .profile .agents .ssh/litt_pc .ssh/litt_pc.pub .ssh/config .ssh/known_hosts \
+    private-agent/tune private-agent/*.env private-agent/*.py private-agent/*.md \
+    bin .termux/termux.properties .termux/boot \
+    litt-backup/config.env litt-backup/docs litt-backup/KEEP-THIS-KEY.txt \
+    litt-backup/litt-dr-kit-*.enc 2>/dev/null
+  mkdir -p "$(dirname "$out")/modelfiles"
+  for m in $(curl -s http://127.0.0.1:11434/api/tags 2>/dev/null | python3 -c "import json,sys;[print(m['name']) for m in json.load(sys.stdin)['models']]" 2>/dev/null); do
+    curl -s http://127.0.0.1:11434/api/show -d "{\"name\":\"$m\"}" | python3 -c "import json,sys;print(json.load(sys.stdin).get('modelfile',''))" > "$(dirname "$out")/modelfiles/$(echo "$m"|tr '/:' '__').modelfile" 2>/dev/null
+  done
+  tar -czf "$(dirname "$out")/modelfiles.tar.gz" -C "$(dirname "$out")" modelfiles 2>/dev/null; rm -rf "$(dirname "$out")/modelfiles"
+}
+
+run_daily(){
+  guard daily
+  local dst=$ROOT/daily/$DAY; mkdir -p "$dst"/{bundles,worktrees,configs}; chmod 700 "$dst"
+  git -C "$CANON" bundle create "$dst/bundles/all-refs.bundle" --all 2>/dev/null
+  git -C "$CANON" bundle create "$dst/bundles/stashes.bundle" $(stash_refs) --not --remotes >/dev/null 2>&1
+  git -C "$CANON" bundle create "$dst/bundles/unpushed.bundle" --branches --not --remotes 2>/dev/null
+  while IFS= read -r wt; do
+    [ -d "$wt" ] || continue
+    mk_tar "$wt" "$dst/worktrees/$(basename "$wt").tar.gz"
+  done < <(worktrees)
+  git -C "$CANON" stash list > "$dst/stash-list.txt"
+  git -C "$CANON" worktree list > "$dst/worktree-list.txt"
+  git -C "$CANON" for-each-ref --format='%(refname) %(objectname)' > "$dst/all-refs.txt"
+  config_tar "$dst/configs/config.tar.gz"
+  {
+    echo "# LiTT daily backup $DAY"; echo "created: $(date -Iseconds)"
+    echo "canon: $CANON"; echo "worktrees: $(worktrees|wc -l)"; echo "stashes: $(git -C "$CANON" stash list|wc -l)"
+    echo "unpushed commits: $(unpushed|wc -l)"; echo "secrets: restricted dir 0700; .env captured inside worktree archives — NEVER push"
+  } > "$dst/MANIFEST.md"
+  (cd "$dst" && find . -type f ! -name CHECKSUMS.sha256 -exec sha256sum {} + > CHECKSUMS.sha256)
+  echo "$(date +%s)" > $STATE/last_daily; echo 0 > $STATE/fail_daily
+  say "daily: -> ${dst#$ROOT/}"
+  enqueue "$DAY"
+}
+
+enqueue(){ # queue snapshot for off-device push
+  echo "{\"id\":\"$1\",\"path\":\"$ROOT/daily/$1\",\"queued\":\"$(date -Iseconds)\",\"attempts\":0,\"next\":0}" > "$QUEUE/$1.json"
+  say "queued for off-device: $1"
+}
+
+pc_ok(){ timeout 12 ssh -o BatchMode=yes -o ConnectTimeout=8 -i "$PC_KEY" -p "$PC_PORT" "$PC_TARGET" "echo ok" 2>/dev/null | grep -q ok; }
+
+push_pc(){
+  local id=$1 src=$2 rc=0
+  pc_ok || { log "PC unreachable — $id stays queued"; health_write last_error "pc unreachable"; return 1; }
+  ssh -i "$PC_KEY" -p "$PC_PORT" "$PC_TARGET" "powershell -Command \"New-Item -ItemType Directory -Force '$PC_DIR/daily/$id' | Out-Null\"" >/dev/null 2>&1
+  (cd "$src" && tar -cf - .) | ssh -i "$PC_KEY" -p "$PC_PORT" "$PC_TARGET" \
+    "powershell -Command \"& { \$in=[Console]::OpenStandardInput(); Set-Location '$PC_DIR/daily/$id'; tar -xf - }\" " >/dev/null 2>&1 \
+    || scp -r -i "$PC_KEY" -P "$PC_PORT" "$src" "$PC_TARGET:$PC_DIR/daily/" >/dev/null 2>&1
+  # integrity: compare each sha256 against PC certutil (Get-FileHash absent on this host)
+  local fail=0
+  while read -r sum file; do
+    remote=$(ssh -n -i "$PC_KEY" -p "$PC_PORT" "$PC_TARGET" \
+      "certutil -hashfile \"$PC_DIR/daily/$id/${file#./}\" SHA256" 2>/dev/null | sed -n '2p' | tr -d ' \r')
+    [ "$remote" != "$sum" ] && { log "PC checksum mismatch $file (remote=$remote)"; fail=1; break; }
+  done < "$src/CHECKSUMS.sha256"
+  if [ $fail -eq 0 ]; then
+    echo "$(date -Iseconds)" > $STATE/last_pc_sync; echo 1 > "$STATE/pc-ok-$id"
+    health_write last_pc_verified "$(date -u -Iseconds)" snapshot_id "$id"
+    say "pc-sync: $id verified on LITREECEO"; pc_prune; return 0
+  fi
+  health_write last_error "pc checksum mismatch $id"
+  return 1
+}
+
+# PC retention: keep PC_KEEP_DAILY newest daily dirs (weekly handled by name tag)
+pc_prune(){
+  [ "$(cat $STATE/verify_ok 2>/dev/null)" = "1" ] || return 0
+  ssh -i "$PC_KEY" -p "$PC_PORT" "$PC_TARGET" \
+    "powershell -Command \"\$d=Get-ChildItem -Directory '$PC_DIR/daily' | Sort-Object Name -Descending | Select-Object -Skip $PC_KEEP_DAILY; \$d | Remove-Item -Recurse -Force\"" >/dev/null 2>&1
+}
+
+# Cloud layer: everything goes through an rclone `crypt` remote so contents AND
+# names are encrypted on-device before transfer. The crypt password is generated
+# once, kept 0600 at $CLOUD_PASS (outside snapshot dirs, never uploaded) and
+# escrowed to the PC layer for disaster recovery.
+cloud_ready(){
+  rclone listremotes 2>/dev/null | grep -q "^$CLOUD_CRYPT:" && return 0
+  [ -z "$CLOUD_REMOTE" ] && return 1
+  rclone listremotes 2>/dev/null | grep -q "^${CLOUD_REMOTE}:" \
+    || { log "rclone remote $CLOUD_REMOTE missing — run 'rclone config'"; return 1; }
+  [ -f "$CLOUD_PASS" ] || { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$CLOUD_PASS"; chmod 600 "$CLOUD_PASS"; }
+  local obsc; obsc=$(rclone obscure "$(cat "$CLOUD_PASS")" 2>/dev/null) || return 1
+  rclone config create "$CLOUD_CRYPT" crypt \
+    remote "$CLOUD_REMOTE:$CLOUD_PATH" \
+    password "$obsc" filename_encryption standard directory_name_encryption true >/dev/null 2>&1 \
+    || { log "failed to create crypt remote $CLOUD_CRYPT"; return 1; }
+  chmod 600 "$TH/.config/rclone/rclone.conf" 2>/dev/null
+  log "created encrypted remote $CLOUD_CRYPT -> $CLOUD_REMOTE:$CLOUD_PATH"
+  pc_ok && scp -q -i "$PC_KEY" -P "$PC_PORT" "$CLOUD_PASS" "$PC_TARGET:$PC_DIR/cloud.pass" >/dev/null 2>&1 \
+    && log "crypt password escrowed to PC ($PC_DIR/cloud.pass)"
+  return 0
+}
+
+push_cloud(){
+  local id=$1 src=$2 err=$STATE/rclone-last.err
+  [ -z "$CLOUD_REMOTE" ] && { log "no CLOUD_REMOTE configured — cloud layer pending"; return 1; }
+  command -v rclone >/dev/null 2>&1 || { log "rclone not installed — cloud layer pending"; return 1; }
+  cloud_ready || return 1
+  if ! rclone copy "$src" "$CLOUD_CRYPT:/$id" --transfers 2 --low-level-retries 3 --retries 3 >"$err.out" 2>"$err"; then
+    if grep -qiE "403|401|AccessDenied|InvalidAccessKey|SignatureDoesNotMatch|not entitled|ExpiredToken" "$err"; then
+      log "cloud AUTH failure — B2 credentials rejected"
+      alert_once cloud-auth "cloud upload failed: B2 auth denied — check rclone/B2 credentials"
+      health_write last_error "cloud auth denied"
+    else
+      log "cloud upload failed for $id: $(tail -1 "$err" | cut -c1-120)"
+      health_write last_error "cloud upload failed $id"
+    fi
+    return 1
+  fi
+  # crypt remotes carry no checksums — verify by full byte-for-byte content compare
+  if ! rclone check --download "$src" "$CLOUD_CRYPT:/$id" >"$err.out" 2>"$err"; then
+    log "cloud content verify failed for $id"
+    alert_once cloud-verify "cloud content verify FAILED for $id — possible corruption"
+    health_write last_error "cloud verify failed $id" verify_result FAIL
+    return 1
+  fi
+  echo "$(date -Iseconds)" > $STATE/last_cloud_sync; echo 1 > "$STATE/cloud-ok-$id"
+  health_write last_cloud_verified "$(date -u -Iseconds)" snapshot_id "$id" \
+    cloud_size_bytes "$(du -sb "$src" 2>/dev/null | cut -f1)"
+  remote_notify "ok cloud-sync $id verified"
+  say "cloud-sync: $id encrypted + content-verified"
+  return 0
+}
+
+qget(){ python3 -c "import json;print(json.load(open('$1')).get('$2',''))" 2>/dev/null; }
+
+health_write(){ # health_write key value [key value ...] — merges into health.json
+  python3 - "$HEALTH" "$@" <<'PY'
+import json,sys,datetime
+p=sys.argv[1]; kv=sys.argv[2:]
+try: d=json.load(open(p))
+except Exception: d={}
+for i in range(0,len(kv)-1,2): d[kv[i]]=kv[i+1]
+d['device']='phone'
+d['updated_utc']=datetime.datetime.now(datetime.timezone.utc).isoformat()
+json.dump(d,open(p,'w'))
+PY
+}
+
+qretry(){ # update attempts/next in a queue json
+  python3 - "$1" "$2" "$3" <<'PY'
+import json,sys,datetime
+p,a,n=sys.argv[1],sys.argv[2],int(sys.argv[3])
+d=json.load(open(p)); d['attempts']=int(a); d['next']=n
+d['last_attempt']=datetime.datetime.now().astimezone().isoformat()
+json.dump(d,open(p,'w'))
+PY
+}
+
+flush_queue(){
+  for q in "$QUEUE"/*.json; do
+    [ -f "$q" ] || continue
+    local id src att next now rc=0
+    id=$(qget "$q" id); src=$(qget "$q" path)
+    att=$(qget "$q" attempts); att=${att:-0}
+    next=$(qget "$q" next); next=${next:-0}
+    now=$(date +%s)
+    [ "$next" -gt "$now" ] 2>/dev/null && continue          # exponential backoff window
+    [ -d "$src" ] || { rm -f "$q" "$STATE/pc-ok-$id" "$STATE/cloud-ok-$id"; continue; }
+    # staged retry: PC once verified is not re-pushed; cloud retries independently
+    [ "$(cat $STATE/pc-ok-$id 2>/dev/null)" = 1 ] || { push_pc "$id" "$src" || rc=1; }
+    if [ $rc -eq 0 ] && [ -n "$CLOUD_REMOTE" ]; then
+      [ "$(cat $STATE/cloud-ok-$id 2>/dev/null)" = 1 ] || { push_cloud "$id" "$src" || rc=1; }
+    fi
+    [ $rc -eq 0 ] && { rm -f "$q"; continue; }
+    att=$((att+1))
+    if [ "$att" -ge "$MAX_QUEUE_ATTEMPTS" ]; then
+      mv -f "$q" "$q.dead"
+      log "queue: $id dead-lettered after $att attempts"
+      alert_once "dead-$id" "backup $id failed $att off-device attempts — inspect 'litt-backup queue'"
+      health_write last_error "dead-lettered $id"
+      continue
+    fi
+    local delay=$(( RETRY_BASE_S << (att-1) )); [ $delay -gt $RETRY_CAP_S ] && delay=$RETRY_CAP_S
+    qretry "$q" "$att" "$((now+delay))"
+    log "queue: $id attempt $att failed — retry in ${delay}s"
+  done
+}
+
+run_verify(){
+  # Self-throttle: callers (sched tick, catchup) may invoke verify again
+  # immediately after a failure because last_verify only advances on PASS.
+  # Without this a broken snapshot triggers a ~60s retry loop, and every
+  # attempt used to leave a full clone behind — filled the disk (2026-11-08).
+  local va=$STATE/verify-attempt now prev
+  now=$(date +%s); prev=$(cat "$va" 2>/dev/null || echo 0)
+  if [ $(( now - prev )) -lt 3600 ]; then
+    log "verify: throttled — last attempt $(( now - prev ))s ago"; return 0
+  fi
+  echo "$now" > "$va"
+  local snap=${1:-$(ls -1d "$ROOT"/daily/*/ 2>/dev/null | tail -1 | xargs basename 2>/dev/null)}
+  [ -n "$snap" ] || die "no daily snapshot to verify"
+  local dst=$ROOT/verify/$TS; mkdir -p "$dst"; chmod 700 "$dst"
+  trap 'rm -rf "$dst/clone"' EXIT   # a failed/aborted verify must never leak a clone
+  local b=$ROOT/daily/$snap/bundles/all-refs.bundle ok=1
+  git -C "$CANON" bundle verify "$b" >/dev/null 2>&1 || { say "verify: bundle corrupt $snap"; ok=0; }
+  git clone -q "$b" "$dst/clone" 2>/dev/null || { say "verify: clone failed"; ok=0; }
+  (cd "$ROOT/daily/$snap" && sha256sum -c CHECKSUMS.sha256 >/dev/null 2>&1) || { say "verify: checksum mismatch"; ok=0; }
+  for t in "$ROOT/daily/$snap"/worktrees/*.tar.gz; do
+    [ -f "$t" ] || continue; tar -tzf "$t" >/dev/null 2>&1 || { say "verify: bad tar $t"; ok=0; }
+  done
+  [ $ok -eq 1 ] || { health_write verify_result FAIL last_error "verify failed $snap"; die "verify FAILED for $snap"; }
+  rm -rf "$dst/clone"; trap - EXIT   # disarm: trap exists only to cover failure/abort
+  echo "$(date -Iseconds) $snap" > $STATE/last_verify; echo 1 > $STATE/verify_ok
+  health_write verify_result PASS last_verified "$(date -u -Iseconds)" snapshot_id "$snap" last_error ""
+  say "verify: $snap PASS"
+}
+
+prune(){
+  [ "$(cat $STATE/verify_ok 2>/dev/null)" = "1" ] || { log "retention skipped — no passing verify yet"; return; }
+  ls -1d "$ROOT"/daily/*/ 2>/dev/null | sort -r | tail -n +$((KEEP_DAILY+1)) | while read -r d; do
+    local id; id=$(basename "$d")
+    # never delete a snapshot that has no verified off-device copy
+    if [ -f "$QUEUE/$id.json" ]; then log "retention: kept $id (not yet off-device)"; continue; fi
+    rm -rf "$d" "$STATE/pc-ok-$id" "$STATE/cloud-ok-$id"; done
+  ls -1d "$ROOT"/git-snapshots/*/ 2>/dev/null | sort -r | tail -n +$((KEEP_SNAP+1)) | xargs -r rm -rf
+  ls -1d "$ROOT"/increments/*/ 2>/dev/null | sort -r | tail -n +$((KEEP_INCR+1)) | xargs -r rm -rf
+}
+
+do_restore(){
+  local snap=$1 dest=$2
+  [ -d "$ROOT/daily/$snap" ] || die "snapshot $snap not found"
+  case "$dest" in
+    "$CANON"|"$CANON/"*|"$TH"/litt-worktrees/*|/root/litt-worktrees/*)
+      die "refusing to restore into live dev path — use a separate dir";;
+  esac
+  mkdir -p "$dest" || die "cannot create $dest"
+  [ "$(ls -A "$dest")" ] && [ "${3:-}" != "--yes" ] && \
+    die "$dest not empty — pass --yes to confirm"
+  git clone -q "$ROOT/daily/$snap/bundles/all-refs.bundle" "$dest/litt-canonical" || die "clone failed"
+  mkdir -p "$dest/worktrees"
+  for t in "$ROOT/daily/$snap"/worktrees/*.tar.gz; do
+    [ -f "$t" ] || continue
+    local n=$(basename "$t" .tar.gz); mkdir -p "$dest/worktrees/$n"; tar -xzf "$t" -C "$dest/worktrees/$n"
+  done
+  tar -tzf "$ROOT/daily/$snap/configs/config.tar.gz" >/dev/null 2>&1 && \
+    { mkdir -p "$dest/configs"; tar -xzf "$ROOT/daily/$snap/configs/config.tar.gz" -C "$dest/configs"; }
+  say "restored $snap -> $dest (canonical clone + worktree file sets + configs)"
+}
+
+fmt_marker(){
+  local f=$STATE/$1 v; v=$(cat "$f" 2>/dev/null)
+  [ -z "$v" ] && { echo never; return; }
+  case "$v" in *[!0-9]*) echo "$v";; *) date -d "@$v" '+%F %T' 2>/dev/null || echo "$v";; esac
+}
+
+status(){
+  local inc gs dy vf pcs="" cls="" pend=0
+  inc=$(fmt_marker last_incremental); gs=$(fmt_marker last_gitsnap)
+  dy=$(fmt_marker last_daily); vf=$(fmt_marker last_verify)
+  pcs=$(cat $STATE/last_pc_sync 2>/dev/null||echo "never"); cls=$(cat $STATE/last_cloud_sync 2>/dev/null||echo "not configured")
+  pend=$(ls "$QUEUE"/*.json 2>/dev/null|wc -l)
+  echo "LiTT backup status ($(date '+%F %T'))"
+  echo "  last incremental : $inc"
+  echo "  last git-snap    : $gs"
+  echo "  last daily       : $dy"
+  echo "  last verified    : $vf"
+  echo "  pc sync          : $pcs  ($(pc_ok && echo reachable || echo unreachable))"
+  echo "  cloud sync       : $cls"
+  local crypt="none"
+  command -v rclone >/dev/null 2>&1 && rclone listremotes 2>/dev/null | grep -q "^$CLOUD_CRYPT:" && crypt="$CLOUD_CRYPT (encrypted)"
+  echo "  cloud remote     : ${CLOUD_REMOTE:-not configured} -> $crypt"
+  echo "  phone storage    : $(du -sh "$ROOT" 2>/dev/null|cut -f1) used, $(df -h "$ROOT"|awk 'NR==2{print $4}') free"
+  echo "  pending queue    : $pend"
+  [ -f "$HEALTH" ] && echo "  health           : $(python3 -c 'import json;d=json.load(open("'"$HEALTH"'"));print(d.get("state","?"),"—",d.get("state_reason",""))' 2>/dev/null)"
+  [ -f "$ALERTS" ] && { echo "  recent alerts    :"; tail -3 "$ALERTS" | sed 's/^/    /'; }
+  [ "$(cat $STATE/verify_ok 2>/dev/null)" = "1" ] || echo "  ALERT: no verified backup yet — retention disabled until first PASS"
+  [ "$pend" -gt 2 ] && echo "  ALERT: $pend snapshots pending off-device transfer"
+  local days_old=999
+  [ -f $STATE/last_pc_sync ] && days_old=$(( ($(date +%s)-$(date -d "$(cat $STATE/last_pc_sync)" +%s 2>/dev/null||echo 0))/86400 ))
+  [ "$days_old" -gt 1 ] && [ "$(cat $STATE/last_pc_sync 2>/dev/null||echo x)" != "x" ] && echo "  ALERT: no verified off-device backup in >24h"
+  [ "$(cat $STATE/last_pc_sync 2>/dev/null||echo x)" = "x" ] && echo "  ALERT: no off-device backup ever completed"
+}
+
+check_alerts(){
+  local now last pend qfile qts
+  now=$(date +%s)
+  last=$(cat $STATE/last_daily 2>/dev/null || echo 0)
+  [ $(( now - ${last:-0} )) -gt 108000 ] && \
+    alert_once overdue-daily "no daily snapshot in >30h — run 'litt-backup status'"
+  pend=$(ls "$QUEUE"/*.json 2>/dev/null | wc -l)
+  if [ "$pend" -gt 0 ]; then
+    qfile=$(ls -t "$QUEUE"/*.json 2>/dev/null | tail -1)
+    qts=$(qget "$qfile" queued); qts=$(date -d "$qts" +%s 2>/dev/null || echo 0)
+    [ $(( now - ${qts:-0} )) -gt 21600 ] && \
+      alert_once queue-stuck "$pend snapshot(s) pending off-device transfer >6h"
+  fi
+  [ "$(cat $STATE/verify_ok 2>/dev/null)" = "1" ] || \
+    alert_once never-verified "no verified backup yet — run 'litt-backup verify'"
+  # storage approaching limit (warn before the hard MIN_FREE_GB gate trips)
+  local avail
+  avail=$(df -Pk "$ROOT" | awk 'END{print int($4/1048576)}')
+  [ "${avail:-99}" -lt "$WARN_FREE_GB" ] && \
+    alert_once low-storage "backup storage low: ${avail}G free (warn ${WARN_FREE_GB}G, hard gate ${MIN_FREE_GB}G)"
+}
+
+# ---- health record --------------------------------------------------------
+# Persistent device-independent status (UTC ISO timestamps). State rules:
+#   CRITICAL integrity verification failed | no verified backup in HEALTH_CRIT_S
+#   WARNING  no verified backup in HEALTH_WARN_S
+#   UNKNOWN  no marker data at all
+_mepoch(){ # marker file -> epoch (handles bare epoch or "ISO ..." first field)
+  local v; v=$(head -1 "$STATE/$1" 2>/dev/null | awk '{print $1}')
+  [ -z "$v" ] && { echo 0; return; }
+  case "$v" in *[!0-9]*) date -d "$v" +%s 2>/dev/null || echo 0;; *) echo "$v";; esac
+}
+
+health(){
+  local now inc gs dy vf pcs cls vok any=0
+  now=$(date +%s)
+  inc=$(_mepoch last_incremental); gs=$(_mepoch last_gitsnap); dy=$(_mepoch last_daily)
+  vf=$(_mepoch last_verify); pcs=$(_mepoch last_pc_sync); cls=$(_mepoch last_cloud_sync)
+  vok=$(cat $STATE/verify_ok 2>/dev/null)
+  local latest=$(( inc > gs ? (inc > dy ? inc : dy) : (gs > dy ? gs : dy) ))
+  local verified=$vf
+  [ "$cls" -gt "$verified" ] && verified=$cls
+  [ "$pcs" -gt "$verified" ] && verified=$pcs
+  local state=UNKNOWN why="no backup markers"
+  [ "$latest" -gt 0 ] || [ "$verified" -gt 0 ] && any=1
+  if [ $any -eq 1 ]; then
+    if [ "$vok" != "1" ] && [ "$vf" -eq 0 ]; then state=UNKNOWN; why="no completed verification"
+    elif [ $(( now - verified )) -gt "$HEALTH_CRIT_S" ]; then state=CRITICAL; why="no verified backup in >48h"
+    elif [ $(( now - verified )) -gt "$HEALTH_WARN_S" ]; then state=WARNING; why="no verified backup in >24h"
+    else state=HEALTHY; why="verified $(( (now-verified)/60 ))m ago"; fi
+  fi
+  [ "$(cat $HEALTH 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("verify_result",""))' 2>/dev/null)" = "FAIL" ] && { state=CRITICAL; why="integrity verification FAILED"; }
+  # next scheduled tier (earliest due epoch among tiers)
+  local nxt=$(( inc+1740 )); [ $(( gs+21600 )) -lt $nxt ] && nxt=$(( gs+21600 ))
+  [ $(( dy+79200 )) -lt $nxt ] && nxt=$(( dy+79200 ))
+  local pend; pend=$(ls "$QUEUE"/*.json 2>/dev/null | wc -l)
+  _hl=$(python3 -c 'import json;print(json.load(open("'"$HEALTH"'")).get("state",""))' 2>/dev/null)
+  python3 - "$HEALTH" "$state" "$why" "$now" "$latest" "$verified" "$cls" "$nxt" "$pend" <<'PY'
+import json,sys,datetime
+p,state,why,now,latest,verified,cls,nxt,pend=sys.argv[1],sys.argv[2],sys.argv[3],*map(int,sys.argv[4:])
+try: d=json.load(open(p))
+except Exception: d={}
+def iso(e): return datetime.datetime.fromtimestamp(e,datetime.timezone.utc).isoformat() if e>0 else None
+prev=d.get('state')
+d.update({
+ 'device':'phone','state':state,'state_reason':why,
+ 'last_attempted_utc':iso(latest),'last_verified_utc':iso(verified),
+ 'last_cloud_verified_utc':iso(cls),'next_scheduled_utc':iso(nxt),
+ 'pending_queue':pend,'updated_utc':datetime.datetime.now(datetime.timezone.utc).isoformat()})
+json.dump(d,open(p,'w'))
+if prev!=state: print(f"{prev or 'NONE'} -> {state} — {why}")  # log transitions only
+PY
+  _ho=$(cat "$HEALTH" 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("state",""))' 2>/dev/null)
+  [ "$_ho" != "$_hl" ] && { log "health: $_hl -> $_ho ($why)"; remote_notify "state $_ho: $why"; }
+  return 0
+}
+
+catchup(){ # run any tier whose interval elapsed (missed-schedule recovery)
+  local ran=0
+  for t in incremental:1740 gitsnap:21600 daily:79200; do
+    local tier=${t%%:*} iv=${t##*:}
+    local last; last=$(_mepoch "last_$tier")
+    if [ $(( $(date +%s) - last )) -ge "$iv" ]; then
+      say "catch-up: $tier overdue by $(( $(date +%s) - last - iv ))s"
+      "$0" run "$tier"; ran=1; break   # one tier per pass — serialized
+    fi
+  done
+  [ $ran -eq 0 ] && say "catch-up: all tiers current" || flush_queue
+}
+
+list_snaps(){
+  for tier in increments git-snapshots daily; do
+    echo "== $tier =="
+    ls -1d "$ROOT/$tier"/*/ 2>/dev/null | while read -r d; do
+      echo "  $(basename "$d")  $(du -sh "$d" 2>/dev/null|cut -f1)"
+    done | tail -10
+  done
+}
+
+cmd=${1:-status}; shift || true
+case $cmd in
+  run)
+    # subshell: a die inside the tier must not skip flush/retention or fail-counting
+    prev_fail=$(cat "$STATE/fail_$1" 2>/dev/null || echo 0)
+    health_write last_attempted "$(date -u -Iseconds)" last_tier "$1"
+    ( with_lock "run_$1" ); rc=$?
+    if [ $rc -eq 0 ]; then echo 0 > "$STATE/fail_$1"
+      [ "${prev_fail:-0}" -gt 0 ] && notify "$1 tier recovered after $prev_fail consecutive failure(s)"
+      health_write last_success "$(date -u -Iseconds)" last_error ""
+    elif [ $rc -ne 75 ]; then
+      n=$(( prev_fail + 1 ))
+      echo "$n" > "$STATE/fail_$1"
+      health_write last_error "$1 tier failed x$n"
+      alert_once "fail-$1" "$1 tier failed ($n consecutive) — $(tail -1 "$LOG" 2>/dev/null | cut -c1-100)"
+    fi
+    flush_queue; prune ;;
+  now)        ( with_lock run_incremental ); flush_queue ;;
+  daily)      ( with_lock run_daily ); flush_queue; prune ;;
+  gitsnap)    ( with_lock run_gitsnap ) ;;
+  verify)     with_lock run_verify "$@" ;;
+  restore)    do_restore "$@" ;;
+  sync)       flush_queue ;;
+  heartbeat)  remote_notify "ok heartbeat $(date -u '+%H:%MZ')" ;;
+  catchup)    catchup ;;
+  health)     health ;;
+  cloud-init) cloud_ready && say "cloud layer ready: $CLOUD_CRYPT -> $CLOUD_REMOTE:$CLOUD_PATH" ;;
+  check-alerts) check_alerts ;;
+  alerts)     [ -f "$ALERTS" ] && cat "$ALERTS" || echo "no alerts recorded" ;;
+  status)     status ;;
+  list)       list_snaps ;;
+  queue)      ls -l "$QUEUE" 2>/dev/null; echo "pending: $(ls "$QUEUE"/*.json 2>/dev/null|wc -l)" ;;
+  requeue)    n=0; for f in "$QUEUE"/*.dead; do
+                [ -e "$f" ] || continue
+                nf="${f%.dead}"
+                python3 - "$f" "$nf" <<'PY'
+import json,sys,datetime,os
+src,dst=sys.argv[1],sys.argv[2]
+try: d=json.load(open(src))
+except Exception: d={}
+d['attempts']=0; d['next']=0
+d['requeued']=datetime.datetime.now().astimezone().isoformat()
+json.dump(d,open(dst,'w'))
+os.remove(src)
+PY
+                n=$((n+1))
+              done
+              say "requeue: $n dead-lettered snapshot(s) returned to retry queue" ;;
+
+  *)          echo "usage: litt-backup {run <tier>|now|daily|gitsnap|status|list|verify|restore <id> <dest>|sync|catchup|health|cloud-init|queue|requeue|check-alerts|alerts}";;
+esac

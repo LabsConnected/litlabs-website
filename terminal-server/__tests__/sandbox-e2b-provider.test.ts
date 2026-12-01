@@ -53,6 +53,8 @@ class FakeE2bHandle implements E2bSandboxHandle {
   forceNotRunning = false;
   /** Test knob: readFileBytes never settles (deadline tests). */
   hangReads = false;
+  /** Test knob: runCommand never settles until the sandbox is killed. */
+  hangCommands = false;
   /** What getExpiry reports; null = cannot report. */
   expiryMs: number | null = null;
   timeoutExtensions: number[] = [];
@@ -134,6 +136,7 @@ class FakeE2bHandle implements E2bSandboxHandle {
     },
   ) {
     this.runCommandUsers.push(opts.user);
+    if (this.hangCommands) return new Promise<never>(() => {});
     const env = { ...this.createEnvs, ...(opts.envs ?? {}) };
     const printenv = command.match(/^printenv (\S+)$/);
     if (printenv) {
@@ -307,6 +310,25 @@ function makeProvider(client: FakeE2bClient): E2bSandboxProvider {
 }
 
 describe("E2bSandboxProvider — lifecycle", () => {
+  it("destroys a sandbox and rejects promptly when command execution is aborted", async () => {
+    const client = new FakeE2bClient();
+    const provider = makeProvider(client);
+    const instance = await provider.create({ workspaceId: "ws-abort", userId: "user-1", projectId: "proj-1" });
+    const handle = client.handles.get(instance.sandboxId)!;
+    handle.hangCommands = true;
+    const controller = new AbortController();
+
+    const pending = provider.execute(instance.sandboxId, {
+      command: "node long-running.js",
+      signal: controller.signal,
+    });
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(handle.killed).toBe(true);
+    await expect(provider.get(instance.sandboxId)).resolves.toBeNull();
+  });
+
   it("creates with limits, identity metadata, and allowlisted env; get echoes them", async () => {
     const client = new FakeE2bClient();
     const provider = makeProvider(client);
@@ -315,19 +337,19 @@ describe("E2bSandboxProvider — lifecycle", () => {
       workspaceId: "ws-1",
       userId: "user-1",
       projectId: "proj-1",
-      limits: { cpuVcpus: 2, memoryMB: 2048 },
+      limits: { cpuVcpus: 4, memoryMB: 8192 },
     });
 
     expect(instance.provider).toBe("e2b");
     expect(instance.state).toBe("running");
-    expect(instance.limits.cpuVcpus).toBe(2);
-    expect(instance.limits.memoryMB).toBe(2048);
+    expect(instance.limits.cpuVcpus).toBe(4);
+    expect(instance.limits.memoryMB).toBe(8192);
 
     expect(client.creates).toHaveLength(1);
     const createOpts = client.creates[0];
     expect(createOpts.template).toBe("litt-test-template");
-    expect(createOpts.cpuCount).toBe(2);
-    expect(createOpts.memoryMB).toBe(2048);
+    expect(createOpts.cpuCount).toBe(4);
+    expect(createOpts.memoryMB).toBe(8192);
     expect(createOpts.metadata).toEqual({
       littree_user_id: "user-1",
       littree_project_id: "proj-1",
@@ -340,8 +362,8 @@ describe("E2bSandboxProvider — lifecycle", () => {
     expect(JSON.stringify(createOpts)).not.toContain(API_KEY);
 
     const fetched = await provider.get(instance.sandboxId);
-    expect(fetched?.limits.cpuVcpus).toBe(2);
-    expect(fetched?.limits.memoryMB).toBe(2048);
+    expect(fetched?.limits.cpuVcpus).toBe(4);
+    expect(fetched?.limits.memoryMB).toBe(8192);
   });
 
   it("execute sees the final env with the real sandbox id, and maps exit codes", async () => {
@@ -615,7 +637,7 @@ describe("E2bSandboxProvider — egress policy", () => {
       workspaceId: "ws-2",
       userId: "user-2",
       projectId: "proj-2",
-      limits: { cpuVcpus: 2, memoryMB: 2048 },
+      limits: { cpuVcpus: 4, memoryMB: 8192 },
       env: { PROJECT_FLAG: "on" },
     });
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, Download, ExternalLink, Eye, KeyRound, Loader2, Monitor, MousePointer2, RefreshCw, RotateCcw, Smartphone, Square, Tablet, X } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, Eye, Globe, KeyRound, Loader2, Monitor, MousePointer2, RefreshCw, RotateCcw, Smartphone, Square, Tablet, X } from "lucide-react";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { formatSourceSummary, isRepoWorkspaceGated } from "@/lib/projects/project-source";
 import { HOST_EXECUTION_DISABLED_CODE, extractEmbeddedErrorCode } from "@/lib/host-execution-guard";
@@ -15,7 +15,7 @@ import {
   type BoardPanelStatus,
 } from "../stores/useBoardPanelStatusStore";
 import { StudioSecretsPanel } from "./StudioSecretsPanel";
-import StudioPublishControls from "./StudioPublishControls";
+import { STUDIO_EVENT_REQUEST_DEPLOY } from "@/lib/canvas/panel-actions";
 import { downloadProjectExport } from "../lib/export-project";
 
 /**
@@ -58,7 +58,7 @@ const DEVICE_DIMENSIONS: Record<DeviceMode, { w: number; h: number; label: strin
 
 /** Runtime status indicator color by state. */
 const STATUS_DOT_COLOR: Record<PreviewState, string> = {
-  loading: "#8b5cf6",
+  loading: "var(--color-accent)",
   starting: "#e3b341",
   restarting: "#e3b341",
   ready: "#48EE38",
@@ -81,7 +81,7 @@ const STATUS_DOT_COLOR: Record<PreviewState, string> = {
  * null means the stage cannot be distinguished — the panel then renders the
  * single honest "Preparing Static View…" state instead of inventing stages.
  */
-type StartPhase = "provision" | "devserver" | null;
+type StartPhase = "provision" | "install" | "build" | "devserver" | null;
 
 /**
  * Workspace content truth, as reported by /api/studio-projects/[id]/workspace-state.
@@ -98,16 +98,35 @@ type StartPhase = "provision" | "devserver" | null;
  */
 type WorkspaceTruth = "unknown" | "has_content" | "no_content";
 const START_STAGES = ["Provision", "Dev server"] as const;
+/** Production-build starts have two more real stages (health-fix):
+    the runtime's own [preview] log lines mark them, so the panel can
+    show Install and Build instead of sitting on "Dev server" through
+    a 30-minute install+build. */
+const PROD_START_STAGES = ["Provision", "Install", "Build", "Server"] as const;
+const START_PHASE_ORDER: Record<string, number> = { provision: 0, install: 1, build: 2, devserver: 3 };
 /** A not_started preview with nothing in flight must fail visibly after this. */
 const STUCK_NOT_STARTED_MS = 20000;
 /** How long the preview URL gets to answer before "ready" is rejected. */
 const FRAME_PROBE_TIMEOUT_MS = 20000;
 
-function deriveStartPhase(state: PreviewState, workspaceStatus: string | null, runtimeStatusRaw: string | null): StartPhase {
+function deriveStartPhase(state: PreviewState, workspaceStatus: string | null, runtimeStatusRaw: string | null, payload?: PreviewPayload | null): StartPhase {
   if (state !== "starting" && state !== "restarting") return null;
   // A restart re-starts the dev server; provisioning is not repeated.
   if (state === "restarting") return "devserver";
   if (workspaceStatus === "preparing" || workspaceStatus === "provisioning") return "provision";
+  if (payload?.serveMode === "production-build" && workspaceStatus === "ready" && runtimeStatusRaw === "starting") {
+    // The latest phase signal in the runtime's own logs wins: scan
+    // from the end so a later stage supersedes an earlier one.
+    const logs = Array.isArray(payload.logs) ? (payload.logs as string[]) : [];
+    for (let i = logs.length - 1; i >= 0; i--) {
+      const line = logs[i];
+      if (typeof line !== "string") continue;
+      if (line.includes("in sandbox on port")) return "devserver";
+      if (line.includes("Building production bundle")) return "build";
+      if (line.includes("Installing dependencies")) return "install";
+    }
+    return "install";
+  }
   if (workspaceStatus === "ready" && runtimeStatusRaw === "starting") return "devserver";
   return null;
 }
@@ -120,6 +139,7 @@ interface PreviewPayload {
   framework?: unknown;
   developmentCommand?: unknown;
   packageManager?: unknown;
+  serveMode?: unknown;
   logs?: unknown;
   port?: unknown;
 }
@@ -364,6 +384,10 @@ export default function StudioPreviewPanel({
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [startPhase, setStartPhase] = useState<StartPhase>(null);
+  // Serve mode reported by the runtime's status payloads (health-fix):
+  // a production-build start gets the longer poll bound and the
+  // Install/Build stages; dev starts keep the existing behavior.
+  const [serveMode, setServeMode] = useState<"dev" | "production-build">("dev");
   // Content truth gates auto-start. Starts as "unknown" (blocking) so the
   // very first render can never auto-start on an unresolved truth.
   const [workspaceTruth, setWorkspaceTruth] = useState<WorkspaceTruth>("unknown");
@@ -373,6 +397,12 @@ export default function StudioPreviewPanel({
   // until the lookup resolves — starter labeling waits for the truth
   // rather than guessing.
   const [workspaceContent, setWorkspaceContent] = useState<{ touched: boolean; starterContent: boolean } | null>(null);
+  // ACC-01 F3: bumped on every completed preview-status load. The
+  // workspace-state effect keys on it so the starter/content truth is
+  // refetched whenever the panel learns anything new about the runtime
+  // — a status transition dep alone can be collapsed by React batching
+  // when starting → ready land in the same tick.
+  const [statusTick, setStatusTick] = useState(0);
   // Project secrets editor (Clerk keys for the preview runtime). Toggled
   // from the toolbar; auto-opened from the auth-config error CTA.
   const [secretsOpen, setSecretsOpen] = useState(false);
@@ -411,6 +441,14 @@ export default function StudioPreviewPanel({
   // get a response applied).
   const statusInFlightRef = useRef(false);
   const MAX_START_POLL_ATTEMPTS = 420; // 420 × 3s ≈ 21 min — with the terminal's async accept (C3/C4), the poll is the start's verdict channel, so its window must cover the terminal's own worst case: sandbox install budget (900s) + start health-probe window (120s) + provision/launch slack. The old 110 (≈330s, matched to the start-POST budget) declared "took too long" over starts that were still legitimately installing.
+  // Production-build starts carry one more server phase the dev
+  // window never priced: the build itself (≤900s) plus the longer
+  // production health window (300s). 900 × 3s = 45 min covers
+  // provision (480s) + install (900s) + build (900s) + health (300s)
+  // with slack; the old 420 declared "took too long" ~19 min before
+  // a legitimate production start could finish (health-fix).
+  const PROD_MAX_START_POLL_ATTEMPTS = 900;
+  const maxStartPollAttempts = serveMode === "production-build" ? PROD_MAX_START_POLL_ATTEMPTS : MAX_START_POLL_ATTEMPTS;
   // Which project this panel is showing right now, and a token per start
   // attempt: late results for a previous project are discarded, not applied.
   const activeProjectRef = useRef<string | null>(projectId);
@@ -645,9 +683,12 @@ export default function StudioPreviewPanel({
       }
       const next = statusFromPayload(payload, workspaceStatus);
       const runtimeStatusRaw = typeof payload.runtimeStatus === "string" ? payload.runtimeStatus : null;
+      if (payload.serveMode === "production-build" || payload.serveMode === "dev") {
+        setServeMode(payload.serveMode);
+      }
       // Display-only: pin the staged-loading indicator to what the status
       // logic can truthfully distinguish. null → the honest single state.
-      setStartPhase(deriveStartPhase(next.state, workspaceStatus, runtimeStatusRaw));
+      setStartPhase(deriveStartPhase(next.state, workspaceStatus, runtimeStatusRaw, payload));
       setState((prevState) => {
         // Only reload iframe when transitioning from non-ready to ready,
         // or when a file change explicitly requested a refresh.
@@ -661,6 +702,7 @@ export default function StudioPreviewPanel({
         return next.state;
       });
       setPreviewUrl(next.url);
+      setStatusTick((tick) => tick + 1);
       setError(next.error);
       setErrorCode(next.errorCode);
       setFramework(typeof payload.framework === "string" ? payload.framework : null);
@@ -740,7 +782,15 @@ export default function StudioPreviewPanel({
       }
     })();
     return () => { cancelled = true; };
-  }, [projectId, refreshKey, authHeaders]);
+    // ACC-01 F3: `statusTick` is a dependency on purpose. The workspace
+    // truth was previously fetched once at mount (plus parent-driven
+    // refreshKey bumps the standalone Static View never receives), so
+    // a panel opened on a brand-new project kept reporting the starter
+    // scaffold forever — the header claimed "nothing has been built"
+    // while the frame below it rendered the built site. Every
+    // completed status load bumps the tick, so the truth is refetched
+    // whenever the panel learns anything new about the runtime.
+  }, [projectId, refreshKey, authHeaders, statusTick]);
 
   // Refresh when refreshKey prop changes (used by CodeWorkspace split view
   // and the permanent preview column's workspaceRevision prop)
@@ -869,7 +919,7 @@ export default function StudioPreviewPanel({
     const interval = setInterval(() => {
       if (statusInFlightRef.current) return;
       startPollAttemptsRef.current += 1;
-      if (startPollAttemptsRef.current >= MAX_START_POLL_ATTEMPTS) {
+      if (startPollAttemptsRef.current >= maxStartPollAttempts) {
         clearInterval(interval);
         statusSeqRef.current++;
         statusInFlightRef.current = false;
@@ -882,7 +932,7 @@ export default function StudioPreviewPanel({
       void loadStatus(true);
     }, 3000);
     return () => clearInterval(interval);
-  }, [state, loadStatus]);
+  }, [state, loadStatus, serveMode]);
 
   // Health check while ready. A dev server that dies AFTER reaching ready
   // must not keep the green "Preview ready" dot over a dead iframe.
@@ -915,7 +965,7 @@ export default function StudioPreviewPanel({
           statusSeqRef.current++;
           const nextState = died ? "failed" : next.state;
           setState(nextState);
-          setStartPhase(deriveStartPhase(nextState, workspaceStatus, typeof payload.runtimeStatus === "string" ? payload.runtimeStatus : null));
+          setStartPhase(deriveStartPhase(nextState, workspaceStatus, typeof payload.runtimeStatus === "string" ? payload.runtimeStatus : null, payload));
           setError(died ? "The preview dev server stopped unexpectedly." : next.error);
           setErrorCode(next.errorCode);
           if (!died) setPreviewUrl(next.url);
@@ -1089,6 +1139,7 @@ export default function StudioPreviewPanel({
       }
       setState(next.state);
       setPreviewUrl(next.url);
+      setStatusTick((tick) => tick + 1);
       setError(next.error);
       setErrorCode(next.errorCode);
       if (next.state === "ready") setFrameKey((value) => value + 1);
@@ -1193,16 +1244,34 @@ export default function StudioPreviewPanel({
     void preparePreview();
   }, [state, projectId, preparePreview, workspaceTruth, workspaceRefusalCode, errorCode]);
 
+  // Static projects use the static preview endpoint (no dev server).
+  // Framework comes from the preview payload; "static" means HTML/CSS/JS only.
+  // Use explicit /index.html so relative assets (style.css, app.js) resolve correctly.
+  // ACC-01 F3: this effective URL — the one the iframe actually displays —
+  // is also what Copy and Open-in-new-tab must use. Both previously used
+  // the raw runtime `previewUrl`, which for a static project points at a
+  // dev server that does not exist, so "Open Static View in new tab"
+  // opened nothing.
+  const isStaticProject = framework === "static";
+  const staticPreviewUrl = isStaticProject && projectId
+    ? `/api/preview/${encodeURIComponent(projectId)}/index.html`
+    : null;
+  const effectivePreviewUrl = isStaticProject ? staticPreviewUrl : previewUrl;
+
   const handleCopyUrl = useCallback(async () => {
-    if (!previewUrl) return;
+    if (!effectivePreviewUrl) return;
     try {
-      await navigator.clipboard.writeText(previewUrl);
+      // Copy a complete URL: the static preview path is origin-relative,
+      // and pasted text must carry the site address with it (Greptile,
+      // PR #1103). window.open resolves relative paths on its own; the
+      // clipboard cannot.
+      await navigator.clipboard.writeText(new URL(effectivePreviewUrl, window.location.origin).href);
       setUrlCopied(true);
       setTimeout(() => setUrlCopied(false), 2000);
     } catch {
       // Clipboard API may be blocked — ignore silently
     }
-  }, [previewUrl]);
+  }, [effectivePreviewUrl]);
 
   const stopPreview = async () => {
     if (!projectId) return;
@@ -1235,14 +1304,6 @@ export default function StudioPreviewPanel({
     void loadStatus(true);
   }, [loadStatus]);
 
-  // Static projects use the static preview endpoint (no dev server).
-  // Framework comes from the preview payload; "static" means HTML/CSS/JS only.
-  // Use explicit /index.html so relative assets (style.css, app.js) resolve correctly.
-  const isStaticProject = framework === "static";
-  const staticPreviewUrl = isStaticProject && projectId 
-    ? `/api/preview/${encodeURIComponent(projectId)}/index.html` 
-    : null;
-  const effectivePreviewUrl = isStaticProject ? staticPreviewUrl : previewUrl;
   const displayUrl = effectivePreviewUrl ? `${effectivePreviewUrl}${effectivePreviewUrl.includes("?") ? "&" : "?"}studioRefresh=${frameKey}` : null;
   const isAuthConfigError = errorCode === "preview_clerk_config_error" || errorCode === "preview_auth_config_error";
   // Wave-4 truth: a HOST_EXECUTION_DISABLED failure is the hosted service's
@@ -1294,7 +1355,7 @@ export default function StudioPreviewPanel({
   // session and its content, which is the machinery sense, and the
   // Code panel's own preview concept is untouched.
   const label = !projectId ? "Select a project" : state === "loading" ? "Checking Static View status…" : state === "starting" ? "Preparing Static View…" : state === "restarting" ? "Restarting dev server…" : state === "ready" ? (frameFailed ? "Static View failed to load" : stylingFailed ? "Static View styling failed to apply" : frameCheck === "ok" ? "Static View ready" : "Loading Static View…") : state === "stale" ? "Static View may be stale" : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : awaitingFirstContent ? "No Static View yet" : "Static View not started") : state === "unreachable" ? "Static View runtime unreachable" : state === "failed" ? (isAuthConfigError ? "Authentication configuration error" : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : "Static View failed to start") : "Static View runtime unreachable";
-  const detail = !projectId ? "Choose an existing project or start a blank project to launch a preview." : state === "ready" && frameFailed ? (frameError ?? "The preview address did not load. Retry to check it again.") : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : awaitingFirstContent ? "Build something in this project and the preview will start automatically. Already have files? Start it manually." : "Preparing your preview automatically…") : state === "unreachable" ? (humanError ?? "The preview runtime could not be reached. It may be starting up or temporarily unavailable. Try refreshing.") : state === "starting" ? "Provisioning the workspace and starting the dev server…" : state === "restarting" ? "Restarting the dev server…" : state === "stale" ? "A file changed — reloading the preview…" : state === "failed" ? (isAuthConfigError ? (humanError ?? "The Clerk secret key or publishable key is invalid, stale, or mismatched. This is NOT a generic preview failure — add both keys to this project's Studio secrets or the workspace .env.local, then restart the preview.") : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : humanError ?? "The preview failed to start. Try restarting it.") : humanError ?? "The preview surface reports only real project runtime state.";
+  const detail = !projectId ? "Choose an existing project or start a blank project to launch a preview." : state === "ready" && frameFailed ? (frameError ?? "The preview address did not load. Retry to check it again.") : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : awaitingFirstContent ? "Build something in this project and the preview will start automatically. Already have files? Start it manually." : "Preparing your preview automatically…") : state === "unreachable" ? (humanError ?? "The preview runtime could not be reached. It may be starting up or temporarily unavailable. Try refreshing.") : state === "starting" ? (serveMode === "production-build" ? "Provisioning the workspace, installing dependencies, and running the production build…" : "Provisioning the workspace and starting the dev server…") : state === "restarting" ? "Restarting the dev server…" : state === "stale" ? "A file changed — reloading the preview…" : state === "failed" ? (isAuthConfigError ? (humanError ?? "The Clerk secret key or publishable key is invalid, stale, or mismatched. This is NOT a generic preview failure — add both keys to this project's Studio secrets or the workspace .env.local, then restart the preview.") : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : humanError ?? "The preview failed to start. Try restarting it.") : humanError ?? "The preview surface reports only real project runtime state.";
   const dotColor = stylingFailed ? STATUS_DOT_COLOR.stale : STATUS_DOT_COLOR[state];
   const isLive = state === "ready" || state === "stale";
 
@@ -1636,7 +1697,7 @@ export default function StudioPreviewPanel({
           </button>
         )}
         {/* Copy URL */}
-        {isLive && previewUrl && (
+        {isLive && effectivePreviewUrl && (
           <button
             type="button"
             onClick={() => void handleCopyUrl()}
@@ -1648,8 +1709,34 @@ export default function StudioPreviewPanel({
             {urlCopied ? <Check size={12} className="pointer-events-none" style={{ color: "#48EE38" }} /> : <Copy size={12} className="pointer-events-none" />}
           </button>
         )}
-        {/* Publish controls — static site publishing (compact toolbar mode) */}
-        {projectId && <StudioPublishControls projectId={projectId} compact />}
+        {/* Publish — routes through the SAME canonical deploy request
+            the Deploy panel uses (studio:request-deploy → LiTT chat →
+            approval → project.deploy). ACC-03 item 4: this toolbar used
+            to mount a second, direct publish implementation whose
+            two-step confirm rendered outside the toolbar's visible
+            strip, so the button appeared to do nothing at all. One
+            publish path only. ACC-05 item 4: Publish is an explicit
+            publish ACTION, so the request carries autoSend — the
+            canonical path SENDS it (the deploy still pauses at the
+            ApprovalCard gate); draft-only dispatch left the click
+            reading as a no-op in Acceptance Run 1 on 8935b2a9. */}
+        {projectId && (
+          <button
+            type="button"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent(STUDIO_EVENT_REQUEST_DEPLOY, { detail: { target: "litt", autoSend: true } }),
+              )
+            }
+            className="grid min-h-9 min-w-9 lg:min-h-8 lg:min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+            style={{ color: "var(--text-muted)" }}
+            aria-label="Publish site"
+            title="Publish site to a public URL"
+            data-testid="publish-button"
+          >
+            <Globe size={12} className="pointer-events-none" />
+          </button>
+        )}
         {/* Export — download the project source as a ZIP (server-built) */}
         {projectId && (
           <button
@@ -1897,10 +1984,10 @@ export default function StudioPreviewPanel({
               <div className="flex flex-col items-center gap-2">
                 {startPhase && (
                   <div className="flex items-center gap-2" data-testid="preview-start-stages" aria-label="Static View startup progress">
-                    {START_STAGES.map((stageName) => {
-                      const stageKey = stageName === "Provision" ? "provision" : "devserver";
-                      const isCurrent = startPhase === stageKey || (startPhase === "devserver" && stageKey === "provision");
-                      const isDone = startPhase === "devserver" && stageKey === "provision";
+                    {(serveMode === "production-build" ? PROD_START_STAGES : START_STAGES).map((stageName) => {
+                      const stageKey = stageName === "Provision" ? "provision" : stageName === "Install" ? "install" : stageName === "Build" ? "build" : "devserver";
+                      const isDone = (START_PHASE_ORDER[stageKey] ?? 0) < (START_PHASE_ORDER[startPhase] ?? 0);
+                      const isCurrent = startPhase === stageKey || isDone;
                       return (
                         <div key={stageName} className="flex items-center gap-1.5">
                           <span
@@ -2022,10 +2109,10 @@ export default function StudioPreviewPanel({
               Logs
             </button>
           )}
-          {previewUrl && (
+          {effectivePreviewUrl && (
             <button
               type="button"
-              onClick={() => window.open(previewUrl, "_blank", "noopener,noreferrer")}
+              onClick={() => window.open(effectivePreviewUrl, "_blank", "noopener,noreferrer")}
               className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[9px] font-bold transition hover:bg-black/5"
               style={{ color: "var(--text-secondary)" }}
               aria-label="Open Static View in new tab"

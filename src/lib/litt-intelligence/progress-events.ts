@@ -10,6 +10,7 @@
  */
 
 import type { StructuredDiagnostic } from "./diagnostic-parser";
+import type { SanitizedRouteAttempt } from "./llm-tool-calling";
 
 export type ProgressEvent =
   | { type: "phase"; phase: AgentLoopPhase; step: number }
@@ -30,7 +31,16 @@ export type ProgressEvent =
   | { type: "deploy_verify"; url: string; success: boolean; detail?: string }
   | { type: "finished"; totalSteps: number; totalDurationMs: number; success?: boolean }
   | { type: "cancelled"; reason: string }
-  | { type: "model_routing"; model: string; provider: string; fallbackFrom?: string; category?: string; latencyMs?: number; canonicalId?: string; configSource?: "code-default" | "env-override" | "registry" }
+  | { type: "model_routing"; model: string; provider: string; fallbackFrom?: string; category?: string; latencyMs?: number; canonicalId?: string; configSource?: "code-default" | "env-override" | "registry"; failover?: SanitizedRouteAttempt[] }
+  /**
+   * P0 R4: a persisted model transition — previous model, current
+   * model, and WHY (failure classes / route_fallback /
+   * no_file_write_calls), with the sanitized per-attempt failover
+   * evidence. Unlike model_routing (stream noise), this event IS
+   * persisted to the run's action events: it is the run record's
+   * provider history the Execution Integrity Contract requires.
+   */
+  | { type: "model_transition"; from: string; to: string; provider: string; reason: string; failover?: SanitizedRouteAttempt[]; step?: number }
   | { type: "build_model_incompatible"; canonicalId: string; provider: string; stepsObserved: number; zeroWriteSteps: number; reason: string }
   | { type: "step_timing"; step: number; stepDurationMs: number; elapsedMs: number }
   | { type: "model_response"; provider: string; model: string; finishReason: string; contentType: string; contentLength: number; messageKeys: string[]; toolCalls: Array<{ name: string; idPresent: boolean; argumentsJsonValid: boolean; argumentKeys: string[]; argumentLength: number }> }
@@ -38,6 +48,18 @@ export type ProgressEvent =
   | { type: "route_plan"; routes: Array<{ provider: string; models: string[] }>; excluded: Array<{ provider: string; reason: string }> }
   | { type: "reasoning"; summary: string }
   | { type: "status"; summary: string }
+  /**
+   * Reply-text segment from the model's current step (D4 text channel).
+   * The V2 lane previously had NO text event: the answer was composed
+   * invisibly inside the loop and delivered whole in the terminal done
+   * payload, so the client's streaming/typewriter rendering never
+   * engaged on execution turns. Segments are emitted as each step's
+   * text is produced (per completed segment today — the tool-calling
+   * adapters are non-streaming; a streaming adapter forwards deltas
+   * through the same event). Deliberately NOT a substantive-progress
+   * type: narration must not refresh the round-14 stall clock.
+   */
+  | { type: "text"; text: string }
   | { type: "quality_verdict"; passed: boolean; missing: string[]; reason: string; designPasses: number };
 
 export type AgentLoopPhase =
@@ -72,8 +94,9 @@ export type AgentLoopPhase =
  * a checkpoint, a build/preview/deploy step, a quality verdict, a
  * repair attempt, an approval gate, or the run finishing. Model
  * routing/response/failure bookkeeping, step timings, reasoning
- * summaries, and free-text status narration are NOT progress — they
- * can all be produced by a loop that is going nowhere.
+ * summaries, free-text status narration, and reply-text segments
+ * (the "text" event) are NOT progress — they can all be produced by
+ * a loop that is going nowhere.
  */
 const SUBSTANTIVE_PROGRESS_TYPES: ReadonlySet<ProgressEvent["type"]> = new Set([
   "phase",

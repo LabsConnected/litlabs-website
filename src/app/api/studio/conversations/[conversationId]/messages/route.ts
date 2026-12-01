@@ -20,6 +20,7 @@ import type { AgentSlug, MessageStatus } from "@/lib/studio/types";
 import { parseAgentSelection } from "@/lib/agent-selection";
 import { resolveRuntimeAgent, type RuntimeAgent } from "@/lib/agent-runtime";
 import { reserveCredits, settleRun, estimateCredits } from "@/lib/agent-billing";
+import { getCreditBalances } from "@/lib/wallet-ledger";
 import { runWithMeteringContext } from "@/lib/metering";
 import {
   buildPrompt,
@@ -27,6 +28,7 @@ import {
   parseRuntimeContextHint,
   HISTORY_LIMIT,
 } from "@/lib/litt-runtime";
+import { slugToMode } from "@/lib/litt-intelligence/agent-identity";
 import { runAgentLoop } from "@/lib/litt-intelligence/agent-loop";
 import { runAgentLoopV2, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
 import { findToolCallMarkup, stripToolCallMarkupText } from "@/lib/litt-intelligence/tool-call-markup";
@@ -45,6 +47,8 @@ import { getActiveExecution, registerExecution, unregisterExecution } from "@/li
 import { getOwnerAwareEntitlements } from "@/lib/entitlements";
 import type { SimulatedPlan } from "@/lib/owner";
 import { resolveTurn } from "@/lib/litt-intelligence/turn-resolver";
+import { isDeployOnlyInstruction } from "@/lib/litt-intelligence/deploy-intent";
+import { primaryFailureReason } from "@/lib/litt-intelligence/run-settlement";
 import {
   buildCanonicalRuntimeContext,
   buildRuntimeContextBlock,
@@ -56,12 +60,14 @@ import { detectAndExecuteTool } from "@/lib/litt-intelligence/tool-executor";
 import { deploymentEvidenceFrom, evaluateCompletion } from "@/lib/studio/completion-evidence";
 import {
   createActionRun,
+  listActionRuns,
   requestActionRunCancellation,
   transitionActionRun,
   transitionActionRunEventActivity,
   type ActionExecutionContext,
   type ActionRun,
 } from "@/lib/action-runtime";
+import { failureReasonByMessageId } from "@/lib/studio/message-failure-reason";
 // Item 5a — deep import on purpose: the barrel is mocked in route tests,
 // and the persistence hook must stay the real one.
 import { makePersistProgressEvent } from "@/lib/action-runtime/progress-event-persistence";
@@ -619,7 +625,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // 7.6. Real-time tool execution (weather, web search, etc.)
   // Runs BEFORE the agent loop. If a tool fires, the live result is returned
   // directly and the LLM is never called — LiTT must never guess real-time data.
-  const toolResult = await detectAndExecuteTool(userId, resolvedMessage, {
+  //
+  // The fast path receives the RAW message, not resolvedMessage: tool
+  // inputs are constructed from the current turn, and the executor
+  // resolves references by extracting only the datum it needs from
+  // history (a weather location, a search referent). The resolver's
+  // annotations are conversation understanding for the agent loop —
+  // feeding them to the deterministic query builder let a prior turn's
+  // text become the head of a search query (the weather question that
+  // bled into a park phone-number search, 2026-11-29).
+  const toolResult = await detectAndExecuteTool(userId, message, {
     headers: req.headers,
     history,
   });
@@ -694,6 +709,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           },
           revision: newRevision,
           toolMetadata: toolResult.metadata,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): a classifier fast-path tool answer is a
+          // conversation turn, not a build — the client lands it plain,
+          // with no completion card, regardless of credits spent.
+          turnKind: "tool_answer",
         }));
         controller.enqueue(toolEncoder.encode("data: [DONE]\n\n"));
         controller.close();
@@ -833,6 +853,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // media either.
   const mediaTurn =
     built.kernelResult.decision.routing.taskKind === "media" && !detcodegenPinned;
+  // Deploy-only turn (ACC-05 item 3): the deterministic deploy-intent
+  // classifier — the same system signal that withholds the mutation
+  // tools in the agent loop — says this turn only publishes the
+  // workspace as it stands. The quality session scopes to the stages
+  // a transport publish can evidence ("deploy"); without the signal
+  // the session defaulted to the "standard" build scope and a
+  // completed deploy logged a quality-gate failure demanding
+  // build/test evidence (Acceptance Run 1 on 8935b2a9). A codegen pin
+  // is an explicit file-generating act, so it is never deploy-only.
+  const deployTurn = !detcodegenPinned && isDeployOnlyInstruction(resolvedMessage);
 
   const useV2 = canonicalCtx.workspaceExecutionAvailable
     && !!runProjectId
@@ -932,9 +962,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // evidence is the generated media result, never a build.
           taskScope: mediaTurn
             ? ("media" as const)
-            : inspectionTurn || execTurn
-              ? ("inspection" as const)
-              : undefined,
+            : deployTurn
+              ? ("deploy" as const)
+              : inspectionTurn || execTurn
+                ? ("inspection" as const)
+                : undefined,
         }
       : undefined,
     evalMetadata: {
@@ -982,7 +1014,18 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     return NextResponse.json({ error: "Failed to create assistant message" }, { status: 500 });
   }
 
-  // 11.5. Reserve credits BEFORE the model call (marketplace agents only)
+  // 11.5. Reserve credits BEFORE the model call.
+  //
+  // ACC-01 F6: this used to engage only for marketplace agent instances
+  // (`runtimeAgent?.agentInstanceId`), but built-in Studio agents resolve
+  // with agentInstanceId=null — so the default Studio experience (the runs
+  // a paying customer actually makes) never reserved and never settled,
+  // and verified completed work was delivered with zero debit (balance
+  // 4,000 → 4,000 across a full acceptance journey). Built-ins now bill
+  // under a stable synthetic instance id, `builtin:<slug>`, through the
+  // exact same reserve → settle machinery; owner exemption and simulated
+  // tiers are still decided inside reserveCredits.
+  const billingInstanceId = runtimeAgent?.agentInstanceId ?? `builtin:${agentSlug}`;
   let agentRunId: string | null = null;
   let reservedCredits = 0;
   let reservationId: string | null = null;
@@ -1005,20 +1048,32 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       });
     }
   };
-  if (runtimeAgent?.agentInstanceId && clerkId) {
+  if (clerkId) {
+    // Built-in path only: make sure the one-time Starter grant exists
+    // before reserving, so a new account whose Clerk webhook was missed
+    // is not 402'd on its first run. getCreditBalances grants it
+    // idempotently; any failure falls through and reserve_bits answers
+    // honestly from the real balance.
+    if (!runtimeAgent?.agentInstanceId) {
+      await getCreditBalances(clerkId).catch(() => undefined);
+    }
     // Estimate the maximum cost: per-run fee + estimated tokens
     const estimatedTokens = Math.ceil(finalPrompt.length / 4) + 2048; // prompt + max output
     const estimatedCost = estimateCredits(estimatedTokens, 0, 1, 1);
     const reserveResult = await reserveCredits(
       {
         clerkId,
-        agentInstanceId: runtimeAgent.agentInstanceId,
-        agentId: runtimeAgent.agentId,
-        agentVersionId: runtimeAgent.agentVersionId,
+        agentInstanceId: billingInstanceId,
+        agentId: runtimeAgent?.agentId ?? null,
+        agentVersionId: runtimeAgent?.agentVersionId ?? null,
         conversationId: conversation.id,
         messageId: assistantMessage.id,
         idempotencyKey: clientRequestId,
-        model: runtimeAgent.model,
+        model: runtimeAgent?.model,
+        // agent_runs.agent_mode is check-constrained to the AgentMode
+        // values — derive it from the resolved agent slug, never from
+        // the model name (ACC-01 F7).
+        agentMode: slugToMode(agentSlug),
         // Simulation-aware billing: agent-billing's isBillingExempt
         // check receives the resolved simulation, so under a simulated
         // tier (including Zero-LiTTBits) the reservation actually
@@ -1030,7 +1085,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     );
 
     if (!reserveResult.ok) {
-      // Insufficient balance — abort BEFORE the model call. Persist the
+      // Reserve failed — abort BEFORE the model call. Persist the
       // reason so a reload shows what actually happened, not an empty
       // failed bubble.
       await updateMessageStatus(
@@ -1039,15 +1094,23 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         "failed",
         reserveResult.error || "Insufficient LiTTBits balance — purchase credits to run this agent.",
       );
+      const reserveStatus = reserveResult.status || 402;
       return NextResponse.json(
         {
           error: reserveResult.error || "Insufficient LiTTBits balance",
-          detail: "This agent requires LiTTBits to run. Purchase credits in your wallet.",
+          // The purchase-credits wording is only honest for a genuine
+          // 402 (insufficient balance). Any other reserve failure (500
+          // run-row insert, 503 reservation RPC) must not present as a
+          // billing refusal (ACC-04).
+          detail:
+            reserveStatus === 402
+              ? "This agent requires LiTTBits to run. Purchase credits in your wallet."
+              : "LiTT couldn't start this run — no credits were charged.",
           userMessage,
           assistantMessage: { ...assistantMessage, status: "failed" as const },
           revision: conversation.revision,
         },
-        { status: reserveResult.status || 402 },
+        { status: reserveStatus },
       );
     }
 
@@ -1247,7 +1310,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       (livenessTimer as { unref?: () => void }).unref?.();
 
       let assistantText = "";
-      let reasoningText = "";
       // Actual provider that produced the last model response — surfaced
       // through model_routing events from the provider-neutral router.
       let routedProvider = "auto";
@@ -1288,9 +1350,19 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           });
         }
 
+        // D4 text channel: how many reply-text segments were already
+        // streamed to the client via progress "text" events during this
+        // run. When >0 the terminal full-text send below is skipped —
+        // the client appends text events, so re-sending the whole
+        // finalText would duplicate it in the streaming bubble (the
+        // done payload remains authoritative for the persisted content).
+        let streamedTextSegments = 0;
         const streamProgress = new ProgressEmitter((evt: ProgressEvent) => {
           // Stream each event to the client immediately
-          if (evt.type === "tool_start") {
+          if (evt.type === "text") {
+            streamedTextSegments++;
+            safeEvent({ type: "text", text: evt.text });
+          } else if (evt.type === "tool_start") {
             safeEvent({ type: "tool_execution", toolId: evt.toolId, summary: evt.summary });
           } else if (evt.type === "tool_result") {
             safeEvent({
@@ -1358,8 +1430,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               category: evt.category,
               message: evt.message,
             });
-          } else if (evt.type === "reasoning") {
-            safeEvent({ type: "reasoning", summary: evt.summary });
           } else if (evt.type === "status") {
             safeEvent({ type: "status", summary: evt.summary });
           } else if (evt.type === "repair_attempt") {
@@ -1486,9 +1556,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
 
         v2Result = launchFlowResult.agentLoopResult ?? null;
 
-        // Stream the final text
+        // Stream the final text — unless reply text already streamed
+        // in segments during the run (D4): the client appends text
+        // events, so a second full send would duplicate the answer in
+        // the streaming bubble. The done payload below still carries
+        // the authoritative final content either way.
         assistantText = launchFlowResult.finalText;
-        safeEvent({ type: "text", text: assistantText });
+        if (streamedTextSegments === 0) {
+          safeEvent({ type: "text", text: assistantText });
+        }
 
         // If V2 paused for approval, persist the paused state and flag it
         let pausedRunId: string | undefined;
@@ -1515,6 +1591,18 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               // report "unchanged". Legacy rows kept the latest — their
               // resumes keep the pre-change post-gate-only view.
               checkpointId: v2Result.baselineCheckpoint?.checkpointId ?? v2Result.checkpoint?.checkpointId ?? null,
+              // P0 R1: a checkpoint creation failure recorded by the
+              // loop rides the record, so the approval resume refuses
+              // this run explicitly instead of continuing on an
+              // unverified baseline.
+              checkpointFailure: v2Result.checkpointFailure ?? null,
+              // P0 R5: the run's stable logical identity rides the
+              // record, so the resume continues under the same id.
+              logicalRunId: v2Result.logicalRunId ?? null,
+              // P0 R6: the destructive-action card data rides the
+              // record, so the approval card can render the target,
+              // dependencies, and blocked status.
+              destructiveAction: v2Result.pendingApproval.destructiveAction ?? null,
               actionRunId: actionContext?.actionRunId ?? null,
               qualityLoopState: v2Result.qualityLoopState,
               deferredToolCalls: v2Result.pendingApproval.deferredToolCalls,
@@ -1524,6 +1612,12 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               // read-backs) — without it the resumed run's verdict would
               // only see post-resume claims.
               priorToolCalls: v2Result.pendingApproval.priorToolCalls,
+              // ACC-07 build scope: whether approving this gate grants
+              // the build scope, and whether the run already held it.
+              buildScope: {
+                grants: v2Result.pendingApproval.grantsBuildScope === true,
+                authorized: v2Result.pendingApproval.buildScopeApproved === true,
+              },
             });
             pausedRunId = pausedRun.id;
             if (actionContext) {
@@ -1636,6 +1730,34 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               toolCalls: v2ToolCalls.map((c) => ({ toolId: c.toolId, success: c.success, mutating: c.mutating, paths: c.paths, persisted: c.persisted })),
               deployment: deploymentEvidenceFrom(v2ToolCalls),
               workspaceChange: v2Result?.workspaceChange ?? null,
+              // Preview evidence comes from the launch flow's own verified
+              // status — never a tool's self-report. Only set for build-flow
+              // statuses that actually ran a preview phase; "completed"
+              // (read-only/exec/media turns have no preview phase) and
+              // "cancelled" leave it unset so they are unaffected. A "failed"
+              // status alone is not enough: the flow also returns "failed"
+              // for pre-preview failures (build checks, missing artifacts)
+              // that never launched a preview — previewAttempted distinguishes
+              // those so their real error text is not replaced by a preview
+              // verdict.
+              ...(launchFlowResult &&
+              (launchFlowResult.status === "preview_ready" ||
+                launchFlowResult.status === "deployed" ||
+                (launchFlowResult.status === "failed" &&
+                  launchFlowResult.previewAttempted === true))
+                ? {
+                    preview: {
+                      started:
+                        launchFlowResult.status !== "failed" ||
+                        !!launchFlowResult.previewUrl,
+                      ready:
+                        launchFlowResult.status === "preview_ready" ||
+                        launchFlowResult.status === "deployed" ||
+                        !!launchFlowResult.previewUrl,
+                      failed: launchFlowResult.status === "failed",
+                    },
+                  }
+                : {}),
             })
           : null;
         const executionNotVerified =
@@ -1672,6 +1794,14 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 : "failed";
 
         const statusPersisted = await updateMessageStatus(assistantMessage.id, userId, finalMessageStatus, assistantText);
+        // PR #1114 Greptile thread 2: the primary failure reason is the
+        // durable form of the item-1 live reason — record it on the
+        // action run so the messages GET can re-attach it to this
+        // message on every reload. Falls back to the assistant text
+        // (the previous behavior) when the loop recorded no reason.
+        const failureReason = finalMessageStatus === "failed" && v2Result
+          ? primaryFailureReason(v2Result)
+          : null;
         let actionRunPersistenceFailed = false;
         if (actionContext && finalMessageStatus !== "awaiting_approval") {
           try {
@@ -1683,7 +1813,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                   : "Task failed",
               approvalReference: null,
               failureCode: finalMessageStatus === "failed" ? "TASK_FAILED" : null,
-              failureMessage: finalMessageStatus === "failed" ? assistantText.slice(0, 500) : null,
+              failureMessage: finalMessageStatus === "failed"
+                ? failureReason ?? assistantText.slice(0, 500)
+                : null,
             });
           } catch (settleErr) {
             actionRunPersistenceFailed = true;
@@ -1727,9 +1859,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           });
         }
         if (agentRunId) {
-          const actualCredits = runtimeAgent
-            ? estimateCredits(Math.ceil(finalPrompt.length / 4), Math.ceil(assistantText.length / 4), 1, 1)
-            : 0;
+          // ACC-01 F6: the settle amount never depended on the agent kind —
+          // the old `runtimeAgent ? … : 0` forced every built-in run to
+          // settle at 0 even when a reservation existed. Estimate from the
+          // same prompt/response sizes the reserve used.
+          const actualCredits = estimateCredits(Math.ceil(finalPrompt.length / 4), Math.ceil(assistantText.length / 4), 1, 1);
           await finishAgentBilling({
             inputTokens: Math.ceil(finalPrompt.length / 4),
             outputTokens: Math.ceil(assistantText.length / 4),
@@ -1804,6 +1938,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 })),
                 deployment: deploymentEvidenceFrom(v2Result.toolCalls),
                 workspaceChange: v2Result.workspaceChange ?? null,
+                // ACC-05 item 1: a failed run's primary reason rides
+                // the evidence so the work log can name the cause —
+                // the loop recorded it (contributors / modelFailed /
+                // failedHonestly) and only the status used to survive.
+                failureReason,
               },
             } : {}),
           },
@@ -1818,6 +1957,23 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           actionRunPersistence: actionRunPersistenceFailed ? "failed" : "ok",
           previewUrl: launchFlowResult?.previewUrl ?? undefined,
           productionUrl: launchFlowResult?.productionUrl ?? undefined,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): name the turn's kind from the classifier
+          // flags already computed for this run. The client uses it for
+          // landing shape only — execution state (landed changes,
+          // preview/repair outcomes, terminal status) stays the authority
+          // for completion controls.
+          turnKind: rerouted
+            ? "build"
+            : mediaTurn
+              ? "media"
+              : deployTurn
+                ? "deploy"
+                : inspectionTurn
+                  ? "inspection"
+                  : execTurn
+                    ? "exec"
+                    : "build",
         });
       };
 
@@ -1886,12 +2042,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                     userId,
                     projectId: runProjectId ?? undefined,
                   },
-                },
-                undefined,
-                (reasoning) => {
-                  if (executionAbort.signal.aborted) return;
-                  reasoningText += reasoning;
-                  safeEvent({ type: "reasoning", text: reasoning });
                 },
               );
             } catch (streamErr) {
@@ -1997,9 +2147,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                       : undefined),
           );
           if (agentRunId) {
-            const actualCredits = runtimeAgent
-              ? estimateCredits(Math.ceil(finalPrompt.length / 4), Math.ceil(assistantText.length / 4), 1, 1)
-              : 0;
+            // ACC-01 F6: see the V2 settle site — built-in runs settle a
+            // real estimated amount, not a forced 0.
+            const actualCredits = estimateCredits(Math.ceil(finalPrompt.length / 4), Math.ceil(assistantText.length / 4), 1, 1);
             await finishAgentBilling({
               inputTokens: Math.ceil(finalPrompt.length / 4),
               outputTokens: Math.ceil(assistantText.length / 4),
@@ -2092,7 +2242,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               assistantMessage: {
                 ...assistantMessage,
                 content: assistantText,
-                reasoning: reasoningText || undefined,
                 status: v1MessageStatus,
                 // V1 is the read-only fallback: it can inspect but never
                 // mutate. Report the evidence bar and the (read-only) calls so
@@ -2112,6 +2261,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               provider: r?.provider,
               model: r?.model,
               latencyMs: r?.latencyMs ?? 0,
+              // Terminal presentation contract (2026-11-29): the V1 lane
+              // is the read-only text fallback — a conversation turn by
+              // construction; it can never land changes.
+              turnKind: "conversation",
             });
           }
         }
@@ -2400,6 +2553,28 @@ async function getHandler(req: NextRequest, routeCtx: RouteParams) {
     } catch {
       // Non-fatal — transcript still loads; the approval card just won't remount.
     }
+  }
+
+  // PR #1114 Greptile thread 2: re-attach failure reasons. The live
+  // send's done event carries the reason once; message storage does
+  // not, so without this a reload loses it — and approval-resume
+  // failures never reach the client as execution data at all. The
+  // durable record is the action run's failureMessage, written at
+  // settle on BOTH paths (initial send + approval resume) with the
+  // run's primary failure reason. Pair runs back onto the failed
+  // messages they produced. Best-effort: a transcript must never fail
+  // to load because reason read-back did.
+  try {
+    if (messages.some((m) => m.role === "assistant" && m.status === "failed" && !m.failureReason)) {
+      const runs = await listActionRuns(userId, { conversationId: conversation.id, limit: 100 });
+      const reasons = failureReasonByMessageId(messages, runs);
+      for (const message of messages) {
+        const reason = reasons.get(message.id);
+        if (reason && !message.failureReason) message.failureReason = reason;
+      }
+    }
+  } catch {
+    // Non-fatal — transcript still loads, just without restored reasons.
   }
 
   return NextResponse.json({ messages, revision: conversation.revision });

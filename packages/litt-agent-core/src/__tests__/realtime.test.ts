@@ -380,6 +380,184 @@ describe("realtime — webSearch", () => {
     assert.equal(res.relatedTopics.length, 0);
   });
 
+  it("falls back to the lite endpoint when instant answers are empty", async () => {
+    // Observed failure: practical queries ("best buy hours") return an
+    // empty Instant Answer and the caller fell through to a tool-less
+    // model refusal. The lite endpoint returns real result snippets.
+    const liteHtml = `
+      <table>
+        <tr><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.bestbuy.com%2Fsite%2Fstore-locator&amp;rut=abc" class='result-link'>Best Buy Store Locator</a></td></tr>
+        <tr><td class='result-snippet'>Find stores and view store hours, directions, and events.</td></tr>
+        <tr><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fhours&amp;rut=def" class='result-link'>Hours Page</a></td></tr>
+        <tr><td class='result-snippet'>Store hours and locations.</td></tr>
+      </table>`;
+    mockFetch((url) => {
+      if (url.includes("lite.duckduckgo.com")) {
+        return Promise.resolve(new Response(liteHtml, { status: 200, headers: { "content-type": "text/html" } }));
+      }
+      return Promise.resolve(makeJsonResponse({
+        AbstractText: "", AbstractSource: "", AbstractURL: "", Answer: "", RelatedTopics: [],
+      }));
+    });
+    const res = await webSearch("best buy hours", { dnsResolver: publicResolver() });
+    assert.equal(res.empty, false);
+    assert.equal(res.via, "lite");
+    assert.equal(res.results.length, 2);
+    assert.equal(res.results[0].title, "Best Buy Store Locator");
+    assert.equal(res.results[0].url, "https://www.bestbuy.com/site/store-locator");
+    assert.match(res.results[0].snippet ?? "", /store hours/i);
+  });
+
+  it("stays truthfully empty when the lite fallback also fails", async () => {
+    mockFetch((url) => {
+      if (url.includes("lite.duckduckgo.com")) {
+        return Promise.reject(new Error("connection reset"));
+      }
+      return Promise.resolve(makeJsonResponse({
+        AbstractText: "", AbstractSource: "", AbstractURL: "", Answer: "", RelatedTopics: [],
+      }));
+    });
+    const res = await webSearch("unanswerable xyzzy", { dnsResolver: publicResolver() });
+    assert.equal(res.empty, true);
+    assert.equal(res.via, "none");
+    assert.equal(res.results.length, 0);
+  });
+
+  it("records WHY the lite fallback failed instead of staying silent", async () => {
+    // Regression (production, 2026-11-29): the lite call sat inside a
+    // silent catch — every lite failure (bot-check, timeout, reset)
+    // audited as a successful zero-result search. The reason must ride
+    // the payload so callers can log it.
+    mockFetch((url) => {
+      if (url.includes("lite.duckduckgo.com")) {
+        return Promise.reject(new Error("connection reset"));
+      }
+      return Promise.resolve(makeJsonResponse({
+        AbstractText: "", AbstractSource: "", AbstractURL: "", Answer: "", RelatedTopics: [],
+      }));
+    });
+    const res = await webSearch("unanswerable xyzzy", { dnsResolver: publicResolver() });
+    assert.equal(res.empty, true);
+    assert.equal(res.via, "none");
+    assert.match(res.liteError ?? "", /connection reset/);
+  });
+
+  it("sends a browser User-Agent to the lite endpoint", async () => {
+    // DuckDuckGo serves its bot-check challenge to non-browser agents
+    // (verified live 2026-11-29: the old "LiTT-CLI/0.1" UA got HTTP 202
+    // with zero results). The lite request must look like a browser.
+    let liteInit: RequestInit | undefined;
+    mockFetch((url, init) => {
+      if (url.includes("lite.duckduckgo.com")) {
+        liteInit = init;
+        return Promise.resolve(new Response("<html><body>no results</body></html>", {
+          status: 200, headers: { "content-type": "text/html" },
+        }));
+      }
+      return Promise.resolve(makeJsonResponse({
+        AbstractText: "", AbstractSource: "", AbstractURL: "", Answer: "", RelatedTopics: [],
+      }));
+    });
+    await webSearch("best buy hours", { dnsResolver: publicResolver() });
+    const headers = (liteInit?.headers ?? {}) as Record<string, string>;
+    const ua = headers["User-Agent"] ?? headers["user-agent"] ?? "";
+    assert.match(ua, /Mozilla\/5\.0/);
+    assert.doesNotMatch(ua, /LiTT-CLI/);
+  });
+
+  it("treats a DuckDuckGo bot-check challenge (HTTP 202) as a recorded lite failure", async () => {
+    // The live 2026-11-29 challenge page: HTTP 202, anomaly-modal
+    // markup, "Please complete the following challenge", zero results.
+    // It must surface as a failure reason — never as silent empty.
+    const challengeHtml = `
+      <html><body>
+        <div class="anomaly-modal">
+          <p>Unfortunately, bots use DuckDuckGo too.</p>
+          <p>Please complete the following challenge to confirm this search was made by a human.</p>
+        </div>
+      </body></html>`;
+    mockFetch((url) => {
+      if (url.includes("lite.duckduckgo.com")) {
+        return Promise.resolve(new Response(challengeHtml, {
+          status: 202, headers: { "content-type": "text/html" },
+        }));
+      }
+      return Promise.resolve(makeJsonResponse({
+        AbstractText: "", AbstractSource: "", AbstractURL: "", Answer: "", RelatedTopics: [],
+      }));
+    });
+    const res = await webSearch("Grand Haven State Park phone number", { dnsResolver: publicResolver() });
+    assert.equal(res.empty, true);
+    assert.equal(res.via, "none");
+    assert.equal(res.results.length, 0);
+    assert.match(res.liteError ?? "", /bot-check challenge/);
+    assert.match(res.liteError ?? "", /202/);
+  });
+
+  it("treats a 200 challenge page with no result links as a recorded lite failure", async () => {
+    const challengeHtml = `
+      <html><body>
+        <div class="anomaly-modal">
+          <p>Please complete the following challenge to confirm this search was made by a human.</p>
+        </div>
+      </body></html>`;
+    mockFetch((url) => {
+      if (url.includes("lite.duckduckgo.com")) {
+        return Promise.resolve(new Response(challengeHtml, {
+          status: 200, headers: { "content-type": "text/html" },
+        }));
+      }
+      return Promise.resolve(makeJsonResponse({
+        AbstractText: "", AbstractSource: "", AbstractURL: "", Answer: "", RelatedTopics: [],
+      }));
+    });
+    const res = await webSearch("Grand Haven State Park phone number", { dnsResolver: publicResolver() });
+    assert.equal(res.empty, true);
+    assert.match(res.liteError ?? "", /bot-check challenge/);
+  });
+
+  it("returns usable lite results WITH source URLs for a practical query", async () => {
+    // The acceptance shape: a business phone number the Instant Answer
+    // API cannot answer. The lite hits — real titles, destination URLs,
+    // and the number in a snippet — are the fallback's usable output.
+    const liteHtml = `
+      <table>
+        <tr><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.michigan.gov%2FdNR%2Fplaces%2Fstate-parks%2Fgrand-haven&amp;rut=abc" class='result-link'>Grand Haven State Park - Michigan DNR</a></td></tr>
+        <tr><td class='result-snippet'>Phone: 616-847-1309. 1001 S Harbor Dr, Grand Haven, MI 49417.</td></tr>
+        <tr><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fgrand-haven&amp;rut=def" class='result-link'>Grand Haven State Park Campground</a></td></tr>
+        <tr><td class='result-snippet'>Reservations and park information.</td></tr>
+      </table>`;
+    mockFetch((url) => {
+      if (url.includes("lite.duckduckgo.com")) {
+        return Promise.resolve(new Response(liteHtml, { status: 200, headers: { "content-type": "text/html" } }));
+      }
+      return Promise.resolve(makeJsonResponse({
+        AbstractText: "", AbstractSource: "", AbstractURL: "", Answer: "", RelatedTopics: [],
+      }));
+    });
+    const res = await webSearch("Grand Haven State Park phone number", { dnsResolver: publicResolver() });
+    assert.equal(res.empty, false);
+    assert.equal(res.via, "lite");
+    assert.equal(res.liteError, null);
+    assert.equal(res.results.length, 2);
+    assert.equal(res.results[0].title, "Grand Haven State Park - Michigan DNR");
+    assert.equal(res.results[0].url, "https://www.michigan.gov/dNR/places/state-parks/grand-haven");
+    assert.match(res.results[0].snippet ?? "", /616-847-1309/);
+  });
+
+  it("does not call the lite endpoint when an instant answer exists", async () => {
+    const fn = mockFetch((url) => {
+      assert.ok(!url.includes("lite.duckduckgo.com"), "lite endpoint must not be fetched");
+      return Promise.resolve(makeJsonResponse({
+        AbstractText: "Has an answer", AbstractSource: "S", AbstractURL: "", Answer: "", RelatedTopics: [],
+      }));
+    });
+    const res = await webSearch("answerable", { dnsResolver: publicResolver() });
+    assert.equal(res.via, "instant");
+    assert.equal(res.results.length, 0);
+    assert.equal(fn.mock.callCount(), 1);
+  });
+
   it("rejects an empty query", async () => {
     await assert.rejects(() => webSearch(""), SafeFetchError);
     await assert.rejects(() => webSearch("   "), SafeFetchError);

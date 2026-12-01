@@ -1,76 +1,207 @@
 "use client";
 
 /**
- * BoardBrowserPanel — an embedded web view on the board (board-only
- * rebuild, 2026-11-14, checklist item 5).
+ * BoardBrowserPanel — a real embedded browser, shared by both
+ * layouts: a board panel in the Board layout and a StudioDock tab in
+ * the Regular layout. It is one surface with one home per layout —
+ * never mounted twice at once.
  *
- * A real iframe with a small local history (back / forward / refresh),
- * a URL bar, and an open-in-new-tab escape hatch.
+ * How it renders pages (rewritten 2026-11-20, Larry's "#2 priority"):
+ * The panel used to point an iframe straight at the typed URL and
+ * almost nothing loaded: the Studio page's own CSP restricts frame-src
+ * to 'self' plus a small allowlist, and many sites additionally refuse
+ * framing via X-Frame-Options / CSP frame-ancestors. The frame now
+ * loads the same-origin browsing proxy
+ * (src/app/api/studio/browser/proxy), which fetches the page
+ * server-side, strips the framing refusals, and re-serves it in a
+ * CSP-sandboxed opaque origin. See src/lib/studio/browser-proxy.ts for
+ * the full diagnosis, security model, and honest limits (login
+ * sessions and heavily app-like sites need a real remote browser;
+ * that is a product decision above this panel).
  *
- * Embed-blocked handling (2026-11-17, Larry's screenshot defect):
- * Sites that send X-Frame-Options / CSP frame-ancestors refuse to be
- * framed. The browser gives a cross-origin parent NO reliable signal
- * for that refusal: the framed document cannot be inspected (same-origin
- * policy), and browsers differ on whether a blocked frame fires `load`,
- * `error`, or neither. The previous version left that case as an
- * unexplained blank white page with a sad-document icon.
+ * Navigation model:
+ *   - Panel-driven navigation (address bar, back, forward, refresh,
+ *     tab switch) sets the frame's src to the proxy URL for the tab's
+ *     current real URL, and is tracked in a per-tab local history.
+ *   - In-page navigation (link clicks, GET form submits) is
+ *     intercepted by the bootstrap script injected into proxied
+ *     documents, which postMessages each navigation to the panel;
+ *     the panel then drives the load itself, through the same store
+ *     patch as an address-bar navigation, so the address bar and
+ *     history stay truthful and back/forward work for pages reached
+ *     by clicking, not just by typing. The bootstrap deliberately
+ *     does NOT navigate the frame: the proxied document runs in an
+ *     opaque origin (CSP sandbox without allow-same-origin), so a
+ *     self-navigation goes out as a cross-site request, the
+ *     SameSite=Lax session cookies are withheld, and the auth-gated
+ *     proxy's response is a page the frame must refuse — the
+ *     "This content is blocked" failure on every in-page click
+ *     (round 3, live-proven 2026-11-22). A parent-set src is a
+ *     same-origin request and carries the session, so it loads.
+ *   - Remounts (layout flips, tab switches, refresh) restore the
+ *     frame from the tab's CURRENT history entry — never from the
+ *     stored frameSrc alone. frameSrc names the last load the panel
+ *     drove, and a `landed` redirect correction can replace the
+ *     current history entry with the URL the frame actually
+ *     reached, leaving frameSrc naming the pre-redirect page; a
+ *     remounted frame fed from frameSrc would reload that older
+ *     page, whose `landed` report would then replace the newest
+ *     history entry with that old URL again. The panel snapshots
+ *     the current entry's proxy URL when a frame instance mounts
+ *     and loads that until the next panel-driven navigation (the
+ *     tab's frameGeneration) makes frameSrc authoritative again.
+ *   - Messages are trusted only when they come from this panel's own
+ *     frame window and carry the proxy's source marker — a proxied
+ *     document runs in an opaque origin, so origin alone proves
+ *     nothing; the window identity is the check.
  *
- * Detection approach — a bounded load watchdog, plus `onError`:
- *   - Every navigation / refresh / retry arms a generous watchdog
- *     (BROWSER_EMBED_WATCHDOG_MS, 8s).
- *   - A usable `load` event disarms it and the site renders as before.
- *   - An iframe `error` event, or the watchdog expiring with no load,
- *     moves the panel to the blocked state instead of a blank page.
- *   - While the watchdog is armed a plain loading note is shown, so the
- *     panel is never an unexplained blank even before the verdict.
+ * Tabs: each tab keeps its own history; switching tabs reloads that
+ * tab's current page (page state is not kept alive across switches —
+ * history and address are). Tab state lives in the studio browser
+ * store (stores/useStudioBrowserStore), not in this component: a
+ * layout flip unmounts this panel, and the tabs must survive it.
  *
- * Honest limits of that approach (documented, not hidden):
- *   - This is a heuristic, not proof of X-Frame-Options. A site that is
- *     merely slower than the watchdog, or a network failure, can be
- *     shown the same blocked state. The copy therefore offers Try again
- *     and Open in a new tab rather than claiming certainty, and the
- *     bound is deliberately generous so a slow legitimate site is
- *     unlikely to be mislabeled.
- *   - Some browsers fire `load` for their own blocked-frame error page.
- *     In that case the watchdog is disarmed and this detection cannot
- *     catch the block — cross-origin rules forbid reading the framed
- *     document to confirm what actually rendered. No code inside this
- *     panel can fully close that gap without a server-side probe, which
- *     is out of scope for this file.
+ * Blocked/failed handling: a bounded load watchdog (plus iframe error)
+ * still guards every load; when it expires the panel shows an honest
+ * couldn't-load state with Try again and Open in a new tab, instead of
+ * the unexplained blank page this panel originally shipped.
  *
  * Token-bound surfaces; no pink.
  */
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, RefreshCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, Plus, RefreshCw, X } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
+import { BROWSER_PROXY_MESSAGE_SOURCE, browserProxyUrl } from "@/lib/studio/browser-proxy";
+import {
+  normalizeBrowserUrl,
+  studioBrowserTabCurrentUrl as tabCurrentUrl,
+  studioBrowserTabLabel as tabLabel,
+  useStudioBrowserStore,
+  type StudioBrowserTab,
+} from "../../stores/useStudioBrowserStore";
+
+// Kept on this module's surface for existing importers
+// (BoardPanels.test.tsx reads it from here).
+export { normalizeBrowserUrl };
 
 /**
- * Generous bound for a framed page to signal a usable load before the
- * panel presents the embed-blocked state. Exported for tests.
+ * Generous bound for a proxied page to signal a usable load before the
+ * panel presents the couldn't-load state. Exported for tests.
  */
 export const BROWSER_EMBED_WATCHDOG_MS = 8000;
 
-type EmbedStatus = "loading" | "loaded" | "blocked";
-
-/** Normalize a typed address into a loadable URL, or null if empty. */
-export function normalizeBrowserUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^about:/i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+/**
+ * The store patch for a panel-driven load of `url` in `tab`: record
+ * the new frameSrc AND bump frameGeneration, which is what makes
+ * frameSrc authoritative over the frame instance's mount snapshot
+ * again. When the target's proxy URL equals the src the frame
+ * already carries (`effectiveSrc` — e.g. re-entering the current
+ * address, or a link to the page already showing), the src string
+ * would not change and the frame would not move, so bump reloadKey
+ * too: a fresh frame instance then actually loads it (its mount
+ * snapshot is the target entry).
+ *
+ * One implementation for every navigation the panel drives —
+ * address bar, back, forward, and (round 3) the loads it drives on
+ * behalf of in-page clicks and GET form submits. Pure in the tab so
+ * the mount-once message listener can use it from its ref mirrors,
+ * not just the render body.
+ */
+function panelLoadPatchFor(
+  tab: StudioBrowserTab,
+  url: string,
+  effectiveSrc: string | null,
+): Partial<StudioBrowserTab> {
+  const frameSrc = browserProxyUrl(url);
+  return {
+    input: url,
+    frameSrc,
+    frameGeneration: tab.frameGeneration + 1,
+    ...(frameSrc === effectiveSrc ? { reloadKey: tab.reloadKey + 1 } : {}),
+  };
 }
 
 export default function BoardBrowserPanel() {
   const { tokens } = useTheme();
-  const [input, setInput] = useState("");
-  const [history, setHistory] = useState<string[]>([]);
-  const [historyIndex, setHistoryIndex] = useState(-1);
-  const [reloadKey, setReloadKey] = useState(0);
-  const [embedStatus, setEmbedStatus] = useState<EmbedStatus>("loading");
+  // Tab state lives in the store (see its header comment) so a layout
+  // flip — which unmounts this panel — does not lose the user's tabs.
+  const tabs = useStudioBrowserStore((s) => s.tabs);
+  const activeTabId = useStudioBrowserStore((s) => s.activeTabId);
+  const updateTab = useStudioBrowserStore((s) => s.updateTab);
+  const setActiveTabId = useStudioBrowserStore((s) => s.setActiveTabId);
+  const addTab = useStudioBrowserStore((s) => s.addTab);
+  const closeTab = useStudioBrowserStore((s) => s.closeTab);
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const currentUrl = historyIndex >= 0 ? history[historyIndex] : null;
+  const frameNodeRef = useRef<HTMLIFrameElement | null>(null);
+  // Mirror of tabs for use inside the message listener without
+  // re-subscribing on every state change.
+  const tabsRef = useRef(tabs);
+  const activeTabIdRef = useRef(activeTabId);
+  // Sync the mirrors after commit (refs must not be written during
+  // render — react-hooks/refs). The message listener only ever reads
+  // them from an event, which fires after the commit that matters.
+  useEffect(() => {
+    tabsRef.current = tabs;
+    activeTabIdRef.current = activeTabId;
+  });
+
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+  const currentUrl = activeTab ? tabCurrentUrl(activeTab) : null;
+
+  // Frame-instance restore (see the header's Navigation model). A
+  // frame instance is one mount of the iframe element: the panel
+  // mounting, a tab switch, or a reloadKey bump — all of which
+  // change frameInstanceKey. When an instance mounts, snapshot the
+  // proxy URL for the tab's CURRENT history entry (restoreSrc); the
+  // frame loads the snapshot while the tab's frameGeneration is the
+  // one captured here, and the stored frameSrc takes over again as
+  // soon as a panel-driven navigation bumps the generation. Before
+  // the snapshot effect lands (the first render of a remount) the
+  // frame already derives restoreSrc directly, so a stale frameSrc
+  // is never even briefly loaded.
+  const frameInstanceKey = `${activeTab?.id ?? "none"}:${activeTab?.reloadKey ?? 0}`;
+  const restoreSrc = activeTab
+    ? currentUrl
+      ? browserProxyUrl(currentUrl)
+      : activeTab.frameSrc
+    : null;
+  const [frameMount, setFrameMount] = useState<{
+    key: string;
+    generation: number;
+    src: string | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!activeTab) return;
+    setFrameMount({
+      key: frameInstanceKey,
+      generation: activeTab.frameGeneration,
+      src: restoreSrc,
+    });
+    // Snapshot once per frame instance. In-page navigation changes
+    // history (and therefore restoreSrc) but must NOT re-snapshot:
+    // its load is driven by the generation bump making frameSrc
+    // authoritative, and re-snapshotting mid-session would move
+    // the restore point the generation check compares against.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [frameInstanceKey]);
+  const effectiveFrameSrc = !activeTab
+    ? null
+    : frameMount && frameMount.key === frameInstanceKey
+      ? activeTab.frameGeneration === frameMount.generation
+        ? frameMount.src
+        : activeTab.frameSrc
+      : restoreSrc;
+
+  // Mirror of the frame's current effective src for the message
+  // listener (same pattern as tabsRef above): the patch for an
+  // in-page `navigate` must know whether its proxy URL differs from
+  // the src the frame already carries. Synced after commit, like
+  // the other mirrors — the listener only reads it from an event.
+  const effectiveFrameSrcRef = useRef<string | null>(null);
+  useEffect(() => {
+    effectiveFrameSrcRef.current = effectiveFrameSrc;
+  });
 
   const clearWatchdog = () => {
     if (watchdogRef.current !== null) {
@@ -79,27 +210,143 @@ export default function BoardBrowserPanel() {
     }
   };
 
-  // Arm the watchdog for every new attempt (navigation, back/forward to
-  // a different URL, refresh, or retry — the last two change reloadKey
-  // and remount the iframe via its key).
-  useEffect(() => {
-    if (!currentUrl) return;
-    setEmbedStatus("loading");
+  const armWatchdog = (tabId: number) => {
     clearWatchdog();
     watchdogRef.current = setTimeout(() => {
       watchdogRef.current = null;
-      setEmbedStatus("blocked");
+      updateTab(tabId, { status: "blocked" });
     }, BROWSER_EMBED_WATCHDOG_MS);
+  };
+
+  // Arm the watchdog for panel-driven loads: a new frame src, a
+  // refresh (reloadKey remounts the frame), or switching to a tab that
+  // has a page in flight. frameGeneration is a dep on purpose: it is
+  // the one value that changes on EVERY panel-driven load request,
+  // including Back/Forward to a page whose proxy URL the stored
+  // frameSrc already names (the remount-restore case: the frame was
+  // restored from the history snapshot, frameSrc still names the
+  // older page, and the patch finds frameSrc unchanged and reloadKey
+  // unbumped because the target differs from effectiveFrameSrc).
+  // Without it, leaving the blocked state after such a Back changed
+  // nothing this effect watches, so the failure screen stayed up
+  // until Try again.
+  useEffect(() => {
+    if (!activeTab || !activeTab.frameSrc) return;
+    updateTab(activeTab.id, { status: "loading" });
+    armWatchdog(activeTab.id);
     return clearWatchdog;
-  }, [currentUrl, reloadKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeTab?.id,
+    activeTab?.frameSrc,
+    activeTab?.reloadKey,
+    activeTab?.frameGeneration,
+  ]);
+
+  // In-page navigation sync from the proxied document's bootstrap.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const frame = frameNodeRef.current;
+      if (!frame || event.source !== frame.contentWindow) return;
+      const data = event.data as { source?: unknown; type?: unknown; url?: unknown } | null;
+      if (!data || data.source !== BROWSER_PROXY_MESSAGE_SOURCE) return;
+      if (typeof data.url !== "string" || !data.url) return;
+      const tabId = activeTabIdRef.current;
+      const tab = tabsRef.current.find((t) => t.id === tabId);
+      if (!tab) return;
+      const url = data.url;
+
+      if (data.type === "landed") {
+        // Redirect correction: the frame landed somewhere other than
+        // the history entry we asked for — replace, don't push.
+        if (tabCurrentUrl(tab) !== url) {
+          const history = [...tab.history];
+          if (tab.historyIndex >= 0) history[tab.historyIndex] = url;
+          else history.push(url);
+          updateTab(tabId, {
+            history,
+            historyIndex: history.length - 1,
+            input: url,
+            status: "loaded",
+          });
+        } else {
+          updateTab(tabId, { status: "loaded" });
+        }
+        clearWatchdog();
+      } else if (data.type === "navigate") {
+        // Round 3: the panel drives this load itself, through the
+        // same patch as an address-bar navigation. The bootstrap
+        // used to navigate the frame directly, but the proxied
+        // document runs in an opaque origin, so its self-navigation
+        // went out as a cross-site request, the SameSite=Lax session
+        // cookies were withheld, and the auth-gated proxy answered
+        // with a page the frame must refuse ("This content is
+        // blocked", live-proven 2026-11-22). A parent-driven src
+        // change is a same-origin request and carries the session.
+        // The history push stays exactly as before — one entry per
+        // navigation — with the load patch merged into the same
+        // store write.
+        const patch = panelLoadPatchFor(tab, url, effectiveFrameSrcRef.current);
+        if (tabCurrentUrl(tab) !== url) {
+          const history = [...tab.history.slice(0, tab.historyIndex + 1), url];
+          updateTab(tabId, {
+            history,
+            historyIndex: history.length - 1,
+            status: "loading",
+            ...patch,
+          });
+        } else {
+          updateTab(tabId, { status: "loading", ...patch });
+        }
+        armWatchdog(tabId);
+      } else if (data.type === "external") {
+        // target=_blank links and POST forms: a real browser tab is
+        // the honest home for these.
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (!activeTab) return null;
+
+  // Every panel-driven navigation goes through the one shared
+  // patch (panelLoadPatchFor, above) — the message listener uses it
+  // for in-page navigations too, computed from its ref mirrors.
+  const panelLoadPatch = (url: string): Partial<StudioBrowserTab> =>
+    panelLoadPatchFor(activeTab, url, effectiveFrameSrc);
 
   const navigate = (raw: string) => {
     const url = normalizeBrowserUrl(raw);
     if (!url) return;
-    const next = [...history.slice(0, historyIndex + 1), url];
-    setHistory(next);
-    setHistoryIndex(next.length - 1);
-    setInput(url);
+    const history = [...activeTab.history.slice(0, activeTab.historyIndex + 1), url];
+    updateTab(activeTab.id, {
+      history,
+      historyIndex: history.length - 1,
+      ...panelLoadPatch(url),
+    });
+  };
+
+  const goBack = () => {
+    if (activeTab.historyIndex <= 0) return;
+    const next = activeTab.historyIndex - 1;
+    const url = activeTab.history[next] ?? "";
+    updateTab(activeTab.id, {
+      historyIndex: next,
+      ...panelLoadPatch(url),
+    });
+  };
+
+  const goForward = () => {
+    if (activeTab.historyIndex >= activeTab.history.length - 1) return;
+    const next = activeTab.historyIndex + 1;
+    const url = activeTab.history[next] ?? "";
+    updateTab(activeTab.id, {
+      historyIndex: next,
+      ...panelLoadPatch(url),
+    });
   };
 
   // React's onError prop alone is not reliably delivered for <iframe>
@@ -107,9 +354,10 @@ export default function BoardBrowserPanel() {
   // through a ref callback; either path lands in the blocked state.
   const handleFrameError = () => {
     clearWatchdog();
-    setEmbedStatus("blocked");
+    updateTab(activeTab.id, { status: "blocked" });
   };
   const frameRef = (node: HTMLIFrameElement | null) => {
+    frameNodeRef.current = node;
     if (node) node.onerror = handleFrameError;
   };
 
@@ -128,6 +376,55 @@ export default function BoardBrowserPanel() {
       style={{ backgroundColor: tokens.surface, color: tokens.text }}
     >
       <div
+        className="flex shrink-0 items-end gap-1 border-b px-2 pt-1.5"
+        style={{ borderColor: tokens.border }}
+        data-testid="board-browser-tabs"
+      >
+        {tabs.map((tab) => (
+          <div
+            key={tab.id}
+            className="flex min-w-0 max-w-40 items-center gap-1 rounded-t-md border border-b-0 px-2 py-1"
+            style={{
+              borderColor: tokens.border,
+              backgroundColor: tab.id === activeTab.id ? tokens.surface : "transparent",
+              color: tab.id === activeTab.id ? tokens.text : tokens.textMuted,
+            }}
+          >
+            <button
+              type="button"
+              data-testid="board-browser-tab"
+              data-tab-id={tab.id}
+              aria-label={`Tab: ${tabLabel(tab)}`}
+              className="min-w-0 flex-1 truncate text-left text-[11px]"
+              onClick={() => setActiveTabId(tab.id)}
+            >
+              {tabLabel(tab)}
+            </button>
+            <button
+              type="button"
+              data-testid="board-browser-close-tab"
+              data-tab-id={tab.id}
+              aria-label={`Close tab: ${tabLabel(tab)}`}
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-black/10"
+              onClick={() => closeTab(tab.id)}
+            >
+              <X size={10} aria-hidden />
+            </button>
+          </div>
+        ))}
+        <button
+          type="button"
+          data-testid="board-browser-new-tab"
+          aria-label="New tab"
+          className="mb-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-black/5"
+          style={{ color: tokens.text }}
+          onClick={addTab}
+        >
+          <Plus size={13} aria-hidden />
+        </button>
+      </div>
+
+      <div
         className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5"
         style={{ borderColor: tokens.border }}
       >
@@ -137,12 +434,8 @@ export default function BoardBrowserPanel() {
           data-testid="board-browser-back"
           className={barButton}
           style={{ color: tokens.text }}
-          disabled={historyIndex <= 0}
-          onClick={() => {
-            const next = historyIndex - 1;
-            setHistoryIndex(next);
-            setInput(history[next] ?? "");
-          }}
+          disabled={activeTab.historyIndex <= 0}
+          onClick={goBack}
         >
           <ArrowLeft size={13} aria-hidden />
         </button>
@@ -152,12 +445,8 @@ export default function BoardBrowserPanel() {
           data-testid="board-browser-forward"
           className={barButton}
           style={{ color: tokens.text }}
-          disabled={historyIndex >= history.length - 1}
-          onClick={() => {
-            const next = historyIndex + 1;
-            setHistoryIndex(next);
-            setInput(history[next] ?? "");
-          }}
+          disabled={activeTab.historyIndex >= activeTab.history.length - 1}
+          onClick={goForward}
         >
           <ArrowRight size={13} aria-hidden />
         </button>
@@ -168,16 +457,16 @@ export default function BoardBrowserPanel() {
           className={barButton}
           style={{ color: tokens.text }}
           disabled={!currentUrl}
-          onClick={() => setReloadKey((k) => k + 1)}
+          onClick={() => updateTab(activeTab.id, { reloadKey: activeTab.reloadKey + 1 })}
         >
           <RefreshCw size={12} aria-hidden />
         </button>
         <input
           data-testid="board-browser-input"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
+          value={activeTab.input}
+          onChange={(e) => updateTab(activeTab.id, { input: e.target.value })}
           onKeyDown={(e) => {
-            if (e.key === "Enter") navigate(input);
+            if (e.key === "Enter") navigate(activeTab.input);
           }}
           placeholder="Enter a web address…"
           className="min-w-0 flex-1 rounded-full border bg-transparent px-3 py-1 text-xs outline-none"
@@ -199,7 +488,7 @@ export default function BoardBrowserPanel() {
       </div>
 
       {currentUrl ? (
-        embedStatus === "blocked" ? (
+        activeTab.status === "blocked" ? (
           <div
             className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
             data-testid="board-browser-blocked"
@@ -208,8 +497,8 @@ export default function BoardBrowserPanel() {
           >
             <Globe size={22} style={{ color: tokens.textMuted }} aria-hidden />
             <p className="max-w-80 text-xs leading-5" style={{ color: tokens.text }}>
-              This site doesn&apos;t allow itself to be displayed inside other
-              apps, so it can&apos;t be shown here.
+              This page couldn&apos;t be loaded in the panel. It may be down, too
+              slow, or need a full browser — opening it in a new tab always works.
             </p>
             <p
               className="max-w-full truncate text-xs"
@@ -233,7 +522,7 @@ export default function BoardBrowserPanel() {
               <button
                 type="button"
                 data-testid="board-browser-blocked-retry"
-                onClick={() => setReloadKey((k) => k + 1)}
+                onClick={() => updateTab(activeTab.id, { reloadKey: activeTab.reloadKey + 1 })}
                 className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium"
                 style={{ borderColor: tokens.border, color: tokens.text }}
               >
@@ -244,7 +533,7 @@ export default function BoardBrowserPanel() {
           </div>
         ) : (
           <div className="relative flex min-h-0 flex-1 flex-col">
-            {embedStatus === "loading" && (
+            {activeTab.status === "loading" && (
               <p
                 data-testid="board-browser-loading"
                 className="shrink-0 px-3 py-1.5 text-center text-[11px]"
@@ -255,16 +544,16 @@ export default function BoardBrowserPanel() {
             )}
             <iframe
               ref={frameRef}
-              key={`${currentUrl}:${reloadKey}`}
+              key={`${activeTab.id}:${activeTab.reloadKey}`}
               data-testid="board-browser-frame"
               title="Board browser"
-              src={currentUrl}
+              src={effectiveFrameSrc ?? undefined}
               className="min-h-0 flex-1 border-0"
               style={{ backgroundColor: "#FFFFFF" }}
-              sandbox="allow-scripts allow-forms allow-popups allow-same-origin"
+              sandbox="allow-scripts allow-forms allow-popups allow-modals"
               onLoad={() => {
                 clearWatchdog();
-                setEmbedStatus("loaded");
+                updateTab(activeTab.id, { status: "loaded" });
               }}
               onError={handleFrameError}
             />
@@ -274,8 +563,9 @@ export default function BoardBrowserPanel() {
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
           <Globe size={22} style={{ color: tokens.textMuted }} aria-hidden />
           <p className="max-w-60 text-xs leading-5" style={{ color: tokens.textMuted }}>
-            Browse the web without leaving Studio. Some sites refuse to be
-            embedded — if a page stays blank, open it in a new tab instead.
+            Browse the web without leaving Studio. Pages load through
+            LiTT&apos;s browser view — most sites work; a few that need a
+            full browser can be opened in a new tab instead.
           </p>
         </div>
       )}

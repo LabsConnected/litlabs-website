@@ -22,6 +22,7 @@
 import { describe, it, expect } from "vitest";
 import { deriveTransport } from "../lib/transport-projection.js";
 import type { ExecutionTarget } from "../lib/execution-target.js";
+import { formatHeaderModel } from "../ink/header.js";
 
 /**
  * Mirror of the Header component's badge decision logic.
@@ -77,6 +78,14 @@ function deriveHeaderBadge(
 // ─── Tests ─────────────────────────────────────────────────────────
 
 describe("header badge: executionTarget truthfulness", () => {
+  it("shows the configured default and its source before a model serves", () => {
+    expect(formatHeaderModel("litt-builder:8k", null, "account")).toBe("litt-builder:8k [account]");
+  });
+
+  it("keeps the source visible when the active model is shown", () => {
+    expect(formatHeaderModel("litt-builder:8k", "litt-builder:8k", "prefs")).toBe("litt-builder:8k [prefs]");
+  });
+
   // ─── Case 1: local + remote connected → LOCAL, not REMOTE ──────
 
   it("executionTarget=local + remoteRuntime=connected => header says LOCAL, not REMOTE", () => {

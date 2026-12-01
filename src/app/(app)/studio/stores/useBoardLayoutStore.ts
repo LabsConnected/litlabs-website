@@ -22,6 +22,7 @@ import {
   clampPanelsToArea,
   clampRect,
   defaultBoardLayout,
+  findOpenPosition,
   overviewViewport,
   seedPanelRect,
   tidyPanels,
@@ -326,17 +327,32 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
             // kept; tray restore and preset application deliberately
             // do NOT reset size (mapping §8.3).
             const def = boardDefinition(id);
+            let rect = clampRect({
+              x: panel.rect.x,
+              y: panel.rect.y,
+              width: def.defaultRect.width,
+              height: def.defaultRect.height,
+            });
+            // Placement guard (live defect, Larry 2026-11-20): a
+            // panel still sitting at its UNTOUCHED default position
+            // was never placed by the user, and several defaults
+            // share one rect (preview / code / browser / world at
+            // 436,72) — summoning it landed it exactly on an
+            // already-open panel, burying that panel. Search for a
+            // non-stacking spot instead. A position the user chose
+            // (moved panel, tray restore, preset) is kept exactly.
+            if (rect.x === def.defaultRect.x && rect.y === def.defaultRect.y) {
+              const occupied = Object.values(layout.panels)
+                .filter((p) => p.id !== id && p.open && !p.minimized)
+                .map((p) => p.rect);
+              rect = findOpenPosition(rect, occupied, BOARD_DESIGN_AREA);
+            }
             return updatePanel(layout, id, {
               open: true,
               minimized: false,
               maximized: false,
               restoreRect: null,
-              rect: clampRect({
-                x: panel.rect.x,
-                y: panel.rect.y,
-                width: def.defaultRect.width,
-                height: def.defaultRect.height,
-              }),
+              rect,
               z: topZ(layout) + 1,
             });
           }),
@@ -518,6 +534,31 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
     },
   ),
 );
+
+/**
+ * Cross-window sync (live defect, Larry 2026-11-22): persist writes
+ * the WHOLE layout record on every change, and zustand/persist never
+ * listens for writes made by other windows. Two Studio windows on
+ * the same browser profile therefore diverge — each keeps the layout
+ * it loaded at open — and whichever window writes last wins,
+ * wholesale. Restoring a maximized panel in one window looked saved
+ * (it was), but an older window still holding the maximized snapshot
+ * later made an unrelated write of its own (the board's mount
+ * effects write the viewport without any user gesture) and silently
+ * overwrote the restore; the next reload showed the panel maximized
+ * again. When another window writes the board key, re-read it here,
+ * so every window's next write builds on the latest saved layout
+ * instead of resurrecting a stale one. The browser delivers the
+ * storage event to every window EXCEPT the one that wrote, so the
+ * writer never re-reads its own save.
+ */
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === BOARD_LAYOUT_STORAGE_KEY) {
+      void useBoardLayoutStore.persist.rehydrate();
+    }
+  });
+}
 
 /**
  * Legacy per-user board toggle (B2 transition rule). The board-only

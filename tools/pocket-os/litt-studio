@@ -1,0 +1,47 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# litt-studio — open LiTT Studio dev server on this phone.
+#
+# Clerk dev keys (pk_test) ONLY work on localhost origins — the widget
+# refuses to load on http://100.107.123.73:3001 or the tailscale HTTPS
+# hostname. This script SSH-tunnels PC:3001 -> localhost:3001 and opens
+# Chrome, so sign-in works normally.
+#
+# Port 4001 (terminal-server) is forwarded the same way: Studio's terminal
+# connects to NEXT_PUBLIC_TERMINAL_WS_URL=http://127.0.0.1:4001, which on
+# the phone must land on the PC's terminal-server — the tunnel makes
+# 127.0.0.1:4001 on the phone reach 127.0.0.1:4001 on the PC.
+#
+# Usage:
+#   litt-studio              -> opens http://localhost:3001
+#   litt-studio "<path>"     -> opens http://localhost:3001<path>
+#   litt-studio stop         -> kill the tunnel
+
+HOST="litbi@100.107.123.73"
+PORT="2222"
+KEY="$HOME/.ssh/litt_pc"
+PATH_ARG="${1:-/}"
+
+if [ "$1" = "stop" ]; then
+  pkill -f "ssh -N -L 3001:127.0.0.1:3001" && echo "tunnel stopped"
+  exit 0
+fi
+
+if ! pgrep -f "ssh -N -L 3001:127.0.0.1:3001" >/dev/null; then
+  echo "starting tunnel PC:3001 -> localhost:3001, PC:4001 -> localhost:4001 ..."
+  command -v termux-wake-lock >/dev/null && termux-wake-lock
+  ssh -N -L 3001:127.0.0.1:3001 -L 4001:127.0.0.1:4001 "$HOST" -p "$PORT" -i "$KEY" \
+      -o ExitOnForwardFailure=yes \
+      -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+      -o ConnectTimeout=10 >/dev/null 2>&1 &
+  # wait for the port to answer before opening the browser
+  for i in $(seq 1 20); do
+    curl -s -o /dev/null -m 3 http://localhost:3001/ && break
+    sleep 1
+  done
+else
+  echo "tunnel already running"
+fi
+
+URL="http://localhost:3001${PATH_ARG}"
+echo "opening $URL"
+termux-open-url "$URL"

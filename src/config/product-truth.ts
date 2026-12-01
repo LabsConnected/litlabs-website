@@ -144,12 +144,12 @@ export function formatPriceMonthly(cents: number | null): string {
 }
 
 // ---------------------------------------------------------------------------
-// AI Credits Terminology
+// LiTTBits Terminology
 // ---------------------------------------------------------------------------
 
 export const LITTBITS_TERMINOLOGY = {
-  singular: "AI credit",
-  plural: "AI credits",
+  singular: "LiTTBit",
+  plural: "LiTTBits",
   abbreviation: "LBC",
   /** Terms that must NEVER be used in user-facing copy. */
   bannedTerms: ["coins", "coin pack", "coin packs", "tokens", "crypto", "cryptocurrency", "cash"],

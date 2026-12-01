@@ -87,7 +87,12 @@ vi.mock("@/lib/agent-runtime", () => ({
 }));
 
 vi.mock("@/lib/agent-billing", () => ({
-  reserveCredits: vi.fn(),
+  // ACC-01 F6: the route now reserves for built-in agents too, so the
+  // default mock must resolve a successful reservation — tests that
+  // exercise billing set their own resolved values.
+  reserveCredits: vi.fn(() =>
+    Promise.resolve({ ok: true, runId: "billing-run-1", reservationId: "res-1", reservedCredits: 0 }),
+  ),
   // The route calls settleRun(...).catch(...) — must return a promise.
   settleRun: vi.fn(() => Promise.resolve({ ok: true })),
   estimateCredits: vi.fn(() => 0),
@@ -121,6 +126,7 @@ const actionRuntimeMocks = vi.hoisted(() => ({
   transitionActionRunEventActivity: vi.fn(),
   transitionActionRun: vi.fn(),
   requestActionRunCancellation: vi.fn(),
+  listActionRuns: vi.fn(async () => [] as unknown[]),
 }));
 
 vi.mock("@/lib/action-runtime", () => actionRuntimeMocks);
@@ -192,6 +198,7 @@ import {
 } from "@/lib/studio/execution-registry";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { createWorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
+import { detectAndExecuteTool } from "@/lib/litt-intelligence/tool-executor";
 import { buildCanonicalRuntimeContext } from "@/lib/litt-intelligence/canonical-runtime-context";
 import { buildStudioContext } from "@/lib/studio/project-resolver";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
@@ -201,7 +208,7 @@ import { persistMemory, recallMemories } from "@/lib/studio/memory-service";
 import { isValidAgentSlug } from "@/lib/studio/agent-registry";
 import { resolveRuntimeAgent } from "@/lib/agent-runtime";
 import { parseAgentSelection } from "@/lib/agent-selection";
-import { reserveCredits, settleRun } from "@/lib/agent-billing";
+import { reserveCredits, settleRun, estimateCredits } from "@/lib/agent-billing";
 import { buildPrompt } from "@/lib/litt-runtime";
 
 // ── Helpers ──
@@ -977,6 +984,40 @@ describe("POST /api/studio/conversations/[conversationId]/messages — SSE strea
     expect(getActiveExecution("conv-123")).toBeNull();
   });
 
+  it("never exposes provider reasoning in V1 SSE bytes or the completed assistant message", async () => {
+    const reasoningSentinel = "INTERNAL_REASONING_SENTINEL_7c91";
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: false,
+      executionMode: "auto",
+    } as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+    vi.mocked(buildPrompt).mockReturnValueOnce({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: false, mode: "think" } } },
+    } as any);
+    vi.mocked(streamText).mockImplementation(async (_prompt, onChunk: any, _options: any, _onUsage: any, onReasoning: any) => {
+      onReasoning?.(reasoningSentinel);
+      onChunk("Here is the user-facing answer.");
+      return { provider: "groq", model: "m", latencyMs: 5, failover: [], finishReason: "stop" } as any;
+    });
+
+    const res = await POST(makeRequest({ message: "hello there" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    const { events, raw } = await readSSE(res);
+    const done = events.find((event) => event.type === "done");
+
+    expect(done.assistantMessage.content).toBe("Here is the user-facing answer.");
+    expect(done.assistantMessage.reasoning).toBeUndefined();
+    expect(raw).not.toContain(reasoningSentinel);
+  });
+
   it("fails the V1 run truthfully when streamText emits tool-call markup (P0-B boundary)", async () => {
     // Exact production shape: the text-only path streamed literal
     // <tool_call> markup into assistantText and persisted it as
@@ -1296,6 +1337,55 @@ describe("POST /api/studio/conversations/[conversationId]/messages — SSE strea
     );
     const doneEvents = events.filter((e) => e.type === "done");
     expect(doneEvents[0]?.assistantMessage.status).toBe("completed");
+  });
+
+  it("a pre-preview build-check failure keeps its own error text — not a 'required preview failed' verdict", async () => {
+    // Regression for the Greptile P2 on #1066: guardPhase1 returns
+    // status:"failed" with the build-check details in finalText and no
+    // error field when buildFixResult.allPassed is false — preview was
+    // never launched. The route must not relabel that as a preview
+    // failure and overwrite the actionable build errors.
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({} as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: false,
+      status: "failed",
+      previewAttempted: false,
+      finalText: "The project did not pass all checks after 3 repair attempts.\n- build failed (exit 1): Module not found: './missing'",
+      buildFixResult: {
+        allPassed: false,
+        results: [{ check: "build", passed: false, exitCode: 1, stdout: "", stderr: "Module not found: './missing'", errorCount: 1 }],
+        repairAttempts: 3,
+        finalState: "failed",
+      },
+      agentLoopResult: {
+        stepsUsed: 3,
+        toolCalls: [{ toolId: "files.write", success: true, summary: "wrote index.html", mutating: true, paths: ["index.html"], persisted: true }],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+      } as any,
+      cancelled: false,
+      totalDurationMs: 100,
+    } as any);
+
+    const req = makeRequest({});
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+    const { events } = await readSSE(res);
+
+    expect(updateMessageStatus).toHaveBeenCalledWith(
+      expect.any(String),
+      "user_123",
+      "failed",
+      expect.stringContaining("did not pass all checks"),
+    );
+    expect(updateMessageStatus).not.toHaveBeenCalledWith(
+      expect.any(String),
+      "user_123",
+      "failed",
+      expect.stringContaining("required preview failed"),
+    );
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents[0]?.assistantMessage.status).toBe("failed");
   });
 
   it("per-claim verification: a contradicted write in a multi-file build reports failed even when the other writes verified (gitless)", async () => {
@@ -1870,6 +1960,116 @@ describe("GET /api/studio/conversations/[conversationId]/messages — approval r
     expect(updateMessageStatus).not.toHaveBeenCalled();
 
     expect(body.messages.at(-1).status).toBe("awaiting_approval");
+  });
+});
+
+describe("GET /api/studio/conversations/[conversationId]/messages — failure reason rehydration (PR #1114 Greptile thread 2)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: "proj-123",
+      revision: 4,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(getPendingPausedRunForConversation).mockResolvedValue(null);
+    vi.mocked(getLatestPausedRunForConversation).mockResolvedValue(null);
+  });
+
+  it("re-attaches a failed run's reason to its failed message — the reason survives a reload", async () => {
+    const t0 = Date.parse("2026-11-24T19:10:00.000Z");
+    const iso = (s: number) => new Date(t0 + s * 1000).toISOString();
+    vi.mocked(listMessages).mockResolvedValue([
+      { id: "m1", role: "user", content: "build it", status: "completed", createdAt: iso(0), updatedAt: iso(0) },
+      {
+        id: "m2",
+        role: "assistant",
+        content: "We hit a snag, try again.",
+        status: "failed",
+        createdAt: iso(2),
+        updatedAt: iso(32),
+      },
+    ] as any);
+    actionRuntimeMocks.listActionRuns.mockResolvedValue([
+      {
+        id: "run-1",
+        status: "failed",
+        failureMessage: "files.write: workspace transport unavailable",
+        createdAt: iso(1),
+      },
+    ] as any);
+
+    const res = await GET(new NextRequest("http://localhost/api/studio/conversations/conv-123/messages"), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    const failed = body.messages.find((m: { id: string }) => m.id === "m2");
+    // The bubble text stays the plain snag line; the reason rides as
+    // execution data for the work log.
+    expect(failed.content).toBe("We hit a snag, try again.");
+    expect(failed.failureReason).toBe("files.write: workspace transport unavailable");
+    expect(actionRuntimeMocks.listActionRuns).toHaveBeenCalledWith(
+      "user_123",
+      expect.objectContaining({ conversationId: "conv-123" }),
+    );
+  });
+
+  it("re-attaches an approval-resume failure's contributor reason after reload", async () => {
+    // The resumed run's settle records primaryFailureReason(result) as
+    // the action run's failureMessage; the reload path must surface it
+    // on the message whose approval gate resumed into the failure.
+    const t0 = Date.parse("2026-11-24T19:10:00.000Z");
+    const iso = (s: number) => new Date(t0 + s * 1000).toISOString();
+    vi.mocked(listMessages).mockResolvedValue([
+      {
+        id: "m2",
+        role: "assistant",
+        content: "We hit a snag, try again.",
+        status: "failed",
+        createdAt: iso(2),
+        updatedAt: iso(400),
+      },
+    ] as any);
+    actionRuntimeMocks.listActionRuns.mockResolvedValue([
+      {
+        id: "run-1",
+        status: "failed",
+        failureMessage: "image.generate: Bad input: width not allowed",
+        createdAt: iso(1),
+      },
+    ] as any);
+
+    const res = await GET(new NextRequest("http://localhost/api/studio/conversations/conv-123/messages"), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    const body = await res.json();
+    expect(body.messages.at(-1).failureReason).toBe("image.generate: Bad input: width not allowed");
+  });
+
+  it("leaves failed messages untouched when no failed run record exists", async () => {
+    const t0 = Date.parse("2026-11-24T19:10:00.000Z");
+    const iso = (s: number) => new Date(t0 + s * 1000).toISOString();
+    vi.mocked(listMessages).mockResolvedValue([
+      {
+        id: "m2",
+        role: "assistant",
+        content: "We hit a snag, try again.",
+        status: "failed",
+        createdAt: iso(2),
+        updatedAt: iso(32),
+      },
+    ] as any);
+    actionRuntimeMocks.listActionRuns.mockResolvedValue([] as any);
+
+    const res = await GET(new NextRequest("http://localhost/api/studio/conversations/conv-123/messages"), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    const body = await res.json();
+    expect(body.messages.at(-1).failureReason).toBeUndefined();
   });
 });
 describe("POST /api/studio/conversations/[conversationId]/messages — project reconciliation (#551a)", () => {
@@ -2542,5 +2742,393 @@ describe("POST /api/studio/conversations/[conversationId]/messages — marketpla
       "proj-123",
       expect.objectContaining({ agentSlug: "litt" }),
     );
+  });
+});
+
+// ── ACC-01 F6: built-in Studio agents must reserve and settle ──
+// Regression: before the fix, the reserve was gated on a marketplace
+// agentInstanceId, so the default built-in agent never entered billing
+// at all — a full acceptance journey (3 runs, 15 model calls) debited 0.
+describe("POST /api/studio/conversations/[conversationId]/messages — built-in agent billing (ACC-01 F6)", () => {
+  const routeParams = { params: Promise.resolve({ conversationId: "conv-123" }) };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: "proj-123",
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-123",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: "proj-123",
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+
+    // Real credit formula so settle amounts are meaningfully nonzero.
+    vi.mocked(estimateCredits).mockImplementation(
+      (input: number, output: number, per1k: number, perRun: number) =>
+        perRun + Math.ceil((input + output) / 1000) * per1k,
+    );
+    vi.mocked(reserveCredits).mockResolvedValue({
+      ok: true,
+      runId: "billing-run-builtin",
+      reservationId: "res-builtin",
+      reservedCredits: 12,
+    } as any);
+    vi.mocked(settleRun).mockResolvedValue({ ok: true } as any);
+  });
+
+  const successfulLaunch = () => {
+    vi.mocked(runLaunchFlow).mockImplementation(async (opts: any) => {
+      opts.progress.emit({ type: "finished", totalSteps: 1, totalDurationMs: 500 });
+      return {
+        success: true,
+        status: "preview_ready",
+        previewUrl: "https://preview.example.com",
+        productionUrl: null,
+        finalText: "I built your landing page and started a preview.",
+        agentLoopResult: {
+          stepsUsed: 1,
+          toolCalls: [
+            { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+          ],
+          workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+          cancelled: false,
+          pendingApproval: null,
+        } as any,
+        cancelled: false,
+        totalDurationMs: 500,
+      } as any;
+    });
+  };
+
+  it("reserves under builtin:litt and settles a positive amount on completion", async () => {
+    successfulLaunch();
+
+    const res = await POST(makeRequest({}), routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    expect(reserveCredits).toHaveBeenCalledTimes(1);
+    const reserveCtx = vi.mocked(reserveCredits).mock.calls[0][0] as any;
+    expect(reserveCtx.clerkId).toBe("clerk_123");
+    expect(reserveCtx.agentInstanceId).toBe("builtin:litt");
+    expect(reserveCtx.agentId).toBeNull();
+    expect(reserveCtx.agentVersionId).toBeNull();
+    // ACC-01 F7: agent_mode must be a check-constraint value derived
+    // from the slug — the default litt slug maps to "standard".
+    expect(reserveCtx.agentMode).toBe("standard");
+
+    expect(settleRun).toHaveBeenCalledTimes(1);
+    const [runId, result, reserved, reservationId] = vi.mocked(settleRun).mock.calls[0] as any[];
+    expect(runId).toBe("billing-run-builtin");
+    expect(result.status).toBe("completed");
+    expect(result.actualCredits).toBeGreaterThan(0);
+    expect(reserved).toBe(12);
+    expect(reservationId).toBe("res-builtin");
+  });
+
+  it("returns 402 before any model work when a built-in run cannot reserve", async () => {
+    vi.mocked(reserveCredits).mockResolvedValue({
+      ok: false,
+      status: 402,
+      error: "Insufficient LiTTBits balance",
+    } as any);
+
+    const res = await POST(makeRequest({}), routeParams);
+    expect(res.status).toBe(402);
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(settleRun).not.toHaveBeenCalled();
+    // A genuine 402 keeps the purchase-credits wording (ACC-04).
+    const body = await res.json();
+    expect(body.detail).toContain("Purchase credits in your wallet");
+  });
+
+  it("does not dress a non-402 reserve failure up as a purchase-credits refusal (ACC-04)", async () => {
+    vi.mocked(reserveCredits).mockResolvedValue({
+      ok: false,
+      status: 500,
+      error: 'null value in column "some_column" violates not-null constraint',
+    } as any);
+
+    const res = await POST(makeRequest({}), routeParams);
+    expect(res.status).toBe(500);
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(settleRun).not.toHaveBeenCalled();
+    const body = await res.json();
+    expect(body.error).toContain("violates not-null constraint");
+    expect(body.detail).toContain("couldn't start this run");
+    expect(body.detail).not.toContain("LiTTBits");
+    expect(body.detail).not.toContain("Purchase credits");
+  });
+
+  it("still reserves under the marketplace instance id when one is selected", async () => {
+    successfulLaunch();
+    vi.mocked(parseAgentSelection).mockReturnValue({ kind: "instance", id: "inst-1" } as any);
+    vi.mocked(resolveRuntimeAgent).mockResolvedValue({
+      ok: true,
+      agent: {
+        agentInstanceId: "inst-1",
+        agentId: "tpl-uuid-1",
+        templateSlug: "researcher",
+        agentVersionId: "ver-1",
+        model: "test-model",
+        memoryNamespace: "ns-1",
+      },
+    } as any);
+
+    const res = await POST(makeRequest({ agentInstanceId: "inst-1" }), routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    const reserveCtx = vi.mocked(reserveCredits).mock.calls[0][0] as any;
+    expect(reserveCtx.agentInstanceId).toBe("inst-1");
+    expect(reserveCtx.agentId).toBe("tpl-uuid-1");
+  });
+
+  it("passes agentMode 'builder' for a coder-template agent (ACC-01 F7)", async () => {
+    successfulLaunch();
+    vi.mocked(parseAgentSelection).mockReturnValue({ kind: "instance", id: "inst-1" } as any);
+    vi.mocked(resolveRuntimeAgent).mockResolvedValue({
+      ok: true,
+      agent: {
+        agentInstanceId: "inst-1",
+        agentId: "tpl-uuid-2",
+        templateSlug: "coder",
+        agentVersionId: "ver-2",
+        model: "test-model",
+        memoryNamespace: "ns-2",
+      },
+    } as any);
+
+    const res = await POST(makeRequest({ agentInstanceId: "inst-1" }), routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    const reserveCtx = vi.mocked(reserveCredits).mock.calls[0][0] as any;
+    expect(reserveCtx.agentInstanceId).toBe("inst-1");
+    // slugToMode("coder") — a valid agent_runs.agent_mode value, never
+    // the model name ("test-model" here).
+    expect(reserveCtx.agentMode).toBe("builder");
+  });
+
+  it("settles a failed built-in run as 'failed' so the reservation is released, not charged", async () => {
+    // Qualification item: zero charges for failed runs without verified
+    // deliverables. The route must pass the terminal failure status to
+    // settleRun — agent-billing releases the full reservation on
+    // status "failed" (release_bits), it never settles a debit.
+    vi.mocked(runLaunchFlow).mockImplementation(async (opts: any) => {
+      opts.progress.emit({ type: "phase", phase: "call_llm", step: 1 });
+      return {
+        success: false,
+        status: "failed",
+        finalText: "The build could not be completed — no deliverable was produced.",
+        agentLoopResult: {
+          stepsUsed: 1,
+          toolCalls: [],
+          cancelled: false,
+          pendingApproval: null,
+        } as any,
+        cancelled: false,
+        totalDurationMs: 200,
+      } as any;
+    });
+
+    const res = await POST(makeRequest({}), routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    expect(reserveCredits).toHaveBeenCalledTimes(1);
+    expect(settleRun).toHaveBeenCalledTimes(1);
+    const [, result] = vi.mocked(settleRun).mock.calls[0] as any[];
+    expect(result.status).toBe("failed");
+  });
+});
+
+// ── Conversational lifecycle repair (2026-11-29): every send lane names
+// its terminal kind on the `done` event so the client can land the turn
+// correctly. The kind is presentation/routing data only — execution
+// state stays the authority for completion controls client-side.
+describe("POST /api/studio/conversations/[conversationId]/messages — turnKind terminal contract", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: "proj-123",
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-123",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: "proj-123",
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+    vi.mocked(detectAndExecuteTool).mockResolvedValue({ executed: false } as any);
+  });
+
+  const successfulLaunch = {
+    success: true,
+    status: "preview_ready",
+    previewUrl: "https://preview.example.com",
+    productionUrl: null,
+    finalText: "Done.",
+    agentLoopResult: {
+      stepsUsed: 1,
+      toolCalls: [
+        { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+      ],
+      workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+      cancelled: false,
+      pendingApproval: null,
+    },
+    cancelled: false,
+    totalDurationMs: 500,
+  };
+
+  it("names the classifier fast-path done as turnKind tool_answer", async () => {
+    vi.mocked(detectAndExecuteTool).mockResolvedValue({
+      executed: true,
+      text: "It is 72°F and sunny in Grand Haven.",
+      toolId: "weather.current",
+      metadata: { provider: "open-meteo" },
+    } as any);
+
+    const res = await POST(makeRequest({ message: "what is the weather in Grand Haven" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("tool_answer");
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+  });
+
+  it("names a V2 execution done as turnKind build", async () => {
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue(successfulLaunch as any);
+
+    const res = await POST(makeRequest({ message: "build a landing page" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("build");
+  });
+
+  it("names a V2 inspection done with the kernel taskKind", async () => {
+    vi.mocked(buildPrompt).mockReturnValueOnce({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: {
+        decision: {
+          routing: { requiresExecution: true, mode: "build", taskKind: "inspection" },
+        },
+      },
+    } as any);
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue(successfulLaunch as any);
+
+    const res = await POST(makeRequest({ message: "what files are in this project" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("inspection");
+  });
+
+  it("names the V1 read-only fallback done as turnKind conversation", async () => {
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: false,
+      executionMode: "auto",
+    } as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+    vi.mocked(buildPrompt).mockReturnValueOnce({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: false, mode: "think" } } },
+    } as any);
+    vi.mocked(streamText).mockImplementation(async (_p, onChunk: any) => {
+      onChunk("Here is the answer.");
+      return { provider: "groq", model: "m", latencyMs: 5, failover: [], finishReason: "stop" } as any;
+    });
+
+    const res = await POST(makeRequest({ message: "hello there" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].turnKind).toBe("conversation");
   });
 });

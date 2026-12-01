@@ -2,8 +2,9 @@
 
 import { terminalHealthOf } from "@/lib/studio/terminal-health";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { Image as ImageIcon } from "lucide-react";
+import { Image as ImageIcon, LoaderCircle, MessageSquare, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { useTheme } from "@/context/ThemeContext";
 import { useProfile } from "@/context/ProfileContext";
@@ -14,6 +15,9 @@ import { useStudioAgentStore, AGENT_META } from "../stores/useStudioAgentStore";
 import { useStudioModelStore } from "../stores/useStudioModelStore";
 import { useVoiceStore } from "@/features/voice/store/useVoiceStore";
 import { useConnectionSummary } from "../hooks/useConnectionSummary";
+import { notifyAssetsChanged, useAssetsRefreshTrigger } from "../hooks/useAssetsRefresh";
+import type { StudioAsset } from "@/lib/assets/types";
+import { mediaThumbnailSrc } from "@/lib/assets/thumbnail";
 import { resolveSelectedModelHealth } from "../lib/model-health";
 import { useCanonicalConversation } from "../hooks/useCanonicalConversation";
 import { downloadProjectExport } from "../lib/export-project";
@@ -49,12 +53,17 @@ import {
 import CommandStudioHeader from "./CommandStudioHeader";
 import StudioDock, { type StudioDockTab } from "./StudioDock";
 import StudioHealthPanel from "./StudioHealthPanel";
-import StudioRightRail, { type StudioRailTab } from "./StudioRightRail";
+import StudioBrowserSideDock, {
+  clampBrowserDockWidth,
+  BROWSER_DOCK_DEFAULT_WIDTH,
+  type BrowserDockSide,
+} from "./StudioBrowserSideDock";
 import { ApprovalCard } from "./ApprovalCard";
 import MissionCards from "./MissionCards";
 import PersistentMusicPlayer from "./PersistentMusicPlayer";
-import { MobileCommandNav, type MobileStudioSurface } from "./CommandStudioNav";
+import MobileStudioTopBar from "./MobileStudioTopBar";
 import CommandComposer, { type ComposerContextLine } from "./CommandComposer";
+import UnifiedSelectorPopover, { type SelectorAnchorRect } from "./UnifiedSelector";
 import LiTEmptyState from "./LiTEmptyState";
 import StudioTranscript from "./StudioTranscript";
 import RunChangesPanel from "./RunChangesPanel";
@@ -66,7 +75,6 @@ import type { LiTTTab } from "./LiTTPanel";
 import ProjectDecisionPrompt from "./ProjectDecisionPrompt";
 import WorktabBar from "./WorktabBar";
 import LiTTMobileSheet from "./litt/LiTTMobileSheet";
-import MobileBuildStatusBar from "./litt/MobileBuildStatus";
 import MobileToolsSheet from "./litt/MobileToolsSheet";
 import MobileBottomSheet from "./sheets/MobileBottomSheet";
 import MobileDiagOverlay from "./MobileDiagOverlay";
@@ -83,12 +91,13 @@ import { useStudioTasks } from "../hooks/useStudioTasks";
 import { useProjectIsolation } from "../hooks/useProjectIsolation";
 import type { StudioTask } from "@/lib/studio/task-types";
 import { useResizableWidth } from "../hooks/useResizableWidth";
-import { useExecutionStore, type MutationSummary } from "../stores/useExecutionStore";
+import { approvalForConversation, useExecutionStore, type MutationSummary } from "../stores/useExecutionStore";
 import { submitApprovalAndPoll, watchApprovalResolution, type ApprovalRunResult } from "../lib/approval-polling";
 import { createApprovalOutcomeGuard } from "../lib/approval-outcome-guard";
 import { StudioActivityPanel, StudioInspector, type StudioInspectorData } from "./StudioWorkspaceFrame";
 import StudioEntrySkeleton, { StudioEntryClassicSkeleton } from "./StudioEntrySkeleton";
 import StudioBoard from "./board/StudioBoard";
+import BoardBrowserPanel from "./board/BoardBrowserPanel";
 import BoardPanelBindings from "./board/BoardPanelBindings";
 import BoardChatPanel from "./board/BoardChatPanel";
 import ChatJobsView from "./ChatJobsView";
@@ -96,6 +105,9 @@ import { useBoardProjectType } from "./board/useBoardProjectType";
 import { boardScopeKey, type BoardPanelId } from "./board/board-types";
 import { useBoardLayoutStore } from "../stores/useBoardLayoutStore";
 import { useStudioLayoutMode } from "../stores/useStudioLayoutMode";
+import { popupsAllowed, usePopupAreaStore } from "../stores/usePopupAreaStore";
+import { PopupAreaChrome, PopupAreaRestoreTab } from "./PopupAreaControls";
+import BrowserPeekCard from "./BrowserPeekCard";
 import ContextInspector from "./shell/ContextInspector";
 import ResizeHandle from "./shell/ResizeHandle";
 import StudioDeploySurface from "./shell/StudioDeploySurface";
@@ -275,10 +287,12 @@ function CommandStudioContent() {
     [runtimeFeedFreshness, runtimeState],
   );
   const selectedModel = useStudioModelStore((s) => s.selectedModel);
+  const selectModel = useStudioModelStore((s) => s.selectModel);
   const providerHealth = useStudioModelStore((s) => s.providerHealth);
   const executionMode = useStudioAgentStore((s) => s.executionMode);
   const setExecutionMode = useStudioAgentStore((s) => s.setExecutionMode);
   const activeAgentId = useStudioAgentStore((s) => s.activeAgentId);
+  const setActiveAgent = useStudioAgentStore((s) => s.setActiveAgent);
   // Truthful health for the selected model — LiTT-routed models resolve to
   // the whole-chain "Auto" roll-up (incl. the local Ollama tail), explicit
   // provider picks to that provider's own health.
@@ -511,16 +525,17 @@ function CommandStudioContent() {
   const viewportTier = useViewportTier();
   const isMobileLitt = viewportTier === "mobile";
 
-  // The crossbreed layout switch (Amendment 8, Larry 2026-11-17):
-  // Studio offers BOTH layouts — the board (flagship default) and the
-  // regular (classic) layout, which is also the mobile/non-studio
-  // body — behind a real, visible toggle in the header and in Board
-  // Settings. The effective mode resolves in useStudioLayoutMode
+  // The layout choice (Amendment 8, Larry 2026-11-17; default
+  // superseded by Larry's 2026-11-22 ruling): Studio offers BOTH
+  // layouts — Regular (classic), the default landing layout and also
+  // the mobile/non-studio body, and the Board, opt-in only via
+  // Settings ("Enable advanced workspace") or the Board Settings
+  // menu. The effective mode resolves in useStudioLayoutMode
   // (explicit persisted choice → the pre-switch escape-hatch key
-  // `litt:studio:layout-mode` → board) and is reactive: flipping the
-  // switch swaps the body branch in place, so the conversation,
+  // `litt:studio:layout-mode` → classic) and is reactive: flipping
+  // the choice swaps the body branch in place, so the conversation,
   // project, and preview session this component owns never unmount.
-  const { layoutMode, setLayoutMode } = useStudioLayoutMode();
+  const { layoutMode } = useStudioLayoutMode();
   const classicOverride = layoutMode === "classic";
 
   const studioShellActive =
@@ -613,6 +628,55 @@ function CommandStudioContent() {
     },
     [userId, boardProjectId, boardProjectType],
   );
+  // Rail consolidation (Larry, 2026-11-25): the Regular layout's
+  // permanent right rail is retired. Its surfaces moved — Files into
+  // the Code box, Checks/Approvals/Changes/Activity/Deploy into the
+  // Code box's run section, and Checks/Approvals plus a Files jump
+  // into the bottom dock by Developer tools. What remains here is the
+  // Browser side dock's state: on-demand (never a permanent rail),
+  // right side by default, side + width persisted across sessions.
+  const [browserDockOpen, setBrowserDockOpen] = useState(false);
+  // The right-side pop-up area's visibility (Larry, 2026-11-25): the
+  // Browser dock lives in that area when docked right or free. The
+  // area's own switches (hide + Auto pop-ups) live in
+  // usePopupAreaStore; intent-driven opens consult popupsAllowed().
+  const popupAreaVisible = usePopupAreaStore((s) => s.areaVisible);
+  // Two-stage pop-outs (Larry, 2026-11-25): a LiTT-driven Browser
+  // open lands in PEEK — a small card in the pop-up area that never
+  // auto-expands. Only the user's click (the card's Open button, or
+  // a direct launcher) promotes it to the full dock. User-initiated
+  // opens skip the peek: asking for the browser IS asking for it.
+  const [browserDockPeek, setBrowserDockPeek] = useState(false);
+  const [browserDockSide, setBrowserDockSide] = useState<BrowserDockSide>(() => {
+    if (typeof window === "undefined") return "right";
+    try {
+      return window.localStorage.getItem("studio-browser-dock-side") === "left"
+        ? "left"
+        : "right";
+    } catch {
+      return "right";
+    }
+  });
+  const [browserDockWidth, setBrowserDockWidth] = useState<number>(() => {
+    if (typeof window === "undefined") return BROWSER_DOCK_DEFAULT_WIDTH;
+    try {
+      const stored = Number(window.localStorage.getItem("studio-browser-dock-width"));
+      if (Number.isFinite(stored) && stored > 0) return clampBrowserDockWidth(stored);
+    } catch { /* noop */ }
+    return BROWSER_DOCK_DEFAULT_WIDTH;
+  });
+  const [browserDockFree, setBrowserDockFree] = useState(false);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("studio-browser-dock-side", browserDockSide);
+    } catch { /* noop */ }
+  }, [browserDockSide]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("studio-browser-dock-width", String(browserDockWidth));
+    } catch { /* noop */ }
+  }, [browserDockWidth]);
+
   // Inspector-tab opens, with the retired "browser" tab re-driven:
   // a "browser" inspector intent no longer lands in inspector-tab
   // state (that InspectorTab member is being removed). It activates
@@ -625,12 +689,27 @@ function CommandStudioContent() {
       if ((tab as string) === "browser") {
         setBrowserJobsSurfaceActive(true);
         if (studioShellActive) summonBoardPanel("browser");
+        // Rail consolidation: in desktop Regular the browser intent
+        // opens the Browser side dock (the stage browser surface is
+        // not rendered by the classic body, so the intent used to
+        // land nowhere visible). Mobile keeps its existing routing.
+        // Pop-up area rule (Larry, 2026-11-25): this is a LiTT-driven
+        // open — with Auto pop-ups off or the area hidden, nothing
+        // appears uninvited; the user opens the Browser manually.
+        // When it does open, it opens as the small peek (stage one),
+        // never the full dock.
+        else if (!isMobileLitt) {
+          if (popupsAllowed()) {
+            setBrowserDockPeek(true);
+            setBrowserDockOpen(true);
+          }
+        }
         else openStageSurface("browser");
         return;
       }
       setInspectorTab(tab);
     },
-    [studioShellActive, summonBoardPanel, openStageSurface],
+    [studioShellActive, summonBoardPanel, openStageSurface, isMobileLitt],
   );
   // The browser-jobs surface flag follows the stage surface: leaving
   // the browser surface deactivates it, so the plain local state never
@@ -644,6 +723,10 @@ function CommandStudioContent() {
   // board-only successor to landing on a stage surface. Runs once per
   // project + tool pair; following the link is the user's gesture.
   const handledToolLinkRef = useRef<string | null>(null);
+  // ACC-05 item 4: the ask-litt listener (registered before
+  // handleComposerSend exists in this component) sends through this
+  // ref when an event carries autoSend.
+  const composerSendRef = useRef<((value: string) => Promise<unknown>) | null>(null);
   useEffect(() => {
     if (!studioShellActive || !userId || !boardProjectId) return;
     const tool = searchParams.get("tool");
@@ -724,7 +807,7 @@ function CommandStudioContent() {
     }
     setDockOpen((v) => !v);
   }, [studioShellActive]);
-  const handleOpenDockTab = useCallback((tab: StudioDockTab) => {
+  const handleOpenDockTab = useCallback((tab: StudioDockTab, opts?: { userInitiated?: boolean }) => {
     if (studioShellActive) {
       // Board-only: dock tabs are board panels now — summon the panel.
       const panelByTab: Record<StudioDockTab, BoardPanelId> = {
@@ -734,13 +817,32 @@ function CommandStudioContent() {
         // approvals/changes/plans live in the chat panel's Jobs tab.
         inspector: "chat",
         media: "media",
+        browser: "browser",
       };
       summonBoardPanel(panelByTab[tab]);
       return;
     }
+    // Rail consolidation: in Regular the Browser is the side dock,
+    // not a bottom-dock pane — open it directly. Drawer intents reach
+    // here from chat routing too, so the pop-up area rule applies:
+    // LiTT-driven opens are held while Auto pop-ups are off or the
+    // area is hidden. A direct user click (the header menu passes
+    // userInitiated) always opens — asking is asking — and brings
+    // the pop-up area back if it was hidden.
+    if (tab === "browser" && !isMobileLitt) {
+      if (opts?.userInitiated) {
+        usePopupAreaStore.getState().setAreaVisible(true);
+        setBrowserDockPeek(false);
+        setBrowserDockOpen(true);
+      } else if (popupsAllowed()) {
+        setBrowserDockPeek(true);
+        setBrowserDockOpen(true);
+      }
+      return;
+    }
     setDockTab(tab);
     setDockOpen(true);
-  }, [studioShellActive, summonBoardPanel]);
+  }, [studioShellActive, summonBoardPanel, isMobileLitt]);
 
   // Media routing for the Files panel (Kimi wiring item 7): opening an
   // image/video/audio file brings the Media surface forward (board:
@@ -783,6 +885,15 @@ function CommandStudioContent() {
   // activates) — re-applying the same, already-applied URL on such a
   // re-run is never a navigation and must not touch state.
   const lastAppliedNavKeyRef = useRef<string | null>(null);
+  // The project a create/switch navigation is heading to, recorded
+  // synchronously BEFORE router.replace is issued. Until that navigation
+  // commits, capabilities still resolves the PREVIOUS project — and the
+  // state→URL effect below re-runs on the navigation handlers' own
+  // setState calls. Without this record the effect derives the project to
+  // pin from the stale capabilities value and its replace lands after the
+  // navigation's, silently leaving Studio on the old project (ACC-03
+  // item 6). Cleared once the URL carries the target id.
+  const pendingProjectNavigationRef = useRef<string | null>(null);
 
   // ── URL → State synchronization (browser back/forward) ───────────
   // When the URL changes (back/forward navigation), update React state
@@ -966,6 +1077,31 @@ function CommandStudioContent() {
     }
   }, [littCollapsed]);
 
+  // Hideable chat (Larry's ruling, 2026-11-25): beyond collapse, the
+  // chat panel can fold away ENTIRELY so the workspace (Code) takes
+  // the full width for focused editing; a slim Chat tab on the left
+  // edge brings it back. Same session-scoped persistence as collapse:
+  // a manual hide sticks for the session, a fresh visit always starts
+  // with chat showing — chat is the front door, hiding is a view
+  // choice, never a removal (the panel stays mounted, display:none,
+  // so the conversation, SSE streams, and drafts survive).
+  const LITT_HIDDEN_KEY = "littree:studio:litt-hidden";
+  const [littHidden, setLittHidden] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return sessionStorage.getItem(LITT_HIDDEN_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(LITT_HIDDEN_KEY, String(littHidden));
+    } catch {
+      // ignore
+    }
+  }, [littHidden]);
+
   // Chat lives in exactly ONE place: the left LiTT panel (Larry's rule,
   // 2026-11-12). The bottom command layer and the left/bottom dock
   // switcher were removed entirely — there is no dock-position state
@@ -976,11 +1112,23 @@ function CommandStudioContent() {
   // desktop rail, the mobile sheet, and header/activity actions.
   const [littActiveTab, setLittActiveTab] = useState<LiTTTab>("chat");
 
-  // Mockup port (2026-11-18): the Regular layout's right rail
-  // (Files · Activity · Checks · Approvals, from Larry's locked
-  // mockup) — its active tab. Desktop Regular only; the board has its
-  // own panels and mobile its sheet/drawer for the same surfaces.
-  const [railTab, setRailTab] = useState<StudioRailTab>("files");
+  // Code-view requests (rail consolidation): entry points that target
+  // a surface whose home is now inside the Code box record a request
+  // here; the classic CodeWorkspace receives it as a prop and applies
+  // it on mount and on every new nonce — no event/timing race with a
+  // freshly mounted Code box.
+  const [codeViewRequest, setCodeViewRequest] = useState<{
+    view: "files" | "run";
+    section?: string;
+    nonce: number;
+  } | null>(null);
+  const requestCodeView = useCallback((view: "files" | "run", section?: string) => {
+    setDestination("studio");
+    setStudioMode("code");
+    // Any explicit stage selection exits the Builder surface.
+    setWorkSurface("conversation");
+    setCodeViewRequest((prev) => ({ view, section, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, []);
 
   // Board mode (B3): the single Files instance relocates onto the board,
   // so the LiTT panel's Files/Components tab has no content while the
@@ -1019,14 +1167,42 @@ function CommandStudioContent() {
       return false;
     }
   });
+  // ACC-06b — entry-surface truthfulness. The legacy router's own
+  // resolution decides what this entry IS: entries that canonicalize
+  // to the LiTT chat surface (no ?tool=, ?tool=chat / ?tool=home, and
+  // the creative tools that normalize to chat) report legacyTool
+  // "chat". Every explicitly named surface — ?tool=preview / canvas /
+  // design / build / terminal, a ?creator= deep link, the non-studio
+  // destinations — reports something else (or nothing), and that
+  // surface owns the phone screen on entry: the chat sheet must not
+  // open over it. Before this, the entry default below opened the
+  // sheet on EVERY fresh mobile entry, and the surface-change effect
+  // further down only closes the sheet when the surface changes after
+  // mount — so a ?tool=preview deep link landed with the sheet
+  // covering the Preview station (a blank-looking page holding only
+  // the conversation's cards) while the top bar, seeing chatOpen
+  // true, hid its Back to chat button. The way back vanished exactly
+  // when it was needed (Larry's screenshots, 2026-11-25).
+  //
+  // Captured ONCE at mount (same pattern as mobileLittHadStoredPref):
+  // the state→URL sync canonicalizes a chat entry's URL to
+  // ?tool=preview shortly after mount, so a live read would flip a
+  // chat entry into a "tool entry" mid-flight and the sheet would
+  // never open on plain chat entries.
+  const [entryNamesToolSurface] = useState<boolean>(() => initial.legacyTool !== "chat");
   const mobileLittDefaultAppliedRef = useRef(false);
   useEffect(() => {
     if (mobileLittDefaultAppliedRef.current) return;
     if (viewportTier === null) return;
     mobileLittDefaultAppliedRef.current = true;
     if (!isMobileLitt) return;
-    if (!mobileLittHadStoredPref) setMobileLittOpen(true);
-  }, [viewportTier, isMobileLitt, mobileLittHadStoredPref]);
+    if (mobileLittHadStoredPref) return;
+    // A tool-surface entry keeps the sheet closed — the named surface
+    // is the visible one, and the top bar's Back to chat (rendered
+    // while chatOpen is false) is the labeled way back in.
+    if (entryNamesToolSurface) return;
+    setMobileLittOpen(true);
+  }, [viewportTier, isMobileLitt, mobileLittHadStoredPref, entryNamesToolSurface]);
   useEffect(() => {
     // Only persist once the entry default has been applied — otherwise the
     // mount-time write would immediately masquerade as a stored preference.
@@ -1041,6 +1217,35 @@ function CommandStudioContent() {
   // render only while the mobile chat sheet is open (see mounts below).
   const [mobileBuildOpen, setMobileBuildOpen] = useState(false);
   const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+
+  // Unified assistant + model selector (chat-bar cleanup, Larry
+  // 2026-11-20): the selector's trigger left the composer row — the
+  // composer row is text box, + (add), mic, and one clear send button.
+  // The selector opens on demand from the chat header menu (desktop
+  // Conversation menu → "Assistant & model") and the mobile Tools
+  // sheet; CommandStudio owns the open state and renders the popover
+  // portaled, anchored to the composer (on narrow viewports the
+  // popover renders as a bottom sheet and the anchor is unused).
+  const [selectorOpen, setSelectorOpen] = useState(false);
+  const [selectorRect, setSelectorRect] = useState<SelectorAnchorRect | null>(null);
+  const openSelector = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const composerEl = document.querySelector("[data-testid='studio-command-composer']");
+    const rect = composerEl?.getBoundingClientRect();
+    setSelectorRect(
+      rect
+        ? { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height }
+        : {
+            top: window.innerHeight - 96,
+            bottom: window.innerHeight,
+            left: 16,
+            right: window.innerWidth - 16,
+            width: Math.max(0, window.innerWidth - 32),
+            height: 96,
+          },
+    );
+    setSelectorOpen(true);
+  }, []);
 
   // Workspace-first focus: selecting a real work surface collapses the large
   // welcome/chat panel to the compact rail. Chat stays mounted and one click
@@ -1199,42 +1404,41 @@ function CommandStudioContent() {
     }
   }, [contextDrawerTab]);
 
-  // Mobile is a work-surface dock over the same conversation, execution,
-  // preview, file, and activity state used by desktop. Switching a surface
-  // never creates a second runtime or stops the active mission.
-  const handleMobileSurface = useCallback((surface: MobileStudioSurface) => {
+  // Back to chat — the phone top bar's way home from any tool surface
+  // (mobile layout card, 2026-11-19). Also used by the Tools sheet's
+  // "Back to chat" row.
+  const openMobileChat = useCallback(() => {
+    setMobileToolsOpen(false);
     setMobileBuildOpen(false);
-    if (surface === "chat") {
-      setMobileToolsOpen(false);
-      setLittActiveTab("chat");
-      setMobileLittOpen(true);
-      return;
-    }
-    if (surface === "activity") {
-      setMobileToolsOpen(false);
-      setLittActiveTab("live");
-      setMobileLittOpen(true);
-      return;
-    }
-    if (surface === "preview") {
-      setMobileLittOpen(false);
-      setMobileToolsOpen(false);
-      setContextDrawerOpen(false);
-      setDestination("studio");
-      setStudioMode("preview");
-      return;
-    }
-    if (surface === "files") {
-      setMobileLittOpen(false);
-      setMobileToolsOpen(false);
-      setContextDrawerTab("files");
-      setContextDrawerOpen(true);
-      return;
-    }
+    // A full-screen tool surface (the mobile dock) must release when
+    // the user goes Back to chat — one surface at a time.
+    setDockOpen(false);
     setLittActiveTab("chat");
     setMobileLittOpen(true);
-    setMobileToolsOpen(true);
   }, []);
+
+  // Label shown beside Back to chat while a tool surface owns the phone
+  // screen — truthful surface names only.
+  const mobileSurfaceLabel = (() => {
+    if (dockOpen) {
+      return (
+        { activity: "Activity", files: "Files", checks: "Checks", approvals: "Approvals", terminal: "Terminal", inspector: "Inspector", media: "Media", browser: "Browser" }[dockTab] ??
+        "Tools"
+      );
+    }
+    if (destination === "create") {
+      return { image: "Image", video: "Video", audio: "Audio", music: "Music", environment: "Environment", game: "Game" }[createMode] ?? "Create";
+    }
+    if (destination !== "studio") return destination === "assets" ? "Assets" : destination === "agents" ? "Agents" : destination === "missions" ? "Missions" : "More";
+    switch (studioMode) {
+      case "preview": return "Static View";
+      case "code": return "Code";
+      case "files": return "Canvas";
+      case "media": return "Media";
+      case "design": return "Design";
+      default: return "Workspace";
+    }
+  })();
 
   // Derived booleans for downstream components (must be after state declarations)
   // Activity is an OPEN action. It always opens the bottom dock on the
@@ -1258,13 +1462,13 @@ function CommandStudioContent() {
       setMobileLittOpen(true);
       setLittActiveTab("files");
     } else if (!studioShellActive) {
-      // The right rail is mounted in this same non-shell desktop body.
-      setRailTab("files");
+      // Rail consolidation: Files' home is the Code box's Files view.
+      requestCodeView("files");
     } else {
       setLittCollapsed(false);
       setLittActiveTab("files");
     }
-  }, [isMobileLitt, studioShellActive]);
+  }, [isMobileLitt, studioShellActive, requestCodeView]);
 
   // Listen for "Ask LiTT" events from Canvas and other surfaces.
   // Opens LiTT, switches to Chat, and optionally pre-fills the composer
@@ -1280,7 +1484,7 @@ function CommandStudioContent() {
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail as
-        | { context?: string; prompt?: string; selection?: StudioSelectionPayload }
+        | { context?: string; prompt?: string; selection?: StudioSelectionPayload; autoSend?: boolean }
         | undefined;
       if (isMobileLitt) {
         setMobileLittOpen(true);
@@ -1293,7 +1497,34 @@ function CommandStudioContent() {
       }
       setLittActiveTab("chat");
       if (detail?.prompt) {
-        setComposerValue(detail.prompt);
+        // ACC-05 item 4: an explicit ACTION surface (Static View
+        // Publish) marks its request autoSend — the prompt is SENT
+        // through the same composer send path a user's own send takes
+        // (the deploy still pauses at the ApprovalCard gate), not
+        // merely drafted into the composer. Drafting left the Publish
+        // click reading as a no-op (Acceptance Run 1 on 8935b2a9).
+        // Plain ask-litt intents keep draft semantics: pre-fill, the
+        // user confirms. If no sender is mounted yet, fall back to
+        // drafting rather than dropping the request.
+        const sender = detail.autoSend ? composerSendRef.current : null;
+        if (sender) {
+          const prompt = detail.prompt;
+          void (async () => {
+            const result = await sender(prompt).catch(() => null);
+            // PR #1114 Greptile thread 3: a send the conversation
+            // refuses (busy with another run → { accepted: false })
+            // must not silently vanish — Publish stays enabled during
+            // a build, so the click lands here. Fall back to the same
+            // draft the no-sender path uses, so the deploy request is
+            // retained in the composer for the user to send when the
+            // current run finishes.
+            if (!result || (result as { accepted?: boolean }).accepted !== true) {
+              setComposerValue(prompt);
+            }
+          })();
+        } else {
+          setComposerValue(detail.prompt);
+        }
       }
       if (detail?.selection) {
         // Read the active task id fresh (no stale closure): the shell keeps
@@ -1321,14 +1552,18 @@ function CommandStudioContent() {
     setComposerValue((current) => (current.trim() ? current : prompt));
     markFirstRunPromptConsumed();
     if (isMobileLitt) {
-      setMobileLittOpen(true);
+      // ACC-06b: the prompt still lands in the composer, but on a
+      // tool-surface entry (?tool=preview&prompt=…) the sheet stays
+      // closed — the named surface owns the screen, and Back to chat
+      // in the top bar opens the sheet with the prompt waiting in it.
+      if (!entryNamesToolSurface) setMobileLittOpen(true);
     } else if (studioShellActive) {
       setLittCollapsed(false);
     } else {
       setLittCollapsed(false);
     }
     setLittActiveTab("chat");
-  }, [searchParams, isMobileLitt, studioShellActive]);
+  }, [searchParams, isMobileLitt, studioShellActive, entryNamesToolSurface]);
 
   // Canvas ActionPanel events — the studio.* ArtifactActions execute
   // client-side: executeAction dispatches these DOM events and the owning
@@ -1344,9 +1579,11 @@ function CommandStudioContent() {
         handleOpenFilesPanel();
         return;
       }
-      if (tab === "activity" || tab === "terminal" || tab === "inspector" || tab === "media") {
+      if (tab === "activity" || tab === "terminal" || tab === "inspector" || tab === "media" || tab === "browser") {
         // Agent intents preselect only — they never open the dock
-        // (Phase 0). The dock opens only by the user's hand.
+        // (Phase 0). The dock opens only by the user's hand. For
+        // "browser" the preselection highlights the dock's Browser
+        // launcher tab; the side dock itself opens only by hand too.
         handlePreselectDockTab(tab);
       }
     };
@@ -1354,7 +1591,11 @@ function CommandStudioContent() {
       // The Deploy surface passes the user's chosen target; the prompt
       // names it so the agent calls project.deploy with that target and
       // the approval card can name it before anything publishes.
-      const target = (e as CustomEvent).detail?.target as string | undefined;
+      // ACC-05 item 4: an autoSend flag from the source surface (Static
+      // View Publish) passes through — that click IS the user's
+      // publish confirmation, so the request is sent, not drafted.
+      const deployDetail = (e as CustomEvent).detail as { target?: string; autoSend?: boolean } | undefined;
+      const target = deployDetail?.target;
       window.dispatchEvent(
         new CustomEvent("studio:ask-litt", {
           detail: {
@@ -1362,9 +1603,19 @@ function CommandStudioContent() {
               target === "netlify"
                 ? "Deploy this project to Netlify"
                 : "Deploy this project to production",
+            ...(deployDetail?.autoSend ? { autoSend: true } : {}),
           },
         }),
       );
+      // ACC-01 F8b: in the board shell the ask-litt handler only sets
+      // composer state — the Chat PANEL itself was never summoned, so
+      // the pre-filled deploy request sat in a panel the user wasn't
+      // looking at (or one that wasn't open at all) and the click read
+      // as a silent no-op. Summon the chat panel so the request is
+      // visibly in front of the user, ready to send.
+      if (studioShellActive) {
+        summonBoardPanel("chat");
+      }
     };
     // Open a file from the ActionPanel's file tree: switch to the LiTT
     // panel's Files tab (the dock's Files tab is retired). The
@@ -1387,7 +1638,7 @@ function CommandStudioContent() {
       window.removeEventListener(STUDIO_EVENT_REQUEST_DEPLOY, requestDeploy);
       window.removeEventListener(STUDIO_EVENT_OPEN_FILE, openFile);
     };
-  }, [handlePreselectDockTab, handleOpenFilesPanel, boardActive]);
+  }, [handlePreselectDockTab, handleOpenFilesPanel, boardActive, studioShellActive, summonBoardPanel]);
 
   // Dock open helpers — both are OPEN actions (switch tab + ensure
   // open), never a toggle-closed. The dock's own close button and the
@@ -1457,10 +1708,6 @@ function CommandStudioContent() {
 
   // Files panel state is now managed by the Context Drawer (Phase C2).
   // The old filesPanelOpen state has been replaced by contextDrawerOpen + contextDrawerTab.
-
-  const handleSelectDestination = useCallback((dest: StudioDestination) => {
-    setDestination(dest);
-  }, []);
 
   // New-project dialog state lives up here (not with the other project
   // creation logic below) because the conversation controller references
@@ -1628,6 +1875,15 @@ function CommandStudioContent() {
   // current conversation's run. The existing studio_tasks mapping carries it
   // (activeActionRunId while working, latestActionRunId after settle); no
   // parallel mapping is introduced.
+  // ACC-06a item 4: the approval gate this session may SEE and ACT
+  // on. The store's pendingApproval is global, but a gate belongs to
+  // the conversation (project) whose run requested it — every
+  // approval surface below renders this scoped value, never the raw
+  // store gate, so another project's gate cannot render or be
+  // actioned here (not even for the frames before the
+  // project-isolation reset effect runs).
+  const visiblePendingApproval = approvalForConversation(pendingApproval, conversation.selectedConversationId);
+
   const activityTask = studioTasks.tasks.find((task) => task.conversationId === conversation.selectedConversationId);
   const activityRunId = activityTask?.activeActionRunId ?? activityTask?.latestActionRunId ?? null;
 
@@ -1687,6 +1943,15 @@ function CommandStudioContent() {
   const createStudioTask = useCallback(async () => {
     const task = await studioTasks.createTask({ title: "New conversation", taskType: "general" });
     if (!task?.conversationId) return;
+    // Duplicate-row guard (Larry's photographed duplicate "New
+    // conversation" rows, 2026-11-25): this task already owns the
+    // conversation, so mark it seeded BEFORE selecting — otherwise
+    // the adoption effect above can fire for the same conversation
+    // in a render where the task list has not caught up yet and
+    // issue a second createTask POST for it. The server adoption is
+    // idempotent and the list dedupes by conversation, but the
+    // client must not ask twice in the first place.
+    taskSeededRef.current = task.conversationId;
     conversation.selectConversation(task.conversationId);
     await conversation.loadMessages(task.conversationId);
   }, [conversation, studioTasks]);
@@ -1749,10 +2014,21 @@ function CommandStudioContent() {
     // first-run handoff) wins; otherwise the server-resolved project
     // (capabilities) is written back so context is durable across
     // refresh and surface navigation instead of silently re-resolving
-    // to a different project (audit ART-20261111-082).
+    // to a different project (audit ART-20261111-082). While a create /
+    // switch navigation is still committing, its target is the explicit
+    // selection: it outranks BOTH the not-yet-refreshed capabilities
+    // value and the stale ?project= the URL still carries from the
+    // previously open project — ranking it only above capabilities left
+    // the common case (creating while another project is open) to the
+    // stale param, whose replace landed last (ACC-03 item 6; Greptile
+    // PR #1109).
+    const pendingProjectId = pendingProjectNavigationRef.current;
+    if (pendingProjectId && searchParams.get("project") === pendingProjectId) {
+      pendingProjectNavigationRef.current = null;
+    }
     const projectId = resolveActiveProjectIdForUrl(
-      searchParams.get("project"),
-      capabilities.projectId,
+      pendingProjectId ?? searchParams.get("project"),
+      pendingProjectId ?? capabilities.projectId,
     );
     if (projectId) params.set("project", projectId);
     params.delete("prompt");
@@ -1792,7 +2068,7 @@ function CommandStudioContent() {
     // into the URL as soon as resolution completes, not only on the next
     // destination change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, capabilities.projectId]);
+  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, capabilities.projectId, searchParams]);
 
   // Handle legacy "studio:switch-tool" events emitted from inside tools.
   useEffect(() => {
@@ -1946,21 +2222,39 @@ function CommandStudioContent() {
           // "Done · No files changed" here would fake a generation success.
           setLittActiveTab("chat");
         } else {
-          setCompletion({ changes, previewUpdated: previewReady, repaired });
-          setContextDrawerOpen(false);
-          setLittActiveTab("chat");
-          // The golden path ends with the user looking at the result, not
-          // just a "Done" card — when the run finished with a live preview,
-          // switch the workspace surface to it automatically.
-          if (previewReady) {
-            setDestination("studio");
-            setStudioMode("preview");
-            // Shell: the live preview takes the stage.
-            if (studioShellActive) openStageSurface("preview");
+          // Conversational lifecycle repair (2026-11-29): EXECUTION STATE,
+          // NOT INTENT, IS THE AUTHORITY for the completion card. The card
+          // exists to present landed work (Keep / Undo / Open Preview), so
+          // it is set only when this turn actually landed changes, readied
+          // a preview, or repaired something. A plain conversation, a
+          // read-only tool answer, an inspection, or a credit-spending but
+          // non-mutating turn lands as an ordinary chat reply — no card —
+          // whatever its turnKind says and however many tools it ran.
+          // Failed sends never reach this branch: the hook returns
+          // accepted:false for them, and the transcript offers Continue
+          // from the failed run's own terminal state.
+          const changeBearing = filesChanged > 0 || previewReady || repaired;
+          if (changeBearing) {
+            setCompletion({ changes, previewUpdated: previewReady, repaired });
+            setContextDrawerOpen(false);
+            // The golden path ends with the user looking at the result,
+            // not just a "Done" card — when the run finished with a live
+            // preview, switch the workspace surface to it automatically.
+            if (previewReady) {
+              setDestination("studio");
+              setStudioMode("preview");
+              // Shell: the live preview takes the stage.
+              if (studioShellActive) openStageSurface("preview");
+            }
           }
+          setLittActiveTab("chat");
         }
         if (!capabilities.projectId) {
-          await refreshCapabilities();
+          // Fire-and-forget: awaiting the health-check round-trip here holds
+          // the composer's synchronous submit lock, so a fast follow-up send
+          // is silently dropped. Nothing below depends on the refreshed
+          // capabilities, and the 15s interval refresh covers staleness.
+          void refreshCapabilities();
         }
       }
       return result;
@@ -1977,6 +2271,11 @@ function CommandStudioContent() {
       return { accepted: false, persisted: false, errorKind: "network" as const };
     }
   }, [conversation, capabilities.projectId, refreshCapabilities, isMobileLitt, studioShellActive, openStageSurface, studioTasks]);
+
+  // ACC-05 item 4: keep the ask-litt listener's send ref current.
+  useEffect(() => {
+    composerSendRef.current = handleComposerSend;
+  }, [handleComposerSend]);
 
   // Approval decisions resume the SAME paused server-side execution — never
   // a new run. The approval lifecycle only settles when the resumed run
@@ -2027,6 +2326,12 @@ function CommandStudioContent() {
       // The resumed run's outcome was written back onto the conversation
       // transcript server-side — pull it instead of fabricating anything.
       void conversation.loadMessages(opts.conversationId);
+      // A rejection is terminal: nothing resumes. End the execution
+      // phase, or the run keeps showing as working (PR #1114 Greptile
+      // thread 1 — resolveApproval alone leaves phase "editing").
+      // ACC-06a item 2: attribute the settle to the run's own
+      // conversation so its worktab clears even if another is active.
+      exec.settleResumedRun("rejected", opts.conversationId);
       setLittActiveTab("chat");
       return;
     }
@@ -2086,6 +2391,13 @@ function CommandStudioContent() {
       setLittActiveTab("chat");
       return;
     }
+    // Approved and finished, with no follow-up gate mounted above: the
+    // resumed run is over. End the execution phase — resolveApproval
+    // leaves it at "editing", so without this the completed run shows
+    // as working forever (PR #1114 Greptile thread 1).
+    // ACC-06a item 2: attribute the settle to the run's own
+    // conversation so its worktab clears even if another is active.
+    exec.settleResumedRun("completed", opts.conversationId);
     setLittActiveTab("chat");
   }, [conversation, capabilities.projectId]);
 
@@ -2100,6 +2412,16 @@ function CommandStudioContent() {
   const handleResolveApproval = useCallback((decision: "approved" | "rejected") => {
     const exec = useExecutionStore.getState();
     const pending = exec.pendingApproval;
+    // ACC-06a item 4: a gate bound to a DIFFERENT conversation must
+    // never be actioned from this session, even if a stale surface
+    // still invokes this handler. The gate stays pending in its own
+    // conversation, where it can be decided; nothing is posted.
+    if (pending?.conversationId && pending.conversationId !== conversation.selectedConversationId) {
+      conversation.reportSendError?.(
+        "This approval belongs to a different conversation — open that conversation to approve or reject it.",
+      );
+      return;
+    }
     // The gate's OWN conversation wins: a pausedRunId posted to a different
     // conversation deterministic-403s ("Conversation mismatch") and used to
     // dead-end the card as unretryable. Falls back to the current selection
@@ -2163,6 +2485,12 @@ function CommandStudioContent() {
   const handleReRequestApproval = useCallback(async () => {
     const exec = useExecutionStore.getState();
     const pending = exec.pendingApproval;
+    // ACC-06a item 4: same scope rule as handleResolveApproval — a
+    // gate from another conversation is never re-requested from
+    // this session; it stays pending in its own conversation.
+    if (pending?.conversationId && pending.conversationId !== conversation.selectedConversationId) {
+      return;
+    }
     // Same gate-bound conversation rule as handleResolveApproval — the
     // re-request must recreate the gate in its own conversation.
     const resolved = pending?.conversationId ?? conversation.selectedConversationId;
@@ -2286,6 +2614,11 @@ function CommandStudioContent() {
       params.set("project", project.id);
       params.delete("conversation");
       params.delete("agentInstance");
+      // Record the navigation target before issuing it: the state→URL
+      // effect re-runs on the setState calls below while capabilities
+      // still resolves the previous project, and must pin THIS project,
+      // not the stale one (ACC-03 item 6).
+      pendingProjectNavigationRef.current = project.id;
       window.dispatchEvent(new CustomEvent("studio:project-switching"));
       router.replace(`${pathname}?${params.toString()}`, { scroll: false });
       // Refresh capabilities so projectId propagates
@@ -2353,6 +2686,7 @@ function CommandStudioContent() {
   const handleSelectProject = useCallback((projectId: string) => {
     // Synchronous signal first — an in-flight send must see the switch
     // before router state settles.
+    pendingProjectNavigationRef.current = projectId;
     window.dispatchEvent(new CustomEvent("studio:project-switching"));
     const params = new URLSearchParams(searchParams.toString());
     params.set("project", projectId);
@@ -2369,6 +2703,9 @@ function CommandStudioContent() {
    * exists — the capabilities refresh then settles to the no-project state.
    */
   const handleDeleteProject = useCallback((deletedProjectId: string) => {
+    if (pendingProjectNavigationRef.current === deletedProjectId) {
+      pendingProjectNavigationRef.current = null;
+    }
     if (capabilities.projectId !== deletedProjectId) return;
     window.dispatchEvent(new CustomEvent("studio:project-switching"));
     const params = new URLSearchParams(searchParams.toString());
@@ -2798,10 +3135,12 @@ function CommandStudioContent() {
 
   // An approval gate must never strand hidden: a paused run expands the
   // left LiTT panel so the approve/reject decision stays reachable.
+  // ACC-06a item 4: only THIS conversation's gate expands the panel —
+  // another project's gate must not reach into this session at all.
   useEffect(() => {
-    if (!studioShellActive || !pendingApproval) return;
+    if (!studioShellActive || !visiblePendingApproval) return;
     setLittCollapsed(false);
-  }, [studioShellActive, pendingApproval]);
+  }, [studioShellActive, visiblePendingApproval]);
 
   // ── LiTT Live session context (must be after contextLine) ──
   const liveContext = useMemo<LiTTLiveSessionContext>(() => ({
@@ -2824,6 +3163,16 @@ function CommandStudioContent() {
     userText: "",
     assistantText: "",
   });
+
+  // New Chat from the phone top bar / Tools menu — opens the chat sheet
+  // on a fresh conversation (declared after `conversation` exists).
+  const startNewMobileChat = useCallback(() => {
+    setMobileToolsOpen(false);
+    setMobileBuildOpen(false);
+    setLittActiveTab("chat");
+    setMobileLittOpen(true);
+    void conversation.createConversation({ forceNew: true });
+  }, [conversation]);
 
   const handleLiveTranscript = useCallback(async (role: "user" | "assistant", text: string) => {
     if (!text.trim()) return;
@@ -2992,19 +3341,6 @@ function CommandStudioContent() {
     },
     [studioMode, studioShellActive, openStageSurface],
   );
-  const mobileSurface: MobileStudioSurface | null = mobileToolsOpen
-    ? "more"
-    : mobileLittOpen
-      // The open LiTT sheet IS the Chat surface — its internal tabs
-      // (Chat / Live) switch inside it. The phone dock is exactly
-      // Chat · Preview · Files · More (Finish Spec, Larry 2026-11-14);
-      // Activity has no dock entry anymore.
-      ? "chat"
-      : contextDrawerOpen && contextDrawerTab === "files"
-        ? "files"
-        : isPreview
-          ? "preview"
-          : null;
   // Canvas-first 2-zone layout: exactly one primary workspace surface at a
   // time. The live preview is the Preview workspace tab — never a second
   // column beside the workspace.
@@ -3055,7 +3391,11 @@ function CommandStudioContent() {
       <span className="min-w-0 flex-1 font-medium">
         {conversation.requiresReauth
           ? "Your session expired. Sign in again to continue."
-          : conversation.sendError ?? projectCreateError}
+          : isMobileLitt && conversation.sendError
+            ? // Mobile card rule: chat shows only the safe copy — raw
+              // provider/server error text never renders on the phone.
+              "We hit a snag, try again."
+            : conversation.sendError ?? projectCreateError}
       </span>
       <div className="flex shrink-0 items-center gap-2">
         {!conversation.requiresReauth && (conversation.sendError || projectCreateError) && (
@@ -3092,12 +3432,15 @@ function CommandStudioContent() {
     </div>
   ) : null;
 
-  const chatApprovalCard = pendingApproval ? (
+  // ACC-06a item 4: the card renders ONLY for this conversation's
+  // own gate (visiblePendingApproval) — another project's gate
+  // derives to null and never mounts here.
+  const chatApprovalCard = visiblePendingApproval ? (
     <div className="shrink-0 px-3 pt-2">
       <ApprovalCard
-        approval={pendingApproval}
+        approval={visiblePendingApproval}
         onResolve={handleResolveApproval}
-        isDeploy={pendingApproval.toolId === "project.deploy"}
+        isDeploy={visiblePendingApproval.toolId === "project.deploy"}
         phase={approvalPhase}
         error={approvalError}
         retryable={approvalRetryable}
@@ -3209,13 +3552,13 @@ function CommandStudioContent() {
           The Plan workspace tab's live summary, folded into collapsible
           cards: mission · checkpoints · next actions. All data comes from
           the same stores as the plan surface; no fabricated content.
-          Mobile (<1024px): the card stack is replaced by the single
-          MobileBuildStatusBar control; the full cards live in the Build
-          sheet. Clean-open (Larry, 2026-11-13): that control is NOT
-          rendered here anymore — the old dark bar pinned above the
-          transcript sat over the first message. It now renders in the
-          LiTTMobileSheet header chrome (buildStatusSlot below), light
-          and in the sheet's own layout flow. */}
+          Mobile (<1024px): the card stack is replaced by the Build
+          status sheet (MissionCards), opened from the Tools sheet's
+          "Build status" row. Chat-bar cleanup (Larry, 2026-11-20): the
+          old MobileBuildStatusBar strip ("Idle LiTT · ACT") that sat in
+          the LiTTMobileSheet header under the project name is REMOVED —
+          run status lives in the Jobs/Build-status surfaces only, never
+          as a permanent strip in the Chat view. */}
       <StudioWorkSurface
         messages={conversation.messages}
         conversationId={conversation.selectedConversationId ?? null}
@@ -3230,7 +3573,6 @@ function CommandStudioContent() {
         completion={completion}
         onDismissCompletion={() => setCompletion(null)}
         onUndoCompletion={handleUndoCompletion}
-        overflowDownloads={isMobileLitt}
         suppressEmptyState={
           isOnboardingComplete(userId, activeProjectId) || Boolean(composerValue.trim())
         }
@@ -3329,6 +3671,9 @@ function CommandStudioContent() {
       }}
       onRollback={handleRollback}
       onResolveApproval={handleResolveApproval}
+      // ACC-06a item 4: the Activity card scopes its gate to this
+      // conversation — another project's gate never renders there.
+      conversationId={conversation.selectedConversationId}
     />
   );
 
@@ -3348,7 +3693,10 @@ function CommandStudioContent() {
         conversation.cancel();
         useExecutionStore.getState().endRun("cancelled");
       }}
-      onResolveApproval={handleResolveApproval}
+      // ACC-06a item 4: the operator bar reads the store gate itself;
+      // withholding the resolve handler for another conversation's
+      // gate keeps its Approve/Reject actions from mounting here.
+      onResolveApproval={visiblePendingApproval ? handleResolveApproval : undefined}
       terminalStatus={terminalHealthOf(capabilities).label}
       modelLabel={modelLabel}
       lastRunFailed={lastRunFailed}
@@ -3381,15 +3729,16 @@ function CommandStudioContent() {
   // The Regular layout's Jobs tab body: the SAME shared ChatJobsView
   // the board chat panel's Jobs tab renders (Larry's decided chat
   // structure, 2026-11-18 — Chat | Jobs in both layouts, the run-status
-  // strip mounted only inside Jobs). Its Checks summon opens the right
-  // rail's Checks tab, the Regular layout's one Checks home.
+  // strip mounted only inside Jobs). Its Checks summon opens the Code
+  // box's run section on its Checks tab — the Regular layout's one
+  // Checks home after the rail consolidation (2026-11-25).
   const littJobsContent = (
     <ChatJobsView
       projectId={capabilities.projectId}
       conversationId={conversation.selectedConversationId}
       jobsBusy={conversation.busy}
       jobsRefreshKey={workspaceRevision}
-      onOpenChecks={() => setRailTab("checks")}
+      onOpenChecks={() => requestCodeView("run", "checks")}
     />
   );
 
@@ -3489,17 +3838,22 @@ function CommandStudioContent() {
         </span>
       </div>
       <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
-        <VisualCanvasBuilder onPreviewSelectionChange={(sel) => setPreviewSelection(sel)} />
+        <VisualCanvasBuilder
+          onPreviewSelectionChange={(sel) => setPreviewSelection(sel)}
+          mode={effectiveCanvasDesignMode}
+          onAskAboutSelection={handleAskAboutPreviewSelection}
+        />
       </div>
     </div>
   );
 
   // The project-files composition (header + StudioProjectFiles) —
   // ONE element definition mounted in exactly one home per layout:
-  // the Regular layout's right rail Files tab (desktop, mockup port
-  // 2026-11-18 — it previously lived in the LiTT panel's top-row
-  // Files tab), the board's own Files panel (shell), the mobile
-  // LiTT sheet's Files tab, and the mobile ContextDrawer's Files tab.
+  // the Regular layout's Code box Files view (rail consolidation,
+  // 2026-11-25 — it previously lived in the right rail's Files tab,
+  // and before that in the LiTT panel's top-row Files tab), the
+  // board's own Files panel (shell), the mobile LiTT sheet's Files
+  // tab, and the mobile ContextDrawer's Files tab.
   // The shell's standalone Files sidebar slot was retired 2026-11-14
   // (Larry: Files already lives in the chat tab) — it mounted this
   // same element a second time beside the chat, running two live
@@ -3710,8 +4064,10 @@ function CommandStudioContent() {
 
   // The shell's bottom panel (Phase 2): the existing StudioDock with
   // Terminal/Output/Activity homes. Activity carries its real content;
-  // Terminal and Inspector jump to their single homes. Files is not a
-  // dock tab anymore — it lives in the LiTT panel's top row.
+  // Terminal, Inspector, and Browser jump to their single homes (the
+  // Browser's home is its board panel — the dock never mounts a second
+  // one). Files is not a dock tab anymore — it lives in the LiTT
+  // panel's top row.
   const shellBottomDock = (
     <StudioDock
       open={shellDockOpen}
@@ -3751,6 +4107,13 @@ function CommandStudioContent() {
         "dock-inspector-jump",
       )}
       mediaContent={<MediaUtilityDock />}
+      browserContent={dockJumpPanel(
+        "Browser",
+        "The web browser lives on the board as its own panel, so its tabs and pages stay in one place.",
+        "Open browser",
+        () => { setShellDockOpen(false); summonBoardPanel("browser"); },
+        "dock-browser-jump",
+      )}
     />
   );
 
@@ -3909,6 +4272,31 @@ function CommandStudioContent() {
   const studioSessionId = conversation.selectedConversationId
     ?? (capabilities.projectId ? `project:${capabilities.projectId}` : "studio:default");
 
+  // Rail consolidation: the Regular layout's Browser side dock
+  // element — rendered by the classic body only, in one of two
+  // mutually exclusive slots: docked-left (before <main>) or
+  // docked-right / free (after </main>, where the retired rail sat).
+  // It mounts only while open, and the browser panel inside it is
+  // the ONE BoardBrowserPanel (its tabs live in the browser store,
+  // so a flip that remounts it loses nothing).
+  const browserSideDockElement = browserDockOpen ? (
+    <StudioBrowserSideDock
+      side={browserDockSide}
+      onSideChange={setBrowserDockSide}
+      width={browserDockWidth}
+      onWidthChange={setBrowserDockWidth}
+      free={browserDockFree}
+      onFreeChange={setBrowserDockFree}
+      onClose={() => {
+        setBrowserDockOpen(false);
+        setBrowserDockFree(false);
+        setBrowserDockPeek(false);
+      }}
+    >
+      <BoardBrowserPanel />
+    </StudioBrowserSideDock>
+  ) : null;
+
   return (
     <StudioContextProvider
       projectId={capabilities.projectId ?? null}
@@ -3969,11 +4357,39 @@ function CommandStudioContent() {
           backgroundImage: "radial-gradient(ellipse 80% 50% at 50% -20%, rgba(23,122,54,0.05), transparent)",
         }}
       >
-        {/* One compact header — replaces AutonomicLoopBanner + StudioTopBar */}
+        {/* One compact header — replaces AutonomicLoopBanner + StudioTopBar.
+            Desktop/laptop keep the full CommandStudioHeader; the phone
+            (<lg, the mobile viewport tier) gets the slim chat-first top
+            bar instead — project name + New Chat + one menu button, with
+            Back to chat while a tool surface is open (layout card,
+            2026-11-19). */}
+        {isMobileLitt ? (
+          <MobileStudioTopBar
+            projectId={capabilities.projectId}
+            projectName={capabilities.projectName}
+            onProjectSelect={handleSelectProject}
+            onCreateProject={openProjectNameDialog}
+            onDeleteProject={handleDeleteProject}
+            onProjectRenamed={(projectId, name) => {
+              if (capabilities.projectId !== projectId) return;
+              refreshCapabilities();
+              window.dispatchEvent(new CustomEvent("studio:project-renamed", { detail: { projectId, name } }));
+            }}
+            chatOpen={mobileLittOpen}
+            surfaceLabel={mobileSurfaceLabel}
+            onBackToChat={openMobileChat}
+            onNewChat={startNewMobileChat}
+            onOpenMenu={() => setMobileToolsOpen(true)}
+            busy={conversation.busy}
+          />
+        ) : (
         <CommandStudioHeader
           onPreviewAction={handlePreview}
           onToggleDockAction={studioShellActive ? undefined : handleToggleDock}
-          onOpenDockTabAction={handleOpenDockTab}
+          // Header menu items are direct user clicks — they carry
+          // userInitiated so the pop-up area's Auto pop-ups gate
+          // never blocks the user opening a surface manually.
+          onOpenDockTabAction={(tab) => handleOpenDockTab(tab, { userInitiated: true })}
           dockOpen={dockOpen}
           onProjectSelectAction={handleSelectProject}
           onCreateProjectAction={openProjectNameDialog}
@@ -4004,25 +4420,19 @@ function CommandStudioContent() {
           // decision already landed (submitting/executing) is not
           // "Approval needed" anymore, even though pendingApproval
           // stays mounted while the resumed run executes.
-          approvalPending={approvalAwaitingDecision(pendingApproval, approvalPhase)}
+          approvalPending={approvalAwaitingDecision(visiblePendingApproval, approvalPhase)}
           lastRunFailed={lastRunFailed}
           executionMode={executionMode}
           onExecutionModeChange={setExecutionMode}
-          // The crossbreed switch shows only where the choice exists:
-          // the desktop Studio destination (mobile keeps its sheet/nav
-          // model; other destinations have no layout to switch).
-          layoutMode={
-            destination === "studio" && viewportTier !== null && !isMobileLitt
-              ? layoutMode
-              : undefined
-          }
-          onLayoutModeChange={
-            destination === "studio" && viewportTier !== null && !isMobileLitt
-              ? setLayoutMode
-              : undefined
-          }
+          onOpenSelectorAction={openSelector}
+          // No layout props for the header: the Board demotion
+          // (Larry, 2026-11-22) removed the header's layout switch —
+          // the Board is enabled from Settings ("Enable advanced
+          // workspace"), and this component keeps owning the choice
+          // through useStudioLayoutMode above.
           onReconnectWorkspaceAction={handlePrepareWorkspace}
         />
+        )}
 
         {/* Export result toast — reports the server's real outcome. */}
         {exportJob.status !== "idle" && (
@@ -4075,8 +4485,8 @@ function CommandStudioContent() {
         {viewportTier === null && destination === "studio" ? (
           // First paint before the viewport tier resolves (Studio
           // entry fix, Larry 2026-11-18): render the CHOSEN layout's
-          // skeleton in place — board-shaped by default, classic when
-          // Regular is the persisted choice — instead of falling
+          // skeleton in place — classic-shaped by default, board when
+          // the advanced workspace is enabled — instead of falling
           // through to the classic body (whose chat column is gated
           // on a resolved tier, which is what produced the brief
           // centered-chat flash before the real layout took over).
@@ -4136,6 +4546,32 @@ function CommandStudioContent() {
               drafts survive the toggle. Below 1024px, LiTT is NOT
               rendered here at all — it is accessed via the mobile
               trigger + overlay sheet below (Phase C2.1). */}
+          {/* Hideable chat (Larry, 2026-11-25): while chat is hidden,
+              this slim tab is its only footprint on the left edge —
+              one click brings the panel back, content untouched. */}
+          {viewportTier !== null && !isMobileLitt && littHidden && (
+            <button
+              type="button"
+              onClick={() => setLittHidden(false)}
+              className="flex w-9 shrink-0 flex-col items-center gap-2 border-r py-3 transition-colors hover:bg-black/5"
+              style={{
+                borderColor: "var(--studio-border)",
+                backgroundColor: "var(--studio-surface)",
+                color: "var(--text-secondary)",
+              }}
+              aria-label="Show chat"
+              title="Show chat"
+              data-testid="litt-chat-restore-tab"
+            >
+              <MessageSquare size={15} className="pointer-events-none" />
+              <span
+                className="text-[10px] font-black uppercase tracking-[0.18em]"
+                style={{ writingMode: "vertical-rl" }}
+              >
+                Chat
+              </span>
+            </button>
+          )}
           {viewportTier !== null && !isMobileLitt && (
             <LiTTPanel
               // Integrated, never a detached pop-out (Larry's ruling,
@@ -4147,6 +4583,8 @@ function CommandStudioContent() {
               collapsed={littCollapsed}
               onCollapse={() => setLittCollapsed(true)}
               onExpand={() => setLittCollapsed(false)}
+              hidden={littHidden}
+              onHide={() => setLittHidden(true)}
               activeTab={littActiveTab}
               onTabChange={setLittActiveTab}
               voiceConnected={liveSession.isLive}
@@ -4155,15 +4593,24 @@ function CommandStudioContent() {
               jobsContent={littJobsContent}
               // Mockup port (2026-11-18): no liveContent / filesContent
               // here anymore — in this non-shell desktop body the
-              // Activity feed and the Files surface live in the right
-              // rail (StudioRightRail, mounted beside <main> below),
-              // so this panel carries Chat + Jobs only, matching the
-              // mockup's Regular layout (chat column = conversation +
-              // composer, Jobs tab = the run's settlement home). The
-              // mobile sheet keeps its own tabs and contents.
+              // Activity feed lives in the Code box's run section and
+              // the Files surface in the Code box's Files view (rail
+              // consolidation, 2026-11-25 — both were in the retired
+              // right rail), so this panel carries Chat + Jobs only,
+              // matching the mockup's Regular layout (chat column =
+              // conversation + composer, Jobs tab = the run's
+              // settlement home). The mobile sheet keeps its own tabs
+              // and contents.
               expandedWidth={littResize.width}
             />
           )}
+
+          {/* Browser side dock, docked on the LEFT (rail
+              consolidation, 2026-11-25): the left slot of the
+              on-demand Browser dock — it renders only while open and
+              only when flipped to this side. The right/free slot is
+              after </main>, where the retired right rail sat. */}
+          {viewportTier !== null && !isMobileLitt && !browserDockFree && browserDockSide === "left" && browserSideDockElement}
 
           <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden">
             {/* F1 Worktabs — directly above the workspace. Each tab binds
@@ -4329,6 +4776,57 @@ function CommandStudioContent() {
                       writeAccess={capabilities.writeAccess ?? true}
                       previewContent={previewContent}
                       canvasContent={renderCanvasDesignStage()}
+                      // Rail consolidation (2026-11-25): in Regular,
+                      // Files' only home is this box's Files view, and
+                      // the run section (Plan · Checks · Approvals ·
+                      // Changes · Activity · Deploy) lives in this
+                      // box's Run view. The contents are the same
+                      // surfaces the retired right rail carried.
+                      filesContent={projectFilesContent}
+                      viewRequest={codeViewRequest}
+                      runContent={{
+                        checks: (
+                          <StudioHealthPanel
+                            mode="checks"
+                            projectId={capabilities.projectId}
+                            refreshKey={workspaceRevision}
+                            runTrigger={healthRunTrigger}
+                          />
+                        ),
+                        approvals: (
+                          <StudioHealthPanel
+                            mode="approvals"
+                            projectId={capabilities.projectId}
+                            conversationId={conversation.selectedConversationId ?? null}
+                            refreshKey={workspaceRevision}
+                          />
+                        ),
+                        changes: capabilities.projectId ? (
+                          <RunChangesPanel
+                            projectId={capabilities.projectId}
+                            busy={executionRunning || conversation.busy}
+                            refreshKey={workspaceRevision}
+                          />
+                        ) : (
+                          <div
+                            className="flex h-full items-center justify-center px-4 text-center text-[12px] font-medium"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            Select a project to see its run changes.
+                          </div>
+                        ),
+                        activity: littLiveContent,
+                        deploy: (
+                          <StudioDeploySurface
+                            projectId={capabilities.projectId}
+                            onDeployRequest={(target) => {
+                              window.dispatchEvent(
+                                new CustomEvent(STUDIO_EVENT_REQUEST_DEPLOY, { detail: { target } }),
+                              );
+                            }}
+                          />
+                        ),
+                      }}
                       planCapabilities={capabilities}
                       planModelLabel={modelLabel}
                       onPreviewRefreshRequest={handlePreviewRefreshRequest}
@@ -4395,9 +4893,30 @@ function CommandStudioContent() {
                 StudioDrawer and the desktop ContextDrawer: Activity |
                 Files | Terminal | Inspector | Media. The terminal stays
                 mounted (display:none when inactive) so the PTY survives
-                tab switches and auto-connect keeps working. */}
+                tab switches and auto-connect keeps working.
+                Mobile (2026-11-19 card): the dock is the full-screen
+                tool surface — an overlay bounded by the studio body so
+                Back to chat in the slim top bar stays reachable; in-flow
+                it keeps its desktop bottom-panel geometry. */}
+            <div
+              className={
+                isMobileLitt && dockOpen
+                  ? // Absolute (not fixed) so the overlay is bounded by
+                    // data-studio-body — it starts BELOW the slim top bar
+                    // (and the global banner) instead of covering them.
+                    "absolute inset-0 z-[10040] flex flex-col"
+                  : "contents"
+              }
+              style={
+                isMobileLitt && dockOpen
+                  ? { backgroundColor: "var(--studio-surface)" }
+                  : undefined
+              }
+              data-testid={isMobileLitt && dockOpen ? "mobile-dock-overlay" : undefined}
+            >
             <StudioDock
               open={dockOpen}
+              fill={isMobileLitt}
               activeTab={dockTab}
               onTabChange={setDockTab}
               onClose={() => setDockOpen(false)}
@@ -4465,42 +4984,99 @@ function CommandStudioContent() {
                 />
               }
               mediaContent={<MediaUtilityDock />}
+              // Rail consolidation (2026-11-25), desktop Regular only:
+              // the bottom drawer by Developer tools offers LAUNCHER
+              // entries for Files / Checks / Approvals — not dock
+              // tabs (Files is not a dock tab, Larry 2026-11-13; the
+              // hardening test pins it). Each launcher closes the
+              // dock and opens the surface in its one home: the Code
+              // box's Files view, or the Run section's Checks /
+              // Approvals panes — the same StudioHealthPanel instances
+              // the Code box already mounts, never a second copy. The
+              // Browser rides as a launcher for the side dock. Mobile
+              // passes none of these and keeps its current dock exactly.
+              onOpenFiles={
+                isMobileLitt
+                  ? undefined
+                  : () => { setDockOpen(false); handleOpenFilesPanel(); }
+              }
+              onOpenChecks={
+                isMobileLitt
+                  ? undefined
+                  : () => { setDockOpen(false); requestCodeView("run", "checks"); }
+              }
+              onOpenApprovals={
+                isMobileLitt
+                  ? undefined
+                  : () => { setDockOpen(false); requestCodeView("run", "approvals"); }
+              }
+              onBrowserLaunch={
+                isMobileLitt
+                  ? undefined
+                  : () => {
+                      // A direct launcher click always opens the
+                      // Browser (asking is asking) and brings the
+                      // pop-up area back if it was hidden. It opens
+                      // the full dock — no peek for an explicit ask.
+                      usePopupAreaStore.getState().setAreaVisible(true);
+                      setBrowserDockPeek(false);
+                      setBrowserDockOpen(true);
+                    }
+              }
+              browserActive={!isMobileLitt && browserDockOpen}
+              browserContent={<BoardBrowserPanel />}
             />
+            </div>
           </main>
 
-          {/* Right rail — the Regular layout's third column (mockup
-              port, 2026-11-18): Files · Activity · Checks · Approvals
-              at 300px, from Larry's locked Studio mockup. It takes
-              over the Files and Activity contents the desktop LiTT
-              panel used to carry as tabs, so each of those surfaces
-              still exists exactly once in this body; Checks and
-              Approvals are the same StudioHealthPanel read models the
-              board and the inspector frame mount. Desktop-only (the
-              component hides below lg) and non-shell only — the board
-              has its own panels for all four. */}
-          {viewportTier !== null && !isMobileLitt && (
-            <StudioRightRail
-              activeTab={railTab}
-              onTabChange={setRailTab}
-              filesContent={projectFilesContent}
-              activityContent={littLiveContent}
-              checksContent={
-                <StudioHealthPanel
-                  mode="checks"
-                  projectId={capabilities.projectId}
-                  refreshKey={workspaceRevision}
-                  runTrigger={healthRunTrigger}
-                />
-              }
-              approvalsContent={
-                <StudioHealthPanel
-                  mode="approvals"
-                  projectId={capabilities.projectId}
-                  conversationId={conversation.selectedConversationId ?? null}
-                  refreshKey={workspaceRevision}
-                />
-              }
-            />
+          {/* Browser side dock, docked on the RIGHT or popped out
+              free (rail consolidation, 2026-11-25) — this slot
+              replaces the retired permanent right rail (Files ·
+              Activity · Checks · Approvals at 300px, mockup port
+              2026-11-18). Those surfaces now live in the Code box
+              (Files view + Run section) and the bottom dock; the
+              right side is free unless the user opens the Browser,
+              which docks here on demand — side-by-side with the
+              workspace — and closes away again. Desktop-only and
+              non-shell only; the board has its own Browser panel. */}
+          {/* The pop-up area's hidden state (Larry, 2026-11-25): a
+              slim right-edge tab is the area's only footprint — one
+              click brings the area and its open surface back. */}
+          {viewportTier !== null && !isMobileLitt && !popupAreaVisible && (
+            <PopupAreaRestoreTab />
+          )}
+          {/* Two-stage pop-outs, stage one (Larry, 2026-11-25): a
+              LiTT-driven Browser open shows ONLY this small peek card
+              in the area — it never auto-expands. The full dock below
+              replaces it when the user clicks Open. */}
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && browserDockOpen && browserDockPeek && !browserDockFree && browserDockSide === "right" && (
+            <div className="flex shrink-0 flex-col" data-testid="popup-area">
+              <PopupAreaChrome />
+              <BrowserPeekCard
+                conversationId={conversation.selectedConversationId}
+                onExpand={() => setBrowserDockPeek(false)}
+                onClose={() => {
+                  setBrowserDockOpen(false);
+                  setBrowserDockPeek(false);
+                }}
+              />
+            </div>
+          )}
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockPeek && (browserDockFree || browserDockSide === "right") && browserSideDockElement && (
+            browserDockFree ? (
+              // Free pop-out: the panel floats with its own header
+              // chrome; the area gate above still applies (hiding the
+              // area hides the pop-out; the tab brings it back).
+              browserSideDockElement
+            ) : (
+              // Docked right: the area carries its own chrome — the
+              // "Auto pop-ups" switch and the Hide control live ON
+              // the area, never in Settings (Larry, 2026-11-25).
+              <div className="flex shrink-0 flex-col" data-testid="popup-area">
+                <PopupAreaChrome />
+                {browserSideDockElement}
+              </div>
+            )
           )}
 
           {/* Mobile Context Drawer — right-side fixed overlay (unchanged).
@@ -4553,113 +5129,16 @@ function CommandStudioContent() {
         {/* Persistent music player — survives tool switches while audio plays */}
         <PersistentMusicPlayer />
 
-        {/* Mobile work-surface dock — Chat / Preview / Files / Activity / More.
-            All surfaces operate on the same mission, conversation, preview,
-            browser, and execution stores as desktop. */}
-        <MobileCommandNav
-          active={destination}
-          onSelect={handleSelectDestination}
-          surface={mobileSurface}
-          onSelectSurface={handleMobileSurface}
-        />
+        {/* Mobile work-surface dock — RETIRED on the phone by the
+            2026-11-19 chat-first layout card: Chat · Static View · Files ·
+            More are now behind the slim top bar's menu, and tool surfaces
+            return via Back to chat. MobileCommandNav remains for
+            reference/tests but is no longer mounted on the mobile tier. */}
 
-        {/* Mobile LiTT FAB trigger (<1024px) — Phase C2.1. Secondary
-            affordance now: the Chat|Canvas segmented switcher above is the
-            primary fast path. The sheet reuses the exact same
-            littChatContent / littLiveContent used by the desktop rail —
-            never both at once. Hidden while the dock, context drawer,
-            canvas overlay, or live voice overlay is open: at z-[10015]
-            the FAB would float over their scrims and cover tool action
-            buttons. */}
-        {/* Mobile Chat|Canvas fast switcher — canvas-first 2-zone layout.
-            One primary surface dominates at a time on mobile; this compact
-            segmented control is the primary fast path between Chat and
-            Canvas, always thumb-reachable just above the bottom nav on the
-            canvas view. Both surfaces stay mounted and toggle via
-            visibility/display (same pattern as LiTTPanel's display:none
-            collapse), so SSE connections, scroll position, and unsent
-            composer drafts survive switching. Hidden while the dock,
-            context drawer, canvas overlay, or live voice overlay owns the
-            screen (same gate as the FAB trigger below). The segmented
-            control is a tablist: the active segment marks the visible
-            surface; tapping the other surface switches to it. */}
-        {isMobileLitt && !mobileLittOpen && !dockOpen && !contextDrawerOpen && !canvasOpen && !livePanelOpen && (
-          <div
-            className="fixed left-1/2 z-[10015] flex -translate-x-1/2 items-center gap-0.5 rounded-full border p-1 shadow-lg"
-            style={{
-              bottom: "calc(var(--studio-mobile-bottom-h) + env(safe-area-inset-bottom) + 12px)",
-              backgroundColor: "var(--studio-surface)",
-              borderColor: "var(--studio-border-strong)",
-              backdropFilter: "blur(12px)",
-            }}
-            role="tablist"
-            aria-label="Switch between chat and canvas"
-            data-testid="mobile-surface-switcher"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={false}
-              onClick={() => setMobileLittOpen(true)}
-              className="min-h-[40px] rounded-full px-4 text-[12px] font-bold transition active:scale-95"
-              style={{ color: "var(--text-muted)" }}
-              data-testid="mobile-switch-chat"
-            >
-              Chat
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={true}
-              className="min-h-[40px] rounded-full bg-accent/15 px-4 text-[12px] font-bold text-accent transition"
-              data-testid="mobile-switch-canvas"
-            >
-              Canvas
-            </button>
-          </div>
-        )}
-        {isMobileLitt && !mobileLittOpen && !dockOpen && !contextDrawerOpen && !canvasOpen && !livePanelOpen && (
-          <button
-            type="button"
-            onClick={() => setMobileLittOpen(true)}
-            className="fixed z-[10015] grid h-11 w-11 place-items-center rounded-full border shadow-lg transition active:scale-95"
-            style={{
-              right: 12,
-              bottom: "calc(var(--studio-mobile-bottom-h) + env(safe-area-inset-bottom) + 12px)",
-              backgroundColor: "var(--studio-surface)",
-              borderColor: "var(--studio-border-strong)",
-              color: "var(--litt-primary)",
-              backdropFilter: "blur(12px)",
-            }}
-            aria-label={conversation.busy ? "LiTT is working — open chat" : "Ask LiTT to build"}
-            title={conversation.busy ? "LiTT is working" : "Ask LiTT to build"}
-            data-testid="litt-mobile-trigger"
-          >
-            <span
-              className="flex h-6 w-6 items-center justify-center rounded-md text-[11px] font-black"
-              style={{
-                background: "linear-gradient(135deg, rgba(23,122,54,0.22), rgba(23,122,54,0.08))",
-              }}
-              aria-hidden
-            >
-              L
-            </span>
-            {/* Running indicator — when the chat sheet is closed mid-run,
-                this dot is the only signal that LiTT is still working.
-                Real state only: bound to conversation.busy, not a timer. */}
-            {conversation.busy && (
-              <span
-                className="absolute -right-0.5 -top-0.5 h-3 w-3 animate-pulse rounded-full border-2"
-                style={{
-                  backgroundColor: "var(--litt-primary)",
-                  borderColor: "var(--studio-surface)",
-                }}
-                data-testid="litt-mobile-busy-dot"
-                aria-hidden
-              />
-            )}
-          </button>
-        )}
+        {/* Mobile floating Chat|Canvas switcher + LiTT FAB — RETIRED by
+            the 2026-11-19 chat-first layout card ("nothing floats"). The
+            slim top bar's Back to chat / menu own those affordances now;
+            a busy run is signalled by the top bar's working dot. */}
         {/* Mobile Chat surface — stays MOUNTED on the mobile tier and
             toggles via display (same pattern as LiTTPanel's display:none
             collapse), so SSE connections, scroll position, and unsent
@@ -4679,12 +5158,10 @@ function CommandStudioContent() {
               chatContent={littChatContent}
               liveContent={littLiveContent}
               filesContent={projectFilesContent}
-              buildStatusSlot={(
-                <MobileBuildStatusBar open={mobileBuildOpen} onOpen={() => setMobileBuildOpen(true)} />
-              )}
               projectName={capabilities.projectName}
               branch={capabilities.activeBranch}
               onOpenTools={() => setMobileToolsOpen(true)}
+              onNewChat={startNewMobileChat}
             />
           </div>
         )}
@@ -4703,7 +5180,7 @@ function CommandStudioContent() {
         )}
         {/* Mobile density redesign: Tools sheet — Code, Canvas, Preview,
             Files, Terminal, Activity in one place. */}
-        {isMobileLitt && mobileLittOpen && mobileToolsOpen && (
+        {isMobileLitt && mobileToolsOpen && (
           <MobileBottomSheet
             open={mobileToolsOpen}
             onClose={() => setMobileToolsOpen(false)}
@@ -4711,6 +5188,13 @@ function CommandStudioContent() {
             testId="mobile-tools-dialog"
           >
             <MobileToolsSheet
+              onOpenChat={openMobileChat}
+              onNewChat={startNewMobileChat}
+              onExportChat={() => { conversation.exportConversation(); setMobileToolsOpen(false); }}
+              onOpenSelector={() => { setMobileToolsOpen(false); openSelector(); }}
+              onOpenBuildStatus={() => { setMobileToolsOpen(false); setMobileBuildOpen(true); }}
+              executionMode={executionMode}
+              onExecutionModeChange={setExecutionMode}
               onOpenCode={openMobileTool(() => { setDestination("studio"); setStudioMode("code"); })}
               onOpenCanvas={openMobileTool(() => { setDestination("studio"); setStudioMode("files"); })}
               onOpenPreview={openMobileTool(handlePreview)}
@@ -4731,6 +5215,22 @@ function CommandStudioContent() {
             />
           </MobileBottomSheet>
         )}
+        {/* Unified assistant + model selector (chat-bar cleanup,
+            2026-11-20): opened on demand from the chat header menu and
+            the mobile Tools sheet; anchored to the composer. */}
+        {selectorOpen && selectorRect &&
+          createPortal(
+            <UnifiedSelectorPopover
+              rect={selectorRect}
+              activeAgentId={conversation.activeAgentId ?? activeAgentId}
+              selectedModelId={selectedModel.id}
+              providerHealth={providerHealth}
+              onClose={() => setSelectorOpen(false)}
+              onAgentSelect={(agentId) => setActiveAgent(agentId)}
+              onModelSelect={selectModel}
+            />,
+            document.body,
+          )}
         {/* TEMPORARY: real-phone diagnostic HUD — opt-in only (?mobileDiag=1),
             remove once mobile Studio is confirmed working end-to-end on device. */}
         {isMobileLitt && isMobileDiagEnabled(searchParams) && <MobileDiagOverlay />}
@@ -4747,7 +5247,7 @@ function CommandStudioContent() {
       {/* Canvas overlay — opens when a canvas action is executed from chat */}
       {canvasOpen && (
         <aside
-          className="fixed z-[10009] flex flex-col overflow-hidden border shadow-2xl md:bottom-0 md:right-0 md:top-[calc(var(--studio-header-h)+4px)] md:w-full md:max-w-[520px] md:border-l bottom-[calc(var(--studio-mobile-bottom-h)+env(safe-area-inset-bottom))] left-0 right-0 top-auto h-[55dvh] rounded-t-2xl border-t"
+          className="fixed z-[10009] flex flex-col overflow-hidden border shadow-2xl md:bottom-0 md:right-0 md:top-[calc(var(--studio-header-h)+4px)] md:w-full md:max-w-[520px] md:border-l bottom-[env(safe-area-inset-bottom)] left-0 right-0 top-auto h-[55dvh] rounded-t-2xl border-t"
           style={{
             backgroundColor: "var(--studio-elevated)",
             borderColor: "var(--studio-border-strong)",
@@ -4868,18 +5368,113 @@ function StudioUnavailableSurface({
 
 export { describeSourceRows };
 
-/* ── Media workspace panel — generated images, video, music, audio ── */
-function MediaWorkspacePanel({
-  projectId: _projectId,
+/* ── Media workspace panel — generated images, video, music, audio ──
+   Classic-layout Media surface. Backed by the SAME Asset Lake read the
+   board's BoardMediaPanel uses (GET /api/assets?scope=project — the
+   round-10 merged scope: project assets + generation jobs bound to the
+   project), so what LiTT generates in chat shows up here too. This
+   surface was a hard-coded placeholder until 2026-11-17: it ignored
+   projectId and always rendered "No media artifacts yet." The empty
+   line below now renders ONLY when the scope is genuinely empty, and
+   a failed fetch shows the real error instead of a fake empty. */
+export function MediaWorkspacePanel({
+  projectId,
   onOpenCreate,
 }: {
   projectId: string | null;
   onOpenCreate: () => void;
 }) {
-  const modeLabel = "Media";
+  const refreshTrigger = useAssetsRefreshTrigger();
+  const [assets, setAssets] = useState<StudioAsset[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [actionNote, setActionNote] = useState<string | null>(null);
+
+  const fetchAssets = useCallback(async () => {
+    if (!projectId) {
+      setAssets([]);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set("projectId", projectId);
+      params.set("scope", "project");
+      params.set("limit", "100");
+      const res = await fetch(`/api/assets?${params.toString()}`, {
+        headers: { "Content-Type": "application/json" },
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setError(body.error || `HTTP ${res.status}`);
+        setAssets([]);
+        return;
+      }
+      const data = await res.json();
+      setAssets(data.assets ?? []);
+    } catch {
+      setError("Failed to load media.");
+      setAssets([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    void fetchAssets();
+  }, [fetchAssets, refreshTrigger]);
+
+  const selected = useMemo(
+    () => assets.find((a) => a.id === selectedId) ?? null,
+    [assets, selectedId],
+  );
+
+  // Selection changes reset the per-item action state.
+  useEffect(() => {
+    setConfirmDelete(false);
+    setActionNote(null);
+  }, [selectedId]);
+
+  const deleteSelected = async () => {
+    if (!selected || deleting) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
+    setDeleting(true);
+    setActionNote(null);
+    try {
+      const params = new URLSearchParams();
+      if (projectId) params.set("projectId", projectId);
+      const qs = params.toString();
+      const res = await fetch(
+        `/api/assets/${encodeURIComponent(selected.id)}${qs ? `?${qs}` : ""}`,
+        { method: "DELETE" },
+      ).catch(() => null);
+      if (!res || !res.ok) {
+        setActionNote("Delete failed — the item is still in the library.");
+        return;
+      }
+      setSelectedId(null);
+      setConfirmDelete(false);
+      // Announce so every asset surface refetches; the deleted item is
+      // gone from the underlying list, not just hidden here.
+      notifyAssetsChanged();
+      await fetchAssets();
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const kindLabel = (asset: StudioAsset) =>
+    asset.kind.charAt(0).toUpperCase() + asset.kind.slice(1);
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex h-full flex-col overflow-hidden" data-testid="classic-media-panel">
       <div
         className="flex shrink-0 items-center justify-between border-b px-4 py-3"
         style={{ borderColor: "var(--studio-border)" }}
@@ -4889,44 +5484,263 @@ function MediaWorkspacePanel({
             className="text-[10px] font-black uppercase tracking-[0.12em]"
             style={{ color: "var(--litt-primary)" }}
           >
-            {modeLabel}
+            Media
           </span>
           <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
             Your creations, in one place
           </span>
         </div>
+        {!loading && !error && assets.length > 0 && (
+          <span className="text-[10px] tabular-nums" style={{ color: "var(--text-muted)" }}>
+            {assets.length} item{assets.length === 1 ? "" : "s"}
+          </span>
+        )}
       </div>
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6">
-        <div className="text-center" style={{ color: "var(--text-muted)" }}>
-          <div
-            className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl"
-            style={{
-              background: "linear-gradient(135deg, rgba(23,122,54,0.10), rgba(23,122,54,0.04))",
-              border: "1px solid rgba(23,122,54,0.2)",
-            }}
-          >
-            <ImageIcon size={20} style={{ color: "var(--litt-primary)" }} />
-          </div>
-          <p className="text-sm font-bold" style={{ color: "var(--text-secondary)" }}>
-            No {modeLabel.toLowerCase()} artifacts yet
+
+      {!projectId ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <p className="text-center text-xs" style={{ color: "var(--text-muted)" }}>
+            Select a project to see its media.
           </p>
-          <p className="mt-1 text-xs">
-            Use the media tools in this workspace to create an image, video, or audio asset.
-          </p>
-          <button
-            type="button"
-            onClick={onOpenCreate}
-            className="mt-4 rounded-xl px-4 py-2 text-xs font-bold transition hover:opacity-80"
-            style={{
-              backgroundColor: "rgba(77,255,98,0.12)",
-              color: "var(--litt-primary)",
-              border: "1px solid rgba(77,255,98,0.3)",
-            }}
-          >
-            Open media tools
-          </button>
         </div>
-      </div>
+      ) : error ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+          <div className="text-center">
+            <p className="text-sm font-bold" style={{ color: "var(--text-secondary)" }}>
+              Media could not be loaded
+            </p>
+            <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }} data-testid="classic-media-error">
+              {error}
+            </p>
+            <button
+              type="button"
+              onClick={() => void fetchAssets()}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition hover:opacity-80"
+              style={{
+                backgroundColor: "rgba(77,255,98,0.12)",
+                color: "var(--litt-primary)",
+                border: "1px solid rgba(77,255,98,0.3)",
+              }}
+              data-testid="classic-media-retry"
+            >
+              <RefreshCw size={12} aria-hidden /> Try again
+            </button>
+          </div>
+        </div>
+      ) : loading && assets.length === 0 ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6" data-testid="classic-media-loading">
+          <div className="flex items-center gap-2" style={{ color: "var(--text-muted)" }}>
+            <LoaderCircle size={16} className="animate-spin" aria-hidden />
+            <span className="text-xs">Loading media…</span>
+          </div>
+        </div>
+      ) : assets.length === 0 ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6">
+          <div className="text-center" style={{ color: "var(--text-muted)" }} data-testid="classic-media-empty">
+            <div
+              className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl"
+              style={{
+                background: "linear-gradient(135deg, rgba(23,122,54,0.10), rgba(23,122,54,0.04))",
+                border: "1px solid rgba(23,122,54,0.2)",
+              }}
+            >
+              <ImageIcon size={20} style={{ color: "var(--litt-primary)" }} />
+            </div>
+            <p className="text-sm font-bold" style={{ color: "var(--text-secondary)" }}>
+              No media artifacts yet
+            </p>
+            <p className="mt-1 text-xs">
+              Use the media tools in this workspace to create an image, video, or audio asset.
+            </p>
+            <button
+              type="button"
+              onClick={onOpenCreate}
+              className="mt-4 rounded-xl px-4 py-2 text-xs font-bold transition hover:opacity-80"
+              style={{
+                backgroundColor: "rgba(77,255,98,0.12)",
+                color: "var(--litt-primary)",
+                border: "1px solid rgba(77,255,98,0.3)",
+              }}
+            >
+              Open media tools
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          {selected && (
+            <div
+              className="mb-4 rounded-xl border p-3"
+              style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}
+              data-testid="classic-media-detail"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold" style={{ color: "var(--text-primary)" }}>
+                    {selected.name}
+                  </p>
+                  <p className="mt-0.5 text-[10px]" style={{ color: "var(--text-muted)" }}>
+                    {kindLabel(selected)} · {selected.source}
+                    {selected.provider ? ` · ${selected.provider}` : ""}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close details"
+                  data-testid="classic-media-detail-close"
+                  className="shrink-0 rounded-md p-1 transition hover:opacity-70"
+                  style={{ color: "var(--text-muted)" }}
+                  onClick={() => setSelectedId(null)}
+                >
+                  <X size={14} aria-hidden />
+                </button>
+              </div>
+
+              <div className="mt-3">
+                {selected.kind === "image" ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={selected.url}
+                    alt={selected.name}
+                    className="max-h-72 w-full rounded-lg object-contain"
+                  />
+                ) : selected.kind === "video" ? (
+                  <video
+                    src={selected.previewUrl ?? selected.url}
+                    controls
+                    className="max-h-72 w-full rounded-lg"
+                  />
+                ) : selected.kind === "music" || selected.kind === "audio" ? (
+                  <audio src={selected.previewUrl ?? selected.url} controls className="w-full" />
+                ) : (
+                  <a
+                    href={selected.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xs font-bold underline"
+                    style={{ color: "var(--litt-primary)" }}
+                  >
+                    Open file
+                  </a>
+                )}
+              </div>
+
+              {selected.prompt && (
+                <p className="mt-2 text-[11px] leading-4" style={{ color: "var(--text-muted)" }}>
+                  {selected.prompt}
+                </p>
+              )}
+
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                {!confirmDelete ? (
+                  <button
+                    type="button"
+                    data-testid="classic-media-action-delete"
+                    className="flex items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition hover:opacity-80"
+                    style={{ borderColor: "var(--studio-border)", color: "var(--text-primary)" }}
+                    onClick={() => void deleteSelected()}
+                  >
+                    <Trash2 size={11} aria-hidden /> Delete
+                  </button>
+                ) : (
+                  <>
+                    <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      Delete this item permanently?
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="classic-media-action-delete-confirm"
+                      disabled={deleting}
+                      className="flex items-center gap-1 rounded-full px-3 py-1.5 text-[11px] font-semibold text-white transition disabled:opacity-50"
+                      style={{ backgroundColor: "#B3382E" }}
+                      onClick={() => void deleteSelected()}
+                    >
+                      {deleting ? (
+                        <LoaderCircle size={11} className="animate-spin" aria-hidden />
+                      ) : (
+                        <Trash2 size={11} aria-hidden />
+                      )}{" "}
+                      Delete
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="classic-media-action-delete-cancel"
+                      className="flex items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition hover:opacity-80"
+                      style={{ borderColor: "var(--studio-border)", color: "var(--text-primary)" }}
+                      onClick={() => setConfirmDelete(false)}
+                    >
+                      <X size={11} aria-hidden /> Cancel
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {actionNote && (
+                <p className="mt-2 text-[11px] leading-4" style={{ color: "var(--text-muted)" }} data-testid="classic-media-action-note">
+                  {actionNote}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+            {assets.map((asset) => (
+              <button
+                key={asset.id}
+                type="button"
+                data-testid={`classic-media-asset-${asset.id}`}
+                aria-pressed={selectedId === asset.id}
+                className="overflow-hidden rounded-xl border text-left transition hover:opacity-90"
+                style={{
+                  borderColor: selectedId === asset.id ? "var(--litt-primary)" : "var(--studio-border)",
+                  backgroundColor: "var(--studio-surface)",
+                }}
+                onClick={() => setSelectedId(asset.id)}
+                title={asset.name}
+              >
+                <span className="block h-28 w-full">
+                  {asset.kind === "image" ? (
+                    // Grid cells load a small optimizer thumbnail, not the
+                    // full original — assets almost never carry a real
+                    // thumbnailUrl (see lib/assets/thumbnail.ts).
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={mediaThumbnailSrc(asset)}
+                      alt={asset.name}
+                      className="h-full w-full object-cover"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <span
+                      className="flex h-full w-full items-center justify-center"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {asset.kind === "video" ? (
+                        <Video size={22} aria-hidden />
+                      ) : asset.kind === "music" || asset.kind === "audio" ? (
+                        <Music size={22} aria-hidden />
+                      ) : (
+                        <ImageIcon size={22} aria-hidden />
+                      )}
+                    </span>
+                  )}
+                </span>
+                <span className="block px-2.5 py-2">
+                  <span className="block truncate text-[11px] font-semibold" style={{ color: "var(--text-primary)" }}>
+                    {asset.name}
+                  </span>
+                  <span className="mt-0.5 block text-[10px]" style={{ color: "var(--text-muted)" }}>
+                    {kindLabel(asset)}
+                    {typeof asset.durationSeconds === "number"
+                      ? ` · ${Math.floor(asset.durationSeconds / 60)}:${String(Math.round(asset.durationSeconds % 60)).padStart(2, "0")}`
+                      : ""}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -4948,7 +5762,6 @@ function StudioWorkSurface({
   onUndoCompletion,
   onContinueCompletion,
   onOpenPreview,
-  overflowDownloads = false,
   ptyUsable = false,
   suppressEmptyState = false,
 }: {
@@ -4967,7 +5780,6 @@ function StudioWorkSurface({
   onUndoCompletion?: () => void;
   onContinueCompletion?: () => void;
   onOpenPreview?: () => void;
-  overflowDownloads?: boolean;
   /** Canonical runtime truth: is the interactive PTY usable right now. */
   ptyUsable?: boolean;
   suppressEmptyState?: boolean;
@@ -5029,7 +5841,6 @@ function StudioWorkSurface({
           onUndoCompletion={onUndoCompletion}
           onContinueCompletion={onContinueCompletion}
           onOpenPreview={onOpenPreview}
-          overflowDownloads={overflowDownloads}
           // Canonical runtime truth — the ONLY consumer path for PTY
           // usability outside useProjectRuntime itself.
           ptyUsable={ptyUsable}

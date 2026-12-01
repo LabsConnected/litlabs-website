@@ -269,6 +269,43 @@ describe("runAgentLoopV2 — invalid apply_patch never reaches the approval gate
     expect(result.finalText).toContain("Fixed the patch");
   });
 
+  it("an unknown tool call is recorded as rejected evidence, not silently dropped", async () => {
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{
+          toolCallId: "tc-unknown-1",
+          toolId: "deploy.publish_now",
+          inputs: {},
+        }],
+        finishReason: "tool_calls",
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({
+        text: "Recovered and finished.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "test-model",
+      });
+
+    const result = await runAgentLoopV2(
+      "publish the site",
+      transportWithFile,
+      {
+        model: "test-model",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    const rejected = result.toolCalls.find((t) => t.toolId === "deploy.publish_now");
+    expect(rejected).toBeDefined();
+    expect(rejected?.success).toBe(false);
+    expect(rejected?.summary).toContain("Unknown tool");
+    expect(rejected?.mutating).toBe(false);
+  });
+
   it("a valid patch still pauses for approval normally", async () => {
     vi.mocked(callLLMWithTools).mockResolvedValueOnce({
       text: "",
@@ -344,8 +381,12 @@ describe("runAgentLoopV2 — invalid apply_patch never reaches the approval gate
       enableBuildFix: false,
     });
 
-    // The third read is the post-write persisted-change verification.
-    expect(transportWithFile.readFile).toHaveBeenCalledTimes(3);
+    // Reads: patch validation, recovery re-read, post-write
+    // verification — plus, since ACC-01 F2, the full-overwrite gate's
+    // two probes of the target (the loop's pre-approval check and the
+    // handler's enforcement floor; the gate reads the existing file on
+    // any lane, not just the small lane).
+    expect(transportWithFile.readFile).toHaveBeenCalledTimes(5);
     expect(writeFile).toHaveBeenCalledWith("index.html", "<footer>Ember Roast · Freshly roasted.</footer>");
     expect(result.pendingApproval).toBeUndefined();
     expect(result.finalText).toContain("updated safely");
@@ -422,7 +463,12 @@ describe("runAgentLoopV2 — patch rejection recovery forcing (acceptance run #3
         disk.set(path, content);
         return { applied: true };
       }),
-      createCheckpointBeforeMutation: vi.fn(async () => null),
+      createCheckpointBeforeMutation: vi.fn(async (label: string) => ({ checkpointId: "cp-1", label, gitSha: "a".repeat(40) })),
+      gitStatus: vi.fn(async () => ({
+        branch: "main", ahead: 0, behind: 0, staged: [], untracked: [],
+        modified: disk.get("index.html") === FOOTER ? [] : ["index.html"],
+        clean: disk.get("index.html") === FOOTER,
+      })),
     } as unknown as WorkspaceTransport;
     return { transport, disk };
   }
@@ -692,13 +738,36 @@ describe("runAgentLoopV2 — build guard verdict vs workspace evidence (Step 6 p
     const transport = shellTransport(false);
     vi.mocked(callLLMWithTools)
       .mockResolvedValueOnce(execReply)
-      .mockResolvedValueOnce(silentReply("Done."));
+      .mockResolvedValue(silentReply("Done."));
 
     const result = await runAgentLoopV2("create a marker file in the project", transport, { ...GUARDED });
 
     expect(result.workspaceChange?.status).toBe("unchanged");
-    expect(result.failedHonestly).toBe("The build produced no successful file-writing operation, so it is not complete.");
-    expect(result.finalText).toBe("The build produced no successful file-writing operation, so it is not complete.");
+    expect(result.failedHonestly).toContain("no files were changed");
+    expect(result.finalText).toBe(result.failedHonestly);
+  });
+
+  it("does not complete a BUILD when a successful write reports no workspace change", async () => {
+    const transport = {
+      ...shellTransport(false),
+      writeFile: vi.fn(async () => undefined),
+      readFile: vi.fn(async () => ({ content: "old content", size: 11 })),
+    } as unknown as WorkspaceTransport;
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce({
+        text: "", toolCalls: [{ toolCallId: "write", toolId: "files.write",
+          inputs: { projectId: "p-test", path: "index.html", content: "new content" } }],
+        finishReason: "tool_calls", model: "test-model",
+      })
+      .mockResolvedValueOnce(silentReply("Done."));
+
+    const result = await runAgentLoopV2("Build and save index.html", transport, { ...GUARDED });
+
+    expect(result.toolCalls.some((call) => call.toolId === "files.write" && call.success)).toBe(true);
+    expect(result.workspaceChange?.status).toBe("unchanged");
+    expect(result.failedHonestly).toContain("no files were changed");
+    expect(result.finalText).toBe(result.failedHonestly);
+    expect(result.runObservability?.outcome).toBe("failed");
   });
 });
 
@@ -1588,12 +1657,143 @@ describe("runAgentLoopV2 — build capability guard", () => {
     };
   }
 
+  function verifiedWriteTransport(writeFile: (path: string, content: string) => Promise<void>, content: () => string) {
+    return {
+      ...transportWithRead,
+      writeFile,
+      readFile: vi.fn(async () => ({ content: content(), size: content().length })),
+      createCheckpointBeforeMutation: vi.fn(async (label: string) => ({ checkpointId: "cp-1", label, gitSha: "a".repeat(40) })),
+      gitStatus: vi.fn(async () => ({
+        branch: "main", ahead: 0, behind: 0, staged: [], untracked: [],
+        modified: content() === "hello" ? [] : ["index.html"],
+        clean: content() === "hello",
+      })),
+    } as unknown as WorkspaceTransport;
+  }
+
+  it("requires a tool call after reads until a build write lands", async () => {
+    let saved = "hello";
+    const writeFile = vi.fn(async (_path: string, content: string) => { saved = content; });
+    const transport = verifiedWriteTransport(writeFile, () => saved);
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(readOnlyStep("nvidia/nemotron-3.5-super-vl:free", "openrouter", 1))
+      .mockResolvedValueOnce({
+        text: "[]", toolCalls: [], finishReason: "stop",
+        model: "@cf/mistralai/mistral-small-3.1-24b-instruct", provider: "cloudflare",
+      })
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{
+          toolCallId: "tc-write", toolId: "files.write",
+          inputs: { projectId: "p-test", path: "index.html", content: "<h1>Updated</h1>" },
+        }],
+        finishReason: "tool_calls",
+        model: "@cf/mistralai/mistral-small-3.1-24b-instruct", provider: "cloudflare",
+      })
+      .mockResolvedValueOnce({
+        text: "Done.", toolCalls: [], finishReason: "stop",
+        model: "@cf/mistralai/mistral-small-3.1-24b-instruct", provider: "cloudflare",
+      });
+
+    const result = await runAgentLoopV2("Update the existing site footer and save index.html", transport, {
+      systemPrompt: "You are LiTT.", executionMode: "auto", enableBuildFix: false,
+      isStaticWorkspace: true, maxSteps: 8, requireToolCallOnFirstStep: true,
+      buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+    });
+
+    expect(vi.mocked(callLLMWithTools).mock.calls[1][3]).toMatchObject({ toolChoice: "required" });
+    expect(writeFile).toHaveBeenCalledWith("index.html", "<h1>Updated</h1>");
+    expect(result.failedHonestly).toBeUndefined();
+  });
+
+  it("keeps a BUILD tool call required after a failed file write", async () => {
+    const writeFile = vi.fn(async () => { throw new Error("disk full"); });
+    const transport = { ...transportWithRead, writeFile } as unknown as WorkspaceTransport;
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce({
+        text: "", toolCalls: [{ toolCallId: "failed-write", toolId: "files.write",
+          inputs: { projectId: "p-test", path: "index.html", content: "new" } }],
+        finishReason: "tool_calls", model: "gemini-2.5-flash", provider: "gemini",
+      })
+      .mockResolvedValue({
+        text: "Done.", toolCalls: [], finishReason: "stop",
+        model: "gemini-2.5-flash", provider: "gemini",
+      });
+
+    const result = await runAgentLoopV2("Build and save index.html", transport, {
+      systemPrompt: "You are LiTT.", executionMode: "auto", enableBuildFix: false,
+      isStaticWorkspace: true, maxSteps: 8, buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+    });
+
+    expect(vi.mocked(callLLMWithTools).mock.calls[1][3]).toMatchObject({ toolChoice: "required" });
+    expect(result.failedHonestly).toBeDefined();
+  });
+
+  it("does not count an unpersisted file write as a completed BUILD", async () => {
+    const transport = { ...transportWithRead, writeFile: vi.fn(async () => undefined) } as unknown as WorkspaceTransport;
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce({
+        text: "", toolCalls: [{ toolCallId: "false-write", toolId: "files.write",
+          inputs: { projectId: "p-test", path: "index.html", content: "new" } }],
+        finishReason: "tool_calls", model: "gemini-2.5-flash", provider: "gemini",
+      })
+      .mockResolvedValue({
+        text: "Done.", toolCalls: [], finishReason: "stop",
+        model: "gemini-2.5-flash", provider: "gemini",
+      });
+
+    const result = await runAgentLoopV2("Build and save index.html", transport, {
+      systemPrompt: "You are LiTT.", executionMode: "auto", enableBuildFix: false,
+      isStaticWorkspace: true, maxSteps: 8, buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+    });
+
+    expect(vi.mocked(callLLMWithTools).mock.calls[1][3]).toMatchObject({ toolChoice: "required" });
+    expect(result.failedHonestly).toBeDefined();
+  });
+
+  it("still requires a tool call after a failed build write", async () => {
+    const writeFile = vi.fn()
+      .mockRejectedValueOnce(new Error("disk unavailable"))
+      .mockResolvedValueOnce(undefined);
+    const transport = { ...transportWithRead, writeFile } as unknown as WorkspaceTransport;
+    const writeCall = (id: string) => ({
+      text: "",
+      toolCalls: [{
+        toolCallId: id,
+        toolId: "files.write",
+        inputs: { projectId: "p-test", path: "index.html", content: "<h1>Recovered</h1>" },
+      }],
+      finishReason: "tool_calls",
+      model: "gemini-2.5-flash",
+      provider: "gemini",
+    });
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(writeCall("tc-failed-write"))
+      .mockResolvedValueOnce({ text: "Done.", toolCalls: [], finishReason: "stop", model: "gemini-2.5-flash", provider: "gemini" })
+      .mockResolvedValueOnce(writeCall("tc-recovery-write"))
+      .mockResolvedValueOnce({ text: "Done.", toolCalls: [], finishReason: "stop", model: "gemini-2.5-flash", provider: "gemini" });
+
+    const result = await runAgentLoopV2("Build a landing page and save index.html", transport, {
+      systemPrompt: "You are LiTT.",
+      executionMode: "auto",
+      enableBuildFix: false,
+      isStaticWorkspace: true,
+      maxSteps: 8,
+      requireToolCallOnFirstStep: true,
+      buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+    });
+
+    expect(vi.mocked(callLLMWithTools).mock.calls[1][3]).toMatchObject({ toolChoice: "required" });
+    expect(writeFile).toHaveBeenCalledTimes(2);
+    expect(result.failedHonestly).toBeUndefined();
+  });
+
   it("rules out a read-only model after 3 zero-write steps and switches the build model", async () => {
     vi.mocked(callLLMWithTools)
       .mockResolvedValueOnce(readOnlyStep("cohere/north-mini-code:free", "openrouter", 1))
       .mockResolvedValueOnce(readOnlyStep("cohere/north-mini-code:free", "openrouter", 2))
       .mockResolvedValueOnce(readOnlyStep("cohere/north-mini-code:free", "openrouter", 3))
-      .mockResolvedValueOnce({
+      .mockResolvedValue({
         text: "Done — wrote the files.",
         toolCalls: [],
         finishReason: "stop",
@@ -1629,8 +1829,10 @@ describe("runAgentLoopV2 — build capability guard", () => {
     const fourthCall = vi.mocked(callLLMWithTools).mock.calls[3];
     expect(fourthCall[3]).toMatchObject({ model: "gemini-2.5-flash" });
 
-    // The run continued the same conversation instead of failing.
-    expect(result.failedHonestly).toContain("no successful file-writing operation");
+    // A replacement provider's prose-only completion is rejected after a
+    // bounded nudge because this build still has no landed write.
+    expect(fourthCall[3]).toMatchObject({ toolChoice: "required" });
+    expect(result.failedHonestly).toBeDefined();
     expect(result.modelFailed).toBeUndefined();
   });
 
@@ -1670,13 +1872,15 @@ describe("runAgentLoopV2 — build capability guard", () => {
     expect(result.modelFailed).toBe("NO_BUILD_CAPABLE_MODEL");
     expect(result.modelFailureText).toContain("No build-capable model is available");
     // Chain: north-mini-code → gemini-2.5-flash → gemini-flash →
-    // gemini-2.5-flash-lite → nemotron-3.5-lightning → nemotron-3-super →
+    // nemotron-3.5-lightning → nemotron-3-super →
     // gemma-4-26b → nemotron-3-ultra → gemma-4-31b → gemini-2.5-pro →
-    // exhausted.
-    // 10 windows × 3 steps = 30 calls, bounded far below maxSteps.
+    // exhausted. (gemini-2.5-flash-lite demoted 2026-12-01: its provisional
+    // build promotion failed its proof run — deploy-first on an empty
+    // workspace — so it no longer enters the build chain.)
+    // 9 windows × 3 steps = 27 calls, bounded far below maxSteps.
     // (qwen3.8-27b:free is tool-capable but not run-proven as a file
     // writer, so it never enters the build chain.)
-    expect(vi.mocked(callLLMWithTools).mock.calls.length).toBe(30);
+    expect(vi.mocked(callLLMWithTools).mock.calls.length).toBe(27);
   });
 
   it("resets the window when the model finally writes", async () => {
@@ -1702,11 +1906,9 @@ describe("runAgentLoopV2 — build capability guard", () => {
         provider: "gemini",
       });
 
-    const writeFile = vi.fn(async () => undefined);
-    const transport = {
-      ...transportWithRead,
-      writeFile,
-    } as unknown as WorkspaceTransport;
+    let saved = "hello";
+    const writeFile = vi.fn(async (_path: string, content: string) => { saved = content; });
+    const transport = verifiedWriteTransport(writeFile, () => saved);
 
     const result = await runAgentLoopV2(
       "build a tiny landing page",
@@ -1727,11 +1929,9 @@ describe("runAgentLoopV2 — build capability guard", () => {
   });
 
   it("the switched build model writes files — guard triggers, next model writes, files land", async () => {
-    const writeFile = vi.fn(async () => undefined);
-    const transport = {
-      ...transportWithRead,
-      writeFile,
-    } as unknown as WorkspaceTransport;
+    let saved = "hello";
+    const writeFile = vi.fn(async (_path: string, content: string) => { saved = content; });
+    const transport = verifiedWriteTransport(writeFile, () => saved);
 
     vi.mocked(callLLMWithTools)
       .mockResolvedValueOnce(readOnlyStep("cohere/north-mini-code:free", "openrouter", 1))
@@ -1829,6 +2029,95 @@ describe("runAgentLoopV2 — build capability guard", () => {
     const incompatible = result.events.filter((e) => e.type === "build_model_incompatible");
     expect(incompatible.length).toBeGreaterThanOrEqual(4);
   });
+
+  it("stands down after a landed write: post-write preview polling never consumes the chain (J3)", async () => {
+    // Staging Journey 3 (2026-11-27, DB-corrected): the run WROTE
+    // index.html, then polled preview.status 60 times against a
+    // never-started preview — every result the byte-identical
+    // { success: true, status: "stopped" }. The purely consecutive
+    // zero-write streak read the polls as incapability, walked all
+    // nine build models, and settled NO_BUILD_CAPABLE_MODEL on a
+    // built site. The guard's question — can any model write? — was
+    // already answered by the landed write, so it must stand down.
+    let saved = "hello";
+    const writeFile = vi.fn(async (_path: string, content: string) => { saved = content; });
+    const transport = {
+      ...verifiedWriteTransport(writeFile, () => saved),
+      getPreviewStatus: vi.fn(async () => ({
+        status: "stopped" as const,
+        port: null,
+        framework: null,
+        command: null,
+        startedAt: null,
+        lastHealthCheck: null,
+        error: null,
+        errorCode: null,
+        logs: [] as string[],
+      })),
+    } as unknown as WorkspaceTransport;
+
+    // Step 1 writes the page; then 30 preview.status polls — the
+    // whole 10-window chain's worth of zero-write steps — then prose.
+    let step = 0;
+    vi.mocked(callLLMWithTools).mockImplementation(async () => {
+      step += 1;
+      if (step === 1) {
+        return {
+          text: "",
+          toolCalls: [{
+            toolCallId: "tc-write-1",
+            toolId: "files.write",
+            inputs: { projectId: "p-test", path: "index.html", content: "<h1>Rapid Flow Plumbing</h1>" },
+          }],
+          finishReason: "tool_calls",
+          model: "gemini-2.5-flash",
+          provider: "gemini",
+        };
+      }
+      if (step <= 31) {
+        return {
+          text: "",
+          toolCalls: [{ toolCallId: `tc-poll-${step}`, toolId: "preview.status", inputs: {} }],
+          finishReason: "tool_calls",
+          model: "gemini-2.5-flash",
+          provider: "gemini",
+        };
+      }
+      return {
+        text: "Your plumbing site is ready.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "gemini-2.5-flash",
+        provider: "gemini",
+      };
+    });
+
+    const result = await runAgentLoopV2(
+      "build a tiny landing page",
+      transport,
+      {
+        systemPrompt: "You are LiTT.",
+        executionMode: "auto",
+        enableBuildFix: false,
+        isStaticWorkspace: true,
+        maxSteps: 40,
+        buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+      },
+    );
+
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    // Every poll executed — the guard never interrupted the run.
+    expect(result.toolCalls.filter((t) => t.toolId === "preview.status")).toHaveLength(30);
+    // No window tripped after the write: no model was ruled out,
+    // charged, or switched, and the exhaustion verdict is unreachable
+    // in this shape (which is also why the Rank 2 evidence-aware
+    // verdict text cannot be exercised here — the assembly it guards
+    // is never reached once a write has landed).
+    expect(result.events.some((e) => e.type === "build_model_incompatible")).toBe(false);
+    expect(result.events.some((e) => e.type === "status" && e.summary.includes("Switching build model"))).toBe(false);
+    expect(result.modelFailed).toBeUndefined();
+    expect(result.finalText).toBe("Your plumbing site is ready.");
+  });
 });
 
 describe("BUILD resume completion evidence", () => {
@@ -1847,16 +2136,31 @@ describe("BUILD resume completion evidence", () => {
     vi.mocked(callLLMWithTools).mockResolvedValue({ text: "Done.", toolCalls: [], finishReason: "stop", model: "test" });
     const transport = { ...fakeTransport, mkdir: vi.fn(async () => ({ created: true })) } as unknown as WorkspaceTransport;
     const result = await resumeAgentLoopV2(resumeInput(), transport);
-    expect(result.failedHonestly).toContain("no successful file-writing operation");
+    expect(result.failedHonestly).toContain("no files were changed");
   });
 
-  it("bounds a resumed read-only run at three steps", async () => {
+  it("bounds a resumed read-only run by the build-model chain, not a 3-step death", async () => {
+    // P0 R2 superseded the old contract ("fail the resumed run after
+    // 3 write-less steps"): the resumed loop now escapes exactly like
+    // the initial loop — each write-less window rules out its serving
+    // model and switches. The mock honors the hint, so the guard
+    // walks the finite registry chain and the run ends with
+    // NO_BUILD_CAPABLE_MODEL instead of the old zero-write failure.
     let step = 0;
-    vi.mocked(callLLMWithTools).mockImplementation(async () => ({ text: "", toolCalls: [{ toolId: "files.read", toolCallId: `read-${++step}`, inputs: { projectId: "p-test", path: `page-${step}.html` } }], finishReason: "tool_calls", model: "test" }));
+    vi.mocked(callLLMWithTools).mockImplementation(async (_systemPrompt, _messages, _tools, opts) => {
+      const hinted = (opts as { model?: string } | undefined)?.model;
+      const model = hinted ?? "cohere/north-mini-code:free";
+      const provider = model.startsWith("gemini") ? "gemini" : "openrouter";
+      step += 1;
+      return { text: "", toolCalls: [{ toolId: "files.read", toolCallId: `read-${step}`, inputs: { projectId: "p-test", path: `page-${step}.html` } }], finishReason: "tool_calls", model, provider };
+    });
     const transport = { ...fakeTransport, mkdir: vi.fn(async () => ({ created: true })), readFile: vi.fn(async () => ({ content: "<html/>", size: 7 })) } as unknown as WorkspaceTransport;
     const result = await resumeAgentLoopV2(resumeInput(), transport);
-    expect(callLLMWithTools).toHaveBeenCalledTimes(3);
-    expect(result.failedHonestly).toContain("3 steps");
+    expect(result.modelFailed).toBe("NO_BUILD_CAPABLE_MODEL");
+    // More than one window was tried (the old behavior stopped at 3
+    // calls), and the total stays bounded by the chain.
+    expect(step).toBeGreaterThan(3);
+    expect(step).toBeLessThanOrEqual(30);
   });
 });
 
@@ -2110,6 +2414,7 @@ describe("runAgentLoopV2 — mutation read-back coverage (gitless/static workspa
 
     expect(result.toolCalls.find((t) => t.toolId === "files.mkdir")?.persisted).toBe(false);
   });
+
 
   // project.insert_asset and preview.start sit outside the AUTO
   // auto-approve set — they pause at a gate, then the approved resume
@@ -2597,6 +2902,19 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
     listFiles: vi.fn(async () => ({ entries: [{ name: "index.html", type: "file" }] })),
   } as unknown as WorkspaceTransport;
 
+  // P0 F2: pre-approval write validation runs on resume now (parity
+  // with the initial segment), so a follow-up write to a path the
+  // transport reports as an existing page bounces at the overwrite
+  // gate instead of reaching its approval pause — writeTransport
+  // reports "<html/>" for EVERY path. Tests whose scenario is a
+  // write to a NEW page use this variant: only index.html exists.
+  const writeTransportNewPages = {
+    ...writeTransport,
+    readFile: vi.fn(async (path: string) =>
+      path === "index.html" ? { content: "<html/>", size: 7 } : { content: "", size: 0 },
+    ),
+  } as unknown as WorkspaceTransport;
+
   function approvedWriteResume(extra?: Partial<ResumeInput>): ResumeInput {
     return {
       pausedMessages: [{ role: "user", content: "Build a site" }],
@@ -2629,7 +2947,7 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
       finishReason: "tool_calls",
       model: "test",
     });
-    const result = await trackedResume(approvedWriteResume(), writeTransport);
+    const result = await trackedResume(approvedWriteResume(), writeTransportNewPages);
     expect(result.pendingApproval?.toolId).toBe("files.write");
     expect(result.pendingApproval?.zeroWriteStepsAtPause).toBe(0);
   });
@@ -2703,7 +3021,7 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
       .mockResolvedValueOnce(second)
       .mockResolvedValueOnce(third)
       .mockResolvedValueOnce({ text: "Done.", toolCalls: [], finishReason: "stop", model: "test" });
-    const r1 = await trackedResume(approvedWriteResume(), writeTransport);
+    const r1 = await trackedResume(approvedWriteResume(), writeTransportNewPages);
     expect(r1.pendingApproval?.toolId).toBe("files.write");
     const r2 = await trackedResume(
       approvedWriteResume({
@@ -2714,7 +3032,7 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
         priorToolCalls: r1.pendingApproval!.priorToolCalls,
         zeroWriteStepsAtPause: r1.pendingApproval!.zeroWriteStepsAtPause,
       }),
-      writeTransport,
+      writeTransportNewPages,
     );
     expect(r2.pendingApproval?.toolId).toBe("files.write");
     expect(r2.pendingApproval?.zeroWriteStepsAtPause).toBe(0);
@@ -2727,7 +3045,7 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
         priorToolCalls: r2.pendingApproval!.priorToolCalls,
         zeroWriteStepsAtPause: r2.pendingApproval!.zeroWriteStepsAtPause,
       }),
-      writeTransport,
+      writeTransportNewPages,
     );
     expect(r3.finalText).toBe("Done.");
     expect(r3.failedHonestly).toBeUndefined();
@@ -2738,7 +3056,14 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
   }, 15000);
 
   it("still terminates a genuinely stuck resumed run", async () => {
-    // Three consecutive completed batches with no write and no write gate.
+    // P0 R2 superseded the old bound (fail after 3 write-less steps):
+    // the resumed loop now escapes like the initial loop — each
+    // write-less window rules out a build model and switches. The
+    // mock's serving model ("test") is not in the registry and ignores
+    // the hint, so windows are charged to the requested build model
+    // and the finite chain still exhausts: the run terminates with
+    // NO_BUILD_CAPABLE_MODEL in bounded steps, never an endless loop
+    // and never a silent completion.
     let step = 0;
     vi.mocked(callLLMWithTools).mockImplementation(async () => ({
       text: "",
@@ -2747,13 +3072,19 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
       model: "test",
     }));
     const result = await trackedResume(approvedWriteResume(), writeTransport);
-    expect(callLLMWithTools).toHaveBeenCalledTimes(3);
-    expect(result.failedHonestly).toContain("3 steps");
+    expect(result.modelFailed).toBe("NO_BUILD_CAPABLE_MODEL");
+    // One unmapped window + the 10-model chain, 3 steps each.
+    expect(step).toBeGreaterThan(3);
+    expect(step).toBeLessThanOrEqual(33);
   });
 
   it("a rejected write approval keeps counting — no free progress", async () => {
     // REJECTED write: no execution, no progress. Read steps after the
-    // rejection still accumulate toward the bound.
+    // rejection still accumulate — under P0 R2 they drive the guard's
+    // model chain to exhaustion instead of the old 3-step failure,
+    // and the run still settles FAILED: the rejection earned nothing,
+    // and no completion (not even completed-with-warning) is possible
+    // because no file-writing operation ever landed.
     let step = 0;
     vi.mocked(callLLMWithTools).mockImplementation(async () => ({
       text: "",
@@ -2765,7 +3096,10 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
       approvedWriteResume({ decision: "rejected", rejectionReason: "not now" }),
       writeTransport,
     );
-    expect(result.failedHonestly).toContain("3 steps");
+    expect(result.modelFailed).toBe("NO_BUILD_CAPABLE_MODEL");
+    expect(result.completedWithWarning).toBeUndefined();
+    expect(step).toBeGreaterThan(3);
+    expect(step).toBeLessThanOrEqual(33);
   });
 });
 
@@ -2912,11 +3246,8 @@ describe("runAgentLoopV2 — bounded read-loop recovery (golden follow-up incide
   });
 
   it("repeated MUTATING calls are outside the read-loop watchdog by design", async () => {
-    // hasInterveningMutation flips on the first non-readOnly call — even
-    // a failed one — so the detector only covers the pre-mutation phase
-    // (the golden scenario: reads before any write). A model repeating a
-    // failing patch is never nudged and never watchdog-cancelled; it is
-    // bounded by the step budget instead.
+    // The watchdog only applies to reads. A model repeating a failing patch
+    // is bounded by the step budget instead of a read-loop cancellation.
     const { transport } = makeEditTransport("<html><body><footer>x</footer></body></html>");
     (transport.applyPatch as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("disk full"));
 

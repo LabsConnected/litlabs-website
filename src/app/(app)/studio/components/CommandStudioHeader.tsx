@@ -10,10 +10,6 @@ import {
   type ProviderHealth,
 } from "../stores/useStudioModelStore";
 import {
-  STUDIO_LAYOUT_MODE_OPTIONS,
-  type StudioLayoutMode,
-} from "../stores/useBoardSettingsStore";
-import {
   resolveSelectedModelHealth,
   summarizeProviderHealth,
   type ProviderHealthSummary,
@@ -21,9 +17,11 @@ import {
 import {
   Eye,
   Rocket,
+  Bot,
   CircleAlert,
   CircleCheck,
   CircleDot,
+  Globe,
   PanelBottom,
   MoreHorizontal,
   Plus,
@@ -54,7 +52,11 @@ const HEALTH_DOT: Record<ProviderHealth, { color: string; label: string }> = {
 export type StudioTopBarMode = "plan" | "act" | "auto";
 // No "files": the dock's Files tab is retired (Larry, 2026-11-13) —
 // files open in the LiTT panel's top-row Files tab, not the dock.
-export type StudioTopBarDockTab = "activity" | "terminal" | "inspector" | "media";
+// "browser" joins the set with the rail consolidation (2026-11-25):
+// the Browser had NO header entry point in Regular at all, which is
+// why it could not be found there. CommandStudio routes it to the
+// board Browser panel (shell) or the Browser side dock (Regular).
+export type StudioTopBarDockTab = "activity" | "terminal" | "inspector" | "media" | "browser";
 
 const MODE_META: { id: StudioTopBarMode; label: string; desc: string; color: string; tint: string; border: string }[] = [
   { id: "plan", label: "PLAN", desc: "Inspect and explain; do not change files", color: "#52684f", tint: "#e4f2d6", border: "#6e9a57" },
@@ -89,6 +91,7 @@ export default function CommandStudioHeader({
   onDeleteChatAction,
   onRenameChatAction,
   onExportChatAction,
+  onOpenSelectorAction,
   onExportProjectAction,
   exportBusy = false,
   hasConversation,
@@ -101,8 +104,6 @@ export default function CommandStudioHeader({
   lastRunFailed = false,
   executionMode = "auto",
   onExecutionModeChange,
-  layoutMode,
-  onLayoutModeChange,
   onReconnectWorkspaceAction,
 }: {
   onPreviewAction?: () => void;
@@ -149,14 +150,11 @@ export default function CommandStudioHeader({
   executionMode?: StudioTopBarMode;
   onExecutionModeChange?: (mode: StudioTopBarMode) => void;
   /**
-   * The crossbreed layout switch (Amendment 8): the effective Studio
-   * layout. Rendered as a Board | Regular segmented control in the
-   * header — visible in BOTH layouts, so a user who flips to Regular
-   * can always flip back. Absent props = no switch (non-studio
-   * destinations, mobile).
+   * Opens the unified assistant + model selector (chat-bar cleanup,
+   * 2026-11-20: its trigger left the composer row; the selector opens
+   * on demand from this Conversation menu, CommandStudio owns it).
    */
-  layoutMode?: StudioLayoutMode;
-  onLayoutModeChange?: (mode: StudioLayoutMode) => void;
+  onOpenSelectorAction?: () => void;
   /**
    * Workspace chip click (Kimi wiring item 6): runs the real guarded
    * workspace prepare (CommandStudio's handlePrepareWorkspace). The
@@ -437,46 +435,14 @@ export default function CommandStudioHeader({
 
       <div className="flex-1" />
 
-      {/* Crossbreed layout switch (Amendment 8) — Board | Regular.
-          Lives in the one header both layouts share, so it is always
-          reachable whichever layout is active. */}
-      {layoutMode && onLayoutModeChange && (
-        <div
-          role="tablist"
-          aria-label="Studio layout"
-          data-testid="studio-layout-switch"
-          className="flex shrink-0 items-center gap-0.5 rounded-lg border p-0.5"
-          style={{ borderColor: "var(--studio-border)" }}
-        >
-          {STUDIO_LAYOUT_MODE_OPTIONS.map((option) => {
-            const selected = layoutMode === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                data-testid={`studio-layout-mode-${option.value}`}
-                onClick={() => onLayoutModeChange(option.value)}
-                className="min-h-8 shrink-0 whitespace-nowrap rounded-md px-2.5 text-[11px] font-bold transition-all active:scale-95 lg:min-h-7"
-                style={{
-                  color: selected ? "var(--text-main)" : "var(--text-dim)",
-                  backgroundColor: selected
-                    ? "color-mix(in srgb, var(--color-accent) 12%, transparent)"
-                    : "transparent",
-                }}
-                title={
-                  option.value === "board"
-                    ? "Board layout — every surface a movable panel"
-                    : "Regular layout — chat beside the workspace"
-                }
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {/* No layout switch in the header (Larry's Board demotion,
+          2026-11-22 / looks approval 2026-11-25): Regular is the
+          default layout and the Board is opt-in only, enabled from
+          Settings as "Enable advanced workspace" — never an equal
+          segmented switch on the home header. Board users switch
+          back from the Board Settings menu or the same Settings
+          toggle. The Amendment 8 header tablist that lived here was
+          removed with this demotion. */}
 
       {/* Static View quick action — only when the runtime is actually verified. */}
       {mutationActionsAllowed && runtimeReady && (
@@ -527,7 +493,7 @@ export default function CommandStudioHeader({
           color: dockOpen ? "var(--color-accent)" : "var(--text-secondary)",
           backgroundColor: dockOpen ? "color-mix(in srgb, var(--color-accent) 8%, transparent)" : "transparent",
         }}
-        title="Toggle the dock — activity, terminal, inspector, media"
+        title="Toggle the dock — activity, terminal, inspector, media, browser"
         aria-label={dockOpen ? "Close dock" : "Open dock"}
         aria-pressed={dockOpen}
         data-testid="studio-dock-toggle"
@@ -562,6 +528,7 @@ export default function CommandStudioHeader({
             onDeleteChatAction={onDeleteChatAction}
             onRenameChatAction={onRenameChatAction}
             onExportChatAction={onExportChatAction}
+            onOpenSelectorAction={onOpenSelectorAction}
             onExportProjectAction={onExportProjectAction}
             exportBusy={exportBusy}
             onOpenDockTabAction={onOpenDockTabAction}
@@ -805,6 +772,7 @@ function OverflowMenu({
   onDeleteChatAction,
   onRenameChatAction,
   onExportChatAction,
+  onOpenSelectorAction,
   onExportProjectAction,
   exportBusy = false,
   onOpenDockTabAction,
@@ -823,6 +791,7 @@ function OverflowMenu({
   onDeleteChatAction?: () => void;
   onRenameChatAction?: () => void;
   onExportChatAction?: () => void;
+  onOpenSelectorAction?: () => void;
   onExportProjectAction?: () => void;
   exportBusy?: boolean;
   onOpenDockTabAction?: (tab: StudioTopBarDockTab) => void;
@@ -909,6 +878,18 @@ function OverflowMenu({
         <Download size={13} className="pointer-events-none" style={{ color: "var(--text-secondary)" }} />
         Export
       </button>
+      {onOpenSelectorAction && (
+        <button
+          type="button"
+          onClick={() => { onClose(); onOpenSelectorAction(); }}
+          className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[12px] font-bold transition-colors hover:bg-black/5"
+          style={{ color: "var(--text-primary)" }}
+          data-testid="header-open-selector"
+        >
+          <Bot size={13} className="pointer-events-none" style={{ color: "var(--text-secondary)" }} />
+          Assistant &amp; model
+        </button>
+      )}
       <div className="h-px mx-3" style={{ backgroundColor: "var(--border-color)" }} />
       <button
         type="button"
@@ -991,6 +972,19 @@ function OverflowMenu({
         >
           <Terminal size={13} className="pointer-events-none" style={{ color: "var(--text-secondary)" }} />
           Terminal
+        </button>
+      )}
+      {onOpenDockTabAction && (
+        <button
+          type="button"
+          onClick={() => { onClose(); onOpenDockTabAction("browser"); }}
+          className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-[12px] font-bold transition-colors hover:bg-black/5"
+          style={{ color: "var(--text-primary)" }}
+          aria-label="Browser"
+          data-testid="header-open-browser"
+        >
+          <Globe size={13} className="pointer-events-none" style={{ color: "var(--text-secondary)" }} />
+          Browser
         </button>
       )}
       {onExecutionModeChange && (

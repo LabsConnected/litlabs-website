@@ -17,6 +17,7 @@ import "server-only";
 import { createTerminalToken } from "@/lib/terminal-auth";
 import { isCanonicalBase64 } from "@/lib/deployments/user-deployment";
 import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
+import { isManagedSourceType, isStaticTemplateId } from "@/lib/projects/project-source";
 import { createWorkspaceCheckpoint } from "@/lib/missions/workspace-checkpoint";
 import { requireTerminalBaseUrl } from "@/lib/terminal-config";
 import { unquoteGitPath } from "./workspace-change-producer";
@@ -55,6 +56,23 @@ export interface CheckpointInfo {
   checkpointId: string;
   label: string;
   gitSha: string;
+}
+
+/**
+ * AbortSignal.any equivalent that works under jsdom's AbortSignal (which
+ * predates the static). Aborts with the FIRST source's reason.
+ */
+function anyAbortSignal(...signals: AbortSignal[]): AbortSignal {
+  const already = signals.find((s) => s.aborted);
+  if (already) return already;
+  const controller = new AbortController();
+  const listeners = signals.map((source) => {
+    const onAbort = () => controller.abort(source.reason);
+    source.addEventListener("abort", onAbort, { once: true });
+    return () => source.removeEventListener("abort", onAbort);
+  });
+  controller.signal.addEventListener("abort", () => listeners.forEach((off) => off()), { once: true });
+  return controller.signal;
 }
 
 export interface ProjectPackageInfo {
@@ -154,6 +172,16 @@ export interface WorkspaceTransport {
    * instead of claiming writes work.
    */
   readonly fileOpsReachable: boolean;
+  /**
+   * True when the workspace was provisioned through the gitless
+   * "static" path (a static-template LiTT-managed project — Gate 1
+   * blocks all Git operations in production, so prepareStaticWorkspace
+   * never creates a repository). Checkpoints are not applicable to
+   * such a workspace: createCheckpointBeforeMutation returns null
+   * WITHOUT recording a lastCheckpointError, and run settlement
+   * verifies changes through its gitless read-back path instead.
+   */
+  readonly isStaticWorkspace?: boolean;
 
   // File operations
   listFiles(path: string): Promise<{ entries: Array<{ name: string; type: string }> }>;
@@ -167,7 +195,7 @@ export interface WorkspaceTransport {
   rename(path: string, newPath: string): Promise<{ renamed: boolean }>;
 
   // Command execution
-  exec(command: string, timeoutMs?: number): Promise<ExecResult>;
+  exec(command: string, timeoutMs?: number, stdin?: string, signal?: AbortSignal): Promise<ExecResult>;
 
   // Git operations (built on exec)
   gitStatus(): Promise<GitStatusResult>;
@@ -253,6 +281,17 @@ export async function createWorkspaceTransport(
     workspaceId,
     workspaceRoot,
     opts?.operationId,
+  );
+
+  // Static-template managed projects provision gitless on purpose
+  // (Gate 1). Mirror workspace-recovery.ts's prepare-source derivation
+  // — same two facts, same default — so checkpointing can skip cleanly
+  // instead of failing against a repository that does not exist.
+  const verifiedProject = verified.project;
+  transport.isStaticWorkspace = Boolean(
+    verifiedProject &&
+      isManagedSourceType(verifiedProject.sourceType) &&
+      isStaticTemplateId(verifiedProject.templateId),
   );
 
   // Honest reachability: verifyProjectWorkspace() only checks the DB row —
@@ -343,6 +382,9 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
 
   /** Set by createWorkspaceTransport() from the reachability probe. */
   public fileOpsReachable = true;
+
+  /** Set by createWorkspaceTransport() from the verified project row. */
+  public isStaticWorkspace = false;
 
   /** Round 11: see the interface field. Set on failure, cleared on success. */
   public lastCheckpointError: string | null = null;
@@ -568,8 +610,13 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
 
   // ── Command execution ──
 
-  async exec(command: string, timeoutMs = EXEC_TIMEOUT_MS, stdin?: string): Promise<ExecResult> {
+  async exec(command: string, timeoutMs = EXEC_TIMEOUT_MS, stdin?: string, signal?: AbortSignal): Promise<ExecResult> {
     const t0 = Date.now();
+    // The caller's run-cancellation signal rides the same request: an
+    // abort rejects this fetch immediately AND closes the HTTP request
+    // to the terminal server, which is what lets the server-side exec
+    // path observe the disconnect and kill the in-flight command.
+    const timeoutSignal = AbortSignal.timeout(timeoutMs + 5_000);
     const attempt = (workspaceId: string) =>
       fetch(`${terminalBase()}/internal/workspace/${workspaceId}/exec`, {
         method: "POST",
@@ -578,7 +625,7 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
           "X-Internal-Service-Key": internalServiceKey(),
         },
         body: JSON.stringify({ command, userId: this.userId, timeout: timeoutMs, stdin }),
-        signal: AbortSignal.timeout(timeoutMs + 5_000),
+        signal: signal ? anyAbortSignal(timeoutSignal, signal) : timeoutSignal,
       });
     let resp = await attempt(this.workspaceId);
     if (resp.status === 404 || resp.status === 409) {
@@ -904,6 +951,16 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
   // ── Checkpoint ──
 
   async createCheckpointBeforeMutation(label: string): Promise<CheckpointInfo | null> {
+    // Static workspaces are gitless by design (Gate 1): there is no
+    // repository to checkpoint into. Return null WITHOUT recording
+    // lastCheckpointError — "not applicable", not "failed" — so run
+    // settlement stays on its gitless path (the volume-listing
+    // read-back fallback verifies the run's declared changes) instead
+    // of attaching a git failure to a build that actually succeeded.
+    if (this.isStaticWorkspace) {
+      this.lastCheckpointError = null;
+      return null;
+    }
     try {
       const checkpoint = await createWorkspaceCheckpoint({
         projectId: this.projectId,

@@ -209,6 +209,58 @@ afterEach(() => {
 // ─── Tests ────────────────────────────────────────────────────────
 
 describe("callLLMWithTools — provider selection", () => {
+  it("fails explicitly when Gemini billing, OpenRouter limits, and Cloudflare fail together", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "test-account");
+    vi.stubEnv("CLOUDFLARE_AI_API_TOKEN", "test-cf-token");
+    mockFetch.mockImplementation(async (url: string) => {
+      const endpoint = String(url);
+      if (endpoint.includes("generativelanguage")) return makeGeminiErrorResponse(402, "billing unavailable");
+      if (endpoint.includes("openrouter")) return makeErrorResponse(429, "rate limited", { "retry-after": "120" });
+      if (endpoint.includes("cloudflare")) return makeErrorResponse(503, "upstream unavailable");
+      throw new Error(`Unexpected provider endpoint: ${endpoint}`);
+    });
+
+    const failure = await callLLMWithTools(
+      "Build a website",
+      [{ role: "user", content: "Write index.html" }],
+      [WRITE_TOOL],
+      { toolChoice: "required", allowTransientPlanRetry: true },
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(AllRoutesFailedError);
+    const failures = (failure as AllRoutesFailedError).failures;
+    expect(failures.some((entry) => entry.provider === "gemini" && entry.class === "billing")).toBe(true);
+    expect(failures.some((entry) => entry.provider === "openrouter" && entry.class === "rate_limited")).toBe(true);
+    expect(failures.some((entry) => entry.provider === "cloudflare" && entry.class === "server_error")).toBe(true);
+    expect(callsTo("generativelanguage")).toHaveLength(1);
+    expect(callsTo("cloudflare")).toHaveLength(1);
+  });
+
+  it("sends required tool choice to Cloudflare and parses a structured file write", async () => {
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "test-account");
+    vi.stubEnv("CLOUDFLARE_AI_API_TOKEN", "test-cf-token");
+    vi.stubEnv("CLOUDFLARE_AI_MODEL", "@cf/mistralai/mistral-small-3.1-24b-instruct");
+    mockFetch.mockResolvedValueOnce(makeSuccessResponse(
+      "@cf/mistralai/mistral-small-3.1-24b-instruct",
+      "",
+      [{
+        id: "write1234", type: "function",
+        function: { name: "write_file", arguments: '{"path":"index.html","content":"updated"}' },
+      }],
+    ));
+
+    const result = await callLLMWithTools(
+      "Build a website",
+      [{ role: "user", content: "Write index.html" }],
+      [WRITE_TOOL], { toolChoice: "required" },
+    );
+
+    expect(result.provider).toBe("cloudflare");
+    expect(result.toolCalls).toMatchObject([{ toolId: "write_file", inputs: { path: "index.html", content: "updated" } }]);
+    expect(lastBodyFor("cloudflare").tool_choice).toBe("required");
+  });
   it("uses Gemini direct first when its credential is present", async () => {
     vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
     vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
@@ -671,6 +723,34 @@ describe("callLLMWithTools — failure classification and failover", () => {
     expect(second.provider).toBe("mistral");
     // Still only the two first-call Groq attempts — cooldown persisted.
     expect(callsTo("groq")).toHaveLength(2);
+  });
+
+  it("concurrent requests share the provider cooldown — a later call never re-probes the failed provider", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-groq-key");
+    vi.stubEnv("MISTRAL_API_KEY", "test-mistral-key");
+    // Implementation-based mock: fetch order interleaves nondeterministically
+    // across the two concurrent calls, so route by URL, not call sequence.
+    mockFetch.mockImplementation(async (url: unknown) => {
+      if (String(url).includes("groq")) {
+        return makeErrorResponse(429, "Rate limited", { "retry-after": "30" });
+      }
+      return makeSuccessResponse("mistral-small-latest", "ok");
+    });
+
+    const [r1, r2] = await Promise.all([
+      callLLMWithTools("sys", [{ role: "user", content: "one" }], []),
+      callLLMWithTools("sys", [{ role: "user", content: "two" }], []),
+    ]);
+    expect(r1.provider).toBe("mistral");
+    expect(r2.provider).toBe("mistral");
+
+    // Both concurrent calls recorded groq failures; the provider is now in
+    // cooldown, so the next call must not spend a single fetch on it.
+    const groqAttempts = callsTo("groq").length;
+    expect(groqAttempts).toBeGreaterThan(0);
+    const third = await callLLMWithTools("sys", [{ role: "user", content: "three" }], []);
+    expect(third.provider).toBe("mistral");
+    expect(callsTo("groq")).toHaveLength(groqAttempts);
   });
 
   it("waits out a short all-route cooldown instead of failing the call", async () => {

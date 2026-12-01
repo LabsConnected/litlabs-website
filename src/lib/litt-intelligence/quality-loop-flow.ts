@@ -292,7 +292,13 @@ function stagePassable(
   // The block lives on the loop state (not on any single evidence
   // record) precisely so a passing read-back filed before OR after the
   // audit can never mask it; a later clean audit clears it.
-  if (stage === "test" && (state.visualAudit?.placeholderRefs.length ?? 0) > 0) {
+  // P0 R3: broken (referenced-but-missing) asset references gate TEST
+  // identically — the audit's other half, previously never fed here.
+  if (
+    stage === "test" &&
+    ((state.visualAudit?.placeholderRefs.length ?? 0) > 0 ||
+      (state.visualAudit?.brokenRefs?.length ?? 0) > 0)
+  ) {
     return false;
   }
   if (blockedReason(state, stage)) return false;
@@ -398,6 +404,249 @@ export function stripQualityStageMarkers(text: string): string {
   }
   return kept
     .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/^\n+/, "")
+    .replace(/\n+$/, "");
+}
+
+// ─── Reply-content guard ─────────────────────────────────────────────
+
+/** A file written during the run being finalized, with its content. */
+export interface WrittenFileContent {
+  path: string;
+  content: string;
+}
+
+/**
+ * A verbatim match must be at least this long before a reply span is
+ * treated as a file dump — shorter overlaps are ordinary snippets or
+ * quoted fragments and are always preserved.
+ */
+const FILE_DUMP_MIN_VERBATIM_CHARS = 120;
+/**
+ * A run of at least this many consecutive content lines shared with a
+ * written file marks the span as a dump, fenced or not.
+ */
+const FILE_DUMP_MIN_LINE_RUN = 8;
+/**
+ * A single fenced block longer than this in a build run's closing
+ * reply is collapsed even when it matches nothing the run wrote —
+ * closing replies summarize; they are never a code channel.
+ */
+const FILE_DUMP_MAX_FENCED_LINES = 40;
+
+/**
+ * Conservative explicit-ask detection: the guard stands down ONLY
+ * when the user's message plainly asks for file content or code to be
+ * shown in chat. Ordinary build/chat phrasing ("show me the preview",
+ * "show the hours") must not match — the patterns require a display
+ * verb tied to a content noun, or a direct "what's in the file".
+ */
+const FILE_CONTENT_ASK_PATTERNS: RegExp[] = [
+  /\b(?:show|print|display|paste|output|quote|repeat|dump)\b[^.?!]{0,60}\b(?:files?|contents?|code|html|text|source)\b/i,
+  /\bwhat(?:'s| is) in (?:the|my) files?\b/i,
+  /\blet me see the\b[^.?!]{0,30}\b(?:files?|code|contents?)\b/i,
+];
+
+export function userAskedToSeeFileContents(userText: string): boolean {
+  if (!userText) return false;
+  return FILE_CONTENT_ASK_PATTERNS.some((re) => re.test(userText));
+}
+
+function normalizeBlockText(s: string): string {
+  return s.replace(/\r\n/g, "\n").trim();
+}
+
+function fileBaseName(path: string): string {
+  return path.split("/").pop() ?? path;
+}
+
+function fileDumpReference(path: string | null): string {
+  return path
+    ? `${fileBaseName(path)} — written in this run; open it in Code to view.`
+    : "A file written in this run — open it in Code to view.";
+}
+
+interface NormalizedWrittenFile {
+  path: string;
+  normalized: string;
+  /** Non-empty trimmed lines, in order — the line-run match space. */
+  lines: string[];
+}
+
+function normalizeWrittenFile(file: WrittenFileContent): NormalizedWrittenFile {
+  const normalized = normalizeBlockText(file.content);
+  return {
+    path: file.path,
+    normalized,
+    lines: normalized
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0),
+  };
+}
+
+/** Longest contiguous run shared by two line arrays (indices into a). */
+function longestSharedLineRun(
+  a: string[],
+  b: string[],
+): { start: number; length: number } {
+  let bestStart = 0;
+  let bestLen = 0;
+  // DP over suffix matches, one row at a time.
+  let prev = new Array<number>(b.length + 1).fill(0);
+  for (let i = a.length - 1; i >= 0; i--) {
+    const cur = new Array<number>(b.length + 1).fill(0);
+    for (let j = b.length - 1; j >= 0; j--) {
+      if (a[i] === b[j]) {
+        cur[j] = prev[j + 1] + 1;
+        if (cur[j] > bestLen) {
+          bestLen = cur[j];
+          bestStart = i;
+        }
+      }
+    }
+    prev = cur;
+  }
+  return { start: bestStart, length: bestLen };
+}
+
+/**
+ * Does this text span reproduce the named file? Either a long
+ * verbatim overlap (substring, ≥ FILE_DUMP_MIN_VERBATIM_CHARS) or a
+ * run of ≥ FILE_DUMP_MIN_LINE_RUN consecutive shared content lines.
+ */
+function spanMatchesFile(
+  spanText: string,
+  file: NormalizedWrittenFile,
+): boolean {
+  const span = normalizeBlockText(spanText);
+  if (
+    span.length >= FILE_DUMP_MIN_VERBATIM_CHARS &&
+    (file.normalized.includes(span) || span.includes(file.normalized))
+  ) {
+    return true;
+  }
+  const spanLines = span
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (spanLines.length < FILE_DUMP_MIN_LINE_RUN) return false;
+  return (
+    longestSharedLineRun(spanLines, file.lines).length >=
+    FILE_DUMP_MIN_LINE_RUN
+  );
+}
+
+const FENCED_BLOCK_RE = /```[^\n`]*\n([\s\S]*?)\n?```/g;
+const DUMP_LEAD_IN_RE =
+  /\s*here(?:'s| is)\b[^.:\n]*\b(?:content|code|full text|entire file)\b[^.:\n]*[:.]?/i;
+
+/**
+ * Replace file dumps in a build run's closing reply with a one-line
+ * reference. A span counts as a dump when it reproduces a file THIS
+ * run wrote (see {@link spanMatchesFile}), or when it is a single
+ * fenced block longer than FILE_DUMP_MAX_FENCED_LINES. Everything
+ * else is preserved byte-for-byte: short snippets, replies from runs
+ * that wrote nothing, and — when the user explicitly asked to see
+ * file contents in chat — the whole reply.
+ *
+ * This runs at the agent loop's final-text composition, beside
+ * {@link stripQualityStageMarkers}: the guarded text is the loop's
+ * result, so the persisted message, the done payload, and any
+ * reconnect/replay of the conversation all carry the guarded copy.
+ */
+export function stripWrittenFileDumps(
+  text: string,
+  writtenFiles: ReadonlyArray<WrittenFileContent>,
+  opts?: { userAskedForContents?: boolean },
+): string {
+  if (!text || opts?.userAskedForContents) return text;
+  const files = (writtenFiles ?? [])
+    .filter((f) => f && typeof f.content === "string" && f.content.trim())
+    .map(normalizeWrittenFile);
+  if (files.length === 0) return text;
+
+  let changed = false;
+
+  // 1) Fenced blocks: verbatim dump of a written file, or any single
+  //    block past the length cap.
+  let result = text.replace(FENCED_BLOCK_RE, (whole, inner: string) => {
+    const innerText = String(inner);
+    const matched = files.find((f) => spanMatchesFile(innerText, f));
+    if (matched) {
+      changed = true;
+      return fileDumpReference(matched.path);
+    }
+    const lineCount = innerText.replace(/\n$/, "").split("\n").length;
+    if (lineCount > FILE_DUMP_MAX_FENCED_LINES) {
+      changed = true;
+      return fileDumpReference(null);
+    }
+    return whole;
+  });
+
+  // 2) A "Here's the content of the … file:" lead-in sentence that
+  //    introduced a replaced block goes with it — the reference line
+  //    now carries the meaning. Other sentences on the line stay.
+  if (changed) {
+    const lines = result.split("\n");
+    const kept: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const isReference = files.some(
+        (f) => lines[i] === fileDumpReference(f.path),
+      ) || lines[i] === fileDumpReference(null);
+      if (isReference && kept.length > 0) {
+        // The lead-in may sit a blank line above the replaced block.
+        let prevIdx = kept.length - 1;
+        while (prevIdx >= 0 && !kept[prevIdx].trim()) prevIdx--;
+        if (prevIdx >= 0 && DUMP_LEAD_IN_RE.test(kept[prevIdx])) {
+          const cleaned = kept[prevIdx].replace(DUMP_LEAD_IN_RE, "").trim();
+          if (cleaned) kept[prevIdx] = cleaned;
+          else kept.splice(prevIdx, 1);
+        }
+      }
+      kept.push(lines[i]);
+    }
+    result = kept.join("\n");
+  }
+
+  // 3) Unfenced dumps: a long line run shared with a written file.
+  //    Repeat so dumps of two different files are both caught.
+  for (let pass = 0; pass < 4; pass++) {
+    const lines = result.split("\n");
+    const replyLines = lines.map((l) => l.trim());
+    // Map non-empty reply lines to their original indices.
+    const nonEmptyIdx: number[] = [];
+    const nonEmpty: string[] = [];
+    replyLines.forEach((l, idx) => {
+      if (l) {
+        nonEmptyIdx.push(idx);
+        nonEmpty.push(l);
+      }
+    });
+    let replaced = false;
+    for (const file of files) {
+      const run = longestSharedLineRun(nonEmpty, file.lines);
+      if (run.length >= FILE_DUMP_MIN_LINE_RUN) {
+        const startLine = nonEmptyIdx[run.start];
+        const endLine = nonEmptyIdx[run.start + run.length - 1];
+        lines.splice(
+          startLine,
+          endLine - startLine + 1,
+          fileDumpReference(file.path),
+        );
+        result = lines.join("\n");
+        changed = true;
+        replaced = true;
+        break;
+      }
+    }
+    if (!replaced) break;
+  }
+
+  if (!changed) return text;
+  return result
     .replace(/\n{3,}/g, "\n\n")
     .replace(/^\n+/, "")
     .replace(/\n+$/, "");
@@ -855,6 +1104,8 @@ export function noteStaticArtifactCheck(
 export function noteStaticVisualAudit(
   session: QualityLoopSession,
   placeholderRefs: string[],
+  brokenRefs: string[] = [],
+  coverageFindings: string[] = [],
 ): void {
   try {
     if (session.state.isStaticWorkspace !== true) return;
@@ -866,27 +1117,56 @@ export function noteStaticVisualAudit(
         ),
       ),
     ];
-    session.state.visualAudit = { placeholderRefs: refs };
-    if (refs.length > 0) {
+    // P0 R3: the audit's broken references (local assets the page
+    // references that do not exist) are recorded alongside the
+    // placeholders — before R3 only the placeholder half ever reached
+    // the gate, so a page pointing at never-written files passed.
+    const broken = [
+      ...new Set(
+        (brokenRefs ?? []).filter(
+          (r): r is string => typeof r === "string" && r.length > 0,
+        ),
+      ),
+    ];
+    const coverage = [
+      ...new Set(
+        (coverageFindings ?? []).filter(
+          (r): r is string => typeof r === "string" && r.length > 0,
+        ),
+      ),
+    ];
+    session.state.visualAudit = { placeholderRefs: refs, brokenRefs: broken, coverageFindings: coverage };
+    if (refs.length > 0 || broken.length > 0) {
+      const problems: string[] = [];
+      if (refs.length > 0) {
+        problems.push(
+          `${refs.length} unresolved placeholder image reference(s): ${refs.join(", ")}`,
+        );
+      }
+      if (broken.length > 0) {
+        problems.push(
+          `${broken.length} broken asset reference(s) — files the page references ` +
+            `that do not exist in the project: ${broken.join(", ")}`,
+        );
+      }
       fileObservation(session, "test", {
-        summary:
-          `Static visual audit: ${refs.length} unresolved placeholder image ` +
-          `reference(s) survive in the built page: ${refs.join(", ")}.`,
-        artifacts: refs.slice(0, 20),
+        summary: `Static visual audit: ${problems.join("; ")}.`,
+        artifacts: [...refs, ...broken].slice(0, 20),
         by: "system",
         detail: {
           via: "static-visual-audit",
           passed: false,
           executedChecks: true,
           reason:
-            `Unresolved placeholder image reference(s) in the built page: ` +
-            `${refs.join(", ")} — the page ships placeholder imagery instead of real photos.`,
+            problems.join("; ") +
+            ` — the page is not complete: placeholder imagery ships instead of real ` +
+            `photos, and/or referenced files were never written.`,
         },
       });
     } else {
       fileObservation(session, "test", {
         summary:
-          "Static visual audit: no placeholder image references remain in the built page.",
+          "Static visual audit: no placeholder or broken asset references remain in the built page.",
         by: "system",
         // The clearing record supersedes any earlier failing audit
         // record as the stage's latest evidence. It deliberately does
@@ -1276,19 +1556,48 @@ export function finalizeQualityLoop(
   // may not be declared and TEST is named as the lacking stage — even
   // if every stage was swept to passed before the audit landed. The
   // verdict reason names the surviving refs.
+  // P0 R3: broken asset references (files the page references that do
+  // not exist) hold the verdict identically.
   const unresolvedPlaceholders = state.visualAudit?.placeholderRefs ?? [];
+  const brokenAssetRefs = state.visualAudit?.brokenRefs ?? [];
+  const auditBlockers: string[] = [];
+  if (unresolvedPlaceholders.length > 0) {
+    auditBlockers.push(
+      `Unresolved placeholder image reference(s) survive in the built page: ` +
+        `${unresolvedPlaceholders.join(", ")} — the build is not visually complete.`,
+    );
+  }
+  if (brokenAssetRefs.length > 0) {
+    auditBlockers.push(
+      `Broken asset reference(s) in the built page — files that do not exist ` +
+        `in the project: ${brokenAssetRefs.join(", ")} — the build references ` +
+        `assets that were never written.`,
+    );
+  }
+  // Thin image coverage is a verdict-level blocker, deliberately NOT a
+  // stagePassable block: it is a count deficiency no single ref repair
+  // can clear, so blocking TEST here would stall the ordered sweep
+  // before deploy/verify evidence could be filed — a verified publish
+  // then read as "deploy pending" in the verdict (staging golden runs
+  // 2026-11-30). The sweep completes, the stages record what actually
+  // happened, and the verdict still refuses success honestly.
+  const coverageFindings = state.visualAudit?.coverageFindings ?? [];
+  if (coverageFindings.length > 0) {
+    auditBlockers.push(
+      `Thin image coverage in the built page: ${coverageFindings.join(", ")} — ` +
+        `a visual marketing page needs at least three distinct photographs.`,
+    );
+  }
   const verdict: SuccessVerdict =
-    unresolvedPlaceholders.length > 0
+    auditBlockers.length > 0
       ? {
           ok: false,
           missing: blockedVerdict.missing.includes("test")
             ? blockedVerdict.missing
             : [...blockedVerdict.missing, "test"],
-          reason: blockedVerdict.reason.includes(unresolvedPlaceholders[0])
+          reason: auditBlockers.some((b) => blockedVerdict.reason.includes(b))
             ? blockedVerdict.reason
-            : `${blockedVerdict.reason} Unresolved placeholder image reference(s) ` +
-              `survive in the built page: ${unresolvedPlaceholders.join(", ")} — ` +
-              `the build is not visually complete.`,
+            : `${blockedVerdict.reason} ${auditBlockers.join(" ")}`,
         }
       : blockedVerdict;
   return {
@@ -1421,6 +1730,15 @@ const TASK_SCOPE_PROMPT: Record<QualityTaskScope, string[]> = {
     "evidence for your answer. Do not build or edit site files, start previews, or run",
     "build/test checks for a media-only request, and do not emit QUALITY markers for",
     "stages that do not apply.",
+  ],
+  deploy: [
+    "",
+    "Task scope for this run: DEPLOY (determined by the system from the request).",
+    "This is a deploy-only request: publish the project's CURRENT files exactly as",
+    "they are with the deploy tool. Do NOT write, edit, or rebuild any file — a",
+    "deploy transports what exists. Only the understand and plan stages apply;",
+    "the deployment result (with its live public URL) is the evidence. Do not emit",
+    "QUALITY markers for stages that do not apply.",
   ],
 };
 

@@ -49,6 +49,8 @@ import {
   type LocalModelResolution,
 } from "./local-model-resolution.js";
 
+import { profileToTaskKind } from "./latency-routing.js";
+
 import type { LocalLaneStatus } from "./local-lane.js";
 
 import type { RoutingMode } from "../ink/cockpit-store.js";
@@ -56,6 +58,8 @@ import type { RoutingMode } from "../ink/cockpit-store.js";
 // ─── Types (compatible with the old controller shape) ──────────────
 
 export interface RoutedModel {
+  /** Verified daemon endpoint for a local execution route. */
+  localEndpoint?: string;
   /** Canonical id (e.g. "claude-sonnet-5"). */
   id: string;
   /** Display label (e.g. "Claude Sonnet 5"). */
@@ -129,9 +133,20 @@ export class ModelRuntime {
   /**
    * Route a model for the given CLI mode + input.
    * Returns a RoutedModel compatible with the old controller shape.
+   *
+   * `profileHint` is the latency-aware routing profile ("fast"|"smart"|"long")
+   * from determineRoutingClass()/profilePreference(). It steers AUTO
+   * selection only — pinned/ask/budget/max explicit choices still win,
+   * and routeLocal() never sees it (local picks from installed models).
    */
-  route(mode: RoutingMode, selectedModel: string | null, input: string): RoutedModel {
+  route(
+    mode: RoutingMode,
+    selectedModel: string | null,
+    input: string,
+    profileHint?: "fast" | "smart" | "long" | null,
+  ): RoutedModel {
     const routingInput: RoutingInput = { message: input };
+    if (profileHint) routingInput.taskKind = profileToTaskKind(profileHint);
     const options = cliModeToRouteOptions(mode, selectedModel);
     // FIXED mode = strict pinned (fail clearly if unavailable)
     if (mode === "fixed") {
@@ -188,8 +203,12 @@ export class ModelRuntime {
    * footer, and Model Center render its real name rather than a raw
    * "ollama:…" id.
    */
-  routeLocal(lane: LocalLaneStatus, requested: string | null): RoutedModel {
-    const outcome = resolveLocalModel(lane, requested);
+  routeLocal(
+    lane: LocalLaneStatus,
+    requested: string | null,
+    modelInfo?: ReadonlyMap<string, import("./local-lane.js").OllamaModelInfo>,
+  ): RoutedModel {
+    const outcome = resolveLocalModel(lane, requested, modelInfo);
     if (!outcome.ok) throw new Error(outcome.error);
     this.registerLocalModel(outcome.resolution);
     return localRoutedModel(outcome.resolution);
@@ -201,7 +220,8 @@ export class ModelRuntime {
    * Idempotent — mergeDiscovered never overwrites an existing entry.
    */
   registerLocalModel(resolution: LocalModelResolution): void {
-    if (this.registry.getById(resolution.canonicalId)) return;
+    const existing = this.registry.getById(resolution.canonicalId);
+    if (existing) return;
     this.registry.mergeDiscovered([{
       canonicalId: resolution.canonicalId,
       displayName: resolution.tag,
@@ -215,7 +235,10 @@ export class ModelRuntime {
       },
       speed: "normal",
       intelligence: "light",
-      contextWindow: 8192,
+      // The EFFECTIVE window (num_ctx) when /api/show proved it;
+      // 8192 only when the probe could not determine it — an unknown
+      // window is never presented as a verified measurement.
+      contextWindow: resolution.contextWindow ?? 8192,
       availability: "online",
       verified: true,
       verifiedAt: new Date().toISOString(),

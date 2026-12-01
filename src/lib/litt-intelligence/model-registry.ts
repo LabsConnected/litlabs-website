@@ -161,10 +161,13 @@ function seedRecords(): Map<string, ModelRecord> {
         // Per-model-quota escape rung (Nov 2026): flash-lite carries the
         // largest free-tier quota of the Gemini ladder (higher RPM/RPD than
         // both flash and pro) so a saturated flash no longer ends the whole
-        // Gemini lane. Promotion to reliableFileWriting is provisional —
-        // same doctrine as the OpenRouter writer candidates: a real build
-        // run is the proof and recorded failures demote via health state.
-        reliableFileWriting: true,
+        // Gemini lane. DEMOTED from reliableFileWriting 2026-12-01: the
+        // provisional promotion's own proof run failed — with flash and
+        // flash-latest quota-cooled, lite served a BUILD run's first step
+        // by calling project.deploy on an empty workspace (no files
+        // written, run settled on quality-gate failure). It remains
+        // chat/tool eligible; BUILD selection requires a proven writer.
+        reliableFileWriting: false,
         vision: false,
         contextWindow: 1_048_576,
       },
@@ -364,6 +367,119 @@ function seedRecords(): Map<string, ModelRecord> {
       // First free writer in the chain: direct evidence beats the
       // higher-priority nemotron variants' Sep/Oct-era assumptions.
       priority: 34,
+      healthState: "unknown",
+    },
+    {
+      // Direct-provider route models (Groq / Mistral / Cloudflare):
+      // until now these existed ONLY as hardcoded/env strings in the
+      // provider-registry defs, with no registry record — so a build step
+      // served by one of those routes was unmapped by construction:
+      // unproven as a writer, invisible to the build-capability guard's
+      // attribution, and invisible to health learning (Journey 3,
+      // 2026-11-27: the guard switched model hints four times while
+      // in-call failover kept landing on unmapped routes and zero files
+      // were written). Registered here so every serving candidate is
+      // attributable. reliableFileWriting stays FALSE for all of them
+      // per the evidence doctrine — none has a proven file-writing
+      // build run yet; promote only after a real build proves writes.
+      // They remain chat/tool-eligible, and planBasicRoutes filters
+      // them out of BUILD plans while the writer requirement is armed.
+      provider: "groq",
+      canonicalId: "groq-gpt-oss-120b",
+      providerModelId: "openai/gpt-oss-120b",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        contextWindow: 131_072, // conservative seed estimate (unverified)
+      },
+      priority: 60,
+      healthState: "unknown",
+    },
+    {
+      provider: "groq",
+      canonicalId: "groq-gpt-oss-20b",
+      providerModelId: "openai/gpt-oss-20b",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        contextWindow: 131_072, // conservative seed estimate (unverified)
+      },
+      priority: 61,
+      healthState: "unknown",
+    },
+    {
+      provider: "mistral",
+      canonicalId: "mistral-small-latest",
+      providerModelId: "mistral-small-latest",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        contextWindow: 128_000, // conservative seed estimate (unverified)
+      },
+      priority: 62,
+      healthState: "unknown",
+    },
+    {
+      provider: "mistral",
+      canonicalId: "mistral-open-mistral-nemo",
+      providerModelId: "open-mistral-nemo",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        contextWindow: 128_000, // conservative seed estimate (unverified)
+      },
+      priority: 63,
+      healthState: "unknown",
+    },
+    {
+      provider: "cloudflare",
+      canonicalId: "cloudflare-llama-3.3-70b-fp8-fast",
+      providerModelId: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        // Window matches the provider def's contextWindows map
+        // (24K total — the long-context lane is the mistral sibling).
+        contextWindow: 24_000,
+      },
+      priority: 64,
+      healthState: "unknown",
+    },
+    {
+      provider: "cloudflare",
+      canonicalId: "cloudflare-mistral-small-3.1-24b",
+      providerModelId: "@cf/mistralai/mistral-small-3.1-24b-instruct",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: false,
+        vision: false,
+        // Window matches the provider def's contextWindows map (128K).
+        contextWindow: 128_000,
+      },
+      priority: 65,
       healthState: "unknown",
     },
     {

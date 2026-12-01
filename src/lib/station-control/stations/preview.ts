@@ -275,23 +275,69 @@ defineAction({
 setDelegateToolId("preview.reload", "preview.start");
 
 /**
+ * Server-side visible-text extraction for STATIC previews when no
+ * browser session can start (BROWSERBASE_API_KEY unset or the provider
+ * down — staging golden 2026-12-01T01-32-48 settled the whole resumed
+ * run on "browser.start_session did not return a session id" for a
+ * page that is, by definition, static HTML). The served static preview
+ * is a plain document: fetching it and stripping non-visible markup
+ * yields the same textContent class browser.snapshot returns, minus
+ * JS-rendered text (static generated sites carry none). Only ever used
+ * for preview.inspect — a screenshot cannot be fabricated and keeps
+ * failing honestly.
+ */
+async function fetchStaticPreviewText(url: string): Promise<string | null> {
+  try {
+    const resp = await fetch(url, {
+      signal: AbortSignal.timeout(15_000),
+      headers: { "user-agent": "LiTT-PreviewInspect/1.0" },
+      redirect: "follow",
+    });
+    if (!resp.ok) return null;
+    const html = await resp.text();
+    const text = html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+      .replace(/<template[\s\S]*?<\/template>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#0?39;|&apos;/g, "'")
+      .replace(/\s+/g, " ")
+      .trim();
+    return text.length > 0 ? text.slice(0, 100_000) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Shared chain for preview.inspect / preview.screenshot:
  * resolve preview URL → browser session → navigate → capture. Returns
  * {url, ...captured} or the first honest failure. Static projects resolve
  * the served static URL and skip preview.start entirely (see header);
- * other projects go through preview.start as before.
+ * other projects go through preview.start as before. When the caller
+ * opts in (preview.inspect only) and the project is static, a browser
+ * session that cannot start falls back to server-side text extraction —
+ * the static document needs no JS engine to read.
  */
 async function capturePreview(
   ctx: StationExecutionContext,
   task: string,
   capture: (sessionId: string) => Promise<StationResult>,
   pick: (toolResult: Record<string, unknown> | null) => Record<string, unknown> | null,
+  opts?: { staticTextFallback?: boolean },
 ): Promise<StationResult> {
   let url: string | null = null;
   const staticResolution = await resolveStaticPreviewUrl(ctx);
   if (staticResolution?.kind === "failure") return staticResolution.failure;
-  if (staticResolution?.kind === "url") {
-    url = staticResolution.url;
+  const isStaticPreview = staticResolution?.kind === "url";
+  if (isStaticPreview) {
+    url = (staticResolution as { url: string }).url;
   } else {
     const launched = await previewStartExecute({}, ctx);
     const startError = toolFailureMessage(launched);
@@ -302,7 +348,15 @@ async function capturePreview(
     }
   }
   const sess = await ensureBrowserSession(ctx, task);
-  if (!sess.success) return sess;
+  if (!sess.success) {
+    if (opts?.staticTextFallback && isStaticPreview && url) {
+      const text = await fetchStaticPreviewText(url);
+      if (text) {
+        return ok({ url, textContent: text, inspectionVia: "static-fetch" });
+      }
+    }
+    return sess;
+  }
   const sessionId = (sess as { sessionId: string }).sessionId;
 
   const navigated = await browserNavigateExecute(
@@ -331,6 +385,14 @@ defineAction({
   argsSchema: z.object({
     selector: z.string().optional().describe("CSS selector (NOT supported by the snapshot backend)"),
   }),
+  // The handler's own correction, surfaced when schema validation
+  // refuses the call before the handler can teach it (a non-string
+  // selector never reaches the execute below).
+  validationHint: (args) =>
+    args.selector !== undefined
+      ? "preview.inspect does not support selector-scoped inspection: the browser.snapshot backend " +
+        "returns the full page's visible text. Call without a selector."
+      : undefined,
   resultType: stationResultSchema,
   mutating: false,
   execute: async (args, ctx): Promise<StationResult> => {
@@ -349,6 +411,7 @@ defineAction({
         const data = toolResult?.data as { textContent?: unknown } | undefined;
         return typeof data?.textContent === "string" ? { textContent: data.textContent } : null;
       },
+      { staticTextFallback: true },
     );
   },
 });
@@ -365,6 +428,11 @@ defineAction({
   argsSchema: z.object({
     fullPage: z.boolean().optional().describe("Full-page capture (NOT supported by the backend)"),
   }),
+  validationHint: (args) =>
+    args.fullPage !== undefined
+      ? "preview.screenshot does not support fullPage: the backend captures the viewport only. " +
+        "Call without fullPage."
+      : undefined,
   resultType: stationResultSchema,
   mutating: false,
   execute: async (args, ctx): Promise<StationResult> => {

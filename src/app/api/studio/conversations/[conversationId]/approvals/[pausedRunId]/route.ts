@@ -20,6 +20,7 @@ import {
 import { ProgressEmitter, isSubstantiveProgressEvent } from "@/lib/litt-intelligence/progress-events";
 import { createWorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
 import { resumeAgentLoopV2, isFileWritingTool, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
+import { primaryFailureReason } from "@/lib/litt-intelligence/run-settlement";
 import { resolveAvailableCapabilities } from "@/lib/litt-intelligence/capabilities";
 import { ensureProjectPreviewReady, isRunnableEntryPath } from "@/lib/litt-intelligence/launch-flow";
 import { buildPreviewProxyUrl } from "@/lib/terminal-internal-client";
@@ -58,6 +59,11 @@ import { makePersistProgressEvent } from "@/lib/action-runtime/progress-event-pe
 import { isTerminalActionRunStatus } from "@/lib/action-runtime/state-machine";
 import type { MessageStatus } from "@/lib/studio/types";
 import { attachActionRunToConversationTask, settleConversationTask } from "@/lib/studio/task-service";
+import {
+  reserveResumeCredits,
+  settleResumeCredits,
+  type ResumeBillingHandle,
+} from "@/lib/agent-billing";
 
 /**
  * Gated tools whose approval resume is a POST-BUILD continuation, not a
@@ -522,6 +528,68 @@ export async function POST(
     );
   }
 
+  // 5b. P0 R1 — validate the run's workspace checkpoint BEFORE the
+  // claim. The paused record persists only the checkpointId; the
+  // checkpoint row is the durable baseline the resumed run diffs
+  // against. Two states that used to degrade silently are explicit,
+  // recoverable failures now:
+  //   - the record carries a checkpointFailure: creation was attempted
+  //     at pause time and failed, so no baseline was ever created —
+  //     the run reported itself non-resumable when it paused;
+  //   - a checkpointId is recorded but its row no longer exists in a
+  //     non-static workspace: the baseline is gone, and continuing on
+  //     a fabricated empty SHA would settle the run on unverified
+  //     evidence (the pre-R1 behavior at this site).
+  // The remedy in both cases is the same: settle the run failed with
+  // the reason and let the user restart the request, which creates a
+  // fresh checkpoint. Static (gitless) workspaces never require a
+  // checkpoint — creation is not applicable there and the gitless
+  // read-back path verifies the run — so a stray recorded id keeps
+  // the previous empty-SHA threading rather than blocking the resume.
+  let resumeCheckpoint: { checkpointId: string; label: string; gitSha: string } | undefined;
+  const checkpointRecord = resolved;
+  const checkpointRefusal = async (failureCode: string, message: string) => {
+    await settleResumedRunOutcome({
+      record: checkpointRecord,
+      userId,
+      status: "failed",
+      eventType: "run.failed",
+      patch: { currentActivity: "Workspace checkpoint unavailable on resume", failureCode, failureMessage: message },
+      logEvent: "approval:action_run_checkpoint_settle_failed",
+    });
+    return NextResponse.json(
+      { error: message, resolved: true, status: "failed", pausedRunId },
+      { status: 409 },
+    );
+  };
+  if (resolved.checkpointFailure) {
+    return checkpointRefusal(
+      "CHECKPOINT_CREATION_FAILED",
+      `This run cannot be resumed safely: its workspace checkpoint could not be created when it paused (${resolved.checkpointFailure}). Send the request again so the work restarts from a fresh checkpoint.`,
+    );
+  }
+  if (resolved.checkpointId) {
+    const checkpointRow = await getCheckpoint(resolved.checkpointId, userId).catch(() => null);
+    if (checkpointRow) {
+      resumeCheckpoint = {
+        checkpointId: resolved.checkpointId,
+        label: "pre-approval",
+        gitSha: checkpointRow.gitSha,
+      };
+    } else if (transport.isStaticWorkspace === true) {
+      resumeCheckpoint = {
+        checkpointId: resolved.checkpointId,
+        label: "pre-approval",
+        gitSha: "",
+      };
+    } else {
+      return checkpointRefusal(
+        "CHECKPOINT_MISSING",
+        "This run cannot be resumed safely: the workspace checkpoint recorded when it paused no longer exists, so there is no verified baseline to continue from. Send the request again so the work restarts from a fresh checkpoint.",
+      );
+    }
+  }
+
   // 6. Mark the run as "processing" (atomic — prevents duplicate executions)
   // The claim mints this executor's fencing token: renewals and terminal
   // writes below are conditioned on it, so a superseded or stale-marked
@@ -539,6 +607,29 @@ export async function POST(
       runStatus: current?.runStatus ?? "processing",
     }, { status: 202 });
   }
+
+  // ── Approval-resume billing (ACC-01 F6) ──────────────────────────
+  // The original turn's reservation was released in full when the run
+  // paused, and this route historically performed no billing at all —
+  // so approved work (in ACC-01: the approved edit and the approved
+  // deploy) completed and charged nothing. The reserve itself happens
+  // further below, after every pre-flight failure return; this handle +
+  // settle closure are declared here so every terminal path of the
+  // detached resume (including the stall watchdog) can settle it.
+  // settleResumeBilling is idempotent: the first terminal path wins.
+  let resumeBilling: ResumeBillingHandle | null = null;
+  const settleResumeBilling = async (
+    status: "completed" | "failed" | "cancelled",
+    outputText: string,
+  ): Promise<void> => {
+    if (!resumeBilling) return;
+    const handle = resumeBilling;
+    resumeBilling = null;
+    await settleResumeCredits(handle, {
+      outputTokens: Math.ceil(outputText.length / 4),
+      status,
+    }).catch(() => undefined);
+  };
 
   // Controlled retry, continued: the previous attempt's action_run is
   // terminal, and a terminal run cannot run again
@@ -660,6 +751,9 @@ export async function POST(
         () => undefined,
       );
     }
+    // A stalled resume never completed its work — release the resume
+    // reservation in full (ACC-01 F6).
+    await settleResumeBilling("failed", "");
   };
   const heartbeat = setInterval(() => {
     void renewRunLease(pausedRunId, userId, executionToken, lastProgressAt)
@@ -749,6 +843,59 @@ export async function POST(
       }
       return NextResponse.json({ error: message, code: "ACTION_RUNTIME_UNAVAILABLE" }, { status: 503 });
     }
+  }
+
+  // Re-reserve for the resumed segment (ACC-01 F6) — placed here, after
+  // every pre-flight failure return, so a failed reserve never strands a
+  // run that was never going to execute. Engages only when the original
+  // turn billed (the helper looks up its billing run and no-ops for
+  // legacy uncharged conversations). An insufficient balance fails the
+  // resume honestly BEFORE any work runs: the user approved the action,
+  // not free execution.
+  const resumeInputTokens = Math.ceil(
+    (resolved.systemPrompt.length +
+      resolved.pausedMessages.reduce((sum, m) => {
+        const content: unknown = (m as { content?: unknown }).content;
+        return sum + (typeof content === "string" ? content.length : JSON.stringify(content ?? "").length);
+      }, 0)) /
+      4,
+  );
+  const resumeReserve = await reserveResumeCredits({
+    clerkId: userId,
+    conversationId,
+    pausedRunId,
+    estimatedInputTokens: resumeInputTokens,
+  });
+  if (resumeReserve.engaged && !resumeReserve.ok) {
+    clearInterval(heartbeat);
+    await writeResumedResultToTranscript({
+      conversationId,
+      userId,
+      projectId: resolved.projectId,
+      pausedRunId,
+      status: "failed",
+      content: resumeReserve.error,
+    });
+    try {
+      await settleResumedRunOutcome({
+        record: resolved,
+        userId,
+        status: "failed",
+        eventType: "run.failed",
+        patch: { currentActivity: "Task failed", failureCode: "BILLING_RESERVE_FAILED", failureMessage: resumeReserve.error },
+        executionToken,
+        logEvent: "approval:action_run_billing_reserve_settle_failed",
+      });
+    } catch {
+      await releaseRunClaim(pausedRunId, userId, executionToken, "failed").catch(() => undefined);
+    }
+    return NextResponse.json(
+      { error: resumeReserve.error, resolved: true, status: "failed", pausedRunId },
+      { status: resumeReserve.status },
+    );
+  }
+  if (resumeReserve.engaged) {
+    resumeBilling = resumeReserve.handle;
   }
 
   // Static-workspace truth for the resumed run's tool-health filtering.
@@ -867,23 +1014,12 @@ export async function POST(
       : undefined,
   };
 
-  // The paused-run record persists only the checkpointId — recover the real
-  // pre-mutation git SHA from the checkpoint row (the durable source of
-  // truth) and thread it into the resume. Without it, computeWorkspaceChange
-  // short-circuits on the empty SHA and always reports "unknown", which
-  // defeated the workspace-change scoping of the artifact gate on every
-  // approval-resume (#551): the resumed run could never prove it changed
-  // files. A missing checkpoint row (legacy rows) keeps the previous
-  // empty-SHA behavior.
-  let resumeCheckpoint: { checkpointId: string; label: string; gitSha: string } | undefined;
-  if (resolved.checkpointId) {
-    const checkpointRow = await getCheckpoint(resolved.checkpointId, userId).catch(() => null);
-    resumeCheckpoint = {
-      checkpointId: resolved.checkpointId,
-      label: "pre-approval",
-      gitSha: checkpointRow?.gitSha ?? "",
-    };
-  }
+  // resumeCheckpoint was recovered and VALIDATED pre-claim (step 5b,
+  // P0 R1): the checkpoint row's real pre-mutation git SHA, threaded
+  // into the resume so computeWorkspaceChange diffs the whole run
+  // instead of short-circuiting on an empty SHA (#551). A missing or
+  // failed checkpoint in a non-static workspace already refused the
+  // resume there — it never reaches this point.
 
   // Fire-and-forget with proper error handling — NOT a floating promise.
   // The .then/.catch chain persists the result/error to the DB.
@@ -910,11 +1046,22 @@ export async function POST(
       // verdict covers the whole mutation history.
       priorToolCalls: resolved.priorToolCalls,
       existingCheckpoint: resumeCheckpoint,
+      // P0 R5: the paused run's stable logical identity — the resumed
+      // segment adopts it as its metering identity and continues the
+      // same observability record. Absent on legacy records.
+      logicalRunId: resolved.logicalRunId,
       // Capability set for the resume execution gate. Resolved fresh here
       // from the same source of truth the initial loop used
       // (resolveAvailableCapabilities), so the approved tool cannot fail
       // closed as "incapable" after the user approved it.
       availableCapabilities: resolveAvailableCapabilities({ transport }),
+      // ACC-07 build scope: the resumed run holds the authorization
+      // when the run already held it at pause time, or when THIS
+      // decision approves a scope-granting gate. A rejection grants
+      // nothing.
+      buildScopeApproved:
+        resolved.buildScope?.authorized === true ||
+        (body.decision === "approved" && resolved.buildScope?.grants === true),
     },
     transport,
     runProgress,
@@ -1045,6 +1192,8 @@ export async function POST(
       }
 
       if (resumeFailure) {
+        // The resumed segment failed — release its reservation (ACC-01 F6).
+        await settleResumeBilling("failed", "");
         await writeResumedResultToTranscript({
           conversationId,
           userId,
@@ -1071,6 +1220,13 @@ export async function POST(
             toolCalls: result.toolCalls,
             cancelled: false,
             failureContributors: result.failureContributors,
+            // P0 R4: the segment's model transitions ride the record.
+            modelTransitions: result.modelTransitions,
+            // P0 R5: …and so does the run's stable logical identity.
+            logicalRunId: result.logicalRunId,
+            // P0 R8: …and the publish it completed, correlated on
+            // the same record by that identity.
+            deployment: result.deployment ?? null,
           },
           executionToken,
           logEvent: "approval:action_run_failure_settle_failed",
@@ -1135,7 +1291,13 @@ export async function POST(
         // returning it — the ledger must see that machine evidence or
         // every approval-resumed deploy refuses as "missing deploy/
         // verify evidence" while the site is already live.
-        const resumedDeployUrl = resumedDeployPublicUrl(result.toolCalls);
+        // Prefer the run's recorded deployment outcome: it is extracted
+        // from the deploy tool's structured result (status/urlVerified
+        // already gated by readDeploymentOutcome), not from the
+        // 200-char-truncated tool-call summary the regex fallback parses.
+        const resumedDeployUrl =
+          (typeof result.deployment?.publicUrl === "string" && result.deployment.publicUrl) ||
+          resumedDeployPublicUrl(result.toolCalls);
         if (resumedDeployUrl) {
           noteDeployment(qualitySession, resumedDeployUrl);
           await verifyLiveUrl(qualitySession, resumedDeployUrl);
@@ -1205,12 +1367,22 @@ export async function POST(
         // Round 11: all failure contributors ride the run record, on
         // completed runs too — the warning state must stay diagnosable.
         failureContributors: result.failureContributors,
+        // P0 R4: the segment's model transitions (previous/current
+        // model + fallback reasons) ride the run record too.
+        modelTransitions: result.modelTransitions,
+        // P0 R5: …and so does the run's stable logical identity.
+        logicalRunId: result.logicalRunId,
+        // P0 R8: …and the publish it completed — the deployment's
+        // recorded outcome, correlated with billing by that identity.
+        deployment: result.deployment ?? null,
         cancelled: result.cancelled,
         cancelReason: result.cancelReason,
         pendingApproval: result.pendingApproval
           ? {
               toolId: result.pendingApproval.toolId,
-              pausedRunId: undefined,
+              // pausedRunId is attached below once the nested gate is
+              // persisted — never write the key as undefined (the event
+              // sanitizer must not turn it into the string "undefined").
               reason: result.pendingApproval.reason,
             }
           : undefined,
@@ -1256,6 +1428,7 @@ export async function POST(
             hasPausedRunId: false,
             hasToolId: !!gate.toolId,
           });
+          await settleResumeBilling("failed", "");
           await writeResumedResultToTranscript({
             conversationId,
             userId,
@@ -1294,6 +1467,15 @@ export async function POST(
             // pre-mutation checkpoint), not null: the next resume diffs
             // the whole run's work instead of reporting "unknown".
             checkpointId: result.baselineCheckpoint?.checkpointId ?? result.checkpoint?.checkpointId ?? null,
+            // P0 R1: carry a checkpoint creation failure across the
+            // nested gate the same way (see the messages route).
+            checkpointFailure: result.checkpointFailure ?? null,
+            // P0 R5: carry the run's stable logical identity across
+            // the nested gate the same way.
+            logicalRunId: result.logicalRunId ?? null,
+            // P0 R6: carry the destructive-action card data across
+            // the nested gate the same way.
+            destructiveAction: result.pendingApproval.destructiveAction ?? null,
             actionRunId: resolved.actionRunId ?? null,
             qualityLoopState: result.pendingApproval.qualityLoopState,
             deferredToolCalls: result.pendingApproval.deferredToolCalls,
@@ -1303,6 +1485,12 @@ export async function POST(
             // omitting it writes prior_tool_calls: null, so the next
             // resume would lose every mutation proven across THIS gate.
             priorToolCalls: result.pendingApproval.priorToolCalls,
+            // ACC-07 build scope, carried across the nested gate the
+            // same way — omitting it would silently drop the scope.
+            buildScope: {
+              grants: result.pendingApproval.grantsBuildScope === true,
+              authorized: result.pendingApproval.buildScopeApproved === true,
+            },
           });
           nestedPausedRunId = nested?.id ?? null;
         } catch (nestedErr) {
@@ -1323,6 +1511,7 @@ export async function POST(
           const nestedPersistError =
             nestedGateFailure ??
             `The follow-up approval for \`${result.pendingApproval.toolId}\` could not be saved — send the request again to retry.`;
+          await settleResumeBilling("failed", "");
           await writeResumedResultToTranscript({
             conversationId,
             userId,
@@ -1375,6 +1564,11 @@ export async function POST(
           hasPausedRunId: true,
           hasToolId: true,
         });
+        // This segment ends paused again, not completed — release its
+        // reservation in full; the NEXT resume re-reserves for its own
+        // segment (ACC-01 F6). A segment is only charged when it reaches
+        // a completed terminal state.
+        await settleResumeBilling("failed", "");
         return true;
       }
 
@@ -1382,6 +1576,12 @@ export async function POST(
       // carrying the RunResult. An honest loop failure is reported as
       // failed, never completed.
       const honestFailure = terminalFailure;
+      // Settle the resume reservation at the same truth (ACC-01 F6):
+      // completed segments charge, failed/cancelled segments release.
+      await settleResumeBilling(
+        result.cancelled ? "cancelled" : honestFailure ? "failed" : "completed",
+        finalText,
+      );
       await settleResumedRunOutcome({
         record: resolved,
         userId,
@@ -1395,7 +1595,15 @@ export async function POST(
               : "Task completed",
           approvalReference: null,
           failureCode: honestFailure ? "TASK_FAILED" : null,
-          failureMessage: honestFailure ? honestFailure.slice(0, 500) : null,
+          // PR #1114 Greptile thread 2: record the PRIMARY failure
+          // reason (contributors first) as the durable failureMessage —
+          // the messages GET re-attaches it to the failed message on
+          // reload, so a resume-path failure keeps its reason. Falls
+          // back to the honest-failure text when no contributor was
+          // recorded.
+          failureMessage: honestFailure
+            ? primaryFailureReason(result) ?? honestFailure.slice(0, 500)
+            : null,
         },
         runResult,
         executionToken,
@@ -1407,6 +1615,8 @@ export async function POST(
     })
     .catch(async (err) => {
       if (fenced) return;
+      // The resumed segment errored — release its reservation (ACC-01 F6).
+      await settleResumeBilling("failed", "");
       const message = err instanceof Error ? err.message : "Resume failed";
       await writeResumedResultToTranscript({
         conversationId,

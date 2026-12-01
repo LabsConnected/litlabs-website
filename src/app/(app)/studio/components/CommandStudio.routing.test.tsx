@@ -249,13 +249,26 @@ let capturedConversationOptions: {
   onRouteToolAction?: (tool: "image" | "video" | "audio" | "music", command?: string) => void;
 } | null = null;
 
+// ACC-05 item 4: every value the mocked conversation controller's send
+// is called with — used to prove the Static View Publish auto-send
+// chain actually starts a run instead of only drafting.
+const capturedSendValues: string[] = [];
+
+// Greptile round on PR #1114 (thread 3): whether the mocked send
+// accepts — flipped to false to simulate a busy conversation rejecting
+// the auto-send while another run is in flight.
+let mockSendAccepted = true;
+
 vi.mock("../hooks/useCanonicalConversation", () => ({
   useCanonicalConversation: (options: { serverProjectId?: string | null }) => {
     capturedConversationOptions = options;
     return {
     messages: [],
     busy: false,
-    send: vi.fn().mockResolvedValue({ accepted: true }),
+    send: vi.fn().mockImplementation(async (value: string) => {
+      capturedSendValues.push(value);
+      return { accepted: mockSendAccepted };
+    }),
     regenerate: vi.fn(),
     clear: vi.fn(),
     activeAgentId: "litt",
@@ -304,6 +317,7 @@ vi.mock("../stores/useExecutionStore", () => {
     setPhase: vi.fn(),
     setPendingApproval: vi.fn(),
     resolveApproval: vi.fn(),
+    settleResumedRun: vi.fn(),
     setCheckpoint: vi.fn(),
     collapseEvent: vi.fn(),
     collapseLowLevel: vi.fn(),
@@ -318,7 +332,7 @@ vi.mock("../stores/useExecutionStore", () => {
     (selector: (s: Record<string, unknown>) => unknown) => selector(state),
     { getState: () => state },
   );
-  return { useExecutionStore };
+  return { useExecutionStore, approvalForConversation: (approval: { conversationId?: string } | null, conversationId?: string | null) => (approval && approval.conversationId && approval.conversationId !== conversationId ? null : approval) };
 });
 
 vi.mock("../stores/useConversationStore", () => ({
@@ -469,6 +483,8 @@ describe("CommandStudio — mounted Work-surface routing", () => {
     mockCapabilities = defaultCapabilities();
     mockRuntime = undefined;
     capturedConversationOptions = null;
+    capturedSendValues.length = 0;
+    mockSendAccepted = true;
     toolMounts.image = 0;
     toolMounts.video = 0;
     // The dock persists open/tab/height in sessionStorage (intentional
@@ -879,26 +895,22 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       expect(codeBtn.className).toContain("glass-active");
     });
 
-    it("opening and closing Files (right rail tab) does not leave Builder", async () => {
+    it("opening Files routes to the Code workspace (Files' one home)", async () => {
       setUrl("tool=build");
-      const view = await renderCommandStudio();
+      await renderCommandStudio();
       expectBuilderSurfaceActive();
       const user = userEvent.setup();
-      // Files lives in the right rail now (mockup port, 2026-11-18;
-      // the dock's Files tab is retired and the LiTT panel is
-      // Chat-only in the Regular layout) — opening it must not change
-      // the active Builder surface or the canonical URL.
-      await user.click(screen.getByTestId("studio-rail-tab-files"));
-      expect(screen.getByTestId("studio-rail-pane-files")).toHaveAttribute("data-active", "true");
-      act(() => view.rerender(<CommandStudio />));
-      expectBuilderSurfaceActive();
-      expect(currentTool()).toBe("build");
-      // Switch the rail away to Activity — still on Builder.
-      await user.click(screen.getByTestId("studio-rail-tab-activity"));
-      expect(screen.getByTestId("studio-rail-pane-files")).toHaveAttribute("data-active", "false");
-      act(() => view.rerender(<CommandStudio />));
-      expectBuilderSurfaceActive();
-      expect(currentTool()).toBe("build");
+      // Rail consolidation (2026-11-25): the right rail is gone, so
+      // Files no longer opens beside the workspace — its ONLY home is
+      // the Code box, and the dock's Files LAUNCHER entry routes
+      // there. (The pre-consolidation contract — "opening Files does
+      // not leave Builder" — was a property of the rail Larry
+      // removed. The CodeWorkspace-internal landing is asserted in
+      // the preview-singleton suite, whose harness renders the real
+      // CodeWorkspace; this harness stubs dynamic chunks.)
+      await user.click(screen.getByTestId("studio-dock-toggle"));
+      await user.click(screen.getByTestId("dock-open-files"));
+      await waitFor(() => expect(currentTool()).toBe("code"));
     });
 
     it("project metadata refresh does not eject the Builder surface", async () => {
@@ -1237,7 +1249,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       await renderCommandStudio();
       // The old desktop Context Drawer is gone from the desktop topology;
       // Activity/Terminal/Inspector/Media live in the bottom dock;
-      // Files lives in the right rail (mockup port, 2026-11-18).
+      // Files lives in the Code box (rail consolidation, 2026-11-25).
       expect(screen.queryByTestId("context-drawer")).toBeNull();
     });
 
@@ -1249,19 +1261,25 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       expect(screen.getByTestId("dock-content-activity")).toBeTruthy();
     });
 
-    it("the right rail Files tab activates the Files pane; the dock has no Files tab", async () => {
+    it("no right rail; the dock offers a Files launcher into the Code box, never a Files tab", async () => {
       const { user } = await renderCommandStudio();
+      // Rail consolidation (2026-11-25): the permanent right rail is
+      // removed — the right side of Regular stays free.
+      expect(screen.queryByTestId("studio-right-rail")).toBeNull();
+      expect(screen.queryByTestId("studio-rail-tab-files")).toBeNull();
+      // The bottom dock (by Developer tools) offers launcher entries
+      // for Files / Checks / Approvals that OPEN their Code-box homes
+      // — they are not dock tabs (Files is not a dock tab, Larry
+      // 2026-11-13) and Files itself is never mounted twice.
       await user.click(screen.getByTestId("studio-dock-toggle"));
       expect(screen.queryByTestId("dock-tab-files")).toBeNull();
-      // Mockup port (2026-11-18): Files is the right rail's default
-      // tab in the Regular layout.
-      expect(screen.getByTestId("studio-rail-tab-files")).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByTestId("studio-rail-pane-files")).toHaveAttribute("data-active", "true");
-      await user.click(screen.getByTestId("studio-rail-tab-activity"));
-      expect(screen.getByTestId("studio-rail-pane-files")).toHaveAttribute("data-active", "false");
-      await user.click(screen.getByTestId("studio-rail-tab-files"));
-      expect(screen.getByTestId("studio-rail-tab-files")).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByTestId("studio-rail-pane-files")).toHaveAttribute("data-active", "true");
+      expect(screen.queryByTestId("dock-tab-checks")).toBeNull();
+      expect(screen.queryByTestId("dock-tab-approvals")).toBeNull();
+      expect(screen.getByTestId("dock-open-files")).toBeTruthy();
+      expect(screen.getByTestId("dock-open-checks")).toBeTruthy();
+      expect(screen.getByTestId("dock-open-approvals")).toBeTruthy();
+      await user.click(screen.getByTestId("dock-open-files"));
+      await waitFor(() => expect(currentTool()).toBe("code"));
     });
 
     it("Ctrl+Shift+A opens the dock on the Activity tab", async () => {
@@ -1345,22 +1363,24 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       const { user } = await renderCommandStudio();
       expect(screen.queryByTestId("litt-panel")).toBeNull();
       expect(screen.queryByTestId("litt-ambient-hud")).toBeNull();
-      // Close the entry-open sheet to reach the workspace-only state and its
-      // mobile access control.
-      await user.click(screen.getByTestId("litt-mobile-sheet-close"));
-      expect(screen.getByTestId("litt-mobile-trigger")).toBeTruthy();
+      // Chat-first layout: the chat sheet is the home surface on entry.
+      expect(screen.getByTestId("litt-mobile-sheet-mount").style.display).toBe("");
+      expect(screen.getByTestId("mobile-studio-topbar")).toBeTruthy();
+      // A tool surface takes over via the menu; Back to chat returns.
+      await user.click(screen.getByTestId("mobile-studio-menu"));
+      await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
+      await user.click(screen.getByTestId("mobile-tool-preview"));
+      await waitFor(() => {
+        expect(screen.getByTestId("litt-mobile-sheet-mount").style.display).toBe("none");
+      });
+      expect(screen.getByTestId("mobile-back-to-chat")).toBeTruthy();
     });
 
-    it("mobile trigger opens Chat with reachable context, input, and send control", async () => {
+    it("mobile chat opens with reachable context, input, and send control", async () => {
       globalThis.__TEST_VIEWPORT_WIDTH__ = 500;
       mockCapabilities = { ...defaultCapabilities(), projectName: "Test Project", activeBranch: "main" };
       const { user } = await renderCommandStudio();
-      // Chat is open on entry; close it so the trigger path is exercised.
-      await user.click(screen.getByTestId("litt-mobile-sheet-close"));
-      expect(screen.getByRole("button", { name: "Ask LiTT to build" })).toBeTruthy();
-      await user.click(screen.getByTestId("litt-mobile-trigger"));
-      await user.click(screen.getByTestId("litt-mobile-tab-chat"));
-
+      // Chat is the home surface on entry — no trigger needed.
       const sheet = screen.getByTestId("litt-mobile-sheet");
       const input = screen.getByRole("textbox", { name: /message input/i });
       input.focus();
@@ -1372,42 +1392,47 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       // Mobile density redesign: the composer context line is hidden on
       // mobile; project + branch moved to the slim sheet header row.
       expect(screen.queryByTestId("studio-workspace-context")).toBeNull();
-      expect(screen.getByTestId("litt-mobile-context").textContent).toContain("Test Project");
-      expect(screen.getByTestId("litt-mobile-context").textContent).toContain("main");
+      expect(screen.getByTestId("litt-mobile-project-name").textContent).toContain("Test Project");
+      expect(screen.getByTestId("litt-mobile-project-name").textContent).toContain("main");
       expect(document.activeElement).toBe(input);
       expect(screen.getByRole("button", { name: /send message|cancel response/i })).toBeVisible();
 
-      // Closing returns to workspace-only mobile state. Canvas-first
-      // layout: the sheet stays mounted and hides via display:none (chat
-      // state — composer drafts, SSE connections, scroll — survives), so
-      // the workspace-only state is a visibility toggle, not an unmount.
-      await user.click(screen.getByTestId("litt-mobile-sheet-close"));
-      expect(screen.getByTestId("litt-mobile-sheet-mount").style.display).toBe("none");
+      // A tool surface hides chat via display:none (chat state — composer
+      // drafts, SSE connections, scroll — survives); Back to chat restores.
+      await user.click(screen.getByTestId("mobile-studio-menu"));
+      await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
+      await user.click(screen.getByTestId("mobile-tool-preview"));
+      await waitFor(() => {
+        expect(screen.getByTestId("litt-mobile-sheet-mount").style.display).toBe("none");
+      });
       expect(screen.getByTestId("litt-mobile-sheet")).not.toBeVisible();
+      await user.click(screen.getByTestId("mobile-back-to-chat"));
+      await waitFor(() => {
+        expect(screen.getByTestId("litt-mobile-sheet-mount").style.display).toBe("");
+      });
     });
 
-    it("mobile chat shows the compact Build status control in the sheet chrome instead of the Mission card stack", async () => {
+    it("mobile chat shows NO build status strip in the sheet chrome (chat-bar cleanup, 2026-11-20)", async () => {
       globalThis.__TEST_VIEWPORT_WIDTH__ = 500;
-      const { user } = await renderCommandStudio();
+      await renderCommandStudio();
       // The chat sheet is open on entry, already on the Chat tab.
-      await user.click(screen.getByTestId("litt-mobile-tab-chat"));
 
-      // Clean-open: one ~36px light status control in the sheet's header
-      // chrome (not a dark bar over the transcript), no card stack.
-      expect(screen.getByTestId("mobile-build-status")).toBeVisible();
-      expect(screen.getByTestId("litt-mobile-build-status-slot")).toContainElement(
-        screen.getByTestId("mobile-build-status"),
-      );
+      // Larry's rule: the chat screen holds nothing extra — no "Idle
+      // LiTT · ACT" strip under the project name, no card stack. Run
+      // status lives in the Build status sheet (Jobs-side surface).
+      expect(screen.queryByTestId("mobile-build-status")).toBeNull();
+      expect(screen.queryByTestId("litt-mobile-build-status-slot")).toBeNull();
       expect(screen.queryByTestId("mission-card-mission")).toBeNull();
       expect(screen.queryByTestId("mission-card-actions")).toBeNull();
     });
 
-    it("mobile Build status control opens the Build sheet with the Mission cards", async () => {
+    it("mobile Build status opens from the Tools sheet with the Mission cards", async () => {
       globalThis.__TEST_VIEWPORT_WIDTH__ = 500;
       const { user } = await renderCommandStudio();
-      await user.click(screen.getByTestId("litt-mobile-tab-chat"));
 
-      await user.click(screen.getByTestId("mobile-build-status"));
+      // Menu (Tools sheet) → "Build status" row → the Build sheet.
+      await user.click(screen.getByTestId("litt-mobile-tools-button"));
+      await user.click(screen.getByTestId("mobile-tool-build-status"));
       const sheet = screen.getByTestId("mobile-build-sheet");
       expect(sheet).toBeVisible();
       // The MissionCards surface renders inside the sheet (with no active
@@ -1499,7 +1524,11 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       expect(screen.queryByTestId("litt-panel")).toBeNull();
       // The mobile chat sheet is open on entry.
       expect(screen.getByTestId("litt-mobile-sheet")).toBeTruthy();
-      // The sheet's Live tab shows activity.
+      // Files opens the sheet's sub-surface, whose tab row reaches Live.
+      await user.click(screen.getByTestId("mobile-studio-menu"));
+      await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
+      await user.click(screen.getByTestId("mobile-tool-files"));
+      await waitFor(() => expect(screen.getByTestId("litt-mobile-tab-live")).toBeTruthy());
       await user.click(screen.getByTestId("litt-mobile-tab-live"));
       expect(screen.getByTestId("litt-mobile-live-panel")).toHaveAttribute("data-active", "true");
       expect(screen.getByTestId("litt-mobile-tab-live")).toHaveAttribute("aria-pressed", "true");
@@ -1514,21 +1543,25 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       // collapse preference untouched.
       expect(screen.getByTestId("litt-mobile-sheet")).toBeTruthy();
       expect(localStorage.getItem("littree:studio:litt-collapsed")).toBe("false");
-      // And an explicit open via the trigger must not mutate it either.
-      await user.click(screen.getByTestId("litt-mobile-sheet-close"));
-      await user.click(screen.getByTestId("litt-mobile-trigger"));
+      // And an explicit open via Back to chat must not mutate it either.
+      await user.click(screen.getByTestId("mobile-studio-menu"));
+      await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
+      await user.click(screen.getByTestId("mobile-tool-preview"));
+      await waitFor(() => {
+        expect(screen.getByTestId("litt-mobile-sheet-mount").style.display).toBe("none");
+      });
+      await user.click(screen.getByTestId("mobile-back-to-chat"));
+      await waitFor(() => {
+        expect(screen.getByTestId("litt-mobile-sheet-mount").style.display).toBe("");
+      });
       expect(localStorage.getItem("littree:studio:litt-collapsed")).toBe("false");
     });
 
-    it("exactly one LiTTLiveActivity instance is rendered", async () => {
-      await renderCommandStudio();
-      // The Live activity component is always mounted in the LiTT panel
-      // (preserved across collapse); there must be exactly one instance.
-      // The Work tab in the ContextDrawer shows a lightweight summary
-      // (LiTTWorkSummary), NOT a second LiTTLiveActivity instance.
-      const liveActivities = screen.getAllByTestId("litt-live-activity");
-      expect(liveActivities.length).toBe(1);
-    });
+    // "exactly one LiTTLiveActivity instance is rendered" moved to
+    // CommandStudio.preview-singleton.test.tsx (rail consolidation,
+    // 2026-11-25): the feed's home is now the Code box's Run section,
+    // and this harness's dynamic-chunk stub never renders the real
+    // CodeWorkspace — the singleton suite's harness does.
 
     it("no obsolete side-panel localStorage keys are written on mount", async () => {
       localStorage.removeItem("littree:studio:side-panel");
@@ -1538,4 +1571,48 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       expect(localStorage.getItem("littree:studio:activity-rail-open")).toBeNull();
     });
   });
+
+  describe("Static View Publish auto-send (ACC-05 item 4)", () => {
+    it("a deploy request carrying autoSend SENDS the deploy prompt — a run starts, not a draft", async () => {
+      await renderCommandStudio();
+      // Exactly what StudioPreviewPanel's Publish button dispatches.
+      window.dispatchEvent(
+        new CustomEvent("studio:request-deploy", { detail: { target: "litt", autoSend: true } }),
+      );
+      await waitFor(() => {
+        expect(capturedSendValues).toContain("Deploy this project to production");
+      });
+    });
+
+    it("a busy-rejected autoSend falls back to drafting the deploy prompt in the composer", async () => {
+      // Another run is busy: conversation.send refuses the auto-send
+      // with { accepted: false }. The Publish click must not vanish —
+      // the deploy request stays drafted in the composer (the same
+      // fallback used when no sender is mounted) so the user can send
+      // it when the current run finishes.
+      mockSendAccepted = false;
+      await renderCommandStudio();
+      window.dispatchEvent(
+        new CustomEvent("studio:request-deploy", { detail: { target: "litt", autoSend: true } }),
+      );
+      await waitFor(() => {
+        expect(capturedSendValues).toContain("Deploy this project to production");
+      });
+      await waitFor(() => {
+        const input = screen.getByTestId("studio-command-input") as HTMLTextAreaElement;
+        expect(input.value).toBe("Deploy this project to production");
+      });
+    });
+
+    it("a deploy request WITHOUT autoSend still only drafts (ActionPanel semantics unchanged)", async () => {
+      await renderCommandStudio();
+      window.dispatchEvent(
+        new CustomEvent("studio:request-deploy", { detail: { target: "litt" } }),
+      );
+      // Give the event chain a beat to (not) send.
+      await new Promise((r) => setTimeout(r, 50));
+      expect(capturedSendValues).not.toContain("Deploy this project to production");
+    });
+  });
 });
+

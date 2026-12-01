@@ -97,6 +97,51 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
     expect(screen.getByText("I'm ready to help.")).toBeTruthy();
   });
 
+  it("does not render internal reasoning stored on a legacy assistant message", () => {
+    const reasoningSentinel = "INTERNAL_REASONING_SENTINEL_7c91";
+    render(
+      <StudioTranscript
+        messages={[{
+          role: "assistant",
+          content: "Here is the user-facing answer.",
+          reasoning: reasoningSentinel,
+          createdAt: Date.now(),
+        }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Here is the user-facing answer.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /thought process/i })).toBeNull();
+    expect(screen.queryByText(reasoningSentinel)).toBeNull();
+  });
+
+  it("renders no avatar/logo image on assistant rows — the LITT text label is the only identifier (Larry, 2026-11-20)", () => {
+    const messages: ChatMessage[] = [
+      { role: "user", content: "Hello", createdAt: Date.now() },
+      { role: "assistant", content: "I'm ready to help.", createdAt: Date.now() },
+    ];
+    render(
+      <StudioTranscript
+        messages={messages}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+    const assistantRow = screen.getByTestId("assistant-message");
+    // The old robot logo (litt-avatar-64.webp) hanging over the row's
+    // left edge is gone entirely — no <img> anywhere in the row.
+    expect(assistantRow.querySelector("img")).toBeNull();
+    expect(assistantRow.innerHTML).not.toContain("litt-avatar");
+    // The text label still identifies the speaker.
+    expect(assistantRow.textContent).toContain("LiTT");
+    // The user's own avatar is untouched.
+    expect(screen.getByTestId("user-avatar")).toBeTruthy();
+  });
+
   it("renders completion summary with explicit mutation categories and recovery feedback", () => {
     render(
       <StudioTranscript
@@ -278,8 +323,51 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
         onRegenerateAction={onRegenerate}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+    // Two Retry affordances exist (persistent mobile button + hover
+    // toolbar); both must target the failed turn.
+    for (const btn of screen.getAllByRole("button", { name: /retry/i })) {
+      fireEvent.click(btn);
+    }
     expect(onRegenerate).toHaveBeenCalledWith("assistant-failed");
+  });
+
+  it("ACC-05: a long FAILED message is never height-clipped, so its Retry stays fully in view", () => {
+    // Acceptance Run 1 on 8935b2a9: a Retry under a failed message was
+    // partly overlapped by the work-log bar. Cause: the bubble's
+    // collapsible clip (max-h-80) is judged on the RAW message length,
+    // while a failed message displays only its short snag line — the
+    // clip still applied and crushed the bubble (and the Retry at its
+    // bottom edge) against the Execution block below. The owner's
+    // standing rule: controls stay fully in view at any scale.
+    const onRegenerate = vi.fn();
+    const messages: ChatMessage[] = [
+      { role: "user", content: "Build my site", createdAt: Date.now() },
+      {
+        id: "assistant-failed-long",
+        role: "assistant",
+        content: `partial output ${"x".repeat(700)}`,
+        status: "failed",
+        createdAt: Date.now(),
+      },
+    ];
+    const { container } = render(
+      <StudioTranscript
+        messages={messages}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+        onRegenerateAction={onRegenerate}
+      />,
+    );
+    const retry = screen.getByTestId("retry-assistant-failed-long");
+    expect(retry).toBeTruthy();
+    // The only long message on screen is the failed one: NOTHING may
+    // carry the collapsible height clip — a clipped failed bubble puts
+    // its fade/clip edge exactly where the Retry and the work-log bar
+    // begin (the overlap seen live).
+    expect(container.querySelectorAll('[class*="max-h-80"]')).toHaveLength(0);
+    fireEvent.click(retry);
+    expect(onRegenerate).toHaveBeenCalledWith("assistant-failed-long");
   });
 
   it("keeps Retry visible when the failed assistant has no response text", () => {
@@ -304,7 +392,9 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+    for (const btn of screen.getAllByRole("button", { name: /retry/i })) {
+      fireEvent.click(btn);
+    }
     expect(onRegenerate).toHaveBeenCalledWith("assistant-1");
   });
 
@@ -450,20 +540,19 @@ describe("StudioTranscript — truthful work log", () => {
   });
 });
 
-describe("StudioTranscript — overflowDownloads (mobile density redesign)", () => {
+describe("StudioTranscript — no floating downloads in the chat view (chat-bar cleanup, 2026-11-20)", () => {
   const downloadable: ChatMessage[] = [
     { role: "user", content: "Hello", createdAt: Date.now() },
     { role: "assistant", content: "Hi there.", createdAt: Date.now() },
   ];
 
-  function renderTranscript(overflowDownloads?: boolean) {
+  function renderTranscript() {
     return render(
       <StudioTranscript
         messages={downloadable}
         busy={false}
         activeAgentId={"litt" as AgentId}
         onRouteToolAction={vi.fn()}
-        overflowDownloads={overflowDownloads}
       />,
     );
   }
@@ -472,46 +561,16 @@ describe("StudioTranscript — overflowDownloads (mobile density redesign)", () 
     downloadTextFileMock.mockClear();
   });
 
-  it("collapses the download pills into a single overflow button when enabled", () => {
-    renderTranscript(true);
-    const overflow = screen.getByTestId("transcript-overflow");
-    expect(overflow).toBeInTheDocument();
-    expect(overflow).toHaveAttribute("aria-expanded", "false");
-    // The pills stay hidden until the overflow menu opens.
-    expect(screen.queryByTestId("download-txt")).toBeNull();
-    expect(screen.queryByTestId("download-md")).toBeNull();
-  });
-
-  it("opens the overflow menu with both downloads and wires the original handlers", () => {
-    renderTranscript(true);
-    fireEvent.click(screen.getByTestId("transcript-overflow"));
-
-    expect(screen.getByTestId("transcript-overflow")).toHaveAttribute("aria-expanded", "true");
-    const txt = screen.getByTestId("download-txt");
-    const md = screen.getByTestId("download-md");
-    expect(txt).toBeInTheDocument();
-    expect(md).toBeInTheDocument();
-
-    fireEvent.click(txt);
-    expect(downloadTextFileMock).toHaveBeenCalledTimes(1);
-    expect(downloadTextFileMock.mock.calls[0][0]).toMatch(/\.txt$/);
-    // Choosing an option closes the menu.
-    expect(screen.queryByTestId("download-txt")).toBeNull();
-    expect(screen.queryByTestId("download-md")).toBeNull();
-  });
-
-  it("keeps the two download pills directly visible on desktop (default)", () => {
+  it("renders no floating ⋯ button and no download pills over the chat", () => {
     renderTranscript();
+    // Larry's complaint: the circle "…" hovering over the chat is gone,
+    // and so are the desktop Download .txt / .md pills — the chat view
+    // holds nothing extra. Export lives in the chat header menu and the
+    // mobile Tools sheet.
     expect(screen.queryByTestId("transcript-overflow")).toBeNull();
-
-    const txt = screen.getByTestId("download-txt");
-    const md = screen.getByTestId("download-md");
-    expect(txt).toBeInTheDocument();
-    expect(md).toBeInTheDocument();
-
-    fireEvent.click(md);
-    expect(downloadTextFileMock).toHaveBeenCalledTimes(1);
-    expect(downloadTextFileMock.mock.calls[0][0]).toMatch(/\.md$/);
+    expect(screen.queryByTestId("download-txt")).toBeNull();
+    expect(screen.queryByTestId("download-md")).toBeNull();
+    expect(downloadTextFileMock).not.toHaveBeenCalled();
   });
 });
 
@@ -794,7 +853,7 @@ describe("StudioTranscript — chronological rendering", () => {
     const exploringIdx = rendered.findIndex((t) =>
       t.includes("Exploring the project structure"),
     );
-    const failedIdx = rendered.findIndex((t) => t.includes("The run failed"));
+    const failedIdx = rendered.findIndex((t) => t.includes("We hit a snag, try again"));
     expect(exploringIdx).toBeGreaterThanOrEqual(0);
     expect(failedIdx).toBeGreaterThan(exploringIdx);
   });
@@ -849,5 +908,245 @@ describe("StudioTranscript — Signature chat surfaces (chat beauty, 2026-11-11)
 
     const prose = screen.getByText("I'm ready to help.").closest(".prose") as HTMLElement;
     expect(prose.className).not.toContain("prose-invert");
+  });
+});
+
+describe("StudioTranscript — mobile Show more", () => {
+  const LONG = "A".repeat(700);
+
+  it("shows a Show more control for assistant messages over 600 chars", () => {
+    const messages: ChatMessage[] = [
+      { id: "a1", role: "assistant", content: LONG, status: "completed", createdAt: Date.now() },
+    ];
+    render(
+      <StudioTranscript
+        messages={messages}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /show more/i })).toBeInTheDocument();
+  });
+
+  it("does not show Show more for short assistant messages", () => {
+    const messages: ChatMessage[] = [
+      { id: "a1", role: "assistant", content: "Short reply.", status: "completed", createdAt: Date.now() },
+    ];
+    render(
+      <StudioTranscript
+        messages={messages}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /show more/i })).toBeNull();
+  });
+
+  it("toggles to Show less and back", () => {
+    const messages: ChatMessage[] = [
+      { id: "a1", role: "assistant", content: LONG, status: "completed", createdAt: Date.now() },
+    ];
+    render(
+      <StudioTranscript
+        messages={messages}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /show more/i }));
+    expect(screen.getByRole("button", { name: /show less/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /show less/i }));
+    expect(screen.getByRole("button", { name: /show more/i })).toBeInTheDocument();
+  });
+
+  it("never collapses a streaming assistant message", () => {
+    const messages: ChatMessage[] = [
+      { id: "a1", role: "assistant", content: LONG, status: "streaming", createdAt: Date.now() },
+    ];
+    render(
+      <StudioTranscript
+        messages={messages}
+        busy={true}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /show more/i })).toBeNull();
+  });
+});
+
+describe("StudioTranscript — failed-run work log truthfulness (ACC-03 item 5)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function renderFailed(execution: ChatMessage["execution"]) {
+    const messages: ChatMessage[] = [
+      { role: "user", content: "Build a bakery site", createdAt: Date.now() },
+      {
+        id: "a-failed",
+        role: "assistant",
+        content: "We hit a snag building that — try again.",
+        status: "failed",
+        createdAt: Date.now(),
+        execution,
+      },
+    ];
+    render(
+      <StudioTranscript
+        messages={messages}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+  }
+
+  it("ACC-05 + ACC-06a item 3: a failed run's work log carries the reason without claiming no work completed", () => {
+    // Acceptance Run 1 on 8935b2a9: the first build failed after its
+    // approval and the work log said only "Failed — no work
+    // completed" — the loop knew why it died and the reason never
+    // reached the message. ACC-05 attached the reason; ACC-06a item 3
+    // removes the false half of the label: when the paired record
+    // carries no tool-call evidence (the resumed-run record persists
+    // only the reason), the label must not assert "no work
+    // completed" — the reason itself may state that work landed
+    // (Acceptance Run 1 on 8cd7728c, where the page WAS written).
+    // With no reason at all, the ACC-03 label below still applies.
+    renderFailed({
+      mode: "build",
+      toolCalls: [],
+      workspaceChange: null,
+      failureReason: "files.write: workspace transport unavailable",
+    });
+    expect(screen.queryByText(/no work completed/)).toBeNull();
+    expect(screen.getByText(/Failed · files\.write: workspace transport unavailable/)).toBeTruthy();
+  });
+
+  it("does NOT blame file verification when the failed run attempted no work at all", () => {
+    // ACC-03 item 5: a first build that died before any tool call (e.g.
+    // the model call itself failed) settled with workspaceChange null,
+    // and the work log claimed "could not verify whether files changed"
+    // — verification was never the failure. The label must say the run
+    // simply completed no work.
+    renderFailed({ mode: "build", toolCalls: [], workspaceChange: null });
+    expect(screen.queryByText(/could not verify whether files changed/)).toBeNull();
+    expect(screen.getByText(/Failed — no work completed/)).toBeTruthy();
+  });
+
+  it("does NOT blame file verification when the failed run only read files", () => {
+    renderFailed({
+      mode: "build",
+      toolCalls: [{ toolId: "files.read", success: true, mutating: false }],
+      workspaceChange: null,
+    });
+    expect(screen.queryByText(/could not verify whether files changed/)).toBeNull();
+    // The read SUCCEEDED — the step count must credit it. The fallback
+    // used to hardcode "0 of N steps complete", erasing successful
+    // read-only work from the record of a failed run (Greptile PR #1109).
+    expect(screen.getByText(/1 of 1 steps complete — failed/)).toBeTruthy();
+    expect(screen.queryByText(/0 of 1 steps complete/)).toBeNull();
+  });
+
+  it("keeps the verification label when a mutation was attempted but no evidence came back", () => {
+    renderFailed({
+      mode: "build",
+      toolCalls: [{ toolId: "files.write", success: false, mutating: true }],
+      workspaceChange: null,
+    });
+    expect(screen.getByText(/could not verify whether files changed/)).toBeTruthy();
+  });
+
+  it("keeps the verification label when the workspace comparison itself was impossible", () => {
+    renderFailed({
+      mode: "build",
+      toolCalls: [],
+      workspaceChange: { status: "unknown" },
+    });
+    expect(screen.getByText(/could not verify whether files changed/)).toBeTruthy();
+  });
+});
+
+// ── Conversational lifecycle repair (2026-11-29): defense in depth ──
+// The completion card presents landed work only, and Continue is a
+// recovery action for failed/paused/incomplete runs — never a fixture
+// of a cleanly completed turn. These tests pin the transcript-side
+// guard independently of the composer's own gating.
+describe("StudioTranscript — completion card lifecycle guard (2026-11-29)", () => {
+  const changeBearingCompletion = {
+    changes: { added: 1, modified: 0, deleted: 0, renamed: 0 },
+    previewUpdated: false,
+    repaired: false,
+  };
+
+  it("does NOT render the card for a zero-change completion (plain chat turn)", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "It is 72°F and sunny.", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={{
+          changes: { added: 0, modified: 0, deleted: 0, renamed: 0 },
+          previewUpdated: false,
+          repaired: false,
+        }}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("studio-completion")).toBeNull();
+  });
+
+  it("renders the card for a change-bearing completion but offers NO Continue on a completed run", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Finished the build.", status: "completed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("studio-completion")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Keep" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("offers Continue when the run's terminal state is failed", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "The build failed at the preview step.", status: "failed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("studio-completion")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  it("offers Continue when the run is paused at an approval gate", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Waiting for your approval.", status: "awaiting_approval", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
   });
 });
