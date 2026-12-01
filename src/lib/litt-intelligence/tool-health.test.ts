@@ -8,9 +8,10 @@
  * - Test 9: (covered in agent-loop tests) disabled handlerless tools
  *   are never sent to the model
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
   resolveTerminalHealth,
+  resolveDeployExecuteHealth,
   resolveToolHealth,
   filterOfferableTools,
   buildToolHealthPromptNote,
@@ -132,6 +133,57 @@ describe("filterOfferableTools", () => {
     const { offerable, degraded } = filterOfferableTools(health);
     expect(offerable).toContain("terminal.execute");
     expect(degraded).toContain("terminal.execute");
+  });
+});
+
+// 2026-12-01 incident: deploy.execute's only gate was execution-time
+// (handleDeployExecute); nothing upstream ever hid it from discovery, so a
+// non-owner session saw and could request it. This mirrors
+// resolveTerminalHealth's owner gate exactly.
+describe("resolveDeployExecuteHealth", () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    process.env = { ...originalEnv, LITTLABS_VAPI_OWNER_CLERK_ID: "owner-clerk-id" };
+    delete process.env.ADMIN_CLERK_IDS;
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("unavailable for a non-owner caller", () => {
+    const report = resolveDeployExecuteHealth({ userId: "customer-clerk-id" });
+    expect(report.health).toBe("unavailable");
+    expect(report.reason).toBe("not_platform_owner");
+  });
+
+  it("unavailable with no userId at all", () => {
+    const report = resolveDeployExecuteHealth({});
+    expect(report.health).toBe("unavailable");
+  });
+
+  it("approval_required (advertised) for the owner", () => {
+    const report = resolveDeployExecuteHealth({ userId: "owner-clerk-id" });
+    expect(report.health).toBe("approval_required");
+  });
+
+  it("resolveToolHealth + filterOfferableTools drop deploy.execute from a non-owner's offered tool list", () => {
+    const health = resolveToolHealth(["deploy.execute", "project.deploy"], {
+      deploy: { userId: "customer-clerk-id" },
+    });
+    const { offerable, dropped } = filterOfferableTools(health);
+    expect(offerable).not.toContain("deploy.execute");
+    expect(dropped).toContain("deploy.execute");
+    expect(offerable).toContain("project.deploy");
+  });
+
+  it("resolveToolHealth + filterOfferableTools keep deploy.execute offered (approval-gated) for the owner", () => {
+    const health = resolveToolHealth(["deploy.execute"], {
+      deploy: { userId: "owner-clerk-id" },
+    });
+    const { offerable } = filterOfferableTools(health);
+    expect(offerable).toContain("deploy.execute");
   });
 });
 

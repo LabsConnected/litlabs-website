@@ -3884,6 +3884,7 @@ async function runAgentLoopV2Inner(
           cfg.userId != null ? isTerminalOwnerUser(cfg.userId) : undefined,
         isStaticWorkspace: cfg.isStaticWorkspace,
       },
+      deploy: { userId: cfg.userId },
     },
   );
   const { offerable: offerableToolIds, degraded: degradedToolIds } =
@@ -7090,6 +7091,7 @@ async function resumeAgentLoopV2Inner(
         // (terminal.execute, preview dev-server tools).
         isStaticWorkspace: cfg.isStaticWorkspace,
       },
+      deploy: { userId: cfg.userId },
     },
   );
   const { offerable: resumeOfferableIds } = filterOfferableTools(resumeToolHealthMap);
