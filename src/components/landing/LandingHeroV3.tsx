@@ -139,13 +139,10 @@ export function LandingHeroV3() {
         <div className="grid items-center gap-12 lg:grid-cols-[0.9fr_1.1fr] xl:gap-16">
           <div className="relative z-10 max-w-3xl">
             <div className="litt-live-pill litt-hero-reveal litt-hero-step-1">
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-accent opacity-60" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-accent" />
-              </span>
-              LiTT is online{" "}
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-accent" />
+              Example activity{" "}
               <span className="h-3 w-px bg-[#CFDEC4]" />{" "}
-              Example activity
+              Recorded preview
             </div>
 
             <p className="litt-hero-reveal litt-hero-step-2 mt-7 text-[11px] font-black uppercase tracking-[0.22em] text-[#177A36]">
