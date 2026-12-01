@@ -3325,6 +3325,65 @@ describe("runAgentLoopV2 — bounded read-loop recovery (golden follow-up incide
     expect(result.cancelReason ?? "").not.toContain("Repeated tool call detected");
     expect(transport.applyPatch).toHaveBeenCalledTimes(8);
   });
+
+  it("does not cancel a read-loop watchdog on a re-read bundled with a write attempt", async () => {
+    // Live failure (golden follow-up, staging 2026-12-01): the model
+    // re-read index.html past the nudge budget in the SAME batch as an
+    // apply_patch — the watchdog cancelled the run on the incidental
+    // read and the mutation never landed. A batch carrying a mutating
+    // sibling is write intent, not a read loop.
+    const { transport, appliedPatches, getContent } = makeEditTransport(
+      "<html><body><footer>Ember Roast</footer></body></html>",
+    );
+
+    let step = 0;
+    vi.mocked(callLLMWithTools).mockImplementation(async () => {
+      step += 1;
+      const read = { toolId: "files.read", toolCallId: `tc-read-${step}`, inputs: { projectId: "p-test", path: "index.html" } };
+      if (step <= 5) return { text: "", toolCalls: [read], finishReason: "tool_calls", model: "test-model" };
+      if (step === 6) {
+        // Mirror the live batch: a bounced write (missing patches)
+        // followed by the repeated read.
+        return {
+          text: "",
+          toolCalls: [
+            { toolId: "apply_patch", toolCallId: "tc-patch-bad", inputs: { path: "index.html" } },
+            read,
+          ],
+          finishReason: "tool_calls",
+          model: "test-model",
+        };
+      }
+      if (step === 7) {
+        return {
+          text: "",
+          toolCalls: [{
+            toolId: "apply_patch",
+            toolCallId: "tc-patch-good",
+            inputs: {
+              path: "index.html",
+              patches: [{ search: "<footer>Ember Roast</footer>", replace: "<footer>Golden Acceptance follow-up verified</footer>" }],
+            },
+          }],
+          finishReason: "tool_calls",
+          model: "test-model",
+        };
+      }
+      return { text: "Done.", toolCalls: [], finishReason: "stop", model: "test-model" };
+    });
+
+    const result = await runAgentLoopV2(
+      "update the footer to include the verification marker",
+      transport,
+      { model: "test-model", systemPrompt: "You are LiTT.", executionMode: "auto", enableBuildFix: false },
+    );
+
+    expect(result.cancelled).toBe(false);
+    expect(result.cancelReason ?? "").not.toContain("Repeated tool call detected");
+    expect(appliedPatches).toHaveLength(1);
+    expect(getContent()).toContain("Golden Acceptance follow-up verified");
+    expect(result.finalText).toBe("Done.");
+  });
 });
 
 describe("runAgentLoopV2 — route plan recording (route honesty)", () => {
