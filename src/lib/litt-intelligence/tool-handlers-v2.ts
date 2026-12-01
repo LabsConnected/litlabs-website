@@ -681,8 +681,20 @@ export const handlePreviewStop: ToolHandler = async (_inputs, transport) => {
 // ─── Deploy Tools ───────────────────────────────────────────────────
 
 import { resolveDeployConfig, runDeployFlow, verifyProductionUrl } from "./deploy";
+import { isOwnerClerkId } from "@/lib/owner-identity";
 
-export const handleDeployExecute: ToolHandler = async () => {
+// deploy.execute redeploys LiTT's OWN infra (never the user's project —
+// that's project.deploy). The registry's `enabled` gate is a single
+// process-wide env flag (LITT_ENABLE_INFRA_DEPLOY), so it cannot by itself
+// distinguish a customer session from an admin one on a deployment where
+// that flag happens to be on. transport.userId is per-request and always
+// available, so the owner check belongs here, not in the shared
+// permission engine (2026-12-01 incident: a non-owner session reached this
+// tool and its mutation was auto-approved).
+export const handleDeployExecute: ToolHandler = async (_inputs, transport) => {
+  if (!isOwnerClerkId(transport?.userId)) {
+    return { success: false, error: "deploy.execute is restricted to the platform owner." };
+  }
   try {
     const envConfig = resolveDeployConfig();
     if (!envConfig.ok) {

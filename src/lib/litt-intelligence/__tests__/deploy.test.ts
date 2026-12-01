@@ -30,6 +30,7 @@ describe("Deploy: resolveDeployConfig", () => {
     process.env.RAILWAY_API_TOKEN = "railway-token";
     process.env.RAILWAY_SERVICE_ID = "svc-1";
     process.env.RAILWAY_ENVIRONMENT_ID = "env-1";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-1:env-1";
     process.env.VERCEL_TOKEN = "vercel-token";
     process.env.VERCEL_PROJECT_ID = "prj-1";
 
@@ -67,6 +68,77 @@ describe("Deploy: resolveDeployConfig", () => {
       expect(result.error).toContain("RAILWAY_ENVIRONMENT_ID");
     }
   });
+
+  // 2026-12-01 incident: an automated staging acceptance run had
+  // RAILWAY_API_TOKEN/SERVICE_ID/ENVIRONMENT_ID present and deploy:execute
+  // capability granted, and its auto-approved mutation redeployed real
+  // production litt-shell. Presence of credentials alone must never be
+  // sufficient authorization.
+  it("fails closed when credentials are present but the target is not explicitly confirmed", () => {
+    process.env.RAILWAY_API_TOKEN = "railway-token";
+    process.env.RAILWAY_SERVICE_ID = "svc-1";
+    process.env.RAILWAY_ENVIRONMENT_ID = "env-1";
+    delete process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET;
+
+    const result = resolveDeployConfig();
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("not explicitly confirmed");
+      expect(result.error).toContain("LITT_INFRA_DEPLOY_CONFIRMED_TARGET");
+    }
+  });
+
+  it("fails closed when the confirmation targets a different service:environment pair", () => {
+    process.env.RAILWAY_API_TOKEN = "railway-token";
+    process.env.RAILWAY_SERVICE_ID = "svc-1";
+    process.env.RAILWAY_ENVIRONMENT_ID = "env-1";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-1:some-other-env";
+
+    const result = resolveDeployConfig();
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("not explicitly confirmed");
+    }
+  });
+
+  it("fails closed on a known LiTT platform production target even when confirmed, without the second opt-in", () => {
+    process.env.RAILWAY_API_TOKEN = "railway-token";
+    process.env.RAILWAY_SERVICE_ID = "0fbedda0-0053-481c-9e4f-a3ea8100eb16";
+    process.env.RAILWAY_ENVIRONMENT_ID = "56de816e-3904-4b35-9dde-031303a6d5cb";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET =
+      "0fbedda0-0053-481c-9e4f-a3ea8100eb16:56de816e-3904-4b35-9dde-031303a6d5cb";
+    delete process.env.LITT_INFRA_DEPLOY_ALLOW_PRODUCTION;
+
+    const result = resolveDeployConfig();
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("known LiTT platform production");
+      expect(result.error).toContain("LITT_INFRA_DEPLOY_ALLOW_PRODUCTION");
+    }
+  });
+
+  it("allows a known LiTT platform production target only with both the confirmation and the production opt-in", () => {
+    process.env.RAILWAY_API_TOKEN = "railway-token";
+    process.env.RAILWAY_SERVICE_ID = "0fbedda0-0053-481c-9e4f-a3ea8100eb16";
+    process.env.RAILWAY_ENVIRONMENT_ID = "56de816e-3904-4b35-9dde-031303a6d5cb";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET =
+      "0fbedda0-0053-481c-9e4f-a3ea8100eb16:56de816e-3904-4b35-9dde-031303a6d5cb";
+    process.env.LITT_INFRA_DEPLOY_ALLOW_PRODUCTION = "1";
+
+    const result = resolveDeployConfig();
+    expect(result.ok).toBe(true);
+  });
+
+  it("a non-platform target needs only the confirmation, not the production opt-in", () => {
+    process.env.RAILWAY_API_TOKEN = "railway-token";
+    process.env.RAILWAY_SERVICE_ID = "svc-disposable";
+    process.env.RAILWAY_ENVIRONMENT_ID = "env-disposable";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-disposable:env-disposable";
+    delete process.env.LITT_INFRA_DEPLOY_ALLOW_PRODUCTION;
+
+    const result = resolveDeployConfig();
+    expect(result.ok).toBe(true);
+  });
 });
 
 describe("Deploy: runDeployFlow", () => {
@@ -96,6 +168,7 @@ describe("Deploy: runDeployFlow", () => {
     process.env.RAILWAY_API_TOKEN = "test-token";
     process.env.RAILWAY_SERVICE_ID = "svc-123";
     process.env.RAILWAY_ENVIRONMENT_ID = "env-123";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-123:env-123";
     process.env.DEPLOY_PRODUCTION_URL = "https://example.litlabs.net";
 
     const fetchFn = vi.fn()
@@ -127,6 +200,7 @@ describe("Deploy: runDeployFlow", () => {
     process.env.RAILWAY_API_TOKEN = "test-token";
     process.env.RAILWAY_SERVICE_ID = "svc-123";
     process.env.RAILWAY_ENVIRONMENT_ID = "env-123";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-123:env-123";
 
     const fetchFn = vi.fn()
       .mockResolvedValueOnce({
@@ -151,6 +225,7 @@ describe("Deploy: runDeployFlow", () => {
     process.env.RAILWAY_API_TOKEN = "supersecret-token-xyz";
     process.env.RAILWAY_SERVICE_ID = "svc-123";
     process.env.RAILWAY_ENVIRONMENT_ID = "env-123";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-123:env-123";
 
     const fetchFn = vi.fn().mockResolvedValueOnce({
       ok: false,
@@ -169,6 +244,7 @@ describe("Deploy: runDeployFlow", () => {
     process.env.RAILWAY_API_TOKEN = "test-token";
     process.env.RAILWAY_SERVICE_ID = "svc-123";
     process.env.RAILWAY_ENVIRONMENT_ID = "env-123";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-123:env-123";
 
     const fetchFn = vi.fn()
       .mockResolvedValueOnce({
@@ -192,6 +268,7 @@ describe("Deploy: runDeployFlow", () => {
     process.env.RAILWAY_API_TOKEN = "test-token";
     process.env.RAILWAY_SERVICE_ID = "svc-123";
     process.env.RAILWAY_ENVIRONMENT_ID = "env-123";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-123:env-123";
 
     const controller = new AbortController();
     controller.abort("stop");
@@ -208,6 +285,7 @@ describe("Deploy: runDeployFlow", () => {
     process.env.RAILWAY_API_TOKEN = "test-token";
     process.env.RAILWAY_SERVICE_ID = "svc-123";
     process.env.RAILWAY_ENVIRONMENT_ID = "env-123";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-123:env-123";
 
     const fetchFn = vi.fn()
       .mockResolvedValueOnce({
