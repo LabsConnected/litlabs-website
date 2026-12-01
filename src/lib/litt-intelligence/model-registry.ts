@@ -196,6 +196,56 @@ function seedRecords(): Map<string, ModelRecord> {
       healthState: "unknown",
     },
     {
+      provider: "gemini",
+      canonicalId: "gemini-flash-lite",
+      // Alias, not a versioned slug: self-heals as Google rotates the
+      // lite tier — the production-safe rung when the pinned 2.5 models
+      // are ineligible (2026-12-01 prod probe: gemini-2.5-flash/pro/
+      // flash-lite all return 404 "no longer available to new users"
+      // on the production key while gemini-flash-lite-latest serves
+      // tool calls).
+      providerModelId: "gemini-flash-lite-latest",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        // PROVISIONAL promotion (same doctrine as the openrouter :free
+        // writers): direct probe 2026-12-01 on the production key —
+        // app-shaped request (systemInstruction + tools + AUTO +
+        // generationConfig) returned a correct files_write function
+        // call in ~1.1s. reliableFileWriting stays provisional until a
+        // real build run proves file writes; recorded failures demote
+        // via health state as usual.
+        reliableFileWriting: true,
+        vision: false,
+        contextWindow: 1_048_576,
+      },
+      priority: 22,
+      healthState: "unknown",
+    },
+    {
+      provider: "gemini",
+      canonicalId: "gemini-3.5-flash-lite",
+      providerModelId: "gemini-3.5-flash-lite",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        // PROVISIONAL promotion: same 2026-12-01 production-key probe —
+        // correct files_write tool call, fastest of the lite candidates
+        // (~0.56s). Version-pinned alternative to the self-healing
+        // gemini-flash-lite alias; promotion to proven writer requires
+        // a real build run, demotion on recorded failures.
+        reliableFileWriting: true,
+        vision: false,
+        contextWindow: 1_048_576,
+      },
+      priority: 23,
+      healthState: "unknown",
+    },
+    {
       // P1: Managed OpenAI — platform credential (OPENAI_API_KEY).
       // Used as LAST-resort fallback for entitled users when free
       // providers fail. gpt-4o is the proven tool-calling model used
