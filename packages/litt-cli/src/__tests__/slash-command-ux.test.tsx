@@ -398,7 +398,7 @@ describe("slash-command UX: Welcome stays visible while typing", () => {
 });
 
 describe("CLI-PC welcome header", () => {
-  it("renders Builder:8k in the framed local header without a source suffix", () => {
+  it("renders Builder:8k in the framed local header without a source suffix", async () => {
     const { stdout, text } = makeFakeStdout();
     const instance = render(
       <Header
@@ -419,6 +419,10 @@ describe("CLI-PC welcome header", () => {
       { stdout: stdout as unknown as NodeJS.WriteStream, exitOnCtrlC: false, patchConsole: false },
     );
     try {
+      await expect.poll(
+        () => stripAnsi(text()).includes("Litt Builder:8k · Ollama · local"),
+        { timeout: 10_000, interval: 40 },
+      ).toBe(true);
       const frame = stripAnsi(text());
       expect(frame).toContain("Litt Builder:8k · Ollama · local");
       expect(frame).not.toContain("[account]");
