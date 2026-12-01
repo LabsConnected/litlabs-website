@@ -211,7 +211,7 @@ describe("railway hosting backend", () => {
 
     it("detects the conflict: non-production runtime + production override", () => {
       expect(
-        hostingTargetConflict({ ...STAGING, DEPLOY_PRODUCTION_URL: "https://www.litlabs.net" } as NodeJS.ProcessEnv),
+        hostingTargetConflict({ ...STAGING, DEPLOY_PRODUCTION_URL: "https://www.litlabs.net" } as unknown as NodeJS.ProcessEnv),
       ).toBe("production_url_in_nonproduction_runtime");
     });
 
@@ -220,7 +220,7 @@ describe("railway hosting backend", () => {
         hostingTargetConflict({
           ...STAGING,
           DEPLOY_PRODUCTION_URL: "https://litt-shell-production-xxxx.up.railway.app",
-        } as NodeJS.ProcessEnv),
+        } as unknown as NodeJS.ProcessEnv),
       ).toBe("production_url_in_nonproduction_runtime");
     });
 
@@ -229,18 +229,18 @@ describe("railway hosting backend", () => {
         hostingTargetConflict({
           RAILWAY_ENVIRONMENT: "production",
           DEPLOY_PRODUCTION_URL: "https://www.litlabs.net",
-        } as NodeJS.ProcessEnv),
+        } as unknown as NodeJS.ProcessEnv),
       ).toBeNull();
       expect(
-        hostingTargetConflict({ DEPLOY_PRODUCTION_URL: "https://www.litlabs.net" } as NodeJS.ProcessEnv),
+        hostingTargetConflict({ DEPLOY_PRODUCTION_URL: "https://www.litlabs.net" } as unknown as NodeJS.ProcessEnv),
       ).toBeNull();
-      expect(hostingTargetConflict({ ...STAGING } as NodeJS.ProcessEnv)).toBeNull();
+      expect(hostingTargetConflict({ ...STAGING } as unknown as NodeJS.ProcessEnv)).toBeNull();
     });
 
     it("a staging-context publish cannot target production via the override", async () => {
       const fetchImpl = domainsFetch("staging-service.up.railway.app");
       const backend = createRailwayHostingBackend(
-        { ...ENV, ...STAGING, DEPLOY_PRODUCTION_URL: "https://www.litlabs.net" } as NodeJS.ProcessEnv,
+        { ...ENV, ...STAGING, DEPLOY_PRODUCTION_URL: "https://www.litlabs.net" } as unknown as NodeJS.ProcessEnv,
         fetchImpl as unknown as typeof fetch,
       );
       const check = backend.isConfigured();
@@ -274,7 +274,7 @@ describe("railway hosting backend", () => {
     it("a staging runtime still publishes through the API path with its own credentials", async () => {
       const fetchImpl = domainsFetch("staging-service.up.railway.app");
       const backend = createRailwayHostingBackend(
-        { ...ENV, ...STAGING } as NodeJS.ProcessEnv,
+        { ...ENV, ...STAGING } as unknown as NodeJS.ProcessEnv,
         fetchImpl as unknown as typeof fetch,
       );
       expect(backend.isConfigured()).toEqual({ ok: true });
