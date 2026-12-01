@@ -2631,7 +2631,7 @@ async function verifyStaticSiteAssetReferences(
   // starter page's defects in its verdict.
   if (!attributeToRun) return [];
   try {
-    const { auditStaticSiteHtml, resolveRefAgainstDir } = await import("@/lib/site-enrich/audit");
+    const { auditStaticSiteHtml, extractImageRefs, resolveRefAgainstDir } = await import("@/lib/site-enrich/audit");
     const fileSet = new Set<string>();
     const htmlFiles: string[] = [];
     const cssFiles: string[] = [];
@@ -2660,10 +2660,29 @@ async function verifyStaticSiteAssetReferences(
     if (htmlFiles.length === 0) return [];
     const broken = new Set<string>();
     const placeholders = new Set<string>();
+    const coverageFindings = new Set<string>();
+    // Distinct raster photographs that resolve to real workspace files —
+    // the completion-time proxy for "successfully loaded" imagery. Deduped
+    // by resolved path so the same photo reused across sections counts
+    // once, and restricted to refs that exist on disk (broken refs are
+    // already gated separately; a missing file is not a photograph).
+    const distinctPhotos = new Set<string>();
+    let marketingPage = false;
     for (const file of htmlFiles) {
       const read = await transport.readFile(file).catch(() => null);
       if (!read?.content) continue;
       const audit = auditStaticSiteHtml(read.content, fileSet);
+      const fileDir = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+      for (const ref of extractImageRefs(read.content)) {
+        if (ref.kind !== "img" && !(ref.kind === "css" && ref.src)) continue;
+        const src = ref.src;
+        if (!src || /^(data:|blob:|about:|javascript:)/i.test(src)) continue;
+        if (/\.svg(?:[?#]|$)/i.test(src)) continue;
+        const resolved = resolveRefAgainstDir(src.split(/[?#]/)[0].replace(/^\.\//, "").replace(/^\//, ""), fileDir);
+        if (!fileSet.has(resolved) && !fileSet.has(`public/${resolved}`)) continue;
+        distinctPhotos.add(resolved);
+      }
+      if (!marketingPage && MARKETING_SECTION_RE.test(read.content)) marketingPage = true;
       // Judge each broken ref the way it will actually be served:
       // resolved against the referencing page's directory (the deploy
       // validator's semantics), so a nested page's "../assets/…"
@@ -2698,14 +2717,42 @@ async function verifyStaticSiteAssetReferences(
         broken.add(ref);
       }
     }
+    // Thin-coverage gate (golden acceptance visual_images_verified):
+    // a page carrying commercial section markers (hero, gallery,
+    // product, pricing, menu, team, testimonial, portfolio, showcase)
+    // must ship at least three DISTINCT raster photographs that resolve
+    // to real files — the same bar the acceptance journey enforces and
+    // the build prompts now state. The finding rides the dedicated
+    // coverageFindings channel — a verdict-level blocker, NOT the
+    // placeholder channel: a count deficiency cannot be repaired by
+    // fixing a ref, so blocking TEST's passability deadlocked the
+    // ordered stage sweep before deploy/verify evidence could file
+    // (staging golden runs 2026-11-30 settled failed on a verified,
+    // live publish). The scope is bounded to marketing-marked pages so
+    // text-only workspaces (docs, notes, app shells) are unaffected.
+    // Repair stays bounded: the quality loop's existing design-pass
+    // cap (MAX_DESIGN_PASSES) limits retries, and recovery uses the
+    // already-declared image paths — no new model calls.
+    if (marketingPage && distinctPhotos.size < 3) {
+      coverageFindings.add(
+        `(thin image coverage: ${distinctPhotos.size} distinct photo(s), >=3 required for a visual marketing page)`,
+      );
+    }
     if (qualitySession) {
-      noteStaticVisualAudit(qualitySession, [...placeholders], [...broken]);
+      noteStaticVisualAudit(qualitySession, [...placeholders], [...broken], [...coverageFindings]);
     }
     return [...broken];
   } catch {
     return [];
   }
 }
+
+/** Commercial-section markers that scope the thin-image-coverage gate
+ *  to visual marketing pages. Deliberately excludes generic terms like
+ *  "contact"/"about" so documentation and app-shell workspaces stay
+ *  out of scope. */
+const MARKETING_SECTION_RE =
+  /hero|gallery|product|pricing|menu|team|testimonial|portfolio|showcase/i;
 
 /**
  * P0 R4: record one model transition on the run — appended to the

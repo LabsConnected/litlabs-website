@@ -84,6 +84,45 @@ describe("settleRunOutcome — P0 R3 referenced-asset existence", () => {
   });
 });
 
+describe("collectFailureContributors — bounced calls are not failures", () => {
+  it("a recovered validation bounce never becomes a failure contributor or the primary reason", () => {
+    // Staging golden runs 2026-11-30: a files.write schema bounce the
+    // model corrected on its next step surfaced as contributors[0]
+    // and became the run's reported error — masking a verified live
+    // publish. Bounced calls never executed; they are steering
+    // feedback, not failed operations.
+    const s = settleRunOutcome({
+      cancelled: false,
+      toolCalls: [
+        { toolId: "files.write", success: false, summary: "Missing required field: content", mutating: false, bounced: true },
+        { toolId: "files.write", success: true, summary: "index.html written", mutating: true },
+        { toolId: "project.deploy", success: true, summary: "deployed", mutating: true },
+      ],
+      qualityVerdictOk: null,
+      workspaceChange: { status: "changed" as const },
+      deploymentRequired: true,
+      deploymentVerified: true,
+    });
+    expect(s.outcome).toBe("completed");
+    expect(s.failureContributors.filter((c) => c.kind === "tool_failure")).toHaveLength(0);
+    expect(primaryFailureReason({ failureContributors: s.failureContributors })).toBeNull();
+  });
+
+  it("a real executed failure still contributes alongside bounced calls", () => {
+    const s = settleRunOutcome({
+      cancelled: false,
+      toolCalls: [
+        { toolId: "files.write", success: false, summary: "Missing required field: content", mutating: false, bounced: true },
+        { toolId: "preview.inspect", success: false, summary: "browser.start_session failed", mutating: false },
+      ],
+      qualityVerdictOk: null,
+    });
+    expect(s.failureContributors).toEqual([
+      expect.objectContaining({ kind: "tool_failure", toolId: "preview.inspect" }),
+    ]);
+  });
+});
+
 describe("settleRunOutcome — milestone-aware settlement (coordination fix)", () => {
   // The same landed build as the R3 block: mutation succeeded, the
   // workspace verifiably changed, the quality gate passed/absent.

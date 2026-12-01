@@ -1069,3 +1069,84 @@ describe("StudioTranscript — failed-run work log truthfulness (ACC-03 item 5)"
     expect(screen.getByText(/could not verify whether files changed/)).toBeTruthy();
   });
 });
+
+// ── Conversational lifecycle repair (2026-11-29): defense in depth ──
+// The completion card presents landed work only, and Continue is a
+// recovery action for failed/paused/incomplete runs — never a fixture
+// of a cleanly completed turn. These tests pin the transcript-side
+// guard independently of the composer's own gating.
+describe("StudioTranscript — completion card lifecycle guard (2026-11-29)", () => {
+  const changeBearingCompletion = {
+    changes: { added: 1, modified: 0, deleted: 0, renamed: 0 },
+    previewUpdated: false,
+    repaired: false,
+  };
+
+  it("does NOT render the card for a zero-change completion (plain chat turn)", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "It is 72°F and sunny.", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={{
+          changes: { added: 0, modified: 0, deleted: 0, renamed: 0 },
+          previewUpdated: false,
+          repaired: false,
+        }}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("studio-completion")).toBeNull();
+  });
+
+  it("renders the card for a change-bearing completion but offers NO Continue on a completed run", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Finished the build.", status: "completed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("studio-completion")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Keep" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("offers Continue when the run's terminal state is failed", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "The build failed at the preview step.", status: "failed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("studio-completion")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  it("offers Continue when the run is paused at an approval gate", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Waiting for your approval.", status: "awaiting_approval", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+});

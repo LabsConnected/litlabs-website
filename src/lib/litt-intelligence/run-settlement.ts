@@ -75,6 +75,16 @@ export interface RunSettlementToolCall {
   success: boolean;
   summary: string;
   mutating: boolean;
+  /**
+   * True when the call was refused BEFORE execution (schema validation
+   * bounce, unknown tool) — steering feedback to the model, not a failed
+   * operation. Bounced calls never ran, so they are not failure
+   * contributors: counting them made a recovered validation rejection
+   * the run's reported primary error (staging golden runs 2026-11-30 —
+   * "files.write: Missing required field: content" masked a verified
+   * live publish).
+   */
+  bounced?: boolean;
 }
 
 export interface RunSettlementInput {
@@ -127,6 +137,11 @@ export function collectFailureContributors(
   const contributors: RunFailureContributor[] = [];
   for (const call of input.toolCalls) {
     if (call.success) continue;
+    // A bounced call never executed — it is correction feedback the
+    // model already received, not a failure of the work. Excluded so a
+    // recovered rejection cannot outrank the run's real failure (or
+    // become the reported reason on a run that otherwise succeeded).
+    if (call.bounced === true) continue;
     if (contributors.filter((c) => c.kind === "tool_failure").length >= MAX_TOOL_FAILURE_CONTRIBUTORS) break;
     contributors.push({
       kind: "tool_failure",

@@ -1521,3 +1521,197 @@ describe("reconciled terminal state ends the execution run (ACC-05)", () => {
     expect(useExecutionStore.getState().phase).toBe("done");
   });
 });
+
+// ── Conversational lifecycle repair (2026-11-29): the done event's
+// turnKind must reach the composer through SendResult, on the plain
+// accepted exit AND on the pending-approval exit (the approval branch
+// stays first in the composer either way).
+describe("send() turnKind contract (2026-11-29)", () => {
+  const CONVERSATION: Conversation = {
+    id: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    title: "Test",
+    activeAgentSlug: "litt",
+    activeAgentMode: "standard",
+    agentInstanceId: null,
+    revision: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    archivedAt: null,
+  };
+
+  const makeMsg = (overrides: Partial<ConversationMessage>): ConversationMessage => ({
+    id: "msg-x",
+    conversationId: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    role: "assistant",
+    agentSlug: "litt",
+    agentMode: "standard",
+    agentInstanceId: null,
+    content: "",
+    status: "completed",
+    parentMessageId: null,
+    regenerationOfMessageId: null,
+    clientRequestId: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  });
+
+  let doneTurnKind: string | undefined;
+  let includeApprovalEvent: boolean;
+
+  const jsonResponse = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  beforeEach(() => {
+    doneTurnKind = "tool_answer";
+    includeApprovalEvent = false;
+    useConversationStore.getState().resetForProject();
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "POST" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        const clientRequestId = (JSON.parse(String(init?.body)) as { clientRequestId: string }).clientRequestId;
+        const events: Record<string, unknown>[] = [
+          { type: "text", text: "It is 72°F and sunny in Grand Haven." },
+        ];
+        if (includeApprovalEvent) {
+          events.push({
+            type: "pending_approval",
+            toolId: "files.write",
+            reason: "Mutation requires approval in ACT mode",
+            pausedRunId: "paused-kind-1",
+          });
+        }
+        events.push({
+          type: "done",
+          userMessage: makeMsg({ id: "user-1", role: "user", clientRequestId, content: "explain how tides work" }),
+          assistantMessage: makeMsg({
+            id: "asst-1",
+            role: "assistant",
+            parentMessageId: "user-1",
+            status: includeApprovalEvent ? "awaiting_approval" : "completed",
+            content: "It is 72°F and sunny in Grand Haven.",
+          }),
+          revision: 2,
+          turnKind: doneTurnKind,
+        });
+        const body = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") + "data: [DONE]\n\n";
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+        });
+      }
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    useConversationStore.getState().resetForProject();
+  });
+
+  async function renderAndSend(text: string): Promise<SendResult | undefined> {
+    const { result } = renderHook(() => useCanonicalConversation({ serverProjectId: "proj-1" }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    act(() => {
+      const st = useConversationStore.getState();
+      st.setConversations([CONVERSATION]);
+      st.selectConversation("conv-1");
+    });
+    let sendResult: SendResult | undefined;
+    await act(async () => {
+      sendResult = await result.current.send(text);
+    });
+    return sendResult;
+  }
+
+  it("carries turnKind from the done event onto the accepted SendResult", async () => {
+    doneTurnKind = "tool_answer";
+    const sendResult = await renderAndSend("explain how tides work");
+    expect(sendResult?.accepted).toBe(true);
+    expect(sendResult?.turnKind).toBe("tool_answer");
+  });
+
+  it("carries turnKind on the pending-approval exit too — approval state is not lost", async () => {
+    doneTurnKind = "build";
+    includeApprovalEvent = true;
+    const sendResult = await renderAndSend("explain how tides work");
+    expect(sendResult?.accepted).toBe(true);
+    expect(sendResult?.pendingApproval?.toolId).toBe("files.write");
+    expect(sendResult?.turnKind).toBe("build");
+  });
+});
+
+// ── Conversational lifecycle repair (2026-11-29): EVERY short-circuited
+// deterministic intent suppresses the completion card, not only
+// generate_music. An "open the terminal" turn is not an agent run and
+// must never land a "Done · No files changed" card.
+describe("send() short-circuited intents suppress completion (2026-11-29)", () => {
+  const CONVERSATION: Conversation = {
+    id: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    title: "Test",
+    activeAgentSlug: "litt",
+    activeAgentMode: "standard",
+    agentInstanceId: null,
+    revision: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    archivedAt: null,
+  };
+
+  const jsonResponse = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  beforeEach(() => {
+    useConversationStore.getState().resetForProject();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    useConversationStore.getState().resetForProject();
+  });
+
+  it("suppresses completion for a non-music intent (open_terminal)", async () => {
+    const onRouteToolAction = vi.fn();
+    const { result } = renderHook(() =>
+      useCanonicalConversation({ serverProjectId: "proj-1", onRouteToolAction }),
+    );
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    act(() => {
+      const st = useConversationStore.getState();
+      st.setConversations([CONVERSATION]);
+      st.selectConversation("conv-1");
+    });
+
+    let sendResult: SendResult | undefined;
+    await act(async () => {
+      sendResult = await result.current.send("open the terminal");
+    });
+
+    expect(sendResult?.accepted).toBe(true);
+    expect(sendResult?.suppressCompletion).toBe(true);
+  });
+});

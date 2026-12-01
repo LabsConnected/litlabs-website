@@ -781,6 +781,24 @@ export default function StudioTranscript({
     ? completion.changes.added + completion.changes.modified + completion.changes.deleted + completion.changes.renamed
     : 0;
 
+  // Conversational lifecycle repair (2026-11-29), defense in depth: the
+  // completion card presents landed work only. Even if a caller sets a
+  // completion with no landed changes, no preview update, and no repair,
+  // the card must not render — a "Done · No files changed" card on a
+  // plain chat turn is the approval-fatigue defect this repair removes.
+  // Execution state is the authority, here as at the composer.
+  const completionIsChangeBearing = Boolean(
+    completion && (completedMutationCount > 0 || completion.previewUpdated || completion.repaired),
+  );
+  // Continue is a recovery action: it belongs to runs whose real terminal
+  // state is failed, paused at an approval gate, or still in flight —
+  // never to a cleanly completed turn.
+  const lastAssistantStatus = [...messages].reverse().find((m) => m.role === "assistant")?.status;
+  const runNeedsContinue =
+    lastAssistantStatus === "failed" ||
+    lastAssistantStatus === "awaiting_approval" ||
+    lastAssistantStatus === "streaming";
+
   return (
     <div
       ref={scrollRef}
@@ -1116,7 +1134,7 @@ export default function StudioTranscript({
             </div>
           </div>
         )}
-        {completion && !busy && (
+        {completion && completionIsChangeBearing && !busy && (
           <div
             className="mx-auto w-full max-w-[88%] rounded-xl border px-3 py-2.5"
             style={{ borderColor: "rgba(114,242,56,0.22)", backgroundColor: "rgba(114,242,56,0.05)" }}
@@ -1163,7 +1181,9 @@ export default function StudioTranscript({
                   Open Preview
                 </button>
               )}
-              <button type="button" onClick={onContinueCompletion} className="rounded-md px-2 py-1 text-[10px] font-bold" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}>Continue</button>
+              {runNeedsContinue && (
+                <button type="button" onClick={onContinueCompletion} className="rounded-md px-2 py-1 text-[10px] font-bold" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}>Continue</button>
+              )}
             </div>
           </div>
         )}
