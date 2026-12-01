@@ -84,6 +84,80 @@ const MAX_IMAGES_PER_RUN = 8;
 // assets but do not count toward the floor.
 const MIN_REAL_PHOTOS = 3;
 const MIN_REAL_PHOTO_BYTES = 8000;
+
+const POLLINATIONS_IMAGE_HOST = "image.pollinations.ai";
+// Pollinations meters free-tier generations per egress IP (~1 per 45s —
+// observed 2026-11-10 and again 2026-12-01). The floor buys owed photos
+// in concurrent batches, so unserialized resolves all hit the prompt URL
+// in the same instant and all but one eat HTTP 402 even with the
+// probe→download double-bill removed: the 2026-12-01T02-16-58 golden run
+// shipped 2/3 photos on exactly this collision. Serialize pollinations
+// downloads process-wide and space request starts past the observed
+// window; every other provider keeps its own lane inside the same
+// resolve call. The floor's own 200s budget still bounds the wait —
+// three spaced requests fit (~0s/50s/100s plus download time).
+const POLLINATIONS_MIN_INTERVAL_MS = 50_000;
+let pollinationsMinIntervalMs = POLLINATIONS_MIN_INTERVAL_MS;
+let pollinationsDownloadTail: Promise<void> = Promise.resolve();
+let lastPollinationsRequestAt = 0;
+
+/** Test hook: reset the process-wide pollinations download gate and
+ *  override the spacing (0 in tests — mocked downloads must not wait
+ *  out the real 45s+ provider window). */
+export function __resetPollinationsDownloadGateForTests(intervalMs = 0): void {
+  pollinationsDownloadTail = Promise.resolve();
+  lastPollinationsRequestAt = 0;
+  pollinationsMinIntervalMs = intervalMs;
+}
+
+function sleepUnlessAbortedLocal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** Run `fn` (the billed pollinations GET) only after every earlier
+ *  pollinations download in this process finished AND the minimum
+ *  spacing since the last request start has elapsed. Other providers
+ *  never queue here. */
+async function withPollinationsDownloadSlot<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const prior = pollinationsDownloadTail;
+  let release!: () => void;
+  pollinationsDownloadTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prior;
+  try {
+    const waitMs = lastPollinationsRequestAt + pollinationsMinIntervalMs - Date.now();
+    if (waitMs > 0) await sleepUnlessAbortedLocal(waitMs, signal);
+    if (signal?.aborted) throw new Error("enrichment aborted while queued for pollinations");
+    lastPollinationsRequestAt = Date.now();
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+/** Test-only handle on the gate (see __resetPollinationsDownloadGateForTests). */
+export const __withPollinationsDownloadSlotForTests = withPollinationsDownloadSlot;
+
+function isPollinationsImageUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname === POLLINATIONS_IMAGE_HOST;
+  } catch {
+    return false;
+  }
+}
 const BG_SLOT_RE = /<(\w+)([^>]*)\bdata-litt-bg\s*=\s*["']([^"']*)["']([^>]*)>/gi;
 const SRC_ATTR_RE = /(\bsrc\s*=\s*["'])([^"']*)(["'])/i;
 const STYLE_ATTR_RE = /\bstyle\s*=\s*["']([^"']*)["']/i;
@@ -745,7 +819,10 @@ export async function enrichStaticSiteVisuals(
         }
         let saved: InsertAssetResult | null = null;
         try {
-          saved = await insertAssetFromUrl(resolved.url, { nameHint, signal }, transport);
+          const download = () => insertAssetFromUrl(resolved.url, { nameHint, signal }, transport);
+          saved = isPollinationsImageUrl(resolved.url)
+            ? await withPollinationsDownloadSlot(download, signal)
+            : await download();
         } catch {
           saved = null;
         }
@@ -754,6 +831,13 @@ export async function enrichStaticSiteVisuals(
           return { resolved, saved, sitePath: saved.sitePath, hash: await contentHash(saved.sitePath) };
         }
         excluded.add(resolved.provider);
+        // The resolve-stage attempt already recorded "resolved" (probe or
+        // selection succeeded) — record the download-stage failure too so
+        // providersFailed names the lane that actually failed, not just
+        // the lanes that never resolved (pollinations skips its probe:
+        // its download IS the billed request, so a 402 there is the only
+        // failure signal the lane ever emits).
+        providerAttempts.push({ provider: resolved.provider, status: "failed" });
         seed += 1;
       }
       return null;
@@ -991,8 +1075,12 @@ export async function enrichStaticSiteVisuals(
         const refPlacement = placementFromTag(ref.raw, file, "rehost", phase3Snapshot, ref.index);
         if (isExternal && !isPlaceholder) {
           // Rehost the hotlink into the project — persists in deploys.
-          const saved = await insertAssetFromUrl(src, { nameHint: "external-image" }, transport)
-            .catch(() => null);
+          const rehostDownload = () =>
+            insertAssetFromUrl(src, { nameHint: "external-image" }, transport);
+          const saved = await (isPollinationsImageUrl(src)
+            ? withPollinationsDownloadSlot(rehostDownload, overallSignal)
+            : rehostDownload()
+          ).catch(() => null);
           if (saved?.success && saved.sitePath) {
             // Register the rehosted bytes as a project asset too — a
             // rehost is a materialization like any other, and the Media

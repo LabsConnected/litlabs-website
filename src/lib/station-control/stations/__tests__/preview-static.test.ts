@@ -217,6 +217,75 @@ describe("preview station — static projects", () => {
     expect((res as { screenshot?: string }).screenshot).toBe("data:image/png;base64,AAA");
   });
 
+  it("preview.inspect falls back to server-side text extraction when no browser session can start", async () => {
+    staticProject();
+    // The staging failure mode: start_session succeeds by envelope but
+    // returns no session id (no BROWSERBASE_API_KEY configured).
+    mocks.handlers.set("browser.start_session", {
+      ok: true,
+      result: { ok: true },
+    });
+    const fetchSpy = vi.fn(async () =>
+      new Response(
+        "<html><body><h1>Coffee House</h1><script>bad()</script><p>Fresh roast daily</p></body></html>",
+        { status: 200, headers: { "content-type": "text/html" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      const res = await run("preview.inspect", {});
+      expect(res.success).toBe(true);
+      expect((res as { inspectionVia?: string }).inspectionVia).toBe("static-fetch");
+      const text = (res as { textContent?: string }).textContent ?? "";
+      expect(text).toContain("Coffee House");
+      expect(text).toContain("Fresh roast daily");
+      expect(text).not.toContain("bad()");
+      expect(callsFor("browser.navigate")).toHaveLength(0);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("preview.inspect surfaces the session failure honestly when static fetch also fails", async () => {
+    staticProject();
+    mocks.handlers.set("browser.start_session", {
+      ok: true,
+      result: { ok: true },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("network down");
+      }),
+    );
+    try {
+      const res = await run("preview.inspect", {});
+      expect(res.success).toBe(false);
+      expect((res as { error?: string }).error).toMatch(/session id/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("preview.inspect does not use the static fallback for dev-server previews", async () => {
+    mocks.getProject.mockResolvedValue(null);
+    mocks.handlers.set("browser.start_session", {
+      ok: true,
+      result: { ok: true },
+    });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      const res = await run("preview.inspect", {});
+      expect(res.success).toBe(false);
+      expect((res as { error?: string }).error).toMatch(/session id/);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("static project with no index.html fails honestly and never calls preview.start", async () => {
     mocks.getProject.mockResolvedValue({ id: "proj_1", framework: "static", workspaceId: "ws_static" });
     mocks.handlers.set("files.read", () => ({
