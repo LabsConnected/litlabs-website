@@ -714,6 +714,31 @@ function detectRepeatedCalls(
   return identical.length >= 3;
 }
 
+/**
+ * True when the same model batch also carries a mutating tool call
+ * (other than the read-only call being checked). A repeated read
+ * bundled with a write attempt is not a read loop — the write is the
+ * step's intent, and cancelling the run on the incidental re-read
+ * kills the mutation before it can land (observed live: a follow-up
+ * edit run was cancelled on files.read while apply_patch rode the
+ * same batch). The sibling write still faces its own gates —
+ * approval, validation bounce, write-recovery budget — so exempting
+ * the read cannot hide a real loop: a model that keeps re-reading
+ * WITHOUT attempting writes still trips the detector on a later
+ * batch.
+ */
+function batchHasMutatingSibling(
+  batch: ReadonlyArray<{ toolCallId: string; toolId: string }>,
+  currentToolCallId: string,
+  tools: ReadonlyArray<{ id: string; readOnly?: boolean }>,
+): boolean {
+  return batch.some((tc) => {
+    if (tc.toolCallId === currentToolCallId) return false;
+    const def = tools.find((t) => t.id === tc.toolId);
+    return def !== undefined && !def.readOnly;
+  });
+}
+
 // ─── Same-tool streak breaker (coordination fix) ──────────────────
 // detectRepeatedCalls keys on IDENTICAL inputs, so it misses the
 // varying-arguments loop: the same tool called again and again with
@@ -4907,7 +4932,7 @@ async function runAgentLoopV2Inner(
       // varying inputs and no file written is the same loop wearing
       // different arguments.
       const inputsHash = hashInputs(toolCall.inputs);
-      const identicalRepeat = toolDef.readOnly && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation);
+      const identicalRepeat = toolDef.readOnly && !batchHasMutatingSibling(llmResponse.toolCalls, toolCall.toolCallId, offerableTools) && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation);
       const sameToolStreak = identicalRepeat || toolDef.readOnly || cfg.buildCapabilityGuard
         ? 0
         : countSameToolNonWritingStreak(toolCallRecords, toolCall.toolId);
@@ -6722,7 +6747,7 @@ export async function executeDeferredToolCalls(
     // inputsHash was computed above, before the permission check.
     // The same-tool streak breaker shares the site and budget,
     // exactly as in the main loop (see there).
-    const identicalRepeat = toolDef.readOnly && detectRepeatedCalls(ctx.toolCallRecords, toolCall.toolId, inputsHash, state.hasInterveningMutation);
+    const identicalRepeat = toolDef.readOnly && !batchHasMutatingSibling(deferred, toolCall.toolCallId, ctx.availableTools) && detectRepeatedCalls(ctx.toolCallRecords, toolCall.toolId, inputsHash, state.hasInterveningMutation);
     const sameToolStreak = identicalRepeat || toolDef.readOnly || ctx.buildGuardActive
       ? 0
       : countSameToolNonWritingStreak(ctx.toolCallRecords, toolCall.toolId);
@@ -8395,7 +8420,7 @@ async function resumeAgentLoopV2Inner(
       // The same-tool streak breaker shares the site and budget,
       // exactly as in the initial loop (see there).
       const inputsHash = hashInputs(toolCall.inputs);
-      const identicalRepeat = toolDef.readOnly && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation);
+      const identicalRepeat = toolDef.readOnly && !batchHasMutatingSibling(llmResponse.toolCalls, toolCall.toolCallId, resumeOfferableTools) && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation);
       const sameToolStreak = identicalRepeat || toolDef.readOnly || cfg.buildCapabilityGuard
         ? 0
         : countSameToolNonWritingStreak(toolCallRecords, toolCall.toolId);
