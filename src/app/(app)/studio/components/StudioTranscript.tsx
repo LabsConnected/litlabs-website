@@ -173,21 +173,34 @@ function executionDetailsFor(message: ChatMessage): ExecutionDetailRecord[] {
 
 /* ── Live run progress shown inline in the streaming assistant bubble ── */
 
-/** Concise headline labels for the chat surface — no low-level noise. */
-function phaseHeadline(phase: ExecutionPhase): string {
+/**
+ * Concise headline labels for the chat surface — no low-level noise.
+ *
+ * Activity truth (2026-12-01): the headline names the activity the
+ * runtime is actually in (see activityPhaseForTool / mapPhase in the
+ * execution store). "Building" appears ONLY for the editing phase —
+ * real construction or modification. A question turn reads Thinking
+ * → Searching → Reading sources → Answering, never Building.
+ */
+export function phaseHeadline(phase: ExecutionPhase): string {
   switch (phase) {
-    case "planning": return "Understanding request";
-    case "researching": return "Researching";
+    case "planning": return "Thinking";
+    case "researching": return "Searching";
+    case "reading": return "Reading sources";
+    case "answering": return "Answering";
     case "inspecting": return "Looking at the project";
     case "creating": return "Creating";
     case "editing": return "Building";
     case "browsing": return "Browsing";
     case "running": return "Running commands";
-    case "testing": return "Checking the build";
+    case "testing": return "Testing";
     case "verifying": return "Verifying";
-    case "deploying": return "Deploying";
+    case "deploying": return "Publishing";
     case "awaiting_approval": return "Waiting for your approval";
     case "awaiting_input": return "Waiting for your answer";
+    case "done": return "Completed";
+    case "failed": return "Failed";
+    case "cancelled": return "Cancelled";
     default: return "Working";
   }
 }
@@ -208,9 +221,10 @@ function eventDotColor(event: ExecutionEvent): string {
  * StreamingProgress — the concise, live progress block at the top of the
  * streaming assistant bubble. Reads the existing execution store (the same
  * state that feeds the LiTT Live tab), so no new plumbing was needed.
- * Shows a headline ("Understanding request" → "Building" →
- * "Starting preview" → "Preview ready") plus the last few meaningful
- * steps, never low-level file reads or model-routing chatter.
+ * Shows a headline ("Thinking" → "Searching" → "Answering", or
+ * "Building" → "Starting preview" → "Preview ready" for build turns)
+ * plus the last few meaningful steps, never low-level file reads or
+ * model-routing chatter.
  */
 function StreamingProgress() {
   const phase = useExecutionStore((s) => s.phase);
