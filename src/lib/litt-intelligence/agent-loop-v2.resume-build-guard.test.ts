@@ -210,10 +210,10 @@ describe("P0 R2 — resumed build guard switches models instead of failing", () 
     // The old behavior stopped after ONE window (3 calls) with an
     // honest failure; the escape must try more than one model — and
     // the total must stay bounded well under maxSteps (40): the same
-    // 10-model chain the initial loop walks, 3 steps per window.
+    // 12-model chain the initial loop walks, 3 steps per window.
     const calls = vi.mocked(callLLMWithTools).mock.calls.length;
     expect(calls).toBeGreaterThan(3);
-    expect(calls).toBeLessThanOrEqual(30);
+    expect(calls).toBeLessThanOrEqual(36);
     // Every ruled-out window left its evidence event.
     const incompatible = result.events.filter((e) => e.type === "build_model_incompatible");
     expect(incompatible.length).toBeGreaterThanOrEqual(4);
