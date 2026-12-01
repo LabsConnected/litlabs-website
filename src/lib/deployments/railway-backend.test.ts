@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 
-import { createRailwayHostingBackend } from "./railway-backend";
+import { createRailwayHostingBackend, hostingTargetConflict } from "./railway-backend";
 
 /**
  * Railway infrastructure adapter — the detail behind LiTT Hosting.
@@ -192,6 +192,106 @@ describe("railway hosting backend", () => {
         expect(check.reason).not.toMatch(/RAILWAY_|railway|vercel/i);
       }
       await expect(backend.resolveBaseUrl()).rejects.toThrow("LiTT Hosting isn't set up");
+    });
+  });
+
+  describe("publishing target guard", () => {
+    // Regression coverage for the staging-targets-production class of
+    // failure: a deployed non-production runtime (RAILWAY_ENVIRONMENT
+    // is the platform-injected name of the environment actually running
+    // the code) carrying a DEPLOY_PRODUCTION_URL override must refuse
+    // to resolve publish targets from it — the override names a
+    // production target by declaration, whatever host it holds.
+    const STAGING = { RAILWAY_ENVIRONMENT: "staging" };
+    const NO_URLS = {
+      DEPLOY_PRODUCTION_URL: undefined,
+      RAILWAY_PUBLIC_DOMAIN: undefined,
+      NEXT_PUBLIC_SITE_URL: undefined,
+    };
+
+    it("detects the conflict: non-production runtime + production override", () => {
+      expect(
+        hostingTargetConflict({ ...STAGING, DEPLOY_PRODUCTION_URL: "https://www.litlabs.net" } as unknown as NodeJS.ProcessEnv),
+      ).toBe("production_url_in_nonproduction_runtime");
+    });
+
+    it("detects the conflict whatever host the override names", () => {
+      expect(
+        hostingTargetConflict({
+          ...STAGING,
+          DEPLOY_PRODUCTION_URL: "https://litt-shell-production-xxxx.up.railway.app",
+        } as unknown as NodeJS.ProcessEnv),
+      ).toBe("production_url_in_nonproduction_runtime");
+    });
+
+    it("no conflict for a production runtime, a local runtime, or no override", () => {
+      expect(
+        hostingTargetConflict({
+          RAILWAY_ENVIRONMENT: "production",
+          DEPLOY_PRODUCTION_URL: "https://www.litlabs.net",
+        } as unknown as NodeJS.ProcessEnv),
+      ).toBeNull();
+      expect(
+        hostingTargetConflict({ DEPLOY_PRODUCTION_URL: "https://www.litlabs.net" } as unknown as NodeJS.ProcessEnv),
+      ).toBeNull();
+      expect(hostingTargetConflict({ ...STAGING } as unknown as NodeJS.ProcessEnv)).toBeNull();
+    });
+
+    it("a staging-context publish cannot target production via the override", async () => {
+      const fetchImpl = domainsFetch("staging-service.up.railway.app");
+      const backend = createRailwayHostingBackend(
+        { ...ENV, ...STAGING, DEPLOY_PRODUCTION_URL: "https://www.litlabs.net" } as unknown as NodeJS.ProcessEnv,
+        fetchImpl as unknown as typeof fetch,
+      );
+      const check = backend.isConfigured();
+      expect(check.ok).toBe(false);
+      if (!check.ok) {
+        // The refusal reason stays user-safe: no env names, no provider.
+        expect(check.reason).toContain("LiTT Hosting");
+        expect(check.reason).not.toMatch(/RAILWAY_|railway|vercel/i);
+      }
+      await expect(backend.resolveBaseUrl()).rejects.toThrow("LiTT Hosting isn't set up");
+      // And it must fail BEFORE any infrastructure call — no domain
+      // lookup or creation against any target, production included.
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it("a staging runtime still publishes to its own staging target", async () => {
+      const backend = createRailwayHostingBackend(
+        {
+          ...NO_URLS,
+          ...STAGING,
+          RAILWAY_PUBLIC_DOMAIN: "litlabslitt-shell-staging.up.railway.app",
+        } as unknown as NodeJS.ProcessEnv,
+        vi.fn() as unknown as typeof fetch,
+      );
+      expect(backend.isConfigured()).toEqual({ ok: true });
+      await expect(backend.resolveBaseUrl()).resolves.toBe(
+        "https://litlabslitt-shell-staging.up.railway.app",
+      );
+    });
+
+    it("a staging runtime still publishes through the API path with its own credentials", async () => {
+      const fetchImpl = domainsFetch("staging-service.up.railway.app");
+      const backend = createRailwayHostingBackend(
+        { ...ENV, ...STAGING } as unknown as NodeJS.ProcessEnv,
+        fetchImpl as unknown as typeof fetch,
+      );
+      expect(backend.isConfigured()).toEqual({ ok: true });
+      await expect(backend.resolveBaseUrl()).resolves.toBe("https://staging-service.up.railway.app");
+    });
+
+    it("a production runtime keeps using the production override", async () => {
+      const backend = createRailwayHostingBackend(
+        {
+          ...NO_URLS,
+          RAILWAY_ENVIRONMENT: "production",
+          DEPLOY_PRODUCTION_URL: "https://www.litlabs.net",
+        } as unknown as NodeJS.ProcessEnv,
+        vi.fn() as unknown as typeof fetch,
+      );
+      expect(backend.isConfigured()).toEqual({ ok: true });
+      await expect(backend.resolveBaseUrl()).resolves.toBe("https://www.litlabs.net");
     });
   });
 });
