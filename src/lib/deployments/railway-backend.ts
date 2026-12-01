@@ -48,6 +48,11 @@
  */
 
 import type { HostingBackend, HostingConfigCheck } from "./litt-hosting";
+import {
+  resolveRailwayTokenType,
+  railwayAuthHeaders,
+  type RailwayTokenType,
+} from "@/lib/railway-client";
 
 const RAILWAY_GRAPHQL_URL = "https://backboard.railway.com/graphql/v2";
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -64,6 +69,13 @@ interface RailwayEnv {
   token?: string;
   serviceId?: string;
   environmentId?: string;
+  /** Resolved once in readEnv — never guessed at the call site. */
+  tokenType: RailwayTokenType;
+  /** Set when RAILWAY_TOKEN_TYPE is present but unrecognized — fail
+   *  closed before any network call, rather than guessing a header.
+   *  Not optional (no `?`) so `Required<RailwayEnv>` still allows
+   *  `undefined` here instead of forcing every caller to supply a string. */
+  tokenTypeError: string | undefined;
 }
 
 interface ServiceDomain {
@@ -72,10 +84,13 @@ interface ServiceDomain {
 }
 
 function readEnv(env: NodeJS.ProcessEnv): RailwayEnv {
+  const tokenTypeResolution = resolveRailwayTokenType(env);
   return {
     token: env.RAILWAY_API_TOKEN,
     serviceId: env.RAILWAY_SERVICE_ID,
     environmentId: env.RAILWAY_ENVIRONMENT_ID,
+    tokenType: tokenTypeResolution.ok ? tokenTypeResolution.tokenType : "account",
+    tokenTypeError: tokenTypeResolution.ok ? undefined : tokenTypeResolution.error,
   };
 }
 
@@ -127,6 +142,13 @@ function checkConfigured(
     return { ok: true };
   }
   if (!railway.token || !railway.serviceId || !railway.environmentId) {
+    return { ok: false, reason: UNCONFIGURED_REASON };
+  }
+  if (railway.tokenTypeError) {
+    // Internal detail only — never surfaced to the user (UNCONFIGURED_REASON
+    // names no env vars either), but logged so an operator can tell this
+    // apart from the ordinary "not set up yet" case.
+    console.error("[railway-backend] " + railway.tokenTypeError);
     return { ok: false, reason: UNCONFIGURED_REASON };
   }
   return { ok: true };
@@ -182,7 +204,7 @@ async function railwayGraphql<T>(
       method: "POST",
       signal: controller.signal,
       headers: {
-        Authorization: `Bearer ${railway.token}`,
+        ...railwayAuthHeaders(railway.token, railway.tokenType),
         "Content-Type": "application/json",
         "User-Agent":
           "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
