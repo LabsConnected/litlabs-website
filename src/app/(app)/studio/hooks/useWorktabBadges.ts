@@ -25,6 +25,8 @@ import { isOptimisticConversationId } from "../lib/optimistic-conversation";
 const LIVE_PHASES: ReadonlySet<ExecutionPhase> = new Set([
   "planning",
   "researching",
+  "reading",
+  "answering",
   "creating",
   "inspecting",
   "editing",
