@@ -754,6 +754,13 @@ export async function enrichStaticSiteVisuals(
           return { resolved, saved, sitePath: saved.sitePath, hash: await contentHash(saved.sitePath) };
         }
         excluded.add(resolved.provider);
+        // The resolve-stage attempt already recorded "resolved" (probe or
+        // selection succeeded) — record the download-stage failure too so
+        // providersFailed names the lane that actually failed, not just
+        // the lanes that never resolved (pollinations skips its probe:
+        // its download IS the billed request, so a 402 there is the only
+        // failure signal the lane ever emits).
+        providerAttempts.push({ provider: resolved.provider, status: "failed" });
         seed += 1;
       }
       return null;
