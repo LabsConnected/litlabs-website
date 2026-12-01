@@ -161,10 +161,13 @@ function seedRecords(): Map<string, ModelRecord> {
         // Per-model-quota escape rung (Nov 2026): flash-lite carries the
         // largest free-tier quota of the Gemini ladder (higher RPM/RPD than
         // both flash and pro) so a saturated flash no longer ends the whole
-        // Gemini lane. Promotion to reliableFileWriting is provisional —
-        // same doctrine as the OpenRouter writer candidates: a real build
-        // run is the proof and recorded failures demote via health state.
-        reliableFileWriting: true,
+        // Gemini lane. DEMOTED from reliableFileWriting 2026-12-01: the
+        // provisional promotion's own proof run failed — with flash and
+        // flash-latest quota-cooled, lite served a BUILD run's first step
+        // by calling project.deploy on an empty workspace (no files
+        // written, run settled on quality-gate failure). It remains
+        // chat/tool eligible; BUILD selection requires a proven writer.
+        reliableFileWriting: false,
         vision: false,
         contextWindow: 1_048_576,
       },
