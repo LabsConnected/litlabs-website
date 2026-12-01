@@ -12,12 +12,22 @@
 
 import "server-only";
 
+import {
+  resolveRailwayTokenType,
+  railwayAuthHeaders,
+  type RailwayTokenType,
+} from "@/lib/railway-client";
+
 /** The deployment provider. Railway only — no fallbacks, no assumptions. */
 export type DeployProvider = "railway";
 
 export interface DeployEnvironmentConfig {
   provider: DeployProvider;
   token: string;
+  /** Account token ("Authorization: Bearer") or project token
+   *  ("Project-Access-Token") — resolved once in resolveDeployConfig,
+   *  never guessed at the call site. See src/lib/railway-client.ts. */
+  tokenType: RailwayTokenType;
   /** Railway service ID. */
   projectId: string;
   /** Railway project ID (optional, for GraphQL context). */
@@ -145,11 +155,20 @@ export function resolveDeployConfig(
     };
   }
 
+  // Fail closed on an ambiguous/unrecognized token type rather than
+  // guessing which auth header to send — a project token sent as Bearer
+  // (or vice versa) fails Railway's own validation outright, not gracefully.
+  const tokenTypeResolution = resolveRailwayTokenType(env);
+  if (!tokenTypeResolution.ok) {
+    return { ok: false, error: tokenTypeResolution.error };
+  }
+
   return {
     ok: true,
     config: {
       provider: "railway",
       token: railwayToken,
+      tokenType: tokenTypeResolution.tokenType,
       projectId: railwayServiceId,
       railwayProjectId: env.RAILWAY_PROJECT_ID,
       environmentId: railwayEnvironmentId,
@@ -200,7 +219,7 @@ async function triggerRailwayDeployment(
   const resp = await fetchFn(RAILWAY_GRAPHQL_URL, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${config.token}`,
+      ...railwayAuthHeaders(config.token, config.tokenType),
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
@@ -258,7 +277,7 @@ async function pollRailwayDeployment(
     const resp = await fetchFn(RAILWAY_GRAPHQL_URL, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${config.token}`,
+        ...railwayAuthHeaders(config.token, config.tokenType),
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),

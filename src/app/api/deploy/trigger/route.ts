@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdmin } from "@/lib/roles";
 import { resolveDeployConfig } from "@/lib/litt-intelligence/deploy";
+import { railwayAuthHeaders } from "@/lib/railway-client";
 
 /**
  * POST /api/deploy/trigger
@@ -33,7 +34,7 @@ export async function POST(req: NextRequest) {
   if (!resolved.ok) {
     return NextResponse.json({ error: resolved.error }, { status: 503 });
   }
-  const { token, projectId: serviceId } = resolved.config;
+  const { token, tokenType, projectId: serviceId } = resolved.config;
 
   try {
     // Railway GraphQL API — trigger a redeployment of the service.
@@ -41,7 +42,7 @@ export async function POST(req: NextRequest) {
     const res = await fetch("https://backboard.railway.app/graphql/v1", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...railwayAuthHeaders(token, tokenType),
         "Content-Type": "application/json",
       },
       body: JSON.stringify({

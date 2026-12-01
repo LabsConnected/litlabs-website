@@ -139,6 +139,42 @@ describe("Deploy: resolveDeployConfig", () => {
     const result = resolveDeployConfig();
     expect(result.ok).toBe(true);
   });
+
+  it("defaults tokenType to 'account' when RAILWAY_TOKEN_TYPE is unset", () => {
+    process.env.RAILWAY_API_TOKEN = "railway-token";
+    process.env.RAILWAY_SERVICE_ID = "svc-disposable";
+    process.env.RAILWAY_ENVIRONMENT_ID = "env-disposable";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-disposable:env-disposable";
+    delete process.env.RAILWAY_TOKEN_TYPE;
+
+    const result = resolveDeployConfig();
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.config.tokenType).toBe("account");
+  });
+
+  it("resolves tokenType 'project' when explicitly configured", () => {
+    process.env.RAILWAY_API_TOKEN = "railway-token";
+    process.env.RAILWAY_SERVICE_ID = "svc-disposable";
+    process.env.RAILWAY_ENVIRONMENT_ID = "env-disposable";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-disposable:env-disposable";
+    process.env.RAILWAY_TOKEN_TYPE = "project";
+
+    const result = resolveDeployConfig();
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.config.tokenType).toBe("project");
+  });
+
+  it("fails closed on an unrecognized RAILWAY_TOKEN_TYPE rather than guessing an auth header", () => {
+    process.env.RAILWAY_API_TOKEN = "railway-token";
+    process.env.RAILWAY_SERVICE_ID = "svc-disposable";
+    process.env.RAILWAY_ENVIRONMENT_ID = "env-disposable";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-disposable:env-disposable";
+    process.env.RAILWAY_TOKEN_TYPE = "oauth";
+
+    const result = resolveDeployConfig();
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("RAILWAY_TOKEN_TYPE");
+  });
 });
 
 describe("Deploy: runDeployFlow", () => {
@@ -219,6 +255,34 @@ describe("Deploy: runDeployFlow", () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain("dep-2");
     expect(result.error).toContain("FAILED");
+  });
+
+  it("sends Project-Access-Token, never Authorization, when configured as a project token", async () => {
+    process.env.RAILWAY_API_TOKEN = "test-token";
+    process.env.RAILWAY_SERVICE_ID = "svc-123";
+    process.env.RAILWAY_ENVIRONMENT_ID = "env-123";
+    process.env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET = "svc-123:env-123";
+    process.env.RAILWAY_TOKEN_TYPE = "project";
+
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: { serviceInstanceDeployV2: "dep-4" } }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: { deployment: { id: "dep-4", status: "SUCCESS" } } }),
+      });
+
+    await runDeployFlow({ fetchFn, poll: { intervalMs: 10, maxAttempts: 2 } });
+
+    for (const call of fetchFn.mock.calls) {
+      const headers = call[1]?.headers as Record<string, string>;
+      expect(headers).toHaveProperty("Project-Access-Token", "test-token");
+      expect(headers).not.toHaveProperty("Authorization");
+    }
   });
 
   it("token never appears in returned errors", async () => {
