@@ -196,7 +196,7 @@ function HeroSection() {
                 "Plan created — 6 sections, 2 flows",
                 "Hero + story pages drafted",
                 "Preview generated",
-                "Checks passed — 14 / 14",
+                "Checks passed — 7 / 7",
               ].map((s, i) => (
                 <div
                   key={s}
@@ -212,7 +212,7 @@ function HeroSection() {
             </div>
             <div className="mt-4 grid grid-cols-3 gap-2 text-center">
               <div className="rounded-xl bg-purple-500/10 p-3">
-                <p className="text-xl font-black text-purple-300">14/14</p>
+                <p className="text-xl font-black text-purple-300">7/7</p>
                 <p className="text-[10px] text-zinc-400">CHECKS</p>
               </div>
               <div className="rounded-xl bg-[var(--hm-green)]/10 p-3">
