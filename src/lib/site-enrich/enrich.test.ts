@@ -8,7 +8,11 @@ vi.mock("@/lib/litt-intelligence/tool-handlers-v2", () => ({
 }));
 
 import { auditStaticSiteHtml } from "./audit";
-import { applyResponsiveFloor, enrichStaticSiteVisuals } from "./enrich";
+import {
+  __resetPollinationsDownloadGateForTests,
+  applyResponsiveFloor,
+  enrichStaticSiteVisuals,
+} from "./enrich";
 import { resolveSlotImage } from "./resolver";
 
 // Openverse is a JSON API, not an image URL — default it to an empty
@@ -92,6 +96,10 @@ beforeEach(() => {
   vi.restoreAllMocks();
   mockInsertAssetFromUrl.mockReset();
   delete process.env.PEXELS_API_KEY;
+  // The pollinations download gate is process-wide real-time state —
+  // mocked downloads must not queue behind the real 45s+ provider
+  // window, and timestamps must not leak between tests.
+  __resetPollinationsDownloadGateForTests(0);
 });
 
 describe("audit", () => {
@@ -1245,5 +1253,24 @@ describe("responsive floor — sibling-class flex and fixed image boxes", () => 
     const { html, repairs } = applyResponsiveFloor(page);
     expect(repairs).toContain("imgbox:.card img");
     expect(html).toContain(".card img{height:auto;max-width:100%}");
+  });
+});
+
+describe("pollinations download gate", () => {
+  it("serializes concurrent pollinations downloads and spaces request starts", async () => {
+    const { __withPollinationsDownloadSlotForTests: gate } = await import("./enrich");
+    __resetPollinationsDownloadGateForTests(30);
+    const starts: number[] = [];
+    const run = () =>
+      gate(async () => {
+        starts.push(Date.now());
+        await new Promise((r) => setTimeout(r, 5));
+        return "ok";
+      });
+    await Promise.all([run(), run(), run()]);
+    expect(starts).toHaveLength(3);
+    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(25);
+    expect(starts[2] - starts[1]).toBeGreaterThanOrEqual(25);
+    __resetPollinationsDownloadGateForTests(0);
   });
 });
