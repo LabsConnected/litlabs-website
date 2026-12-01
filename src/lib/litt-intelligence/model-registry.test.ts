@@ -126,6 +126,8 @@ describe("model registry — eligibility", () => {
       "openrouter-nemotron-3-ultra",
       "openrouter-gemma-4-31b",
       "gemini-2.5-pro",
+      "gemini-flash-lite",
+      "gemini-3.5-flash-lite",
     ]);
     expect(none).toBeNull();
   });
@@ -152,6 +154,8 @@ describe("model registry — eligibility", () => {
       "openrouter-nemotron-3-ultra",
       "openrouter-gemma-4-31b",
       "gemini-2.5-pro",
+      "gemini-flash-lite",
+      "gemini-3.5-flash-lite",
     ]);
     expect(none).toBeNull();
   });
@@ -238,6 +242,18 @@ describe("model registry — env override validation", () => {
     });
     expect(r.valid).toBe(false);
     expect(r.error).toContain("reliableFileWriting");
+  });
+
+  it("accepts the production-eligible lite models for the gemini slots", () => {
+    // 2026-12-01 prod probe: the 2.5 generation 404s on the production key
+    // ("no longer available to new users"); the lite tier serves tool calls.
+    for (const id of ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-lite"]) {
+      const r = validateEnvOverride("GEMINI_PRIMARY_MODEL", id, {
+        tools: true,
+        reliableFileWriting: true,
+      });
+      expect(r.valid, id).toBe(true);
+    }
   });
 });
 
