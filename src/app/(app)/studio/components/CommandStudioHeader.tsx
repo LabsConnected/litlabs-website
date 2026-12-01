@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useWallet } from "@/context/WalletContext";
 import StudioProjectPicker from "./StudioProjectPicker";
+import StudioLayoutSwitch from "./StudioLayoutSwitch";
 import {
   useStudioModelStore,
   type ProviderHealth,
@@ -435,14 +436,14 @@ export default function CommandStudioHeader({
 
       <div className="flex-1" />
 
-      {/* No layout switch in the header (Larry's Board demotion,
-          2026-11-22 / looks approval 2026-11-25): Regular is the
-          default layout and the Board is opt-in only, enabled from
-          Settings as "Enable advanced workspace" — never an equal
-          segmented switch on the home header. Board users switch
-          back from the Board Settings menu or the same Settings
-          toggle. The Amendment 8 header tablist that lived here was
-          removed with this demotion. */}
+      {/* Layout switch restored in the workspace header (Larry,
+          2026-11-26, reaffirmed 2026-12-01): the Regular/Board choice
+          is discoverable where the work happens, superseding the
+          2026-11-22 demotion that left it Settings-only. Regular
+          stays the default and Board stays opt-in; the switch writes
+          through useStudioLayoutMode, the same path as the Settings
+          toggle and the Board Settings menu. */}
+      <StudioLayoutSwitch />
 
       {/* Static View quick action — only when the runtime is actually verified. */}
       {mutationActionsAllowed && runtimeReady && (
