@@ -97,6 +97,27 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
     expect(screen.getByText("I'm ready to help.")).toBeTruthy();
   });
 
+  it("does not render internal reasoning stored on a legacy assistant message", () => {
+    const reasoningSentinel = "INTERNAL_REASONING_SENTINEL_7c91";
+    render(
+      <StudioTranscript
+        messages={[{
+          role: "assistant",
+          content: "Here is the user-facing answer.",
+          reasoning: reasoningSentinel,
+          createdAt: Date.now(),
+        }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Here is the user-facing answer.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /thought process/i })).toBeNull();
+    expect(screen.queryByText(reasoningSentinel)).toBeNull();
+  });
+
   it("renders no avatar/logo image on assistant rows — the LITT text label is the only identifier (Larry, 2026-11-20)", () => {
     const messages: ChatMessage[] = [
       { role: "user", content: "Hello", createdAt: Date.now() },

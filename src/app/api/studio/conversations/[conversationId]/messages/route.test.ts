@@ -984,6 +984,40 @@ describe("POST /api/studio/conversations/[conversationId]/messages — SSE strea
     expect(getActiveExecution("conv-123")).toBeNull();
   });
 
+  it("never exposes provider reasoning in V1 SSE bytes or the completed assistant message", async () => {
+    const reasoningSentinel = "INTERNAL_REASONING_SENTINEL_7c91";
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: false,
+      executionMode: "auto",
+    } as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+    vi.mocked(buildPrompt).mockReturnValueOnce({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: false, mode: "think" } } },
+    } as any);
+    vi.mocked(streamText).mockImplementation(async (_prompt, onChunk: any, _options: any, _onUsage: any, onReasoning: any) => {
+      onReasoning?.(reasoningSentinel);
+      onChunk("Here is the user-facing answer.");
+      return { provider: "groq", model: "m", latencyMs: 5, failover: [], finishReason: "stop" } as any;
+    });
+
+    const res = await POST(makeRequest({ message: "hello there" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    const { events, raw } = await readSSE(res);
+    const done = events.find((event) => event.type === "done");
+
+    expect(done.assistantMessage.content).toBe("Here is the user-facing answer.");
+    expect(done.assistantMessage.reasoning).toBeUndefined();
+    expect(raw).not.toContain(reasoningSentinel);
+  });
+
   it("fails the V1 run truthfully when streamText emits tool-call markup (P0-B boundary)", async () => {
     // Exact production shape: the text-only path streamed literal
     // <tool_call> markup into assistantText and persisted it as

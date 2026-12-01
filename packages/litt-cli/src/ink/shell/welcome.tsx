@@ -6,9 +6,9 @@
  * moment the user submits, this area becomes the transcript inside the
  * SAME reserved region — no reflow, no jumping.
  *
- * Minimal on purpose: the header identity bar already owns project,
- * branch, and lane state — the welcome doesn't repeat them. This is
- * the one place the larger mark is welcome; conversation uses ◈.
+ * The black framed panel is the CLI-PC standard. The five-word menu is
+ * intentionally discoverable without claiming that UX-only entries alter
+ * command semantics.
  */
 
 import React, { useEffect, useState } from "react";
@@ -28,7 +28,7 @@ export interface WelcomeProps {
   executionTarget?: "local" | "remote";
 }
 
-export function Welcome(_props: WelcomeProps = {}): React.ReactElement {
+export function Welcome(props: WelcomeProps = {}): React.ReactElement {
   const { stdout } = useStdout();
   const width = stdout?.columns ?? 80;
   const w = classifyWidth(width);
@@ -41,21 +41,43 @@ export function Welcome(_props: WelcomeProps = {}): React.ReactElement {
   }, [revealed]);
 
   return (
-    <Box flexDirection="column" paddingTop={2}>
-      <LiTTMark state="idle" showWordmark />
+    <Box
+      flexDirection="column"
+      borderStyle="single"
+      borderColor={COLORS.secondaryDim}
+      backgroundColor="#000000"
+      paddingX={2}
+      paddingY={1}
+      marginTop={1}
+    >
+      <Box justifyContent="space-between">
+        <LiTTMark state="idle" showWordmark />
+        <Text color={COLORS.brand}>▞ ▚</Text>
+      </Box>
+
+      <Box marginTop={1} gap={2}>
+        {(["MENU", "STATUS", "SYNC", "SERVICES", "HELP"] as const).map((word, index) => (
+          <Text key={word} color={index === 0 ? COLORS.brandBright : COLORS.secondary}>{word}</Text>
+        ))}
+      </Box>
 
       {revealed && (
         <>
+          {w !== "narrow" && (
+            <Box flexDirection="column" marginTop={1}>
+              <Text color={COLORS.secondary}>{props.project ?? "workspace"} / {props.branch ?? "unknown"}</Text>
+              <Text color={COLORS.secondaryDim}>
+                {(props.gitModified ?? 0) + (props.gitUntracked ?? 0)} changed · {props.executionTarget ?? "local"}
+              </Text>
+            </Box>
+          )}
           <Box marginTop={2}>
             <Text color={COLORS.textBright} bold>What do you want to build?</Text>
           </Box>
 
           {w !== "narrow" && (
             <Box flexDirection="column" marginTop={1}>
-              <Text dimColor>Try something concrete:</Text>
-              <Text color={COLORS.secondary}>{"  "}Review my changes</Text>
-              <Text color={COLORS.secondary}>{"  "}Find the authentication flow</Text>
-              <Text color={COLORS.secondary}>{"  "}Run the build and investigate failures</Text>
+              <Text color={COLORS.secondaryDim}>Type / for commands · @ for context</Text>
             </Box>
           )}
         </>
