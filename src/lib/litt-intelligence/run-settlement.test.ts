@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { primaryFailureReason } from "./run-settlement";
+import { primaryFailureReason, settleRunOutcome } from "./run-settlement";
 
 /**
  * ACC-05 item 1 — a failed run must carry its real reason to the work
@@ -34,6 +34,156 @@ describe("primaryFailureReason (ACC-05)", () => {
     expect(primaryFailureReason(null)).toBeNull();
     expect(primaryFailureReason(undefined)).toBeNull();
   });
+
+describe("settleRunOutcome — P0 R3 referenced-asset existence", () => {
+  // A run whose deliverable verifiably landed: a successful mutating
+  // tool call and a verified workspace change.
+  const landed = {
+    cancelled: false,
+    toolCalls: [{ toolId: "files.write", success: true, summary: "index.html written", mutating: true }],
+    qualityVerdictOk: null,
+    workspaceChange: { status: "changed" as const },
+  };
+
+  it("settles completed when no referenced asset is missing", () => {
+    expect(settleRunOutcome({ ...landed }).outcome).toBe("completed");
+    expect(settleRunOutcome({ ...landed, missingAssetRefs: [] }).outcome).toBe("completed");
+  });
+
+  it("cannot settle as success while a referenced local asset is missing", () => {
+    const s = settleRunOutcome({ ...landed, missingAssetRefs: ["fonts/main.woff2"] });
+    expect(s.outcome).toBe("failed");
+    expect(s.completedWithWarning).toBeUndefined();
+    expect(s.failureContributors).toContainEqual(
+      expect.objectContaining({ kind: "missing_assets" }),
+    );
+    // …and the missing file is the primary reason the transcript reports.
+    expect(primaryFailureReason({ failureContributors: s.failureContributors })).toContain(
+      "fonts/main.woff2",
+    );
+  });
+
+  it("missing assets defeat even the completed-with-warning upgrade", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      modelFailed: "NO_BUILD_CAPABLE_MODEL",
+      missingAssetRefs: ["assets/images/hero.jpg"],
+    });
+    expect(s.outcome).toBe("failed");
+    expect(s.completedWithWarning).toBeUndefined();
+  });
+
+  it("cancellation still wins, with the missing assets recorded as a contributor", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      cancelled: true,
+      missingAssetRefs: ["assets/images/hero.jpg"],
+    });
+    expect(s.outcome).toBe("cancelled");
+    expect(s.failureContributors.some((c) => c.kind === "missing_assets")).toBe(true);
+  });
+});
+
+describe("collectFailureContributors — bounced calls are not failures", () => {
+  it("a recovered validation bounce never becomes a failure contributor or the primary reason", () => {
+    // Staging golden runs 2026-11-30: a files.write schema bounce the
+    // model corrected on its next step surfaced as contributors[0]
+    // and became the run's reported error — masking a verified live
+    // publish. Bounced calls never executed; they are steering
+    // feedback, not failed operations.
+    const s = settleRunOutcome({
+      cancelled: false,
+      toolCalls: [
+        { toolId: "files.write", success: false, summary: "Missing required field: content", mutating: false, bounced: true },
+        { toolId: "files.write", success: true, summary: "index.html written", mutating: true },
+        { toolId: "project.deploy", success: true, summary: "deployed", mutating: true },
+      ],
+      qualityVerdictOk: null,
+      workspaceChange: { status: "changed" as const },
+      deploymentRequired: true,
+      deploymentVerified: true,
+    });
+    expect(s.outcome).toBe("completed");
+    expect(s.failureContributors.filter((c) => c.kind === "tool_failure")).toHaveLength(0);
+    expect(primaryFailureReason({ failureContributors: s.failureContributors })).toBeNull();
+  });
+
+  it("a real executed failure still contributes alongside bounced calls", () => {
+    const s = settleRunOutcome({
+      cancelled: false,
+      toolCalls: [
+        { toolId: "files.write", success: false, summary: "Missing required field: content", mutating: false, bounced: true },
+        { toolId: "preview.inspect", success: false, summary: "browser.start_session failed", mutating: false },
+      ],
+      qualityVerdictOk: null,
+    });
+    expect(s.failureContributors).toEqual([
+      expect.objectContaining({ kind: "tool_failure", toolId: "preview.inspect" }),
+    ]);
+  });
+});
+
+describe("settleRunOutcome — milestone-aware settlement (coordination fix)", () => {
+  // The same landed build as the R3 block: mutation succeeded, the
+  // workspace verifiably changed, the quality gate passed/absent.
+  const landed = {
+    cancelled: false,
+    toolCalls: [{ toolId: "files.write", success: true, summary: "index.html written", mutating: true }],
+    qualityVerdictOk: null,
+    workspaceChange: { status: "changed" as const },
+  };
+
+  it("a build-scope run that was never asked to publish settles completed without any deployment", () => {
+    // ACC-10: builds do not deploy unasked — and are not failed for
+    // not deploying. No deployment fields at all (the pre-fix shape)
+    // and an explicit not-required both settle on the build evidence.
+    expect(settleRunOutcome({ ...landed }).outcome).toBe("completed");
+    const s = settleRunOutcome({ ...landed, deploymentRequired: false, deploymentVerified: false });
+    expect(s.outcome).toBe("completed");
+    expect(s.failureContributors.some((c) => c.kind === "deployment_missing")).toBe(false);
+  });
+
+  it("a publish-implied run without verified deployment evidence cannot settle as success", () => {
+    const s = settleRunOutcome({ ...landed, deploymentRequired: true, deploymentVerified: false });
+    expect(s.outcome).toBe("failed");
+    expect(s.completedWithWarning).toBeUndefined();
+    expect(s.failureContributors).toContainEqual(
+      expect.objectContaining({ kind: "deployment_missing" }),
+    );
+    // …and the unmet publish milestone is the primary reported reason.
+    expect(primaryFailureReason({ failureContributors: s.failureContributors })).toContain(
+      "publish milestone",
+    );
+  });
+
+  it("a publish-implied run WITH verified deployment evidence settles completed", () => {
+    const s = settleRunOutcome({ ...landed, deploymentRequired: true, deploymentVerified: true });
+    expect(s.outcome).toBe("completed");
+    expect(s.failureContributors.some((c) => c.kind === "deployment_missing")).toBe(false);
+  });
+
+  it("a missing deployment defeats even the completed-with-warning upgrade", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      modelFailed: "NO_BUILD_CAPABLE_MODEL",
+      deploymentRequired: true,
+      deploymentVerified: false,
+    });
+    expect(s.outcome).toBe("failed");
+    expect(s.completedWithWarning).toBeUndefined();
+  });
+
+  it("cancellation still wins, with the missing deployment recorded as a contributor", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      cancelled: true,
+      deploymentRequired: true,
+      deploymentVerified: false,
+    });
+    expect(s.outcome).toBe("cancelled");
+    expect(s.failureContributors.some((c) => c.kind === "deployment_missing")).toBe(true);
+  });
+});
 
   it("keeps the reason complete on a single line — no mid-sentence truncation (ACC-06a item 3)", () => {
     // Acceptance Run 1 on 8cd7728c: the failure reason shown to the

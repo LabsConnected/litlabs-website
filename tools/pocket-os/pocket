@@ -1,0 +1,686 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# pocket - everything your phone can do, in plain words.
+#
+# ASK THE BRAIN (runs on the PC - inference is PC-hosted, phone stays lean):
+#   pocket ai chat "your question"     chat - litt-builder:8k on the PC
+#   pocket ai quick "question"         lightweight chat - litt-hermes-fast:4k
+#   pocket ai code "a job"             codegen - litt-coder:16k
+#   pocket ai build "a job"            bounded generation - litt-builder:8k
+#   pocket ai agent "a job"            full agent - litt-hermes:16k + tools
+#   pocket ai models                   models installed on the PC
+#   pocket ai status                   PC link, ollama, loaded model, pins
+#
+# CHECK ON THINGS:
+#   pocket                  this list
+#   pocket menu             this list (same thing)
+#   pocket status           quick health check of the phone
+#   pocket doctor           deep check - says FAIL if something is wrong
+#   pocket dashboard        live screen: battery, storage, memory, jobs
+#   pocket battery          battery, heat, and storage in detail
+#   pocket network          wifi, sshd, and can it reach the PC?
+#
+# PHONE CARE:
+#   pocket connect          find the PC; turn remote compute on or off
+#   pocket recover          report after a crash or a lost session
+#   pocket checkpoint       save a snapshot of how things are right now
+#   pocket performance      pick low-power, balanced, or performance
+#   pocket optimize         show what is eating up resources
+#   pocket sched on         run the doctor check daily (off stops it)
+#   pocket notify t m       pop a notification on the phone
+#
+# WORK BENCH (for building):
+#   pocket dev              a work space per project that stays open
+#   pocket queue            small jobs lined up on the phone
+#   pocket panel            control panel in the phone's browser
+#   pocket desktop          full desktop screen (only when you ask)
+#   pocket voice            phone speaks and listens (needs Termux:API)
+#   pocket creds            locked secret store + permission check
+#   pocket audit            are the audit tools ready?
+#   pocket heavy            run one heavy job at a time, no clashes
+#
+# To talk to the site LiTT instead, type:  litt ask "your question"
+# Safe by default: looking never changes anything.
+set -uo pipefail
+
+# Supervisor revive (2026-11-28): one flock probe when healthy; respawns
+# the litt-svc watchdog if Android killed the service group. Covers
+# non-interactive entry (ssh/cron/job-scheduler) where .bashrc never runs.
+_SVC=/data/data/com.termux/files/home/bin/litt-svc
+[ -x "$_SVC" ] && "$_SVC" ensure >/dev/null 2>&1 || true
+unset _SVC
+
+TH=/data/data/com.termux/files/home
+PREFIX=/data/data/com.termux/files/usr
+BIN=$TH/bin
+STATE=$TH/pocket
+MODE_DIR=$TH/.config/pocket
+MODE_FILE=$MODE_DIR/mode
+MODE_ENV=$MODE_DIR/mode.env
+LOGD=$STATE/logs
+QUEUE=$STATE/queue
+mkdir -p "$STATE" "$MODE_DIR" "$LOGD" "$QUEUE"
+export PATH="$PREFIX/bin:$BIN:$PATH"
+# user-site packages installed via pip --target live here (bandit, pip-audit)
+export PYTHONPATH="$TH/.local/lib/python3.14/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+
+LOG_MAX=524288   # pocket.log rotates at 512 KiB, keeps newest 2000 lines
+log() {
+  echo "$(date '+%F %T') $*" >>"$LOGD/pocket.log"
+  local sz; sz=$(stat -c %s "$LOGD/pocket.log" 2>/dev/null || echo 0)
+  if [ "${sz:-0}" -gt "$LOG_MAX" ]; then
+    tail -n 2000 "$LOGD/pocket.log" >"$LOGD/.pocket.log.tmp" 2>/dev/null \
+      && mv "$LOGD/.pocket.log.tmp" "$LOGD/pocket.log"
+  fi
+}
+ts()  { date '+%H:%M:%S'; }
+have(){ command -v "$1" >/dev/null 2>&1 || [ -x "$1" ]; }
+die() { echo "pocket: $*" >&2; exit 1; }
+
+# ---------- mode ----------
+mode_get() { cat "$MODE_FILE" 2>/dev/null || echo balanced; }
+mode_env() { # prints exports for current mode (:=-guarded so explicit
+  # LITT_HEAVY_* env always wins — litt-heavy sources this file too)
+  case "$(mode_get)" in
+    low-power)    echo 'export LITT_HEAVY_MAX_TEMP_C="${LITT_HEAVY_MAX_TEMP_C:-40}" LITT_HEAVY_MAX_LOAD1="${LITT_HEAVY_MAX_LOAD1:-20}" LITT_HEAVY_MIN_MEM_KB="${LITT_HEAVY_MIN_MEM_KB:-3500000}"';;
+    performance)  echo 'export LITT_HEAVY_MAX_TEMP_C="${LITT_HEAVY_MAX_TEMP_C:-46}" LITT_HEAVY_MAX_LOAD1="${LITT_HEAVY_MAX_LOAD1:-34}"';;
+    *)            echo 'export LITT_HEAVY_MAX_TEMP_C="${LITT_HEAVY_MAX_TEMP_C:-43}" LITT_HEAVY_MAX_LOAD1="${LITT_HEAVY_MAX_LOAD1:-28}"';;
+  esac
+}
+mode_set() {
+  case "$1" in low-power|balanced|performance) ;;
+    *) die "mode must be low-power|balanced|performance";; esac
+  echo "$1" >"$MODE_FILE"; mode_env >"$MODE_ENV"; chmod 600 "$MODE_ENV"
+  log "mode=$1"
+  echo "mode -> $1"
+  cat "$MODE_ENV"
+}
+[ -f "$MODE_ENV" ] || mode_env >"$MODE_ENV"
+
+# ---------- probes (cheap) ----------
+meminfo() { awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}/SwapTotal/{st=$2}/SwapFree/{sf=$2}END{printf "%d %d %d %d",t,a,st,sf}' /proc/meminfo; }
+BATT_TTL="${BATT_TTL:-20}"   # Termux:API battery IPC costs 1.5-4s; cache aggressively
+battery_json() { # cached — Termux:API IPC is slow
+  local cf=$STATE/.batt.cache now=$(date +%s) mt
+  mt=$(stat -c %Y "$cf" 2>/dev/null || echo 0)
+  if [ $((now-mt)) -lt "$BATT_TTL" ] && [ -s "$cf" ]; then cat "$cf"; return; fi
+  termux-battery-status >"$cf" 2>/dev/null || echo '{}' >"$cf"
+  cat "$cf"
+}
+batt_field() { battery_json | python3 -c 'import json,sys
+try:d=json.load(sys.stdin)
+except:d={}
+print(d.get("'$1'",""))' 2>/dev/null; }
+pc_host() { echo "${PC_HOST:-100.107.123.73}"; }
+pc_port() { echo "${PC_PORT:-2222}"; }
+pc_up() { # TCP probe, 2s
+  timeout 2 bash -c "</dev/tcp/$(pc_host)/$(pc_port)" 2>/dev/null
+}
+pc_status() { PC_TIMEOUT=12 "$BIN/pc" status 2>/dev/null | head -20; }
+load1() { [ -r /proc/loadavg ] && awk '{print $1}' /proc/loadavg || echo "n/a"; }
+cpu_sample() { # returns "busy total" jiffies; empty when /proc/stat is restricted
+  [ -r /proc/stat ] || return 1
+  awk '/^cpu /{t=$2+$3+$4+$5+$6+$7+$8; b=$2+$3+$4; print b, t}' /proc/stat
+}
+net_bytes() { # /proc/net/dev is restricted on stock Android; ip -s needs netlink
+  if [ -r /proc/net/dev ]; then
+    awk -F'[ :]+' 'NR>2 && $2!="lo"{rx+=$3;tx+=$11}END{print rx+0,tx+0}' /proc/net/dev
+  else
+    echo "0 0"
+  fi
+}
+# pgrep -x misses live sshd/llama-server on this platform — /proc comm
+# scan is exact and cannot self-match a caller's cmdline.
+proc_has_comm() { local d; for d in /proc/[0-9]*/comm; do [ "$(cat "$d" 2>/dev/null)" = "$1" ] && return 0; done; return 1; }
+svc_up() { # name -> echo up/down
+  case "$1" in
+    sshd)     proc_has_comm sshd;;
+    memwatch) pgrep -f 'litt-memwatch run' >/dev/null 2>&1;;
+    svcwatch) pgrep -f 'litt-svc watch' >/dev/null 2>&1;;
+    backup)   pgrep -f 'litt-backup-sched' >/dev/null 2>&1;;
+    ollama)   curl -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1;;
+    localai)  curl -fsS --max-time 2 http://127.0.0.1:8080/health >/dev/null 2>&1 || curl -fsS --max-time 2 http://127.0.0.1:8080/v1/models >/dev/null 2>&1;;
+    panel)    pgrep -f 'pocket-panel' >/dev/null 2>&1;;
+    *)        return 1;;
+  esac
+}
+# Runtime readiness, not just liveness: /api/version can answer while the
+# server is wedged below the API surface. Ready = /api/tags returns models.
+ollama_ready() {
+  curl -fsS --max-time 4 http://127.0.0.1:11434/api/tags 2>/dev/null | grep -q '"models"'
+}
+agent_count() { # heavy/agent process groups
+  local n=0 p c
+  for p in "ollama serve" "llama-server" "devin" "vitest" "next dev" "litt-cli"; do
+    c=$(pgrep -fc "$p" 2>/dev/null); c=${c:-0}
+    n=$((n + ${c%% *}))
+  done
+  echo "$n"
+}
+
+# ---------- subcommands ----------
+cmd_dashboard() {
+  BATT_TTL=60   # battery/thermal move slowly; avoid IPC stalls in the 2s loop
+  # proot-distro binds FROZEN /proc/stat + /proc/loadavg — cpu%/load are
+  # meaningless there (and previously rendered as a fake steady value).
+  local in_proot=0
+  grep -q 'PRoot-Distro' /proc/version 2>/dev/null && in_proot=1
+  local prev_b prev_t prev_rx prev_tx cpu_prev="" frame=0 pcst="PC:?"
+  clear
+  while :; do
+    local mt ma st sf t1 t2 l rx tx pct=""
+    read -r mt ma st sf <<<"$(meminfo)"
+    l=$(load1)
+    batt=$(batt_field percentage); temp=$(batt_field temperature)
+    plugged=$(batt_field plugged); status=$(batt_field status)
+    # cpu delta (n/a when /proc/stat is SELinux-restricted — stock Android —
+    # or frozen under proot-distro)
+    if [ "$in_proot" -eq 1 ]; then pct="n/a"; cpu_prev=""
+    elif read -r b t <<<"$(cpu_sample)"; then
+      if [ -n "$cpu_prev" ]; then
+        read -r pb pt <<<"$cpu_prev"
+        pct=$(( (b-pb)*100 / ( ${t-pt} + 1 ) ))
+      fi
+      cpu_prev="$b $t"
+    else pct="n/a"; fi
+    # net delta
+    read -r rx tx <<<"$(net_bytes)"
+    if [ "$rx" = "0" ] && [ "$tx" = "0" ] && [ ! -r /proc/net/dev ]; then
+      netline="net: restricted"
+    elif [ -n "${prev_rx:-}" ]; then
+      local drx=$((rx-prev_rx)) dtx=$((tx-prev_tx))
+      netline="↓$((drx/1024))KB ↑$((dtx/1024))KB /2s"
+    else netline="net: sampling"; fi
+    prev_rx=$rx; prev_tx=$tx
+    mem_used=$(( (mt-ma)/1024 ))
+    svc_line=""
+    for s in sshd memwatch svcwatch ollama localai panel; do
+      svc_up "$s" && svc_line="$svc_line ${s}:up" || svc_line="$svc_line ${s}:--"
+    done
+    agents=$(agent_count)
+    qd=$(ls "$QUEUE"/*.json 2>/dev/null | wc -l)
+    holder=$(cat /data/data/com.termux/files/usr/tmp/litt-heavy.holder 2>/dev/null | head -1)
+    # PC probe is a 2s-timeout TCP connect — cache it; down PC must not stall frames
+    frame=$((frame+1))
+    if [ $((frame % 15)) -eq 1 ] || [ "$pcst" = "PC:?" ]; then
+      pc_up && pcst="PC:up" || pcst="PC:down"
+    fi
+    printf '\033[2J\033[H'
+    echo "=== LiTT PocketOS dashboard $(ts)  mode=$(mode_get)  $pcst ==="
+    printf 'cpu %-8s load %-11s mem %d/%dMB (swapfree %dMB)  agents:%d queue:%d\n' "$([ "$in_proot" -eq 1 ] && echo 'n/a(proot)' || echo "${pct:-?}%")" "$([ "$in_proot" -eq 1 ] && echo 'frozen(proot)' || echo "$l")" "$mem_used" "$((mt/1024))" "$((sf/1024))" "$agents" "$qd"
+    printf 'batt %s%% %sC %s/%s  %s\n' "${batt:-?}" "${temp:-?}" "$plugged" "$status" "$netline"
+    printf 'svc%s\n' "$svc_line"
+    [ -n "$holder" ] && echo "heavy: $holder"
+    echo "(ctrl-c / M-d in tmux to exit)"
+    sleep 2
+  done
+}
+
+cmd_status() { exec "$BIN/litt-health"; }
+
+cmd_doctor() {
+  local fails=0
+  chk(){ if eval "$2"; then printf '  %-24s PASS  %s\n' "$1" "${3:-}"; else printf '  %-24s FAIL  %s\n' "$1" "${3:-}"; fails=$((fails+1)); fi; }
+  echo "== pocket doctor $(ts) mode=$(mode_get) =="
+  chk "sshd"            'svc_up sshd'
+  chk "litt-svc watch"  'svc_up svcwatch' 'litt-svc boot to revive'
+  chk "litt-memwatch"   'svc_up memwatch'
+  chk "tmux"            'have tmux'
+  chk "node"            'have node' "$(node --version 2>/dev/null)"
+  chk "pnpm"            'have pnpm'
+  chk "python"          'have python3 || have python'
+  chk "git"             'have git'
+  chk "ssh"             'have ssh'
+  chk "ollama pkg"      'have ollama' 'daemon on-demand via dex-ctl'
+  chk "dex-ctl"         'have dex-ctl || [ -x /data/data/com.termux/files/home/private-agent/tune/dex-ctl ]'
+  chk "ollama runtime"  '! svc_up ollama || ollama_ready' 'down=on-demand OK; up must answer /api/tags'
+  chk "litt cli"        '[ -x /data/data/com.termux/files/usr/bin/litt ]'
+  chk "devin cli"       'have devin || [ -x /root/.local/share/devin/cli/_versions/*/bin/devin ] || ls /root/.local/share/devin/cli/_versions/*/bin/devin >/dev/null 2>&1'
+  chk "gitleaks"        '[ -x /data/data/com.termux/files/home/tools/bin/gitleaks ]'
+  chk "trivy"           '[ -x /data/data/com.termux/files/home/tools/bin/trivy ]'
+  chk "bandit"          'python3 -c "import bandit" 2>/dev/null'
+  read -r mt ma st sf <<<"$(meminfo)"
+  [ "$ma" -gt 1048576 ] && echo "  mem headroom            PASS  $((ma/1024))MB avail" || { echo "  mem headroom            FAIL  $((ma/1024))MB avail"; fails=$((fails+1)); }
+  diskpct=$(df -P "$TH" 2>/dev/null | awk 'NR==2{gsub(/%/,"",$5);print $5}')
+  [ "${diskpct:-100}" -lt 90 ] && echo "  storage                 PASS  ${diskpct}% used" || { echo "  storage                 FAIL (${diskpct}% used)"; fails=$((fails+1)); }
+  pc_up && echo "  PC reachable            PASS  $(pc_host):$(pc_port)" || echo "  PC reachable            INFO  down (standalone ok)"
+  echo "== $([ $fails -eq 0 ] && echo 'ALL PASS' || echo "$fails FAILURES") =="
+  [ $fails -eq 0 ]
+}
+
+cmd_ai() {
+  # Delegated to pocket-ai (2026-11-25): native Ollama lifecycle —
+  # status|start|stop|unload|models|ask|benchmark|dex. `pocket ai ask`
+  # is local-first: it starts the on-demand dex-ctl daemon when needed,
+  # keeps one model resident, and auto-unloads it when idle.
+  exec "$BIN/pocket-ai" "$@"
+}
+
+cmd_dev() {
+  local name="${1:-main}"; shift 2>/dev/null || true
+  have tmux || die "tmux not installed"
+  local sess="dev-$name" dir
+  case "$name" in
+    main) dir="$TH/litt-canonical";;
+    *)    dir="$TH/litt-worktrees/$name"; [ -d "$dir" ] || die "no worktree $dir (create it or use 'main')";;
+  esac
+  if ! tmux has-session -t "=$sess" 2>/dev/null; then
+    tmux new-session -d -s "$sess" -c "$dir" "zsh -l"
+    tmux new-window -t "$sess" -n logs "zsh -l -c 'cd $dir && tail -f /dev/null'"
+    log "tmux session $sess created ($dir)"
+  fi
+  tmux attach -t "=$sess"
+}
+cmd_dev_list() {
+  tmux ls 2>/dev/null | grep '^dev-' || echo "no dev sessions"
+}
+
+cmd_voice() {
+  local a="${1:-}"; shift || true
+  case "$a" in
+    say)   [ -n "${1:-}" ] || die 'usage: pocket voice say "text"'; termux-tts-speak "$*" ;;
+    listen)
+      echo "listening..." >&2
+      local txt; txt=$(termux-speech-to-text -l en 2>/dev/null) || die "speech-to-text failed (needs Google app + mic permission)"
+      echo "heard: $txt"
+      if [ "${1:-}" = "--run" ]; then
+        echo "asking litt..."
+        out=$(litt ask "$txt" 2>&1 | tail -20)
+        echo "$out"
+        termux-tts-speak "$(echo "$out" | tail -3)" 2>/dev/null || true
+      else echo "$txt" | termux-clipboard-set 2>/dev/null || true; fi ;;
+    test)  termux-tts-speak "Pocket voice check" && echo "tts ok" ;;
+    *)     die "pocket voice: say|listen [--run]|test" ;;
+  esac
+}
+
+cmd_desktop() {
+  local x11="$PREFIX/bin/termux-x11"
+  have termux-x11 && x11=$(command -v termux-x11)
+  if [ ! -x "$x11" ] && ! have termux-x11; then
+    cat <<'EOF'
+Termux:X11 is not installed. To enable graphical mode (native Termux shell):
+
+  pkg install x11-repo
+  pkg install termux-x11-nightly xeyes
+  # then install the companion APK once:
+  #   https://github.com/termux/termux-x11/releases/tag/nightly
+  #   (termux-x11-universal-debug.apk — Android will ask to allow
+  #    "install unknown apps" for your browser/files app)
+
+Then: pocket desktop   (starts termux-x11 :0 inside tmux session 'x11')
+Smoke test: DISPLAY=:0 xeyes
+EOF
+    return 1
+  fi
+  if tmux has-session -t '=x11' 2>/dev/null; then
+    echo "x11 session already running: DISPLAY=:0"
+    tmux attach -t '=x11'; return
+  fi
+  tmux new-session -d -s x11 "$x11 :0 -legacy-drawing\n"
+  sleep 3
+  # real check: the server process itself or its socket — pgrep -f would
+  # match this script's own tmux command line (false positive)
+  if ! pgrep -x termux-x11 >/dev/null 2>&1 \
+     && [ ! -S "$PREFIX/tmp/.X11-unix/X0" ]; then
+    tmux kill-session -t x11 2>/dev/null
+    cat <<'EOF'
+termux-x11 exited immediately — the Termux:X11 companion app is probably
+not installed. Install termux-x11-universal-debug.apk from
+https://github.com/termux/termux-x11/releases/tag/nightly then retry.
+EOF
+    return 1
+  fi
+  tmux new-window -t x11 -n shell "DISPLAY=:0 zsh -l"
+  echo "Termux:X11 started on :0 — GUI apps run with DISPLAY=:0"
+  echo "attach: tmux attach -t x11   smoke test: DISPLAY=:0 xeyes"
+}
+
+cmd_audit() {
+  local a="${1:-status}"; shift 2>/dev/null || true
+  tools_dir=$TH/tools/bin
+  declare -A T=( [nmap]=nmap [gitleaks]=$tools_dir/gitleaks [trivy]=$tools_dir/trivy
+    [bandit]=python3 [pip-audit]=python3 [sqlmap]=sqlmap )
+  case "$a" in
+    status)
+      echo "== pocket audit — authorized toolchain =="
+      for t in nmap gitleaks trivy bandit pip-audit sqlmap; do
+        case $t in
+          bandit) python3 -c 'import bandit' 2>/dev/null && echo "  bandit      OK" || echo "  bandit      MISSING";;
+          pip-audit) python3 -c 'import pip_audit' 2>/dev/null && echo "  pip-audit   OK" || echo "  pip-audit   MISSING";;
+          *) if [ "$t" = sqlmap ]; then [ -x "$tools_dir/sqlmap" ] && echo "  sqlmap     OK" || echo "  sqlmap     MISSING";
+             elif [ -x "${T[$t]}" ] || command -v "$t" >/dev/null; then echo "  $t  OK"; else echo "  $t  MISSING"; fi;;
+        esac
+      done
+      echo "authorized targets only — no credential attacks, no indiscriminate scanning"
+      ;;
+    run)
+      [ -n "${1:-}" ] || die 'usage: pocket audit run <tool> [args]  (nmap|gitleaks|trivy|bandit|pip-audit|sqlmap)'
+      local t="$1"; shift
+      case "$t" in
+        nmap)      exec litt-heavy nmap "$@" ;;
+        gitleaks)  exec litt-heavy "$tools_dir/gitleaks" git "$@" ;;
+        trivy)     exec litt-heavy "$tools_dir/trivy" "$@" ;;
+        bandit)    exec litt-heavy python3 -m bandit "$@" ;;
+        pip-audit) exec litt-heavy python3 -m pip_audit "$@" ;;
+        sqlmap)    exec litt-heavy "$tools_dir/sqlmap" "$@" ;;
+        *) die "unknown audit tool: $t" ;;
+      esac ;;
+    *) die "pocket audit: status|run <tool> [args]" ;;
+  esac
+}
+
+cmd_network() {
+  echo "== pocket network $(ts) =="
+  echo "-- interfaces --"
+  if ! ip -brief addr 2>/dev/null | grep -v '^lo' | grep . ; then
+    # netlink is SELinux-restricted for the app uid on stock Android
+    termux-wifi-connectioninfo 2>/dev/null | python3 -c 'import json,sys
+try:d=json.load(sys.stdin)
+except:d={}
+print("  wifi:",d.get("ip") or d.get("ssid") or "connected" )' 2>/dev/null || echo "  ip/ifconfig restricted (Android); Termux:API wifi: $(termux-wifi-connectioninfo 2>/dev/null | head -c 120)"
+  else ip -brief addr 2>/dev/null | grep -v '^lo'; fi
+  echo "-- routes --"; ip route 2>/dev/null | head -5 || true
+  echo "-- sshd --"; svc_up sshd && echo "  sshd up (port ${SSH_PORT:-8022})" || echo "  sshd DOWN — litt-svc boot"
+  echo "-- PC ($(pc_host):$(pc_port)) --"
+  if pc_up; then echo "  reachable"; pc_status | python3 -c 'import json,sys
+try:d=json.load(sys.stdin);print("  ",d.get("data",d))' 2>/dev/null | head -3; else echo "  unreachable (offline ok — standalone mode)"; fi
+  echo "-- tailscale --"; have tailscale && tailscale status 2>&1 | head -5 || echo "  no tailscale CLI (Android VPN app provides the tunnel; PC reachable test above is authoritative)"
+}
+
+cmd_connect() {
+  local a="${1:-status}"
+  case "$a" in
+    status|test)
+      if pc_up; then echo "PC reachable at $(pc_host):$(pc_port)"; pc_status | head -10
+      else echo "PC unreachable — standalone mode continues; remote compute unavailable"; exit 1; fi ;;
+    on)  pc_up || die "PC not reachable"; echo "remote compute: ENABLED (ollama route order already prefers PC: ${OLLAMA_ROUTE_ORDER:-tailscale,lan,local})";;
+    off) echo "remote compute: preference unchanged (route order env still applies); stop PC-dependent work manually";;
+    *)   die "pocket connect: status|test|on|off" ;;
+  esac
+}
+
+cmd_recover() {
+  echo "== pocket recover $(ts) =="
+  "$BIN/litt-svc" status 2>/dev/null | head -20
+  echo
+  "$BIN/litt-recover-check" 2>/dev/null | head -40
+  echo "-- supervisor log tail --"; tail -8 "$TH/litt-supervisor/state/supervisor.log" 2>/dev/null
+  echo "-- crash snaps --"; ls -t "$TH"/lmk-evidence-*.log 2>/dev/null | head -3 || echo "  none"
+}
+
+cmd_performance() {
+  local a="${1:-status}"
+  case "$a" in
+    status) echo "mode: $(mode_get)"; cat "$MODE_ENV";;
+    env)    cat "$MODE_ENV";;
+    low-power|balanced|performance) mode_set "$a";;
+    *) die "pocket performance: status|env|low-power|balanced|performance";;
+  esac
+}
+
+cmd_battery() {
+  echo "== pocket battery $(ts) =="
+  battery_json | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+for k in ("present","technology","health","plugged","status","percentage","temperature","voltage","current"):
+    if k in d: print(f"  {k:12} {d[k]}")' 2>/dev/null || echo "  Termux:API battery unavailable"
+  echo "-- power --"
+  read -r mt ma st sf <<<"$(meminfo)"; echo "  mem avail $((ma/1024))MB / $((mt/1024))MB | swapfree $((sf/1024))MB"
+  svc_up ollama && echo "  ollama: running (uses power)" || echo "  ollama: idle (on-demand)"
+  pgrep -f 'litt-local-ai|llama-server' >/dev/null && echo "  local-ai: running" || true
+  echo "-- storage --"; python3 -c 'import os
+s=os.statvfs("/data/data/com.termux/files/home")
+print(f"  {s.f_blocks*s.f_frsize/2**30:.0f}G total, {s.f_bavail*s.f_frsize/2**30:.0f}G free ({100*(1-s.f_bavail/s.f_blocks):.0f}% used)")' 2>/dev/null || df -h "$TH" | tail -1
+}
+
+cmd_optimize() {
+  local apply=0
+  [ "${1:-}" = "--apply" ] && apply=1
+  echo "== pocket optimize $(ts) =="
+  read -r mt ma st sf <<<"$(meminfo)"
+  echo "mem avail $((ma/1024))MB, swapfree $((sf/1024))MB, load $(load1)"
+  # find duplicate heavy procs (same comm appearing >1 beyond expected)
+  echo "-- duplicate heavy processes --"
+  local dups=0
+  for pat in 'vitest' 'next dev' 'pnpm.*dev' 'llama-server'; do
+    local pids; pids=$(pgrep -f "$pat" 2>/dev/null | tr '\n' ' ')
+    local n; n=$(echo $pids | wc -w)
+    if [ "$n" -gt 1 ]; then echo "  DUP x$n: $pat ($pids)"; dups=$((dups+1)); fi
+  done
+  [ $dups -eq 0 ] && echo "  none"
+  echo "-- litt-heavy --"; litt-heavy status 2>/dev/null | head -6
+  if [ $apply -eq 1 ] && [ $dups -gt 0 ]; then
+    echo "-- killing duplicate vitest workers (keeping lowest pid per group) --"
+    for pat in vitest; do
+      mapfile -t pids < <(pgrep -f "$pat" | sort -n)
+      [ ${#pids[@]} -gt 1 ] && kill "${pids[@]:1}" 2>/dev/null && echo "  killed ${pids[*]:1}"
+    done
+  else
+    [ $dups -gt 0 ] && echo "re-run with --apply to kill duplicate vitest workers"
+  fi
+}
+
+cmd_queue() {
+  local a="${1:-list}"
+  case "$a" in
+    add) [ -n "${2:-}" ] || die 'usage: pocket queue add "shell command"';
+         local id; id="$(date +%s)-$(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+         printf '{"id":"%s","cmd":%s,"ts":%s}\n' "$id" "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$2")" "$(date +%s)" >"$QUEUE/$id.json"
+         echo "queued $id";;
+    list) ls "$QUEUE"/*.json 2>/dev/null | wc -l | xargs echo "pending:"; for f in "$QUEUE"/*.json; do [ -e "$f" ] && python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(" ",d["id"],d["cmd"][:80])' "$f"; done;;
+    run)  # process pending sequentially under litt-heavy; bounded, logged
+         local n=0
+         for f in "$QUEUE"/*.json; do
+           [ -e "$f" ] || continue
+           local id cmd; id=$(basename "$f" .json)
+           cmd=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["cmd"])' "$f")
+           echo "[$(ts)] run $id: $cmd"
+           timeout 600 litt-heavy bash -c "$cmd" >>"$LOGD/queue-$id.log" 2>&1
+           local rc=$?
+           mkdir -p "$QUEUE/done" "$QUEUE/failed"
+           [ $rc -eq 0 ] && mv "$f" "$QUEUE/done/" || mv "$f" "$QUEUE/failed/"
+           echo "  -> rc=$rc ($( [ $rc -eq 0 ] && echo done || echo failed))"
+           n=$((n+1)); [ $n -ge "${2:-8}" ] && break
+         done
+         [ $n -eq 0 ] && echo "queue empty";;
+    clear) rm -f "$QUEUE"/*.json; echo cleared;;
+    *) die "pocket queue: add|list|run [max]|clear";;
+  esac
+}
+
+cmd_heavy() { # pocket heavy <cmd...> — mode env + litt-heavy mutex
+  eval "$(mode_env)"
+  export LITT_HEAVY_INSIDE=""
+  exec litt-heavy "$@"
+}
+
+cmd_checkpoint() {
+  # Timestamped state snapshot for session handoff/resume. Keeps newest 50.
+  local d="$STATE/checkpoints" f
+  mkdir -p "$d"
+  f="$d/$(date +%Y%m%d-%H%M%S).txt"
+  {
+    echo "=== pocket checkpoint $(date -Is) ==="
+    echo "-- supervisor --"; "$BIN/litt-svc" status 2>/dev/null
+    echo "-- health --"; "$BIN/litt-health" 2>/dev/null | head -30
+    echo "-- git (litt-canonical) --"
+    git -C "$TH/litt-canonical" status -sb 2>/dev/null | head -5
+    git -C "$TH/litt-canonical" log --oneline -3 2>/dev/null
+    echo "-- memory --"; awk '/MemTotal|MemAvailable|SwapTotal|SwapFree/{printf "%-14s %6.0f MiB\n",$1,$2/1024}' /proc/meminfo
+    # Offline-safe: cached PC status only — a checkpoint must never block
+    # on ssh (phase-3). Live refresh happens via `pocket ai status`.
+    echo "-- ai (cached) --"; "$BIN/pocket-ai" status --cached 2>/dev/null | head -22 || echo "  (no cached status)"
+  } >"$f" 2>&1
+  ls -t "$d"/*.txt 2>/dev/null | tail -n +51 | xargs -r rm -f
+  echo "checkpoint -> $f"
+}
+
+cmd_panel() {
+  local port="${1:-8377}"
+  exec python3 "$BIN/pocket-panel.py" "$port"
+}
+
+cmd_sched() {
+  local a="${1:-status}"
+  case "$a" in
+    on)   /data/data/com.termux/files/usr/bin/termux-job-scheduler \
+            -s "$BIN/pocket-daily" --period-ms 86400000 --job-id 9200 \
+            --battery-not-low false --persisted false 2>&1 | tail -2 ;;
+    off)  /data/data/com.termux/files/usr/bin/termux-job-scheduler --cancel 9200 2>&1 | tail -2 ;;
+    status) /data/data/com.termux/files/usr/bin/termux-job-scheduler -p 2>&1 | grep -A1 9200 || echo "no pocket-daily job" ;;
+    *) die "pocket sched: on|off|status" ;;
+  esac
+}
+
+cmd_notify() { # pocket notify title message
+  termux-notification --id "pocket-$$" --title "${1:-pocket}" --content "${2:-}" --priority default 2>/dev/null || echo "notification failed"
+}
+
+# ---------- creds: encrypted-at-rest secret store ----------
+# AES-256-CBC via openssl, PBKDF2 200k iters. The 32-byte vault key lives
+# at $STATE/.vaultkey (0600) inside the app-private sandbox — this is
+# encryption at rest, NOT hardware-backed: it protects the vault file
+# (e.g. if synced/backed up without the key) but not against a fully
+# compromised device. termux-keystore only does sign/verify, not data
+# encryption, so it cannot wrap this key.
+VAULT=$STATE/secrets.vault
+VKEY=$STATE/.vaultkey
+vkey() {
+  [ -f "$VKEY" ] || { openssl rand -base64 32 >"$VKEY"; chmod 600 "$VKEY"; log "vault key created"; }
+  cat "$VKEY"
+}
+# Authenticated encryption (v2, 2026-11-25): the AES-256-CBC blob is
+# wrapped in Encrypt-then-MAC — HMAC-SHA256 over "LITTVAULT2\n"+blob,
+# keyed by sha256("litt-vault-mac"+vaultkey). Tamper/corruption is
+# detected BEFORE decrypt; legacy un-MACed vaults still read.
+# Format on disk: "LITTVAULT2\n<mac-hex>\n<raw openssl blob>" (binary-safe).
+vault_write() { # stdin json -> encrypted+authenticated vault
+  local tmp=$STATE/.vault.tmp tmp2="$VAULT.tmp2"
+  openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "file:$VKEY" -out "$tmp" || return 1
+  python3 - "$tmp" "$tmp2" "$VKEY" <<'PY' || { rm -f "$tmp" "$tmp2"; return 1; }
+import sys, hashlib, hmac
+blob = open(sys.argv[1], "rb").read()
+vkey = open(sys.argv[3], "rb").read()
+mk = hashlib.sha256(b"litt-vault-mac" + vkey).digest()
+mac = hmac.new(mk, b"LITTVAULT2\n" + blob, hashlib.sha256).hexdigest()
+open(sys.argv[2], "wb").write(b"LITTVAULT2\n" + mac.encode() + b"\n" + blob)
+PY
+  mv "$tmp2" "$VAULT"; rm -f "$tmp"; chmod 600 "$VAULT"
+}
+vault_read() { # -> decrypted json on stdout ({} when absent/invalid)
+  [ -f "$VAULT" ] || { echo '{}'; return; }
+  python3 - "$VAULT" "$VKEY" <<'PY'
+import sys, os, subprocess, hashlib, hmac, base64, json
+vault, vkeyf = sys.argv[1], sys.argv[2]
+raw = open(vault, "rb").read()
+if not os.path.exists(vkeyf):
+    sys.stderr.write("pocket: vault key missing — vault unreadable\n")
+    print("{}"); sys.exit(0)
+vkey = open(vkeyf, "rb").read()
+def out(obj): print(json.dumps(obj))
+if raw.startswith(b"LITTVAULT2\n"):
+    try:
+        parts = raw.split(b"\n", 2)
+        # format: LITTVAULT2\n<mac-hex>\n<blob...>
+        mac_hex = parts[1].strip()
+        blob = parts[2]
+        mk = hashlib.sha256(b"litt-vault-mac" + vkey).digest()
+        expect = hmac.new(mk, b"LITTVAULT2\n" + blob, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expect, mac_hex.decode()):
+            sys.stderr.write("pocket: vault HMAC mismatch — refusing to decrypt\n")
+            out({}); sys.exit(0)
+        # blob is the raw openssl enc output (binary) — write to tmp file
+        import tempfile, os
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(vault))
+        os.write(fd, blob); os.close(fd)
+        p = subprocess.run(["openssl","enc","-d","-aes-256-cbc","-pbkdf2","-iter","200000",
+                            "-pass","file:"+vkeyf,"-in",tmp], capture_output=True)
+        os.unlink(tmp)
+        if p.returncode != 0:
+            sys.stderr.write("pocket: vault decrypt failed\n"); out({}); sys.exit(0)
+        try: out(json.loads(p.stdout))
+        except Exception: out({})
+    except Exception as e:
+        sys.stderr.write(f"pocket: vault parse error: {e}\n"); out({})
+else:
+    # legacy un-MACed format
+    p = subprocess.run(["openssl","enc","-d","-aes-256-cbc","-pbkdf2","-iter","200000",
+                        "-pass","file:"+vkeyf,"-in",vault], capture_output=True)
+    try: out(json.loads(p.stdout) if p.returncode == 0 else {})
+    except Exception: out({})
+PY
+}
+cmd_creds() {
+  local a="${1:-list}"
+  case "$a" in
+    set)  [ -n "${2:-}" ] || die 'usage: pocket creds set NAME (value read silently)'
+          vkey >/dev/null
+          local cur; cur=$(vault_read)
+          read -r -s -p "value for $2: " val; echo >&2
+          VAULT_JSON="$cur" NAME="$2" VAL="$val" python3 - <<'PY' | vault_write
+import json, os, sys
+try: d = json.loads(os.environ["VAULT_JSON"])
+except Exception: d = {}
+d[os.environ["NAME"]] = os.environ["VAL"]
+print(json.dumps(d))
+PY
+          unset val; log "creds set $2"; echo "stored $2";;
+    get)  [ -n "${2:-}" ] || die 'usage: pocket creds get NAME'
+          vault_read | NAME="$2" python3 -c 'import json,os,sys
+d=json.load(sys.stdin); v=d.get(os.environ["NAME"])
+print(v if v is not None else "", end="")' ;;
+    del)  [ -n "${2:-}" ] || die 'usage: pocket creds del NAME'
+          vault_read | NAME="$2" python3 -c 'import json,os,sys
+d=json.load(sys.stdin); d.pop(os.environ["NAME"],None); print(json.dumps(d))' | vault_write
+          log "creds del $2"; echo "deleted $2";;
+    list) vault_read | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+print("\n".join(sorted(d)) if d else "(vault empty)")';;
+    check) # permission audit of known secret locations
+          local bad=0 f m
+          for f in "$TH/.ssh/id_ed25519" "$TH/.ssh/litt_pc" "$TH/.ssh/id_ed25519_litt_phone" "$VAULT" "$VKEY"; do
+            [ -e "$f" ] || continue
+            m=$(stat -c %a "$f")
+            if [ "$m" != "600" ] && [ "$m" != "400" ]; then echo "  WARN $m $f"; bad=1; else echo "  ok   $m $f"; fi
+          done
+          find "$TH" -maxdepth 3 -name '.env*' -type f 2>/dev/null | while read -r f; do
+            m=$(stat -c %a "$f"); [ "$m" != "600" ] && [ "$m" != "400" ] && echo "  WARN $m $f"
+          done
+          [ $bad -eq 0 ] && echo "credential permissions clean";;
+    *) die "pocket creds: set|get|del|list|check";;
+  esac
+}
+
+# ---------- help ----------
+help() {
+  awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"
+}
+
+sub="${1:-help}"; shift 2>/dev/null || true
+case "$sub" in
+  dashboard) cmd_dashboard ;;
+  status|health) cmd_status ;;
+  doctor) cmd_doctor ;;
+  ai) cmd_ai "$@" ;;
+  dev) cmd_dev "$@" ;;
+  dev-list|devlist) cmd_dev_list ;;
+  voice) cmd_voice "$@" ;;
+  desktop|x11) cmd_desktop ;;
+  audit) cmd_audit "$@" ;;
+  network|net) cmd_network ;;
+  connect) cmd_connect "$@" ;;
+  pc)      exec pocket-pc "$@" ;;
+  recover) cmd_recover ;;
+  performance|perf|mode) cmd_performance "$@" ;;
+  battery|power) cmd_battery ;;
+  optimize) cmd_optimize "$@" ;;
+  queue|task) cmd_queue "$@" ;;
+  heavy) cmd_heavy "$@" ;;
+  panel|web) cmd_panel "$@" ;;
+  checkpoint|snap) cmd_checkpoint ;;
+  notify) cmd_notify "$@" ;;
+  creds|vault|secrets) cmd_creds "$@" ;;
+  sched|schedule) cmd_sched "$@" ;;
+  help|menu|-h|--help) help ;;
+  *) die "unknown: $sub (try: pocket help)" ;;
+esac

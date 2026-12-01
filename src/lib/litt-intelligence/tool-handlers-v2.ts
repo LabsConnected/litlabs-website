@@ -15,9 +15,12 @@
 import "server-only";
 
 import { destructiveRewriteViolation, existingPageOverwriteError, placeholderViolation, simulatePatchResult, tailwindViolation } from "./patch-validation";
+import { findAssetReferences, normalizeWorkspacePath } from "./destructive-action";
 import { normalizeWorkspaceRelativePath, workspacePathError } from "./workspace-path";
 import { fitImageForPublish, PUBLISH_MAX_IMAGE_BYTES } from "./asset-image-fit";
 import { sniffImageMimeType } from "@/lib/image-sniff";
+import { inspectAssetBuffer } from "@/lib/visual-builds/security";
+import type { AssetInspection } from "@/lib/visual-builds/types";
 import { EXEC_TIMEOUT_MS, type WorkspaceTransport } from "./workspace-transport";
 
 // ─── Tool Handler Signature ───────────────────────────────────────
@@ -31,6 +34,7 @@ export interface ToolHandlerResult {
 export type ToolHandler = (
   inputs: Record<string, unknown>,
   transport: WorkspaceTransport,
+  executionContext?: { signal?: AbortSignal },
 ) => Promise<ToolHandlerResult>;
 
 // ─── File Tools ───────────────────────────────────────────────────
@@ -234,6 +238,35 @@ export const handleFilesDelete: ToolHandler = async (inputs, transport) => {
   const badPath = placeholderViolation(path, "path");
   if (badPath) return { success: false, error: badPath };
 
+  // P0 R6 — dependency protection at the execution boundary (Execution
+  // Integrity Contract §R6): a project asset that live project files
+  // still reference is never deleted out from under them — that is
+  // exactly how the 2026-11-26 acceptance run lost the two images its
+  // homepage needed and broke publishing. The block lives here, at
+  // the one point every execution path passes through, so no caller
+  // (gated, resumed, deferred, or direct) can bypass it. The delete
+  // may land only once the references have been repaired — removed or
+  // repointed — which is the contract's "authorized operation includes
+  // repairing their references" condition. An uninspectable workspace
+  // yields no dependencies (absent evidence is not a verdict) and the
+  // delete proceeds as before.
+  const target = normalizeWorkspacePath(path);
+  if (target) {
+    const dependencies = await findAssetReferences(transport, target);
+    if (dependencies.length > 0) {
+      const referencing = dependencies.map((d) => d.path).join(", ");
+      return {
+        success: false,
+        blocked: true,
+        referencedBy: dependencies.map((d) => d.path),
+        error:
+          `Deletion blocked: ${referencing} still reference${dependencies.length === 1 ? "s" : ""} ${target}. ` +
+          `Deleting it would break those pages. Remove or repoint the reference first ` +
+          `(or replace the asset), then delete. Nothing was deleted.`,
+      };
+    }
+  }
+
   try {
     await transport.deleteFile(path);
     return { success: true, path, deleted: true };
@@ -369,7 +402,7 @@ export const handleGitCommit: ToolHandler = async (inputs, transport) => {
 
 // ─── Terminal Execute ─────────────────────────────────────────────
 
-export const handleTerminalExecute: ToolHandler = async (inputs, transport) => {
+export const handleTerminalExecute: ToolHandler = async (inputs, transport, executionContext) => {
   const command = inputs.command as string;
   if (!command) return { success: false, error: "command is required" };
   // Enforcement floor: a shell command can write files too (heredoc,
@@ -379,7 +412,14 @@ export const handleTerminalExecute: ToolHandler = async (inputs, transport) => {
   if (badCommand) return { success: false, error: badCommand };
 
   try {
-    const result = await transport.exec(command, EXEC_TIMEOUT_MS);
+    // The run's abort signal reaches the transport request itself, so a
+    // cancelled run aborts the in-flight exec HTTP call — and the
+    // terminal server's disconnect handling kills the spawned command
+    // instead of letting it run to its own timeout.
+    const signal = executionContext?.signal;
+    const result = signal
+      ? await transport.exec(command, EXEC_TIMEOUT_MS, undefined, signal)
+      : await transport.exec(command, EXEC_TIMEOUT_MS);
     return {
       success: result.exitCode === 0,
       command,
@@ -878,6 +918,10 @@ export interface InsertAssetResult {
   sitePath?: string;
   contentType?: string;
   sizeBytes?: number;
+  /** Inspection of the FINAL persisted bytes (sha256 checksum, measured
+   *  dimensions) — Media Tranche 1: callers register the asset against
+   *  this, so the checksum identifies the bytes that actually shipped. */
+  inspection?: AssetInspection;
   error?: string;
   /** Which save step failed, when success is false. Lets a failed
    *  auto-insert name itself in the run record (the approval-loop
@@ -1225,7 +1269,11 @@ export async function insertAssetFromUrl(
     const sitePath = path.startsWith("public/")
       ? `/${path.slice("public/".length)}`
       : path;
-    return { success: true, path, sitePath, contentType, sizeBytes: buffer.length };
+    // Inspect the fitted bytes that were actually persisted (Media
+    // Tranche 1). inspectAssetBuffer never throws — metadata degrades to
+    // nulls when sharp is unavailable — so this cannot fail the insert.
+    const inspection = await inspectAssetBuffer(buffer, contentType);
+    return { success: true, path, sitePath, contentType, sizeBytes: buffer.length, inspection };
   } catch (err) {
     return {
       success: false,
@@ -1244,6 +1292,60 @@ export async function insertAssetFromUrl(
  * the model references the returned sitePath. Use for photography;
  * image.generate remains for custom art stock cannot supply.
  */
+/**
+ * Media Tranche 1 — register an image that a tool just persisted into
+ * the project so it exists as a real project asset (Media panel) and not
+ * only as a workspace file. Best-effort by contract: the insert already
+ * succeeded, so a registration failure is REPORTED in the tool result,
+ * never thrown and never silent. Placement is the bare tool shape (not
+ * yet placed on a page); enrichment registers its own placements when it
+ * binds slots.
+ */
+async function registerInsertedImage(
+  transport: WorkspaceTransport,
+  saved: InsertAssetResult,
+  meta: {
+    sourceType: "stock" | "uploaded";
+    provider: string;
+    originalUrl: string | null;
+    attribution?: string | null;
+    query?: string | null;
+  },
+): Promise<{ assetId?: string; registrationError?: string }> {
+  if (!saved.inspection || !saved.sitePath) {
+    return { registrationError: "asset registration skipped: inspection unavailable" };
+  }
+  const { registerProjectImageAsset } = await import("@/lib/site-enrich/registration");
+  const reg = await registerProjectImageAsset(
+    {
+      projectId: transport.projectId,
+      userId: transport.userId,
+      workspaceId: transport.workspaceId,
+    },
+    {
+      sourceType: meta.sourceType,
+      provider: meta.provider,
+      originalUrl: meta.originalUrl,
+      storedUrl: saved.sitePath,
+      attribution: meta.attribution ?? null,
+      query: meta.query ?? null,
+      inspection: saved.inspection,
+      placement: {
+        page: "",
+        sectionKey: null,
+        slotKind: "tool",
+        purpose: null,
+        aspectRatio: null,
+        focalX: 0.5,
+        focalY: 0.5,
+      },
+    },
+  );
+  return reg.assetId
+    ? { assetId: reg.assetId }
+    : { registrationError: reg.error ?? "asset registration failed" };
+}
+
 export const handleImageStock: ToolHandler = async (inputs, transport) => {
   const query = typeof inputs.query === "string" ? inputs.query.trim() : "";
   if (query.length < 2) {
@@ -1262,12 +1364,20 @@ export const handleImageStock: ToolHandler = async (inputs, transport) => {
   if (!saved.success || !saved.sitePath) {
     return { success: false, error: saved.error ?? "Failed to save stock image into project" };
   }
+  const registration = await registerInsertedImage(transport, saved, {
+    sourceType: "stock",
+    provider: resolved.provider,
+    originalUrl: resolved.url,
+    attribution: resolved.attribution,
+    query,
+  });
   return {
     success: true,
     provider: resolved.provider,
     attribution: resolved.attribution,
     sitePath: saved.sitePath,
     path: saved.path,
+    ...registration,
     siteReference:
       `Reference this image in the site's HTML as <img src="${saved.sitePath}" /> — ` +
       `the file already exists in the project.`,
@@ -1287,12 +1397,24 @@ export const handleProjectInsertAsset: ToolHandler = async (inputs, transport) =
   if (!result.success) {
     return { success: false, error: result.error ?? "Failed to insert asset" };
   }
+  let provider = "external";
+  try {
+    provider = new URL(url).hostname || "external";
+  } catch {
+    // data: URLs and malformed hosts keep the generic provider label.
+  }
+  const registration = await registerInsertedImage(transport, result, {
+    sourceType: "uploaded",
+    provider,
+    originalUrl: url,
+  });
   return {
     success: true,
     path: result.path,
     sitePath: result.sitePath,
     contentType: result.contentType,
     sizeBytes: result.sizeBytes,
+    ...registration,
     hint: `Reference this image in the site's HTML as <img src="${result.sitePath}" />.`,
   };
 };

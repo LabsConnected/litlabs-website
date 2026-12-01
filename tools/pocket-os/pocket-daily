@@ -1,0 +1,23 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# pocket-daily — scheduled PocketOS self-check (run by termux-job-scheduler).
+# Runs `pocket doctor`, appends a one-line verdict to the daily log, and
+# sends a Termux notification only on failure. Bounded: single pass, no
+# retries, ~30s worst case.
+set -u
+TH=/data/data/com.termux/files/home
+export PATH="$TH/bin:/data/data/com.termux/files/usr/bin:$PATH"
+LOG=$TH/pocket/logs/daily.log
+OUT=$(pocket doctor 2>&1)
+rc=$?
+ts=$(date '+%F %T')
+fails=$(echo "$OUT" | grep -c 'FAIL' || true)
+echo "$ts rc=$rc fails=$fails" >>"$LOG"
+# rotate at 512 KiB, keep one generation
+sz=$(stat -c %s "$LOG" 2>/dev/null || echo 0)
+[ "${sz:-0}" -gt 524288 ] && { mv -f "$LOG" "$LOG.1"; : >"$LOG"; }
+if [ $rc -ne 0 ]; then
+  termux-notification --id pocket-daily --title "PocketOS doctor: $fails FAIL" \
+    --content "$(echo "$OUT" | grep FAIL | head -3 | tr '\n' '; ')" \
+    --priority high >/dev/null 2>&1 || true
+fi
+exit $rc

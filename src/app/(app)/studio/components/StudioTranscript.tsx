@@ -511,41 +511,6 @@ function MessageHoverActions({
   );
 }
 
-function ReasoningBlock({ reasoning, color, streaming }: { reasoning: string; color: string; streaming: boolean }) {
-  const [open, setOpen] = useState(streaming);
-  return (
-    <div className="mb-1 w-full">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-[.14em] transition hover:opacity-80"
-        style={{ color: `${color}cc` }}
-        aria-expanded={Boolean(open)}
-      >
-        <span
-          className="inline-block h-0 w-0 border-y-[3px] border-l-[5px] border-y-transparent transition-transform"
-          style={{ borderLeftColor: color, transform: open ? "rotate(90deg)" : "none" }}
-        />
-        {streaming ? "Thinking…" : "Thought process"}
-      </button>
-      {open && (
-        <div
-          className="mt-1 max-h-60 overflow-y-auto rounded-xl border px-3 py-2 text-[11px] leading-5 italic"
-          style={{
-            borderColor: `${color}1f`,
-            background: `${color}08`,
-            color: "var(--text-muted)",
-            overflowWrap: "anywhere",
-            wordBreak: "break-word",
-          }}
-        >
-          {reasoning}
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** Small "Copied" confirmation that fades after 2 seconds. */
 function CopiedBadge({ show }: { show: boolean }) {
   if (!show) return null;
@@ -816,6 +781,24 @@ export default function StudioTranscript({
     ? completion.changes.added + completion.changes.modified + completion.changes.deleted + completion.changes.renamed
     : 0;
 
+  // Conversational lifecycle repair (2026-11-29), defense in depth: the
+  // completion card presents landed work only. Even if a caller sets a
+  // completion with no landed changes, no preview update, and no repair,
+  // the card must not render — a "Done · No files changed" card on a
+  // plain chat turn is the approval-fatigue defect this repair removes.
+  // Execution state is the authority, here as at the composer.
+  const completionIsChangeBearing = Boolean(
+    completion && (completedMutationCount > 0 || completion.previewUpdated || completion.repaired),
+  );
+  // Continue is a recovery action: it belongs to runs whose real terminal
+  // state is failed, paused at an approval gate, or still in flight —
+  // never to a cleanly completed turn.
+  const lastAssistantStatus = [...messages].reverse().find((m) => m.role === "assistant")?.status;
+  const runNeedsContinue =
+    lastAssistantStatus === "failed" ||
+    lastAssistantStatus === "awaiting_approval" ||
+    lastAssistantStatus === "streaming";
+
   return (
     <div
       ref={scrollRef}
@@ -915,13 +898,6 @@ export default function StudioTranscript({
                     </button>
                     {!ptyUsable && <span className="text-[8px]" style={{ color: "#e3b341" }}>Terminal not connected</span>}
                   </div>
-                )}
-                {!isUser && message.reasoning && message.reasoning.trim() && (
-                  <ReasoningBlock
-                    reasoning={message.reasoning}
-                    color={agentColor}
-                    streaming={busy && index === messages.length - 1}
-                  />
                 )}
                 <div
                   className={`relative min-w-0 max-w-full rounded-2xl border px-4 py-3 text-[13px] leading-6 ${isCollapsible && !longExpanded ? "max-lg:max-h-80 max-lg:overflow-hidden" : ""}`}
@@ -1158,7 +1134,7 @@ export default function StudioTranscript({
             </div>
           </div>
         )}
-        {completion && !busy && (
+        {completion && completionIsChangeBearing && !busy && (
           <div
             className="mx-auto w-full max-w-[88%] rounded-xl border px-3 py-2.5"
             style={{ borderColor: "rgba(114,242,56,0.22)", backgroundColor: "rgba(114,242,56,0.05)" }}
@@ -1205,7 +1181,9 @@ export default function StudioTranscript({
                   Open Preview
                 </button>
               )}
-              <button type="button" onClick={onContinueCompletion} className="rounded-md px-2 py-1 text-[10px] font-bold" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}>Continue</button>
+              {runNeedsContinue && (
+                <button type="button" onClick={onContinueCompletion} className="rounded-md px-2 py-1 text-[10px] font-bold" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}>Continue</button>
+              )}
             </div>
           </div>
         )}

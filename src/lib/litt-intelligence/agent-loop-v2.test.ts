@@ -1872,13 +1872,15 @@ describe("runAgentLoopV2 — build capability guard", () => {
     expect(result.modelFailed).toBe("NO_BUILD_CAPABLE_MODEL");
     expect(result.modelFailureText).toContain("No build-capable model is available");
     // Chain: north-mini-code → gemini-2.5-flash → gemini-flash →
-    // gemini-2.5-flash-lite → nemotron-3.5-lightning → nemotron-3-super →
+    // nemotron-3.5-lightning → nemotron-3-super →
     // gemma-4-26b → nemotron-3-ultra → gemma-4-31b → gemini-2.5-pro →
-    // exhausted.
-    // 10 windows × 3 steps = 30 calls, bounded far below maxSteps.
+    // exhausted. (gemini-2.5-flash-lite demoted 2026-12-01: its provisional
+    // build promotion failed its proof run — deploy-first on an empty
+    // workspace — so it no longer enters the build chain.)
+    // 9 windows × 3 steps = 27 calls, bounded far below maxSteps.
     // (qwen3.8-27b:free is tool-capable but not run-proven as a file
     // writer, so it never enters the build chain.)
-    expect(vi.mocked(callLLMWithTools).mock.calls.length).toBe(30);
+    expect(vi.mocked(callLLMWithTools).mock.calls.length).toBe(27);
   });
 
   it("resets the window when the model finally writes", async () => {
@@ -2027,6 +2029,95 @@ describe("runAgentLoopV2 — build capability guard", () => {
     const incompatible = result.events.filter((e) => e.type === "build_model_incompatible");
     expect(incompatible.length).toBeGreaterThanOrEqual(4);
   });
+
+  it("stands down after a landed write: post-write preview polling never consumes the chain (J3)", async () => {
+    // Staging Journey 3 (2026-11-27, DB-corrected): the run WROTE
+    // index.html, then polled preview.status 60 times against a
+    // never-started preview — every result the byte-identical
+    // { success: true, status: "stopped" }. The purely consecutive
+    // zero-write streak read the polls as incapability, walked all
+    // nine build models, and settled NO_BUILD_CAPABLE_MODEL on a
+    // built site. The guard's question — can any model write? — was
+    // already answered by the landed write, so it must stand down.
+    let saved = "hello";
+    const writeFile = vi.fn(async (_path: string, content: string) => { saved = content; });
+    const transport = {
+      ...verifiedWriteTransport(writeFile, () => saved),
+      getPreviewStatus: vi.fn(async () => ({
+        status: "stopped" as const,
+        port: null,
+        framework: null,
+        command: null,
+        startedAt: null,
+        lastHealthCheck: null,
+        error: null,
+        errorCode: null,
+        logs: [] as string[],
+      })),
+    } as unknown as WorkspaceTransport;
+
+    // Step 1 writes the page; then 30 preview.status polls — the
+    // whole 10-window chain's worth of zero-write steps — then prose.
+    let step = 0;
+    vi.mocked(callLLMWithTools).mockImplementation(async () => {
+      step += 1;
+      if (step === 1) {
+        return {
+          text: "",
+          toolCalls: [{
+            toolCallId: "tc-write-1",
+            toolId: "files.write",
+            inputs: { projectId: "p-test", path: "index.html", content: "<h1>Rapid Flow Plumbing</h1>" },
+          }],
+          finishReason: "tool_calls",
+          model: "gemini-2.5-flash",
+          provider: "gemini",
+        };
+      }
+      if (step <= 31) {
+        return {
+          text: "",
+          toolCalls: [{ toolCallId: `tc-poll-${step}`, toolId: "preview.status", inputs: {} }],
+          finishReason: "tool_calls",
+          model: "gemini-2.5-flash",
+          provider: "gemini",
+        };
+      }
+      return {
+        text: "Your plumbing site is ready.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "gemini-2.5-flash",
+        provider: "gemini",
+      };
+    });
+
+    const result = await runAgentLoopV2(
+      "build a tiny landing page",
+      transport,
+      {
+        systemPrompt: "You are LiTT.",
+        executionMode: "auto",
+        enableBuildFix: false,
+        isStaticWorkspace: true,
+        maxSteps: 40,
+        buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+      },
+    );
+
+    expect(writeFile).toHaveBeenCalledTimes(1);
+    // Every poll executed — the guard never interrupted the run.
+    expect(result.toolCalls.filter((t) => t.toolId === "preview.status")).toHaveLength(30);
+    // No window tripped after the write: no model was ruled out,
+    // charged, or switched, and the exhaustion verdict is unreachable
+    // in this shape (which is also why the Rank 2 evidence-aware
+    // verdict text cannot be exercised here — the assembly it guards
+    // is never reached once a write has landed).
+    expect(result.events.some((e) => e.type === "build_model_incompatible")).toBe(false);
+    expect(result.events.some((e) => e.type === "status" && e.summary.includes("Switching build model"))).toBe(false);
+    expect(result.modelFailed).toBeUndefined();
+    expect(result.finalText).toBe("Your plumbing site is ready.");
+  });
 });
 
 describe("BUILD resume completion evidence", () => {
@@ -2048,13 +2139,28 @@ describe("BUILD resume completion evidence", () => {
     expect(result.failedHonestly).toContain("no files were changed");
   });
 
-  it("bounds a resumed read-only run at three steps", async () => {
+  it("bounds a resumed read-only run by the build-model chain, not a 3-step death", async () => {
+    // P0 R2 superseded the old contract ("fail the resumed run after
+    // 3 write-less steps"): the resumed loop now escapes exactly like
+    // the initial loop — each write-less window rules out its serving
+    // model and switches. The mock honors the hint, so the guard
+    // walks the finite registry chain and the run ends with
+    // NO_BUILD_CAPABLE_MODEL instead of the old zero-write failure.
     let step = 0;
-    vi.mocked(callLLMWithTools).mockImplementation(async () => ({ text: "", toolCalls: [{ toolId: "files.read", toolCallId: `read-${++step}`, inputs: { projectId: "p-test", path: `page-${step}.html` } }], finishReason: "tool_calls", model: "test" }));
+    vi.mocked(callLLMWithTools).mockImplementation(async (_systemPrompt, _messages, _tools, opts) => {
+      const hinted = (opts as { model?: string } | undefined)?.model;
+      const model = hinted ?? "cohere/north-mini-code:free";
+      const provider = model.startsWith("gemini") ? "gemini" : "openrouter";
+      step += 1;
+      return { text: "", toolCalls: [{ toolId: "files.read", toolCallId: `read-${step}`, inputs: { projectId: "p-test", path: `page-${step}.html` } }], finishReason: "tool_calls", model, provider };
+    });
     const transport = { ...fakeTransport, mkdir: vi.fn(async () => ({ created: true })), readFile: vi.fn(async () => ({ content: "<html/>", size: 7 })) } as unknown as WorkspaceTransport;
     const result = await resumeAgentLoopV2(resumeInput(), transport);
-    expect(callLLMWithTools).toHaveBeenCalledTimes(3);
-    expect(result.failedHonestly).toContain("3 steps");
+    expect(result.modelFailed).toBe("NO_BUILD_CAPABLE_MODEL");
+    // More than one window was tried (the old behavior stopped at 3
+    // calls), and the total stays bounded by the chain.
+    expect(step).toBeGreaterThan(3);
+    expect(step).toBeLessThanOrEqual(30);
   });
 });
 
@@ -2796,6 +2902,19 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
     listFiles: vi.fn(async () => ({ entries: [{ name: "index.html", type: "file" }] })),
   } as unknown as WorkspaceTransport;
 
+  // P0 F2: pre-approval write validation runs on resume now (parity
+  // with the initial segment), so a follow-up write to a path the
+  // transport reports as an existing page bounces at the overwrite
+  // gate instead of reaching its approval pause — writeTransport
+  // reports "<html/>" for EVERY path. Tests whose scenario is a
+  // write to a NEW page use this variant: only index.html exists.
+  const writeTransportNewPages = {
+    ...writeTransport,
+    readFile: vi.fn(async (path: string) =>
+      path === "index.html" ? { content: "<html/>", size: 7 } : { content: "", size: 0 },
+    ),
+  } as unknown as WorkspaceTransport;
+
   function approvedWriteResume(extra?: Partial<ResumeInput>): ResumeInput {
     return {
       pausedMessages: [{ role: "user", content: "Build a site" }],
@@ -2828,7 +2947,7 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
       finishReason: "tool_calls",
       model: "test",
     });
-    const result = await trackedResume(approvedWriteResume(), writeTransport);
+    const result = await trackedResume(approvedWriteResume(), writeTransportNewPages);
     expect(result.pendingApproval?.toolId).toBe("files.write");
     expect(result.pendingApproval?.zeroWriteStepsAtPause).toBe(0);
   });
@@ -2902,7 +3021,7 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
       .mockResolvedValueOnce(second)
       .mockResolvedValueOnce(third)
       .mockResolvedValueOnce({ text: "Done.", toolCalls: [], finishReason: "stop", model: "test" });
-    const r1 = await trackedResume(approvedWriteResume(), writeTransport);
+    const r1 = await trackedResume(approvedWriteResume(), writeTransportNewPages);
     expect(r1.pendingApproval?.toolId).toBe("files.write");
     const r2 = await trackedResume(
       approvedWriteResume({
@@ -2913,7 +3032,7 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
         priorToolCalls: r1.pendingApproval!.priorToolCalls,
         zeroWriteStepsAtPause: r1.pendingApproval!.zeroWriteStepsAtPause,
       }),
-      writeTransport,
+      writeTransportNewPages,
     );
     expect(r2.pendingApproval?.toolId).toBe("files.write");
     expect(r2.pendingApproval?.zeroWriteStepsAtPause).toBe(0);
@@ -2926,7 +3045,7 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
         priorToolCalls: r2.pendingApproval!.priorToolCalls,
         zeroWriteStepsAtPause: r2.pendingApproval!.zeroWriteStepsAtPause,
       }),
-      writeTransport,
+      writeTransportNewPages,
     );
     expect(r3.finalText).toBe("Done.");
     expect(r3.failedHonestly).toBeUndefined();
@@ -2937,7 +3056,14 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
   }, 15000);
 
   it("still terminates a genuinely stuck resumed run", async () => {
-    // Three consecutive completed batches with no write and no write gate.
+    // P0 R2 superseded the old bound (fail after 3 write-less steps):
+    // the resumed loop now escapes like the initial loop — each
+    // write-less window rules out a build model and switches. The
+    // mock's serving model ("test") is not in the registry and ignores
+    // the hint, so windows are charged to the requested build model
+    // and the finite chain still exhausts: the run terminates with
+    // NO_BUILD_CAPABLE_MODEL in bounded steps, never an endless loop
+    // and never a silent completion.
     let step = 0;
     vi.mocked(callLLMWithTools).mockImplementation(async () => ({
       text: "",
@@ -2946,13 +3072,19 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
       model: "test",
     }));
     const result = await trackedResume(approvedWriteResume(), writeTransport);
-    expect(callLLMWithTools).toHaveBeenCalledTimes(3);
-    expect(result.failedHonestly).toContain("3 steps");
+    expect(result.modelFailed).toBe("NO_BUILD_CAPABLE_MODEL");
+    // One unmapped window + the 10-model chain, 3 steps each.
+    expect(step).toBeGreaterThan(3);
+    expect(step).toBeLessThanOrEqual(33);
   });
 
   it("a rejected write approval keeps counting — no free progress", async () => {
     // REJECTED write: no execution, no progress. Read steps after the
-    // rejection still accumulate toward the bound.
+    // rejection still accumulate — under P0 R2 they drive the guard's
+    // model chain to exhaustion instead of the old 3-step failure,
+    // and the run still settles FAILED: the rejection earned nothing,
+    // and no completion (not even completed-with-warning) is possible
+    // because no file-writing operation ever landed.
     let step = 0;
     vi.mocked(callLLMWithTools).mockImplementation(async () => ({
       text: "",
@@ -2964,7 +3096,10 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
       approvedWriteResume({ decision: "rejected", rejectionReason: "not now" }),
       writeTransport,
     );
-    expect(result.failedHonestly).toContain("3 steps");
+    expect(result.modelFailed).toBe("NO_BUILD_CAPABLE_MODEL");
+    expect(result.completedWithWarning).toBeUndefined();
+    expect(step).toBeGreaterThan(3);
+    expect(step).toBeLessThanOrEqual(33);
   });
 
   it("an approved build resume states the remaining work once before the first model step", async () => {

@@ -725,6 +725,34 @@ describe("callLLMWithTools — failure classification and failover", () => {
     expect(callsTo("groq")).toHaveLength(2);
   });
 
+  it("concurrent requests share the provider cooldown — a later call never re-probes the failed provider", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-groq-key");
+    vi.stubEnv("MISTRAL_API_KEY", "test-mistral-key");
+    // Implementation-based mock: fetch order interleaves nondeterministically
+    // across the two concurrent calls, so route by URL, not call sequence.
+    mockFetch.mockImplementation(async (url: unknown) => {
+      if (String(url).includes("groq")) {
+        return makeErrorResponse(429, "Rate limited", { "retry-after": "30" });
+      }
+      return makeSuccessResponse("mistral-small-latest", "ok");
+    });
+
+    const [r1, r2] = await Promise.all([
+      callLLMWithTools("sys", [{ role: "user", content: "one" }], []),
+      callLLMWithTools("sys", [{ role: "user", content: "two" }], []),
+    ]);
+    expect(r1.provider).toBe("mistral");
+    expect(r2.provider).toBe("mistral");
+
+    // Both concurrent calls recorded groq failures; the provider is now in
+    // cooldown, so the next call must not spend a single fetch on it.
+    const groqAttempts = callsTo("groq").length;
+    expect(groqAttempts).toBeGreaterThan(0);
+    const third = await callLLMWithTools("sys", [{ role: "user", content: "three" }], []);
+    expect(third.provider).toBe("mistral");
+    expect(callsTo("groq")).toHaveLength(groqAttempts);
+  });
+
   it("waits out a short all-route cooldown instead of failing the call", async () => {
     vi.stubEnv("GROQ_API_KEY", "test-groq-key");
     // The golden-run follow-up shape: the only credentialed route is inside

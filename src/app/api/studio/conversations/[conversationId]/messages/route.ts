@@ -625,7 +625,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // 7.6. Real-time tool execution (weather, web search, etc.)
   // Runs BEFORE the agent loop. If a tool fires, the live result is returned
   // directly and the LLM is never called — LiTT must never guess real-time data.
-  const toolResult = await detectAndExecuteTool(userId, resolvedMessage, {
+  //
+  // The fast path receives the RAW message, not resolvedMessage: tool
+  // inputs are constructed from the current turn, and the executor
+  // resolves references by extracting only the datum it needs from
+  // history (a weather location, a search referent). The resolver's
+  // annotations are conversation understanding for the agent loop —
+  // feeding them to the deterministic query builder let a prior turn's
+  // text become the head of a search query (the weather question that
+  // bled into a park phone-number search, 2026-11-29).
+  const toolResult = await detectAndExecuteTool(userId, message, {
     headers: req.headers,
     history,
   });
@@ -700,6 +709,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           },
           revision: newRevision,
           toolMetadata: toolResult.metadata,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): a classifier fast-path tool answer is a
+          // conversation turn, not a build — the client lands it plain,
+          // with no completion card, regardless of credits spent.
+          turnKind: "tool_answer",
         }));
         controller.enqueue(toolEncoder.encode("data: [DONE]\n\n"));
         controller.close();
@@ -1296,7 +1310,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       (livenessTimer as { unref?: () => void }).unref?.();
 
       let assistantText = "";
-      let reasoningText = "";
       // Actual provider that produced the last model response — surfaced
       // through model_routing events from the provider-neutral router.
       let routedProvider = "auto";
@@ -1417,8 +1430,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               category: evt.category,
               message: evt.message,
             });
-          } else if (evt.type === "reasoning") {
-            safeEvent({ type: "reasoning", summary: evt.summary });
           } else if (evt.type === "status") {
             safeEvent({ type: "status", summary: evt.summary });
           } else if (evt.type === "repair_attempt") {
@@ -1580,6 +1591,18 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               // report "unchanged". Legacy rows kept the latest — their
               // resumes keep the pre-change post-gate-only view.
               checkpointId: v2Result.baselineCheckpoint?.checkpointId ?? v2Result.checkpoint?.checkpointId ?? null,
+              // P0 R1: a checkpoint creation failure recorded by the
+              // loop rides the record, so the approval resume refuses
+              // this run explicitly instead of continuing on an
+              // unverified baseline.
+              checkpointFailure: v2Result.checkpointFailure ?? null,
+              // P0 R5: the run's stable logical identity rides the
+              // record, so the resume continues under the same id.
+              logicalRunId: v2Result.logicalRunId ?? null,
+              // P0 R6: the destructive-action card data rides the
+              // record, so the approval card can render the target,
+              // dependencies, and blocked status.
+              destructiveAction: v2Result.pendingApproval.destructiveAction ?? null,
               actionRunId: actionContext?.actionRunId ?? null,
               qualityLoopState: v2Result.qualityLoopState,
               deferredToolCalls: v2Result.pendingApproval.deferredToolCalls,
@@ -1934,6 +1957,23 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           actionRunPersistence: actionRunPersistenceFailed ? "failed" : "ok",
           previewUrl: launchFlowResult?.previewUrl ?? undefined,
           productionUrl: launchFlowResult?.productionUrl ?? undefined,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): name the turn's kind from the classifier
+          // flags already computed for this run. The client uses it for
+          // landing shape only — execution state (landed changes,
+          // preview/repair outcomes, terminal status) stays the authority
+          // for completion controls.
+          turnKind: rerouted
+            ? "build"
+            : mediaTurn
+              ? "media"
+              : deployTurn
+                ? "deploy"
+                : inspectionTurn
+                  ? "inspection"
+                  : execTurn
+                    ? "exec"
+                    : "build",
         });
       };
 
@@ -2002,12 +2042,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                     userId,
                     projectId: runProjectId ?? undefined,
                   },
-                },
-                undefined,
-                (reasoning) => {
-                  if (executionAbort.signal.aborted) return;
-                  reasoningText += reasoning;
-                  safeEvent({ type: "reasoning", text: reasoning });
                 },
               );
             } catch (streamErr) {
@@ -2208,7 +2242,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               assistantMessage: {
                 ...assistantMessage,
                 content: assistantText,
-                reasoning: reasoningText || undefined,
                 status: v1MessageStatus,
                 // V1 is the read-only fallback: it can inspect but never
                 // mutate. Report the evidence bar and the (read-only) calls so
@@ -2228,6 +2261,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               provider: r?.provider,
               model: r?.model,
               latencyMs: r?.latencyMs ?? 0,
+              // Terminal presentation contract (2026-11-29): the V1 lane
+              // is the read-only text fallback — a conversation turn by
+              // construction; it can never land changes.
+              turnKind: "conversation",
             });
           }
         }

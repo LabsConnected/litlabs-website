@@ -1225,6 +1225,19 @@ app.post("/internal/workspace/:workspaceId/exec", requireInternalServiceAuth, as
 
   auditCommand(userId, workspaceId, command, false);
 
+  // Cancellation containment: when the caller (web transport) aborts —
+  // e.g. the agent run was cancelled — its fetch closes this request.
+  // `res` "close" before the response finishes means the client went
+  // away; aborting here is what actually stops the in-flight command
+  // (sandbox: provider destroys the sandbox; host: gateway signal kills
+  // the process tree) instead of letting it run to its own timeout.
+  const execAbort = new AbortController();
+  const onExecRequestClose = () => {
+    if (!res.writableEnded) execAbort.abort();
+  };
+  res.on("close", onExecRequestClose);
+  res.once("finish", () => res.off("close", onExecRequestClose));
+
   // ─── Sandbox route (Phase 1, production-enabled Phase 2) ─────────
   // Exactly one surface routes into a verified sandbox: this one, and
   // only when the gate passes (E2B provider configured +
@@ -1245,6 +1258,7 @@ app.post("/internal/workspace/:workspaceId/exec", requireInternalServiceAuth, as
       stdin: stdinInput,
       timeoutMs: 120_000,
       env: commandEnv,
+      signal: execAbort.signal,
     });
     if (sandboxOutcome) {
       res.json({
@@ -1300,6 +1314,7 @@ app.post("/internal/workspace/:workspaceId/exec", requireInternalServiceAuth, as
         interaction: "headless",
       },
       timeoutMs: 120_000,
+      signal: execAbort.signal,
     });
 
     const result = gwResult.result;

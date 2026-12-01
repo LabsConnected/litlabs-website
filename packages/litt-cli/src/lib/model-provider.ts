@@ -37,7 +37,7 @@ import type {
   ModelProfile,
   ToolDefinition,
 } from "@litt/agent-core";
-import { getProvider, ensureOllamaModelResident, type ProviderId } from "@litt/models";
+import { getProvider, ensureOllamaModelResident, resolveOllamaRouteCandidates, type ProviderId } from "@litt/models";
 import { resolveLocalLaneEndpoint } from "./local-lane.js";
 import type { RoutedModel } from "./model-runtime.js";
 import {
@@ -1069,6 +1069,16 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
       // cheap /api/ps; soft-fail states are diag-only, never fatal here.
       if (this.providerId === "ollama") {
         const endpoint = this._endpoint.replace(/\/v1\/chat\/completions\/?$/, "");
+        if (
+          process.env.OLLAMA_ROUTE_STRICT === "1" &&
+          !resolveOllamaRouteCandidates((key) => process.env[key])
+            .some((candidate) => candidate.endpoint === endpoint)
+        ) {
+          throw new Error(
+            "Strict Ollama routing: inference endpoint is no longer verified.",
+          );
+        }
+
         await ensureOllamaModelResident(endpoint, this._model, {
           keepAlive: resolveOllamaKeepAlive(),
           signal: abort.signal,
@@ -1080,7 +1090,19 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
         });
       }
 
+      if (process.env.OLLAMA_ROUTE_STRICT === "1") {
+        const endpoint = this._endpoint.replace(/\/v1\/chat\/completions\/?$/, "");
+        if (
+          this.providerId !== "ollama" ||
+          !resolveOllamaRouteCandidates((key) => process.env[key])
+            .some((candidate) => candidate.endpoint === endpoint)
+        ) {
+          throw new Error("Strict Ollama routing: transport endpoint is not permitted.");
+        }
+      }
+
       const response = await fetch(this._endpoint, {
+        redirect: "error",
         method: "POST",
         headers: this.authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
@@ -1325,6 +1347,18 @@ export function resolveProviderAdapter(
   const idleStallMs = options.idleStallMs;
   const servedBy = routed.servedBy;
 
+  if (process.env.OLLAMA_ROUTE_STRICT === "1" && servedBy === "ollama") {
+    if (!routed.localEndpoint || routed.localEndpoint !== resolveLocalLaneEndpoint()) {
+      throw new Error("Strict Ollama routing: a verified execution endpoint is required.");
+    }
+  }
+
+  if (process.env.OLLAMA_ROUTE_STRICT === "1" && servedBy !== "ollama") {
+    throw new Error(
+      "Strict Ollama routing: non-Ollama providers are blocked.",
+    );
+  }
+
   // 0. Local daemon (Ollama / LM Studio) → local adapter, no credential.
   //
   //    This branch has to come FIRST. Local providers have no envKey, so
@@ -1343,7 +1377,9 @@ export function resolveProviderAdapter(
       // Ollama and LM Studio both expose an OpenAI-compatible route; the
       // catalog's chatUrl is Ollama's NATIVE /api/chat, which speaks a
       // different wire format, so derive the compatible one.
-      endpoint: openAiCompatibleLocalEndpoint(servedBy, def?.chatUrl),
+      endpoint: servedBy === "ollama" && routed.localEndpoint
+        ? `${routed.localEndpoint}/v1/chat/completions`
+        : openAiCompatibleLocalEndpoint(servedBy, def?.chatUrl),
       credentialless: true,
       model: modelId,
       tools,

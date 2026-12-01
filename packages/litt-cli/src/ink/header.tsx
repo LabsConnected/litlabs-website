@@ -27,6 +27,49 @@ import type { ExecutionTarget } from "../lib/execution-target.js";
 import { SectionDivider, classifyWidth, truncateMid } from "./ui-primitives.js";
 import { LiTTMark } from "./litt-mark.js";
 import { CONTENT_MEASURE, shortModelName } from "./text-wrap.js";
+import type { ModelDefaultSource } from "../lib/model-default.js";
+
+export function formatHeaderModel(
+  brain: string,
+  activeModel: string | null,
+  defaultSource: ModelDefaultSource,
+): string {
+  return `${activeModel ?? brain} [${defaultSource}]`;
+}
+
+/**
+ * Pure derivation of the header's right-hand "{model} · {lane} · {target}"
+ * label. Extracted so it can be unit-tested directly — see header-badge.test.ts's
+ * own rationale for testing Header's branches without a full Ink render harness.
+ */
+export function formatHeaderLaneText(
+  brain: string,
+  activeModel: string | null,
+  providerLane: string,
+  laneReady: boolean,
+  laneError: string | null | undefined,
+  executionTarget: ExecutionTarget,
+  narrow: boolean,
+): string {
+  const target = executionTarget === "remote" ? "remote" : "local";
+  const laneCore = laneReady
+    ? `${providerLane} · ${target}`
+    : laneError
+      ? `${providerLane} ✗ · ${target}`
+      : `${providerLane}… · ${target}`;
+  // The brain label is the configured identity (what WILL serve); the
+  // active model is what last actually served — prefer it when known.
+  //
+  // shortModelName() must run on the BARE model id, before the "[source]"
+  // suffix is appended: shortModelName treats any input already containing
+  // a space as a pre-formatted display label and passes it through
+  // unchanged, so running it on formatHeaderModel()'s full
+  // "model [source]" string (which always has that space) silently
+  // skipped the title-casing it exists to do.
+  const rawModel = activeModel ?? brain;
+  const model = narrow ? null : shortModelName(rawModel);
+  return model ? `${model} · ${laneCore}` : laneCore;
+}
 
 export interface HeaderProps {
   project: string;
@@ -36,6 +79,8 @@ export interface HeaderProps {
   brain: string;
   /** Active model — what the runtime actually used (null until first run) */
   activeModel: string | null;
+  /** Where the configured default came from. */
+  defaultSource: ModelDefaultSource;
   /** Provider lane label for the right side (e.g. "Ollama", "OpenRouter"). */
   providerLane: string;
   /** Whether the provider lane is confirmed reachable. */
@@ -81,17 +126,9 @@ export function Header({
   // Right side: "{model} · {lane} · {target}" — the model the next turn
   // will actually use (the compact header detail), the probed lane, and
   // the configured target. On narrow terminals the model drops first.
-  const target = executionTarget === "remote" ? "remote" : "local";
+  // See formatHeaderLaneText for the derivation (shared with its tests).
   const laneColor = laneReady ? COLORS.secondary : laneError ? COLORS.error : COLORS.warning;
-  const laneCore = laneReady
-    ? `${providerLane} · ${target}`
-    : laneError
-      ? `${providerLane} ✗ · ${target}`
-      : `${providerLane}… · ${target}`;
-  // The brain label is the configured identity (what WILL serve); the
-  // active model is what last actually served — prefer it when known.
-  const model = w !== "narrow" ? (activeModel ?? brain) : null;
-  const laneText = model ? `${shortModelName(model)} · ${laneCore}` : laneCore;
+  const laneText = formatHeaderLaneText(brain, activeModel, providerLane, laneReady, laneError, executionTarget, w === "narrow");
 
   const dirty = gitModified + gitUntracked;
   const projectLine = branch && branch !== "unknown"

@@ -792,6 +792,13 @@ function migratePrefs(prefs: Partial<ModelPrefs>): ModelPrefs {
     ...prefs,
   };
 
+  // A fixed route without a model is internally contradictory: it behaves
+  // pinned while pinning nothing. Normalize this invariant regardless of
+  // schema version so a current-version file cannot preserve the bad state.
+  if (base.routingMode === "fixed" && !base.selectedModel) {
+    base.routingMode = "auto";
+  }
+
   // Already current — no migration needed.
   if (version >= CURRENT_PREFS_VERSION) {
     base.prefsVersion = CURRENT_PREFS_VERSION;
@@ -828,8 +835,15 @@ export function loadModelPrefs(prefsPath: string): ModelPrefs {
   try {
     if (!existsSync(prefsPath)) return { ...DEFAULT_PREFS };
     const raw = readFileSync(prefsPath, "utf-8");
-    const parsed = JSON.parse(raw);
-    return migratePrefs(parsed);
+    const parsed = JSON.parse(raw) as Partial<ModelPrefs>;
+    const migrated = migratePrefs(parsed);
+    // Persist migrations and invariant repairs immediately. The prefs file is
+    // a cache of user intent; leaving the broken form on disk lets another
+    // process reintroduce it before this process exits.
+    if (JSON.stringify(parsed) !== JSON.stringify(migrated)) {
+      saveModelPrefs(migrated, prefsPath);
+    }
+    return migrated;
   } catch {
     return { ...DEFAULT_PREFS };
   }
