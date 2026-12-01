@@ -40,6 +40,8 @@ const PHASE_META: Record<ExecutionPhase, { label: string; icon: ComponentType<{ 
   awaiting_input: { label: "Awaiting input", icon: AlertTriangle, color: "#e3b341" },
   // Station Control bridge (§9) — additive entries for the new phases.
   researching: { label: "Researching", icon: Eye, color: "var(--color-accent)" },
+  reading: { label: "Reading sources", icon: Eye, color: "var(--color-accent)" },
+  answering: { label: "Answering", icon: Eye, color: "var(--color-accent)" },
   creating: { label: "Creating", icon: Edit3, color: "var(--color-accent)" },
   browsing: { label: "Browsing", icon: Eye, color: "var(--color-accent)" },
   running: { label: "Running", icon: Terminal, color: "#e3b341" },

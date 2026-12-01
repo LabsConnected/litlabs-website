@@ -50,6 +50,7 @@ import {
 } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
 import { useExecutionStore } from "../../stores/useExecutionStore";
+import { phaseHeadline } from "../StudioTranscript";
 import { BOARD_ACCENT_VIOLET } from "./board-types";
 import { LITT_WELCOME_LINE } from "../LiTEmptyState";
 import ChatJobsView from "../ChatJobsView";
@@ -255,7 +256,7 @@ export default function BoardChatPanel({
                 aria-hidden
               />
               <p className="min-w-0 flex-1 truncate text-[11px] font-semibold">
-                Building — {planSteps.length > 0 ? planSteps[planSteps.length - 1].summary : "LiTT is working on your request"}
+                {phaseHeadline(phase)} — {planSteps.length > 0 ? planSteps[planSteps.length - 1].summary : "LiTT is working on your request"}
               </p>
             </div>
           )}
