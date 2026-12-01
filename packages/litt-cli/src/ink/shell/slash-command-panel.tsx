@@ -8,23 +8,33 @@ export interface SlashCommandEntry {
   description: string;
 }
 
+// Only commands the controller actually implements may appear here —
+// an advertised command that falls through to the model lane is a lie.
+// Keep this list in sync with the /help overlay and submit() handlers.
 export const SLASH_COMMANDS: readonly SlashCommandEntry[] = [
-  { command: "/model", display: "/model [adaptive]", description: "Choose the model view" },
-  { command: "/usage", display: "/usage", description: "Show session usage" },
-  { command: "/clear", display: "/clear", description: "Clear the transcript" },
+  { command: "/new", display: "/new", description: "New conversation" },
   { command: "/resume", display: "/resume [session-id]", description: "Resume a saved session" },
-  { command: "/bypass", display: "/bypass", description: "Open bypass controls" },
-  { command: "/mode", display: "/mode [mode]", description: "Choose an execution mode" },
-  { command: "/accept-edits", display: "/accept-edits", description: "Open edit acceptance controls" },
-  { command: "/autonomous", display: "/autonomous", description: "Open autonomous controls" },
-  { command: "/billing", display: "/billing [on|off]", description: "Open billing controls" },
-  { command: "/btw", display: "/btw [prompt]", description: "Ask a side question" },
-  { command: "/bug", display: "/bug [description]", description: "Report a bug" },
-  { command: "/cloud", display: "/cloud", description: "Open cloud controls" },
-  { command: "/config", display: "/config", description: "Open configuration" },
-  { command: "/context", display: "/context", description: "Show active context" },
-  { command: "/continue", display: "/continue [session-id]", description: "Continue a saved session" },
-  { command: "/copy", display: "/copy", description: "Copy the latest response" },
+  { command: "/inspect", display: "/inspect [focus]", description: "Inspect the project" },
+  { command: "/fix", display: "/fix [problem]", description: "Diagnose + fix" },
+  { command: "/plan", display: "/plan", description: "Plan — read-only" },
+  { command: "/act", display: "/act", description: "Act — execute, ask before changes" },
+  { command: "/mode", display: "/mode [plan|act]", description: "Choose an execution mode" },
+  { command: "/verify", display: "/verify", description: "Runtime truth gate" },
+  { command: "/diff", display: "/diff", description: "Review changes" },
+  { command: "/ship", display: "/ship", description: "Commit / push" },
+  { command: "/workspace", display: "/workspace", description: "Switch project" },
+  { command: "/branch", display: "/branch [name]", description: "Switch/create branch" },
+  { command: "/files", display: "/files", description: "Find project files" },
+  { command: "/model", display: "/model [adaptive]", description: "Choose the model view" },
+  { command: "/models", display: "/models", description: "Select model (alias)" },
+  { command: "/routing", display: "/routing", description: "Routing settings" },
+  { command: "/refresh", display: "/refresh", description: "Re-probe Ollama + refresh models" },
+  { command: "/status", display: "/status", description: "Runtime details" },
+  { command: "/doctor", display: "/doctor", description: "Diagnose LiTT" },
+  { command: "/run", display: "/run <cmd> [args]", description: "Run arbitrary command" },
+  { command: "/clear", display: "/clear", description: "Clear the transcript" },
+  { command: "/exit", display: "/exit", description: "Exit LiTT" },
+  { command: "/help", display: "/help", description: "Show commands" },
 ] as const;
 
 function fuzzySubsequence(haystack: string, needle: string): boolean {

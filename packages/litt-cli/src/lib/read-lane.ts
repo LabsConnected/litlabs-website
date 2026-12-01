@@ -28,6 +28,7 @@
  */
 
 import type { ToolResult } from "@litt/agent-core";
+import { parsePorcelainEntries } from "./git-state.js";
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -106,10 +107,15 @@ export function matchReadTools(input: string): ReadMatch | null {
   const wantsBranch = branchSignals.some((s) => lower.includes(s));
 
   if (wantsPackage) {
+    // project.profile is the ONE bounded repository-identity evidence
+    // path — detected framework, package manager, scripts, and
+    // dependency names — shared with local-tool missions and Studio.
+    // Raw project.inspect_package stays for explicit "read
+    // package.json" file requests, not identity questions.
     calls.push({
-      toolId: "project.inspect_package",
+      toolId: "project.profile",
       args: {},
-      label: "Inspect package metadata",
+      label: "Inspect project profile",
     });
   }
 
@@ -132,7 +138,7 @@ export function matchReadTools(input: string): ReadMatch | null {
   if (wantsLog) {
     calls.push({
       toolId: "project.log",
-      args: { limit: 10 },
+      args: { count: 10 },
       label: "Show recent commits",
     });
   }
@@ -270,19 +276,14 @@ export function formatDeterministicReadAnswer(
   const trackedFiles: string[] = [];
   const untrackedFiles: string[] = [];
 
-  for (const raw of files) {
-    const line = raw.trimEnd();
-
-    // Git porcelain uses two status columns followed by a space and path:
-    // " M file", "M  file", "?? file", etc.
-    const path = line.length >= 4 ? line.slice(3).trim() : line.trim();
-
-    if (!path) continue;
-
-    if (line.startsWith("??")) {
-      untrackedFiles.push(path);
+  // Shared porcelain parser handles quoted paths and `old -> new`
+  // renames identically to every other status surface.
+  for (const entry of parsePorcelainEntries(files.join("\n"))) {
+    if (!entry.path) continue;
+    if (entry.untracked) {
+      untrackedFiles.push(entry.path);
     } else {
-      trackedFiles.push(path);
+      trackedFiles.push(entry.path);
     }
   }
 
@@ -337,7 +338,10 @@ export function buildFullInspectionMatch(extraFocus?: string): ReadMatch {
     { toolId: "project.status", args: {}, label: "Git status" },
     { toolId: "project.log", args: { count: 10 }, label: "Recent commits" },
     { toolId: "project.branch", args: {}, label: "Current branch" },
-    { toolId: "project.inspect_package", args: {}, label: "Package metadata" },
+    // project.profile — the shared bounded identity evidence (framework,
+    // package manager, scripts, deps, workspace) — not a raw
+    // package.json dump the synthesizer must re-interpret.
+    { toolId: "project.profile", args: {}, label: "Project profile" },
     { toolId: "project.list_files", args: { path: "." }, label: "Root directory" },
     { toolId: "project.list_files", args: { path: "src" }, label: "src/ directory" },
   ];

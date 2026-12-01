@@ -175,6 +175,21 @@ export interface MissionState {
 }
 
 /**
+ * Terminal failure record — the persisted "what failed last" truth for
+ * the `v View` failure overlay. holoState returns to IDLE after the
+ * display delay, and chat-lane failures never create a MissionState at
+ * all, so neither the footer nor the overlay can rely on those alone.
+ * This record survives the idle transition and is cleared when the next
+ * turn begins (beginTurn) or the session view is reset (clearMission).
+ */
+export interface TerminalFailure {
+  /** The terminal holo state that produced this record. */
+  state: "FAILED" | "CANCELLED" | "TIMEOUT";
+  /** Epoch ms when the terminal state was recorded. */
+  failedAt: number;
+}
+
+/**
  * Canonical mission projection — a lightweight projection of
  * RuntimeStore.mission that the UI renders directly. This is NOT
  * a competing authority — it's a render cache of canonical truth.
@@ -259,6 +274,9 @@ export interface CockpitUIState {
   missionState: MissionState | null;
   /** Last completed mission (retained for display) */
   lastCompletedMission: MissionState | null;
+  /** Last terminal failure (chat, tool, mission, timeout, cancel) —
+   *  persists after holoState returns to IDLE so `v View` stays truthful. */
+  lastFailure: TerminalFailure | null;
   /** Canonical mission projection from RuntimeStore.mission.
    *  This is a render cache — RuntimeStore.mission is the authority. */
   canonicalMission: CanonicalMissionProjection | null;
@@ -365,9 +383,22 @@ export function useCockpitStore() {
   // via React's eager-state path, and its stale result overwrote
   // COMPLETE). Event handlers must read this ref, never store.state.
   const holoStateRef = useRef<HoloState>("IDLE");
+  // Persisted terminal-failure record — see TerminalFailure. Written
+  // synchronously inside setHoloState so EVERY terminal failure path
+  // (chat lane, mission lane, tool lane, verify, watchdog-adjacent
+  // failures) is captured without per-call-site plumbing.
+  const [lastFailure, setLastFailure] = useState<TerminalFailure | null>(null);
   const setHoloState = useCallback((v: HoloState | ((prev: HoloState) => HoloState)) => {
     const next = typeof v === "function" ? v(holoStateRef.current) : v;
     holoStateRef.current = next;
+    if (next === "FAILED" || next === "CANCELLED" || next === "TIMEOUT") {
+      setLastFailure({ state: next, failedAt: Date.now() });
+    } else if (next === "COMPLETE") {
+      // A proven success supersedes any earlier failure record — lanes
+      // that bypass beginTurn (machine/verify) must not inherit a stale
+      // `v View` target.
+      setLastFailure(null);
+    }
     setHoloStateRaw(next);
   }, []);
   const [commandHistory, setCommandHistory] = useState<string[]>([]);
@@ -892,6 +923,7 @@ export function useCockpitStore() {
   /** Clear the mission (after completion display) */
   const clearMission = useCallback(() => {
     terminalMissionStateRef.current = null;
+    setLastFailure(null);
     setMission(null);
     setMissionState(null);
   }, []);
@@ -1053,6 +1085,9 @@ export function useCockpitStore() {
       terminalIdleTimerRef.current = null;
     }
     terminalMissionStateRef.current = null;
+    // A new turn supersedes the previous failure record — `v View`
+    // must never show a stale failure once new work has begun.
+    setLastFailure(null);
     setHoloState((prev) =>
       prev === "COMPLETE" || prev === "FAILED" || prev === "CANCELLED" || prev === "TIMEOUT"
         ? "IDLE"
@@ -1124,6 +1159,7 @@ export function useCockpitStore() {
       mission,
       missionState,
       lastCompletedMission,
+      lastFailure,
       canonicalMission,
       isProcessing,
       branch,

@@ -101,6 +101,7 @@ import { PerfTrace } from "../lib/perf-trace.js";
 import { applyBranchRefresh } from "../lib/project-state.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
 import { porcelainPaths, computeMissionDelta } from "../lib/mission-delta.js";
+import { parsePorcelainEntries } from "../lib/git-state.js";
 import {
   MissionVerificationGate,
   createMissionEvidenceTracker,
@@ -1340,6 +1341,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
   }, [store]);
 
   const openFailureView = useCallback(() => {
+    // The persisted failure record is the authority — it covers chat,
+    // provider, tool, mission, timeout, and cancellation failures, not
+    // just turns that produced a MissionState.
+    if (store.state.lastFailure) {
+      store.actions.setOverlay("failure-view");
+      return;
+    }
     const mission = store.state.missionState ?? store.state.lastCompletedMission;
     const terminal = mission?.state;
     if (terminal === "FAILED" || terminal === "CANCELLED" || terminal === "TIMEOUT") {
@@ -1511,13 +1519,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     // NEVER uses `git add -A`, `git add .`, or `git add --all`.
     // Unrelated dirty/untracked files are preserved.
     const changedFiles: string[] = [];
-    for (const line of gs.files) {
-      // Porcelain v1 format: "XY path" where X/Y are status codes
+    for (const entry of parsePorcelainEntries(gs.porcelain)) {
       // Skip pure untracked files (??) — only stage tracked changes
       // unless the user explicitly includes them via the ship overlay.
-      if (line.startsWith("??")) continue;
-      const filePath = line.slice(3).trim();
-      if (filePath) changedFiles.push(filePath);
+      // Shared parser handles quoted paths and `old -> new` renames.
+      if (entry.untracked || entry.ignored) continue;
+      if (entry.path) changedFiles.push(entry.path);
     }
 
     if (changedFiles.length === 0) {
@@ -1622,6 +1629,10 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       session.setMode("act");
       act(store, "Mode: ACT — full execution: edit files, run commands, manipulate git.", "mode", "decision", "MODE");
       persistSession();
+      return;
+    }
+    if (input === "/mode") {
+      act(store, `Mode: ${store.state.mode.toUpperCase()}${store.state.mode === "plan" ? " — read-only, mutations blocked" : " — full execution"}`, "mode", "decision", "MODE");
       return;
     }
     if (input.startsWith("/mode ")) {
@@ -2765,6 +2776,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
               return r.result;
             },
           );
+          perf.addCount("tool_calls", readResults.length);
           for (const r of readResults) {
             perf.mark(`tool_end:${r.toolId}`);
             // Surface truthful tool activity.
@@ -2806,6 +2818,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             let synthesized = "";
             synthModelId = routed.id;
             synthStartMs = Date.now();
+            perf.addCount("model_calls", 1);
             const modelResult = await adapter.stream(
               [{ role: "user", content: synthesisPrompt }],
               (event) => {
@@ -3095,6 +3108,8 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           });
           // Canonical latency record — the same durationMs the transcript
           // shows; model.activeModel reflects any mid-run escalation swap.
+          perf.addCount("model_rounds", result.rounds);
+          perf.addCount("tool_calls", result.toolCalls.length);
           recordLatency(
             model.activeModel ?? routed.id,
             routingClass,
@@ -3468,6 +3483,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           plan = planResult.plan;
           plannedSteps = planResult.steps as Array<{ id: string; title: string; allowedActionScope: string[] }>;
           perf.mark("plan_end");
+          // planMission makes 1–2 model.stream calls (one bounded retry
+          // on an unparseable plan). planAttempts is recorded on the
+          // mission metadata — count the REAL attempts, not an estimate.
+          const planAttempts = (planResult.mission?.metadata?.plan as { attempts?: number } | undefined)?.attempts;
+          perf.addCount("model_calls", typeof planAttempts === "number" ? planAttempts : 1);
 
           store.actions.addActivity({
             id: `act_${Date.now()}_plansteps`,
@@ -3807,6 +3827,8 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         });
         // Canonical latency record — the same durationMs the transcript
         // shows; model.activeModel reflects any mid-run escalation swap.
+        perf.addCount("model_rounds", result.rounds);
+        perf.addCount("tool_calls", result.toolCalls.length);
         recordLatency(
           model.activeModel ?? routed.id,
           routingClass,

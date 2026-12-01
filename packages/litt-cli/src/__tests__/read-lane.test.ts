@@ -34,17 +34,17 @@ const fail = (message: string): ToolResult => ({
 });
 
 describe("matchReadTools", () => {
-  it("maps 'what framework is this' to project.inspect_package", () => {
+  it("maps 'what framework is this' to project.profile", () => {
     const m = matchReadTools("what framework is this");
     expect(m).not.toBeNull();
     expect(m!.calls).toHaveLength(1);
-    expect(m!.calls[0].toolId).toBe("project.inspect_package");
+    expect(m!.calls[0].toolId).toBe("project.profile");
   });
 
-  it("maps 'what package manager is this' to project.inspect_package", () => {
+  it("maps 'what package manager is this' to project.profile", () => {
     const m = matchReadTools("what package manager is this");
     expect(m).not.toBeNull();
-    expect(m!.calls[0].toolId).toBe("project.inspect_package");
+    expect(m!.calls[0].toolId).toBe("project.profile");
   });
 
   it("maps 'what files changed' to project.status", () => {
@@ -70,7 +70,7 @@ describe("matchReadTools", () => {
     expect(m).not.toBeNull();
     expect(m!.calls).toHaveLength(2);
     const toolIds = m!.calls.map((c) => c.toolId).sort();
-    expect(toolIds).toEqual(["project.branch", "project.inspect_package"]);
+    expect(toolIds).toEqual(["project.branch", "project.profile"]);
     expect(m!.needsSynthesis).toBe(true);
   });
 

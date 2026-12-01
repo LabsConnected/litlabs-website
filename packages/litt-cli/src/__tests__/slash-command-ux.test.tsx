@@ -163,23 +163,24 @@ describe("slash-command UX: composer keeps slash input local", () => {
       await h.send("/");
       expect(h.value()).toBe("/");
       expect(h.paletteCalls()).toEqual([]);
-      expect(h.output()).toContain("/model [adaptive]");
+      expect(h.output()).toContain("/resume [session-id]");
     } finally {
       h.cleanup();
     }
   });
 
-  it("uses the exact ordered 16-command UX catalog", () => {
+  it("lists only commands the controller implements", () => {
     expect(SLASH_COMMANDS.map((entry) => entry.command)).toEqual([
-      "/model", "/usage", "/clear", "/resume", "/bypass", "/mode",
-      "/accept-edits", "/autonomous", "/billing", "/btw", "/bug",
-      "/cloud", "/config", "/context", "/continue", "/copy",
+      "/new", "/resume", "/inspect", "/fix", "/plan", "/act", "/mode",
+      "/verify", "/diff", "/ship", "/workspace", "/branch", "/files",
+      "/model", "/models", "/routing", "/refresh", "/status", "/doctor",
+      "/run", "/clear", "/exit", "/help",
     ]);
   });
 
   it("filters by the command token and closes after the first argument space", () => {
-    expect(filterSlashCommands("/cont").map((entry) => entry.command)).toEqual(["/context", "/continue"]);
-    expect(filterSlashCommands("/continue session-1")).toEqual([]);
+    expect(filterSlashCommands("/res").map((entry) => entry.command)).toEqual(["/resume", "/refresh"]);
+    expect(filterSlashCommands("/resume session-1")).toEqual([]);
   });
 
   it("Tab selects the next row and Enter accepts it without submitting", async () => {
@@ -188,7 +189,7 @@ describe("slash-command UX: composer keeps slash input local", () => {
       await h.send("/");
       await h.send("\t");
       await h.send(CR);
-      expect(h.value()).toBe("/usage ");
+      expect(h.value()).toBe("/resume ");
       expect(h.submitted()).toEqual([]);
     } finally {
       h.cleanup();
@@ -201,7 +202,7 @@ describe("slash-command UX: composer keeps slash input local", () => {
       await h.send("/");
       await h.send("\x1b[Z");
       await h.send(CR);
-      expect(h.value()).toBe("/copy ");
+      expect(h.value()).toBe("/help ");
       expect(h.submitted()).toEqual([]);
     } finally {
       h.cleanup();
@@ -230,13 +231,43 @@ describe("slash-command UX: composer keeps slash input local", () => {
     }
   });
 
-  it("Enter submits '/doctor' through the normal onSubmit path", async () => {
+  it("Enter accepts an arg-taking command, then submits it on the next Enter", async () => {
+    const h = await mountComposer();
+    try {
+      await h.send("/fix");
+      expect(h.value()).toBe("/fix");
+      // /fix takes an optional problem argument — the first Enter accepts
+      // the panel selection (appends the argument space)…
+      await h.send(CR);
+      expect(h.value()).toBe("/fix ");
+      expect(h.submitted()).toEqual([]);
+      // …and the second Enter submits it through the normal onSubmit path.
+      await h.send(CR);
+      expect(h.submitted()).toEqual(["/fix"]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("Enter submits an exact no-argument command immediately", async () => {
     const h = await mountComposer();
     try {
       await h.send("/doctor");
-      expect(h.value()).toBe("/doctor");
+      // /doctor takes no arguments — one Enter runs it; there is no
+      // second "accept" step to wait through.
       await h.send(CR);
       expect(h.submitted()).toEqual(["/doctor"]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("Enter submits an exact /exit immediately (no accept-then-submit trap)", async () => {
+    const h = await mountComposer();
+    try {
+      await h.send("/exit");
+      await h.send(CR);
+      expect(h.submitted()).toEqual(["/exit"]);
     } finally {
       h.cleanup();
     }
