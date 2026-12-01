@@ -150,16 +150,28 @@ export async function getCreditBalances(clerkId: string): Promise<CreditBalances
     // subsequent call after the first successful one. We pre-check the ledger
     // to avoid an unnecessary RPC round-trip on the common path where the
     // grant exists.
+    //
+    // 2026-12-01 fix: this pre-check only looked for the v1 key, not the
+    // legacy key. A legacy-grant account's first getCreditBalances call
+    // after v1 shipped had neither a v1 row to find nor any check against
+    // the legacy row, so it granted the FULL starterBits on top of the
+    // existing legacy 500 — 2,000 total instead of the locked 1,500 — before
+    // ensureStarterTopUp below (which does check both) ran and correctly
+    // no-op'd on the v1 key that had just been created. A legacy-grant
+    // account must only ever reach the top-up path, never a second full
+    // grant.
     const starterKey = `${STARTER_GRANT_KEY_PREFIX}${userId}`;
+    const legacyKey = `${LEGACY_STARTER_GRANT_KEY_PREFIX}${userId}`;
     const starterBits = PLAN_ENTITLEMENTS.starter.oneTimeGrantBits;
-    const { data: existingGrant } = await admin
+    const { data: existingGrants } = await admin
       .from("credit_ledger")
-      .select("id")
+      .select("idempotency_key")
       .eq("user_id", userId)
-      .eq("idempotency_key", starterKey)
-      .limit(1)
-      .maybeSingle();
-    if (!existingGrant) {
+      .in("idempotency_key", [starterKey, legacyKey])
+      .limit(2);
+    const hasV1Grant = existingGrants?.some((g) => g.idempotency_key === starterKey) ?? false;
+    const hasLegacyGrant = existingGrants?.some((g) => g.idempotency_key === legacyKey) ?? false;
+    if (!hasV1Grant && !hasLegacyGrant) {
       const { error: grantError } = await admin.rpc("grant_credits", {
         p_user_id: userId,
         p_amount: starterBits,
@@ -174,6 +186,9 @@ export async function getCreditBalances(clerkId: string): Promise<CreditBalances
         throw new Error(`Starter credit grant failed: ${grantError.message}`);
       }
     }
+    // hasLegacyGrant && !hasV1Grant falls through to ensureStarterTopUp
+    // below, which grants the correct +1,000 top-up instead of a second
+    // full grant.
   }
   // Legacy top-up: accounts that only ever received the old 500-bit Starter
   // grant get a one-time +1,000 adjustment so their lifetime Starter grant
