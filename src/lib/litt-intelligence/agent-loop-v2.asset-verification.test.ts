@@ -310,8 +310,12 @@ describe("thin image coverage — marketing pages need >=3 distinct photos", () 
     qualityLoop: { enabled: true as const, runId, projectId: "p-test", userId: "u-test", userRequest },
   });
 
+  // Thin coverage rides coverageFindings — a verdict-level blocker that
+  // must NOT enter placeholderRefs: blocking TEST passability deadlocked
+  // the stage sweep before deploy/verify evidence could file (staging
+  // golden runs 2026-11-30).
   const thinRefs = (result: Awaited<ReturnType<typeof runAgentLoopV2>>) =>
-    (result.qualityLoopState?.state?.visualAudit?.placeholderRefs ?? []).filter((r) =>
+    (result.qualityLoopState?.state?.visualAudit?.coverageFindings ?? []).filter((r) =>
       /thin image coverage/.test(r),
     );
 
@@ -337,6 +341,14 @@ describe("thin image coverage — marketing pages need >=3 distinct photos", () 
 
     expect(thinRefs(result)).toHaveLength(1);
     expect(thinRefs(result)[0]).toContain("2 distinct photo(s)");
+    // The finding must not ride placeholderRefs — that channel blocks
+    // TEST passability and deadlocked the stage sweep before deploy/
+    // verify evidence could file on staging (2026-11-30 golden runs).
+    expect(
+      (result.qualityLoopState?.state?.visualAudit?.placeholderRefs ?? []).filter((r) =>
+        /thin image coverage/.test(r),
+      ),
+    ).toHaveLength(0);
   });
 
   it("counts the same photo reused across sections once", async () => {
