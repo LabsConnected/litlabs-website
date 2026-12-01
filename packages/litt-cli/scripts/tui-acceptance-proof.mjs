@@ -33,6 +33,7 @@ import { pathToFileURL } from "node:url";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const cliRoot = path.resolve(__dirname, "..");
@@ -227,12 +228,19 @@ async function main() {
   check("Fast lane: git-clean prompt answers truthfully", /clean|dirty|changed|untracked/i.test(cleanText), `${rClean.ms}ms`);
 
   // 3. Git status via READ/local lane — deterministic (single tool, no
-  //    synthesis), must reflect the REAL porcelain summary (this worktree
-  //    has modified files → must NOT claim clean).
+  //    synthesis). The screen is cumulative, so judge ONLY the new lines
+  //    this turn produced — an earlier "is the repo clean" answer would
+  //    otherwise poison the cleanliness check.
+  const stBaseline = screenPlain();
   const rStatus = await submit("git status", { settleMs: 600 });
-  const stText = screenPlain();
-  const claimsClean = /working tree clean|repo is clean|no changes/i.test(stText);
-  check("Git status is truthful (dirty worktree not reported clean)", rStatus.completed && !claimsClean, `${rStatus.ms}ms`);
+  const stNew = screenPlain().split("\n").filter((l) => !stBaseline.includes(l)).join("\n");
+  // Truthfulness = the answer agrees with REAL porcelain state, whatever
+  // it happens to be on this run.
+  const porcelain = execFileSync("git", ["status", "--porcelain"], { cwd: repoRoot, encoding: "utf8" }).trim();
+  const actuallyClean = porcelain.length === 0;
+  const claimsClean = /working tree clean|repo is clean|no changes/i.test(stNew);
+  const agrees = actuallyClean ? claimsClean : !claimsClean;
+  check("Git status is truthful (matches real porcelain state)", rStatus.completed && stNew.length > 0 && agrees, `${rStatus.ms}ms actuallyClean=${actuallyClean}`);
 
   // 5. Slash palette — "/" filters, "/help" exact no-arg submits on ONE Enter.
   await waitIdle("idle before slash tests");

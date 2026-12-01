@@ -19,6 +19,7 @@ const req = createRequire(pathToFileURL(path.join(repoRoot, "terminal-server", "
 const pty = req("node-pty");
 
 const WAIT_S = Number(process.argv[2] ?? 90);
+const PROMPT = process.argv[3] ?? "what framework is this";
 const COLS = 120, ROWS = 30;
 
 const env = { ...process.env };
@@ -44,7 +45,7 @@ async function ollamaPs() {
 
 await sleep(6000); // boot
 console.log("=== OLLAMA PS (pre-prompt) ===", await ollamaPs());
-child.write("what framework is this");
+child.write(PROMPT);
 await sleep(300);
 child.write("\r");
 const t0 = Date.now();
