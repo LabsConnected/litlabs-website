@@ -934,12 +934,17 @@ class ToolRegistry {
     }
 
     try {
-      // Resolve lazy handler if needed
-      const handler = typeof handlerEntry === "function" && handlerEntry.length === 0
-        ? await (handlerEntry as () => Promise<ToolHandler>)()
-        : handlerEntry as ToolHandler;
       const timeoutMs =
         tool.timeoutMs && tool.timeoutMs > 0 ? tool.timeoutMs : DEFAULT_TOOL_TIMEOUT_MS;
+      // Resolve lazy handler if needed
+      const handler = typeof handlerEntry === "function" && handlerEntry.length === 0
+        ? await withExecutionDeadline(
+            () => (handlerEntry as () => Promise<ToolHandler>)(),
+            timeoutMs,
+            id,
+            options.signal,
+          )
+        : handlerEntry as ToolHandler;
       const actionContext = options.actionContext;
       // sessionId is server-resolved state, not model knowledge: when a
       // browser.* call omits it (small models drop it on text-recovered

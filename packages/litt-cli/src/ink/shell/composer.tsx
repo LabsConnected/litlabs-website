@@ -43,6 +43,7 @@ import { useCursorBlink } from "../use-cursor-blink.js";
 import { isReducedMotion } from "../motion.js";
 import { deriveFocusState } from "../focus-state.js";
 import { composerCopy, isBusyState, isFailureState, type RuntimeState } from "../runtime-state.js";
+import { filterSlashCommands, SlashCommandPanel } from "./slash-command-panel.js";
 
 // ─── Debug instrumentation for first-input tracing ────────────────
 // Set LITT_INPUT_DEBUG=1 to trace the first several key events to a
@@ -118,6 +119,14 @@ export function Composer({
     // past the end before the first keystroke.
     return splitGraphemes(value).length;
   });
+  const [slashSelection, setSlashSelection] = React.useState(0);
+  const slashSelectionRef = useRef(0);
+  const slashCommands = filterSlashCommands(value);
+  useEffect(() => {
+    const next = Math.min(slashSelectionRef.current, Math.max(0, slashCommands.length - 1));
+    slashSelectionRef.current = next;
+    setSlashSelection(next);
+  }, [value, slashCommands.length]);
 
   // ─── Focus ownership — ONE authority (focus-state.ts) ────────────
   // The composer renders its caret and runs its blink timer ONLY from
@@ -204,6 +213,20 @@ export function Composer({
     // Handle non-editing keys first (they have side effects).
     switch (evt.kind) {
       case "SUBMIT": {
+        const commands = filterSlashCommands(valueRef.current);
+        if (commands.length > 0) {
+          const selected = commands[Math.min(slashSelectionRef.current, commands.length - 1)];
+          const accepted = `${selected.command} `;
+          onChangeRef.current(accepted);
+          valueRef.current = accepted;
+          const end = splitGraphemes(accepted).length;
+          caretRef.current = end;
+          setCaret(end);
+          slashSelectionRef.current = 0;
+          setSlashSelection(0);
+          pokeRef.current();
+          return;
+        }
         const text = valueRef.current.trim();
         if (!text) return;
         onSubmitRef.current(text);
@@ -216,6 +239,17 @@ export function Composer({
           valueRef.current = "";
           caretRef.current = 0;
           pokeRef.current();
+        }
+        return;
+      }
+      case "TAB":
+      case "SHIFT_TAB": {
+        const commands = filterSlashCommands(valueRef.current);
+        if (commands.length > 0) {
+          const delta = evt.kind === "SHIFT_TAB" ? -1 : 1;
+          const next = (slashSelectionRef.current + delta + commands.length) % commands.length;
+          slashSelectionRef.current = next;
+          setSlashSelection(next);
         }
         return;
       }
@@ -284,6 +318,8 @@ export function Composer({
         setCaret(next.caret);
         valueRef.current = next.text;
         caretRef.current = next.caret;
+        slashSelectionRef.current = 0;
+        setSlashSelection(0);
         pokeRef.current();
 
         // Slash commands are plain composer input — typing "/" does NOT
@@ -299,8 +335,6 @@ export function Composer({
         return;
       }
       case "CANCEL":
-      case "TAB":
-      case "SHIFT_TAB":
       case "PAGE_UP":
       case "PAGE_DOWN":
         // These are handled by the app-level handler, not the composer.
@@ -361,6 +395,7 @@ export function Composer({
 
   return (
     <Box flexDirection="column">
+      <SlashCommandPanel commands={slashCommands} selectedIndex={slashSelection} />
       <Box flexDirection="row">
         <Box flexGrow={1}>
           <Text bold color={copy?.gold ? COLORS.gold : value.startsWith("/") ? COLORS.info : value.startsWith("@") ? COLORS.secondaryBright : COLORS.brand}>› </Text>

@@ -1147,10 +1147,9 @@ export function feedSSEEventToExecutionStore(
       break;
 
     case "reasoning":
-      addEvent({
-        type: "reasoning",
-        summary: evt.summary ?? "",
-      });
+      // Provider/internal reasoning is never user-facing Studio output.
+      // The route strips it too; ignore it here as a client-side boundary
+      // for stale servers, replayed events, and mixed-version sessions.
       break;
 
     case "status":
