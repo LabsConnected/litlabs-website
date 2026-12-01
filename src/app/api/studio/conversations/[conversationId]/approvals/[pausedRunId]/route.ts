@@ -1291,7 +1291,13 @@ export async function POST(
         // returning it — the ledger must see that machine evidence or
         // every approval-resumed deploy refuses as "missing deploy/
         // verify evidence" while the site is already live.
-        const resumedDeployUrl = resumedDeployPublicUrl(result.toolCalls);
+        // Prefer the run's recorded deployment outcome: it is extracted
+        // from the deploy tool's structured result (status/urlVerified
+        // already gated by readDeploymentOutcome), not from the
+        // 200-char-truncated tool-call summary the regex fallback parses.
+        const resumedDeployUrl =
+          (typeof result.deployment?.publicUrl === "string" && result.deployment.publicUrl) ||
+          resumedDeployPublicUrl(result.toolCalls);
         if (resumedDeployUrl) {
           noteDeployment(qualitySession, resumedDeployUrl);
           await verifyLiveUrl(qualitySession, resumedDeployUrl);
