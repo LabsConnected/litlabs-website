@@ -2870,6 +2870,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             tag: "READ",
             text: `Read complete — ${readMatch.summary}`,
           });
+          // Terminal holo truth — same convention as slash commands and
+          // CHAT: a finished read must not leave the status bar pinned
+          // on RUNNING forever.
+          const allOk = readResults.every((r) => r.result.success);
+          store.actions.setHoloState(allOk ? "COMPLETE" : "FAILED");
+          store.actions.scheduleIdle(allOk ? 1500 : 2000);
         } catch (err) {
           const errText = err instanceof Error ? err.message : String(err);
           if (synthModelId) {
@@ -2889,6 +2895,8 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             tag: "READ",
             text: `Read error: ${errText}`,
           });
+          store.actions.setHoloState("FAILED");
+          store.actions.scheduleIdle(2000);
         } finally {
           currentRemoteModelRef.current = null;
           store.actions.setIsProcessing(false);
