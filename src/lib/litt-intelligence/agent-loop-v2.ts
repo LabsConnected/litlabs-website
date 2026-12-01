@@ -2666,6 +2666,7 @@ async function verifyStaticSiteAssetReferences(
     if (htmlFiles.length === 0) return [];
     const broken = new Set<string>();
     const placeholders = new Set<string>();
+    const coverageFindings = new Set<string>();
     // Distinct raster photographs that resolve to real workspace files —
     // the completion-time proxy for "successfully loaded" imagery. Deduped
     // by resolved path so the same photo reused across sections counts
@@ -2727,20 +2728,24 @@ async function verifyStaticSiteAssetReferences(
     // product, pricing, menu, team, testimonial, portfolio, showcase)
     // must ship at least three DISTINCT raster photographs that resolve
     // to real files — the same bar the acceptance journey enforces and
-    // the build prompts now state. The finding rides the existing
-    // placeholder channel so the TEST stage cannot pass on a visually
-    // thin marketing build; the scope is bounded to marketing-marked
-    // pages so text-only workspaces (docs, notes, app shells) are
-    // unaffected. Repair stays bounded: the quality loop's existing
-    // design-pass cap (MAX_DESIGN_PASSES) limits retries, and recovery
-    // uses the already-declared image paths — no new model calls.
+    // the build prompts now state. The finding rides the dedicated
+    // coverageFindings channel — a verdict-level blocker, NOT the
+    // placeholder channel: a count deficiency cannot be repaired by
+    // fixing a ref, so blocking TEST's passability deadlocked the
+    // ordered stage sweep before deploy/verify evidence could file
+    // (staging golden runs 2026-11-30 settled failed on a verified,
+    // live publish). The scope is bounded to marketing-marked pages so
+    // text-only workspaces (docs, notes, app shells) are unaffected.
+    // Repair stays bounded: the quality loop's existing design-pass
+    // cap (MAX_DESIGN_PASSES) limits retries, and recovery uses the
+    // already-declared image paths — no new model calls.
     if (marketingPage && distinctPhotos.size < 3) {
-      placeholders.add(
+      coverageFindings.add(
         `(thin image coverage: ${distinctPhotos.size} distinct photo(s), >=3 required for a visual marketing page)`,
       );
     }
     if (qualitySession) {
-      noteStaticVisualAudit(qualitySession, [...placeholders], [...broken]);
+      noteStaticVisualAudit(qualitySession, [...placeholders], [...broken], [...coverageFindings]);
     }
     return [...broken];
   } catch {
