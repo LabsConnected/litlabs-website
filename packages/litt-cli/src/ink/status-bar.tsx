@@ -29,7 +29,7 @@ import { Box, Text, useStdout } from "ink";
 import { COLORS } from "./colors.js";
 import type { HoloState, MissionState } from "./cockpit-store.js";
 import {
-  deriveRuntimeState, isBusyState, isTerminalState, runtimeGlyph, runtimeLabel,
+  deriveRuntimeState, isBusyState, isTerminalState, isFailureState, runtimeGlyph, runtimeLabel,
   formatDuration, approvalWaitSeconds, busySecondsExcludingApproval,
   type RuntimeState,
 } from "./runtime-state.js";
@@ -55,13 +55,16 @@ export interface StatusBarProps {
   /** Total approvals pending (1 = just this one). */
   approvalCount: number;
   missionState: MissionState | null;
+  /** Persisted terminal-failure runtime state — keeps the `v View` hint
+   *  visible after holoState decays to IDLE (chat/tool failures included). */
+  failureState?: RuntimeState | null;
   gitModified: number;
   gitUntracked: number;
 }
 
 export function StatusBar({
   holoState, mode, isProcessing, busySince,
-  approvalSince = null, approvalAccumMs = 0, approvalCount = 0, missionState,
+  approvalSince = null, approvalAccumMs = 0, approvalCount = 0, missionState, failureState = null,
 }: StatusBarProps): React.ReactElement {
   const { stdout } = useStdout();
   const width = stdout?.columns ?? 80;
@@ -75,6 +78,12 @@ export function StatusBar({
     hasApproval,
   });
   const busy = isBusyState(runtime) || isTerminalState(runtime);
+  // The persisted failure record keeps `v View` reachable after the
+  // terminal holo state decays to IDLE — but a live runtime state always
+  // wins, so a new run never shows a stale failure hint.
+  const failureRuntime: RuntimeState | null = isFailureState(runtime)
+    ? runtime
+    : failureState != null && isFailureState(failureState) ? failureState : null;
 
   const [, setTick] = React.useState(0);
   React.useEffect(() => {
@@ -121,6 +130,14 @@ export function StatusBar({
     right = (
       <Text>
         <Text color={COLORS.error}>{`${runtimeGlyph(runtime)} ${runtimeLabel(runtime)}${tests}`}</Text>
+        <Text color={COLORS.secondary}>  v View</Text>
+      </Text>
+    );
+  } else if (failureRuntime !== null) {
+    // Persisted failure after the terminal holo state decayed to IDLE.
+    right = (
+      <Text>
+        <Text color={COLORS.error}>{`${runtimeGlyph(failureRuntime)} ${runtimeLabel(failureRuntime)}`}</Text>
         <Text color={COLORS.secondary}>  v View</Text>
       </Text>
     );

@@ -93,6 +93,9 @@ export interface ComposerProps {
    * editable input the moment execution reaches a terminal state.
    */
   runtimeState?: RuntimeState;
+  /** Persisted terminal-failure runtime state — keeps the `v View`
+   *  shortcut available after holoState decays to IDLE. */
+  failureState?: RuntimeState | null;
   /** True when the transcript is scrolled into history (not live). */
   scrolled?: boolean;
   /** Focus epoch from the store — caret restarts ONCE per transition. */
@@ -103,7 +106,7 @@ export interface ComposerProps {
 
 export function Composer({
   value, onChange, onSubmit, onNavigateHistory,
-  onOpenContext, onOpenFailureView, disabled, busy, runtimeState, scrolled, focusEpoch, onReturnToLive,
+  onOpenContext, onOpenFailureView, disabled, busy, runtimeState, failureState, scrolled, focusEpoch, onReturnToLive,
 }: ComposerProps): React.ReactElement {
   // The derived runtime state is the single copy authority. The raw
   // busy/disabled flags only apply when no runtime state was provided
@@ -214,7 +217,15 @@ export function Composer({
     switch (evt.kind) {
       case "SUBMIT": {
         const commands = filterSlashCommands(valueRef.current);
-        if (commands.length > 0) {
+        // An EXACT no-argument command submits immediately — "/exit" +
+        // Enter must run /exit, not "accept" it into "/exit " and wait
+        // for a second Enter. Commands that take arguments keep the
+        // accept-then-type flow ("/fix" + Enter → "/fix " ready for the
+        // problem description). Arg-taking is derived from the display
+        // string: "/run <cmd>" has args, "/exit" does not.
+        const exactEntry = commands.find((e) => e.command === valueRef.current);
+        const exactIsNoArg = exactEntry != null && exactEntry.display === exactEntry.command;
+        if (commands.length > 0 && !exactIsNoArg) {
           const selected = commands[Math.min(slashSelectionRef.current, commands.length - 1)];
           const accepted = `${selected.command} `;
           onChangeRef.current(accepted);
@@ -280,7 +291,9 @@ export function Composer({
         // mission is in a terminal failure state opens the failure details
         // overlay. This makes the status bar's `v View` hint functional
         // without swallowing "v" as typed input.
-        if (evt.text === "v" && valueRef.current === "" && isFailureState(runtime) && onOpenFailureViewRef.current) {
+        if (evt.text === "v" && valueRef.current === ""
+          && (isFailureState(runtime) || (failureState != null && isFailureState(failureState)))
+          && onOpenFailureViewRef.current) {
           onOpenFailureViewRef.current();
           return;
         }
@@ -356,7 +369,7 @@ export function Composer({
         return;
       }
     }
-  }, [runtime]));
+  }, [runtime, failureState]));
 
   const placeholder = "Ask LiTT anything...";
   // The software caret exists ONLY when the composer is genuinely the
