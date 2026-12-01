@@ -16,6 +16,7 @@ import * as fs from "fs";
 import * as path from "path";
 import type { ShellExecutor, ProjectContext, ToolContext, ToolResult } from "./types.js";
 import { detectUnsupportedShellSyntax } from "./execution.js";
+import { summarizePorcelain, type PorcelainSummary } from "./git-porcelain.js";
 
 // ─── Project Detection ────────────────────────────────────────────
 
@@ -162,6 +163,9 @@ export interface ProjectStatusResult {
   clean: boolean;
   changed: number;
   untracked: number;
+  /** Categorized porcelain counts (staged/unstaged/renamed/deleted/
+   *  conflicted) — same parser as the CLI's canonical git-state. */
+  summary: PorcelainSummary;
   files: string[];
 }
 
@@ -219,6 +223,7 @@ export async function projectStatus(
       clean: true,
       changed: 0,
       untracked: 0,
+      summary: summarizePorcelain(""),
       files: [],
     };
   }
@@ -244,8 +249,10 @@ export async function projectStatus(
     fileLines = lines;
   }
 
-  const untracked = fileLines.filter((l) => l.startsWith("??")).length;
-  const changed = fileLines.length - untracked;
+  const porcelain = fileLines.join("\n");
+  const summary = summarizePorcelain(porcelain);
+  const untracked = summary.untracked;
+  const changed = summary.changed;
 
   // Remote URL — second git call, only when we know this is a git repo
   let remote: string | null = null;
@@ -268,6 +275,7 @@ export async function projectStatus(
     clean: fileLines.length === 0,
     changed,
     untracked,
+    summary,
     files: fileLines,
   };
 }

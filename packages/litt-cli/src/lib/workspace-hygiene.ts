@@ -38,6 +38,7 @@ import {
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { assertInside, hasUnsafePathSyntax } from "./repair/workspace-policy.js";
+import { parsePorcelainEntries } from "./git-state.js";
 
 // ─── Classification ────────────────────────────────────────────────
 
@@ -133,21 +134,13 @@ export function scanUntrackedEntries(root: string): HygieneEntry[] {
   }
 
   const entries: HygieneEntry[] = [];
-  for (const raw of output.split("\n")) {
-    const line = raw.trimEnd();
-    if (!line.startsWith("??")) continue;
-    let p = line.slice(3).trimStart();
-    if (p.startsWith('"')) {
-      const end = p.indexOf('"', 1);
-      if (end === -1) continue;
-      try {
-        p = JSON.parse(p.slice(0, end + 1));
-      } catch {
-        p = p.slice(1, end);
-      }
-    }
-    const isDirectory = p.endsWith("/");
-    const relativePath = isDirectory ? p.slice(0, -1) : p;
+  // Shared porcelain parser — unescapes quoted paths identically to
+  // every other status surface. Untracked directories keep their
+  // trailing "/" marker from porcelain v1.
+  for (const e of parsePorcelainEntries(output)) {
+    if (!e.untracked || !e.path) continue;
+    const isDirectory = e.path.endsWith("/");
+    const relativePath = isDirectory ? e.path.slice(0, -1) : e.path;
     entries.push({
       relativePath,
       isDirectory,

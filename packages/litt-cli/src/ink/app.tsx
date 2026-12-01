@@ -575,8 +575,10 @@ export function CockpitApp({
           {overlay === "help" && <HelpOverlay onCancel={closeOverlay} />}
           {overlay === "failure-view" && (
             <FailureView
+              failure={store.state.lastFailure}
               mission={store.state.missionState}
               lastMission={store.state.lastCompletedMission}
+              messages={store.state.chatTranscript}
               activityLog={store.state.activityLog}
               onClose={closeOverlay}
             />
@@ -609,6 +611,7 @@ export function CockpitApp({
             isProcessing={store.state.isProcessing}
             busySince={store.state.busySince}
             missionState={store.state.missionState}
+            lastFailure={store.state.lastFailure}
             gitModified={store.state.gitModified}
             gitUntracked={store.state.gitUntracked}
             toolProgress={store.state.toolProgress}

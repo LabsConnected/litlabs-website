@@ -28,6 +28,7 @@
  */
 
 import type { ToolResult } from "@litt/agent-core";
+import { parsePorcelainEntries } from "./git-state.js";
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -106,10 +107,15 @@ export function matchReadTools(input: string): ReadMatch | null {
   const wantsBranch = branchSignals.some((s) => lower.includes(s));
 
   if (wantsPackage) {
+    // project.profile is the ONE bounded repository-identity evidence
+    // path — detected framework, package manager, scripts, and
+    // dependency names — shared with local-tool missions and Studio.
+    // Raw project.inspect_package stays for explicit "read
+    // package.json" file requests, not identity questions.
     calls.push({
-      toolId: "project.inspect_package",
+      toolId: "project.profile",
       args: {},
-      label: "Inspect package metadata",
+      label: "Inspect project profile",
     });
   }
 
@@ -132,7 +138,7 @@ export function matchReadTools(input: string): ReadMatch | null {
   if (wantsLog) {
     calls.push({
       toolId: "project.log",
-      args: { limit: 10 },
+      args: { count: 10 },
       label: "Show recent commits",
     });
   }
@@ -141,11 +147,13 @@ export function matchReadTools(input: string): ReadMatch | null {
     return null;
   }
 
-  // Compound queries need synthesis to combine results.
-  // Package inspection also needs synthesis because its structured metadata
-  // must be interpreted. A single git-status result is formatted
-  // deterministically below instead of spending a model call.
-  needsSynthesis = calls.length >= 2 || wantsPackage;
+  // Only COMPOUND queries need synthesis — a single bounded tool result
+  // is formatted deterministically by formatDeterministicReadAnswer
+  // (git status, project profile, ...). Single-call package queries used
+  // to force a model round-trip here; project.profile already returns
+  // interpreted identity evidence, so synthesis added latency without
+  // adding facts.
+  needsSynthesis = calls.length >= 2;
 
   const summary = calls.length === 1
     ? calls[0].label
@@ -235,6 +243,9 @@ export function formatDeterministicReadAnswer(
   if (results.length !== 1) return null;
 
   const entry = results[0];
+  if (entry.toolId === "project.profile") return formatProjectProfileAnswer(entry);
+  if (entry.toolId === "project.branch") return formatBranchAnswer(entry);
+  if (entry.toolId === "project.log") return formatLogAnswer(entry);
   if (entry.toolId !== "project.status" || !entry.result.success) return null;
 
   const data = entry.result.data;
@@ -270,19 +281,14 @@ export function formatDeterministicReadAnswer(
   const trackedFiles: string[] = [];
   const untrackedFiles: string[] = [];
 
-  for (const raw of files) {
-    const line = raw.trimEnd();
-
-    // Git porcelain uses two status columns followed by a space and path:
-    // " M file", "M  file", "?? file", etc.
-    const path = line.length >= 4 ? line.slice(3).trim() : line.trim();
-
-    if (!path) continue;
-
-    if (line.startsWith("??")) {
-      untrackedFiles.push(path);
+  // Shared porcelain parser handles quoted paths and `old -> new`
+  // renames identically to every other status surface.
+  for (const entry of parsePorcelainEntries(files.join("\n"))) {
+    if (!entry.path) continue;
+    if (entry.untracked) {
+      untrackedFiles.push(entry.path);
     } else {
-      trackedFiles.push(path);
+      trackedFiles.push(entry.path);
     }
   }
 
@@ -319,6 +325,99 @@ export function formatDeterministicReadAnswer(
   return lines.join("\n");
 }
 
+/**
+ * Deterministic answer for a single successful `project.profile` result.
+ * The profile tool already returns interpreted identity evidence
+ * (framework, package manager, scripts, dependency names) — rendering it
+ * directly answers framework/stack/scripts/deps questions without a
+ * model round-trip, and cannot fabricate anything the scan did not find.
+ */
+function formatProjectProfileAnswer(entry: ReadToolResult): string | null {
+  if (!entry.result.success) return null;
+  const data = entry.result.data;
+  if (!data || typeof data !== "object") return null;
+  const record = data as Record<string, unknown>;
+
+  const str = (v: unknown): string | null =>
+    typeof v === "string" && v.trim() ? v.trim() : null;
+  const strList = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+
+  const dirName = str(record.dirName);
+  const packageName = str(record.packageName);
+  const version = str(record.version);
+  const framework = str(record.framework);
+  const packageManager = str(record.packageManager);
+
+  if (record.hasPackageJson !== true) {
+    return dirName
+      ? `No package.json found in \`${dirName}\` — this does not appear to be a Node.js project.`
+      : "No package.json found — this does not appear to be a Node.js project.";
+  }
+
+  const title = packageName ?? dirName ?? "this project";
+  const versionPart = version ? `@${version}` : "";
+  const pmPart = packageManager ? `, package manager: ${packageManager}` : "";
+  const frameworkPart = framework ? `, framework: ${framework}` : "";
+  const tsPart = record.hasTsConfig === true ? ", TypeScript" : "";
+
+  const headline = `\`${title}${versionPart}\`${pmPart}${frameworkPart}${tsPart}.`;
+  const details: string[] = [];
+
+  if (record.isMonorepo === true) {
+    const ws = strList(record.workspacePackages);
+    details.push(
+      ws.length > 0
+        ? `monorepo with ${ws.length} workspace package${ws.length === 1 ? "" : "s"} (${ws.slice(0, 12).join(", ")}${ws.length > 12 ? ", …" : ""})`
+        : "monorepo (workspace packages declared)",
+    );
+  }
+
+  const scripts = strList(record.scripts);
+  if (scripts.length > 0) {
+    details.push(`scripts: ${scripts.slice(0, 20).join(", ")}${scripts.length > 20 ? `, +${scripts.length - 20} more` : ""}`);
+  }
+
+  const depCount =
+    typeof record.dependencyCount === "number" && Number.isFinite(record.dependencyCount)
+      ? record.dependencyCount
+      : strList(record.dependencies).length;
+  if (depCount > 0) {
+    const deps = strList(record.dependencies);
+    const sample = deps.slice(0, 15);
+    details.push(
+      `${depCount} dependenc${depCount === 1 ? "y" : "ies"}` +
+        (sample.length > 0 ? ` including ${sample.join(", ")}${depCount > sample.length ? ", …" : ""}` : ""),
+    );
+  }
+
+  return details.length > 0 ? `${headline}\n${details.join("\n")}` : headline;
+}
+
+/** Single `project.branch` result → one-line deterministic answer. */
+function formatBranchAnswer(entry: ReadToolResult): string | null {
+  if (!entry.result.success) return null;
+  const data = entry.result.data;
+  if (!data || typeof data !== "object") return null;
+  const branch = (data as Record<string, unknown>).branch;
+  if (typeof branch === "string" && branch.trim()) {
+    return `Current branch: \`${branch.trim()}\`.`;
+  }
+  return "HEAD is detached (not on a branch).";
+}
+
+/** Single `project.log` result → bounded commit list, no model needed. */
+function formatLogAnswer(entry: ReadToolResult): string | null {
+  if (!entry.result.success) return null;
+  const data = entry.result.data;
+  if (!data || typeof data !== "object") return null;
+  const commits = (data as Record<string, unknown>).commits;
+  if (!Array.isArray(commits)) return null;
+  const lines = commits.filter((c): c is string => typeof c === "string" && c.trim().length > 0);
+  if (lines.length === 0) return "No commits found.";
+  return [`Recent commits (${lines.length}):`, ...lines.map((c) => `- ${c}`)].join("\n");
+}
+
 // ─── Full inspection (for /inspect) ────────────────────────────────
 
 /**
@@ -337,7 +436,10 @@ export function buildFullInspectionMatch(extraFocus?: string): ReadMatch {
     { toolId: "project.status", args: {}, label: "Git status" },
     { toolId: "project.log", args: { count: 10 }, label: "Recent commits" },
     { toolId: "project.branch", args: {}, label: "Current branch" },
-    { toolId: "project.inspect_package", args: {}, label: "Package metadata" },
+    // project.profile — the shared bounded identity evidence (framework,
+    // package manager, scripts, deps, workspace) — not a raw
+    // package.json dump the synthesizer must re-interpret.
+    { toolId: "project.profile", args: {}, label: "Project profile" },
     { toolId: "project.list_files", args: { path: "." }, label: "Root directory" },
     { toolId: "project.list_files", args: { path: "src" }, label: "src/ directory" },
   ];

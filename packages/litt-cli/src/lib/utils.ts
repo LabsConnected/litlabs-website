@@ -6,6 +6,7 @@ import { execFileSync, spawnSync, type SpawnSyncOptionsWithStringEncoding } from
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve, dirname, basename } from "node:path";
 import { getCliPackageDir as getCliPackageDirFromMeta } from "./build-metadata.js";
+import { detectFramework, detectPackageManager } from "@litt/agent-core";
 
 // ANSI colors (no dependency needed — use raw codes)
 export const c = {
@@ -350,29 +351,24 @@ function detectProjectUncached(dir = process.cwd()): ProjectInfo {
 
   const hasTsConfig = existsSync(join(rootDir, "tsconfig.json"));
 
-  // Detect framework
-  let framework: string | null = null;
-  if (packageJson) {
-    const deps = { ...(packageJson.dependencies as Record<string, string> ?? {}), ...(packageJson.devDependencies as Record<string, string> ?? {}) };
-    if (deps["next"]) framework = "Next.js";
-    else if (deps["react-scripts"]) framework = "Create React App";
-    else if (deps["vite"] && deps["react"]) framework = "Vite + React";
-    else if (deps["vite"]) framework = "Vite";
-    else if (deps["astro"]) framework = "Astro";
-    else if (deps["@remix-run/dev"]) framework = "Remix";
-    else if (deps["svelte"]) framework = "Svelte";
-    else if (deps["vue"]) framework = "Vue";
-  }
+  // Detect framework — the ONE shared rule table in @litt/agent-core
+  // (same table project.profile uses), so the cockpit header and the
+  // read lane can never disagree about what this project is.
+  const framework = packageJson
+    ? detectFramework(
+        Object.keys({
+          ...(packageJson.dependencies as Record<string, string> ?? {}),
+          ...(packageJson.devDependencies as Record<string, string> ?? {}),
+        }),
+      )
+    : null;
 
-  // Detect package manager — filesystem checks first (no subprocess),
-  // then try execFileSync (no shell overhead) as fallback.
-  let packageManager: string | null = null;
-  if (existsSync(join(rootDir, "pnpm-lock.yaml"))) packageManager = "pnpm";
-  else if (existsSync(join(rootDir, "yarn.lock"))) packageManager = "yarn";
-  else if (existsSync(join(rootDir, "package-lock.json"))) packageManager = "npm";
-  else if (tryExecFileSync("pnpm", ["--version"])) packageManager = "pnpm";
-  else if (tryExecFileSync("yarn", ["--version"])) packageManager = "yarn";
-  else packageManager = "npm";
+  // Detect package manager — shared lockfile detection first (no
+  // subprocess), then try execFileSync (no shell overhead) as fallback.
+  let packageManager: string | null = detectPackageManager(rootDir);
+  if (!packageManager && tryExecFileSync("pnpm", ["--version"])) packageManager = "pnpm";
+  else if (!packageManager && tryExecFileSync("yarn", ["--version"])) packageManager = "yarn";
+  else if (!packageManager) packageManager = "npm";
 
   return {
     hasPackageJson,
