@@ -92,6 +92,13 @@ describe("matchLocalToolMission — detection", () => {
     expect(match!.calls.some((c) => c.toolId === "project.branch")).toBe(true);
   });
 
+  it("project-info prompts route to the shared project.profile evidence path", () => {
+    const match = matchLocalToolMission("inspect the project stack and framework");
+    expect(match).not.toBeNull();
+    expect(match!.calls.some((c) => c.toolId === "project.profile")).toBe(true);
+    expect(match!.calls.some((c) => c.toolId === "project.inspect_package")).toBe(false);
+  });
+
   it("does NOT match model-reasoning prompts (fix)", () => {
     expect(matchLocalToolMission("fix the typecheck errors")).toBeNull();
   });

@@ -73,6 +73,24 @@ export {
   runBuild,
 } from "./project.js";
 
+// Bounded read-only project profile — the ONE repository-identity
+// evidence path (framework/package-manager/scripts/workspace) shared
+// by every lane and tool surface.
+export type { ProjectProfile } from "./project-profile.js";
+export {
+  discoverProjectProfile,
+  detectFramework,
+  detectPackageManager,
+} from "./project-profile.js";
+
+// Porcelain v1 parser — the ONE shared git-status categorization
+export type { PorcelainEntry, PorcelainSummary } from "./git-porcelain.js";
+export {
+  parsePorcelainPath,
+  parsePorcelainEntries,
+  summarizePorcelain,
+} from "./git-porcelain.js";
+
 // Tool registry
 export { ToolRegistry, createDefaultRegistry } from "./tools.js";
 

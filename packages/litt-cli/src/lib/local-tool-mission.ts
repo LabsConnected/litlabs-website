@@ -25,6 +25,8 @@
  *   - LOCAL/REMOTE truth is preserved: the mission reports LOCAL locus.
  */
 
+import { parsePorcelainEntries } from "./git-state.js";
+
 /** A single tool call in a local-tool mission. */
 export interface LocalToolCall {
   toolId: string;
@@ -81,9 +83,9 @@ export function matchLocalToolMission(input: string): LocalToolMissionMatch | nu
   const wantsProjectInfo = /\b(project|repo|repository|inspect|package|structure|stack|framework)\b/i.test(lower);
   if (wantsProjectInfo) {
     calls.push({
-      toolId: "project.inspect_package",
+      toolId: "project.profile",
       args: {},
-      label: "Project metadata",
+      label: "Project profile",
       stepTitle: "Project inspection",
     });
   }
@@ -373,25 +375,24 @@ export function parseGitPorcelain(
   untracked: number;
   unmerged: number;
 } {
-  const lines = porcelain.trim().split("\n").filter((l) => l.trim());
   const counts = { total: 0, modified: 0, added: 0, deleted: 0, renamed: 0, untracked: 0, unmerged: 0 };
 
-  for (const line of lines) {
-    if (line.length < 2) continue;
+  // Delegates to the ONE shared porcelain parser — the same
+  // categorization the cockpit counts, mission delta, and ship staging
+  // use, so the summary can never disagree with the header counters.
+  for (const e of parsePorcelainEntries(porcelain)) {
     counts.total++;
-    const x = line[0];
-    const y = line[1];
-
-    if (x === "?" || y === "?") {
+    if (e.untracked) {
       counts.untracked++;
       continue;
     }
-    if (x === "U" || y === "U" || (x === "D" && y === "D") || (x === "A" && y === "A")) {
+    if (e.conflicted) {
       counts.unmerged++;
       continue;
     }
-    // Check both staged (X) and unstaged (Y) status
-    const codes = x + y;
+    // Check both staged (X) and unstaged (Y) status — same priority
+    // order as before: renamed/copied > added > deleted > modified.
+    const codes = e.x + e.y;
     if (codes.includes("R") || codes.includes("C")) {
       counts.renamed++;
     } else if (codes.includes("A")) {
@@ -474,6 +475,23 @@ export function formatLocalToolSummary(
       const data = r.data as { name?: string; version?: string } | undefined;
       if (data?.name) {
         lines.push(`Project: ${data.name}${data.version ? `@${data.version}` : ""}`);
+      } else {
+        lines.push(`Project: ${r.message}`);
+      }
+    } else if (r.toolId === "project.profile") {
+      const data = r.data as
+        | { packageName?: string | null; version?: string | null; framework?: string | null; packageManager?: string | null; dirName?: string }
+        | undefined;
+      const name = data?.packageName ?? data?.dirName;
+      if (name) {
+        const bits = [
+          data?.framework ? `framework: ${data.framework}` : null,
+          data?.packageManager ? `package manager: ${data.packageManager}` : null,
+        ].filter(Boolean);
+        lines.push(
+          `Project: ${name}${data?.version ? `@${data.version}` : ""}` +
+          (bits.length ? ` — ${bits.join(", ")}` : ""),
+        );
       } else {
         lines.push(`Project: ${r.message}`);
       }
