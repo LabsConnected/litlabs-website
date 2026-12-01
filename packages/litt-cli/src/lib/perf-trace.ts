@@ -61,6 +61,7 @@ export class PerfTrace {
   private readonly intent: string;
   private readonly t0: number;
   private marks: { label: string; ts: number }[] = [];
+  private counts: Map<string, number> = new Map();
   private ended = false;
 
   private constructor(intent: string, enabled: boolean) {
@@ -81,6 +82,17 @@ export class PerfTrace {
     if (!this.enabled) return;
     if (this.marks.some((m) => m.label === label)) return;
     this.marks.push({ label, ts: Date.now() });
+  }
+
+  /**
+   * Accumulate a real run count for the end-of-run summary — model
+   * rounds, tool calls, synthesis calls. Counts come from the ACTUAL
+   * loop/tool results (AgentLoopResult.rounds/toolCalls, readResults),
+   * never estimates, so the report can't claim work that didn't happen.
+   */
+  addCount(label: string, n: number): void {
+    if (!this.enabled || !Number.isFinite(n) || n <= 0) return;
+    this.counts.set(label, (this.counts.get(label) ?? 0) + n);
   }
 
   /** Print the report and freeze. Safe to call once (idempotent).
@@ -104,6 +116,13 @@ export class PerfTrace {
     if (this.marks.length > 1) {
       const last = this.marks[this.marks.length - 1];
       lines.push(`  ${"submit".padEnd(22)} → ${last.label.padEnd(18)} ${String(last.ts - this.t0).padStart(6)}ms  (total to last mark)`);
+    }
+    // Real work counts — tool calls and model rounds actually executed.
+    if (this.counts.size > 0) {
+      const summary = [...this.counts.entries()]
+        .map(([k, v]) => `${k}=${v}`)
+        .join("  ");
+      lines.push(`  counts: ${summary}`);
     }
     process.stderr.write(lines.join("\n") + "\n");
   }
