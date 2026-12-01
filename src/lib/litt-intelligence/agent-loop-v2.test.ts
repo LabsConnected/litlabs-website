@@ -1872,15 +1872,17 @@ describe("runAgentLoopV2 — build capability guard", () => {
     expect(result.modelFailed).toBe("NO_BUILD_CAPABLE_MODEL");
     expect(result.modelFailureText).toContain("No build-capable model is available");
     // Chain: north-mini-code → gemini-2.5-flash → gemini-flash →
+    // gemini-flash-lite → gemini-3.5-flash-lite →
     // nemotron-3.5-lightning → nemotron-3-super →
     // gemma-4-26b → nemotron-3-ultra → gemma-4-31b → gemini-2.5-pro →
     // exhausted. (gemini-2.5-flash-lite demoted 2026-12-01: its provisional
     // build promotion failed its proof run — deploy-first on an empty
-    // workspace — so it no longer enters the build chain.)
-    // 9 windows × 3 steps = 27 calls, bounded far below maxSteps.
+    // workspace — so it no longer enters the build chain. The gemini lite
+    // tier joined 2026-12-01 for the production-ineligible 2.5 generation.)
+    // 11 windows × 3 steps = 33 calls, bounded far below maxSteps.
     // (qwen3.8-27b:free is tool-capable but not run-proven as a file
     // writer, so it never enters the build chain.)
-    expect(vi.mocked(callLLMWithTools).mock.calls.length).toBe(27);
+    expect(vi.mocked(callLLMWithTools).mock.calls.length).toBe(33);
   });
 
   it("resets the window when the model finally writes", async () => {
@@ -2160,7 +2162,7 @@ describe("BUILD resume completion evidence", () => {
     // More than one window was tried (the old behavior stopped at 3
     // calls), and the total stays bounded by the chain.
     expect(step).toBeGreaterThan(3);
-    expect(step).toBeLessThanOrEqual(30);
+    expect(step).toBeLessThanOrEqual(36);
   });
 });
 
