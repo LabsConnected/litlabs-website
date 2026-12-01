@@ -417,7 +417,7 @@ describe("interactive LOCAL cockpit — signed out, Ollama reachable", () => {
       await c.send(CR);
 
       const tail = c.output().slice(-6000);
-      expect(tail).toContain("/usage");
+      expect(tail).toContain("/resume");
       expect(tail).toContain("Act ·");
       expect(tail).not.toContain("Plan ·");
     } finally {

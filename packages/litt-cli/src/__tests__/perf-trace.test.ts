@@ -226,5 +226,41 @@ describe("PerfTrace", () => {
       expect(output).not.toContain("provider_request");
       expect(output).toContain("provider_ready");
     });
+
+    // ─── Real work counts ────────────────────────────────────────────
+    // addCount accumulates REAL loop/tool results (AgentLoopResult.rounds,
+    // .toolCalls.length, readResults.length, planAttempts) — the report
+    // must surface them so "slow inference" claims are backed by numbers.
+
+    it("addCount accumulates and prints real work counts", () => {
+      const perf = PerfTrace.start("chat");
+      perf.mark("route");
+      perf.addCount("model_rounds", 3);
+      perf.addCount("tool_calls", 2);
+      perf.addCount("tool_calls", 1); // accumulates → 3
+      perf.end("chat");
+      const output = stderrSpy.mock.calls.map((c) => String(c[0])).join("");
+      expect(output).toContain("counts:");
+      expect(output).toContain("model_rounds=3");
+      expect(output).toContain("tool_calls=3");
+    });
+
+    it("addCount ignores non-positive and non-finite values", () => {
+      const perf = PerfTrace.start("chat");
+      perf.addCount("tool_calls", 0);
+      perf.addCount("tool_calls", -1);
+      perf.addCount("tool_calls", Number.NaN);
+      perf.end("chat");
+      const output = stderrSpy.mock.calls.map((c) => String(c[0])).join("");
+      expect(output).not.toContain("counts:");
+    });
+
+    it("addCount is a no-op when disabled", () => {
+      delete process.env.LITT_PERF;
+      const perf = PerfTrace.start("chat");
+      perf.addCount("model_rounds", 5);
+      perf.end("chat");
+      expect(stderrSpy).not.toHaveBeenCalled();
+    });
   });
 });

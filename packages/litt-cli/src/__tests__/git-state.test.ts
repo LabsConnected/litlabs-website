@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import * as os from "node:os";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { getGitState, countGitChanges } from "../lib/git-state.js";
+import { getGitState, countGitChanges, summarizePorcelain } from "../lib/git-state.js";
 
 const REPO_ROOT = process.cwd();
 
@@ -92,6 +92,49 @@ describe("countGitChanges", () => {
     const counted = countGitChanges(git.porcelain);
     expect(counted.changed).toBe(git.changed);
     expect(counted.untracked).toBe(git.untracked);
+  });
+});
+
+describe("porcelain categorization (shared parser)", () => {
+  it("summary counts staged/unstaged/untracked/renamed/deleted/conflicted", () => {
+    const porcelain = [
+      "M  staged.ts",
+      " M unstaged.ts",
+      "R  old.ts -> new.ts",
+      "D  gone.ts",
+      "UU conflict.ts",
+      "?? loose.ts",
+      "?? dir/",
+    ].join("\n");
+    const s = summarizePorcelain(porcelain);
+    expect(s.staged).toBe(4);   // staged, new.ts, gone.ts, conflict.ts
+    expect(s.unstaged).toBe(2); // unstaged.ts, conflict.ts
+    expect(s.renamed).toBe(1);
+    expect(s.deleted).toBe(1);
+    expect(s.conflicted).toBe(1);
+    expect(s.untracked).toBe(2);
+    expect(s.changed).toBe(5);  // tracked changes only, excl. untracked
+    // changed must stay consistent with countGitChanges
+    expect(countGitChanges(porcelain).changed).toBe(s.changed);
+    expect(countGitChanges(porcelain).untracked).toBe(s.untracked);
+  });
+
+  it("getGitState populates summary consistent with changed/untracked", () => {
+    const git = getGitState(REPO_ROOT);
+    expect(git.summary.changed).toBe(git.changed);
+    expect(git.summary.untracked).toBe(git.untracked);
+    expect(git.summary.changed + git.summary.untracked).toBe(git.files.length);
+  });
+
+  it("non-repo state has an empty summary", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "litt-not-repo-"));
+    try {
+      const git = getGitState(tmp);
+      expect(git.summary.changed).toBe(0);
+      expect(git.summary.untracked).toBe(0);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 

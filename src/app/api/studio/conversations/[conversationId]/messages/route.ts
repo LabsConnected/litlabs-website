@@ -1430,6 +1430,17 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               category: evt.category,
               message: evt.message,
             });
+          } else if (evt.type === "route_plan") {
+            // Exclusion visibility (2026-12-01): forward the route
+            // plan — routes plus every exclusion WITH its reason —
+            // intact. This event used to die here, so the only
+            // exclusion evidence the client ever saw was the
+            // truncated all-routes error text.
+            safeEvent({
+              type: "route_plan",
+              routes: evt.routes,
+              excluded: evt.excluded,
+            });
           } else if (evt.type === "status") {
             safeEvent({ type: "status", summary: evt.summary });
           } else if (evt.type === "repair_attempt") {

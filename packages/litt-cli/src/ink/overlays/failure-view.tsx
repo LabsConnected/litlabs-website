@@ -1,9 +1,16 @@
 /**
  * FailureView — the "v View" overlay.
  *
- * When a mission/run fails, the status bar shows `× Failed  v View`.
- * Pressing `v` opens this panel so the operator can see the actual task,
- * reason, last successful step, and a recommended next action.
+ * When a run fails, is cancelled, or times out, the status bar shows
+ * `× Failed  v View`. Pressing `v` opens this panel so the operator can
+ * see the actual task, reason, last successful step, and a recommended
+ * next action.
+ *
+ * The report is built from the persisted TerminalFailure record first —
+ * chat-lane and tool-lane failures never create a MissionState, so the
+ * overlay cannot depend on one existing. A terminal MissionState is used
+ * only when it belongs to THIS failure (endedAt >= failure.failedAt);
+ * a stale mission from an earlier turn is never shown as the cause.
  */
 
 import React, { useCallback, useMemo } from "react";
@@ -11,12 +18,17 @@ import { Box, Text, useStdout } from "ink";
 import { useOverlayKeyboard } from "../overlay-manager.js";
 import { isEnter, isEscape } from "../keyboard-utils.js";
 import { COLORS } from "../colors.js";
+import { wrapText } from "../text-wrap.js";
 import { formatFailureReport, buildFailureReport, type FailureReport } from "../../lib/failure-report.js";
-import type { MissionState, ActivityEntry } from "../cockpit-store.js";
+import type { MissionState, ActivityEntry, ChatMessage, TerminalFailure } from "../cockpit-store.js";
 
 export interface FailureViewProps {
+  /** Persisted terminal-failure record (cockpit-store lastFailure). */
+  failure: TerminalFailure | null;
   mission: MissionState | null;
   lastMission: MissionState | null;
+  /** Chat transcript — supplies the task for non-mission failures. */
+  messages: ChatMessage[];
   activityLog: ActivityEntry[];
   onClose: () => void;
 }
@@ -27,16 +39,33 @@ function isTerminalMission(m: MissionState | null): m is MissionState {
   return !!m && TERMINAL_FAILURES.has(m.state);
 }
 
-function missionForFailureView(mission: MissionState | null, lastMission: MissionState | null): MissionState | null {
-  if (isTerminalMission(mission)) return mission;
-  if (isTerminalMission(lastMission)) return lastMission;
+/**
+ * Pick the mission that produced THIS failure. A terminal mission only
+ * qualifies when it ended at/after the failure record was written —
+ * otherwise it is a stale artifact from an earlier turn (chat failures
+ * leave lastCompletedMission pointing at an old mission).
+ */
+function missionForFailureView(
+  mission: MissionState | null,
+  lastMission: MissionState | null,
+  failure: TerminalFailure | null,
+): MissionState | null {
+  const fresh = (m: MissionState | null): m is MissionState =>
+    isTerminalMission(m)
+    && (failure === null || (m.endedAt ?? 0) >= failure.failedAt - 1000);
+  if (fresh(mission)) return mission;
+  if (fresh(lastMission)) return lastMission;
   return null;
 }
 
-function deriveFailureReason(terminalMission: MissionState, log: ActivityEntry[]): string {
+function deriveFailureReason(
+  source: { failureReason?: string | null; state: string },
+  log: ActivityEntry[],
+  noun: "Mission" | "Run" = "Run",
+): string {
   // Prefer the explicit reason persisted on the mission state.
-  if (terminalMission.failureReason) {
-    return terminalMission.failureReason;
+  if (source.failureReason) {
+    return source.failureReason;
   }
 
   // Fall back to the most recent failure-looking activity entry.
@@ -54,7 +83,7 @@ function deriveFailureReason(terminalMission: MissionState, log: ActivityEntry[]
     }
   }
 
-  return terminalMission.state === "CANCELLED" ? "Mission cancelled" : "Mission failed";
+  return source.state === "CANCELLED" ? `${noun} cancelled` : `${noun} failed`;
 }
 
 function deriveLastSuccessfulStep(log: ActivityEntry[], failureIndex: number): string | null {
@@ -78,7 +107,11 @@ function findFailureEntry(log: ActivityEntry[]): { entry: ActivityEntry | null; 
       e.type === "mission.failed"
       || e.type === "run.failed"
       || e.type === "tool.failed"
+      || e.type === "tool.timeout"
+      || e.type === "tool.cancelled"
       || e.tag === "FAIL"
+      || e.tag === "CANCEL"
+      || e.tag === "WATCHDOG"
       || e.type === "error"
     ) {
       return { entry: e, index: i };
@@ -87,7 +120,7 @@ function findFailureEntry(log: ActivityEntry[]): { entry: ActivityEntry | null; 
   return { entry: null, index: -1 };
 }
 
-function deriveFailedStep(failureEntry: ActivityEntry | null, terminalMission: MissionState): string | null {
+function deriveFailedStep(failureEntry: ActivityEntry | null, terminalMission: MissionState | null): string | null {
   if (failureEntry?.type === "mission.step_failed") return failureEntry.text;
   if (failureEntry?.type === "tool.failed") {
     // Event text is formatted as "<tool label> — <error>".
@@ -100,13 +133,13 @@ function deriveFailedStep(failureEntry: ActivityEntry | null, terminalMission: M
     if (label) return label.trim();
   }
   // Fall back to the last command the mission executed, if any.
-  const lastCommand = terminalMission.commandsExecuted?.[terminalMission.commandsExecuted.length - 1];
+  const lastCommand = terminalMission?.commandsExecuted?.[terminalMission.commandsExecuted.length - 1];
   if (lastCommand) return lastCommand;
   return null;
 }
 
-function deriveCommandExcerpt(_failureEntry: ActivityEntry | null, terminalMission: MissionState): string | null {
-  return terminalMission.commandsExecuted?.[terminalMission.commandsExecuted.length - 1] ?? null;
+function deriveCommandExcerpt(_failureEntry: ActivityEntry | null, terminalMission: MissionState | null): string | null {
+  return terminalMission?.commandsExecuted?.[terminalMission.commandsExecuted.length - 1] ?? null;
 }
 
 function deriveOutputExcerpt(failureEntry: ActivityEntry | null, reason: string): string | null {
@@ -119,12 +152,20 @@ function deriveOutputExcerpt(failureEntry: ActivityEntry | null, reason: string)
   return null;
 }
 
+function lastUserTask(messages: ChatMessage[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "user" && m.content.trim()) return m.content.trim();
+  }
+  return null;
+}
+
 export function buildFailureViewReport(
   terminalMission: MissionState,
   log: ActivityEntry[],
 ): FailureReport {
   const task = terminalMission.text || "Mission";
-  const reason = deriveFailureReason(terminalMission, log);
+  const reason = deriveFailureReason(terminalMission, log, "Mission");
   const { entry: failureEntry, index: failureEntryIndex } = findFailureEntry(log);
 
   const lastSuccessfulStep = failureEntryIndex >= 0
@@ -146,14 +187,49 @@ export function buildFailureViewReport(
   );
 }
 
-export function FailureView({ mission, lastMission, activityLog, onClose }: FailureViewProps): React.ReactElement {
+/** Report for failures with no mission object (chat/provider/tool lanes). */
+export function buildGenericFailureReport(
+  failure: TerminalFailure,
+  log: ActivityEntry[],
+  task: string | null,
+): FailureReport {
+  const reason = deriveFailureReason({ state: failure.state }, log);
+  const { entry: failureEntry, index: failureEntryIndex } = findFailureEntry(log);
+
+  const lastSuccessfulStep = failureEntryIndex >= 0
+    ? deriveLastSuccessfulStep(log, failureEntryIndex)
+    : deriveLastSuccessfulStep(log, log.length);
+
+  const failedStep = deriveFailedStep(failureEntry, null);
+  const outputExcerpt = deriveOutputExcerpt(failureEntry, reason);
+
+  return buildFailureReport(
+    task ?? "LiTT request",
+    reason,
+    lastSuccessfulStep,
+    null,
+    failedStep,
+    null,
+    outputExcerpt,
+  );
+}
+
+export function FailureView({ failure, mission, lastMission, messages, activityLog, onClose }: FailureViewProps): React.ReactElement {
   const { stdout } = useStdout();
   const width = stdout?.columns ?? 80;
-  const terminalMission = useMemo(() => missionForFailureView(mission, lastMission), [mission, lastMission]);
+  const terminalMission = useMemo(
+    () => missionForFailureView(mission, lastMission, failure),
+    [mission, lastMission, failure],
+  );
   const reportText = useMemo(() => {
-    if (!terminalMission) return "No failure details available.";
-    return formatFailureReport(buildFailureViewReport(terminalMission, activityLog));
-  }, [terminalMission, activityLog]);
+    if (terminalMission) {
+      return formatFailureReport(buildFailureViewReport(terminalMission, activityLog));
+    }
+    if (failure) {
+      return formatFailureReport(buildGenericFailureReport(failure, activityLog, lastUserTask(messages)));
+    }
+    return "No failure details available.";
+  }, [terminalMission, failure, activityLog, messages]);
 
   useOverlayKeyboard("failure-view", useCallback((input, key) => {
     if (isEnter(key, input) || isEscape(key, input) || input === "v" || input === "V" || input === "q") {
@@ -161,18 +237,29 @@ export function FailureView({ mission, lastMission, activityLog, onClose }: Fail
     }
   }, [onClose]));
 
+  // Word-wrap every report line to the terminal width — the previous
+  // slice-to-width clipping destroyed long error messages mid-word.
+  const innerWidth = Math.max(20, width - 8);
+  const lines = useMemo(() => {
+    const out: { text: string; heading: boolean }[] = [];
+    for (const raw of reportText.split("\n")) {
+      const heading = raw === "FAILED" || raw.endsWith(":") || raw.startsWith("Run ID:");
+      for (const wrapped of wrapText(raw, innerWidth)) {
+        out.push({ text: wrapped, heading });
+      }
+    }
+    return out;
+  }, [reportText, innerWidth]);
+
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={COLORS.error} paddingX={2} paddingY={1}>
       <Text bold color={COLORS.error}>Failure details</Text>
       <Box marginTop={1} flexDirection="column">
-        {reportText.split("\n").map((line, i) => {
-          const isHeading = line === "FAILED" || line.endsWith(":") || line.startsWith("Run ID:");
-          return (
-            <Text key={i} color={isHeading ? COLORS.textBright : COLORS.text} bold={isHeading}>
-              {line.length > width - 6 ? `${line.slice(0, width - 7)}…` : line}
-            </Text>
-          );
-        })}
+        {lines.map((line, i) => (
+          <Text key={i} color={line.heading ? COLORS.textBright : COLORS.text} bold={line.heading}>
+            {line.text || " "}
+          </Text>
+        ))}
       </Box>
       <Box marginTop={1}>
         <Text dimColor>Esc / Enter / v close</Text>

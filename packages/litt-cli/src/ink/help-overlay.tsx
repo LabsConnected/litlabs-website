@@ -14,7 +14,7 @@ import { useOverlayKeyboard } from "./overlay-manager.js";
 import { isEnter, isEscape, type KeyInfo } from "./keyboard-utils.js";
 
 const CONTROLS: Array<[string, string]> = [
-  ["/ or Ctrl+K", "Command palette"],
+  ["Ctrl+K", "Command palette (/ opens inline commands)"],
   ["@", "Context picker"],
   ["Tab", "Plan / Act toggle"],
   ["F2", "Model center"],
@@ -22,7 +22,11 @@ const CONTROLS: Array<[string, string]> = [
   ["Ctrl+N", "New session"],
   ["Ctrl+R", "Resume session"],
   ["Ctrl+O", "Toggle execution details"],
+  ["Ctrl+G", "Expand/collapse latest activity detail"],
   ["Ctrl+D", "Diff view · exit when composer empty"],
+  ["PgUp/PgDn", "Scroll transcript"],
+  ["Home/End", "Jump to transcript start/end"],
+  ["v", "View failure report (after a failed run)"],
   ["Esc", "Close overlay / stop working"],
   ["Ctrl+C", "Cancel run (exit when idle)"],
   ["↑ / ↓", "Input history (or picker navigation)"],
@@ -36,6 +40,7 @@ const COMMANDS: Array<[string, string]> = [
   ["/fix", "Diagnose + fix"],
   ["/plan", "Plan — read-only"],
   ["/act", "Act — execute, ask before changes"],
+  ["/mode", "Choose an execution mode"],
   ["/verify", "Runtime truth gate"],
   ["/diff", "Review changes"],
   ["/ship", "Commit / push"],
@@ -51,6 +56,7 @@ const COMMANDS: Array<[string, string]> = [
   ["/run", "Run arbitrary command"],
   ["/clear", "Clear transcript"],
   ["/exit", "Exit LiTT"],
+  ["/help", "Show this help"],
 ];
 
 export interface HelpOverlayProps {
