@@ -360,6 +360,20 @@ export async function resolveSlotImage(
     if (overall?.aborted) return null;
     if (exclude?.has(c.provider)) continue;
     if (avoidUrls?.has(c.url)) continue;
+    if (c.provider === "pollinations") {
+      // Pollinations generates the image on ANY GET to the prompt URL and
+      // meters free-tier generations per IP (~1 per 45s). The ranged-GET
+      // probe IS a generation request, so probe→download is two billed
+      // hits back-to-back — the second reliably eats the rate limit.
+      // Skip the probe: the caller's insertAssetFromUrl download becomes
+      // the single request and already validates the payload before the
+      // bytes reach the workspace. A rate-limited download (HTTP 402)
+      // fails honestly, the provider is excluded for that slot's next
+      // round, and the floor's rotated retries get fresh seeds — the
+      // rounds themselves provide the spacing the rate limit demands.
+      attempts?.push({ provider: c.provider, status: "resolved" });
+      return { url: c.url, provider: c.provider, attribution: null };
+    }
     const ok = await probe(c.url, overall);
     attempts?.push({ provider: c.provider, status: ok ? "resolved" : "failed" });
     if (ok) {
