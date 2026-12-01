@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdmin } from "@/lib/roles";
+import { resolveDeployConfig } from "@/lib/litt-intelligence/deploy";
 
 /**
  * POST /api/deploy/trigger
  *
  * Triggers a Railway deployment via the Railway GraphQL API.
- * Requires admin auth and RAILWAY_API_TOKEN + RAILWAY_SERVICE_ID env vars.
+ * Requires admin auth and the same fail-closed self-deploy target
+ * validation as deploy.execute (resolveDeployConfig) — see
+ * src/lib/litt-intelligence/deploy.ts for why presence of
+ * RAILWAY_API_TOKEN/SERVICE_ID/ENVIRONMENT_ID alone is not sufficient
+ * authorization.
  *
  * Railway deployments are normally triggered by git push, but this endpoint
  * allows manual redeployment from the admin dashboard.
@@ -24,15 +29,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Admin only" }, { status: 403 });
   }
 
-  const token = process.env.RAILWAY_API_TOKEN;
-  const serviceId = process.env.RAILWAY_SERVICE_ID;
-
-  if (!token || !serviceId) {
-    return NextResponse.json(
-      { error: "Railway deployment not configured. Set RAILWAY_API_TOKEN and RAILWAY_SERVICE_ID." },
-      { status: 503 }
-    );
+  const resolved = resolveDeployConfig();
+  if (!resolved.ok) {
+    return NextResponse.json({ error: resolved.error }, { status: 503 });
   }
+  const { token, projectId: serviceId } = resolved.config;
 
   try {
     // Railway GraphQL API — trigger a redeployment of the service.

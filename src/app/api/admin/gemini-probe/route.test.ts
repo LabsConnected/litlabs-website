@@ -1,16 +1,23 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const { authMock, isOwnerClerkIdMock, generateContentMock } = vi.hoisted(() => ({
+const { authMock, isOwnerClerkIdMock, generateContentMock, withRateLimitMock } = vi.hoisted(() => ({
   authMock: vi.fn(async () => ({ userId: "clerk-owner-1" })),
   isOwnerClerkIdMock: vi.fn(() => true),
   generateContentMock: vi.fn(async () => ({
     response: { text: () => "OK" },
   })),
+  withRateLimitMock: vi.fn((handler: unknown) => handler),
 }));
 
 vi.mock("@/lib/auth", () => ({ auth: authMock }));
 vi.mock("@/lib/owner-identity", () => ({ isOwnerClerkId: isOwnerClerkIdMock }));
+// The rate limiter itself is exercised separately (src/lib/rate-limiter.test.ts);
+// here we test the route's own logic unwrapped, same convention as
+// src/app/api/forms/submit/route.test.ts.
+vi.mock("@/lib/rate-limiter", () => ({
+  withRateLimit: withRateLimitMock,
+}));
 vi.mock("@google/generative-ai", () => ({
   GoogleGenerativeAI: vi.fn().mockImplementation(() => ({
     getGenerativeModel: () => ({ generateContent: generateContentMock }),
@@ -18,6 +25,15 @@ vi.mock("@google/generative-ai", () => ({
 }));
 
 import { GET } from "@/app/api/admin/gemini-probe/route";
+
+// withRateLimit runs once at module-load time (export const GET =
+// withRateLimit(...)), so its call args must be captured before any
+// test's afterEach clears mock history.
+const rateLimitCallArgs = withRateLimitMock.mock.calls[0] as unknown as [
+  unknown,
+  number,
+  number,
+];
 
 function req(): Request {
   return new Request("https://example.litlabs.net/api/admin/gemini-probe");
@@ -80,5 +96,11 @@ describe("/api/admin/gemini-probe", () => {
     const res = await GET(req() as never);
     await res.json();
     expect(process.env.GEMINI_DISABLED).toBe("true");
+  });
+
+  it("is wrapped with a tight rate limit (owner or not — one real Gemini call per invocation)", () => {
+    const [, limit, windowSeconds] = rateLimitCallArgs;
+    expect(limit).toBeLessThanOrEqual(5);
+    expect(windowSeconds).toBeGreaterThanOrEqual(60);
   });
 });

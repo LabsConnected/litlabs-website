@@ -14,6 +14,7 @@ import type { NextRequest } from "next/server";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { auth } from "@/lib/auth";
 import { isOwnerClerkId } from "@/lib/owner-identity";
+import { withRateLimit } from "@/lib/rate-limiter";
 
 export const runtime = "nodejs";
 
@@ -21,7 +22,10 @@ function redact(message: string, key: string): string {
   return key ? message.split(key).join("[redacted]") : message;
 }
 
-export async function GET(req: NextRequest) {
+// Each call makes one real, billable-if-live Gemini request — rate limited
+// even for the owner so a retry loop or scripting mistake can't turn a
+// diagnostic into unbounded cost exposure.
+async function handleGet(req: NextRequest) {
   const { userId } = await auth(req);
   if (!isOwnerClerkId(userId)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -67,3 +71,5 @@ export async function GET(req: NextRequest) {
     });
   }
 }
+
+export const GET = withRateLimit(handleGet, 5, 300);

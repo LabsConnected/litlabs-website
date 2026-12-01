@@ -665,12 +665,22 @@ async function main() {
     step("no_frame_violations", frameViolations.length === 0, frameViolations[0] ?? "clean");
 
     // ── Step 7: deploy — approval gate, resumed execution, live URL ──
-    // project.deploy is the canonical sensitive action; deploy.preview,
-    // deploy.production, and deploy.execute are registered station delegates
-    // of it (src/lib/station-control/stations/deploy.ts setDelegateToolId).
-    // The model may legitimately reach the deploy through any alias — the
-    // gate and the completion evidence are the same.
-    const DEPLOY_TOOL_IDS = new Set(["project.deploy", "deploy.execute", "deploy.preview", "deploy.production"]);
+    // project.deploy is the canonical sensitive action; deploy.preview is
+    // its only registered station delegate (src/lib/station-control/stations/deploy.ts
+    // setDelegateToolId). deploy.execute and deploy.production are NOT
+    // delegates — deploy.ts's own comment documents deploy.execute as
+    // redeploying LiTT's OWN Railway service ("the LiTT app itself, not
+    // the user's project"), and deploy.production was removed from
+    // customer-facing registries 2026-11-02 for exactly this confusion
+    // (golden run 41505296694). This harness previously treated all four
+    // as interchangeable and auto-approved whichever one paused — on
+    // 2026-12-01 the model picked deploy.execute and this harness's blanket
+    // approval loop approved it, redeploying real production repeatedly.
+    const DEPLOY_TOOL_IDS = new Set(["project.deploy", "deploy.preview"]);
+    // Infrastructure self-deploy tools: never a legitimate outcome of this
+    // customer-facing journey. The approval loop below refuses to approve
+    // either, rather than silently approving whatever is paused.
+    const INFRA_DEPLOY_TOOL_IDS = new Set(["deploy.execute", "deploy.production"]);
     // project.deploy is a sensitive action: the run MUST pause for explicit
     // approval even in AUTO mode. A deployment that executed without a
     // pending_approval pause would mean the gate was bypassed.
@@ -693,6 +703,11 @@ async function main() {
 
       while (currentPause?.pausedRunId && convId && hops < 8 && Date.now() < chainDeadline) {
         hops++;
+        if (INFRA_DEPLOY_TOOL_IDS.has(currentPause.toolId)) {
+          chainError = `refusing to approve infrastructure self-deploy tool "${currentPause.toolId}" — this harness must never authorize it (2026-12-01 incident)`;
+          verdict.notes.push(chainError);
+          break;
+        }
         // Async approval contract: POST returns 202 immediately, then poll
         // GET for the resumed execution result. This avoids the Cloudflare
         // 524 timeout that occurred when the approval endpoint synchronously
