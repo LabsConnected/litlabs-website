@@ -1,3 +1,10 @@
+# Synthetic redaction-test fixture (local-secret-filter.test.ts) — not a
+# real credential. The literal is the textbook example JWT from jwt.io docs
+# (header {"alg":"HS256"}, payload {"sub":"1234567890"}), used to prove
+# redactLocalSecrets() strips JWT-shaped values. Flagged under --all at
+# commit b1300dd6c1 (2026-11-18); the file was later removed/moved, but
+# history scans still surface the commit.
+b1300dd6c1d73bdb714ce8879de6800c86302f37:src/lib/projects/local-secret-filter.test.ts:jwt:31
 # Synthetic redaction-test fixture — not a real credential.
 # The test file pins the made-up service-role assignment used to prove
 # redactSecrets() strips that shape. The second pin is the earlier
