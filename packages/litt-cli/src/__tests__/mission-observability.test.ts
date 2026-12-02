@@ -14,7 +14,7 @@ import {
 } from "../lib/runtime-session.js";
 import type { RuntimeEvent } from "@litt/agent-core";
 import type { LifecycleEvent } from "../lib/runtime-client.js";
-import type { LocalLaneStatus } from "../lib/local-lane.js";
+import type { LocalLaneStatus, OllamaModelInfo } from "../lib/local-lane.js";
 
 /**
  * Mission observability hardening — the live feed must show REAL
@@ -172,6 +172,63 @@ describe("resolveMissionLocalModelRequest — mission lane default", () => {
     expect(resolveMissionLocalModelRequest(lane, "ollama:litt-coder:8k")).toBe(
       "ollama:litt-coder:8k",
     );
+  });
+
+  // ─── Context-fit awareness (regression: litt-tools:4k's real 4096-token
+  // window is smaller than the agent lane's own 6000-token scaffolding
+  // reserve, so it never fit ANY mission before this contract existed —
+  // selectContextFitModel() already did this correctly elsewhere but was
+  // never wired into the mission lane default). ──────────────────────
+  const TOOLS_4K_TOO_SMALL: ReadonlyMap<string, OllamaModelInfo> = new Map([
+    ["litt-tools:4k", { contextWindow: 4096, capabilities: ["completion", "tools"] }],
+    ["litt-coder:16k", { contextWindow: 16384, capabilities: ["completion", "tools"] }],
+  ]);
+
+  it("reroutes away from litt-tools:4k when its proven window can't hold the estimated need", () => {
+    const laneWith16k: LocalLaneStatus = {
+      ...LANE_WITH_TOOLS,
+      models: [...LANE_WITH_TOOLS.models, "litt-coder:16k"],
+    };
+    expect(
+      resolveMissionLocalModelRequest(laneWith16k, null, {
+        modelInfo: TOOLS_4K_TOO_SMALL,
+        neededTokens: 7000,
+      }),
+    ).toBe("ollama:litt-coder:16k");
+  });
+
+  it("keeps litt-tools:4k when its proven window actually fits", () => {
+    const roomy: ReadonlyMap<string, OllamaModelInfo> = new Map([
+      ["litt-tools:4k", { contextWindow: 4096, capabilities: ["completion", "tools"] }],
+    ]);
+    expect(
+      resolveMissionLocalModelRequest(LANE_WITH_TOOLS, null, {
+        modelInfo: roomy,
+        neededTokens: 2000,
+      }),
+    ).toBe(MISSION_DEFAULT_LOCAL_MODEL);
+  });
+
+  it("falls through to normal resolution when no installed model proves a fit", () => {
+    const allTooSmall: ReadonlyMap<string, OllamaModelInfo> = new Map([
+      ["litt-tools:4k", { contextWindow: 4096, capabilities: ["completion", "tools"] }],
+    ]);
+    expect(
+      resolveMissionLocalModelRequest(LANE_WITH_TOOLS, "ollama:litt-coder:8k", {
+        modelInfo: allTooSmall,
+        neededTokens: 20000,
+      }),
+    ).toBe("ollama:litt-coder:8k");
+  });
+
+  it("an explicit LITT_MISSION_MODEL env override still wins over context-fit rerouting", () => {
+    process.env.LITT_MISSION_MODEL = "ollama:litt-fast:2k";
+    expect(
+      resolveMissionLocalModelRequest(LANE_WITH_TOOLS, null, {
+        modelInfo: TOOLS_4K_TOO_SMALL,
+        neededTokens: 7000,
+      }),
+    ).toBe("ollama:litt-fast:2k");
   });
 });
 

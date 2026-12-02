@@ -30,6 +30,7 @@ import { createAskOutput } from "../lib/ask-output.js";
 import { hasAnyProviderKey, resolveProviderAdapter, providerLabel, resolveIdleStallMs } from "../lib/model-provider.js";
 import { ModelRuntime } from "../lib/model-runtime.js";
 import { probeLocalLane, probeLocalModelInfo } from "../lib/local-lane.js";
+import { unverifiedHealthClaim } from "../lib/mission-verification.js";
 import {
   localRoutePolicy,
   resolveRequestedLocalModel,
@@ -819,6 +820,23 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           missionFilesystemBaseline ?? new Map(),
           captureFilesystemMissionBaseline(projectRoot),
         );
+
+    // Truthfulness gate: ask.ts has no MissionVerificationGate (that's
+    // the TUI mission path's machinery, backed by a RuntimeStore mission
+    // with steps/evidence). Without it, the model's own free text was
+    // trusted verbatim — "fix any typecheck errors and verify the build"
+    // could get a confident success claim with zero tool calls behind
+    // it. Flag the answer as unverified rather than let it stand as if
+    // proven whenever a health question was asked but no corresponding
+    // tool call actually ran and succeeded.
+    if (!identityOnly && unverifiedHealthClaim(
+      question,
+      result.toolCalls.map((tc) => ({ toolId: tc.toolId, inputs: tc.inputs, success: tc.result.success })),
+    )) {
+      result.content =
+        `UNVERIFIED — no typecheck/build/test/lint tool actually ran, so this answer cannot confirm ` +
+        `pass or fail. Ask explicitly (e.g. "run typecheck") for a verified result.\n\n${result.content}`;
+    }
 
     const exitCode = interrupted || result.termination === "cancelled" ? 130 : result.termination === "complete" ? 0 : 1;
     if (output.structured) {
