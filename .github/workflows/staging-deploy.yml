@@ -32,11 +32,19 @@ env:
   STAGING_SERVICE: "@litlabs/litt-shell"
   STAGING_ENVIRONMENT: staging
   STAGING_URL: https://litlabslitt-shell-staging.up.railway.app
+  # Expected Railway project/environment the RAILWAY_TOKEN project token is
+  # cryptographically bound to. Verified via the projectToken GraphQL query
+  # before any deploy command runs — fail closed on mismatch.
+  EXPECTED_RAILWAY_PROJECT_ID: 3d5b8abe-088c-4a6c-9b34-7054829247c9
+  EXPECTED_RAILWAY_ENVIRONMENT_ID: 8631ff55-0835-449b-942e-a9c3748dea98
 
 jobs:
   deploy-staging:
     name: Deploy SHA to Railway staging
     runs-on: ubuntu-latest
+    # GitHub Environment "staging" — RAILWAY_TOKEN resolves from
+    # environment-scoped secrets, never repo-level secrets.
+    environment: staging
     timeout-minutes: 45
     steps:
       - name: Validate SHA input
@@ -63,13 +71,13 @@ jobs:
       - name: Check Railway credentials
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
         run: |
-          # Either a project token (RAILWAY_TOKEN) or an account token
-          # (RAILWAY_API_TOKEN) satisfies the deploy. Refuse only when
-          # BOTH are absent — and say exactly which secret to set.
-          if [ -z "$RAILWAY_TOKEN" ] && [ -z "$RAILWAY_API_TOKEN" ]; then
-            echo "::error::No Railway credential — set RAILWAY_TOKEN (project token) or RAILWAY_API_TOKEN (account token)."
+          # Project tokens only — the broad account-token fallback
+          # (RAILWAY_API_TOKEN) was removed: account/workspace tokens can
+          # reach every project and every environment. Fail closed when the
+          # environment-scoped project token is absent.
+          if [ -z "$RAILWAY_TOKEN" ]; then
+            echo "::error::RAILWAY_TOKEN missing — set it as a secret on the 'staging' GitHub Environment (Settings → Environments → staging)."
             exit 1
           fi
 
@@ -85,7 +93,6 @@ jobs:
       - name: Diagnose Railway token scope
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
         continue-on-error: true
         run: |
           # Prints the project/environment/service the token can actually
@@ -94,10 +101,31 @@ jobs:
           # explained by this output.
           railway status || true
 
+      - name: Verify Railway token environment identity
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          # Fail closed unless the token is a PROJECT token bound to exactly
+          # the expected project + staging environment. Account/workspace
+          # tokens cannot answer the projectToken query and are rejected —
+          # this also proves the GitHub Environment secret is the right one
+          # before any deploy command executes.
+          body="$(curl -fsS --max-time 20 https://backboard.railway.com/graphql/v2 \
+            -H "Project-Access-Token: $RAILWAY_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"query":"query { projectToken { projectId environmentId } }"}')"
+          if ! printf '%s' "$body" | jq -e \
+            --arg p "$EXPECTED_RAILWAY_PROJECT_ID" \
+            --arg e "$EXPECTED_RAILWAY_ENVIRONMENT_ID" \
+            '.data.projectToken.projectId == $p and .data.projectToken.environmentId == $e' >/dev/null; then
+            echo "::error::RAILWAY_TOKEN is not a project token bound to litlabs-website/staging (project=$EXPECTED_RAILWAY_PROJECT_ID env=$EXPECTED_RAILWAY_ENVIRONMENT_ID). Response: $body"
+            exit 1
+          fi
+          echo "Railway token identity verified: project+staging environment match."
+
       - name: Deploy to staging service only
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
-          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
         run: |
           # railway up (CLI upload) does NOT inject RAILWAY_GIT_COMMIT_SHA —
           # only Railway's own GitHub integration does. Without it the built
@@ -110,16 +138,10 @@ jobs:
             --service "$STAGING_SERVICE" \
             --skip-deploys
           # --service pins the deploy to the STAGING web service only.
-          # A project token (RAILWAY_TOKEN) is already bound to one
-          # environment — passing --environment alongside it resolves a
-          # second env context and the upload endpoint 404s. An account
-          # token (RAILWAY_API_TOKEN) is not env-bound, so it needs
-          # --environment to select staging.
-          if [ -n "$RAILWAY_TOKEN" ]; then
-            railway up --service "$STAGING_SERVICE" --detach
-          else
-            railway up --service "$STAGING_SERVICE" --environment "$STAGING_ENVIRONMENT" --detach
-          fi
+          # The project token is already bound to the staging environment —
+          # do NOT pass --environment (it resolves a second env context and
+          # the upload endpoint 404s).
+          railway up --service "$STAGING_SERVICE" --detach
 
       - name: Verify staging health + deployed SHA
         env:
