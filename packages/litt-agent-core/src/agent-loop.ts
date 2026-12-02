@@ -182,6 +182,16 @@ export interface AgentLoopOptions {
    */
   abortSignal?: AbortSignal | null;
   /**
+   * TEST-ONLY instrumentation. Never set by production callers. Lets a
+   * test deterministically pause exactly between "tool call selected"
+   * and "execution dispatch begins" to verify cancellation at that
+   * precise boundary, instead of racing a transient UI render window.
+   * A no-op in real usage.
+   */
+  testHooks?: {
+    onBeforeDispatch?: (toolCallId: string, toolId: string) => Promise<void> | void;
+  };
+  /**
    * Maximum total wall-clock duration in milliseconds. When exceeded,
    * the loop terminates as "error" (timeout) at the next round
    * boundary. Prevents a stuck model/tool from hanging the parent
@@ -1474,6 +1484,12 @@ export async function runAgentLoop(
         options.cwd,
         `agent_${tcId}`,
       );
+    }
+
+    // Test-only pause point: tool selected, dispatch not yet begun.
+    // No-op unless a test explicitly sets this hook.
+    if (options.testHooks?.onBeforeDispatch) {
+      await options.testHooks.onBeforeDispatch(tcId, entry.definition.id);
     }
 
     // ─── Bounded alias recovery ────────────────────────────────────

@@ -13,7 +13,7 @@ import { spawn, execFile } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { buildChildEnv } from "./child-env.js";
-import type { ShellExecutor, ShellExecuteOptions, ShellResult, StreamChunk } from "./types.js";
+import type { ShellExecutor, ShellExecuteOptions, ShellResult } from "./types.js";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
@@ -374,6 +374,16 @@ export class NodeShellExecutor implements ShellExecutor {
         // retry without detached if spawn fails.
         detached: process.platform !== "win32",
       });
+
+      // Test-only, opt-in diagnostic: emits the exact spawned child PID
+      // the instant spawn() returns it, so a live qualification harness
+      // can cross-check it against the real OS process-creation
+      // timestamp (PIDs are recycled — a bare PID match proves nothing).
+      // No-op unless LITT_SHELL_SPAWN_DIAG is explicitly set; never set
+      // by production code paths.
+      if (process.env.LITT_SHELL_SPAWN_DIAG && child.pid) {
+        process.stdout.write(`[shell-spawn-diag] pid=${child.pid} t=${Date.now()}\n`);
+      }
 
       const active = { child, cancelled: false };
       this._active.add(active);
