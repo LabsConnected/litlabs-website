@@ -114,14 +114,8 @@ jobs:
             -H "Project-Access-Token: $RAILWAY_TOKEN" \
             -H "Content-Type: application/json" \
             -d '{"query":"query { projectToken { projectId environmentId } }"}')"
-          if ! printf '%s' "$body" | jq -e \
-            --arg p "$EXPECTED_RAILWAY_PROJECT_ID" \
-            --arg e "$EXPECTED_RAILWAY_ENVIRONMENT_ID" \
-            '.data.projectToken.projectId == $p and .data.projectToken.environmentId == $e' >/dev/null; then
-            echo "::error::RAILWAY_TOKEN is not a project token bound to litlabs-website/staging (project=$EXPECTED_RAILWAY_PROJECT_ID env=$EXPECTED_RAILWAY_ENVIRONMENT_ID). Response: $body"
-            exit 1
-          fi
-          echo "Railway token identity verified: project+staging environment match."
+          printf '%s' "$body" | bash scripts/ci/assert-railway-token-identity.sh \
+            "$EXPECTED_RAILWAY_PROJECT_ID" "$EXPECTED_RAILWAY_ENVIRONMENT_ID"
 
       - name: Deploy to staging terminal-server only
         env:
