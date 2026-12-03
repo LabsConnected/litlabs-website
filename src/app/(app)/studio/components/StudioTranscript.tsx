@@ -1064,6 +1064,39 @@ export default function StudioTranscript({
                   />
                 )}
                 {/*
+                  Sources channel (Round 2 diagnosis, defect 2): the web
+                  sources behind a searched answer, as a compact linked
+                  list under the answer. Server-populated on every lane
+                  that searched and persisted on the message, so the
+                  list is identical live and after a reload. Rendered
+                  only for a settled assistant answer — never mid-stream
+                  and never for user messages.
+                */}
+                {!isUser && !isStreaming && hasContent && message.sources && message.sources.length > 0 && (
+                  <div className="mt-2 px-1" data-testid="message-sources">
+                    <div
+                      className="text-[10px] font-bold uppercase tracking-wider"
+                      style={{ color: "var(--litt-primary)" }}
+                    >
+                      Sources
+                    </div>
+                    <ul className="mt-1 space-y-0.5">
+                      {message.sources.map((source) => (
+                        <li key={source.url} className="text-[12px] leading-snug">
+                          <a
+                            href={source.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline decoration-dotted underline-offset-2 transition hover:opacity-80"
+                          >
+                            {source.title}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {/*
                   Execution lane — visually distinct from the conversation
                   bubble above. The verdict line is derived ONLY from execution
                   evidence (see deriveWorkLog); the raw low-level events sit

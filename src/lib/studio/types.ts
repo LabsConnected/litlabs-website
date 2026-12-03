@@ -18,6 +18,22 @@ export type AgentMode = "standard" | "builder" | "research" | "spark";
 
 export type MessageRole = "user" | "assistant" | "system" | "tool";
 
+/**
+ * One web source behind an assistant answer (Round 2 diagnosis,
+ * defect 2, 2026-12-03). The sources channel carries ONLY title + url:
+ * titles are provider text cleaned through `cleanSearchText` at
+ * extraction time, and the Studio UI renders a compact linked list
+ * under the answer. Populated by every lane that ran a web search —
+ * the agent loop (grounded evidence), the classifier fast path and
+ * the announced-search recovery (executor raw results) — and stored
+ * on the message row (jsonb `sources` column) so a reload renders
+ * the same list the live turn showed.
+ */
+export interface MessageSource {
+  title: string;
+  url: string;
+}
+
 export type MessageStatus = "pending" | "streaming" | "completed" | "failed" | "cancelled" | "awaiting_approval";
 
 export type MemoryType =
@@ -64,6 +80,11 @@ export interface ConversationMessage {
   clientRequestId: string | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Web sources behind this answer (stored jsonb column; null when
+   * the turn never searched). See MessageSource.
+   */
+  sources?: MessageSource[] | null;
   /** V2: Pending approval state when LiTT pauses for ACT-mode approval */
   pendingApproval?: { toolId: string; reason: string; pausedRunId?: string; inputs?: Record<string, unknown> } | null;
   /** V2: Tool activity log for progress display */

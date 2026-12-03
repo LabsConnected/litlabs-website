@@ -50,6 +50,9 @@ import { checkSiteQuality, siteQualityFailureMessage } from "./site-quality";
 import { studioLog } from "@/lib/studio/logger";
 import { DEPLOY_ONLY_PROMPT_NOTE, DEPLOY_TOOL_IDS, NO_DEPLOY_PROMPT_NOTE, deployOnlyRefusalError, instructionRequestsDeploy, isBlockedInDeployOnlyRun, isDeployOnlyInstruction, isDeployTool, noDeployRefusalError } from "./deploy-intent";
 import { settleRunOutcome, type RunFailureContributor } from "./run-settlement";
+import { cleanSearchText } from "./search-text";
+import { MAX_MESSAGE_SOURCES } from "./search-sources";
+import type { MessageSource } from "@/lib/studio/types";
 import type { WorkspaceChangeEvidence } from "@/lib/studio/completion-evidence";
 import { recordModelFailure } from "./provider-registry";
 import {
@@ -483,6 +486,16 @@ export interface AgentLoopResult {
    * workspace is untouched.
    */
   workspaceChange?: WorkspaceChangeEvidence;
+  /**
+   * Sources channel (Round 2 diagnosis, defect 2, 2026-12-03): the web
+   * sources this run's answer rests on — the grounded evidence the
+   * loop already extracts from web.search / web.fetch tool messages,
+   * surfaced on the result so the chat route can persist it on the
+   * message and the Studio UI can render the Sources list. Previously
+   * the evidence was discarded whenever synthesis succeeded. Absent
+   * when the run never searched.
+   */
+  sources?: MessageSource[];
   cancelled: boolean;
   cancelReason?: string;
   /**
@@ -6254,6 +6267,7 @@ async function runAgentLoopV2Inner(
     }
   }
 
+  const runSources = collectRunSources(llmMessages);
   return {
     finalText: finalTextWithCleanupNote,
     stepsUsed,
@@ -6290,6 +6304,7 @@ async function runAgentLoopV2Inner(
         }
       : undefined,
     qualityLoopState: qualitySession ? snapshotQualityLoopSession(qualitySession) : undefined,
+    sources: runSources.length > 0 ? runSources : undefined,
     finalMessages: [...llmMessages],
     // Observability (Part J): the complete run record.
     runObservability: finishRunObservability(runObs, settlement.outcome),
@@ -6469,6 +6484,34 @@ export function buildGroundedPartialAnswer(messages: LLMMessage[], toolId: strin
     "",
     ...lines,
   ].join("\n");
+}
+
+/**
+ * Sources channel (Round 2 diagnosis, defect 2, 2026-12-03): the
+ * run's web sources in the shared {title, url} message shape, built
+ * from the SAME grounded evidence the recovery path uses — so the
+ * Sources list under an answer names exactly the results the run
+ * actually gathered. Merges web.search and web.fetch evidence,
+ * deduped by URL in gather order; the abstract entry (URL-less by
+ * construction) never enters the channel; titles are cleaned through
+ * cleanSearchText like every other search presentation point; the
+ * list caps at MAX_MESSAGE_SOURCES, matching the grounded partial.
+ */
+export function collectRunSources(messages: LLMMessage[]): MessageSource[] {
+  const seen = new Set<string>();
+  const sources: MessageSource[] = [];
+  for (const toolId of ["web.search", "web.fetch"]) {
+    for (const evidence of extractGroundedEvidence(messages, toolId)) {
+      if (!evidence.url || seen.has(evidence.url)) continue;
+      seen.add(evidence.url);
+      sources.push({
+        title: cleanSearchText(evidence.title) || evidence.url,
+        url: evidence.url,
+      });
+      if (sources.length >= MAX_MESSAGE_SOURCES) return sources;
+    }
+  }
+  return sources;
 }
 
 /**
@@ -9914,6 +9957,7 @@ async function resumeAgentLoopV2Inner(
     localProgress,
   );
 
+  const runSources = collectRunSources(llmMessages);
   return {
     finalText: finalTextWithCleanupNote,
     stepsUsed,
@@ -9950,6 +9994,7 @@ async function resumeAgentLoopV2Inner(
         }
       : undefined,
     qualityLoopState: qualitySession ? snapshotQualityLoopSession(qualitySession) : undefined,
+    sources: runSources.length > 0 ? runSources : undefined,
     finalMessages: [...llmMessages],
     // Observability (Part J): the resumed segment's run record.
     runObservability: finishRunObservability(resumeRunObs, settlement.outcome),

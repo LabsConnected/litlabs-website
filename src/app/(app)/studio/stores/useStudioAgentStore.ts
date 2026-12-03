@@ -5,7 +5,7 @@ import {
   type AgentDefinition,
 } from "@/lib/agent-registry";
 import type { PlanId } from "@/config/plans";
-import type { AgentMode } from "@/lib/studio/types";
+import type { AgentMode, MessageSource } from "@/lib/studio/types";
 import type {
   ToolCallEvidence,
   DeploymentEvidence,
@@ -51,6 +51,12 @@ export interface ChatMessage {
    * factual records and must never be presented as the run's result.
    */
   toolActivity?: Array<{ toolId: string; success?: boolean; summary: string }>;
+  /**
+   * Web sources behind this answer (sources channel) — rendered as the
+   * compact Sources list under the answer in the transcript. Absent
+   * when the turn never searched.
+   */
+  sources?: MessageSource[];
 }
 
 /** Execution evidence attached to an assistant message. */
