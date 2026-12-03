@@ -73,6 +73,22 @@ test("keeps filename periods from fragmenting clauses", () => {
   );
 });
 
+test("treats replace/substitute/swap as action verbs", () => {
+  // Regression: "replace" was missing from STEP_ACTION_RE, so
+  // "create X containing foo, then replace foo with baz in file X"
+  // never decomposed — the write clause's greedy content then
+  // swallowed the entire replace instruction into the file body.
+  assert.deepEqual(
+    decomposeSequentialRequest(
+      "create a file called f.txt containing foo bar, then replace foo with baz in file f.txt",
+    ),
+    [
+      "create a file called f.txt containing foo bar",
+      "replace foo with baz in file f.txt",
+    ],
+  );
+});
+
 test("handles a trailing report step referencing prior output", () => {
   const steps = decomposeSequentialRequest(
     "run echo hello then show me the output then summarize what happened",

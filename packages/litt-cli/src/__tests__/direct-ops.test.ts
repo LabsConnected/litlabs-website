@@ -62,6 +62,19 @@ describe("planDirectOps", () => {
     expect(planDirectOps("run a command that prints its contents")).toBeNull();
   });
 
+  it("plans create-then-replace without swallowing the second clause", () => {
+    // Regression: "replace" was not a decomposition verb, so the whole
+    // prompt became one write clause whose content captured the
+    // replace instruction verbatim.
+    const ops = planDirectOps(
+      "create a file called f.txt containing foo bar, then replace foo with baz in file f.txt",
+    );
+    expect(ops).toEqual([
+      { kind: "tool", toolId: "project.write_file", args: { path: "f.txt", content: "foo bar" }, label: "Writing file f.txt" },
+      { kind: "file_replace", path: "f.txt", find: "foo", replace: "baz", label: "Editing f.txt" },
+    ]);
+  });
+
   it("returns null for report-only and ambiguous prompts", () => {
     expect(planDirectOps("explain this code")).toBeNull();
     expect(planDirectOps("what is the weather in 49456")).toBeNull();
