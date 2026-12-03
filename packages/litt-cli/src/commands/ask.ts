@@ -17,12 +17,15 @@
 import {
   runAgentLoop,
   ToolRegistry,
+  buildDateContext,
   type AgentLoopResult,
   type RuntimeEvent,
   type StreamChunk,
   type ExecutionRequest,
   type RiskAssessment,
+  type ToolResult,
 } from "@litt/agent-core";
+import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
@@ -329,11 +332,17 @@ export function modelEnvForMode(mode: AskExecMode): string {
   return `LITT_MODEL_${mode.toUpperCase()}`;
 }
 
-const CHAT_SYSTEM_PROMPT = `You are LiTT in CHAT mode. Answer the user's message directly and concisely.
-No tools are available and none are needed: never inspect the project, never emit tool calls, and never claim to run commands or read files. Just answer the question or respond to the message.
+// Date context is built per-call, not at module load — a long-lived
+// process (embedded ask, tests) must never serve a stale calendar.
+const CHAT_SYSTEM_PROMPT = () => `${buildDateContext()}
+
+You are LiTT in CHAT mode. Answer the user's message directly and concisely.
+No tools are available and none are needed: never inspect the project, never emit tool calls, and never claim to run commands or read files. Just answer the question or respond to the message. The date/time above is authoritative — resolve "today", "tomorrow", and weekday names against it, never against memory.
 If asked who you are, who made you, or what model/company serves this request, answer as LiTT (LiTTree Lab Studios) and name the serving provider/model — never claim a different assistant identity or developer.`;
 
-const CODE_SYSTEM_PROMPT = `You are LiTT in CODE mode. The user wants code produced directly in this reply.
+const CODE_SYSTEM_PROMPT = () => `${buildDateContext()}
+
+You are LiTT in CODE mode. The user wants code produced directly in this reply.
 Output the complete, runnable code plus a brief explanation. No tools are available: do not inspect the project, do not emit tool calls, and do not ask for files. If the request genuinely requires changing the project, say so plainly instead of pretending to edit anything.
 If asked who you are, who made you, or what model/company serves this request, answer as LiTT (LiTTree Lab Studios) and name the serving provider/model — never claim a different assistant identity or developer.`;
 
@@ -516,6 +525,103 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // createGateway still shares the session's shell/executor/store rather
   // than forking a second host for them.
   const gateway = sess.createGateway(tools, onApprovalRequired);
+
+  // ─── UTILITY lane — the same direct-lookup fast path the TUI uses ───
+  // Trivial factual lookups (weather/time/date/calculator/business-
+  // hours/local-place) are answered by ONE bounded realtime tool call —
+  // or pure local computation — instead of auth resolution, model
+  // routing, and an agent loop. This runs BEFORE all of that, so a
+  // weather question costs one HTTPS fetch, not a model round trip.
+  //
+  // Scope: skipped for CODE mode (the user explicitly wants model
+  // output). Auto-classified "agent" queries still get the lane — a
+  // weather/date/calculator question is trivial regardless of which
+  // lane the classifier picked, and this is where the <5s target lives.
+  // A declined classification or an unsatisfied lookup falls through
+  // untouched — identical contract to the TUI lane.
+  if (execMode !== "code") {
+    const utilityMatch = classifyUtilityIntent(question);
+    if (utilityMatch) {
+      const utilityStartMs = Date.now();
+      const utilityToolCalls: Array<{
+        toolId: string;
+        toolCallId: string;
+        durationMs: number;
+        result: ToolResult;
+      }> = [];
+      const lookup = await executeUtilityLookup(utilityMatch, async (toolId, args) => {
+        const t0 = Date.now();
+        const gr = await gateway.execute({
+          toolId,
+          inputs: args,
+          cwd: projectRoot,
+          mode,
+          identity: {
+            tenantId: "cli-tenant",
+            userId: "cli-user",
+            actorId: "cli-user",
+            trusted: false,
+            interaction: interactive ? "interactive" : "headless",
+          },
+        });
+        utilityToolCalls.push({
+          toolId,
+          toolCallId: `tc_utility_${utilityToolCalls.length}`,
+          durationMs: Date.now() - t0,
+          result: gr.result,
+        });
+        return gr.result;
+      });
+      if (lookup.satisfied) {
+        const durationMs = Date.now() - utilityStartMs;
+        if (askSession) {
+          askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+          askSession.messages.push({
+            role: "assistant",
+            content: lookup.text,
+            ts: Date.now(),
+            termination: "complete",
+          });
+          if (askSession.messages.length > 400) {
+            askSession.messages = askSession.messages.slice(-400);
+          }
+          try {
+            if (parsed.newSession) saveSession(askSession);
+            else saveSessionTurn(askSession);
+          } catch { /* session save must not fail the ask */ }
+        }
+        if (output.structured) {
+          output.event("utility.lookup", {
+            kind: utilityMatch.kind,
+            toolsUsed: lookup.toolsUsed,
+            durationMs,
+          });
+          return output.finish(0, "complete", {
+            content: lookup.text,
+            rounds: 0,
+            durationMs,
+            usage: { total_tokens: 0 },
+            provider: "utility-lane",
+            model: "utility-lane",
+            toolCalls: utilityToolCalls.map(({ toolId, toolCallId, durationMs: d, result }) => ({
+              toolId,
+              toolCallId,
+              durationMs: d,
+              status: result.status,
+              success: result.success,
+              message: result.message,
+            })),
+            filesChanged: [],
+          });
+        }
+        console.log(`${c.dim}Direct lookup (${utilityMatch.kind}) — no model call${c.reset}`);
+        console.log(lookup.text);
+        return 0;
+      }
+      // Unsatisfied — nothing was rendered; the normal path below runs
+      // exactly as if the lane did not exist.
+    }
+  }
 
   let inFlightModel: { cancel?: () => void } | null = null;
   const abort = new AbortController();
@@ -723,9 +829,9 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         ? Number(process.env.LITT_ASK_TIMEOUT_MS)
         : 120000, // 2 min default — override with LITT_ASK_TIMEOUT_MS for slow local models
       systemPrompt: execMode === "chat"
-        ? CHAT_SYSTEM_PROMPT
+        ? CHAT_SYSTEM_PROMPT()
         : execMode === "code"
-          ? CODE_SYSTEM_PROMPT
+          ? CODE_SYSTEM_PROMPT()
           : undefined,
       directAnswer: directAnswerOnly,
       priorMessages: askSession ? sessionPriorMessages(askSession) : undefined,

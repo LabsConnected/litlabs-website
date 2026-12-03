@@ -41,12 +41,14 @@
  */
 
 import type { ToolResult } from "@litt/agent-core";
+import { extractRelativeDate } from "@litt/agent-core";
 
 // ─── Types ─────────────────────────────────────────────────────────
 
 export type UtilityKind =
   | "weather"
   | "time"
+  | "date"
   | "calculator"
   | "business-hours"
   | "local-place";
@@ -56,6 +58,14 @@ export interface WeatherUtilityMatch {
   kind: "weather";
   /** 5-digit US ZIP found in the query, or null (→ cannot be satisfied). */
   zip: string | null;
+  /**
+   * Day constraint resolved deterministically from the query
+   * ("tomorrow" → the day after the runtime's local today, as
+   * yyyy-mm-dd). Null means "no day constraint" — the first forecast
+   * periods are reported. Never a guess: only phrases
+   * resolveRelativeDate recognizes produce a value.
+   */
+  targetDate: string | null;
 }
 
 /** Current time — answered locally from the system clock. */
@@ -65,6 +75,19 @@ export interface TimeUtilityMatch {
   timeZone: string | null;
   /** The place the user named, for the answer text. */
   place: string | null;
+}
+
+/** Current calendar date — answered locally from the system clock. */
+export interface DateUtilityMatch {
+  kind: "date";
+  /** IANA zone requested, or null for the local zone. */
+  timeZone: string | null;
+  /** The place the user named, for the answer text. */
+  place: string | null;
+  /** Resolved relative date (yyyy-mm-dd), or null for "today". */
+  targetDate: string | null;
+  /** Human label for targetDate, e.g. "Saturday, December 6, 2026". */
+  targetLabel: string | null;
 }
 
 /** Arithmetic — answered locally by a bounded expression parser. */
@@ -89,6 +112,7 @@ export interface LocalPlaceUtilityMatch {
 export type UtilityMatch =
   | WeatherUtilityMatch
   | TimeUtilityMatch
+  | DateUtilityMatch
   | CalculatorUtilityMatch
   | BusinessHoursUtilityMatch
   | LocalPlaceUtilityMatch;
@@ -135,6 +159,13 @@ const ZIP = /\b(\d{5})\b/;
 const TIME_SIGNAL =
   /\b(?:what(?:'s| is)? the (?:current )?time|what time is it|current time|time right now)\b/i;
 const TIME_IN = /\btime\b[^.?!]*\bin\s+([a-z][a-z .'\-/]{1,40})/i;
+
+// Date questions — "what day is it", "what's the date", "what day is
+// tomorrow". Tight patterns only: "update the date field" or "the date
+// picker" must never route here.
+const DATE_SIGNAL =
+  /\b(?:what(?:'s| is)? (?:the |today's )?date\b|what day is (?:it|today|tomorrow|tonight)\b|what day of the week (?:is it|is today)\b|which day is (?:it|today)\b|current date)\b/i;
+const DATE_IN = /\bdate\b[^.?!]*\bin\s+([a-z][a-z .'\-/]{1,40})/i;
 
 // Temporal qualifiers a business-hours question may carry. "tomorrow"
 // and weekday names must be included — "is best buy open tomorrow" was
@@ -201,10 +232,36 @@ export function classifyUtilityIntent(input: string): UtilityMatch | null {
     return { kind: "calculator", expression: calcBody };
   }
 
+  // ─── Date ───
+  // Checked before weather/time: "what day is tomorrow" contains no
+  // utility words those lanes own, and a date answer is always local —
+  // zero latency, zero invention risk. Weather terms win: "what's the
+  // date of the forecast" is a forecast question, not a calendar one.
+  if (DATE_SIGNAL.test(text) && !WEATHER_SIGNAL.test(text)) {
+    const inMatch = text.match(DATE_IN);
+    const place = inMatch ? inMatch[1].trim().replace(/[?.!]+$/, "") : null;
+    const timeZone = place ? resolveTimeZone(place) : null;
+    // A relative phrase in the question ("what day is tomorrow")
+    // resolves deterministically against the runtime clock — in the
+    // requested zone when one was named.
+    const rel = extractRelativeDate(text, new Date(), timeZone);
+    return {
+      kind: "date",
+      timeZone,
+      place,
+      targetDate: rel?.isoDate ?? null,
+      targetLabel: rel?.label ?? null,
+    };
+  }
+
   // ─── Weather ───
   if (WEATHER_SIGNAL.test(text)) {
     const zip = text.match(ZIP);
-    return { kind: "weather", zip: zip ? zip[1] : null };
+    // Day-scoped queries ("forecast for tomorrow in 49456") resolve the
+    // date deterministically so the lane reports THAT day's periods —
+    // never whichever period happens to be named "Tomorrow" in the feed.
+    const rel = extractRelativeDate(text);
+    return { kind: "weather", zip: zip ? zip[1] : null, targetDate: rel?.isoDate ?? null };
   }
 
   // ─── Time ───
@@ -453,6 +510,8 @@ export async function executeUtilityLookup(
       return executeCalculator(match);
     case "time":
       return executeTime(match);
+    case "date":
+      return executeDate(match);
     case "weather":
       return executeWeather(match, runTool);
     case "business-hours":
@@ -490,6 +549,37 @@ function executeTime(match: TimeUtilityMatch): UtilityLookupResult {
   return { satisfied: true, text: `${formatted} — ${where}`, toolsUsed: [] };
 }
 
+function executeDate(match: DateUtilityMatch): UtilityLookupResult {
+  if (match.place && !match.timeZone) {
+    return UNSATISFIED(`unrecognized time zone for "${match.place}"`);
+  }
+  const zone = match.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+  // A relative phrase was resolved at classification time in this zone —
+  // report THAT date verbatim rather than recomputing (the label was
+  // produced by the deterministic resolver, so it cannot drift).
+  if (match.targetDate && match.targetLabel) {
+    const where = match.place ? `${match.place} (${zone})` : zone;
+    return { satisfied: true, text: `${match.targetLabel} — ${where}`, toolsUsed: [] };
+  }
+
+  let formatted: string;
+  try {
+    formatted = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      timeZoneName: "short",
+    }).format(new Date());
+  } catch {
+    return UNSATISFIED(`invalid time zone "${zone}"`);
+  }
+  const where = match.place ? `${match.place} (${zone})` : zone;
+  return { satisfied: true, text: `${formatted} — ${where}`, toolsUsed: [] };
+}
+
 async function executeWeather(
   match: WeatherUtilityMatch,
   runTool: UtilityToolRunner,
@@ -508,6 +598,7 @@ async function executeWeather(
   const periods = result.data.periods as
     | Array<{
         name?: string;
+        startTime?: string | null;
         temperature?: number | null;
         temperatureUnit?: string | null;
         shortForecast?: string | null;
@@ -519,11 +610,27 @@ async function executeWeather(
     return UNSATISFIED("forecast returned no periods", toolsUsed);
   }
 
+  // Day-scoped selection: NWS period startTimes carry the location's
+  // own UTC offset ("2026-12-06T06:00:00-05:00"), so the leading
+  // yyyy-mm-dd IS the local calendar date — deterministic, no timezone
+  // math needed. When the query named a day, report exactly the periods
+  // covering it; when none do, decline honestly rather than answering
+  // a different day.
+  let selected: typeof periods;
+  if (match.targetDate) {
+    selected = periods.filter((p) => localDateOfPeriod(p.startTime) === match.targetDate);
+    if (selected.length === 0) {
+      return UNSATISFIED(`forecast has no periods for ${match.targetDate}`, toolsUsed);
+    }
+  } else {
+    selected = periods.slice(0, 2);
+  }
+
   const where = location?.place
     ? `${location.place}${location.state ? `, ${location.state}` : ""} (${match.zip})`
     : match.zip;
   const lines = [`Weather for ${where}:`];
-  for (const period of periods.slice(0, 2)) {
+  for (const period of selected) {
     const parts: string[] = [];
     if (period.temperature !== null && period.temperature !== undefined) {
       parts.push(`${period.temperature}°${period.temperatureUnit ?? "F"}`);
@@ -538,12 +645,53 @@ async function executeWeather(
       parts.push(`${period.probabilityOfPrecipitation}% precip`);
     }
     if (parts.length === 0) continue;
-    lines.push(`  ${period.name ?? "Now"}: ${parts.join(" · ")}`);
+    // Name plus the period's own calendar date — "Tomorrow" in the feed
+    // is ambiguous without it, and a stale feed's "Today" is a lie.
+    const dayLabel = periodDateLabel(period.startTime);
+    lines.push(`  ${period.name ?? "Now"}${dayLabel ? ` (${dayLabel})` : ""}: ${parts.join(" · ")}`);
   }
   // Only the header survived — nothing real to report.
   if (lines.length === 1) return UNSATISFIED("forecast periods had no usable data", toolsUsed);
+
+  // Freshness is part of the answer: a forecast is only as good as its
+  // issuance time. generatedAt is the NWS `updated` stamp; `stale` is
+  // computed by the tool (>24h or missing → true).
+  const generatedAt = typeof result.data.generatedAt === "string" ? result.data.generatedAt : null;
+  const stale = result.data.stale === true;
+  if (generatedAt) {
+    lines.push(
+      stale
+        ? `Forecast issued ${generatedAt} — STALE (older than 24h or timestamp unverifiable)`
+        : `Forecast issued ${generatedAt}`,
+    );
+  } else {
+    lines.push("Forecast issuance timestamp unavailable — freshness unverifiable");
+  }
   lines.push("Source: National Weather Service");
   return { satisfied: true, text: lines.join("\n"), toolsUsed };
+}
+
+/** Local calendar date (yyyy-mm-dd) of an NWS period startTime. */
+function localDateOfPeriod(startTime: string | null | undefined): string | null {
+  if (!startTime) return null;
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(startTime);
+  return m ? m[1] : null;
+}
+
+/** "Sat, Dec 6" label for an NWS period startTime, or null. */
+function periodDateLabel(startTime: string | null | undefined): string | null {
+  const iso = localDateOfPeriod(startTime);
+  if (!iso) return null;
+  // Parse as UTC noon — the date triple is already the location's local
+  // date; formatting in UTC avoids any host-tz shift.
+  const d = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return null;
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  }).format(d);
 }
 
 async function executeSearch(

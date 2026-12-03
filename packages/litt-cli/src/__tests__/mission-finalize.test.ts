@@ -469,6 +469,51 @@ describe("finalizeMissionRun", () => {
     expect(store.getMission()?.steps[0]?.status).not.toBe("passed");
   });
 
+  it("synthesis-TITLED step with a met evidence contract + worked evidence passes (live false-FAILED repro)", async () => {
+    // Live repro (cockpit-run2, real Ollama): the planner folded the
+    // whole request into ONE step whose title contains "summary" —
+    // isSynthesisStep() matches it, markSynthesisStepsPassed skips it
+    // (has requiredEvidence), and markWorkedMissionStepsPassed skipped
+    // EVERY synthesis step → the worked, evidenced, gate-proven step
+    // stayed "working", completeMission refused, mission reported
+    // FAILED despite tests passing and NOTES.md being written.
+    const store = new RuntimeStore({});
+    await store.createMission({ goal: "x", mode: "act", projectRoot: "/tmp/x" });
+    const s1 = await store.addMissionStep({
+      title: "run the tests, then create a file called NOTES.md with a one-line summary of the test results",
+      allowedActionScope: ["act"],
+      requiredEvidence: ["test_result"],
+    });
+    if (!s1) throw new Error("no step");
+    expect(isSynthesisStep({ title: s1.title, allowedActionScope: s1.allowedActionScope })).toBe(true);
+    await store.setCurrentStep(s1.id).catch(() => {});
+    await store.setMissionVerifying().catch(() => {});
+    await store.addMissionEvidence({
+      stepId: s1.id, type: "test_result", source: "test",
+      summary: "npm run test — exit 0 (1202ms)", success: true, metadata: {},
+    });
+    await store.addMissionEvidence({
+      stepId: s1.id, type: "command_result", source: "write_file",
+      summary: "Wrote 28 bytes to NOTES.md", success: true, metadata: {},
+    });
+    const out = await finalizeMissionRun({
+      store, termination: "complete",
+      verification: baseResult({
+        proven: true, status: "proven", message: "VERIFIED - all checks passed",
+        checks: [{
+          id: "test", status: "success" as const, success: true,
+          exitCode: 0, message: "", durationMs: 1, runId: "r", toolCallId: "t",
+        }],
+        ranChecks: ["test"],
+      }),
+      readOnly: false,
+    });
+    expect(out.outcome).toBe("complete");
+    const mission = store.getMission();
+    expect(mission?.status).toBe("complete");
+    expect(mission?.steps[0]?.status).toBe("passed");
+  });
+
   it("gate-proven contract still requires the step to have done work", async () => {
     // Contract satisfied by the gate, but the step itself produced no
     // attributed evidence — it must NOT pass (worked-evidence bar).

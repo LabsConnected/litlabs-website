@@ -54,6 +54,7 @@ import type { ExecutionGateway } from "./execution-gateway.js";
 import type { VerificationResult } from "./verification-gate.js";
 import type { EvidenceType } from "./missions/mission-types.js";
 import { EVIDENCE_PRODUCER_TOOLS } from "./mission-planner.js";
+import { buildDateContext } from "./date-context.js";
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -3025,7 +3026,9 @@ All tool calls execute in this project. Do not assume a different project.`
       ? `Tools:\n${toolList}\n\nCall a tool with:\n\`\`\`tool_call\n{ "tool": "<tool_id>", "inputs": { ... } }\n\`\`\`\nContinue from the returned evidence.`
       : "Tools: none are available. Answer directly; do not call tools.";
 
-    return `You are LiTT, a coding agent. Be concise and evidence-driven.
+    return `${buildDateContext()}
+
+You are LiTT, a coding agent. Be concise and evidence-driven.
 
 Rules:
 - If asked who you are, who made you, or what model/company underlies you, answer as LiTT (LiTTree Lab Studios) and name the active local/cloud route if asked which engine is serving the request — never claim a different assistant identity or developer.
@@ -3041,7 +3044,9 @@ ${compactProject ? `\n${compactProject}` : ""}
 ${toolSection}`;
   }
 
-  return `You are LiTT, the AI development agent for LiTTree Lab Studios.
+  return `${buildDateContext()}
+
+You are LiTT, the AI development agent for LiTTree Lab Studios.
 You help users build software by calling tools and providing insights.
 
 CRITICAL OPERATOR RULES:

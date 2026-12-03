@@ -31,6 +31,7 @@ import { getGitState } from "../lib/git-state.js";
 import { launchShellWindow, currentCliCommand } from "../lib/window-launcher.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
 import { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered } from "../lib/terminal-teardown.js";
+import { createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES } from "../lib/mouse-input.js";
 import { perfMark } from "../lib/perf.js";
 
 import type { RuntimeSessionOptions } from "../lib/runtime-session.js";
@@ -309,6 +310,18 @@ export async function cockpitCommand(
   // markAlternateScreenEntered() lets the teardown path emit ?1049l on
   // abnormal exits (signals, crashes) where Ink's own unmount never runs.
   if (process.stdout.isTTY) markAlternateScreenEntered();
+  // Mouse wheel → internal transcript scroll. The filtered stdin strips
+  // every mouse-reporting sequence before Ink sees it (a wheel tick can
+  // never type "<64;10;5M" into the composer) and re-emits notches as
+  // scroll events. Ink is handed the PassThrough, so this wrapper owns
+  // process.stdin's raw mode; terminal-teardown restores it on exit and
+  // disables every mouse mode the terminal may have enabled.
+  const mouseStdin = process.stdin.isTTY
+    ? createMouseFilteredStdin({})
+    : null;
+  if (mouseStdin && process.stdout.isTTY) {
+    process.stdout.write(MOUSE_ENABLE_SEQUENCES);
+  }
   const { waitUntilExit, rerender } = render(
     React.createElement(CockpitErrorBoundary, null,
       React.createElement(CockpitApp, {
@@ -327,7 +340,13 @@ export async function cockpitCommand(
         signedIn: actuallySignedIn,
       }),
     ),
-    { alternateScreen: true },
+    {
+      alternateScreen: true,
+      // Ink types stdin as a TTY ReadStream, but it only needs a
+      // readable 'data' source — the PassThrough is exactly that.
+      // (Raw mode stays owned by createMouseFilteredStdin above.)
+      ...(mouseStdin ? { stdin: mouseStdin.stream as unknown as NodeJS.ReadStream } : {}),
+    },
   );
 
   // Update the header with the auth email once it resolves — re-render
@@ -359,6 +378,7 @@ export async function cockpitCommand(
   } finally {
     // Centralized teardown, not a happy-path unmount: this runs whether
     // waitUntilExit() resolved, threw, or the UI was cancelled mid-run.
+    mouseStdin?.dispose();
     restoreTerminal();
     disposeTeardown();
     if (client) client.disconnect();

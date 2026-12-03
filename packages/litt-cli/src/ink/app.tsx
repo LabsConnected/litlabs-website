@@ -63,6 +63,7 @@ import type { ApprovalBridge } from "./approval-bridge.js";
 import type { SessionEventBridge } from "./session-event-bridge.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
 import type { RuntimeClient } from "../lib/runtime-client.js";
+import { onMouseWheel } from "../lib/mouse-input.js";
 
 export interface CockpitAppProps {
   session: RuntimeSession;
@@ -298,6 +299,15 @@ export function CockpitApp({
     store.actions.clearToolProgress();
     store.actions.stopBusy();
   }, [session, controller, approvalBridge, store]);
+
+  // ─── Mouse wheel → transcript scroll ────────────────────────────
+  // Wheel notches arrive via the filtered stdin tap (lib/mouse-input)
+  // as high-level events — they never touch the composer or overlays.
+  // Each notch moves a few messages inside the fixed viewport.
+  useEffect(
+    () => onMouseWheel((direction) => store.actions.scrollWheel(direction)),
+    [store.actions.scrollWheel],
+  );
 
   // ─── App shortcuts (only when no overlay owns the keyboard) ─────
   const appShortcutHandler = useCallback<KeyboardHandler>((input, key) => {
@@ -656,6 +666,7 @@ export function CockpitApp({
             }}
             transcriptAnchor={store.state.transcriptAnchor}
             onTranscriptPageChange={store.actions.setTranscriptPage}
+            onLiveViewportStart={store.actions.setTranscriptLiveStart}
             onTranscriptAnchorChange={store.actions.setTranscriptAnchor}
             project={store.state.project}
             branch={store.state.branch}
