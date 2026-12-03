@@ -601,6 +601,44 @@ function seedRecords(): Map<string, ModelRecord> {
       priority: 30,
       healthState: "unknown",
     },
+    {
+      // litt-coder:16k (Qwen2.5-Coder 1.5B, num_ctx 16384) is the Studio
+      // picker's "recommended" local model and ollama-shared.ts's
+      // preferredLocalToolModel() names it FIRST, citing "the ONLY local
+      // build that completed the full Studio loop end-to-end on
+      // CPU-bound hardware (3×12/12 acceptance: real HTML writes,
+      // approval-gated edits, persistence, preview, export at
+      // ~5-20s/turn)" — but no registry entry existed for the 16k tag
+      // (only litt-coder:8k), so findModelRecord() returned undefined and
+      // planBasicRoutes()'s reliableFileWriting gate silently dropped a
+      // user's explicit "ollama/litt-coder:16k" selection, falling back
+      // to auto/cloud routing with no visible indication the pick was
+      // ignored (live Studio acceptance finding, release-completion
+      // tranche, 2026-12-03). reliableFileWriting: true reflects the
+      // acceptance evidence already on record in ollama-shared.ts, not a
+      // new, unproven promotion.
+      provider: "ollama",
+      canonicalId: "ollama-litt-coder-16k",
+      providerModelId: "litt-coder:16k",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: true,
+        vision: false,
+        contextWindow: 16_384,
+        deterministicCodegen: true,
+      },
+      // Priority 29 — ranked ahead of the unproven litt-coder:8k (30) as
+      // the proven local writer, but behind the cloud defaults (10-25):
+      // auto-mode selection should still prefer fast cloud models by
+      // default, not a ~5-20s/turn CPU-bound local model. Local routing
+      // is reached by explicit pin (the Studio picker) or cloud fallback
+      // exhaustion, not by outranking cloud in the default sort.
+      priority: 29,
+      healthState: "unknown",
+    },
   ];
 
   const map = new Map<string, ModelRecord>();
