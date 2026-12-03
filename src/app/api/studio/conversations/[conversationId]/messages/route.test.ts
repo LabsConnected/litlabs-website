@@ -165,6 +165,10 @@ vi.mock("@/lib/litt-intelligence/paused-run-store", async (importOriginal) => {
 
 vi.mock("@/lib/litt-intelligence/turn-resolver", () => ({
   resolveTurn: vi.fn(() => ({ resolved: "test message" })),
+  // Defect A: the route imports this export; the stub returns null
+  // (no stalled-lookup recovery) so these lifecycle tests keep the
+  // exact pre-Defect-A behavior they were written against.
+  resolveAffirmationToolTarget: vi.fn(() => null),
 }));
 
 vi.mock("@/lib/litt-intelligence/canonical-runtime-context", () => ({
@@ -174,6 +178,10 @@ vi.mock("@/lib/litt-intelligence/canonical-runtime-context", () => ({
 
 vi.mock("@/lib/litt-intelligence/tool-executor", () => ({
   detectAndExecuteTool: vi.fn(() => ({ executed: false })),
+  // Defect A: the route imports this export for the completion guard;
+  // the stub reports "not executed" so an announced lookup cannot
+  // succeed inside these lifecycle tests — the pre-Defect-A semantics.
+  executeAnnouncedWebSearch: vi.fn(async () => ({ executed: false })),
 }));
 
 vi.mock("@/lib/llm", () => ({
