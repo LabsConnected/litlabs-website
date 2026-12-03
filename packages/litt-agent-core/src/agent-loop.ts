@@ -1764,13 +1764,22 @@ export async function runAgentLoop(
   const acquireProjectEvidence = async (): Promise<AgentToolCallRecord | null> => {
     if (projectEvidenceAttempted) return null;
     projectEvidenceAttempted = true;
+    // Listing requests need a directory listing, not git status — pick
+    // the read-only tool that actually answers the question. Both are
+    // canonical project.* reads; an unregistered tool falls through to
+    // the pre-existing re-prompt path (still fail-closed).
+    const wantsListing =
+      /\b(?:list|show|enumerate|what)\b/i.test(prompt) &&
+      /\b(?:files?|dirs?|directories|directory|folders?)\b/i.test(prompt);
+    const evidenceToolId = wantsListing ? "project.list_files" : PROJECT_EVIDENCE_TOOL_ID;
+    const evidenceInputs: Record<string, unknown> = wantsListing ? { path: "." } : {};
     // The model already ran it and it failed — reuse that real failure
     // rather than paying for an identical second run.
-    const prior = toolCalls.find((tc) => tc.toolId === PROJECT_EVIDENCE_TOOL_ID);
+    const prior = toolCalls.find((tc) => tc.toolId === evidenceToolId);
     if (prior) return prior;
-    const entry = options.tools.get(PROJECT_EVIDENCE_TOOL_ID);
+    const entry = options.tools.get(evidenceToolId);
     if (!entry) return null;
-    const call: ParsedToolCall = { toolId: PROJECT_EVIDENCE_TOOL_ID, inputs: {} };
+    const call: ParsedToolCall = { toolId: evidenceToolId, inputs: evidenceInputs };
     let exec: Awaited<ReturnType<typeof dispatchToolCall>>;
     try {
       exec = await withTotalDeadline(
@@ -2134,7 +2143,7 @@ export async function runAgentLoop(
       // as a successful repository inspection.
       const requiresProjectEvidence =
         !options.directAnswer &&
-        /\b(inspect|working tree|git status|project status|current project|use (?:your )?(?:project )?tools|verify (?:the )?(?:project|repo|build|tests?)|run (?:the )?(?:build|tests?|typecheck)|read (?:the )?(?:repo|repository|file)|search (?:the )?(?:repo|repository|codebase)|scan(?:\s+(?:the\s+)?(?:project|repo|repository|codebase))?|audit(?:\s+(?:the\s+)?(?:project|repo|repository))?|diagnose(?:\s+(?:this|the)\s+(?:project|repo|repository))?|list (?:the )?(?:files|dirs?|directory|folder)|what files)\b/i.test(prompt);
+        /\b(inspect|working tree|git status|project status|current project|use (?:your )?(?:project )?tools|verify (?:the )?(?:project|repo|build|tests?)|run (?:the )?(?:build|tests?|typecheck)|read (?:the )?(?:repo|repository|file)|search (?:the )?(?:repo|repository|codebase)|scan(?:\s+(?:the\s+)?(?:project|repo|repository|codebase))?|audit(?:\s+(?:the\s+)?(?:project|repo|repository))?|diagnose(?:\s+(?:this|the)\s+(?:project|repo|repository))?|analy[sz]e\s+(?:this|the|my|our)\s+(?:project|repo(?:sitory)?|codebase|website|site|app)|describe\s+(?:this|the|my|our)\s+(?:project|repo(?:sitory)?|codebase|website|site|app)|what\s+(?:this|the|my|our)\s+(?:project|repo(?:sitory)?|codebase|website|site)\s+(?:is|does|contain|include)|list\s+(?:the\s+)?(?:[\w'-]+\s+){0,2}(?:files?|dirs?|directories|directory|folders?|folder)|what files)\b/i.test(prompt);
       const requiresFileEvidence =
         !options.directAnswer && promptRequiresFileEvidence(prompt);
 
