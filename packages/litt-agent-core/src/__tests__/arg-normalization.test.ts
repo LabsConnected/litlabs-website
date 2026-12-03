@@ -111,3 +111,42 @@ test("non-pure envelope is NOT unwrapped", () => {
     { tool: "x", inputs: { path: "a" }, extra: "keep" }, DEFS);
   assert.equal(r.inputs.path, undefined); // not descended — extra key present
 });
+
+// ─── Positional array arguments (observed live: litt-coder:16k emitted
+// "arguments": ["greeting.txt","hello litt"] for project.write_file) ──
+
+test("positional array maps onto schema order", () => {
+  const r = normalizeToolCallArgs("project.write_file",
+    ["greeting.txt", "hello litt"] as unknown as Record<string, unknown>, DEFS);
+  assert.equal(r.inputs.path, "greeting.txt");
+  assert.equal(r.inputs.content, "hello litt");
+  assert.equal(r.changed, true);
+  assert.equal(validateToolCallArgs("project.write_file", r.inputs, DEFS), null);
+});
+
+test("positional array shorter than schema fills leading props only", () => {
+  const r = normalizeToolCallArgs("project.write_file",
+    ["only-path.txt"] as unknown as Record<string, unknown>, DEFS);
+  assert.equal(r.inputs.path, "only-path.txt");
+  // content still missing — validation fails honestly, nothing invented.
+  assert.match(validateToolCallArgs("project.write_file", r.inputs, DEFS)!, /Missing required argument: content/);
+});
+
+test("positional array longer than schema is left untouched", () => {
+  const r = normalizeToolCallArgs("project.write_file",
+    ["a", "b", "c"] as unknown as Record<string, unknown>, DEFS);
+  assert.equal(r.inputs.path, undefined);
+  assert.equal(r.changed, false);
+});
+
+test("positional array with object element is left untouched", () => {
+  const r = normalizeToolCallArgs("project.write_file",
+    ["a.txt", { nested: true }] as unknown as Record<string, unknown>, DEFS);
+  assert.equal(r.inputs.path, undefined);
+});
+
+test("empty positional array is left untouched", () => {
+  const r = normalizeToolCallArgs("project.write_file",
+    [] as unknown as Record<string, unknown>, DEFS);
+  assert.equal(r.inputs.path, undefined);
+});

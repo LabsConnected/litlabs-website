@@ -1061,6 +1061,39 @@ function normalizeToolPathArg(
   return trimmed !== raw ? trimmed : null;
 }
 
+/**
+ * Positional-arguments recovery. Weak local models sometimes emit
+ * `"arguments": ["greeting.txt", "hello litt"]` — a bare JSON array in
+ * schema-declaration order — instead of `{"path": ..., "content": ...}`
+ * (observed live: litt-coder:16k on `project.write_file`). Map array
+ * positions onto the schema's declared property order.
+ *
+ * Bounded: only a real array, only scalar elements (string/number/
+ * boolean/null — never nested objects), and only when the array fits
+ * the schema arity. Anything else passes through untouched and fails
+ * validation exactly as before — nothing is invented.
+ */
+function coercePositionalArgs(
+  inputs: Record<string, unknown>,
+  orderedProps: string[],
+): { inputs: Record<string, unknown>; positional: boolean } {
+  if (!Array.isArray(inputs) || inputs.length === 0) {
+    return { inputs, positional: false };
+  }
+  if (orderedProps.length === 0 || inputs.length > orderedProps.length) {
+    return { inputs, positional: false };
+  }
+  const allScalar = inputs.every(
+    (v) => v === null || ["string", "number", "boolean"].includes(typeof v),
+  );
+  if (!allScalar) return { inputs, positional: false };
+  const mapped: Record<string, unknown> = {};
+  inputs.forEach((v, i) => {
+    mapped[orderedProps[i]] = v;
+  });
+  return { inputs: mapped, positional: true };
+}
+
 export function normalizeToolCallArgs(
   toolId: string,
   inputs: Record<string, unknown>,
@@ -1068,13 +1101,19 @@ export function normalizeToolCallArgs(
   cwd?: string,
 ): { inputs: Record<string, unknown>; renames: Array<[string, string]>; changed: boolean } {
   const def = toolDefs.find((t) => t.id === toolId);
-  const base = unwrapNestedInputs(inputs);
-  const changed = base !== inputs;
-  if (!def) return { inputs: base, renames: [], changed };
+  const unwrapped = unwrapNestedInputs(inputs);
+  if (!def) return { inputs: unwrapped, renames: [], changed: unwrapped !== inputs };
   const props = (def.inputSchema?.properties ?? {}) as Record<string, unknown>;
   const required = (def.inputSchema?.required ?? []) as string[];
+  // Positional array → named args, in schema declaration order.
+  const coerced = coercePositionalArgs(unwrapped, Object.keys(props));
+  const base = coerced.positional ? coerced.inputs : unwrapped;
+  const changed = base !== inputs || coerced.positional;
   const out: Record<string, unknown> = { ...base };
   const renames: Array<[string, string]> = [];
+  if (coerced.positional) {
+    renames.push(["<positional-array>", Object.keys(props).slice(0, (unwrapped as unknown as unknown[]).length).join(",")]);
+  }
   for (const field of required) {
     const cur = out[field];
     if (cur !== undefined && cur !== null && !(typeof cur === "string" && cur.trim() === "")) continue;
