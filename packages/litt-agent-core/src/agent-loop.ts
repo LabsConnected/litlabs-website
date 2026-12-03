@@ -1180,6 +1180,33 @@ export function normalizeToolCallArgs(
   // and wrap a string "args" into a one-element array. Shell metachars
   // in the pieces are still rejected downstream — nothing is invented.
   if (toolId === "project.run") {
+    // Wrap a string "args" into a one-element array first so the
+    // promotion below sees a uniform shape.
+    if (typeof out.args === "string" && out.args.trim() !== "") {
+      out.args = [out.args];
+      renames.push(["args:string", "args:[string]"]);
+    }
+    // Args-only shape: {"args": ["cat", "f"]} with no "command" —
+    // observed live on litt-coder:16k (Termux). The first argv element
+    // IS the executable; promote it deterministically. Only string
+    // elements qualify; anything else stays untouched and fails
+    // validation as before.
+    const cmdMissing =
+      out.command === undefined ||
+      out.command === null ||
+      (typeof out.command === "string" && out.command.trim() === "");
+    if (
+      cmdMissing &&
+      Array.isArray(out.args) &&
+      out.args.length > 0 &&
+      typeof out.args[0] === "string" &&
+      (out.args[0] as string).trim() !== ""
+    ) {
+      const argv = out.args as unknown[];
+      out.command = (argv[0] as string).trim();
+      out.args = argv.slice(1);
+      renames.push(["args[0]→command", `argv:${argv.map(String).join(" ")}`]);
+    }
     const cmd = out.command;
     if (typeof cmd === "string" && /\s/.test(cmd.trim())) {
       const parts = cmd.trim().split(/\s+/);
@@ -1191,10 +1218,9 @@ export function normalizeToolCallArgs(
       out.args = [...rest, ...existing];
       renames.push([`command:"${cmd.trim()}"`, `argv:${parts.join(" ")}`]);
     }
-    if (typeof out.args === "string" && out.args.trim() !== "") {
-      out.args = [out.args];
-      renames.push(["args:string", "args:[string]"]);
-    }
+    // NOTE: a lone string arg containing spaces (e.g. a filename
+    // "my file.txt") is a legitimate single argv element — it is NOT
+    // split here. Splitting would corrupt real arguments.
   }
 
   return { inputs: out, renames, changed: changed || renames.length > 0 };

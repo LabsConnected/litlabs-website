@@ -260,6 +260,38 @@ test("shell donor alias renames to command then splits", () => {
   assert.equal(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
 });
 
+test("args-only shape promotes argv[0] to command (live Termux gap)", () => {
+  // litt-coder:16k emitted {"args": ["cat", "data/hi.txt"]} with NO
+  // command key — every round failed validation until maxRounds.
+  const r = normalizeToolCallArgs("project.run",
+    { args: ["cat", "data/hi.txt"] }, RUN_DEFS);
+  assert.equal(r.inputs.command, "cat");
+  assert.deepEqual(r.inputs.args, ["data/hi.txt"]);
+  assert.equal(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
+});
+
+test("args-only string wraps then promotes and splits", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { args: "cat hello.txt" }, RUN_DEFS);
+  assert.equal(r.inputs.command, "cat");
+  assert.deepEqual(r.inputs.args, ["hello.txt"]);
+  assert.equal(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
+});
+
+test("args-only with non-string first element is untouched", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { args: [42, "cat"] }, RUN_DEFS);
+  assert.equal(r.inputs.command, undefined);
+  assert.notEqual(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
+});
+
+test("lone string arg containing spaces is NOT split", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { command: "cat", args: ["my file.txt"] }, RUN_DEFS);
+  assert.equal(r.inputs.command, "cat");
+  assert.deepEqual(r.inputs.args, ["my file.txt"]);
+});
+
 test("run argv recovery does not apply to other tools", () => {
   const r = normalizeToolCallArgs("project.write_file",
     { path: "a.txt", content: "x y" }, DEFS);
