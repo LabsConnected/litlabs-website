@@ -60,7 +60,7 @@ describe("projectAssetToStudioAsset display URL resolution (Defect B)", () => {
     // cannot fetch the authenticated route.
     expect(asset!.thumbnailUrl).toBe(asset!.url);
     // The original site path is preserved for site-HTML use.
-    expect(asset!.metadata.storedUrl).toBe("/assets/images/hero.png");
+    expect(asset!.metadata?.storedUrl).toBe("/assets/images/hero.png");
   });
 
   it("rewrites a static-shape site path to the workspace raw-file route", () => {
@@ -71,7 +71,7 @@ describe("projectAssetToStudioAsset display URL resolution (Defect B)", () => {
       "/api/studio-projects/proj-1/files/raw?path=assets%2Fimages%2Fhero.png",
     );
     expect(asset!.thumbnailUrl).toBe(asset!.url);
-    expect(asset!.metadata.storedUrl).toBe("assets/images/hero.png");
+    expect(asset!.metadata?.storedUrl).toBe("assets/images/hero.png");
   });
 
   it("passes absolute URLs through unchanged and records no storedUrl override", () => {
@@ -79,7 +79,7 @@ describe("projectAssetToStudioAsset display URL resolution (Defect B)", () => {
     const asset = projectAssetToStudioAsset(makeProjectAsset({ storedUrl: url }));
     expect(asset!.url).toBe(url);
     expect(asset!.thumbnailUrl).toBeUndefined();
-    expect(asset!.metadata.storedUrl).toBeUndefined();
+    expect(asset!.metadata?.storedUrl).toBeUndefined();
   });
 
   it("rescues an r2.dev stored URL when R2_PUBLIC_URL is configured", () => {
@@ -90,7 +90,7 @@ describe("projectAssetToStudioAsset display URL resolution (Defect B)", () => {
       }),
     );
     expect(asset!.url).toBe("https://media.litlabs.net/builds/hero.png");
-    expect(asset!.metadata.storedUrl).toBe(
+    expect(asset!.metadata?.storedUrl).toBe(
       "https://littree-music.acct123.r2.dev/builds/hero.png",
     );
   });
@@ -100,6 +100,6 @@ describe("projectAssetToStudioAsset display URL resolution (Defect B)", () => {
     const url = "https://littree-music.acct123.r2.dev/builds/hero.png";
     const asset = projectAssetToStudioAsset(makeProjectAsset({ storedUrl: url }));
     expect(asset!.url).toBe(url);
-    expect(asset!.metadata.storedUrl).toBeUndefined();
+    expect(asset!.metadata?.storedUrl).toBeUndefined();
   });
 });
