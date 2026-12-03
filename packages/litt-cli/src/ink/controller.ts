@@ -2660,6 +2660,17 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             tag: "UTILITY",
             text: `Direct lookup (${utilityMatch.kind}) — no model call`,
           });
+          // Terminal truth: a tool-backed lookup (weather/search) emits
+          // gateway lifecycle events that flip holoState to RUNNING and
+          // start the busy timer. This early return skips the normal
+          // chat path's finally-block cleanup, so without these calls
+          // the cockpit stayed "LiTT is working…" forever and the
+          // assistant answer never surfaced (observed live: weather
+          // lookup PASS + UTILITY activity, stuck RUNNING spinner).
+          store.actions.setHoloState("IDLE");
+          store.actions.workstreamPush((ws) => ws.setComplete());
+          store.actions.setIsProcessing(false);
+          store.actions.stopBusy();
           perf.mark("finalize");
           perf.end("utility");
           persistSession();
