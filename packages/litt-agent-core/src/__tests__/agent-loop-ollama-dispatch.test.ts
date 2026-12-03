@@ -454,6 +454,44 @@ describe("F. Unknown tool bounded error/retry", () => {
     assert.ok(result.content.includes("not available"), "must mention the tool is not available");
     assert.ok(result.content.includes("NOT substituted"), "must state no fallback was used");
   });
+
+  it("a camelCase hallucinated tool name is treated as an unknown-tool attempt, not leaked as the final answer", async () => {
+    // Reproduces a live Ollama failure (litt-coder:16k): after real
+    // project.profile calls succeeded, the model's next attempt
+    // hallucinated "projectProfile" (camelCase — neither the dotted nor
+    // the underscore convention isPlausibleToolId() recognized). That
+    // malformed span was invisible to spanLooksLikeToolCall(), so the
+    // raw JSON fell through as ordinary visible text and the loop
+    // reported "complete" with it — instead of reaching the existing,
+    // already-tested unknown-tool bounded-retry path (see the two tests
+    // above, which only cover dotted/underscore malformed names).
+    const shell = new NodeShellExecutor(process.cwd());
+    const store = new RuntimeStore(() => {});
+    const tools = createDefaultRegistry();
+    const model = makeMockModel([
+      '{"name": "projectProfile", "arguments": {"path": "."}}',
+      '{"name": "projectProfile", "arguments": {"path": "."}}',
+      '{"name": "projectProfile", "arguments": {"path": "."}}',
+      '{"name": "projectProfile", "arguments": {"path": "."}}',
+      "I could not complete the task because the tool is not available.",
+    ]);
+
+    const result = await runAgentLoop("Inspect this repo and tell me the framework.", {
+      model, tools, shell, store, cwd: process.cwd(),
+      maxRounds: 10,
+    });
+
+    assert.equal(
+      result.toolCalls.some((tc) => tc.toolId === "projectProfile"),
+      false,
+      "the camelCase hallucination must never be recorded as an executed tool call",
+    );
+    assert.equal(
+      result.content.includes("projectProfile"),
+      false,
+      "the malformed tool-call JSON must never be presented as the final visible answer",
+    );
+  });
 });
 
 // ─── G. Placeholder arguments are rejected pre-dispatch ───

@@ -385,9 +385,15 @@ const BARE_TOOL_JSON_RE = /^[ \t]*\{[^\n]*?("(tool"[ \t]*:|"name"[ \t]*:[ \t]*"[
 /**
  * Check whether a string looks like a plausible LiTT tool ID.
  * LiTT canonical IDs are dotted (project.read_file, web.fetch, etc.).
- * The sanitized OpenAI form uses underscores (project_read_file).
- * Non-dotted, non-sanitized values are rejected so illustrative JSON
- * with a generic `"name"` key is not mistaken for a tool call.
+ * The sanitized OpenAI form uses underscores (project_read_file). A local
+ * model (observed live with Ollama litt-coder:16k) sometimes hallucinates
+ * a third, camelCase spelling of the same id (projectProfile, readFile) —
+ * recognized here too, by its internal case transition, so that attempt
+ * is classified as a (malformed) tool call and reaches the existing
+ * unknown-tool bounded-retry path instead of leaking as answer text.
+ * A single plain word ("name": "John") has no case transition and is
+ * still rejected, so illustrative JSON with a generic `"name"` key is
+ * not mistaken for a tool call.
  */
 function isPlausibleToolId(id: string): boolean {
   if (typeof id !== "string" || id.length === 0) return false;
@@ -395,6 +401,8 @@ function isPlausibleToolId(id: string): boolean {
   if (/^[a-z][a-z0-9_-]*\.[a-z][a-z0-9_-]*$/i.test(id)) return true;
   // Sanitized form: project_read_file (dots replaced with underscores)
   if (/^[a-z][a-z0-9_]+_[a-z][a-z0-9_]+$/i.test(id)) return true;
+  // Hallucinated camelCase form: projectProfile, readFile
+  if (/^[a-z][a-z0-9]*[A-Z][a-zA-Z0-9]*$/.test(id)) return true;
   return false;
 }
 
