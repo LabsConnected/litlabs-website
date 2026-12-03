@@ -16,9 +16,12 @@
 
 import {
   runAgentLoop,
+  decomposeSequentialRequest,
   ToolRegistry,
   buildDateContext,
   type AgentLoopResult,
+  type AgentLoopOptions,
+  type ChatMessage,
   type RuntimeEvent,
   type StreamChunk,
   type ExecutionRequest,
@@ -798,19 +801,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // provider/model), and small local builds cannot be trusted to
     // self-report it. rounds=0/toolCalls=[] keep the receipt honest.
     const identityOnly = isIdentityQuestion(question);
-    const result: AgentLoopResult = identityOnly
-      ? {
-          content:
-            `I'm LiTT, a coding assistant built by LiTTree Lab Studios. ` +
-            `This request is served by ${providerLabel(model.providerId)} ` +
-            `running the ${model.activeModel ?? model.configuredModel ?? "configured"} model.`,
-          toolCalls: [],
-          rounds: 0,
-          durationMs: Date.now() - askStartedAt,
-          usage: { total_tokens: 0 },
-          termination: "complete",
-        }
-      : await runAgentLoop(question, {
+    const loopOptions: AgentLoopOptions = {
       model,
       tools,
       shell,
@@ -902,7 +893,94 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           );
         }
       },
-      });
+    };
+
+    // Compound sequential requests ("create X, then print it, then …")
+    // are decomposed deterministically and each clause runs through the
+    // SAME gated loop — every mutation/exec/evidence gate still applies
+    // per step. Prior step prompts+answers are replayed as priorMessages
+    // so later steps see real context. Stops at the first step that does
+    // not reach "complete" — never builds on unverified state.
+    const runSequentialSteps = async (steps: string[]): Promise<AgentLoopResult> => {
+      const sessionPriors = askSession ? sessionPriorMessages(askSession) : [];
+      const stepPriors: ChatMessage[] = [...sessionPriors];
+      const allToolCalls: AgentLoopResult["toolCalls"] = [];
+      let rounds = 0;
+      let durationMs = 0;
+      let totalTokens = 0;
+      let last: AgentLoopResult | null = null;
+      let completed = 0;
+      // Prior-step context is injected into each step's user prompt —
+      // NOT into the assistant transcript — so the model reads it as
+      // task context rather than its own prior wording to parrot.
+      const stepContext: string[] = [];
+      for (let i = 0; i < steps.length; i++) {
+        const prior = stepContext.length
+          ? `\n\nCompleted earlier steps:\n${stepContext.join("\n")}`
+          : "";
+        const stepResult = await runAgentLoop(`${steps[i]}${prior}`, {
+          ...loopOptions,
+          priorMessages: i === 0 ? (stepPriors.length ? stepPriors : undefined) : stepPriors,
+        });
+        allToolCalls.push(...stepResult.toolCalls);
+        rounds += stepResult.rounds;
+        durationMs += stepResult.durationMs;
+        totalTokens += stepResult.usage?.total_tokens ?? 0;
+        const evidence = stepResult.toolCalls
+          .slice(-4)
+          .map((tc) => `- ${steps[i]}: ${tc.toolId} ${tc.result.success ? "ok" : "failed"} — ${tc.result.message.slice(0, 120)}`)
+          .join("\n");
+        stepContext.push(evidence || `- ${steps[i]}: ${stepResult.content.slice(0, 200)}`);
+        stepPriors.push(
+          { role: "user", content: steps[i] },
+          { role: "assistant", content: stepResult.content },
+        );
+        last = stepResult;
+        if (stepResult.termination !== "complete") break;
+        completed++;
+      }
+      const finalStep = last!;
+      const allDone = completed === steps.length;
+      // The terminal receipt only prints result.content for "error"
+      // terminations — surface partial progress explicitly so a stopped
+      // sequence never looks like a silent single-step failure.
+      if (!allDone && !output.structured) {
+        console.log(
+          `\n${c.yellow}◐${c.reset} ${c.bold}Completed ${completed} of ${steps.length} steps${c.reset} ${c.dim}— stopped at: "${steps[completed]}"${c.reset}`,
+        );
+      }
+      const content = allDone
+        ? finalStep.content
+        : `Completed ${completed} of ${steps.length} step${steps.length === 1 ? "" : "s"}. ` +
+          `Stopped at step ${completed + 1}: "${steps[completed]}" — it did not verify.\n\n${finalStep.content}`;
+      return {
+        ...finalStep,
+        content,
+        toolCalls: allToolCalls,
+        rounds,
+        durationMs,
+        usage: { ...finalStep.usage, total_tokens: totalTokens },
+        termination: allDone ? "complete" : finalStep.termination,
+      };
+    };
+
+    const sequentialSteps =
+      !identityOnly && !directAnswerOnly ? decomposeSequentialRequest(question) : null;
+    const result: AgentLoopResult = identityOnly
+      ? {
+          content:
+            `I'm LiTT, a coding assistant built by LiTTree Lab Studios. ` +
+            `This request is served by ${providerLabel(model.providerId)} ` +
+            `running the ${model.activeModel ?? model.configuredModel ?? "configured"} model.`,
+          toolCalls: [],
+          rounds: 0,
+          durationMs: Date.now() - askStartedAt,
+          usage: { total_tokens: 0 },
+          termination: "complete",
+        }
+      : sequentialSteps
+        ? await runSequentialSteps(sequentialSteps)
+        : await runAgentLoop(question, loopOptions);
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
     // Identity answers never streamed model deltas — print the

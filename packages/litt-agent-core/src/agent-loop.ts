@@ -1381,6 +1381,61 @@ function hasExecEvidence(toolCalls: AgentToolCallRecord[]): boolean {
   });
 }
 
+// ─── Sequential request decomposition ──────────────────────────────
+// Weak local models degrade on compound prompts: "create X, then run Y,
+// then tell me Z" asks one loop to hold three operations, sequence them,
+// and report — observed live as skipped steps, wrong paths, and narrated
+// execution. Deterministic orchestration alternative to a bigger model:
+// split the request into ordered clauses and run each through the SAME
+// gated loop with prior-step results injected as context. Every step
+// still passes through the mutation/exec/evidence gates — decomposition
+// narrows scope per inference, it does not weaken verification.
+//
+// Conservative: only fires on explicit sequencing punctuation
+// ("then", ";", sentence breaks) where EVERY resulting clause carries
+// an action verb; 2–4 clauses max. Anything else returns null and the
+// caller uses the normal single-loop path.
+const STEP_ACTION_RE =
+  /\b(?:create|write|run|execute|exec|edit|modify|change|update|delete|remove|read|list|show|search|find|check|test|build|fix|add|move|rename|copy|print|display|tell|report|summari[sz]e|analy[sz]e|inspect|explain|answer|open|fetch|get|make|generate|set\s+up|verify|review|compare|describe|identify|recommend|count|measure|calculate|compute|save|commit|push|pull|install|uninstall|start|stop|restart|launch|kill|clean|format|lint|deploy|publish)\b/i;
+
+/**
+ * Split a compound sequential request into ordered step prompts.
+ * Returns null when the prompt is not a safe decomposition candidate.
+ */
+export function decomposeSequentialRequest(prompt: string): string[] | null {
+  const trimmed = prompt.trim();
+  if (!trimmed || trimmed.length > 2000) return null;
+  // Split on "then" (any case, optional punctuation), semicolons, and
+  // sentence breaks followed by a capital letter.
+  const raw = trimmed
+    .split(/\bthen\b\s*[,.]?\s*|;\s*|\.\s+(?=[A-Z])/gi)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (raw.length < 2 || raw.length > 4) return null;
+  // Fold fragments without an action verb into the previous clause —
+  // "create a file called foo.txt. Then run cat" can leave ".txt"-style
+  // residue attached correctly already, but a stray capitalized fragment
+  // like "Mr. Smith" must not become its own step.
+  const clauses: string[] = [];
+  for (const frag of raw) {
+    if (clauses.length > 0 && !STEP_ACTION_RE.test(frag)) {
+      clauses[clauses.length - 1] += `. ${frag}`;
+    } else {
+      clauses.push(frag);
+    }
+  }
+  if (clauses.length < 2 || clauses.length > 4) return null;
+  // Strip trailing sentence punctuation left on the final fragment
+  // ("run cat hi.txt." → "run cat hi.txt") — filenames like "hi.txt"
+  // keep their interior dots.
+  const cleaned = clauses.map((c) => c.replace(/[.!?;:,\s]+$/, ""));
+  if (!cleaned.every((c) => STEP_ACTION_RE.test(c))) return null;
+  // A trailing pure-report clause ("tell me what it printed") is a
+  // legitimate final step — it needs prior-step context, which the
+  // caller supplies. Steps must not be empty after folding.
+  return cleaned.every((c) => c.length >= 3) ? cleaned : null;
+}
+
 // ─── Mission Planning ──────────────────────────────────────────────
 
 // ─── Agent Loop ────────────────────────────────────────────────────
