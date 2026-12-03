@@ -959,6 +959,30 @@ export function validateToolCallArgs(
   return null;
 }
 
+/**
+ * Compact expected-arguments hint appended to pre-dispatch validation
+ * failures. A weak local model that emits "Missing required argument:
+ * path" cannot self-correct without knowing the documented field names
+ * and types — the hint turns one blind retry into an informed one. The
+ * list is capped so a wide schema cannot flood the context window.
+ */
+export function describeToolArgSchema(
+  toolId: string,
+  toolDefs: ToolDefinition[],
+): string {
+  const def = toolDefs.find((t) => t.id === toolId);
+  if (!def) return "";
+  const props = (def.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
+  const required = new Set((def.inputSchema?.required ?? []) as string[]);
+  const names = Object.keys(props);
+  if (!names.length) return "";
+  const shown = names
+    .slice(0, 8)
+    .map((n) => `${n}${required.has(n) ? "*" : ""}: ${props[n]?.type ?? "any"}`);
+  const suffix = names.length > 8 ? `, +${names.length - 8} more` : "";
+  return ` Expected arguments (* = required): ${shown.join(", ")}${suffix}.`;
+}
+
 // ─── Bounded argument normalization ────────────────────────────────
 /**
  * Donor-key aliases per canonical argument name. Small local models
@@ -1560,6 +1584,7 @@ export async function runAgentLoop(
         status: "failed",
         success: false,
         message: `Tool argument validation failed: ${argError}` +
+          describeToolArgSchema(parsed.toolId, toolDefs) +
           (seen > 1
             ? ` — this exact call already failed ${seen - 1}× identically; supply every required argument with the documented names or stop retrying this tool.`
             : ""),

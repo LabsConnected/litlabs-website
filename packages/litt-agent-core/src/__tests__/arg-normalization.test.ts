@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import {
   normalizeToolCallArgs,
   validateToolCallArgs,
+  describeToolArgSchema,
 } from "../agent-loop.js";
 import type { ToolDefinition } from "../types.js";
 
@@ -149,4 +150,53 @@ test("empty positional array is left untouched", () => {
   const r = normalizeToolCallArgs("project.write_file",
     [] as unknown as Record<string, unknown>, DEFS);
   assert.equal(r.inputs.path, undefined);
+});
+
+// ─── Schema hint on validation failure (bounded self-correction) ──
+
+test("describeToolArgSchema lists required fields with types", () => {
+  const hint = describeToolArgSchema("project.write_file", DEFS);
+  assert.match(hint, /path\*: string/);
+  assert.match(hint, /content\*: string/);
+});
+
+test("describeToolArgSchema marks optional fields without *", () => {
+  const def: ToolDefinition = {
+    id: "project.read_file",
+    name: "read_file",
+    description: "read",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" }, maxLines: { type: "number" } },
+      required: ["path"],
+    },
+    readOnly: true,
+  };
+  const hint = describeToolArgSchema("project.read_file", [def]);
+  assert.match(hint, /path\*: string/);
+  assert.match(hint, /maxLines: number/);
+  assert.doesNotMatch(hint, /maxLines\*/);
+});
+
+test("describeToolArgSchema caps wide schemas", () => {
+  const props: Record<string, { type: string }> = {};
+  for (let i = 0; i < 12; i++) props[`f${i}`] = { type: "string" };
+  const def: ToolDefinition = {
+    id: "wide.tool", name: "wide", description: "w",
+    inputSchema: { type: "object", properties: props, required: [] },
+    readOnly: true,
+  };
+  const hint = describeToolArgSchema("wide.tool", [def]);
+  assert.match(hint, /\+4 more/);
+  assert.doesNotMatch(hint, /f11/);
+});
+
+test("describeToolArgSchema returns empty for unknown tool or no schema", () => {
+  assert.equal(describeToolArgSchema("nope.tool", DEFS), "");
+  const noSchema: ToolDefinition = {
+    id: "bare.tool", name: "bare", description: "b",
+    inputSchema: { type: "object", properties: {} },
+    readOnly: true,
+  };
+  assert.equal(describeToolArgSchema("bare.tool", [noSchema]), "");
 });
