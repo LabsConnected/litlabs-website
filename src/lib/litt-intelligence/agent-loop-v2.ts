@@ -1414,6 +1414,16 @@ const CONTINUATION_MARKERS: RegExp[] = [
   /\blet me\s+(?:create|add|write|build|generate|update|fix|continue|finish)\b/i,
   /\bmoving on to\b/i,
   /\bup next\b/i,
+  // Lookup announcements ("I'll look up…", "Let me search…") stall the
+  // same way build announcements do: the reply promises a web_search /
+  // fetch tool call and stops. Research turns now route here with
+  // execution required (Defect A), and the announcement must nudge —
+  // never settle as the answer — regardless of turn type.
+  /\bi(?:'ll| will)\s+(?:now\s+)?(?:look up|search|fetch|check online)\b/i,
+  /\blet me\s+(?:look up|search|fetch|check online)\b/i,
+  /\bi(?:'ll| will)\s+(?:now\s+)?look\s+(?:that|this|it)\s+up\b/i,
+  /\blet me\s+look\s+(?:that|this|it)\s+up\b/i,
+  /\bi(?:'m| am)\s+going to\s+(?:look up|search|fetch|check online)\b/i,
 ];
 
 /** How many times a run may nudge a stalled model before failing honestly. */
@@ -1492,10 +1502,11 @@ const APPROVAL_ASK_MARKERS: RegExp[] = [
   /confirm.*proceed/i,
   /how does that sound/i,
   /sound good\?/i,
-  /shall i (?:proceed|continue|go ahead|start)/i,
+  /shall i (?:proceed|continue|go ahead|start|search|look up|fetch|check)/i,
+  /\bmay i (?:proceed|continue|go ahead)\b/i,
   /confirm (?:and|to) i(?:'|’)ll/i,
   /if you(?:'|’)re ready/i,
-  /want me to (?:proceed|continue|go ahead|start|build|create|write)/i,
+  /want me to (?:proceed|continue|go ahead|start|build|create|write|search|look up|fetch|check)/i,
 ];
 
 /**
@@ -1511,6 +1522,34 @@ const PROSE_WORK_CLAIM_MARKERS: RegExp[] = [
 
 export function asksForApprovalInProse(text: string): boolean {
   return APPROVAL_ASK_MARKERS.some((re) => re.test(text));
+}
+
+/**
+ * Prose approval-asks about a LOOKUP ("Shall I search…?", "Want me to
+ * look it up?", or a bare "May I proceed?" attached to a lookup
+ * announcement). Unlike mutation approval-asks, these are stalls on
+ * EVERY turn type: web.search is readOnly / low-risk / always-allowed
+ * in the capability registry, so there is no approval gate to wait for
+ * — the ask only ever means the lookup never ran (Defect A: "I'll look
+ * up the capital of France with a web search… May I proceed?" settled
+ * as a completed answer). The bare-proceed form additionally requires
+ * lookup context in the same reply, so plan check-ins on ordinary chat
+ * turns ("Here's the plan… Shall I proceed?") stay final answers.
+ */
+const SEARCH_APPROVAL_ASK_MARKERS: RegExp[] = [
+  /\bmay i\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i,
+  /\bshall i\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i,
+  /\bshould i\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i,
+  /\bwant me to\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i,
+];
+const BARE_PROCEED_ASK_PATTERN =
+  /\b(?:may i|shall i|can i|should i)\s+(?:proceed|continue|go ahead)\b|\bwant me to\s+(?:proceed|continue|go ahead)\b/i;
+const LOOKUP_CONTEXT_PATTERN =
+  /\b(?:web search|look up|look (?:that|this|it) up|search|fetch|sources?|online|google)\b/i;
+
+export function asksForSearchApprovalInProse(text: string): boolean {
+  if (SEARCH_APPROVAL_ASK_MARKERS.some((re) => re.test(text))) return true;
+  return BARE_PROCEED_ASK_PATTERN.test(text) && LOOKUP_CONTEXT_PATTERN.test(text);
 }
 
 export function claimsOngoingWork(text: string): boolean {
@@ -1557,6 +1596,28 @@ export function resolveZeroToolCalls(
   nudgesUsed: number,
   opts?: { requiredToolCallPending?: boolean; executionRequested?: boolean },
 ): ZeroCallResolution {
+  // A prose approval-ask about a LOOKUP is checked before everything
+  // else and is NOT gated on executionRequested: a search needs no
+  // approval, so the ask can never be a legitimate final reply — it
+  // only means the lookup never ran (Defect A). Nudge toward the real
+  // tool call; on exhaustion fail honestly rather than settle a
+  // narration as the answer.
+  if (asksForSearchApprovalInProse(text)) {
+    if (nudgesUsed < MAX_CONTINUATION_NUDGES) {
+      return {
+        action: "nudge",
+        nudgeMessage:
+          "You asked in prose whether to run a lookup, but web search needs no approval and no search has run yet. " +
+          "Emit the `web_search` tool call now (or `fetch` for a specific URL) and answer from its results — do not ask permission for a read-only lookup.",
+      };
+    }
+    return {
+      action: "fail",
+      failureMessage:
+        "I couldn't complete the lookup: I asked for approval in words instead of running the web search, " +
+        "so no search was performed and there is no sourced answer. Nothing was changed — please try again.",
+    };
+  }
   // The prose approval-ask is the most specific signal and is checked
   // first: the model wants to perform a gated mutation but never emitted
   // the tool call, so no approval card exists. Present-continuous work
