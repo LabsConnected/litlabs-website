@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveTurn, type ConversationTurn } from "./turn-resolver";
+import { resolveAffirmationToolTarget, resolveTurn, type ConversationTurn } from "./turn-resolver";
 
 describe("Turn Resolver", () => {
   it("returns non-ambiguous messages as-is with high confidence", () => {
@@ -103,5 +103,50 @@ describe("Turn Resolver", () => {
     const result = resolveTurn("dont open image just make it here", history);
     expect(result.resolved).toContain("sidebar");
     expect(result.confidence).toBeGreaterThan(0.7);
+  });
+});
+
+describe("resolveAffirmationToolTarget (Defect A)", () => {
+  const stalledHistory: ConversationTurn[] = [
+    { role: "user", content: "What is the capital of France?" },
+    {
+      role: "assistant",
+      content:
+        "Sure, I'll look up the capital of France with a web search and include the sources. May I proceed?",
+    },
+  ];
+
+  it("recovers the original question behind an affirmation after a stalled lookup", () => {
+    expect(resolveAffirmationToolTarget("Yes, go ahead", stalledHistory)).toBe(
+      "What is the capital of France?",
+    );
+    expect(resolveAffirmationToolTarget("yes", stalledHistory)).toBe(
+      "What is the capital of France?",
+    );
+    expect(resolveAffirmationToolTarget("Sure", stalledHistory)).toBe(
+      "What is the capital of France?",
+    );
+  });
+
+  it("returns null when the previous assistant turn actually answered", () => {
+    const answered: ConversationTurn[] = [
+      { role: "user", content: "What is the capital of France?" },
+      { role: "assistant", content: "The capital of France is Paris." },
+    ];
+    expect(resolveAffirmationToolTarget("Yes, go ahead", answered)).toBeNull();
+  });
+
+  it("returns null for a non-affirmation message", () => {
+    expect(resolveAffirmationToolTarget("What is the capital of Germany?", stalledHistory)).toBeNull();
+    expect(resolveAffirmationToolTarget("Tell me more about Paris", stalledHistory)).toBeNull();
+  });
+
+  it("returns null with no history or no prior user question", () => {
+    expect(resolveAffirmationToolTarget("Yes", [])).toBeNull();
+    expect(
+      resolveAffirmationToolTarget("Yes", [
+        { role: "assistant", content: "I'll look that up. May I proceed?" },
+      ]),
+    ).toBeNull();
   });
 });

@@ -252,6 +252,46 @@ export function detectWebSearchIntent(message: string): boolean {
   return WEB_SEARCH_KEYWORDS.some((kw) => lower.includes(kw));
 }
 
+const FACTUAL_QUESTION_OPENERS =
+  /^(how many|how much|how old|how long|how far|what|who|where|when|which|whose|why|is|are|was|were|do|does|did)\b/i;
+
+/**
+ * Detects a plain factual question that needs a lookup even though it
+ * carries no search keywords ("What is the capital of France?",
+ * "How much does a Tesla Model 3 cost?"). The keyword gate in
+ * detectWebSearchIntent misses these, and they used to fall through
+ * to the text-only lane, which could only NARRATE a lookup and close
+ * the turn as completed without ever running one (Defect A,
+ * TRIO-DEFECT-DIAGNOSIS-2026-12-03).
+ *
+ * Conservative by construction: single short question-shaped message,
+ * question opener, and a question mark (or short enough to be a bare
+ * question). Weather and coding keep their existing routes; requests
+ * directed at the assistant, first-person task asks, project/self
+ * references, advice-seeking, and social/opinion openers are all
+ * conversation for the agent lanes, not deterministic lookups.
+ */
+export function detectFactualQuestionIntent(message: string): boolean {
+  const trimmed = message.trim();
+  if (trimmed.length < 8 || trimmed.length > 200) return false;
+  if (trimmed.includes("\n")) return false;
+  const lower = trimmed.toLowerCase();
+  if (WEATHER_KEYWORDS.some((kw) => lower.includes(kw))) return false;
+  if (/\b(code|function|bug|error|build|deploy|component|typescript|python|node)\b/i.test(lower)) return false;
+  // Requests directed at the assistant ("Can you…?") are conversation.
+  if (/\b(can you|could you|would you|will you)\b/i.test(lower)) return false;
+  // First-person wants are task requests for the agent lanes.
+  if (/\bi\s+(want|need|would like)\b/i.test(lower)) return false;
+  // Project/self references belong to the workspace lanes.
+  if (/\b(my|this|the|our)\s+\w{0,24}?\s*(site|website|project|page|app|homepage|dashboard|repo|repository)\b/i.test(lower)) return false;
+  // Advice-seeking is answered from knowledge, not searched.
+  if (/^how\s+(do|can|should)\s+i\b/i.test(trimmed) || /^how\s+to\b/i.test(trimmed)) return false;
+  // Opinions and social openers are conversation.
+  if (/^(what do you think|how are you|what'?s up|who are you|what can you do|why do you)\b/i.test(trimmed)) return false;
+  if (!FACTUAL_QUESTION_OPENERS.test(trimmed)) return false;
+  return trimmed.endsWith("?") || trimmed.length <= 120;
+}
+
 /**
  * Extracts a search query from the user message.
  * Strips the trigger phrase and returns the remaining text as the query.
@@ -437,6 +477,14 @@ export function detectToolIntent(
 
   // Check for web search intent
   if (detectWebSearchIntent(message)) {
+    return { tool: "web_search" };
+  }
+
+  // Plain factual questions carry no search keywords, so the gate
+  // above misses them — route them to the same deterministic search
+  // instead of letting them fall through to the text-only lane
+  // (Defect A).
+  if (detectFactualQuestionIntent(message)) {
     return { tool: "web_search" };
   }
 
@@ -731,6 +779,24 @@ async function executeWebSearchTool(
     metadata,
     raw: result,
   };
+}
+
+/**
+ * Execute the web search a text-lane reply ANNOUNCED but never ran
+ * (Defect A completion guard in the messages route). The query is
+ * rebuilt from the user's original message — never from the model's
+ * narration — using the same deterministic search path as the fast
+ * path. Callers must check `raw.success`: executeWebSearchTool reports
+ * `executed: true` even when the provider failed (its text is then the
+ * provider error), and only a successful result may replace the
+ * narration as the turn's answer.
+ */
+export async function executeAnnouncedWebSearch(
+  userId: string,
+  message: string,
+  options?: { headers?: Headers; history?: ConversationTurn[] },
+): Promise<ToolExecutionResult> {
+  return executeWebSearchTool(userId, message, options?.headers, options?.history);
 }
 
 /**
