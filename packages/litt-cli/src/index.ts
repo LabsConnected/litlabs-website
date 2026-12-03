@@ -574,11 +574,14 @@ async function main(): Promise<number> {
 
       // Same guarantee as the cockpit: this screen puts the terminal in
       // raw mode, so every exit path must hand it back clean.
-      const { installTerminalTeardown, restoreTerminal } = await import(
+      const { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered } = await import(
         "./lib/terminal-teardown.js"
       );
       const disposeTeardown = installTerminalTeardown();
 
+      // Same full-screen ownership as the cockpit — sign-in renders in the
+      // alternate screen so it never pollutes shell scrollback.
+      if (process.stdout.isTTY) markAlternateScreenEntered();
       const { waitUntilExit } = render(
         React.createElement(CockpitErrorBoundary, null,
           React.createElement(SignInRequired, {
@@ -588,6 +591,7 @@ async function main(): Promise<number> {
             configAvailable: true,
           }),
         ),
+        { alternateScreen: true },
       );
       try {
         await waitUntilExit();

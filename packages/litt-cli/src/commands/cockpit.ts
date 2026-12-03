@@ -30,7 +30,7 @@ import { buildModelState, modelDisplayLabel } from "../lib/model-provider.js";
 import { getGitState } from "../lib/git-state.js";
 import { launchShellWindow, currentCliCommand } from "../lib/window-launcher.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
-import { installTerminalTeardown, restoreTerminal } from "../lib/terminal-teardown.js";
+import { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered } from "../lib/terminal-teardown.js";
 import { perfMark } from "../lib/perf.js";
 
 import type { RuntimeSessionOptions } from "../lib/runtime-session.js";
@@ -302,6 +302,13 @@ export async function cockpitCommand(
   // the background (above) and useEventBridge handles the "connecting"
   // and "offline" states.
   perfMark("cockpit:pre-render");
+  // Full-screen terminal ownership: the cockpit renders in the terminal's
+  // alternate screen buffer, so Ink's fixed-height layout (header +
+  // scrollable transcript + bottom composer) never collides with shell
+  // scrollback and the user's prior terminal content is restored on exit.
+  // markAlternateScreenEntered() lets the teardown path emit ?1049l on
+  // abnormal exits (signals, crashes) where Ink's own unmount never runs.
+  if (process.stdout.isTTY) markAlternateScreenEntered();
   const { waitUntilExit, rerender } = render(
     React.createElement(CockpitErrorBoundary, null,
       React.createElement(CockpitApp, {
@@ -320,6 +327,7 @@ export async function cockpitCommand(
         signedIn: actuallySignedIn,
       }),
     ),
+    { alternateScreen: true },
   );
 
   // Update the header with the auth email once it resolves — re-render

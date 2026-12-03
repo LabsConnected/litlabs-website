@@ -29,6 +29,7 @@
 
 import type { ToolResult } from "@litt/agent-core";
 import { parsePorcelainEntries } from "./git-state.js";
+import { isFullyCoveredRequest } from "./local-tool-mission.js";
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -154,6 +155,20 @@ export function matchReadTools(input: string): ReadMatch | null {
   // interpreted identity evidence, so synthesis added latency without
   // adding facts.
   needsSynthesis = calls.length >= 2;
+
+  // ─── Coverage guard ───────────────────────────────────────────────
+  // Keyword presence is not coverage: a compound query like "what
+  // framework is this and does the build pass" would otherwise run only
+  // the profile call and silently drop "does the build pass". Every
+  // clause must map to a read signal, reporting, or filler — anything
+  // else returns null so the model/tool path sees the WHOLE request.
+  const readSignals: RegExp[] = [
+    /\b(?:framework|stack|technolog(?:y|ies)|package\s+manager|scripts?|dependencies|deps|dev\s*dependencies|project\s+(?:name|type|info)|build\s+tool|bundler|node\s+version|typescript\s+version|packages?)\b/i,
+    /\b(?:git\s+status|files?\s+changed|what\s+changed|changes|diff)\b/i,
+    /\b(?:commits?|git\s+log|show\s+(?:log|commits?))\b/i,
+    /\bbranch\b/i,
+  ];
+  if (!isFullyCoveredRequest(lower, readSignals)) return null;
 
   const summary = calls.length === 1
     ? calls[0].label
