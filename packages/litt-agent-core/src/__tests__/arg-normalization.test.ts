@@ -200,3 +200,68 @@ test("describeToolArgSchema returns empty for unknown tool or no schema", () => 
   };
   assert.equal(describeToolArgSchema("bare.tool", [noSchema]), "");
 });
+
+// ─── project.run argv recovery (live multi-step gap) ───────────────
+// project.run has NO shell: command must be a bare executable and the
+// rest belongs in args[]. Weak models emit the shell shape.
+
+const RUN_DEF: ToolDefinition = {
+  id: "project.run",
+  name: "run",
+  description: "run",
+  inputSchema: {
+    type: "object",
+    properties: {
+      command: { type: "string" },
+      args: { type: "array", items: { type: "string" } },
+    },
+    required: ["command"],
+  },
+  readOnly: true,
+};
+const RUN_DEFS = [RUN_DEF];
+
+test("space-joined command string splits into argv", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { command: "cat hello.txt" }, RUN_DEFS);
+  assert.equal(r.inputs.command, "cat");
+  assert.deepEqual(r.inputs.args, ["hello.txt"]);
+  assert.equal(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
+});
+
+test("split command prepends to existing args array", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { command: "git status", args: ["--short"] }, RUN_DEFS);
+  assert.equal(r.inputs.command, "git");
+  assert.deepEqual(r.inputs.args, ["status", "--short"]);
+});
+
+test("string args wraps into one-element array", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { command: "cat", args: "hello.txt" }, RUN_DEFS);
+  assert.equal(r.inputs.command, "cat");
+  assert.deepEqual(r.inputs.args, ["hello.txt"]);
+});
+
+test("bare command without spaces is untouched", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { command: "pnpm", args: ["test"] }, RUN_DEFS);
+  assert.equal(r.inputs.command, "pnpm");
+  assert.deepEqual(r.inputs.args, ["test"]);
+  assert.equal(r.renames.filter(([f]) => f.startsWith("command")).length, 0);
+});
+
+test("shell donor alias renames to command then splits", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { shell: "echo hi" }, RUN_DEFS);
+  assert.equal(r.inputs.command, "echo");
+  assert.deepEqual(r.inputs.args, ["hi"]);
+  assert.equal(r.inputs.shell, undefined);
+  assert.equal(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
+});
+
+test("run argv recovery does not apply to other tools", () => {
+  const r = normalizeToolCallArgs("project.write_file",
+    { path: "a.txt", content: "x y" }, DEFS);
+  assert.equal(r.inputs.content, "x y");
+});

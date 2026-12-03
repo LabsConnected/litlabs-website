@@ -994,7 +994,7 @@ export function describeToolArgSchema(
 const ARG_DONOR_ALIASES: Record<string, string[]> = {
   path: ["file", "filepath", "file_path", "filePath", "filename", "file_name", "fileName", "target", "dest", "destination", "pathname", "relative_path", "relativePath"],
   content: ["text", "data", "body", "value", "contents", "file_content", "fileContent", "new_content", "newContent", "replacement", "content_text", "contentText"],
-  command: ["cmd", "shell_command", "shellCommand", "exec", "script", "command_line", "commandLine"],
+  command: ["cmd", "shell_command", "shellCommand", "exec", "script", "command_line", "commandLine", "shell"],
 };
 
 /**
@@ -1171,6 +1171,32 @@ export function normalizeToolCallArgs(
     }
   }
 
+  // project.run has NO shell: "command" must be a bare executable and
+  // every remaining word belongs in "args". Weak local models emit the
+  // natural shell shape — {"command": "cat hello.txt"} or
+  // {"command": "type", "args": "hello.txt"} — which either fails
+  // validation outright or dies on shell-operator rejection. Recover
+  // the argv deterministically: split a space-joined command string
+  // and wrap a string "args" into a one-element array. Shell metachars
+  // in the pieces are still rejected downstream — nothing is invented.
+  if (toolId === "project.run") {
+    const cmd = out.command;
+    if (typeof cmd === "string" && /\s/.test(cmd.trim())) {
+      const parts = cmd.trim().split(/\s+/);
+      const rest = parts.slice(1);
+      const existing = Array.isArray(out.args)
+        ? out.args.filter((a): a is string => typeof a === "string")
+        : [];
+      out.command = parts[0];
+      out.args = [...rest, ...existing];
+      renames.push([`command:"${cmd.trim()}"`, `argv:${parts.join(" ")}`]);
+    }
+    if (typeof out.args === "string" && out.args.trim() !== "") {
+      out.args = [out.args];
+      renames.push(["args:string", "args:[string]"]);
+    }
+  }
+
   return { inputs: out, renames, changed: changed || renames.length > 0 };
 }
 
@@ -1197,14 +1223,31 @@ export function normalizeToolCallArgs(
 export function filterRedundantToolCalls(
   calls: ParsedToolCall[],
   priorCalls: AgentToolCallRecord[],
+  toolDefs?: ToolDefinition[],
+  cwd?: string,
 ): ParsedToolCall[] {
+  // Compare NORMALIZED inputs: weak models reach the same effective call
+  // through different raw shapes ({"command":"cat f"} vs
+  // {"command":"cat","args":["f"]} vs {"shell":"cat f"}), and a raw-JSON
+  // comparison lets every variant re-dispatch the identical successful
+  // call until maxRounds. Keys are sorted so insertion order cannot
+  // produce a false mismatch.
+  const keyOf = (toolId: string, inputs: Record<string, unknown>): string => {
+    const norm = toolDefs
+      ? normalizeToolCallArgs(toolId, inputs, toolDefs, cwd).inputs
+      : inputs;
+    const sorted = Object.fromEntries(
+      Object.entries(norm).sort(([a], [b]) => a.localeCompare(b)),
+    );
+    return `${toolId}::${JSON.stringify(sorted)}`;
+  };
   const succeededKeys = new Set(
     priorCalls
       .filter((tc) => tc.result.success)
-      .map((tc) => `${tc.toolId}::${JSON.stringify(tc.inputs)}`),
+      .map((tc) => keyOf(tc.toolId, tc.inputs)),
   );
   return calls.filter(
-    (c) => !succeededKeys.has(`${c.toolId}::${JSON.stringify(c.inputs)}`),
+    (c) => !succeededKeys.has(keyOf(c.toolId, c.inputs)),
   );
 }
 
@@ -2123,7 +2166,7 @@ export async function runAgentLoop(
     // retry budget before failing. Strip the markup and let the prose
     // stand as the final answer instead.
     const effectiveRawCalls = toolDefs.length === 0 ? [] : rawToolCalls;
-    let allToolCalls = filterRedundantToolCalls(effectiveRawCalls, toolCalls);
+    let allToolCalls = filterRedundantToolCalls(effectiveRawCalls, toolCalls, toolDefs, options.cwd);
     if (allToolCalls.length === 0 && effectiveRawCalls.length > 0 && !stripToolCallBlocks(modelContent).trim()) {
       // Every call in this turn was a redundant repeat AND there is no
       // prose to return as a final answer. Falling through to the
