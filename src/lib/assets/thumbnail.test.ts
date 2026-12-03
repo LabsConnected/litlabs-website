@@ -35,6 +35,12 @@ describe("mediaThumbnailSrc", () => {
     );
   });
 
+  it("passes workspace raw-file URLs through unchanged (optimizer cannot fetch the authenticated route)", () => {
+    const url =
+      "/api/studio-projects/proj-1/files/raw?path=public%2Fassets%2Fimages%2Fhero.png";
+    expect(mediaThumbnailSrc({ url })).toBe(url);
+  });
+
   it("passes unconfigured hosts through unchanged (optimizer would 400)", () => {
     const url = "https://cdn.example-cdn.com/some/image.png";
     expect(mediaThumbnailSrc({ url })).toBe(url);
