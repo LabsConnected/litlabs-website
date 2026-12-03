@@ -638,12 +638,34 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // Defect A recovery: a bare affirmation ("Yes, go ahead") after a
   // stalled lookup narration has no paused run to resume — the stalled
   // turn already closed as completed. When the previous assistant turn
-  // was a prose tool-intent stall, aim the fast path at the ORIGINAL
-  // question so the lookup the user just approved actually executes.
-  // Only the tool input changes; logging, memory, and billing below
-  // keep the raw current message.
+  // ANNOUNCED a web search and stalled, the affirmation approves THAT
+  // announced search: execute it for real against the ORIGINAL
+  // question, through the same announced-search path the completion
+  // guard below uses. This is not unprompted fast-path firing — the
+  // search was promised in the prior turn and the user just said yes.
+  // Only a successful search settles the turn here; on any failure the
+  // turn falls through to the normal fast path / agent lanes with the
+  // raw current message. Logging, memory, and billing below keep the
+  // raw current message either way.
   const affirmationTarget = resolveAffirmationToolTarget(message, history);
-  const toolResult = await detectAndExecuteTool(userId, affirmationTarget ?? message, {
+  let toolResult: Awaited<ReturnType<typeof detectAndExecuteTool>> | null = null;
+  if (affirmationTarget) {
+    try {
+      const announced = await executeAnnouncedWebSearch(userId, affirmationTarget, {
+        headers: req.headers,
+        history,
+      });
+      if (
+        announced.executed &&
+        (announced.raw as { success?: boolean } | undefined)?.success === true
+      ) {
+        toolResult = announced;
+      }
+    } catch {
+      // The announced search could not run at all — fall through.
+    }
+  }
+  toolResult ??= await detectAndExecuteTool(userId, message, {
     headers: req.headers,
     history,
   });
@@ -2140,16 +2162,18 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // carries no markup, yet nothing was executed. Such a reply
           // must never settle as a completed answer. When the promised
           // tool is web_search, run the announced lookup for real —
-          // the query is rebuilt from the user's message, never from
+          // the query is rebuilt from the user's question, never from
           // the narration — and let the turn complete with the actual
-          // result. Anything else (or a failed lookup) fails the turn
+          // result. On an affirmation turn the question is the
+          // recovered original ask (affirmationTarget), not the bare
+          // "yes". Anything else (or a failed lookup) fails the turn
           // honestly below via v1Failed.
           let v1ProseHit = !cancelledV1 && assistantText
             ? detectProseToolIntent(assistantText)
             : null;
           if (v1ProseHit?.tool === "web_search") {
             try {
-              const announced = await executeAnnouncedWebSearch(userId, message, {
+              const announced = await executeAnnouncedWebSearch(userId, affirmationTarget ?? message, {
                 headers: req.headers,
                 history,
               });

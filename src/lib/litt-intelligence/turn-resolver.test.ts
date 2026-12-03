@@ -128,6 +128,16 @@ describe("resolveAffirmationToolTarget (Defect A)", () => {
     );
   });
 
+  it("returns null when the stall announced a generic action, not a search", () => {
+    // No search was promised, so there is no announced search for the
+    // affirmation to approve — it belongs to the agent lanes.
+    const actionStall: ConversationTurn[] = [
+      { role: "user", content: "Build me a landing page for my bakery" },
+      { role: "assistant", content: "I'll create that landing page for you." },
+    ];
+    expect(resolveAffirmationToolTarget("Yes, go ahead", actionStall)).toBeNull();
+  });
+
   it("returns null when the previous assistant turn actually answered", () => {
     const answered: ConversationTurn[] = [
       { role: "user", content: "What is the capital of France?" },

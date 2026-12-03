@@ -235,11 +235,17 @@ function isAffirmation(message: string): boolean {
  * meaningless to every downstream resolver and the lookup never runs.
  *
  * When the current message is a short affirmation AND the most recent
- * assistant turn is a prose tool-intent stall (prose-tool-intent.ts),
- * return the most recent substantive USER turn before that stall — the
- * original question — so the deterministic tool fast path can execute
- * against it. Returns null in every other case (ordinary affirmations
- * after real answers are untouched).
+ * assistant turn is a prose tool-intent stall that ANNOUNCED A WEB
+ * SEARCH (prose-tool-intent.ts), return the most recent substantive
+ * USER turn before that stall — the original question — so the caller
+ * can execute that announced search for real
+ * (executeAnnouncedWebSearch). The recovery is legitimate precisely
+ * because the search was announced in the prior turn and the user just
+ * approved it; it is NOT an unprompted fast-path firing. Stalls that
+ * announced a generic action (no search was promised) return null:
+ * the affirmation belongs to the agent lanes, which can act on it
+ * with full context. Returns null in every other case (ordinary
+ * affirmations after real answers are untouched).
  */
 export function resolveAffirmationToolTarget(
   message: string,
@@ -260,7 +266,8 @@ export function resolveAffirmationToolTarget(
     }
   }
   if (assistantIdx < 0) return null;
-  if (!detectProseToolIntent(history[assistantIdx].content)) return null;
+  const stall = detectProseToolIntent(history[assistantIdx].content);
+  if (!stall || stall.tool !== "web_search") return null;
 
   // The original ask is the most recent substantive user turn before
   // the stall (skipping any earlier bare affirmations).

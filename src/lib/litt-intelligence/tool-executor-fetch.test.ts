@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import {
-  detectFactualQuestionIntent,
   detectToolIntent,
   detectWebFetchIntent,
   extractFetchUrl,
@@ -59,19 +58,20 @@ describe("detectToolIntent routing", () => {
     });
   });
 
-  it("routes plain factual questions to web_search (Defect A)", () => {
-    // The production incident question: no search keywords at all, so
-    // the keyword gate missed it and the text-only lane could only
-    // narrate a lookup.
-    expect(detectToolIntent("What is the capital of France?"))?.toEqual({
-      tool: "web_search",
-    });
-    expect(detectToolIntent("How much does a Tesla Model 3 cost?"))?.toEqual({
-      tool: "web_search",
-    });
-    expect(detectToolIntent("Who wrote the novel Dune?"))?.toEqual({
-      tool: "web_search",
-    });
+  it("does not fire the fast path for plain factual questions (Defect A revision)", () => {
+    // The production incident question: no search keywords at all.
+    // The pinned executor contract (tests/litt-intelligence-tool-executor)
+    // is that general-knowledge questions are NOT pre-empted by the
+    // deterministic fast path — they belong to the agent lanes, and
+    // weather follow-ups keep the weather route. The Defect A failure
+    // was never the missing fast-path firing: it was a lane reply
+    // that only NARRATED a lookup and still settled as completed.
+    // That is fixed by the prose tool-intent completion guard, which
+    // executes the ANNOUNCED search for real — not by firing a search
+    // the user never asked for.
+    expect(detectToolIntent("What is the capital of France?")).toBeNull();
+    expect(detectToolIntent("How much does a Tesla Model 3 cost?")).toBeNull();
+    expect(detectToolIntent("Who wrote the novel Dune?")).toBeNull();
   });
 
   it("does not reroute assistant-directed or workspace questions to web_search", () => {
@@ -79,25 +79,5 @@ describe("detectToolIntent routing", () => {
     expect(detectToolIntent("What is the bug in this function?")).toBeNull();
     expect(detectToolIntent("Why is my site not loading?")).toBeNull();
     expect(detectToolIntent("How do I center a div?")).toBeNull();
-  });
-});
-
-describe("detectFactualQuestionIntent", () => {
-  it("fires for question-shaped factual asks", () => {
-    expect(detectFactualQuestionIntent("What is the capital of France?")).toBe(true);
-    expect(detectFactualQuestionIntent("When was the Eiffel Tower built?")).toBe(true);
-    expect(detectFactualQuestionIntent("Is the store open on Sundays?")).toBe(true);
-  });
-
-  it("does not fire for conversation, requests, or advice-seeking", () => {
-    expect(detectFactualQuestionIntent("How are you?")).toBe(false);
-    expect(detectFactualQuestionIntent("What do you think about dark mode?")).toBe(false);
-    expect(detectFactualQuestionIntent("I want a website for my bakery")).toBe(false);
-    expect(detectFactualQuestionIntent("How should I structure my project?")).toBe(false);
-    expect(detectFactualQuestionIntent("Thanks, that looks great")).toBe(false);
-  });
-
-  it("does not fire for weather (the weather tool owns those)", () => {
-    expect(detectFactualQuestionIntent("Will it rain tomorrow?")).toBe(false);
   });
 });
