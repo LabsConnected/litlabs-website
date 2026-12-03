@@ -222,6 +222,8 @@ export {
   sanitizePriorMessages,
   detectMutationRequest,
   detectCreationRequest,
+  detectExecRequest,
+  decomposeSequentialRequest,
   PROJECT_EVIDENCE_TOOL_ID,
 } from "./agent-loop.js";
 export type {

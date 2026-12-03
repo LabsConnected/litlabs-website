@@ -1,0 +1,146 @@
+/**
+ * Deterministic sequential decomposition in `litt ask`: a compound
+ * "create X, then run Y, then report Z" prompt must run each clause
+ * through the agent loop as its own gated step, with prior-step
+ * evidence injected into later step prompts. Single-step prompts must
+ * keep the single-loop path.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { PROVIDERS } from "@litt/models";
+import { askCommand } from "../commands/ask.js";
+import { createRuntimeSession } from "../lib/runtime-session.js";
+import { resetLocalLaneCache } from "../lib/local-lane.js";
+import { runAgentLoop } from "@litt/agent-core";
+
+let repoDir = "";
+const seenPrompts: string[] = [];
+
+vi.mock("../lib/auth/auth-session.js", () => ({
+  getAuthSession: () => ({ getAuthState: async () => ({ signedIn: false, email: null }) }),
+}));
+vi.mock("../lib/utils.js", async (original) => ({
+  ...(await original<typeof import("../lib/utils.js")>()),
+  detectProject: () => ({
+    hasPackageJson: true,
+    rootDir: repoDir,
+    packageJson: { name: "ask-sequential-test" },
+  }),
+}));
+vi.mock("@litt/agent-core", async (original) => ({
+  ...(await original<typeof import("@litt/agent-core")>()),
+  runAgentLoop: vi.fn(async (prompt: string) => {
+    seenPrompts.push(prompt);
+    return {
+      termination: "complete",
+      rounds: 1,
+      durationMs: 1,
+      usage: { total_tokens: 1 },
+      content: `done: ${prompt.slice(0, 30)}`,
+      toolCalls: [{
+        toolCallId: "tc1",
+        toolId: "project.write_file",
+        toolName: "write",
+        inputs: {},
+        result: { status: "success", success: true, message: "Wrote 2 bytes", data: {} },
+        durationMs: 1,
+      }],
+    };
+  }),
+}));
+
+let logSpy: ReturnType<typeof vi.spyOn>;
+
+function git(...args: string[]): void {
+  execFileSync("git", args, { cwd: repoDir, stdio: "ignore" });
+}
+
+beforeEach(() => {
+  seenPrompts.length = 0;
+  repoDir = mkdtempSync(join(tmpdir(), "litt-ask-seq-"));
+  writeFileSync(join(repoDir, "package.json"), JSON.stringify({ name: "ask-sequential-test" }));
+  git("init", "-q");
+  git("-c", "user.email=t@t.com", "-c", "user.name=t", "add", ".");
+  git("-c", "user.email=t@t.com", "-c", "user.name=t", "commit", "-q", "-m", "init");
+
+  for (const provider of PROVIDERS) {
+    if (provider.envKey) vi.stubEnv(provider.envKey, "");
+  }
+  vi.stubEnv("LITT_CLERK_TOKEN", "");
+  vi.stubEnv("LITT_MODEL", "qwen3:4b-instruct");
+  vi.stubEnv("OPENROUTER_MODEL", "");
+  vi.stubEnv("LITT_OLLAMA_URL", "http://127.0.0.1:11434");
+  resetLocalLaneCache();
+  logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("/api/tags")) return Response.json({ models: [{ name: "qwen3:4b-instruct" }] });
+    if (url.endsWith("/api/show")) return Response.json({ capabilities: ["completion", "tools"] });
+    return new Response("Unavailable", { status: 503 });
+  }));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  resetLocalLaneCache();
+  rmSync(repoDir, { recursive: true, force: true });
+});
+
+describe("litt ask — sequential decomposition", () => {
+  it("runs each clause of a compound request as its own gated step", async () => {
+    const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
+    const code = await askCommand(
+      ["--yes", "create a file called a.txt then run cat a.txt then tell me what it printed"],
+      session,
+    );
+    expect(code).toBe(0);
+    expect(runAgentLoop).toHaveBeenCalledTimes(3);
+    expect(seenPrompts[0]).toBe("create a file called a.txt");
+    expect(seenPrompts[1]).toMatch(/^run cat a\.txt/);
+    expect(seenPrompts[2]).toMatch(/^tell me what it printed/);
+  });
+
+  it("injects prior-step tool evidence into later step prompts", async () => {
+    const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
+    await askCommand(["--yes", "create a.txt then run cat a.txt"], session);
+    expect(seenPrompts[1]).toContain("Completed earlier steps:");
+    expect(seenPrompts[1]).toContain("project.write_file");
+    expect(seenPrompts[1]).toContain("Wrote 2 bytes");
+  });
+
+  it("keeps the single-loop path for non-compound prompts", async () => {
+    const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
+    await askCommand(["--yes", "list the top-level directories"], session);
+    expect(runAgentLoop).toHaveBeenCalledTimes(1);
+    expect(seenPrompts[0]).toBe("list the top-level directories");
+  });
+
+  it("stops at the first unverified step and reports progress honestly", async () => {
+    vi.mocked(runAgentLoop)
+      .mockImplementationOnce(async (prompt: string) => ({
+        termination: "complete", rounds: 1, durationMs: 1,
+        usage: { total_tokens: 1 }, content: "step1 done", toolCalls: [],
+      }))
+      .mockImplementation(async (prompt: string) => ({
+        termination: "max_rounds", rounds: 12, durationMs: 1,
+        usage: { total_tokens: 1 }, content: "step2 stuck", toolCalls: [],
+      }));
+    const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
+    const code = await askCommand(
+      ["--yes", "create a.txt then run cat a.txt then tell me what it printed"],
+      session,
+    );
+    expect(code).not.toBe(0);
+    // Step 3 must never run once step 2 fails verification.
+    expect(runAgentLoop).toHaveBeenCalledTimes(2);
+    const printed = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(printed).toContain("Completed 1 of 3 steps");
+  });
+});
