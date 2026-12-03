@@ -119,6 +119,7 @@ import {
   isProtectedBranch,
 } from "../lib/git-workflow.js";
 import { saveSession, summarize, markInterrupted, consumeUnlockedWrite, newSessionId, type SessionSnapshot } from "../lib/session-store.js";
+import { sessionPersistenceFailure } from "./session-persistence-status.js";
 import type { WorkspaceEntry } from "../lib/workspace-store.js";
 
 /**
@@ -1121,7 +1122,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     } catch (err) {
       if (Date.now() - lastPersistWarnRef.current > 60_000) {
         lastPersistWarnRef.current = Date.now();
-        act(store, `Session save failed: ${err instanceof Error ? err.message : String(err)}`, "system", "failed");
+        store.actions.addActivity({
+          id: `act_${Date.now()}_save`,
+          ts: Date.now(),
+          ...sessionPersistenceFailure(err),
+        });
       }
     }
   }, [store, session, projectName]);
