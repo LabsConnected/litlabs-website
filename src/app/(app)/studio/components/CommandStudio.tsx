@@ -47,6 +47,7 @@ import {
   markFirstRunPromptConsumed,
   resolveActiveProjectIdForUrl,
   resolveStudioProjectId,
+  shouldClearPendingProjectNavigation,
   takeFirstRunPrompt,
 } from "../lib/first-run-handoff";
 
@@ -2023,7 +2024,13 @@ function CommandStudioContent() {
     // stale param, whose replace landed last (ACC-03 item 6; Greptile
     // PR #1109).
     const pendingProjectId = pendingProjectNavigationRef.current;
-    if (pendingProjectId && searchParams.get("project") === pendingProjectId) {
+    if (
+      shouldClearPendingProjectNavigation(
+        pendingProjectId,
+        searchParams.get("project"),
+        capabilities.projectId,
+      )
+    ) {
       pendingProjectNavigationRef.current = null;
     }
     const projectId = resolveActiveProjectIdForUrl(
