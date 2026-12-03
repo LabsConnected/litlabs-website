@@ -110,6 +110,13 @@ import {
   uncoveredMissionSteps,
 } from "../lib/mission-verification.js";
 import { finalizeMissionRun } from "../lib/mission-finalize.js";
+import {
+  settleTurn,
+  settleTurnFor,
+  type SettleTurnOptions,
+  type TurnOutcome,
+  type TurnToken,
+} from "./turn-settlement.js";
 import { buildPromptWithContext } from "../lib/context-resolver.js";
 import { getGitState } from "../lib/git-state.js";
 import {
@@ -418,9 +425,10 @@ async function runMachineLane(
     session: RuntimeSession;
     perf: PerfTrace | null;
     userMessage: string;
+    settle: (outcome: TurnOutcome, opts: SettleTurnOptions) => void;
   },
 ): Promise<void> {
-  const { store, session, perf, userMessage } = deps;
+  const { store, session, perf, userMessage, settle } = deps;
 
   // Persist the user message to the transcript.
   store.actions.addChatMessage({
@@ -544,8 +552,7 @@ async function runMachineLane(
         tag: "MACHINE",
         text: `LOCAL · ${results.length} command(s) complete — no remote contact`,
       });
-      store.actions.setHoloState("COMPLETE");
-      store.actions.scheduleIdle(1500);
+      settle("complete", { holoState: "COMPLETE", idleDelayMs: 1500 });
     } else {
       store.actions.addActivity({
         id: `act_${Date.now()}_machine_done`,
@@ -554,15 +561,29 @@ async function runMachineLane(
         tag: "MACHINE",
         text: `LOCAL · ${results.length} command(s) done — some failed (no remote contact)`,
       });
-      store.actions.setHoloState("FAILED");
-      store.actions.scheduleIdle(2000);
+      settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
     }
 
     perf?.mark("finalize");
     perf?.end("machine");
+  } catch (err) {
+    // A throw mid-lane must still settle the shell — without this the
+    // cockpit stayed RUNNING forever (holoState never left RUNNING).
+    const errText = err instanceof Error ? err.message : String(err);
+    store.actions.addActivity({
+      id: `act_${Date.now()}_machine_err`,
+      ts: Date.now(),
+      type: "error",
+      tag: "MACHINE",
+      text: `LOCAL · machine lane error: ${errText}`,
+    });
+    settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
+    perf?.end("machine");
   } finally {
-    store.actions.setIsProcessing(false);
-    store.actions.stopBusy();
+    // Turn-scoped backstop: settles only if this turn is still live and
+    // no terminal branch ran — a superseded turn's finally must never
+    // unlock the NEW turn's composer or stop its busy clock.
+    settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
   }
 }
 
@@ -646,6 +667,8 @@ async function runLocalToolMission(
   store: CockpitStore,
   projectRoot: string,
   perf: PerfTrace | null,
+  settle: (outcome: TurnOutcome, opts: SettleTurnOptions) => void,
+  isLive: () => boolean,
 ): Promise<void> {
   perf?.mark("local_tool_mission_start");
 
@@ -813,16 +836,22 @@ async function runLocalToolMission(
     if (buildResult) store.actions.setMissionBuild(buildResult.success);
 
     // ─── Terminal mission state ─────────────────────────────────────
+    // Turn-scoped: a superseded turn must not write the shared
+    // RuntimeStore mission or cockpit mission state — they may already
+    // belong to the newer turn. Transcript/activity entries above stay
+    // (honest record); settle() self-guards on liveness.
+    const live = isLive();
     const firstFailure = allOk ? null : results.find((r) => !r.success);
     const localFailureReason = firstFailure
       ? `${firstFailure.label}: failed — ${firstFailure.message.slice(0, 200)}`
       : "Some tools failed";
     if (allOk) {
-      await agentStore.completeMission("Local-tool mission complete — all tools passed");
-      store.actions.setHoloState("COMPLETE");
-      store.actions.updateMissionState("COMPLETE");
-      store.actions.setMissionRuntimeProven(true);
-      store.actions.completeToolProgressMission();
+      if (live) await agentStore.completeMission("Local-tool mission complete — all tools passed");
+      if (live) {
+        store.actions.updateMissionState("COMPLETE");
+        store.actions.setMissionRuntimeProven(true);
+        store.actions.completeToolProgressMission();
+      }
       store.actions.addActivity({
         id: `act_${Date.now()}_local_mission_done`,
         ts: Date.now(),
@@ -830,13 +859,14 @@ async function runLocalToolMission(
         tag: "MISSION",
         text: `Local-tool mission complete — ${match.summary}`,
       });
-      store.actions.scheduleIdle(1500);
+      settle("complete", { holoState: "COMPLETE", idleDelayMs: 1500 });
     } else {
-      await agentStore.failMission("Local-tool mission failed — some tools failed");
-      store.actions.setHoloState("FAILED");
-      store.actions.updateMissionState("FAILED", localFailureReason);
-      store.actions.setMissionRuntimeProven(false);
-      store.actions.failToolProgressMission();
+      if (live) await agentStore.failMission("Local-tool mission failed — some tools failed");
+      if (live) {
+        store.actions.updateMissionState("FAILED", localFailureReason);
+        store.actions.setMissionRuntimeProven(false);
+        store.actions.failToolProgressMission();
+      }
       store.actions.addActivity({
         id: `act_${Date.now()}_local_mission_done`,
         ts: Date.now(),
@@ -844,7 +874,7 @@ async function runLocalToolMission(
         tag: "MISSION",
         text: `Local-tool mission done — some tools failed`,
       });
-      store.actions.scheduleIdle(2000);
+      settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
     }
 
     perf?.mark("finalize");
@@ -859,11 +889,13 @@ async function runLocalToolMission(
       status: "complete",
       servedModel: "local-tool-mission",
     });
-    await agentStore.failMission(`Local-tool mission error: ${errText}`);
-    store.actions.setHoloState("FAILED");
-    store.actions.updateMissionState("FAILED", errText);
-    store.actions.setMissionRuntimeProven(false);
-    store.actions.failToolProgressMission();
+    const live = isLive();
+    if (live) {
+      await agentStore.failMission(`Local-tool mission error: ${errText}`);
+      store.actions.updateMissionState("FAILED", errText);
+      store.actions.setMissionRuntimeProven(false);
+      store.actions.failToolProgressMission();
+    }
     store.actions.addActivity({
       id: `act_${Date.now()}_local_mission_err`,
       ts: Date.now(),
@@ -871,10 +903,11 @@ async function runLocalToolMission(
       tag: "MISSION",
       text: `Local-tool mission error: ${errText}`,
     });
+    settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
     perf?.end("local");
   } finally {
-    store.actions.setIsProcessing(false);
-    store.actions.stopBusy();
+    // Turn-scoped backstop — see runMachineLane.
+    settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
   }
 }
 
@@ -933,6 +966,7 @@ function truncateActivity(text: string, max = 80): string {
 async function runVerify(
   session: RuntimeSession,
   store: CockpitStore,
+  settle: (outcome: TurnOutcome, opts: SettleTurnOptions) => void,
 ): Promise<void> {
   store.actions.setHoloState("VERIFYING");
   store.actions.addActivity({
@@ -960,13 +994,10 @@ async function runVerify(
       text: result.message,
     });
 
-    if (result.proven) {
-      store.actions.setHoloState("COMPLETE");
-      store.actions.scheduleIdle(1500);
-    } else {
-      store.actions.setHoloState("FAILED");
-      store.actions.scheduleIdle(2500);
-    }
+    settle(result.proven ? "complete" : "failed", {
+      holoState: result.proven ? "COMPLETE" : "FAILED",
+      idleDelayMs: result.proven ? 1500 : 2500,
+    });
   } catch (err) {
     store.actions.addActivity({
       id: `act_${Date.now()}`,
@@ -974,8 +1005,7 @@ async function runVerify(
       type: "error",
       text: `Verification error: ${err instanceof Error ? err.message : String(err)}`,
     });
-    store.actions.setHoloState("FAILED");
-    store.actions.scheduleIdle(2000);
+    settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
   }
 }
 
@@ -1036,6 +1066,15 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
   // (the ref is still null), the UI resets, and the turn keeps running
   // invisibly (~48s observed live: cancelled mission continued to COMPLETE).
   const cancelRequestedRef = useRef(false);
+  // ─── Turn identity ──────────────────────────────────────────────
+  // Every accepted submission mints one TurnToken; activeTurnRef
+  // always names the turn that currently owns the shell. Lanes settle
+  // through settleTurnFor() which applies the terminal transition ONLY
+  // for the live, unsettled token — a superseded turn's late callbacks
+  // (aborted loop resolving after Esc + resubmit) cannot modify the
+  // completed/cancelled turn or the new one.
+  const turnSeqRef = useRef(0);
+  const activeTurnRef = useRef<TurnToken | null>(null);
   const cancelRemoteModel = useCallback(() => {
     cancelRequestedRef.current = true;
     currentRemoteModelRef.current?.cancel();
@@ -1600,6 +1639,14 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     // A cancel pending from a PREVIOUS turn dies here — it targeted the
     // turn that was running, not this new submission.
     cancelRequestedRef.current = false;
+    // Mint this submission's turn identity. Every lane below settles
+    // through `settle`, which is turn-scoped: it applies the canonical
+    // terminal transition only while THIS token is live and unsettled.
+    const turn: TurnToken = { id: ++turnSeqRef.current, settled: false };
+    activeTurnRef.current = turn;
+    const isLiveTurn = (t: TurnToken) => activeTurnRef.current === t && !t.settled;
+    const settle = (outcome: TurnOutcome, opts: SettleTurnOptions) =>
+      settleTurnFor(store.actions, isLiveTurn, turn, outcome, opts);
     // Clear the composer only AFTER this submission is accepted.
     // A rejected/re-entrant submit must never eat the user's draft.
     store.actions.setComposerValue("");
@@ -1658,7 +1705,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       return;
     }
     if (input === "/verify") {
-      await runVerify(session, store);
+      await runVerify(session, store, settle);
       return;
     }
     // ─── Session commands ─────────────────────────────────────────
@@ -2091,6 +2138,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         session,
         perf: null,
         userMessage: input,
+        settle,
       });
       return;
     }
@@ -2238,17 +2286,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           if (command === "git" || cmd === "/status" || cmd === "/diff") {
             refreshBranch(session.getCwd(), store.state.branch, store.actions.setBranch);
           }
-          store.actions.setHoloState("COMPLETE");
-          store.actions.scheduleIdle(1500);
+          settle("complete", { holoState: "COMPLETE", idleDelayMs: 1500 });
         } else if (result.result.status === "cancelled") {
-          store.actions.setHoloState("CANCELLED");
-          store.actions.scheduleIdle(2000);
+          settle("cancelled", { holoState: "CANCELLED", idleDelayMs: 2000 });
         } else if (result.result.status === "timeout") {
-          store.actions.setHoloState("TIMEOUT");
-          store.actions.scheduleIdle(2000);
+          settle("failed", { holoState: "TIMEOUT", idleDelayMs: 2000 });
         } else {
-          store.actions.setHoloState("FAILED");
-          store.actions.scheduleIdle(2000);
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
         }
       } catch (err) {
         store.actions.addActivity({
@@ -2257,8 +2301,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           type: "error",
           text: `Error: ${err instanceof Error ? err.message : String(err)}`,
         });
-        store.actions.setHoloState("FAILED");
-        store.actions.scheduleIdle(2000);
+        settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
       }
       return;
     }
@@ -2390,6 +2433,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       });
       localPerf.mark("finalize");
       localPerf.end("local");
+      // Canonical settle — this early return never started busy state,
+      // but settleTurn guarantees no stale RUNNING/isProcessing from a
+      // previous turn can survive into this answer (shared lifecycle:
+      // EVERY lane ends through settleTurn).
+      settle("complete", { holoState: "IDLE" });
       persistSession();
       return;
     }
@@ -2416,6 +2464,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         session,
         perf: machinePerf,
         userMessage: input,
+        settle,
       });
       return;
     }
@@ -2478,7 +2527,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             goal: input,
           };
           const fsPerf = PerfTrace.start("local");
-          await runLocalToolMission(input, fsMissionMatch, session, store, projectRoot, fsPerf);
+          await runLocalToolMission(input, fsMissionMatch, session, store, projectRoot, fsPerf, settle, () => isLiveTurn(turn));
           persistSession();
           return;
         }
@@ -2505,13 +2554,14 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             ? "Filesystem search: clarification required (scope/target)"
             : "Filesystem search: denied location",
         });
+        settle("complete", { holoState: "IDLE" });
         persistSession();
         return;
       }
       const localToolMatch = matchLocalToolMission(input);
       if (localToolMatch) {
         const localPerf = PerfTrace.start("local");
-        await runLocalToolMission(input, localToolMatch, session, store, projectRoot, localPerf);
+        await runLocalToolMission(input, localToolMatch, session, store, projectRoot, localPerf, settle, () => isLiveTurn(turn));
         persistSession();
         return;
       }
@@ -2549,7 +2599,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         if (localToolMatch) {
           // Execute the local-tool mission and return.
           const localPerf = PerfTrace.start("local");
-          await runLocalToolMission(input, localToolMatch, session, store, projectRoot, localPerf);
+          await runLocalToolMission(input, localToolMatch, session, store, projectRoot, localPerf, settle, () => isLiveTurn(turn));
           persistSession();
           return;
         }
@@ -2578,6 +2628,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           tag: "GATE",
           text: gateReason,
         });
+        settle("complete", { holoState: "IDLE" });
         persistSession();
         return;
       } else {
@@ -2606,6 +2657,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           tag: "GATE",
           text: gateReason,
         });
+        settle("complete", { holoState: "IDLE" });
         persistSession();
         return;
       }
@@ -2638,16 +2690,44 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         const cwd = session.getCwd();
         perf.mark("utility_lookup_start");
         const utilityStartMs = Date.now();
-        const lookup = await executeUtilityLookup(utilityMatch, async (toolId, args) => {
-          const r = await gateway.execute({
-            toolId,
-            inputs: args,
-            cwd,
-            mode: session.getMode(),
-            identity: CLI_IDENTITY,
+        let lookup: Awaited<ReturnType<typeof executeUtilityLookup>>;
+        try {
+          lookup = await executeUtilityLookup(utilityMatch, async (toolId, args) => {
+            const r = await gateway.execute({
+              toolId,
+              inputs: args,
+              cwd,
+              mode: session.getMode(),
+              identity: CLI_IDENTITY,
+            });
+            return r.result;
           });
-          return r.result;
-        });
+        } catch (err) {
+          // A thrown lookup must still settle the turn — gateway events
+          // may already have flipped holoState RUNNING / started busy.
+          // Without this the composer stayed locked (same defect class
+          // as the satisfied-path fix above).
+          const errText = err instanceof Error ? err.message : String(err);
+          store.actions.addChatMessage({
+            role: "assistant",
+            content: `Lookup failed: ${errText}`,
+            ts: Date.now(),
+            status: "error",
+            servedModel: "utility-lane",
+          });
+          store.actions.addActivity({
+            id: `act_${Date.now()}_utility_err`,
+            ts: Date.now(),
+            type: "error",
+            tag: "UTILITY",
+            text: `Direct lookup failed — ${errText}`,
+          });
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
+          perf.mark("finalize");
+          perf.end("utility");
+          persistSession();
+          return;
+        }
         perf.mark("utility_lookup_end");
         if (lookup.satisfied) {
           recordLatency("utility-lane", routingClass, Date.now() - utilityStartMs, true);
@@ -2663,14 +2743,10 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // Terminal truth: a tool-backed lookup (weather/search) emits
           // gateway lifecycle events that flip holoState to RUNNING and
           // start the busy timer. This early return skips the normal
-          // chat path's finally-block cleanup, so without these calls
-          // the cockpit stayed "LiTT is working…" forever and the
-          // assistant answer never surfaced (observed live: weather
-          // lookup PASS + UTILITY activity, stuck RUNNING spinner).
-          store.actions.setHoloState("IDLE");
-          store.actions.workstreamPush((ws) => ws.setComplete());
-          store.actions.setIsProcessing(false);
-          store.actions.stopBusy();
+          // chat path's finally-block cleanup — settleTurn is the shared
+          // canonical transition every lane ends through (observed live:
+          // weather lookup PASS + UTILITY activity, stuck RUNNING spinner).
+          settle("complete", { holoState: "IDLE" });
           perf.mark("finalize");
           perf.end("utility");
           persistSession();
@@ -2888,10 +2964,14 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           });
           // Terminal holo truth — same convention as slash commands and
           // CHAT: a finished read must not leave the status bar pinned
-          // on RUNNING forever.
+          // on RUNNING forever. settleTurn is the shared transition —
+          // it also settles the workstream dock, which this lane used
+          // to leave at overallStatus "running" forever.
           const allOk = readResults.every((r) => r.result.success);
-          store.actions.setHoloState(allOk ? "COMPLETE" : "FAILED");
-          store.actions.scheduleIdle(allOk ? 1500 : 2000);
+          settle(allOk ? "complete" : "failed", {
+            holoState: allOk ? "COMPLETE" : "FAILED",
+            idleDelayMs: allOk ? 1500 : 2000,
+          });
         } catch (err) {
           const errText = err instanceof Error ? err.message : String(err);
           if (synthModelId) {
@@ -2911,12 +2991,16 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             tag: "READ",
             text: `Read error: ${errText}`,
           });
-          store.actions.setHoloState("FAILED");
-          store.actions.scheduleIdle(2000);
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
         } finally {
-          currentRemoteModelRef.current = null;
-          store.actions.setIsProcessing(false);
-          store.actions.stopBusy();
+          // Stale-turn guard: a superseded turn must not clear the
+          // newer turn's remote-model ref or flip its processing/busy
+          // flags — persistSession is safe (it snapshots current state).
+          if (isLiveTurn(turn)) {
+            currentRemoteModelRef.current = null;
+            store.actions.setIsProcessing(false);
+            store.actions.stopBusy();
+          }
           perf.end("read");
           persistSession();
         }
@@ -3088,6 +3172,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             cwd: projectRoot, userId: "cli-user",
             mode: session.getMode(), maxRounds: 4,
             abortSignal: chatAbort,
+            // Whole-loop deadline — same bound the MISSION lane gets.
+            // Without it a stalled stream/tool between rounds could
+            // leave the cockpit RUNNING indefinitely (the adapter's
+            // per-stream idle watchdog only covers silence WITHIN one
+            // stream, not time burned across rounds).
+            totalTimeoutMs: missionTimeoutFromEnv(),
             projectContext: { name: projectName ?? "chat", root: projectRoot, branch: freshBranch ?? branch ?? "unknown" },
             store: agentStore,
             // Prior completed turns from THIS cockpit session — without
@@ -3185,19 +3275,18 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // failure/cancellation, never IDLE-over-a-stale-mission. The
           // next turn's beginTurn() resets a terminal state to IDLE; no
           // idle timer is scheduled here so the outcome stays visible.
-          if (result.termination === "complete") {
-            store.actions.setHoloState("IDLE");
-          } else {
-            store.actions.setHoloState(
-              result.termination === "cancelled" ? "CANCELLED" : "FAILED",
-            );
-          }
-          // Workstream terminal truth: chat turns emit no run.completed
-          // or mission.* lifecycle events, so without this the dock's
-          // overallStatus stays "running" forever after the turn ends.
-          store.actions.workstreamPush((ws) => {
-            if (result.termination === "complete") ws.setComplete();
-            else ws.setFailed();
+          // settleTurn is the shared transition — it also settles the
+          // workstream dock (replacing the manual workstreamPush that
+          // used to live here).
+          const chatOutcome =
+            result.termination === "complete" ? "complete"
+            : result.termination === "cancelled" ? "cancelled"
+            : "failed";
+          settle(chatOutcome, {
+            holoState:
+              chatOutcome === "complete" ? "IDLE"
+              : chatOutcome === "cancelled" ? "CANCELLED"
+              : "FAILED",
           });
         } catch (err) {
           const errText = `Agent error: ${err instanceof Error ? err.message : String(err)}`;
@@ -3219,19 +3308,20 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
               status: "error",
             });
           }
-          store.actions.setHoloState("FAILED");
-          store.actions.scheduleIdle(2000);
-          // An exception mid-turn is a failed workstream, not a
-          // perpetually "running" one.
-          store.actions.workstreamPush((ws) => ws.setFailed());
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
         } finally {
-          currentRemoteModelRef.current = null;
-          // ONE canonical transition out of a run: every terminal
-          // outcome (success, failed, provider error, tool error, stall)
-          // re-enables the composer and stops the busy timer. The shell
-          // can never stay visually Working after the run settles.
-          store.actions.setIsProcessing(false);
-          store.actions.stopBusy();
+          // Stale-turn guard: a superseded turn must not clear the
+          // newer turn's remote-model ref or flip its processing/busy
+          // flags — persistSession is safe (it snapshots current state).
+          if (isLiveTurn(turn)) {
+            currentRemoteModelRef.current = null;
+            // ONE canonical transition out of a run: every terminal
+            // outcome (success, failed, provider error, tool error, stall)
+            // re-enables the composer and stops the busy timer. The shell
+            // can never stay visually Working after the run settles.
+            store.actions.setIsProcessing(false);
+            store.actions.stopBusy();
+          }
           // Persist on every terminal outcome — success, error, and cancel
           // all leave a resumable transcript for /resume.
           persistSession();
@@ -3287,6 +3377,10 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       // terminal state; the finally is the guarantee for anything that
       // escapes (e.g. a cleanup call itself throwing).
       let settled = false;
+      // The canonical RuntimeStore mission THIS turn created — captured
+      // so catch/finally can tell "our mission" apart from a newer
+      // turn's mission in the shared store (stale-callback guard).
+      let missionId: string | null = null;
       // Per-turn abort — covers planning AND the agent loop.
       const missionAbort = beginAbort();
       // Captured once the MISSION assistant message is opened below —
@@ -3325,6 +3419,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           workspaceId: null,
           metadata: { source: "nl-mission", branch: freshBranch ?? branch ?? "unknown" },
         });
+        missionId = mission.id;
         // Canonical RuntimeStore mission now exists — the durable record
         // tools/evidence attach to. Distinct from cockpit mission_initialized.
         perf.mark("mission_created");
@@ -3598,14 +3693,19 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
 
         // Cancel during planning must not roll into execution.
         if (missionAbort.aborted) {
-          await agentStore.cancelMission("Cancelled by user").catch(() => {});
-          store.actions.setHoloState("CANCELLED");
-          store.actions.updateMissionState("CANCELLED", "Cancelled by user");
-          store.actions.setMissionRuntimeProven(false);
-          store.actions.failToolProgressMission();
-          settled = true;
-          store.actions.stopBusy();
-          store.actions.scheduleIdle(2000);
+          // Stale-turn guard: only cancel OUR mission in the shared
+          // RuntimeStore — a superseded turn's abort must not kill the
+          // newer turn's mission, and its cockpit writes are skipped.
+          if (isLiveTurn(turn)) {
+            if (agentStore.getMission()?.id === missionId) {
+              await agentStore.cancelMission("Cancelled by user").catch(() => {});
+            }
+            store.actions.updateMissionState("CANCELLED", "Cancelled by user");
+            store.actions.setMissionRuntimeProven(false);
+            store.actions.failToolProgressMission();
+            settled = true;
+            settle("cancelled", { holoState: "CANCELLED", idleDelayMs: 2000 });
+          }
           return;
         }
 
@@ -3849,6 +3949,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             }
           },
         });
+        // Stale-turn guard: if this turn was superseded while the agent
+        // loop ran, ALL post-loop writes below (transcript finalize,
+        // latency, mission state, verification) must be skipped — the
+        // newer turn owns the cockpit. The finally still reconciles
+        // settle bookkeeping for THIS token only.
+        if (!isLiveTurn(turn)) return;
         // Canonical latency record — the same durationMs the transcript
         // shows; model.activeModel reflects any mid-run escalation swap.
         perf.addCount("model_rounds", result.rounds);
@@ -4028,13 +4134,14 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           verification,
           readOnly: evidenceTracker.isReadOnly(),
         });
+        // Re-check liveness after the awaited finalize — a newer turn
+        // may have superseded this one during verification.
+        if (!isLiveTurn(turn)) return;
         if (finalized.outcome === "complete") {
-          store.actions.setHoloState("COMPLETE");
           store.actions.updateMissionState("COMPLETE");
           store.actions.setMissionRuntimeProven(true);
           store.actions.completeToolProgressMission();
           settled = true;
-          store.actions.stopBusy();
           store.actions.addActivity({
             id: `act_${Date.now()}_done`,
             ts: Date.now(),
@@ -4043,14 +4150,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             text: `Mission verified · ${seconds}s${agentSeconds !== seconds ? ` (agent ${agentSeconds}s)` : ""}`,
             fullText: `Mission ${mission.id} completed with runtime verification.\n${verificationSummary}`,
           });
-          store.actions.scheduleIdle(2000);
+          settle("complete", { holoState: "COMPLETE", idleDelayMs: 2000 });
         } else if (finalized.outcome === "cancelled") {
-          store.actions.setHoloState("CANCELLED");
           store.actions.updateMissionState("CANCELLED", finalized.summary);
           store.actions.setMissionRuntimeProven(false);
           store.actions.failToolProgressMission();
           settled = true;
-          store.actions.stopBusy();
           store.actions.addActivity({
             id: `act_${Date.now()}_done`,
             ts: Date.now(),
@@ -4059,14 +4164,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             text: `Mission cancelled · ${seconds}s`,
             fullText: `Mission ${mission.id} cancelled by user.`,
           });
-          store.actions.scheduleIdle(2000);
+          settle("cancelled", { holoState: "CANCELLED", idleDelayMs: 2000 });
         } else {
-          store.actions.setHoloState("FAILED");
           store.actions.updateMissionState("FAILED", verificationSummary);
           store.actions.setMissionRuntimeProven(false);
           store.actions.failToolProgressMission();
           settled = true;
-          store.actions.stopBusy();
           store.actions.addActivity({
             id: `act_${Date.now()}_done`,
             ts: Date.now(),
@@ -4075,7 +4178,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             text: `Mission not verified · ${seconds}s${agentSeconds !== seconds ? ` (agent ${agentSeconds}s)` : ""}`,
             fullText: `Mission ${mission.id} could not be verified.\nAgent termination: ${result.termination}\n${verificationSummary}`,
           });
-          store.actions.scheduleIdle(2000);
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
         }
         persistSession();
       } catch (err) {
@@ -4087,6 +4190,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           : `Agent error: ${err instanceof Error ? err.message : String(err)}`;
         if (missionModelId && missionModelStartMs) {
           recordLatency(missionModelId, routingClass, Date.now() - missionModelStartMs, false);
+        }
+        if (!isLiveTurn(turn)) {
+          // Superseded turn — a late failure must not write cockpit
+          // state or touch the canonical mission owned by the newer turn.
+          return;
         }
         store.actions.addActivity({
           id: `act_${Date.now()}_err`,
@@ -4103,30 +4211,29 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             status: "error",
           });
         }
-        store.actions.setHoloState("FAILED");
         store.actions.updateMissionState("FAILED", errText);
         store.actions.failToolProgressMission();
         settled = true;
-        store.actions.stopBusy();
-        store.actions.scheduleIdle(2000);
-        // Fail the canonical mission if one was created
+        settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
+        // Fail the canonical mission if THIS turn created it and it is
+        // still the store's active mission — never a newer turn's mission.
         const agentStore = session.getStore();
         const m = agentStore.getMission();
-        if (m) {
+        if (m && m.id === missionId) {
           await agentStore.failMission(errText).catch(() => {});
         }
       } finally {
-        currentRemoteModelRef.current = null;
+        if (isLiveTurn(turn)) currentRemoteModelRef.current = null;
         // The canonical transition out of a run — no terminal outcome
         // (success, failed, cancelled, timeout, provider/tool/planning
         // error, transport stall) may leave the shell visually Working.
-        if (!settled) {
-          store.actions.setIsProcessing(false);
-          store.actions.stopBusy();
-          store.actions.setHoloState("FAILED");
+        // Scoped to THIS turn: a stale turn's finally must not write
+        // mission state belonging to a newer live turn.
+        if (isLiveTurn(turn) && !settled) {
           store.actions.updateMissionState("FAILED", "Mission ended without a terminal outcome");
           store.actions.failToolProgressMission();
-          store.actions.scheduleIdle(2000);
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
+          settled = true;
         }
       }
       perf.end("mission");
