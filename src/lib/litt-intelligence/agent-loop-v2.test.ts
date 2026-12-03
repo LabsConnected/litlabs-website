@@ -1080,6 +1080,14 @@ describe("runAgentLoopV2 — mid-build stall recovery", () => {
     expect(announcesMoreWork("")).toBe(false);
   });
 
+  it("detects announced lookups as announced work (Defect A)", () => {
+    expect(announcesMoreWork("I'll look up the current GPU prices.")).toBe(true);
+    expect(announcesMoreWork("Let me search for the latest release notes.")).toBe(true);
+    expect(announcesMoreWork("I'm going to check online for the store hours.")).toBe(true);
+    expect(announcesMoreWork("The capital of France is Paris.")).toBe(false);
+    expect(announcesMoreWork("Let me check the file you mentioned.")).toBe(false);
+  });
+
   it("bounds the recovery nudges, then reports a stall instead of finishing", () => {
     const text = "Now, I'll create the Footer component.";
     expect(resolveZeroToolCalls(text, 0).action).toBe("nudge");
@@ -1256,6 +1264,36 @@ describe("runAgentLoopV2 — prose approval-ask stall guard", () => {
     expect(
       resolveZeroToolCalls("I'm updating the header styles now.", 0, { executionRequested: false }).action,
     ).toBe("nudge");
+  });
+
+  it("routes a prose lookup approval-ask to the search nudge path on ANY turn type (Defect A)", () => {
+    // The production incident reply: a narration + "May I proceed?" —
+    // web search needs no approval, so the ask is a stall even on a
+    // turn that was not dispatched as an execution request.
+    const incident =
+      "Sure, I'll look up the capital of France with a web search and include the sources. May I proceed?";
+    const r = resolveZeroToolCalls(incident, 0, { executionRequested: false });
+    expect(r.action).toBe("nudge");
+    if (r.action === "nudge") {
+      expect(r.nudgeMessage).toContain("web_search");
+    }
+    expect(resolveZeroToolCalls("Shall I search for the latest prices?", 0).action).toBe("nudge");
+    expect(resolveZeroToolCalls("Want me to look it up?", 0, { executionRequested: false }).action).toBe(
+      "nudge",
+    );
+    // Exhausted nudges fail honestly — never a completed narration.
+    const exhausted = resolveZeroToolCalls(incident, 2, { executionRequested: false });
+    expect(exhausted.action).toBe("fail");
+    if (exhausted.action === "fail") {
+      expect(exhausted.failureMessage).toContain("no search was performed");
+    }
+    // A bare proceed ask with NO lookup context stays a final reply on
+    // a non-execution turn (plan check-ins are legitimate conversation).
+    expect(
+      resolveZeroToolCalls("Here's the plan for the landing page. Shall I proceed?", 0, {
+        executionRequested: false,
+      }).action,
+    ).toBe("final");
   });
 
   it("routes ACT-mode deferral phrasing to the nudge path (explicit build requests)", () => {
