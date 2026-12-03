@@ -161,7 +161,10 @@ describe("litt ask exact-answer tool boundary", () => {
   });
 
   it("keeps the authorized tool surface for ordinary coding asks", async () => {
-    expect(await askCommand(["Inspect", "the", "project", "status"], session)).toBe(0);
+    // "Inspect the project structure" is not a fully-parameterized
+    // direct op (unlike "project status", which now routes to git
+    // status deterministically), so it exercises the model tool surface.
+    expect(await askCommand(["Inspect", "the", "project", "structure"], session)).toBe(0);
     const options = vi.mocked(runAgentLoop).mock.calls.at(-1)?.[1];
     expect(options?.tools.list().length).toBeGreaterThan(0);
     expect(options?.tools.get("project.check")).toBeTruthy();

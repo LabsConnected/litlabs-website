@@ -29,6 +29,7 @@ import {
   type ToolResult,
 } from "@litt/agent-core";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
+import { planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
@@ -964,8 +965,137 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       };
     };
 
-    const sequentialSteps =
-      !identityOnly && !directAnswerOnly ? decomposeSequentialRequest(question) : null;
+    // Deterministic direct-ops path: when EVERY clause of the request
+    // maps to a fully-parameterized operation (create/read/list file,
+    // literal command, git status/diff, text replace, trailing report),
+    // execute it directly through the SAME gateway — no model call, no
+    // stochastic tool-call formatting. Policy/approval/path checks are
+    // identical; only the planner differs. Anything not fully covered
+    // falls through to the sequential/model paths unchanged.
+    const runDirectOps = async (ops: DirectOp[]): Promise<AgentLoopResult> => {
+      const startedAt = Date.now();
+      const toolCalls: AgentLoopResult["toolCalls"] = [];
+      const lines: string[] = [];
+      let allOk = true;
+      const execOne = async (
+        toolId: string,
+        inputs: Record<string, unknown>,
+        label: string,
+      ): Promise<{ success: boolean; message: string; data: Record<string, unknown> }> => {
+        const toolCallId = `direct_${Date.now()}_${toolCalls.length}`;
+        if (output.structured) {
+          output.event("tool.requested", { toolId, toolCallId });
+        } else {
+          console.log(`\n${c.blue}○${c.reset} ${c.bold}${label}${c.reset} ${c.dim}(${toolId})${c.reset}`);
+        }
+        const t0 = Date.now();
+        let result: { success: boolean; message: string; data: Record<string, unknown>; status?: string };
+        try {
+          const gr = await gateway.execute({
+            toolId,
+            inputs,
+            cwd: projectRoot,
+            mode,
+            identity: {
+              tenantId: "cli-tenant",
+              userId: "cli-user",
+              actorId: "cli-user",
+              trusted: false,
+              interaction: interactive || explicitYes ? "interactive" : "headless",
+            },
+            toolCallId,
+          });
+          result = gr.result;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          result = { success: false, message: msg, data: { error: msg }, status: "failed" };
+        }
+        const durationMs = Date.now() - t0;
+        toolCalls.push({
+          toolCallId,
+          toolId,
+          toolName: toolId,
+          inputs,
+          result: {
+            status: (result.status as ToolResult["status"]) ?? (result.success ? "success" : "failed"),
+            success: result.success,
+            message: result.message,
+            data: result.data ?? {},
+          },
+          durationMs,
+        });
+        if (output.structured) {
+          output.event("tool.result", {
+            toolId,
+            success: result.success,
+            message: result.message,
+            durationMs,
+            toolCallId,
+          });
+        } else {
+          const icon = result.success ? `${c.green}✓${c.reset}` : `${c.red}✗${c.reset}`;
+          console.log(`${icon} ${toolId}: ${result.message}`);
+        }
+        return { success: result.success, message: result.message, data: result.data ?? {} };
+      };
+
+      for (const op of ops) {
+        abort.signal.throwIfAborted();
+        if (op.kind === "report") continue;
+        if (op.kind === "file_replace") {
+          const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
+          if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
+          const current = typeof read.data.content === "string" ? read.data.content : "";
+          if (!op.find || !current.includes(op.find)) {
+            allOk = false;
+            lines.push(`✗ ${op.path}: text not found`);
+            toolCalls[toolCalls.length - 1].result.success = false;
+            toolCalls[toolCalls.length - 1].result.message = "Text not found in file";
+            continue;
+          }
+          const next = current.split(op.find).join(op.replace);
+          const write = await execOne("project.write_file", { path: op.path, content: next }, op.label);
+          if (!write.success) allOk = false;
+          continue;
+        }
+        const r = await execOne(op.toolId, op.args, op.label);
+        if (!r.success) {
+          allOk = false;
+          lines.push(`✗ ${op.label}: ${r.message}`);
+        } else {
+          lines.push(`✓ ${op.label}: ${r.message}`);
+        }
+      }
+
+      // Report actual tool output for read/run ops — truncated, real.
+      const detailLines: string[] = [];
+      for (const tc of toolCalls) {
+        const out =
+          typeof tc.result.data?.stdout === "string" ? tc.result.data.stdout :
+          typeof tc.result.data?.content === "string" ? tc.result.data.content :
+          typeof tc.result.data?.output === "string" ? tc.result.data.output : "";
+        if (out.trim()) {
+          const truncated = out.length > 2000 ? `${out.slice(0, 2000)}\n… (truncated)` : out;
+          detailLines.push(`\n--- ${tc.toolId} output ---\n${truncated}`);
+        }
+      }
+      const header = allOk
+        ? `Completed ${ops.filter((o) => o.kind !== "report").length} operation${ops.length === 1 ? "" : "s"} (direct execution — no model call)`
+        : `Completed with failures — ${lines.filter((l) => l.startsWith("✗")).length} of ${ops.filter((o) => o.kind !== "report").length} operations failed`;
+      return {
+        content: `${header}\n\n${lines.join("\n")}${detailLines.join("")}`,
+        toolCalls,
+        rounds: toolCalls.length,
+        durationMs: Date.now() - startedAt,
+        usage: { total_tokens: 0 },
+        termination: allOk ? "complete" : "failed",
+      };
+    };
+
+    const directOpsPlan = !identityOnly && !directAnswerOnly ? planDirectOps(question) : null;
+    const sequentialSteps = !identityOnly && !directAnswerOnly && !directOpsPlan
+      ? decomposeSequentialRequest(question)
+      : null;
     const result: AgentLoopResult = identityOnly
       ? {
           content:
@@ -978,9 +1108,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           usage: { total_tokens: 0 },
           termination: "complete",
         }
-      : sequentialSteps
-        ? await runSequentialSteps(sequentialSteps)
-        : await runAgentLoop(question, loopOptions);
+      : directOpsPlan
+        ? await runDirectOps(directOpsPlan)
+        : sequentialSteps
+          ? await runSequentialSteps(sequentialSteps)
+          : await runAgentLoop(question, loopOptions);
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
     // Identity answers never streamed model deltas — print the

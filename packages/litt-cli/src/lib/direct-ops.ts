@@ -1,0 +1,294 @@
+/**
+ * Deterministic direct-ops planner for `litt ask`.
+ *
+ * Straightforward, explicitly-specified operations — create/read/list
+ * files, run a literal command, inspect git state, replace text in a
+ * file — do not need a model at all. This planner recognizes ONLY
+ * prompts whose every clause maps to a fully-parameterized operation;
+ * anything ambiguous returns null and the caller falls back to the
+ * model loop unchanged.
+ *
+ * Safety contract:
+ *   - Every op still executes through the ExecutionGateway, so policy,
+ *     approval, and path-safety checks apply identically to model calls.
+ *   - No shell interpretation: "run" ops become bare argv (command +
+ *     args[]); shell metacharacters reject the whole plan.
+ *   - Anaphora ("it", "its contents") resolves ONLY to a path this
+ *     same request just wrote — never to a guessed file.
+ */
+
+import { decomposeSequentialRequest } from "@litt/agent-core";
+
+export type DirectOp =
+  | { kind: "tool"; toolId: string; args: Record<string, unknown>; label: string }
+  | { kind: "file_replace"; path: string; find: string; replace: string; label: string }
+  | { kind: "report"; label: string };
+
+interface PlanContext {
+  /** Path written by an earlier op in THIS request (anaphora target). */
+  lastWritePath: string | null;
+}
+
+const FILE_PATH_RE = String.raw`[A-Za-z0-9_@%+=.,~\-\[\]()/\\ ]+?\.[A-Za-z0-9]{1,12}`;
+
+function stripWrappingQuotes(s: string): string {
+  const t = s.trim();
+  if (t.length >= 2) {
+    const first = t[0];
+    const last = t[t.length - 1];
+    if ((first === '"' || first === "'" || first === "`") && last === first) {
+      return t.slice(1, -1);
+    }
+  }
+  return t;
+}
+
+/** Split a command line into argv, honoring single/double quotes. */
+export function parseCommandArgv(input: string): string[] | null {
+  const argv: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  let hasToken = false;
+  for (const ch of input.trim()) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken || cur.length > 0) {
+        argv.push(cur);
+        cur = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    cur += ch;
+    hasToken = true;
+  }
+  if (quote) return null; // unterminated quote
+  if (hasToken || cur.length > 0) argv.push(cur);
+  return argv.length > 0 ? argv : null;
+}
+
+/** Shell metacharacters that project.run cannot express — reject. */
+const SHELL_META_RE = /&&|\|\||[;|><`$(){}]|\$\(|`/;
+
+function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
+  const m = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:create|write|make|add|save|generate|put)\s+` +
+        String.raw`(?:a\s+|an\s+|the\s+|new\s+)?(?:(?:file|text file|document|note|page)\b\s*)?` +
+        String.raw`(?:called|named|at|in|to)?\s*["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*` +
+        String.raw`(?:,?\s*(?:containing|with|that contains|that says|that has|saying|whose content is|with the content|with content|with the text|with text|:|\+)\s*(.+))?$`,
+      "is",
+    ),
+  );
+  if (!m) return null;
+  const path = m[1].trim();
+  let content = m[2] !== undefined ? stripWrappingQuotes(m[2]) : "";
+  // "containing the word hi" → the payload is "hi", not "the word hi".
+  content = content.replace(/^(?:the\s+)?(?:word|words|text|content|contents|phrase|message|line|lines|value|number|string)\s+/i, "");
+  content = content.replace(/[.\s]+$/, (s) => (/[.!?]$/.test(s) ? s.slice(0, -1) : s));
+  ctx.lastWritePath = path;
+  return {
+    kind: "tool",
+    toolId: "project.write_file",
+    args: { path, content },
+    label: `Writing file ${path}`,
+  };
+}
+
+function planReadFile(clause: string, ctx: PlanContext): DirectOp | null {
+  // Anaphora first: "print it", "show its contents", "cat the file".
+  if (
+    /^\s*(?:please\s+)?(?:can you\s+)?(?:read|show|display|print|cat|output|dump|view|open|tell me|give me|what(?:'s| is| are) in|whats in)\s+(?:me\s+)?(?:the\s+|its\s+|that\s+)?(?:contents?\s+(?:of|in|for)\s+)?(?:it|that|this|them|the file|that file|this file|its contents|the contents|the file'?s contents|the file contents)\s*[?.!]*\s*$/i.test(clause)
+  ) {
+    if (!ctx.lastWritePath) return null;
+    return {
+      kind: "tool",
+      toolId: "project.read_file",
+      args: { path: ctx.lastWritePath },
+      label: `Reading ${ctx.lastWritePath}`,
+    };
+  }
+  const m = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:read|show|display|print|cat|output|dump|view|open|tell me|give me|what(?:'s| is| are) in|whats in)\s+` +
+        String.raw`(?:me\s+)?(?:the\s+)?(?:contents?\s+(?:of|in|for)\s+|file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
+      "i",
+    ),
+  );
+  if (!m) return null;
+  return {
+    kind: "tool",
+    toolId: "project.read_file",
+    args: { path: m[1].trim() },
+    label: `Reading ${m[1].trim()}`,
+  };
+}
+
+function planListFiles(clause: string): DirectOp | null {
+  const m = clause.match(
+    /^\s*(?:please\s+)?(?:can you\s+)?(?:list|show|display)\s+(?:me\s+)?(?:the\s+|all\s+)?(?:files|file list|directories|dirs|contents|folders|files and folders|top.level (?:files|directories|dirs))\s*(?:in|of|inside|under|for|at)?\s*["'`]?([\w.@\/\\~ -]*)["'`]?\s*[?.!]*\s*$/i,
+  );
+  if (!m) return null;
+  const dir = (m[1] ?? "").trim();
+  return {
+    kind: "tool",
+    toolId: "project.list_files",
+    args: dir ? { path: dir } : {},
+    label: dir ? `Listing ${dir}` : "Listing project files",
+  };
+}
+
+function planGit(clause: string): DirectOp | null {
+  const c = clause.trim();
+  if (/\bgit\s+status\b|\b(?:repo|repository|project)\s+status\b|\bstatus\s+of\s+(?:the\s+)?(?:repo|repository|project|git)\b/i.test(c)) {
+    return { kind: "tool", toolId: "project.status", args: {}, label: "Git status" };
+  }
+  if (/\bgit\s+diff\b|\b(?:show|give|display)\s+(?:me\s+)?(?:the\s+)?diff\b|\bdiff\s+of\s+(?:the\s+)?(?:repo|changes|working tree)\b/i.test(c)) {
+    return { kind: "tool", toolId: "project.diff", args: { staged: false }, label: "Git diff" };
+  }
+  if (/\bgit\s+log\b|\brecent\s+commits\b|\bcommit\s+history\b/i.test(c)) {
+    return { kind: "tool", toolId: "project.log", args: {}, label: "Git log" };
+  }
+  if (/\bgit\s+branch\b|\bcurrent\s+branch\b/i.test(c)) {
+    return { kind: "tool", toolId: "project.branch", args: {}, label: "Git branch" };
+  }
+  return null;
+}
+
+function planScript(clause: string): DirectOp | null {
+  const c = clause.trim();
+  let toolId: string | null = null;
+  if (/\b(?:run|execute)\s+(?:the\s+|all\s+)?tests?\b|\brun\s+the\s+test\s+suite\b/i.test(c)) toolId = "project.test";
+  else if (/\btypecheck\b|\btype[- ]?check\b|\btsc\b/i.test(c) && /\b(?:run|execute|do|perform)?\s*$/i.test(c.replace(/type[- ]?check|\btsc\b/gi, ""))) toolId = "project.check";
+  else if (/\b(?:run|execute)\s+(?:the\s+)?build\b|\bbuild\s+the\s+project\b/i.test(c)) toolId = "project.build";
+  if (!toolId) return null;
+  return { kind: "tool", toolId, args: {}, label: toolId.replace("project.", "") };
+}
+
+function planRunCommand(clause: string): DirectOp | null {
+  const m = clause.match(/^\s*(?:please\s+)?(?:can you\s+)?(?:run|execute)\s+(?:the\s+)?(?:command\s+|cmd\s+|shell\s+command\s+)?(.+?)\s*[?.!]*\s*$/i);
+  if (!m) return null;
+  const raw = m[1].trim();
+  if (!raw) return null;
+  // "run a command that prints X" is not a literal command — leave it
+  // to the model path rather than inventing argv for "a command ...".
+  if (/^(?:a|an|the|some|this|that)\s+(?:command|cmd|script|program|thing|tool)\b/i.test(raw)) return null;
+  if (raw.includes(" that ")) return null;
+  if (SHELL_META_RE.test(raw)) return null;
+  const argv = parseCommandArgv(raw);
+  if (!argv || argv.length === 0) return null;
+  const command = argv[0];
+  // Bare interpreter/shell invocations stay on the model path — the
+  // gateway's risk policy decides, but we never construct them here.
+  if (/^(?:sh|bash|zsh|fish|cmd|powershell|pwsh|wsl|sudo|su)$/i.test(command)) return null;
+  return {
+    kind: "tool",
+    toolId: "project.run",
+    args: { command, args: argv.slice(1) },
+    label: `Running ${command}`,
+  };
+}
+
+function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
+  // "replace X with Y in file F" / "in file F replace X with Y" /
+  // "edit file F replacing X with Y"
+  let m = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:replace|edit|update|change)\s+` +
+        String.raw`["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s+(?:with|by)\s+` +
+        String.raw`["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s+in\s+(?:the\s+)?(?:file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
+      "is",
+    ),
+  );
+  if (!m) {
+    m = clause.match(
+      new RegExp(
+        String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:in|inside)\s+(?:the\s+)?(?:file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*,?\s*(?:replace|edit|change)\s+` +
+          String.raw`["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s+(?:with|by)\s+` +
+          String.raw`["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
+        "is",
+      ),
+    );
+    if (m) {
+      const [, path, find, replace] = m;
+      if (!find || !replace) return null;
+      return {
+        kind: "file_replace",
+        path: path.trim(),
+        find: stripWrappingQuotes(find),
+        replace: stripWrappingQuotes(replace),
+        label: `Editing ${path.trim()}`,
+      };
+    }
+    return null;
+  }
+  const [, find, replace, path] = m;
+  if (!find || !replace || !path) return null;
+  return {
+    kind: "file_replace",
+    path: path.trim(),
+    find: stripWrappingQuotes(find),
+    replace: stripWrappingQuotes(replace),
+    label: `Editing ${path.trim()}`,
+  };
+}
+
+function planReport(clause: string): DirectOp | null {
+  // Trailing report clauses ("tell me what it printed", "summarize what
+  // happened") carry no executable op — the direct executor's final
+  // report already contains every tool's actual output. Mapping them to
+  // a no-op keeps multi-step plans complete without inventing work.
+  // Only clauses that explicitly reference the work just performed —
+  // "explain the architecture" needs the model, "tell me what it
+  // printed" is satisfied by the executor's real-output report.
+  if (
+    /\b(?:what\s+(?:it|they|the\s+command|the\s+output|was|were)|what\s+happened|the\s+(?:output|result|results)|it\s+printed|what\s+was\s+printed|summari[sz]e\s+(?:what|the\s+result|the\s+output|the\s+changes)|report\s+(?:the\s+)?(?:results?|output|what)|tell\s+me\s+what)\b/i.test(clause)
+  ) {
+    return { kind: "report", label: "Reporting results" };
+  }
+  return null;
+}
+
+function planSingleOp(clause: string, ctx: PlanContext): DirectOp | null {
+  return (
+    planWriteFile(clause, ctx) ??
+    planFileReplace(clause, ctx) ??
+    planReadFile(clause, ctx) ??
+    planListFiles(clause) ??
+    planGit(clause) ??
+    planScript(clause) ??
+    planRunCommand(clause) ??
+    planReport(clause)
+  );
+}
+
+/**
+ * Plan a whole request as deterministic ops. Returns null unless EVERY
+ * clause of the (possibly decomposed) request maps to a concrete op.
+ */
+export function planDirectOps(prompt: string): DirectOp[] | null {
+  const trimmed = prompt.trim();
+  if (!trimmed || trimmed.length > 2000) return null;
+  const clauses = decomposeSequentialRequest(trimmed) ?? [trimmed];
+  if (clauses.length > 4) return null;
+  const ctx: PlanContext = { lastWritePath: null };
+  const ops: DirectOp[] = [];
+  for (const clause of clauses) {
+    const op = planSingleOp(clause, ctx);
+    if (!op) return null;
+    ops.push(op);
+  }
+  // A plan with no executable op is not a plan — "explain this code"
+  // must never become a report-only no-op that claims completion.
+  if (!ops.some((o) => o.kind !== "report")) return null;
+  return ops.length > 0 ? ops : null;
+}

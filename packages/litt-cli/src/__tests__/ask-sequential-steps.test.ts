@@ -96,20 +96,22 @@ afterEach(() => {
 describe("litt ask — sequential decomposition", () => {
   it("runs each clause of a compound request as its own gated step", async () => {
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
+    // "analyze the findings" is not a direct-op — the request falls through
+    // to the model-sequential path, which is what this suite covers.
     const code = await askCommand(
-      ["--yes", "create a file called a.txt then run cat a.txt then tell me what it printed"],
+      ["--yes", "create a file called a.txt then analyze the findings then tell me what it printed"],
       session,
     );
     expect(code).toBe(0);
     expect(runAgentLoop).toHaveBeenCalledTimes(3);
     expect(seenPrompts[0]).toBe("create a file called a.txt");
-    expect(seenPrompts[1]).toMatch(/^run cat a\.txt/);
+    expect(seenPrompts[1]).toMatch(/^analyze the findings/);
     expect(seenPrompts[2]).toMatch(/^tell me what it printed/);
   });
 
   it("injects prior-step tool evidence into later step prompts", async () => {
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
-    await askCommand(["--yes", "create a.txt then run cat a.txt"], session);
+    await askCommand(["--yes", "create a.txt then analyze the findings"], session);
     expect(seenPrompts[1]).toContain("Completed earlier steps:");
     expect(seenPrompts[1]).toContain("project.write_file");
     expect(seenPrompts[1]).toContain("Wrote 2 bytes");
@@ -117,9 +119,9 @@ describe("litt ask — sequential decomposition", () => {
 
   it("keeps the single-loop path for non-compound prompts", async () => {
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
-    await askCommand(["--yes", "list the top-level directories"], session);
+    await askCommand(["--yes", "explain how the build pipeline works"], session);
     expect(runAgentLoop).toHaveBeenCalledTimes(1);
-    expect(seenPrompts[0]).toBe("list the top-level directories");
+    expect(seenPrompts[0]).toBe("explain how the build pipeline works");
   });
 
   it("stops at the first unverified step and reports progress honestly", async () => {
@@ -134,7 +136,7 @@ describe("litt ask — sequential decomposition", () => {
       }));
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
     const code = await askCommand(
-      ["--yes", "create a.txt then run cat a.txt then tell me what it printed"],
+      ["--yes", "create a.txt then analyze the findings then tell me what it printed"],
       session,
     );
     expect(code).not.toBe(0);

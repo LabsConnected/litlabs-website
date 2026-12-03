@@ -190,7 +190,10 @@ describe("exec-mode tool surface", () => {
   });
 
   it("AGENT keeps the full tool surface and no directAnswer", async () => {
-    expect(await askCommand(["--agent", "Inspect", "the", "project", "status"], session)).toBe(0);
+    // "project structure" stays on the model path — "project status"
+    // is now a deterministic git-status direct op and never reaches
+    // runAgentLoop.
+    expect(await askCommand(["--agent", "Inspect", "the", "project", "structure"], session)).toBe(0);
     const options = vi.mocked(runAgentLoop).mock.calls.at(-1)?.[1];
     expect(options?.tools.list().length).toBeGreaterThan(0);
     expect(options?.tools.get("project.inspect_package")).toBeTruthy();
