@@ -1336,6 +1336,51 @@ export function detectMutationRequest(prompt: string): boolean {
     || MUTATION_REQUEST_RES.some((re) => hasUnnegatedMatch(prompt, re));
 }
 
+// ─── Execution-request detection ───────────────────────────────────
+// "run a command that prints it", "execute the tests", "run the build"
+// are requests for REAL execution, not narration. Observed live: a
+// model wrote the file then claimed "this was printed to the terminal"
+// without ever dispatching an exec tool — the mutation gate passed on
+// the write and the skipped run step was reported COMPLETE.
+//
+// Conservative on purpose: the verb must be an imperative run/execute
+// directly governing a command-ish noun, and advisory/interrogative
+// framings ("how do I run", "recommend running", "should I run") are
+// excluded — those ask ABOUT execution, they do not request it.
+const EXEC_REQUEST_RE =
+  /\b(?:run|execute|exec)\s+(?:the\s+|a\s+|an\s+|this\s+|that\s+|my\s+|our\s+|your\s+|all\s+|every\s+)?(?:[\w@./-]+\s+){0,3}(?:commands?|scripts?|tests?|builds?|suite|pipelines?|terminal|shell)\b/i;
+const EXEC_ADVISORY_RES: readonly RegExp[] = [
+  /^\s*(?:how|what|why|when|where|which|who)\b/i,
+  /\b(?:recommend(?:s|ed|ing|ation)?|suggest(?:s|ed|ing|ion)?|advise[sd]?|whether\s+to|should\s+(?:i|we|you|they|he|she|it|one)|best\s+(?:way|practice|approach|method)|pros\s+and\s+cons|explain\s+how|tell\s+me\s+how)\b/i,
+];
+
+/** Did the prompt ask for a command/test/build to actually execute? */
+export function detectExecRequest(prompt: string): boolean {
+  return hasUnnegatedMatch(prompt, EXEC_REQUEST_RE)
+    && !EXEC_ADVISORY_RES.some((re) => re.test(prompt));
+}
+
+/**
+ * Tool ids that can genuinely execute a command. Matched on the last
+ * path segment so namespaced variants (e.g. "project.run") qualify.
+ */
+const EXEC_TOOL_ID_RE = /(?:^|\.)(?:run|exec|execute|shell|command|test|tests|build|check)$/i;
+
+/**
+ * Execution evidence = an exec-capable tool actually RAN a command —
+ * proven by a numeric exitCode in the result data. A nonzero exit is
+ * still evidence (the command ran and legitimately failed); a
+ * validation rejection or missing tool produces no exitCode and does
+ * NOT count.
+ */
+function hasExecEvidence(toolCalls: AgentToolCallRecord[]): boolean {
+  return toolCalls.some((tc) => {
+    if (!EXEC_TOOL_ID_RE.test(tc.toolId)) return false;
+    const data = tc.result.data as Record<string, unknown> | undefined;
+    return typeof data?.exitCode === "number";
+  });
+}
+
 // ─── Mission Planning ──────────────────────────────────────────────
 
 // ─── Agent Loop ────────────────────────────────────────────────────
@@ -1985,6 +2030,7 @@ export async function runAgentLoop(
   // ran matters, which mutationSucceeded/mutationFailed already track).
   const creationRequested = !options.directAnswer && detectCreationRequest(prompt);
   const mutationRequested = !options.directAnswer && detectMutationRequest(prompt);
+  const execRequested = !options.directAnswer && detectExecRequest(prompt);
   let mutationSucceeded = false;
   let mutationFailed = false;
 
@@ -2550,6 +2596,42 @@ export async function runAgentLoop(
             `shell and cannot do this via redirection), or project.run for other edits, ` +
             `then verify with project.read_file or project.diff. ` +
             `If the edit cannot be made, state plainly that it failed.`,
+        });
+        continue;
+      }
+
+      // ─── Execution completion requirement ─────────────────────────
+      // Same class of fake-complete as the mutation gate, one level
+      // down: the prompt asked for a command/test/build to actually
+      // RUN, the model narrated the result instead of dispatching an
+      // exec tool, and every other gate passed. Require real execution
+      // evidence (a numeric exitCode from an exec-capable tool) before
+      // accepting "done". A command that ran and exited nonzero still
+      // counts — reporting that failure is a legitimate completion.
+      if (execRequested && !hasExecEvidence(toolCalls)) {
+        if (round >= maxRounds - 1) {
+          return {
+            content:
+              `The requested command/test/build was never actually executed — no ` +
+              `execution tool produced a result (no exit code was observed). The task ` +
+              `was NOT completed. No success is being claimed.\n\n${cleanContent}`,
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "failed",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+        messages.push({ role: "assistant", content: modelContent });
+        messages.push({
+          role: "user",
+          content:
+            `You were asked to run/execute something, but no execution tool produced ` +
+            `a real result — describing or assuming the output is not execution. ` +
+            `Actually run it now via project.run (command + args array), project.test, ` +
+            `project.build, or project.check, then report the real exit code and output. ` +
+            `If it cannot be run, state plainly that execution failed.`,
         });
         continue;
       }
