@@ -34,6 +34,7 @@ import {
   type StudioSelectionPayload,
 } from "../context/StudioContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
+import { notifyAssetsChanged } from "./useAssetsRefresh";
 import {
   isOptimisticConversationId,
   OPTIMISTIC_CONVERSATION_ID_PREFIX,
@@ -1963,6 +1964,22 @@ export function useCanonicalConversation({
           const turnKind = typeof donePayload.turnKind === "string"
             ? (donePayload.turnKind as TurnKind)
             : undefined;
+
+          // D-D (2026-12-04 staging defect brief): every OTHER asset-creation
+          // flow (ImageTool, VideoTool, MusicTool, upload) calls
+          // notifyAssetsChanged() after it creates something; chat-driven
+          // generation never did, because it runs server-side inside the
+          // agent loop with no client-side creation call to hang this off
+          // of. The server already named this turn "media" (quality-loop
+          // taskScope, see messages route) by the time we reach a non-
+          // failed, non-cancelled done event, so this is the one client-
+          // side signal that reliably fires exactly when a chat turn
+          // produced a media asset — the Media panel (stay-alive, so a
+          // revisit alone never refetches) now picks it up without a
+          // manual reload.
+          if (turnKind === "media") {
+            notifyAssetsChanged();
+          }
 
           if (pendingApprovalState) {
             return { accepted: true, persisted: true, reply: assistantMsg.content, pendingApproval: pendingApprovalState, turnKind };
