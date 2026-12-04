@@ -491,7 +491,7 @@ export function Composer({
           <input
             ref={fileInputRef}
             type="file"
-            accept={kind === "image" ? "image/jpeg,image/png,image/webp,image/gif" : "video/mp4,video/webm,video/quicktime"}
+            accept={kind === "image" ? "image/jpeg,image/png,image/webp,image/gif,image/avif,image/heic,image/heif,.heic,.heif" : "video/mp4,video/webm,video/quicktime,video/3gpp,.3gp,.3g2"}
             multiple
             className="hidden"
             onChange={(e) => {
