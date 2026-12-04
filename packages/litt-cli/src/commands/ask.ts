@@ -29,6 +29,7 @@ import {
   type ToolResult,
 } from "@litt/agent-core";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
+import { isConversationalPrompt, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
 import { planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
@@ -43,6 +44,7 @@ import {
   resolveLocalModel,
   estimateAskContextTokens,
   selectContextFitModel,
+  preferredFastLocalModel,
 } from "../lib/local-model-resolution.js";
 import {
   modelDefaultDisplayLabel,
@@ -90,54 +92,10 @@ export function isExactAnswerPrompt(question: string): boolean {
   return !!match && !PROJECT_EVIDENCE_RE.test(match[1]);
 }
 
-/**
- * Greetings and small talk need no repository evidence and no tools —
- * a 1–2B local model will otherwise imitate the tool-call protocol and
- * burn the whole ask budget on project.log/project.branch calls.
- */
-const GREETING_RE =
-  /^\s*(?:hi|hello|hey|yo|hiya|howdy|greetings|good\s+(?:morning|afternoon|evening|day|night)|what'?s up|how are you(?: doing)?|how'?s it going|how do you do|nice to meet you|sup|yo\b)/i;
-
-/**
- * Imperative/direct-response openers: the user wants text produced, not
- * the workspace inspected. The remainder is still screened against
- * PROJECT_EVIDENCE_RE so "explain the build error" keeps tools.
- */
-const DIRECT_IMPERATIVE_RE =
-  /^\s*(?:say|tell me|respond|reply|answer|repeat|echo|write|compose|translate|paraphrase|rephrase|count|spell|define|describe|explain|give me|list|name|convert|calculate|compute|solve|prove|what is|what are|who is|who was|who are|when did|where is|why is|how many|how much)\b/i;
-
-/**
- * Broader evidence screen for the conversational fast path. The shared
- * PROJECT_EVIDENCE_RE uses strict \b boundaries and misses plurals
- * ("files", "tests"); a stem match keeps "list files" / "how many
- * tests" on the tool-enabled path. Slightly over-inclusive is safe —
- * it only keeps tools enabled.
- */
-const CONVERSATIONAL_EVIDENCE_RE =
-  /\b\w*(?:project|repo|file|path|git|build|test|check|code|command|tool|read|writ|edit|search|status|diff|log|package|commit|branch|merge|deploy|install|debug|error|fix|refactor|function|class|import|export|endpoint|database|query|schema|config|auth|login|workflow|script|terminal|shell|process|service|server|frontend|backend|lint|typecheck|compile|bug|crash|issue|ticket|pull request|docker|ssh|http)s?\w*/i;
-
-/**
- * True for prompts answerable from the model alone: literal echo asks,
- * greetings, and direct imperatives with no project/file/code reference.
- * Tools stay enabled for anything that could need repository evidence.
- */
-export function isConversationalPrompt(question: string): boolean {
-  const q = question.trim();
-  if (!q) return false;
-  // A greeting only qualifies when the WHOLE prompt is small talk —
-  // "hello, what's the git status?" still needs tools.
-  const masked = q.replace(/javascript|typescript/gi, " ");
-  if (GREETING_RE.test(q) && q.length <= 60 && !CONVERSATIONAL_EVIDENCE_RE.test(masked)) {
-    return true;
-  }
-  const imperative = DIRECT_IMPERATIVE_RE.exec(q);
-  if (!imperative) return false;
-  // Language names contain workspace stems ("java**script**", "type**script**")
-  // but are conversational topics, not repository evidence.
-  const rest = q.slice(imperative[0].length)
-    .replace(/javascript|typescript/gi, " ");
-  return !CONVERSATIONAL_EVIDENCE_RE.test(rest);
-}
+// Conversational classification lives in lib/conversational.ts, shared
+// with the TUI controller. Re-exported so existing tests/consumers keep
+// their import path.
+export { isConversationalPrompt };
 
 /**
  * Identity questions ("who are you", "which model serves this request")
@@ -336,14 +294,8 @@ export function modelEnvForMode(mode: AskExecMode): string {
   return `LITT_MODEL_${mode.toUpperCase()}`;
 }
 
-// Date context is built per-call, not at module load — a long-lived
-// process (embedded ask, tests) must never serve a stale calendar.
-const CHAT_SYSTEM_PROMPT = () => `${buildDateContext()}
-
-You are LiTT in CHAT mode. Answer the user's message directly and concisely.
-No tools are available and none are needed: never inspect the project, never emit tool calls, and never claim to run commands or read files. Just answer the question or respond to the message. The date/time above is authoritative — resolve "today", "tomorrow", and weekday names against it, never against memory.
-If asked who you are, who made you, or what model/company serves this request, answer as LiTT (LiTTree Lab Studios) and name the serving provider/model — never claim a different assistant identity or developer.`;
-
+// Date context is built per-call inside chatSystemPrompt()/CODE prompt —
+// a long-lived process must never serve a stale calendar.
 const CODE_SYSTEM_PROMPT = () => `${buildDateContext()}
 
 You are LiTT in CODE mode. The user wants code produced directly in this reply.
@@ -627,6 +579,46 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     }
   }
 
+  // ─── Deterministic greeting — bare small talk, ZERO model call ────
+  // "hello" on a cold 3 GB-GPU local model measured ~33s (model load +
+  // full tool-schema prompt eval). A bare greeting needs neither —
+  // answer it directly, same contract as the TUI local fast lane.
+  // Exact-match only: "hello, fix the build" falls through untouched.
+  const greetingReply = matchGreeting(question);
+  if (greetingReply) {
+    if (askSession) {
+      askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+      askSession.messages.push({
+        role: "assistant",
+        content: greetingReply,
+        ts: Date.now(),
+        termination: "complete",
+      });
+      if (askSession.messages.length > 400) {
+        askSession.messages = askSession.messages.slice(-400);
+      }
+      try {
+        if (parsed.newSession) saveSession(askSession);
+        else saveSessionTurn(askSession);
+      } catch { /* session save must not fail the ask */ }
+    }
+    if (output.structured) {
+      return output.finish(0, "complete", {
+        content: greetingReply,
+        rounds: 0,
+        durationMs: 0,
+        usage: { total_tokens: 0 },
+        provider: "local",
+        model: "local",
+        toolCalls: [],
+        filesChanged: [],
+      });
+    }
+    console.log(`${c.dim}Local greeting — no model call${c.reset}`);
+    console.log(greetingReply);
+    return 0;
+  }
+
   let inFlightModel: { cancel?: () => void } | null = null;
   const abort = new AbortController();
   let interrupted = false;
@@ -721,6 +713,20 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       // model that provably fits instead of hitting an HTTP 400 mid-run.
       // The reroute is always announced (warn + stats) — never silent.
       let effectiveRequested = requestedLocalModel;
+      // Casual chat turns on the never-chosen built-in default serve
+      // from the smallest installed fast build — the 3.5 GB builder
+      // cannot fully fit a 3 GB GPU and cold load + tool-schema eval
+      // measured ~33s. Any explicit selection (env/prefs/account/
+      // per-mode override) is honoured untouched; agent/code lanes
+      // keep the resolved model.
+      if (
+        execMode === "chat" &&
+        resolvedDefault.source === "built-in" &&
+        !modeModelOverride &&
+        !process.env.LITT_MODEL
+      ) {
+        effectiveRequested = preferredFastLocalModel(lane) ?? effectiveRequested;
+      }
       const first = resolveLocalModel(lane, effectiveRequested, modelInfo);
       if (first.ok) {
         servedContextWindow = first.resolution.contextWindow ?? null;
@@ -821,7 +827,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         ? Number(process.env.LITT_ASK_TIMEOUT_MS)
         : 120000, // 2 min default — override with LITT_ASK_TIMEOUT_MS for slow local models
       systemPrompt: execMode === "chat"
-        ? CHAT_SYSTEM_PROMPT()
+        ? chatSystemPrompt()
         : execMode === "code"
           ? CODE_SYSTEM_PROMPT()
           : undefined,

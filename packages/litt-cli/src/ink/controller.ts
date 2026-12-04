@@ -27,6 +27,7 @@ import { join, basename } from "node:path";
 import {
   runAgentLoop,
   planMission,
+  ToolRegistry,
   normalizeSemanticPlan,
   resolveStepForTool,
   attachToolToStep,
@@ -68,6 +69,7 @@ import {
   type RoutingClass,
 } from "../lib/latency-routing.js";
 import { matchLocalFastPath } from "../lib/local-fast-lane.js";
+import { isConversationalPrompt, chatSystemPrompt } from "../lib/conversational.js";
 import {
   matchMachineLane,
   classifyMachineCommand,
@@ -83,6 +85,7 @@ import {
   resolveRequestedLocalModel,
   resolveMissionLocalModelRequest,
   resolveModelArg,
+  preferredFastLocalModel,
   remoteSelectionOf,
   type LocalRoutePolicy,
 } from "../lib/local-model-resolution.js";
@@ -128,6 +131,14 @@ import {
 import { saveSession, summarize, markInterrupted, consumeUnlockedWrite, newSessionId, type SessionSnapshot } from "../lib/session-store.js";
 import { sessionPersistenceFailure } from "./session-persistence-status.js";
 import type { WorkspaceEntry } from "../lib/workspace-store.js";
+
+/**
+ * Zero-tool registry for conversational CHAT turns — the runtime
+ * enforcement behind "no tools are available" (same contract as
+ * `litt ask` chat/code lanes). Shared instance: registries are
+ * immutable in practice for this use.
+ */
+const EMPTY_CHAT_TOOL_REGISTRY = new ToolRegistry({}, { includeDefaults: false });
 
 /**
  * Resolve the ModelProvider for a routed model, honoring executionTarget.
@@ -230,6 +241,21 @@ function routeForTarget(
       throw new Error(
         "LOCAL execution requires the local model daemon, but its status was not probed for this request.",
       );
+    }
+    // Casual turns (CHAT_FAST / READ_FAST synthesis) on the built-in
+    // default model route to the smallest installed fast build — the
+    // 3.5 GB builder cannot fully fit a 3 GB GPU and a cold load plus
+    // tool-schema eval measured ~33s for a bare greeting. Any explicit
+    // operator choice (prefs/account/env pin, /model, per-call override)
+    // is honoured untouched; mission/deep turns never reach this branch
+    // with profileHint "fast".
+    if (
+      !requestedOverride &&
+      profileHint === "fast" &&
+      store.state.modelDefaultSource === "built-in"
+    ) {
+      const fastTag = preferredFastLocalModel(lane);
+      if (fastTag) return modelRuntime.routeLocal(lane, fastTag);
     }
     return modelRuntime.routeLocal(
       lane,
@@ -3166,12 +3192,24 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           const chatAbort = beginAbort();
           chatModelId = routed.id;
           chatStartMs = Date.now();
+          // Conversational turns (greetings-adjacent questions, direct
+          // answers, translations — anything isConversationalPrompt
+          // accepts) run LEAN: zero tool schemas in the prompt, the
+          // short chat system prompt, directAnswer semantics. On a
+          // partially-CPU-offloaded local model the full tool surface
+          // plus default system prompt is the dominant prompt-eval cost;
+          // stripping it is what takes a casual question from tens of
+          // seconds to ~1-3s. Anything that could need repository
+          // evidence keeps the full registry + gates untouched.
+          const conversationalChat = isConversationalPrompt(modelInput);
           const result = await runAgentLoop(modelInput, {
-            model, tools, shell: session.getShell(),
+            model, tools: conversationalChat ? EMPTY_CHAT_TOOL_REGISTRY : tools, shell: session.getShell(),
             gateway,
             cwd: projectRoot, userId: "cli-user",
             mode: session.getMode(), maxRounds: 4,
             abortSignal: chatAbort,
+            directAnswer: conversationalChat,
+            systemPrompt: conversationalChat ? chatSystemPrompt() : undefined,
             // Whole-loop deadline — same bound the MISSION lane gets.
             // Without it a stalled stream/tool between rounds could
             // leave the cockpit RUNNING indefinitely (the adapter's

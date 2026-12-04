@@ -1,0 +1,118 @@
+/**
+ * Conversational fast-path helpers — shared by `litt ask` and the TUI
+ * controller so both surfaces classify "answerable from the model alone"
+ * prompts identically.
+ *
+ * Three deterministic tiers live here:
+ *   - matchGreeting(): pure small talk answered with ZERO model call.
+ *   - isConversationalPrompt(): prompts a model can answer directly —
+ *     used to strip tool schemas/system prompt down to a lean chat turn.
+ *   - chatSystemPrompt(): the lean system prompt for those turns.
+ */
+
+import { buildDateContext } from "@litt/agent-core";
+
+/**
+ * Greetings and small talk need no repository evidence and no tools —
+ * a 1–2B local model will otherwise imitate the tool-call protocol and
+ * burn the whole ask budget on project.log/project.branch calls.
+ */
+const GREETING_RE =
+  /^\s*(?:hi|hello|hey|yo|hiya|howdy|greetings|good\s+(?:morning|afternoon|evening|day|night)|what'?s up|how are you(?: doing)?|how'?s it going|how do you do|nice to meet you|sup|yo\b)/i;
+
+/**
+ * Imperative/direct-response openers: the user wants text produced, not
+ * the workspace inspected. The remainder is still screened against
+ * CONVERSATIONAL_EVIDENCE_RE so "explain the build error" keeps tools.
+ */
+const DIRECT_IMPERATIVE_RE =
+  /^\s*(?:say|tell me|respond|reply|answer|repeat|echo|write|compose|translate|paraphrase|rephrase|count|spell|define|describe|explain|give me|list|name|convert|calculate|compute|solve|prove|what is|what are|who is|who was|who are|when did|where is|why is|how many|how much)\b/i;
+
+/**
+ * Broader evidence screen for the conversational fast path. The shared
+ * PROJECT_EVIDENCE_RE uses strict \b boundaries and misses plurals
+ * ("files", "tests"); a stem match keeps "list files" / "how many
+ * tests" on the tool-enabled path. Slightly over-inclusive is safe —
+ * it only keeps tools enabled.
+ */
+export const CONVERSATIONAL_EVIDENCE_RE =
+  /\b\w*(?:project|repo|file|path|git|build|test|check|code|command|tool|read|writ|edit|search|status|diff|log|package|commit|branch|merge|deploy|install|debug|error|fix|refactor|function|class|import|export|endpoint|database|query|schema|config|auth|login|workflow|script|terminal|shell|process|service|server|frontend|backend|lint|typecheck|compile|bug|crash|issue|ticket|pull request|docker|ssh|http)s?\w*/i;
+
+/**
+ * True for prompts answerable from the model alone: literal echo asks,
+ * greetings, and direct imperatives with no project/file/code reference.
+ * Tools stay enabled for anything that could need repository evidence.
+ */
+export function isConversationalPrompt(question: string): boolean {
+  const q = question.trim();
+  if (!q) return false;
+  // A greeting only qualifies when the WHOLE prompt is small talk —
+  // "hello, what's the git status?" still needs tools.
+  const masked = q.replace(/javascript|typescript/gi, " ");
+  if (GREETING_RE.test(q) && q.length <= 60 && !CONVERSATIONAL_EVIDENCE_RE.test(masked)) {
+    return true;
+  }
+  const imperative = DIRECT_IMPERATIVE_RE.exec(q);
+  if (!imperative) return false;
+  // Language names contain workspace stems ("java**script**", "type**script**")
+  // but are conversational topics, not repository evidence.
+  const rest = q.slice(imperative[0].length)
+    .replace(/javascript|typescript/gi, " ");
+  return !CONVERSATIONAL_EVIDENCE_RE.test(rest);
+}
+
+// ─── Deterministic greeting ─────────────────────────────────────────
+//
+// A pure greeting is the single most common first message and the worst
+// case for a cold local model: measured ~33s on a GTX 1050 (3.5 GB
+// builder model, partial CPU offload, cold load + full tool-schema
+// prompt eval). These inputs are answered with a fixed reply and ZERO
+// model call — same contract as the local fast lane.
+//
+// Exact-match only after normalization: anything beyond a bare greeting
+// ("hello, fix the build") falls through to the normal path.
+
+const GREETING_EXACT = new Set([
+  "hi", "hello", "hey", "yo", "hiya", "howdy", "greetings", "sup",
+  "hello there", "hi there", "hey there", "yo there",
+  "good morning", "good afternoon", "good evening", "good day", "good night",
+  "what's up", "whats up", "sup dog",
+  "how are you", "how are you doing", "how's it going", "hows it going",
+  "how do you do", "nice to meet you",
+  "hello litt", "hi litt", "hey litt", "hello lita",
+]);
+
+const GREETING_REPLY =
+  "Hey — I'm LiTT. What are we working on?";
+
+/**
+ * Return the deterministic greeting reply when `input` is EXACTLY a
+ * bare greeting (optionally addressing LiTT), else null. Never matches
+ * a greeting bundled with a request — those need the model path.
+ */
+export function matchGreeting(input: string): string | null {
+  const n = input
+    .trim()
+    .toLowerCase()
+    .replace(/[.!?]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!n || n.length > 60) return null;
+  if (GREETING_EXACT.has(n)) return GREETING_REPLY;
+  // Allow one trailing punctuation-stripped variant with a comma:
+  // "hello," normalizes above already; "hi, there" → try comma→space.
+  const relaxed = n.replace(/,/g, " ").replace(/\s+/g, " ").trim();
+  if (relaxed !== n && GREETING_EXACT.has(relaxed)) return GREETING_REPLY;
+  return null;
+}
+
+// ─── Lean chat system prompt ────────────────────────────────────────
+// Date context is built per-call, not at module load — a long-lived
+// process must never serve a stale calendar.
+export function chatSystemPrompt(): string {
+  return `${buildDateContext()}
+
+You are LiTT in CHAT mode. Answer the user's message directly and concisely.
+No tools are available and none are needed: never inspect the project, never emit tool calls, and never claim to run commands or read files. Just answer the question or respond to the message. The date/time above is authoritative — resolve "today", "tomorrow", and weekday names against it, never against memory.
+If asked who you are, who made you, or what model/company serves this request, answer as LiTT (LiTTree Lab Studios) and name the serving provider/model — never claim a different assistant identity or developer.`;
+}

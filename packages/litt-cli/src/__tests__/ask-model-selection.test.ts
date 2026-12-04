@@ -91,14 +91,19 @@ afterEach(() => {
 });
 
 describe("litt ask explicit model selection", () => {
-  it("uses the shared litt-builder:8k default when no explicit or cached selection exists", async () => {
+  it("keeps litt-builder:8k as the built-in default while casual chat serves the fast build", async () => {
     const stateHome = mkdtempSync(join(tmpdir(), "litt-ask-default-"));
     vi.stubEnv("LITT_STATE_HOME", stateHome);
     vi.stubEnv("LITT_MODEL", "");
     try {
       expect(await askCommand(["Say OK"], session)).toBe(0);
       const chat = fetchMock.mock.calls.find(([url]) => url.endsWith("/v1/chat/completions"));
-      expect(JSON.parse(chat![1]!.body as string).model).toBe("litt-builder:8k");
+      // The mocked lane installs litt-fast:2k — a casual chat turn on the
+      // never-chosen built-in default serves the fast build, not the
+      // 3.5 GB builder that only partially fits a 3 GB GPU.
+      expect(JSON.parse(chat![1]!.body as string).model).toBe("litt-fast:2k");
+      // The configured default display is unchanged — builder stays the
+      // resolved default for work that needs it.
       expect(console.log).toHaveBeenCalledWith(expect.stringContaining("Default: litt-builder:8k (built-in)"));
     } finally {
       rmSync(stateHome, { recursive: true, force: true });
