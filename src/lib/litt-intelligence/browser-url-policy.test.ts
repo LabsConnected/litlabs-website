@@ -96,6 +96,64 @@ describe("checkBrowserUrlPolicy", () => {
     expect(checkBrowserUrlPolicy("https://example.com/").allowed).toBe(true);
   });
 
+  it("allows the canonical brand domains and their subdomains", () => {
+    // The typosquat patterns' character classes ([o0], [l1], …) match the
+    // brands' real spellings, so the canonical domains must be exempt —
+    // otherwise the policy blocks the real sites.
+    for (const url of [
+      "https://google.com/",
+      "https://www.google.com/",
+      "https://mail.google.com/",
+      "https://accounts.google.com/",
+      "https://microsoft.com/",
+      "https://www.microsoft.com/",
+      "https://amazon.com/",
+      "https://www.amazon.com/",
+      "https://facebook.com/",
+      "https://www.facebook.com/",
+      "https://netflix.com/",
+      "https://www.netflix.com/",
+      "https://paypal.com/",
+      "https://www.paypal.com/",
+    ]) {
+      const r = checkBrowserUrlPolicy(url);
+      expect(r.allowed, url).toBe(true);
+    }
+  });
+
+  it("regression: https://google.com is allowed (brand false positive)", () => {
+    // Larry hit this live: the Studio browser blocked google.com with
+    // "blocked by phishing policy (typosquat of a tech brand)" because
+    // /g[o0]{2}gle/ matches the real spelling.
+    const r = checkBrowserUrlPolicy("https://google.com/");
+    expect(r.allowed).toBe(true);
+    expect(r.host).toBe("google.com");
+  });
+
+  it("still blocks typosquats and lookalikes of the canonical brands", () => {
+    for (const url of [
+      "https://g00gle.com/",
+      "https://googel.com/",
+      "https://google-login.com/",
+      "https://google.com.evil.com/",
+      "https://paypa1.com/",
+      "https://micorsoft.com/",
+      "https://amaz0n.com/",
+      "https://faceb00k.com/",
+      "https://netf1ix.com/",
+    ]) {
+      const r = checkBrowserUrlPolicy(url);
+      expect(r.allowed, url).toBe(false);
+      expect(r.reason, url).toMatch(/phishing/i);
+    }
+  });
+
+  it("labels blocked brand lookalikes as typosquats", () => {
+    const r = checkBrowserUrlPolicy("https://g00gle.com/");
+    expect(r.allowed).toBe(false);
+    expect(r.reason).toMatch(/typosquat of a tech brand/i);
+  });
+
   it("rejects garbage input", () => {
     const r = checkBrowserUrlPolicy("not a url!!!");
     expect(r.allowed).toBe(false);

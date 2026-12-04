@@ -24,16 +24,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const realFns = vi.hoisted(() => ({
   writeFileSync: undefined as unknown as typeof import("node:fs").writeFileSync,
+  renameSync: undefined as unknown as typeof import("node:fs").renameSync,
 }));
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   realFns.writeFileSync = actual.writeFileSync;
-  return { ...actual, writeFileSync: vi.fn(actual.writeFileSync) };
+  realFns.renameSync = actual.renameSync;
+  return { ...actual, writeFileSync: vi.fn(actual.writeFileSync), renameSync: vi.fn(actual.renameSync) };
 });
 
-import { writeFileSync } from "node:fs";
+import { writeFileSync, renameSync } from "node:fs";
 import { saveSession, listSessions } from "../lib/session-store.js";
+
+function eperm(message = "EPERM: operation not permitted, rename"): NodeJS.ErrnoException {
+  const err = new Error(message) as NodeJS.ErrnoException;
+  err.code = "EPERM";
+  return err;
+}
 
 const base = {
   project: "litt-cli",
@@ -91,6 +99,66 @@ describe("session-store — interrupted write (defect 2)", () => {
     // truncated/corrupt JSON that readAllSessions() would then discard.
     const survivors = listSessions();
     expect(survivors.some((s) => s.id === first.id)).toBe(true);
+  });
+});
+
+describe("session-store — Windows rename-denial retry (defect: no bounded retry for transient rename denial)", () => {
+  let tempDir: string;
+  let tempFile: string;
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), "litt-sessions-rename-retry-"));
+    tempFile = join(tempDir, "sessions.json");
+    process.env.LITT_SESSIONS_FILE = tempFile;
+    vi.mocked(renameSync).mockClear();
+    vi.mocked(renameSync).mockImplementation((oldPath, newPath) => realFns.renameSync(oldPath, newPath));
+  });
+
+  afterEach(() => {
+    delete process.env.LITT_SESSIONS_FILE;
+    // Restore the real passthrough rather than mockReset(), which would
+    // strip the vi.mock factory's default implementation for every test
+    // in this file that runs after this describe block.
+    vi.mocked(renameSync).mockImplementation((oldPath, newPath) => realFns.renameSync(oldPath, newPath));
+    try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  });
+
+  it("retries a transient Windows rename denial and persists the session", () => {
+    let calls = 0;
+    vi.mocked(renameSync).mockImplementation((oldPath, newPath) => {
+      calls += 1;
+      if (calls === 1) throw eperm();
+      return realFns.renameSync(oldPath, newPath);
+    });
+
+    const saved = saveSession({ ...base, messages: messages(1) });
+
+    expect(saved.id).toBeTruthy();
+    expect(listSessions().some((s) => s.id === saved.id)).toBe(true);
+    expect(renameSync).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports the exact sessions path and preservation outcome after bounded rename denial", () => {
+    const first = saveSession({ ...base, messages: messages(1) });
+    vi.mocked(renameSync).mockImplementation(() => { throw eperm(); });
+
+    let caught: unknown;
+    try {
+      saveSession({ ...base, summary: "a second conversation", messages: messages(1) });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain(tempFile);
+    expect(message).toContain("EPERM");
+    expect(message).toContain("current turn was not saved; previously saved sessions were preserved");
+
+    // The failed rename never replaced the target — the prior session
+    // (written before this test's mock started throwing) must survive.
+    vi.mocked(renameSync).mockImplementation((oldPath, newPath) => realFns.renameSync(oldPath, newPath));
+    expect(listSessions().some((s) => s.id === first.id)).toBe(true);
   });
 });
 

@@ -109,7 +109,7 @@ afterEach(() => {
 
 async function runAsk(): Promise<void> {
   const session = createRuntimeSession({ cwd: process.cwd(), mode: "act" });
-  expect(await askCommand(["hello"], session)).toBe(0);
+  expect(await askCommand(["explain the project structure"], session)).toBe(0);
   expect(capturedOptions).not.toBeNull();
 }
 
@@ -117,7 +117,7 @@ describe("ask tool-result reporting (regression for 4becca17)", () => {
   it("emits an ordered JSONL stream and one terminal result without human formatting", async () => {
     scriptedModelDeltas = ["The model is streaming this answer in real time."];
     const session = createRuntimeSession({ cwd: process.cwd(), mode: "act" });
-    expect(await askCommand(["--jsonl", "hello"], session)).toBe(0);
+    expect(await askCommand(["--jsonl", "explain the project structure"], session)).toBe(0);
     const events = writtenChunks().trim().split("\n").map((line) => JSON.parse(line));
     expect(events.map((event) => event.sequence)).toEqual(events.map((_, i) => i + 1));
     expect(events.filter((event) => event.type === "model.delta").map((event) => event.text).join(""))
@@ -137,7 +137,7 @@ describe("ask tool-result reporting (regression for 4becca17)", () => {
 
   it("returns exit 130 with one terminal record on SIGINT during a run", async () => {
     interruptRun = true;
-    expect(await askCommand(["--jsonl", "hello"])).toBe(130);
+    expect(await askCommand(["--jsonl", "explain the project structure"])).toBe(130);
     const events = writtenChunks().trim().split("\n").map((line) => JSON.parse(line));
     expect(events.filter((event) => event.type === "run.result")).toHaveLength(1);
     expect(events.at(-1)).toMatchObject({ termination: "cancelled", exitCode: 130 });

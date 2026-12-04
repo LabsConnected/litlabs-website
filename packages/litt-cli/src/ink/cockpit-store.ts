@@ -319,6 +319,10 @@ export interface CockpitUIState {
   /** Page size (messages per PgUp/PgDn) — set by the shell from the
    *  live-mode visible count. */
   transcriptPage: number;
+  /** Index of the top visible message in LIVE mode — reported by the
+   *  shell so mouse-wheel scrolls reveal older content one notch at a
+   *  time instead of jumping a full page. */
+  transcriptLiveStart: number;
   /** Focus epoch — bumped EXACTLY ONCE per composer-restoration
    *  transition (overlay close, run settle, explicit return-to-live).
    *  The composer restarts its steady caret on change. Never bumped by
@@ -518,6 +522,7 @@ export function useCockpitStore() {
   const focusTrackerRef = useRef<FocusEpochTracker>(focusTracker);
   const [focusEpoch, setFocusEpoch] = useState<number>(() => focusTracker.epoch);
   const [transcriptPage, setTranscriptPage] = useState(5);
+  const [transcriptLiveStart, setTranscriptLiveStart] = useState(0);
   // The transcript is owned by a pure ChatTranscriptStore (testable in
   // node env without a React renderer). The hook mirrors its snapshot
   // into React state so renders stay reactive. useState with a lazy
@@ -1129,6 +1134,25 @@ export function useCockpitStore() {
   const scrollEnd = useCallback(() => setTranscriptAnchor(null), []);
   const resetTranscriptScroll = useCallback(() => setTranscriptAnchor(null), []);
 
+  // ─── Mouse wheel — one notch moves a few messages, never a page ──
+  // Wheel-up from LIVE anchors just above the live window's top (the
+  // shell reports it as transcriptLiveStart) so each notch reveals a
+  // little more history. Wheel-down returns to live at the bottom.
+  const MOUSE_WHEEL_STEP = 2;
+  const scrollWheel = useCallback((direction: "up" | "down") => {
+    setTranscriptAnchor((prev) => {
+      const len = chatTranscript.length;
+      if (len === 0) return prev ?? null;
+      if (direction === "up") {
+        const base = prev ?? transcriptLiveStart;
+        return Math.max(0, base - MOUSE_WHEEL_STEP);
+      }
+      if (prev === null) return null;
+      const next = prev + MOUSE_WHEEL_STEP;
+      return next >= len ? null : next;
+    });
+  }, [chatTranscript.length, transcriptLiveStart]);
+
   // Auto-clear approval prompt when holoState transitions away from APPROVAL
   useEffect(() => {
     if (holoStateRaw !== "APPROVAL" && approvalPrompt) {
@@ -1177,6 +1201,7 @@ export function useCockpitStore() {
       approvalAccumMs,
       transcriptAnchor,
       transcriptPage,
+      transcriptLiveStart,
       focusEpoch,
       toolDetails,
       expandedActivityIds,
@@ -1249,10 +1274,12 @@ export function useCockpitStore() {
       bumpFocus,
       setTranscriptAnchor,
       setTranscriptPage,
+      setTranscriptLiveStart,
       scrollPgUp,
       scrollPgDn,
       scrollHome,
       scrollEnd,
+      scrollWheel,
       resetTranscriptScroll,
       toggleToolDetails,
       toggleActivityExpanded,

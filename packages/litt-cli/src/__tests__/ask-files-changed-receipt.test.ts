@@ -93,14 +93,14 @@ afterEach(() => {
 describe("litt ask — files-changed terminal receipt", () => {
   it("says \"Files changed: none\" when the agent made no changes", async () => {
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
-    expect(await askCommand(["hello"], session)).toBe(0);
+    expect(await askCommand(["explain the project structure"], session)).toBe(0);
     expect(loggedLines()).toContain("Files changed: none");
   });
 
   it("reports the actual changed file when the agent wrote one", async () => {
     fileToWriteDuringRun = "notes.txt";
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
-    expect(await askCommand(["hello"], session)).toBe(0);
+    expect(await askCommand(["explain the project structure"], session)).toBe(0);
     expect(loggedLines()).toContain("Files changed: 1 (notes.txt)");
     expect(loggedLines()).not.toContain("Files changed: none");
   });
@@ -110,7 +110,7 @@ describe("litt ask — files-changed terminal receipt", () => {
     fileToWriteDuringRun = "notes.txt";
 
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
-    expect(await askCommand(["hello"], session)).toBe(0);
+    expect(await askCommand(["explain the project structure"], session)).toBe(0);
 
     expect(loggedLines()).toContain("Files changed: 1 (notes.txt)");
     expect(loggedLines()).not.toContain("Files changed: none");
@@ -120,14 +120,14 @@ describe("litt ask — files-changed terminal receipt", () => {
     // Dirty the repo BEFORE the ask runs — pre-existing, not caused by it.
     writeFileSync(join(repoDir, "already-dirty.txt"), "dirty before the ask ever ran\n");
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
-    expect(await askCommand(["hello"], session)).toBe(0);
+    expect(await askCommand(["explain the project structure"], session)).toBe(0);
     expect(loggedLines()).toContain("Files changed: none");
   });
 
   it("includes filesChanged in the structured (--json) result", async () => {
     fileToWriteDuringRun = "notes.txt";
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
-    expect(await askCommand(["--json", "hello"], session)).toBe(0);
+    expect(await askCommand(["--json", "explain the project structure"], session)).toBe(0);
     const payload = JSON.parse(stdoutSpy.mock.calls.map((c) => String(c[0])).join(""));
     expect(payload.filesChanged).toEqual(["notes.txt"]);
   });
@@ -137,7 +137,7 @@ describe("litt ask — files-changed terminal receipt", () => {
     fileToWriteDuringRun = "notes.txt";
 
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
-    expect(await askCommand(["--json", "hello"], session)).toBe(0);
+    expect(await askCommand(["--json", "explain the project structure"], session)).toBe(0);
 
     const payload = JSON.parse(stdoutSpy.mock.calls.map((c) => String(c[0])).join(""));
     expect(payload.filesChanged).toEqual(["notes.txt"]);

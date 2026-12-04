@@ -22,6 +22,7 @@ import {
   localRoutedModel,
   isLocalModelId,
   ollamaTagOf,
+  preferredFastLocalModel,
 } from "../lib/local-model-resolution.js";
 import { shouldBlockModelPath } from "../lib/capability-gate.js";
 import { ModelRuntime } from "../lib/model-runtime.js";
@@ -517,5 +518,35 @@ describe("probeLocalModelInfo", () => {
     const info = await probeLocalModelInfo(lane, { fetchImpl, force: true });
     expect(info.has("a:1")).toBe(false);
     expect(info.get("b:2")?.contextWindow).toBe(2048);
+  });
+});
+
+describe("preferredFastLocalModel — casual-turn model preference", () => {
+  const laneWith = (models: string[]): LocalLaneStatus => ({
+    available: true, models, endpoint: ENDPOINT, reason: null,
+  });
+
+  it("prefers litt-hermes-fast:4k when installed", () => {
+    const lane = laneWith(["litt-builder:8k", "litt-hermes-fast:4k", "litt-coder:8k"]);
+    expect(preferredFastLocalModel(lane)).toBe("litt-hermes-fast:4k");
+  });
+
+  it("falls through the preference order", () => {
+    expect(preferredFastLocalModel(laneWith(["litt-builder:8k", "litt-fast:2k"]))).toBe("litt-fast:2k");
+    expect(preferredFastLocalModel(laneWith(["litt-builder:8k", "litt-tools:4k"]))).toBe("litt-tools:4k");
+  });
+
+  it("bare preference names match tagged installs", () => {
+    expect(preferredFastLocalModel(laneWith(["litt-fast:2k"]))).toBe("litt-fast:2k");
+  });
+
+  it("generic fallback catches unlisted fast builds", () => {
+    expect(preferredFastLocalModel(laneWith(["litt-builder:8k", "litt-hermes-fast:32k"]))).toBe("litt-hermes-fast:32k");
+  });
+
+  it("returns null when no fast build is installed or lane is down", () => {
+    expect(preferredFastLocalModel(laneWith(["litt-builder:8k", "qwen3:4b"]))).toBeNull();
+    expect(preferredFastLocalModel({ available: false, models: ["litt-fast:2k"], endpoint: ENDPOINT, reason: "down" })).toBeNull();
+    expect(preferredFastLocalModel(laneWith([]))).toBeNull();
   });
 });

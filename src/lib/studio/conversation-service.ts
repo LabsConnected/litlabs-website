@@ -1,6 +1,6 @@
 import { supabaseAdmin } from "@/lib/supabase";
 import { resolveProject } from "./project-resolver";
-import type { Conversation, ConversationMessage, AgentSlug, AgentMode, MessageStatus } from "./types";
+import type { Conversation, ConversationMessage, AgentSlug, AgentMode, MessageStatus, MessageSource } from "./types";
 
 interface DbConversation {
   id: string;
@@ -30,8 +30,30 @@ interface DbMessage {
   parent_message_id: string | null;
   regeneration_of_message_id: string | null;
   client_request_id: string | null;
+  /** jsonb — untrusted shape at rest; sanitized in mapMessage. */
+  sources?: unknown;
   created_at: string;
   updated_at: string;
+}
+
+/**
+ * Stored sources are jsonb written by this service, but the column is
+ * additive (migration 20261203000000) and rows may predate it or hold
+ * a partial write — keep only well-formed {title, url} entries and
+ * degrade to null rather than letting a malformed value break the
+ * message list.
+ */
+function sanitizeMessageSources(value: unknown): MessageSource[] | null {
+  if (!Array.isArray(value)) return null;
+  const sources: MessageSource[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const { title, url } = entry as { title?: unknown; url?: unknown };
+    if (typeof title === "string" && typeof url === "string" && url) {
+      sources.push({ title, url });
+    }
+  }
+  return sources.length > 0 ? sources : null;
 }
 
 function mapConversation(row: DbConversation): Conversation {
@@ -65,6 +87,7 @@ function mapMessage(row: DbMessage): ConversationMessage {
     parentMessageId: row.parent_message_id,
     regenerationOfMessageId: row.regeneration_of_message_id,
     clientRequestId: row.client_request_id,
+    sources: sanitizeMessageSources(row.sources),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -272,6 +295,8 @@ export async function insertMessage(
     parentMessageId?: string | null;
     regenerationOfMessageId?: string | null;
     clientRequestId?: string | null;
+    /** Web sources behind the answer (fast-path tool answers insert complete). */
+    sources?: MessageSource[] | null;
   },
 ): Promise<{ message: ConversationMessage | null; duplicate: boolean; error?: string }> {
   // Check for existing message with same client_request_id (idempotency)
@@ -316,6 +341,9 @@ export async function insertMessage(
   if (message.clientRequestId != null) {
     insertPayload.client_request_id = message.clientRequestId;
   }
+  if (message.sources != null) {
+    insertPayload.sources = message.sources;
+  }
 
   const { data, error } = await supabaseAdmin
     .from("studio_conversation_messages")
@@ -324,11 +352,18 @@ export async function insertMessage(
     .single();
 
   // Schema drift fallback: if the live DB is missing agent_mode (migration
-  // 20260805000000_litt_agent_identity.sql not yet applied), retry without it.
-  // This keeps chat working while the migration is pending.
-  if (error && error.code === "42703" && insertPayload.agent_mode !== undefined) {
+  // 20260805000000_litt_agent_identity.sql not yet applied) or sources
+  // (migration 20261203000000_message_sources.sql not yet applied), retry
+  // without the drifted fields. This keeps chat working while a migration
+  // is pending — sources are decorative and never worth failing an insert.
+  if (
+    error &&
+    error.code === "42703" &&
+    (insertPayload.agent_mode !== undefined || insertPayload.sources !== undefined)
+  ) {
     const fallbackPayload = { ...insertPayload };
     delete fallbackPayload.agent_mode;
+    delete fallbackPayload.sources;
     const { data: fbData, error: fbError } = await supabaseAdmin
       .from("studio_conversation_messages")
       .insert(fallbackPayload)
@@ -391,24 +426,46 @@ export async function getMessage(
 
 /**
  * Update message status (e.g., from streaming to completed).
+ *
+ * The optional `sources` argument is the sources channel's finalize
+ * write (Round 2 diagnosis, defect 2): the agent lane inserts its
+ * assistant message as "streaming" and only learns the run's sources
+ * at completion, so they ride this existing write instead of a second
+ * round trip. Callers that pass no sources produce the exact
+ * pre-sources update shape. A 42703 (sources column not yet migrated)
+ * retries WITHOUT sources so the status/content write still lands —
+ * sources are decorative, the completion state is not.
  */
 export async function updateMessageStatus(
   messageId: string,
   ownerId: string,
   status: MessageStatus,
   content?: string,
+  sources?: MessageSource[] | null,
 ): Promise<boolean> {
   const updateData: Record<string, unknown> = {
     status,
     updated_at: new Date().toISOString(),
   };
   if (content !== undefined) updateData.content = content;
+  if (sources !== undefined) updateData.sources = sources;
 
   const { error } = await supabaseAdmin
     .from("studio_conversation_messages")
     .update(updateData)
     .eq("id", messageId)
     .eq("owner_id", ownerId);
+
+  if (error && error.code === "42703" && updateData.sources !== undefined) {
+    const fallbackData = { ...updateData };
+    delete fallbackData.sources;
+    const { error: fallbackError } = await supabaseAdmin
+      .from("studio_conversation_messages")
+      .update(fallbackData)
+      .eq("id", messageId)
+      .eq("owner_id", ownerId);
+    return !fallbackError;
+  }
 
   return !error;
 }

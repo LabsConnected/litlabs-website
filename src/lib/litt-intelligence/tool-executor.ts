@@ -440,6 +440,18 @@ export function detectToolIntent(
     return { tool: "web_search" };
   }
 
+  // NOTE (Defect A revision, 2026-12-03): plain factual questions
+  // deliberately do NOT fire a deterministic tool here — the pinned
+  // executor contract is that general-knowledge questions are answered
+  // by the agent lanes, not pre-empted by the fast path (which also
+  // stole weather follow-ups). The Defect A failure — a lane reply
+  // that only NARRATES a lookup and closes as completed — is fixed
+  // where it happens: the messages route's prose tool-intent
+  // completion guard executes the ANNOUNCED search for real
+  // (executeAnnouncedWebSearch), and an affirmation after such a
+  // stall executes the same announced search against the original
+  // question (resolveAffirmationToolTarget). No unprompted firing.
+
   // Check for browser screenshot intent ("screenshot example.com").
   // Runs after weather/web-search so those keep priority on overlap.
   if (detectScreenshotIntent(message)) {
@@ -731,6 +743,24 @@ async function executeWebSearchTool(
     metadata,
     raw: result,
   };
+}
+
+/**
+ * Execute the web search a text-lane reply ANNOUNCED but never ran
+ * (Defect A completion guard in the messages route). The query is
+ * rebuilt from the user's original message — never from the model's
+ * narration — using the same deterministic search path as the fast
+ * path. Callers must check `raw.success`: executeWebSearchTool reports
+ * `executed: true` even when the provider failed (its text is then the
+ * provider error), and only a successful result may replace the
+ * narration as the turn's answer.
+ */
+export async function executeAnnouncedWebSearch(
+  userId: string,
+  message: string,
+  options?: { headers?: Headers; history?: ConversationTurn[] },
+): Promise<ToolExecutionResult> {
+  return executeWebSearchTool(userId, message, options?.headers, options?.history);
 }
 
 /**

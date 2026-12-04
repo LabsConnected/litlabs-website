@@ -16,6 +16,11 @@
  *   - a small blocklist of credential-phishing hostname patterns
  *     (typosquats + credential-bait substrings + IDN homograph prefix)
  *
+ * The brands' canonical domains (and their subdomains) are exempt from
+ * the phishing patterns: the typosquat character classes ([o0], [l1], …)
+ * also match the brands' real spellings, and DNS control of a canonical
+ * domain — or any subdomain of it — rests with the brand itself.
+ *
  * Known limitation (documented, not silent): hostnames that resolve via
  * DNS to a blocked IP are not caught — this layer inspects the literal
  * hostname. Browserbase's own network egress isolation is the deeper
@@ -82,6 +87,29 @@ const METADATA_IPS = new Set([
   "192.0.0.192", // Oracle Cloud
 ]);
 
+// Canonical domains of the brands the typosquat patterns below guard.
+// The patterns' leetspeak-tolerant character classes match the brands'
+// real spellings too (/g[o0]{2}gle/ matches "google"), so a host that IS
+// a canonical brand domain — or a subdomain of one — is exempt from the
+// pattern scan: the brand itself controls that DNS space. Lookalikes on
+// any other host (g00gle.com, google-login.com, google.com.evil.com)
+// are not exempt and still hit the patterns. Keep this list to the exact
+// canonical domains of the brands named in PHISHING_PATTERNS.
+const CANONICAL_BRAND_DOMAINS = [
+  "google.com",
+  "microsoft.com",
+  "amazon.com",
+  "facebook.com",
+  "netflix.com",
+  "paypal.com",
+];
+
+function isCanonicalBrandHost(host: string): boolean {
+  return CANONICAL_BRAND_DOMAINS.some(
+    (domain) => host === domain || host.endsWith(`.${domain}`),
+  );
+}
+
 // Credential-phishing hostname patterns. Small, curated, and documented:
 // typosquats of high-value brands, credential-bait substrings, and the
 // IDN (punycode) homograph prefix. A first line, not a guarantee.
@@ -91,10 +119,10 @@ const PHISHING_PATTERNS: { pattern: RegExp; label: string }[] = [
   { pattern: /apple[-.]?id/i, label: "credential-harvesting pattern" },
   { pattern: /micr[o0]s[o0]ft/i, label: "typosquat of a tech brand" },
   { pattern: /micorsoft/i, label: "typosquat of a tech brand" },
-  { pattern: /g[o0]{2}gle/i, label: "typosquat of a tech brand" },
+  { pattern: /g[o0]{2}gle|googel|gogole|goolge/i, label: "typosquat of a tech brand" },
   { pattern: /faceb[o0]{2}k/i, label: "typosquat of a social brand" },
   { pattern: /amaz[o0]n/i, label: "typosquat of a retail brand" },
-  { pattern: /netfl[i1]x/i, label: "typosquat of a media brand" },
+  { pattern: /netf[l1][i1]x/i, label: "typosquat of a media brand" },
   { pattern: /chase[-.]?bank/i, label: "credential-harvesting pattern" },
   { pattern: /wells[-.]?fargo/i, label: "credential-harvesting pattern" },
   { pattern: /verify[-.]?account/i, label: "credential-bait phrasing" },
@@ -184,14 +212,19 @@ export function checkBrowserUrlPolicy(raw: string): BrowserUrlPolicyResult {
     return { allowed: false, reason: ipReason, host };
   }
 
-  // Credential-phishing patterns
-  for (const { pattern, label } of PHISHING_PATTERNS) {
-    if (pattern.test(host)) {
-      return {
-        allowed: false,
-        reason: `blocked by phishing policy (${label})`,
-        host,
-      };
+  // Credential-phishing patterns — skipped for canonical brand domains
+  // and their subdomains (see CANONICAL_BRAND_DOMAINS above): without the
+  // exemption the typosquat patterns block the real brands, e.g.
+  // google.com itself matched /g[o0]{2}gle/.
+  if (!isCanonicalBrandHost(host)) {
+    for (const { pattern, label } of PHISHING_PATTERNS) {
+      if (pattern.test(host)) {
+        return {
+          allowed: false,
+          reason: `blocked by phishing policy (${label})`,
+          host,
+        };
+      }
     }
   }
 

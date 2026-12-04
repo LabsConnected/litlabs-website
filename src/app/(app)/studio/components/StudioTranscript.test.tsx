@@ -1150,3 +1150,74 @@ describe("StudioTranscript — completion card lifecycle guard (2026-11-29)", ()
     expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
   });
 });
+
+describe("StudioTranscript — sources channel (Round 2 diagnosis, defect 2)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("renders a compact Sources list with linked titles under a searched answer", () => {
+    render(
+      <StudioTranscript
+        messages={[{
+          role: "assistant",
+          content: "The capital of France is Paris.",
+          sources: [
+            { title: "Paris — Capital of France", url: "https://example.org/paris-capital" },
+            { title: "France country profile", url: "https://example.org/france-profile" },
+          ],
+          createdAt: Date.now(),
+        }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("The capital of France is Paris.")).toBeTruthy();
+    expect(screen.getByText("Sources")).toBeTruthy();
+    const first = screen.getByRole("link", { name: "Paris — Capital of France" });
+    expect(first.getAttribute("href")).toBe("https://example.org/paris-capital");
+    const second = screen.getByRole("link", { name: "France country profile" });
+    expect(second.getAttribute("href")).toBe("https://example.org/france-profile");
+  });
+
+  it("renders no Sources block for an answer without sources", () => {
+    render(
+      <StudioTranscript
+        messages={[{
+          role: "assistant",
+          content: "I'm ready to help.",
+          createdAt: Date.now(),
+        }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("I'm ready to help.")).toBeTruthy();
+    expect(screen.queryByText("Sources")).toBeNull();
+  });
+
+  it("renders no Sources block while the answer is still streaming", () => {
+    render(
+      <StudioTranscript
+        messages={[{
+          role: "assistant",
+          content: "The capital of France is…",
+          status: "streaming",
+          sources: [
+            { title: "Paris — Capital of France", url: "https://example.org/paris-capital" },
+          ],
+          createdAt: Date.now(),
+        }]}
+        busy={true}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText("Sources")).toBeNull();
+  });
+});

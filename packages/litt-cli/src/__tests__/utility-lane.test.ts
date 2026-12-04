@@ -109,11 +109,52 @@ describe("classifyUtilityIntent — does not hijack ordinary input", () => {
 
 describe("classifyUtilityIntent — recognizes utility queries", () => {
   it("weather with a ZIP", () => {
-    expect(classifyUtilityIntent("what's the weather in 49456")).toEqual({ kind: "weather", zip: "49456" });
+    expect(classifyUtilityIntent("what's the weather in 49456")).toEqual({
+      kind: "weather", zip: "49456", targetDate: null,
+    });
   });
 
   it("weather without a ZIP still classifies (execution decides)", () => {
-    expect(classifyUtilityIntent("what's the forecast today?")).toEqual({ kind: "weather", zip: null });
+    const match = classifyUtilityIntent("what's the forecast today?");
+    expect(match?.kind).toBe("weather");
+    expect((match as { zip: string | null }).zip).toBeNull();
+    // "today" resolves deterministically — the lane must ask the feed
+    // for THAT day, not whichever period is named "Today".
+    expect((match as { targetDate: string | null }).targetDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("day-scoped weather resolves the requested date", () => {
+    const match = classifyUtilityIntent("what's the forecast for tomorrow in 49456?");
+    expect(match?.kind).toBe("weather");
+    const target = (match as { targetDate: string | null }).targetDate;
+    expect(target).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // Tomorrow is always exactly one day after today.
+    const today = new Date();
+    const tomorrow = new Date(today.getTime() + 24 * 3600 * 1000);
+    const iso = (d: Date) => d.toISOString().slice(0, 10);
+    // Local-vs-UTC edge: compare against both candidates.
+    expect([iso(today), iso(tomorrow)]).toContain(target);
+  });
+
+  it("date questions classify as the date lane — zero tool calls", () => {
+    const match = classifyUtilityIntent("what day is it");
+    expect(match?.kind).toBe("date");
+    const tomorrow = classifyUtilityIntent("what day is tomorrow?");
+    expect(tomorrow?.kind).toBe("date");
+    expect((tomorrow as { targetLabel: string | null }).targetLabel).toBeTruthy();
+  });
+
+  it("weather wording beats the date lane", () => {
+    // "what's the date of the forecast" must NOT be answered as a
+    // calendar date — it is a forecast question.
+    expect(classifyUtilityIntent("what's the date of the forecast?")?.kind).toBe("weather");
+  });
+
+  it("date in a named place resolves that zone", () => {
+    const match = classifyUtilityIntent("what's the date in Tokyo?");
+    expect(match?.kind).toBe("date");
+    expect((match as { timeZone: string | null }).timeZone).toBe("Asia/Tokyo");
+    expect((match as { place: string | null }).place).toBe("Tokyo");
   });
 
   it("arithmetic", () => {
@@ -239,6 +280,41 @@ describe("executeUtilityLookup — local answers use no tools", () => {
     expect(result.toolsUsed).toEqual([]);
   });
 
+  it("current date answers locally", async () => {
+    const result = await executeUtilityLookup(
+      { kind: "date", timeZone: "UTC", place: null, targetDate: null, targetLabel: null },
+      forbiddenRunner(),
+    );
+    expect(result.satisfied).toBe(true);
+    expect(result.text).toContain("UTC");
+    expect(result.toolsUsed).toEqual([]);
+  });
+
+  it("a resolved relative date reports the deterministic label verbatim", async () => {
+    const result = await executeUtilityLookup(
+      {
+        kind: "date",
+        timeZone: null,
+        place: null,
+        targetDate: "2026-12-06",
+        targetLabel: "Sunday, December 6, 2026",
+      },
+      forbiddenRunner(),
+    );
+    expect(result.satisfied).toBe(true);
+    expect(result.text).toContain("Sunday, December 6, 2026");
+    expect(result.toolsUsed).toEqual([]);
+  });
+
+  it("an unrecognized date place declines rather than guessing a zone", async () => {
+    const result = await executeUtilityLookup(
+      { kind: "date", timeZone: null, place: "Fictionopolis", targetDate: null, targetLabel: null },
+      forbiddenRunner(),
+    );
+    expect(result.satisfied).toBe(false);
+    expect(result.reason).toContain("Fictionopolis");
+  });
+
   it("an unrecognized place declines rather than inventing a zone", async () => {
     const result = await executeUtilityLookup(
       { kind: "time", timeZone: null, place: "Fictionopolis" },
@@ -255,7 +331,7 @@ describe("executeUtilityLookup — local answers use no tools", () => {
 describe("executeUtilityLookup — weather", () => {
   it("formats a real forecast and reports the tool it used", async () => {
     const { run, calls } = runnerReturning(ok(FORECAST_DATA));
-    const result = await executeUtilityLookup({ kind: "weather", zip: "49456" }, run);
+    const result = await executeUtilityLookup({ kind: "weather", zip: "49456", targetDate: null }, run);
 
     expect(calls).toEqual([["weather.forecast", { zip: "49456" }]]);
     expect(result.satisfied).toBe(true);
@@ -269,7 +345,7 @@ describe("executeUtilityLookup — weather", () => {
 
   it("declines without a ZIP — and never calls the tool", async () => {
     const runner = forbiddenRunner();
-    const result = await executeUtilityLookup({ kind: "weather", zip: null }, runner);
+    const result = await executeUtilityLookup({ kind: "weather", zip: null, targetDate: null }, runner);
     expect(result.satisfied).toBe(false);
     expect(result.text).toBe("");
     expect(result.reason).toMatch(/ZIP/i);
@@ -278,7 +354,7 @@ describe("executeUtilityLookup — weather", () => {
 
   it("a failed forecast declines — the error is never dressed up as an answer", async () => {
     const { run } = runnerReturning(failed("NWS unavailable (503)"));
-    const result = await executeUtilityLookup({ kind: "weather", zip: "49456" }, run);
+    const result = await executeUtilityLookup({ kind: "weather", zip: "49456", targetDate: null }, run);
     expect(result.satisfied).toBe(false);
     expect(result.text).toBe("");
     expect(result.reason).toBe("NWS unavailable (503)");
@@ -287,7 +363,7 @@ describe("executeUtilityLookup — weather", () => {
 
   it("an empty period list declines", async () => {
     const { run } = runnerReturning(ok({ location: FORECAST_DATA.location, periods: [] }));
-    const result = await executeUtilityLookup({ kind: "weather", zip: "49456" }, run);
+    const result = await executeUtilityLookup({ kind: "weather", zip: "49456", targetDate: null }, run);
     expect(result.satisfied).toBe(false);
   });
 
@@ -296,8 +372,65 @@ describe("executeUtilityLookup — weather", () => {
       location: FORECAST_DATA.location,
       periods: [{ name: "Today", temperature: null, shortForecast: null, windSpeed: null }],
     }));
-    const result = await executeUtilityLookup({ kind: "weather", zip: "49456" }, run);
+    const result = await executeUtilityLookup({ kind: "weather", zip: "49456", targetDate: null }, run);
     expect(result.satisfied).toBe(false);
+  });
+
+  it("day-scoped query reports exactly the requested day's periods", async () => {
+    const { run } = runnerReturning(ok({
+      location: FORECAST_DATA.location,
+      generatedAt: "2026-12-05T12:00:00+00:00",
+      stale: false,
+      periods: [
+        { name: "Today", startTime: "2026-12-05T10:00:00-05:00", temperature: 30, temperatureUnit: "F", shortForecast: "Sunny", windSpeed: "5 mph", probabilityOfPrecipitation: 0 },
+        { name: "Tonight", startTime: "2026-12-05T18:00:00-05:00", temperature: 20, temperatureUnit: "F", shortForecast: "Clear", windSpeed: "3 mph", probabilityOfPrecipitation: 10 },
+        { name: "Sunday", startTime: "2026-12-06T06:00:00-05:00", temperature: 28, temperatureUnit: "F", shortForecast: "Cloudy", windSpeed: "10 mph", probabilityOfPrecipitation: 60 },
+      ],
+    }));
+    const result = await executeUtilityLookup(
+      { kind: "weather", zip: "49456", targetDate: "2026-12-06" }, run);
+    expect(result.satisfied).toBe(true);
+    expect(result.text).toContain("Sunday");
+    expect(result.text).toContain("28°F");
+    expect(result.text).toContain("60% precip");
+    // Today's periods must not leak into a tomorrow answer.
+    expect(result.text).not.toContain("30°F");
+    expect(result.text).not.toContain("20°F");
+    expect(result.text).toContain("Forecast issued 2026-12-05T12:00:00+00:00");
+  });
+
+  it("a day the feed does not cover declines honestly", async () => {
+    const { run } = runnerReturning(ok({
+      location: FORECAST_DATA.location,
+      periods: [
+        { name: "Today", startTime: "2026-12-05T10:00:00-05:00", temperature: 30, temperatureUnit: "F", shortForecast: "Sunny" },
+      ],
+    }));
+    const result = await executeUtilityLookup(
+      { kind: "weather", zip: "49456", targetDate: "2026-12-20" }, run);
+    expect(result.satisfied).toBe(false);
+    expect(result.text).toBe("");
+    expect(result.reason).toContain("2026-12-20");
+    expect(result.toolsUsed).toEqual(["weather.forecast"]);
+  });
+
+  it("a stale forecast says so in the answer", async () => {
+    const { run } = runnerReturning(ok({
+      location: FORECAST_DATA.location,
+      generatedAt: "2020-01-01T00:00:00+00:00",
+      stale: true,
+      periods: FORECAST_DATA.periods,
+    }));
+    const result = await executeUtilityLookup({ kind: "weather", zip: "49456", targetDate: null }, run);
+    expect(result.satisfied).toBe(true);
+    expect(result.text).toContain("STALE");
+  });
+
+  it("missing issuance metadata is reported as unverifiable, not fresh", async () => {
+    const { run } = runnerReturning(ok(FORECAST_DATA)); // no generatedAt/stale
+    const result = await executeUtilityLookup({ kind: "weather", zip: "49456", targetDate: null }, run);
+    expect(result.satisfied).toBe(true);
+    expect(result.text).toContain("freshness unverifiable");
   });
 });
 
@@ -357,7 +490,7 @@ describe("executeUtilityLookup — search-backed lanes", () => {
 describe("UTILITY lane — fallthrough contract", () => {
   it("every unsatisfied result renders nothing", async () => {
     const declining: UtilityMatch[] = [
-      { kind: "weather", zip: null },
+      { kind: "weather", zip: null, targetDate: null },
       { kind: "calculator", expression: "((" },
       { kind: "time", timeZone: null, place: "Nowhere-at-all" },
     ];

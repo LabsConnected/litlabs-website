@@ -23,6 +23,7 @@ import {
   isPrivateIp,
   webSearch,
   weatherForecast,
+  clearRealtimeCaches,
   SafeFetchError,
   createDefaultRegistry,
   REALTIME_TOOL_IDS,
@@ -245,7 +246,13 @@ describe("realtime — safeFetch SSRF + behavior", () => {
 // ─── weatherForecast (mocked upstream) ─────────────────────────────
 
 describe("realtime — weatherForecast", () => {
-  afterEach(restoreFetch);
+  afterEach(() => {
+    restoreFetch();
+    // The forecast pipeline caches geocode/points/forecast per process —
+    // every test must start from a cold cache or a prior test's mock
+    // data would leak into the next assertion.
+    clearRealtimeCaches();
+  });
 
   function mockWeatherUpstream(): void {
     mockFetch((url: string) => {
@@ -345,6 +352,90 @@ describe("realtime — weatherForecast", () => {
         return true;
       },
     );
+  });
+
+  it("serves a repeat lookup entirely from cache — zero upstream fetches", async () => {
+    // First call: geocode + points + forecast (3 fetches). Second call
+    // inside the TTL: every layer is cached, so the repeat lookup costs
+    // zero upstream requests. This is the latency win the cache exists
+    // for — measured by fetch-call count, not wall clock.
+    const fetchMock = mock.fn((url: string) => {
+      if (url.startsWith("https://api.zippopotam.us/us/")) {
+        return Promise.resolve(makeJsonResponse({
+          "post code": "49456",
+          places: [{ latitude: "43.1264", longitude: "-86.1718", "place name": "Spring Lake", "state abbreviation": "MI" }],
+        }));
+      }
+      if (url.includes("api.weather.gov/points/")) {
+        return Promise.resolve(makeJsonResponse({
+          properties: { forecast: "https://api.weather.gov/gridbox/GRR/40,60/forecast" },
+        }, 200, { "content-type": "application/geo+json" }));
+      }
+      if (url.includes("api.weather.gov/gridbox/")) {
+        return Promise.resolve(makeJsonResponse({
+          updated: new Date().toISOString(),
+          properties: { periods: [{ number: 1, name: "Today", startTime: "2026-12-05T10:00:00-05:00", endTime: "2026-12-05T18:00:00-05:00", isDaytime: true, temperature: 30, temperatureUnit: "F", windSpeed: "5 mph", windDirection: "NW", shortForecast: "Sunny", detailedForecast: "Sunny.", probabilityOfPrecipitation: { value: 0 } }] },
+        }, 200, { "content-type": "application/geo+json" }));
+      }
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+
+    await weatherForecast("49456", { dnsResolver: publicResolver() });
+    const afterFirst = fetchMock.mock.calls.length;
+    assert.equal(afterFirst, 3, "cold cache should cost 3 fetches");
+
+    const second = await weatherForecast("49456", { dnsResolver: publicResolver() });
+    assert.equal(fetchMock.mock.calls.length, afterFirst, "warm cache should cost zero additional fetches");
+    assert.equal(second.location.zip, "49456");
+    assert.equal(second.stale, false);
+  });
+
+  it("flags stale forecasts — generatedAt older than 24h", async () => {
+    mockFetch((url: string) => {
+      if (url.startsWith("https://api.zippopotam.us/us/")) {
+        return Promise.resolve(makeJsonResponse({
+          "post code": "49456",
+          places: [{ latitude: "43.1", longitude: "-86.1", "place name": "Spring Lake", "state abbreviation": "MI" }],
+        }));
+      }
+      if (url.includes("/points/")) {
+        return Promise.resolve(makeJsonResponse({ properties: { forecast: "https://api.weather.gov/gridbox/X/1,1/forecast" } }, 200, { "content-type": "application/geo+json" }));
+      }
+      return Promise.resolve(makeJsonResponse({
+        // Real NWS shape: issuance lives in properties.updateTime, NOT a
+        // top-level `updated` field.
+        properties: {
+          updateTime: "2020-01-01T00:00:00+00:00", // ancient issuance
+          periods: [{ number: 1, name: "Today", startTime: "2020-01-01T10:00:00-05:00", endTime: "2020-01-01T18:00:00-05:00", isDaytime: true, temperature: 30, temperatureUnit: "F", windSpeed: "5 mph", windDirection: "NW", shortForecast: "Sunny", detailedForecast: "Sunny.", probabilityOfPrecipitation: { value: 0 } }],
+        },
+      }, 200, { "content-type": "application/geo+json" }));
+    });
+    const res = await weatherForecast("49456", { dnsResolver: publicResolver() });
+    assert.equal(res.stale, true);
+    assert.ok(res.forecastAgeMinutes !== null && res.forecastAgeMinutes > 24 * 60);
+  });
+
+  it("flags missing generatedAt as stale — unverifiable is not fresh", async () => {
+    mockFetch((url: string) => {
+      if (url.startsWith("https://api.zippopotam.us/us/")) {
+        return Promise.resolve(makeJsonResponse({
+          "post code": "49456",
+          places: [{ latitude: "43.1", longitude: "-86.1", "place name": "Spring Lake", "state abbreviation": "MI" }],
+        }));
+      }
+      if (url.includes("/points/")) {
+        return Promise.resolve(makeJsonResponse({ properties: { forecast: "https://api.weather.gov/gridbox/X/1,1/forecast" } }, 200, { "content-type": "application/geo+json" }));
+      }
+      return Promise.resolve(makeJsonResponse({
+        // no `updated` field at all
+        properties: { periods: [{ number: 1, name: "Today", startTime: "2026-12-05T10:00:00-05:00", endTime: "2026-12-05T18:00:00-05:00", isDaytime: true, temperature: 30, temperatureUnit: "F", windSpeed: "5 mph", windDirection: "NW", shortForecast: "Sunny", detailedForecast: "Sunny.", probabilityOfPrecipitation: { value: 0 } }] },
+      }, 200, { "content-type": "application/geo+json" }));
+    });
+    const res = await weatherForecast("49456", { dnsResolver: publicResolver() });
+    assert.equal(res.generatedAt, null);
+    assert.equal(res.forecastAgeMinutes, null);
+    assert.equal(res.stale, true);
   });
 });
 

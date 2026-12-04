@@ -359,3 +359,47 @@ describe("StudioProjectPicker project search", () => {
     expect(onSelect).toHaveBeenCalledWith("p2");
   });
 });
+
+describe("StudioProjectPicker refetch on open", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    cleanup();
+  });
+
+  it("shows a project created mid-session when the picker is reopened", async () => {
+    const fetchMock = mockListFetch();
+    await openPicker();
+
+    // Close the picker, then the server-side list gains a project (as it
+    // does when a project is created in the same Studio session).
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("project-picker-menu")).toBeNull());
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          projects: [
+            ...projectsPayload.projects,
+            { id: "p3", name: "Staging Coffee Stand Dec 3", sourceType: "litt-managed" },
+          ],
+          legacyOnly: projectsPayload.legacyOnly,
+        }),
+        { status: 200 },
+      ),
+    );
+
+    // Reopening must refetch — the new project is listed…
+    fireEvent.click(screen.getByTitle("Switch active project"));
+    await waitFor(() => expect(screen.getByText("Staging Coffee Stand Dec 3")).toBeTruthy());
+    expect(
+      fetchMock.mock.calls.filter(([url]) => url === "/api/studio-projects").length,
+    ).toBeGreaterThanOrEqual(2);
+
+    // …and findable through the picker's search.
+    const menu = screen.getByTestId("project-picker-menu");
+    fireEvent.change(within(menu).getByLabelText("Search projects"), {
+      target: { value: "coffee" },
+    });
+    expect(within(menu).getByText("Staging Coffee Stand Dec 3")).toBeTruthy();
+    expect(within(menu).queryByText("Alpha")).toBeNull();
+  });
+});

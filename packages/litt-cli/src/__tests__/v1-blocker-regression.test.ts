@@ -265,9 +265,12 @@ describe("Existing behavior unchanged", () => {
     const ctx = { cwd: process.cwd(), projectName: "test", mode: "act" as const };
     expect(matchLocalFastPath("exit", ctx)).not.toBeNull();
     expect(matchLocalFastPath("quit", ctx)).not.toBeNull();
-    // Non-local phrases should not match
-    expect(matchLocalFastPath("whats up", ctx)).toBeNull();
+    // Bare greetings now have a deterministic fast-path reply (zero model
+    // call) — exact-match only, anything bundled with a request falls through.
+    expect(matchLocalFastPath("whats up", ctx)).toMatchObject({ kind: "greeting" });
+    // Non-fast-path phrases should not match
     expect(matchLocalFastPath("what framework is this", ctx)).toBeNull();
+    expect(matchLocalFastPath("hello, fix the build", ctx)).toBeNull();
   });
 
   it("test 11: READ lane remains unchanged", () => {
