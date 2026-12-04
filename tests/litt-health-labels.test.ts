@@ -9,7 +9,7 @@
  * when the runtime cannot be reached — and never "LiTT Ready".
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 import { useLittHealth } from "@/hooks/useLittHealth";
 
 function mockFetchJson(body: unknown, ok = true) {
@@ -31,7 +31,10 @@ describe("useLittHealth labels", () => {
   it("starts as Checking… before the first poll answers", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
     const { result, unmount } = renderHook(() => useLittHealth());
-    expect(result.current.status).toBe("unknown");
+    // 2026-12-03 Studio reliability audit: the pre-first-answer state is
+    // "connecting", the same bounded-retry state a transient miss produces
+    // (see useLittHealth.ts) — "unknown" no longer exists as a status.
+    expect(result.current.status).toBe("connecting");
     expect(result.current.label).toBe("LiTT Checking…");
     unmount();
   });
@@ -54,7 +57,11 @@ describe("useLittHealth labels", () => {
     unmount();
   });
 
-  it("reports Offline when the health check cannot reach the runtime", async () => {
+  it("reports Offline once the bounded retry window is exhausted", async () => {
+    // 2026-12-03 Studio reliability audit: a single missed check must not
+    // read as offline — it bounds through "connecting" quick-retries first
+    // (see useLittHealth.ts / src/hooks/useLittHealth.test.ts) and only
+    // settles on "offline" once those retries are exhausted.
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -63,10 +70,11 @@ describe("useLittHealth labels", () => {
     );
     const { result, unmount } = renderHook(() => useLittHealth());
     await act(async () => {});
-    expect(result.current.status).toBe("offline");
+    expect(result.current.status).toBe("connecting");
+    await waitFor(() => expect(result.current.status).toBe("offline"), { timeout: 20_000 });
     expect(result.current.label).toBe("LiTT Offline");
     unmount();
-  });
+  }, 25_000);
 
   it("never produces a vague Ready label", async () => {
     for (const body of [{ status: "ok" }, { status: "degraded" }]) {
