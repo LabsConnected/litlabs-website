@@ -26,6 +26,19 @@ import { PassThrough } from "node:stream";
  *  the drag/wheel mode used by Claude Code/Codex-style TUIs. */
 export const MOUSE_ENABLE_SEQUENCES = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 
+/** Bracketed-paste mode — the terminal wraps pasted text in
+ *  `\x1b[200~ … \x1b[201~` so the app can tell paste from typing.
+ *  terminal-teardown already sends the matching `?2004l` on exit. */
+export const BRACKETED_PASTE_ENABLE = "\x1b[?2004h";
+
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+/** Private-use sentinel standing in for "\n" inside a paste. The
+ *  composer translates it back to a real newline when inserting the
+ *  draft — Ink never sees a bare "\n" byte, so a paste can never be
+ *  parsed as Enter and auto-execute. */
+export const PASTE_NEWLINE_SENTINEL = String.fromCharCode(0xE000);
+
 export type WheelDirection = "up" | "down";
 export type WheelListener = (direction: WheelDirection) => void;
 
@@ -168,14 +181,108 @@ export function createMouseFilteredStdin(options: {
   const stream = asInkStdin(new PassThrough());
   let pending = "";
 
-  const onData = (chunk: Buffer | string): void => {
-    const { text, pending: next } = filterMouseInput(
-      typeof chunk === "string" ? chunk : chunk.toString("utf8"),
-      pending,
-      onWheel,
-    );
+  // ─── Bracketed-paste state machine ──────────────────────────────
+  // Markers and paste bodies may split across stdin chunks, so the
+  // scanner carries an unprocessed tail. Paste content is buffered
+  // until PASTE_END arrives, then emitted as ONE write with every
+  // line break translated to PASTE_NEWLINE_SENTINEL — Ink therefore
+  // receives paste as ordinary INSERT_TEXT (never a bare "\n" that its
+  // keypress parser would turn into Enter/SUBMIT). Paste bytes bypass
+  // the mouse filter: pasted text is data, not terminal reporting.
+  let pasteCarry = "";
+  let pasteActive = false;
+  let pasteBuf = "";
+  // A held normal-region tail is ambiguous: it may be the first bytes
+  // of a split PASTE_START marker, or a real keystroke (a lone ESC is
+  // the Escape key far more often than marker byte #1). Terminals emit
+  // marker bytes back-to-back, so an unresolved carry is flushed as
+  // ordinary input after a short grace period — Escape stays responsive
+  // (≤ grace delay) while split markers still reassemble.
+  let carryFlushTimer: NodeJS.Timeout | null = null;
+  const CARRY_FLUSH_MS = 50;
+
+  /** Longest suffix of `s` that is a proper prefix of `marker` — the
+   *  bytes that could still grow into the full marker next chunk. */
+  function markerPrefixLen(s: string, marker: string): number {
+    const max = Math.min(marker.length - 1, s.length);
+    for (let len = max; len > 0; len--) {
+      if (marker.startsWith(s.slice(s.length - len))) return len;
+    }
+    return 0;
+  }
+
+  const emitNormal = (text: string): void => {
+    if (!text) return;
+    const { text: clean, pending: next } = filterMouseInput(text, pending, onWheel);
     pending = next;
-    if (text.length > 0) stream.write(text);
+    if (clean.length > 0) stream.write(clean);
+  };
+
+  const emitPaste = (text: string): void => {
+    if (!text) return;
+    stream.write(text.replace(/\r\n|\r|\n/g, PASTE_NEWLINE_SENTINEL));
+  };
+
+  const flushCarryNow = (): void => {
+    const held = pasteCarry;
+    pasteCarry = "";
+    if (held) emitNormal(held);
+  };
+
+  const onData = (chunk: Buffer | string): void => {
+    if (carryFlushTimer) {
+      clearTimeout(carryFlushTimer);
+      carryFlushTimer = null;
+    }
+    let data = pasteCarry + (typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+    pasteCarry = "";
+    let i = 0;
+
+    while (i < data.length) {
+      if (pasteActive) {
+        const end = data.indexOf(PASTE_END, i);
+        if (end === -1) {
+          const hold = markerPrefixLen(data.slice(i), PASTE_END);
+          pasteBuf += data.slice(i, data.length - hold);
+          pasteCarry = data.slice(data.length - hold);
+          i = data.length;
+        } else {
+          pasteBuf += data.slice(i, end);
+          emitPaste(pasteBuf);
+          pasteBuf = "";
+          pasteActive = false;
+          i = end + PASTE_END.length;
+        }
+        continue;
+      }
+
+      const start = data.indexOf(PASTE_START, i);
+      const regionEnd = start === -1 ? data.length : start;
+      // A partial START marker at the tail of the normal region must be
+      // held — it could complete on the next chunk.
+      const normalRegion = data.slice(i, regionEnd);
+      const hold = markerPrefixLen(normalRegion, PASTE_START);
+      emitNormal(normalRegion.slice(0, normalRegion.length - hold));
+      if (hold > 0) {
+        pasteCarry = normalRegion.slice(normalRegion.length - hold);
+      }
+      i = regionEnd;
+      if (start !== -1) {
+        pasteActive = true;
+        pasteBuf = "";
+        i = start + PASTE_START.length;
+      }
+    }
+
+    // Unresolved carry from a non-paste region: it is a proper prefix
+    // of PASTE_START (markerPrefixLen guarantees it), so it is either a
+    // split marker or ordinary bytes that happen to look like one. Arm
+    // the grace timer — the next chunk resolves it sooner if it is a
+    // real marker; otherwise it flushes as normal input.
+    if (!pasteActive && pasteCarry) {
+      carryFlushTimer = setTimeout(flushCarryNow, CARRY_FLUSH_MS);
+      carryFlushTimer.unref?.();
+    }
   };
 
   input.on("data", onData);
@@ -192,6 +299,10 @@ export function createMouseFilteredStdin(options: {
   return {
     stream,
     dispose() {
+      if (carryFlushTimer) {
+        clearTimeout(carryFlushTimer);
+        carryFlushTimer = null;
+      }
       input.off("data", onData);
       try {
         input.setRawMode?.(false);

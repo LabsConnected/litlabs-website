@@ -282,6 +282,21 @@ describe("classifyIntent", () => {
     it("'which package manager' is read", () => {
       expect(classifyIntent("which package manager")).toBe("read");
     });
+
+    // Owner acceptance 2026-12-04: "in my current workspace" names the
+    // workspace itself — a bounded project.list_files read, never a
+    // model-driven mission that can fabricate directory names.
+    it("'list the top-level directories in my current workspace' is read", () => {
+      expect(classifyIntent("List the top-level directories in my current workspace")).toBe("read");
+    });
+
+    it("'list directories in my current workspace' is read", () => {
+      expect(classifyIntent("list directories in my current workspace")).toBe("read");
+    });
+
+    it("'show folders in the current project' is read", () => {
+      expect(classifyIntent("show folders in the current project")).toBe("read");
+    });
   });
 
   describe("read vs chat boundary", () => {
