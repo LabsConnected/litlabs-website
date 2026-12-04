@@ -1,0 +1,8 @@
+{
+  "priority": 2,
+  "title": "Feed read-loop watchdog cancels into model health learning",
+  "description": "Post-release defect found during 194654f8 qualification (2026-12-01). When detectRepeatedCalls / same-tool-streak watchdog cancels a run for a read-loop (agent-loop-v2.ts ~lines 4935, 6750, 8423), the cancelling model is never penalized: recordModelFailure is only invoked by the build-capability guard (lines ~5184, ~8596). A chronically looping free model can be re-selected by routing on subsequent runs, repeating the same honest-but-failed journey. Remediation: on watchdog cancel, record a bounded model failure (e.g. bad_response/tool_call class) against the serving provider:model so isModelCoolingDown demotes it for a window; sibling write attempts and approval flows unchanged; do NOT weaken the watchdog. Evidence: acceptance runs 46669251901/46680178535/46695856197/46702072957/46708458641 all failed the follow-up leg on openrouter free-model read loops while gemini was saturated.",
+  "tags": ["post-release", "provider-routing", "watchdog", "model-health"],
+  "found": "2026-12-01",
+  "candidate_sha": "194654f8f71c90f1a0a24a7ef05808eeab09b3e4"
+}
