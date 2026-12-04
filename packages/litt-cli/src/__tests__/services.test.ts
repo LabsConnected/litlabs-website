@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -129,6 +129,10 @@ describe("service manager — ollama", () => {
       env: { PATH: "", SystemRoot: sysroot },
       fetchImpl,
       spawnImpl,
+      // resolvePowerShell builds win32-style (backslash) candidates; on
+      // POSIX CI the fixture files use "/". Translate so the simulated
+      // win32 lookup finds them — same semantics as Windows existsSync.
+      existsImpl: (p: string) => existsSync(p) || existsSync(p.replace(/\\/g, "/")),
     });
 
     const res = await ensureService("ollama", { ctx, readyTimeoutMs: 5_000 });
