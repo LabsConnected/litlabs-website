@@ -29,6 +29,8 @@ const IMAGE_MIME_TYPES = new Set([
   "image/avif",
   "image/heic",
   "image/heif",
+  "image/heic-sequence",
+  "image/heif-sequence",
 ]);
 
 const VIDEO_MIME_TYPES = new Set([
@@ -36,6 +38,8 @@ const VIDEO_MIME_TYPES = new Set([
   "video/webm",
   "video/quicktime",
   "video/x-matroska",
+  "video/3gpp",
+  "video/3gpp2",
 ]);
 
 const AUDIO_MIME_TYPES = new Set([
@@ -49,6 +53,10 @@ const AUDIO_MIME_TYPES = new Set([
   "audio/ogg",
   "audio/flac",
   "audio/aac",
+  "audio/3gpp",
+  "audio/3gpp2",
+  "audio/amr",
+  "audio/amr-wb",
 ]);
 
 const DOCUMENT_MIME_TYPES = new Set([
@@ -111,31 +119,61 @@ const EXTENSION_MIME: Record<string, string> = {
   ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   zip: "application/zip", gz: "application/gzip", tar: "application/x-tar", "7z": "application/x-7z-compressed",
   mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/m4a", ogg: "audio/ogg", flac: "audio/flac", aac: "audio/aac",
+  amr: "audio/amr",
   mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", mkv: "video/x-matroska",
-  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", svg: "image/svg+xml", avif: "image/avif", heic: "image/heic", heif: "image/heif",
+  "3gp": "video/3gpp", "3g2": "video/3gpp2",
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", svg: "image/svg+xml", avif: "image/avif",
+  heic: "image/heic", heif: "image/heif", heics: "image/heic-sequence", heifs: "image/heif-sequence",
 };
+
+// ISO-BMFF (MP4/HEIF/AVIF) files carry a `ftyp` box: size(4) "ftyp"
+// major_brand(4) minor_version(4) compatible_brands(4n). We check the major
+// brand and the compatible-brand list so files whose major brand is generic
+// (e.g. `mif1`) are still classified correctly.
+function isobmffBrands(buffer: Buffer): string[] {
+  if (
+    buffer.length < 12 ||
+    buffer[0] !== 0x00 || buffer[1] !== 0x00 || buffer[2] !== 0x00 ||
+    buffer.toString("ascii", 4, 8) !== "ftyp"
+  ) {
+    return [];
+  }
+  const brands: string[] = [];
+  const major = buffer.toString("ascii", 8, 12);
+  if (major.trim()) brands.push(major);
+  for (let off = 16; off + 4 <= buffer.length; off += 4) {
+    const b = buffer.toString("ascii", off, off + 4);
+    if (!b.trim()) break;
+    brands.push(b);
+  }
+  return brands;
+}
 
 function detectImageMime(buffer: Buffer): string | null {
   if (buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
   if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return "image/jpeg";
   if (buffer.length >= 12 && buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") return "image/webp";
   if (buffer.length >= 6 && ["GIF87a", "GIF89a"].includes(buffer.toString("ascii", 0, 6))) return "image/gif";
-  // ISO-BMFF family: starts with \x00\x00\x00 ftyp — the major brand at
-  // offset 8 decides which format it actually is.
-  if (buffer.length >= 12 && buffer[0] === 0x00 && buffer[1] === 0x00 && buffer[2] === 0x00 && buffer.toString("ascii", 4, 8) === "ftyp") {
-    const brand = buffer.toString("ascii", 8, 12);
-    if (["avif", "avis", "mif1"].includes(brand)) return "image/avif";
-    // HEIC (still-image HEVC) — the default capture format on many phones.
-    if (["heic", "heix", "hevc", "hevx"].includes(brand)) return "image/heic";
-    // HEIF generic brands.
-    if (["heif", "heim", "heis", "hevm"].includes(brand)) return "image/heif";
+  const brands = isobmffBrands(buffer);
+  if (brands.length > 0) {
+    if (brands.some((b) => ["avif", "avis"].includes(b))) return "image/avif";
+    if (brands.some((b) => ["heic", "heix", "hevc", "hevx", "heis", "hevm", "hevs", "heim"].includes(b))) return "image/heic";
+    if (brands.some((b) => ["mif1", "msf1", "heif"].includes(b))) return "image/heif";
   }
   return null;
 }
 
 function detectVideoMime(buffer: Buffer): string | null {
-  if (buffer.length >= 12 && buffer.toString("ascii", 4, 12) === "ftypisom") return "video/mp4";
-  if (buffer.length >= 12 && buffer.toString("ascii", 4, 12) === "ftypmp42") return "video/mp4";
+  const brands = isobmffBrands(buffer);
+  if (brands.length > 0) {
+    // The major brand (first entry) is authoritative — a 3GP file commonly
+    // lists `isom` as a compatible brand, so check 3GPP before MP4.
+    if (["3gp4", "3gp5", "3g2a", "3g2b", "3g2c"].includes(brands[0])) return "video/3gpp";
+    if (brands[0] === "qt  ") return "video/quicktime";
+    if (brands.some((b) => ["isom", "iso2", "iso3", "iso4", "iso5", "iso6", "mp41", "mp42", "mp4v", "M4V ", "avc1", "dash"].includes(b))) return "video/mp4";
+    if (brands.some((b) => ["3gp4", "3gp5", "3g2a", "3g2b", "3g2c"].includes(b))) return "video/3gpp";
+    if (brands.some((b) => b === "qt  ")) return "video/quicktime";
+  }
   if (buffer.length >= 4 && buffer.toString("ascii", 0, 4) === "RIFF") return "video/webm";
   if (buffer.length >= 8 && buffer.toString("ascii", 0, 8) === "\x00\x00\x00\x1Cftyp") return "video/quicktime";
   return null;
@@ -151,6 +189,10 @@ function detectAudioMime(buffer: Buffer): string | null {
   if (buffer.length >= 4 && buffer.toString("ascii", 0, 4) === "OggS") return "audio/ogg";
   // WebM audio
   if (buffer.length >= 4 && buffer.toString("ascii", 0, 4) === "\x1a\x45\xdf\xa3") return "audio/webm";
+  // AMR / AMR-WB (Android voice notes)
+  if (buffer.length >= 5 && buffer.toString("ascii", 0, 5) === "!<AMR") {
+    return buffer.toString("ascii", 0, 9) === "!<AMR-WB" ? "audio/amr-wb" : "audio/amr";
+  }
   return null;
 }
 
@@ -337,6 +379,19 @@ async function handler(req: NextRequest) {
     // For non-media types (documents, code, archives), trust the extension
     // since there's no reliable magic-byte signature for all of them.
     if (!detectedMime && (isDocumentEff || isCodeEff || isArchiveEff)) {
+      detectedMime = effectiveMime;
+    }
+
+    // 3GPP/3GPP2 audio shares the ISO-BMFF container with video — the brand
+    // check cannot distinguish audio-only from video files, so when the
+    // declared type is a 3GPP-family audio type and the bytes are a valid
+    // ISO-BMFF file we accept the declared audio type.
+    if (
+      !detectedMime &&
+      isAudioEff &&
+      (effectiveMime === "audio/3gpp" || effectiveMime === "audio/3gpp2") &&
+      isobmffBrands(buffer).length > 0
+    ) {
       detectedMime = effectiveMime;
     }
 
