@@ -347,7 +347,7 @@ const READ_NOUNS = [
  * project", "in my workspace", "inside here") is NOT excluded: it means
  * the workspace root — a bounded project.list_files read.
  */
-const NON_WORKSPACE_FILE_LOCATION = new RegExp(
+export const NON_WORKSPACE_FILE_LOCATION = new RegExp(
   "\\b(?:files?|folders?|directories|directory)\\b[^.?!]*" +
   "\\b(?:in|inside|on|under|from)\\s+" +
   "(?!(?:this|the|my|that|current)\\s+(?:directory|folder|dir|project|repo|repository|workspace|codebase|cwd)\\b|here\\b)",
@@ -406,9 +406,24 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
       /^(?:list|show)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|first\s+|up\s+to\s+|around\s+|about\s+|\d+\s+|project\s+|workspace\s+|repo\s+|repository\s+)*files?\b/.test(c)
       && !NON_WORKSPACE_FILE_LOCATION.test(c) },
   { test: (_l, c) =>
-      /^what\s+files?\b/.test(c)
+      /^what\s+(?:files?|folders?|directories)\b/.test(c)
       && !NON_WORKSPACE_FILE_LOCATION.test(c)
       && !/\b(?:changed|changes|modified|deleted|created|added|committed|contain(?:s|ing)?|matching|named|called)\b/.test(c) },
+  // "list the top-level directories" / "list directories" / "show
+  // folders" / "display the root directory" — bounded workspace listing
+  // via project.list_files (non-recursive). Without these the request
+  // classified as CHAT and went to the model with NO tools: on Android
+  // RC acceptance "List the top-level directories" produced a >60s
+  // RUNNING stall with no results. Explicit locations outside the
+  // workspace ("directories in /tmp", "folders on my D drive") stay
+  // MISSION via NON_WORKSPACE_FILE_LOCATION — they may escape the
+  // project sandbox and need the agent loop's authorization path.
+  { test: (_l, c) =>
+      /^(?:list|show|display)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|any\s+|top[-\s]?level\s+|root\s+|project\s+|workspace\s+|repo\s+|repository\s+|current\s+|first\s+|last\s+|\d+\s+)*director(?:y|ies)\b/.test(c)
+      && !NON_WORKSPACE_FILE_LOCATION.test(c) },
+  { test: (_l, c) =>
+      /^(?:list|show|display)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|any\s+|top[-\s]?level\s+|root\s+|project\s+|workspace\s+|repo\s+|repository\s+|current\s+|first\s+|last\s+|\d+\s+)*folders?\b/.test(c)
+      && !NON_WORKSPACE_FILE_LOCATION.test(c) },
   // "what's inside this directory" / "what is in the project/workspace"
   { test: (_l, c) =>
       /^what'?s?\s+(?:inside|in)\s+(?:this|the|my|current)\s+(?:directory|folder|dir|project|repo|repository|workspace|codebase|cwd)\b/.test(c)

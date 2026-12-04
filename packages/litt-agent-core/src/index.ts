@@ -104,6 +104,8 @@ export {
   isPrivateIp,
   webSearch,
   weatherForecast,
+  clearRealtimeCaches,
+  FORECAST_STALE_MS,
   SafeFetchError,
   defaultDnsResolver,
   REALTIME_TOOL_ENTRIES,
@@ -220,6 +222,8 @@ export {
   sanitizePriorMessages,
   detectMutationRequest,
   detectCreationRequest,
+  detectExecRequest,
+  decomposeSequentialRequest,
   PROJECT_EVIDENCE_TOOL_ID,
 } from "./agent-loop.js";
 export type {
@@ -265,6 +269,19 @@ export type {
   PlanMissionResult,
   FallbackDomain,
 } from "./mission-planner.js";
+
+// Authoritative date/time context — the runtime owns the calendar so
+// models never invent dates or resolve "tomorrow" against memory.
+export {
+  buildDateContext,
+  resolveRelativeDate,
+  extractRelativeDate,
+  zonedDateParts,
+  isoDateOf,
+  addDaysToDate,
+  todayIso,
+} from "./date-context.js";
+export type { ZonedDateParts, ResolvedRelativeDate } from "./date-context.js";
 
 // VerificationGate — the runtime truth boundary (COMPLETE = runtime proved it)
 export {

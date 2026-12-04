@@ -91,14 +91,19 @@ afterEach(() => {
 });
 
 describe("litt ask explicit model selection", () => {
-  it("uses the shared litt-builder:8k default when no explicit or cached selection exists", async () => {
+  it("keeps litt-builder:8k as the built-in default while casual chat serves the fast build", async () => {
     const stateHome = mkdtempSync(join(tmpdir(), "litt-ask-default-"));
     vi.stubEnv("LITT_STATE_HOME", stateHome);
     vi.stubEnv("LITT_MODEL", "");
     try {
       expect(await askCommand(["Say OK"], session)).toBe(0);
       const chat = fetchMock.mock.calls.find(([url]) => url.endsWith("/v1/chat/completions"));
-      expect(JSON.parse(chat![1]!.body as string).model).toBe("litt-builder:8k");
+      // The mocked lane installs litt-fast:2k — a casual chat turn on the
+      // never-chosen built-in default serves the fast build, not the
+      // 3.5 GB builder that only partially fits a 3 GB GPU.
+      expect(JSON.parse(chat![1]!.body as string).model).toBe("litt-fast:2k");
+      // The configured default display is unchanged — builder stays the
+      // resolved default for work that needs it.
       expect(console.log).toHaveBeenCalledWith(expect.stringContaining("Default: litt-builder:8k (built-in)"));
     } finally {
       rmSync(stateHome, { recursive: true, force: true });
@@ -161,7 +166,10 @@ describe("litt ask exact-answer tool boundary", () => {
   });
 
   it("keeps the authorized tool surface for ordinary coding asks", async () => {
-    expect(await askCommand(["Inspect", "the", "project", "status"], session)).toBe(0);
+    // "Inspect the project structure" is not a fully-parameterized
+    // direct op (unlike "project status", which now routes to git
+    // status deterministically), so it exercises the model tool surface.
+    expect(await askCommand(["Inspect", "the", "project", "structure"], session)).toBe(0);
     const options = vi.mocked(runAgentLoop).mock.calls.at(-1)?.[1];
     expect(options?.tools.list().length).toBeGreaterThan(0);
     expect(options?.tools.get("project.check")).toBeTruthy();

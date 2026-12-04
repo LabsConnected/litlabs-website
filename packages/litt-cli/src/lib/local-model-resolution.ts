@@ -362,6 +362,58 @@ export function resolveLocalModel(
   };
 }
 
+// ─── Fast-lane model preference (casual chat / read synthesis) ──────
+//
+// The built-in default (litt-builder:8k, ~3.5 GB) cannot fully fit a
+// 3 GB GPU — it runs partially on CPU and a cold load plus a full
+// tool-schema prompt eval measured ~33s for a bare greeting on this
+// machine. Casual turns (chat answers, read-result synthesis) do not
+// need builder-class capability; the small fast builds fit entirely in
+// VRAM and answer in ~1-3s warm.
+//
+// This preference applies ONLY when the operator never chose a model:
+// callers gate on modelDefaultSource === "built-in" (no env override,
+// no persisted prefs, no account-synced selection). Any explicit pin —
+// /model, LITT_MODEL, synced account default — is honoured untouched.
+// Mission/deep turns never consult this list; builder/coder stay the
+// default for work that needs them.
+
+/**
+ * Ordered candidates for casual-turn local serving. First installed
+ * match wins; a bare name matches "name" or "name:<tag>" exactly like
+ * resolveLocalModel's request matching.
+ */
+export const FAST_LOCAL_MODEL_PREFERENCE = [
+  "litt-hermes-fast:4k",
+  "litt-hermes-fast:8k",
+  "litt-fast:2k",
+  "litt-fast",
+  "litt-tools:4k",
+  "litt-tools",
+] as const;
+
+/**
+ * Return the installed tag that should serve a casual (fast-class)
+ * turn, or null when none of the fast builds is installed — callers
+ * then fall back to the normal resolved model.
+ */
+export function preferredFastLocalModel(lane: LocalLaneStatus): string | null {
+  if (!lane.available || lane.models.length === 0) return null;
+  for (const candidate of FAST_LOCAL_MODEL_PREFERENCE) {
+    const hit = lane.models.find((m) => m === candidate)
+      ?? (!candidate.includes(":")
+        ? lane.models.find((m) => m.startsWith(`${candidate}:`))
+        : undefined);
+    if (hit) return hit;
+  }
+  // Last resort: any installed litt fast/tools build the preference
+  // list did not name (future tags like litt-hermes-fast:32k).
+  const generic = lane.models.find(
+    (m) => /^litt-(?:hermes-)?fast(?::|$)/.test(m) || /^litt-tools(?::|$)/.test(m),
+  );
+  return generic ?? null;
+}
+
 // ─── 3b. Explicit-selection helpers (/model <arg>, /remote) ─────────
 
 /**

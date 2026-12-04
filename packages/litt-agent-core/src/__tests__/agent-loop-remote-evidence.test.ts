@@ -482,3 +482,70 @@ describe("agent loop — evidence category discipline", () => {
     assert.match(result.content, /package\.json exists/);
   });
 });
+
+// ─── Evidence requirement coverage (live Termux gap) ────────────────
+//
+// Live failure reproduced on the phone build: asked to "list the
+// top-level directories in this repository", litt-coder:16k answered in
+// one round with ZERO tool calls and fabricated the directory names.
+// The requiresProjectEvidence pattern only matched "list the files"
+// adjacency, so the fabricated answer was accepted as COMPLETE.
+
+describe("agent loop — evidence requirement coverage gaps", () => {
+  it("acquires a real directory listing for 'list the top-level directories'", async () => {
+    const model = makeRemoteShapedModel([
+      { prose: "The top-level directories are public and src." },
+      { prose: "From the verified listing: the real top-level entries are shown above." },
+    ]);
+
+    const result = await runAgentLoop(
+      "list the top-level directories in this repository and tell me in one sentence what this project is",
+      { ...baseOptions(model, createDefaultRegistry()), maxRounds: 5 },
+    );
+
+    assert.ok(
+      result.toolCalls.some(
+        (tc) => tc.toolId === "project.list_files" && tc.result.success,
+      ),
+      "a listing request must acquire project.list_files, not fabricate",
+    );
+    assert.equal(
+      result.toolCalls.filter((tc) => tc.toolId === PROJECT_EVIDENCE_TOOL_ID).length,
+      0,
+      "a listing request needs the listing tool, not git status",
+    );
+  });
+
+  it("requires evidence for 'analyze my website and recommend improvements'", async () => {
+    const model = makeRemoteShapedModel([
+      { prose: "Your website needs better SEO and faster images." },
+      { prose: "Based on the repository evidence gathered above." },
+    ]);
+
+    const result = await runAgentLoop("analyze my website and recommend improvements", {
+      ...baseOptions(model, createDefaultRegistry()),
+      maxRounds: 5,
+    });
+
+    assert.ok(
+      result.toolCalls.some(
+        (tc) => tc.toolId === PROJECT_EVIDENCE_TOOL_ID && tc.result.success,
+      ),
+      "analyze-my-website must not complete on a zero-tool fabricated answer",
+    );
+  });
+
+  it("does not force evidence for non-repo analyze/describe requests", async () => {
+    const model = makeRemoteShapedModel([
+      { prose: "The poem uses iambic pentameter." },
+    ]);
+
+    const result = await runAgentLoop("analyze this poem and describe its meter", {
+      ...baseOptions(model, createDefaultRegistry()),
+      maxRounds: 3,
+    });
+
+    assert.equal(result.toolCalls.length, 0);
+    assert.equal(result.termination, "complete");
+  });
+});

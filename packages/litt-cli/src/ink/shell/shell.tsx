@@ -104,6 +104,9 @@ export interface LiTTShellProps {
   transcriptAnchor: number | null;
   /** Sync the PgUp/PgDn page size (message count) from the live viewport. */
   onTranscriptPageChange: (page: number) => void;
+  /** Report the live viewport's top message index — the mouse-wheel
+   *  scroll base so a notch reveals history gradually. */
+  onLiveViewportStart?: (start: number) => void;
   /** Set the scroll anchor (null = live). Used for auto-return to live. */
   onTranscriptAnchorChange: (anchor: number | null) => void;
 
@@ -140,7 +143,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     composerValue, onComposerChange, onSubmit, onNavigateHistory,
     onOpenPalette, onClosePalette, onOpenContext, onOpenFailureView, composerDisabled,
     composerScrolled, composerFocusEpoch, onComposerReturnToLive,
-    transcriptAnchor, onTranscriptPageChange, onTranscriptAnchorChange,
+    transcriptAnchor, onTranscriptPageChange, onTranscriptAnchorChange, onLiveViewportStart,
     project, branch, localRuntime, remoteRuntime = "offline", brain, activeModel, activeProvider, mode,
     approvalPrompt, onApprovalDecision, approvalSince, approvalAccumMs,
   } = props;
@@ -173,6 +176,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   // Guard for harnesses/surfaces that don't wire scroll yet.
   const anchor = transcriptAnchor ?? null;
   const onPageChange = onTranscriptPageChange ?? (() => {});
+  const onLiveStart = onLiveViewportStart ?? (() => {});
   const onAnchorChange = onTranscriptAnchorChange ?? (() => {});
 
   const hasConversation = messages.length > 0 || isProcessing
@@ -302,6 +306,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     if (messages.length === 0) return;
     const live = computeViewport(messages, layout, contentRows, null, 0);
     onPageChange(Math.max(1, live.end - live.start));
+    onLiveStart(live.start);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, layout, contentRows]);
 
