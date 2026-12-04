@@ -350,7 +350,7 @@ const READ_NOUNS = [
 export const NON_WORKSPACE_FILE_LOCATION = new RegExp(
   "\\b(?:files?|folders?|directories|directory)\\b[^.?!]*" +
   "\\b(?:in|inside|on|under|from)\\s+" +
-  "(?!(?:this|the|my|that|current)\\s+(?:directory|folder|dir|project|repo|repository|workspace|codebase|cwd)\\b|here\\b)",
+  "(?!(?:(?:this|the|my|that|current)\\s+){1,2}(?:directory|folder|dir|project|repo|repository|workspace|codebase|cwd)\\b|here\\b)",
   "i",
 );
 

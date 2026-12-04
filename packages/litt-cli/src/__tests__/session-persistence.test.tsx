@@ -364,6 +364,51 @@ describe("cockpit session persistence", () => {
     }
   }, 30000);
 
+  it("/clear preserves the saved session on disk — post-clear turns write a NEW record", async () => {
+    const c = await mountCockpit();
+    try {
+      await c.waitFor((o) => o.includes(RENDERED_BADGE));
+      await c.send("pre-clear turn msg");
+      await c.send(CR);
+      expect(await c.waitFor(() => readSessionsFile().some(
+        (s) => s.messages.some((m) => m.content.includes("pre-clear turn msg")),
+      ), 15000)).toBe(true);
+      const preClearId = readSessionsFile().find(
+        (s) => s.messages.some((m) => m.content.includes("pre-clear turn msg")),
+      )?.id;
+      expect(preClearId).toBeTruthy();
+      await sleep(700); // let the turn fully settle before the next submit
+
+      // /clear wipes the VISIBLE transcript only.
+      await c.send("/clear");
+      await c.send(CR);
+      await sleep(300);
+
+      await c.send("post-clear turn msg");
+      await c.send(CR);
+      expect(await c.waitFor(() => readSessionsFile().some(
+        (s) => s.messages.some((m) => m.content.includes("post-clear turn msg")),
+      ), 15000)).toBe(true);
+
+      const sessions = readSessionsFile();
+      // THE REGRESSION: without conversation-id rotation the post-clear
+      // persist overwrote the SAME session record — the pre-clear
+      // transcript vanished from disk.
+      const preClear = sessions.find((s) => s.id === preClearId);
+      expect(preClear).toBeTruthy();
+      expect(preClear!.messages.some((m) => m.content.includes("pre-clear turn msg"))).toBe(true);
+      const postClear = sessions.find(
+        (s) => s.id !== preClearId
+          && s.messages.some((m) => m.content.includes("post-clear turn msg")),
+      );
+      expect(postClear).toBeTruthy();
+      // The cleared view must not resurrect pre-clear messages.
+      expect(postClear!.messages.some((m) => m.content.includes("pre-clear turn msg"))).toBe(false);
+    } finally {
+      c.cleanup();
+    }
+  }, 45000);
+
   // ─── Exit-path persistence regressions ──────────────────────────
   // Devin's fix (above) made persistSession() itself correct and made
   // the model-routed chat turn's finally block call it on every

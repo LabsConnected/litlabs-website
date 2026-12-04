@@ -52,6 +52,7 @@ import type { ApprovalBridge } from "./approval-bridge.js";
 import type { SessionEventBridge } from "./session-event-bridge.js";
 import { createEscalationHook, createEscalationTracker, createModelResolver } from "../lib/escalation-adapter.js";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
+import { isCapabilityQuestion, formatCapabilities } from "../lib/capability-answer.js";
 import {
   hasOpenRouterKey,
   hasAnyNativeProviderKey,
@@ -1560,6 +1561,24 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     act(store, "New session", "info", "decision", "NEW");
   }, [store, persistSession]);
 
+  /**
+   * /clear and Ctrl+L — clear the VISIBLE conversation and transient
+   * execution state, then rotate the conversation id so the next save
+   * writes a NEW session record. The pre-clear transcript stays on disk
+   * untouched and remains resumable via /resume (owner acceptance
+   * 2026-12-04). Active operations are unreachable here — submit() and
+   * the app shortcut layer both reject/ignore clears while processing.
+   */
+  const clearConversation = useCallback(() => {
+    persistSession();
+    conversationId.current = null;
+    store.actions.setHoloState("IDLE");
+    store.actions.clearMission();
+    store.actions.clearChatTranscript();
+    store.actions.clearToolProgress();
+    store.actions.stopBusy();
+  }, [store, persistSession]);
+
   // ─── /ship ──────────────────────────────────────────────────────
   const runShipVerify = useCallback(async (): Promise<VerificationResult> => {
     const result = await session.verify();
@@ -1691,14 +1710,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
 
     // Handle special commands
     if (input === "/clear") {
-      store.actions.setHoloState("IDLE");
-      store.actions.clearMission();
-      store.actions.clearChatTranscript();
-      store.actions.clearToolProgress();
+      clearConversation();
       return;
     }
     if (input === "/help") {
-      act(store, "Commands: /new /resume /inspect /plan /act /fix /verify /diff /ship /workspace /branch /files /model /status /activity /doctor /settings /run /route /providers /clear /help /exit", "help", "decision", "HELP");
+      act(store, "Commands: /new /resume /inspect /plan /act /mode /fix /verify /diff /ship /pr /build /check /test /workspace /branch /files /model /models /status /activity /route /providers /local /remote /doctor /settings /run /litt /palette /menu /clear /help /exit", "help", "decision", "HELP");
       return;
     }
     // ─── Mode commands — real Plan/Act policy ─────────────────────
@@ -1949,6 +1965,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     }
     if (input === "/palette") {
       store.actions.setOverlay("command-palette");
+      return;
+    }
+    // "menu" and "/menu" open the command menu deterministically —
+    // zero model inference (owner acceptance 2026-12-04: typing "menu"
+    // used to fall through to the AI lane).
+    if (input === "/menu" || input.toLowerCase() === "menu") {
+      openPalette("");
       return;
     }
     if (input === "/activity") {
@@ -2716,6 +2739,33 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     // See lib/utility-lane.ts for why this exists and how it's scoped.
     let utilityDeclineContext: string | null = null;
     if (intent === "chat" && !isMission) {
+      // Capability questions ("what can you do") are fully deterministic:
+      // the CHAT lane gives the model NO tool list, so it would invent
+      // capabilities. Answer from the live registry instead — every
+      // advertised item is an actually-registered, executable tool.
+      if (isCapabilityQuestion(input.toLowerCase())) {
+        perf.mark("capability_route");
+        store.actions.addChatMessage({ role: "user", content: input, ts: Date.now(), status: "complete" });
+        store.actions.addChatMessage({
+          role: "assistant",
+          content: formatCapabilities(session.getMode()),
+          ts: Date.now(),
+          status: "complete",
+          servedModel: "capability-registry",
+        });
+        store.actions.addActivity({
+          id: `act_${Date.now()}_caps`,
+          ts: Date.now(),
+          type: "info",
+          tag: "LOCAL",
+          text: "Capability answer — generated from the registered tool list, no model call",
+        });
+        settle("complete", { holoState: "IDLE" });
+        perf.mark("finalize");
+        perf.end("chat");
+        persistSession();
+        return;
+      }
       const utilityMatch = classifyUtilityIntent(input);
       if (utilityMatch) {
         perf.mark("utility_route");
@@ -3722,6 +3772,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             onMutation: () => verificationEvidenceCache.invalidate(),
           },
         );
+        // Pending mutation calls, keyed by toolCallId — filesTouched is
+        // committed ONLY when the tool result reports success, so a
+        // denied approval or failed write never inflates "N files
+        // changed" (owner acceptance 2026-12-04).
+        const pendingMutations = new Map<string, { toolId: string; file: string | null }>();
         // Did the user actually ask about project health? Only then may
         // a read-only mission be gated on the full suite.
         const healthRequested = requiresProjectHealth(input);
@@ -3856,6 +3911,28 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
                 (event.data as { inputs?: Record<string, unknown> }).inputs ?? null,
               );
 
+              // Mutation accounting defers to the RESULT: a call that is
+              // denied or fails changed nothing. Stash the real file
+              // path (never the tool id — filesTouched is a file list)
+              // keyed by toolCallId for the paired agent_tool_result.
+              const MUTATION_TOOLS = new Set(["project.edit_file", "project.write_file", "project.run"]);
+              const EXECUTION_TOOLS = new Set(["project.build", "project.test", "project.typecheck", "project.check", "project.run"]);
+              if (MUTATION_TOOLS.has(toolId)) {
+                const inputs = (event.data as { inputs?: Record<string, unknown> }).inputs ?? {};
+                const file = typeof inputs.file === "string" ? inputs.file
+                  : typeof inputs.path === "string" ? inputs.path
+                    : null;
+                if (toolCallId) {
+                  pendingMutations.set(toolCallId, { toolId, file });
+                } else if (file) {
+                  // No correlation id — keep the legacy immediate record
+                  // rather than dropping the mutation entirely.
+                  store.actions.addMissionFile(file);
+                }
+              } else if (EXECUTION_TOOLS.has(toolId)) {
+                store.actions.addMissionCommand(toolId);
+              }
+
               // Attach this tool call to an existing semantic step.
               // resolveStepForTool picks the current working step, or
               // the first pending step whose scope matches the tool,
@@ -3880,24 +3957,6 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
                 }
               }
 
-              // Track UI artifacts — projection only, not lifecycle inference.
-              const MUTATION_TOOLS = new Set(["project.edit_file", "project.write_file", "project.run"]);
-              const EXECUTION_TOOLS = new Set(["project.build", "project.test", "project.typecheck", "project.check", "project.run"]);
-              if (MUTATION_TOOLS.has(toolId)) {
-                // Record the REAL file path (inputs.file/path), never the
-                // tool id — filesTouched is a file list, not a tool list.
-                const inputs = (event.data as { inputs?: Record<string, unknown> }).inputs ?? {};
-                const file = typeof inputs.file === "string" ? inputs.file
-                  : typeof inputs.path === "string" ? inputs.path
-                    : null;
-                if (file) {
-                  store.actions.addMissionFile(file);
-                } else {
-                  store.actions.addMissionFile(toolId);
-                }
-              } else if (EXECUTION_TOOLS.has(toolId)) {
-                store.actions.addMissionCommand(toolId);
-              }
             } else if (event.subtype === "agent_tool_result") {
               const success = (event.data as { success?: boolean }).success ?? true;
               const toolName = (event.data as { tool?: string }).tool ?? "unknown";
@@ -3905,6 +3964,22 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
               perf.mark(`tool_end:${toolId}`);
               const message = (event.data as { message?: string }).message ?? "";
               const durationMs = (event.data as { durationMs?: number }).durationMs;
+
+              // Commit deferred mutation accounting — ONLY on success.
+              // A denied approval or failed write changed no files, so
+              // it must not appear in "N files changed".
+              const resultCallId = (event as { toolCallId?: string }).toolCallId
+                ?? (event.data as { toolCallId?: string }).toolCallId
+                ?? "";
+              const pendingMutation = resultCallId ? pendingMutations.get(resultCallId) : undefined;
+              if (resultCallId) pendingMutations.delete(resultCallId);
+              if (pendingMutation) {
+                if (success && pendingMutation.file) {
+                  store.actions.addMissionFile(pendingMutation.file);
+                } else if (success && pendingMutation.toolId === "project.run") {
+                  store.actions.addMissionCommand(pendingMutation.toolId);
+                }
+              }
 
               // Record the truthful outcome for the evidence gate.
               evidenceTracker.recordToolResult(toolId, success, message, currentStepId);
@@ -4357,6 +4432,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     switchWorkspace,
     restoreSession,
     newSession,
+    clearConversation,
     runShipVerify,
     runShipCommit,
     cancelRemoteModel,
