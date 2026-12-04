@@ -202,6 +202,9 @@ export function toUIMessage(
     execution: msg.execution ?? undefined,
     // Raw per-run activity records — shown only behind the Details expander.
     toolActivity: msg.toolActivity ?? undefined,
+    // Sources channel: the web sources behind the answer, rendered as
+    // the compact Sources list under it. Absent = the turn never searched.
+    sources: msg.sources ?? undefined,
   };
 }
 
@@ -1675,6 +1678,7 @@ export function useCanonicalConversation({
               content: assistantMsg.content,
               status: "completed",
               createdAt: assistantMsg.createdAt,
+              sources: assistantMsg.sources ?? undefined,
             });
             s2.setRevision(data.revision ?? expectedRevision + 1);
             if (data.usedFallbackModel) {
@@ -1702,6 +1706,7 @@ export function useCanonicalConversation({
                 content: assistantMsg.content,
                 status: "completed",
                 createdAt: assistantMsg.createdAt,
+                sources: assistantMsg.sources ?? undefined,
               });
               s2.setRevision(data.revision ?? expectedRevision);
               return {
@@ -1928,6 +1933,7 @@ export function useCanonicalConversation({
             pendingApproval: pendingApprovalState ?? undefined,
             toolActivity: toolActivity.length > 0 ? toolActivity : undefined,
             execution: (assistantMsg as { execution?: MessageExecution }).execution ?? null,
+            sources: assistantMsg.sources ?? undefined,
           });
 
           s3.setRevision((donePayload.revision as number) ?? expectedRevision + 1);
