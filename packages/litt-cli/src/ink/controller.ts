@@ -52,6 +52,7 @@ import type { ApprovalBridge } from "./approval-bridge.js";
 import type { SessionEventBridge } from "./session-event-bridge.js";
 import { createEscalationHook, createEscalationTracker, createModelResolver } from "../lib/escalation-adapter.js";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
+import { isCapabilityQuestion, formatCapabilities } from "../lib/capability-answer.js";
 import {
   hasOpenRouterKey,
   hasAnyNativeProviderKey,
@@ -2738,6 +2739,33 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     // See lib/utility-lane.ts for why this exists and how it's scoped.
     let utilityDeclineContext: string | null = null;
     if (intent === "chat" && !isMission) {
+      // Capability questions ("what can you do") are fully deterministic:
+      // the CHAT lane gives the model NO tool list, so it would invent
+      // capabilities. Answer from the live registry instead — every
+      // advertised item is an actually-registered, executable tool.
+      if (isCapabilityQuestion(input.toLowerCase())) {
+        perf.mark("capability_route");
+        store.actions.addChatMessage({ role: "user", content: input, ts: Date.now(), status: "complete" });
+        store.actions.addChatMessage({
+          role: "assistant",
+          content: formatCapabilities(session.getMode()),
+          ts: Date.now(),
+          status: "complete",
+          servedModel: "capability-registry",
+        });
+        store.actions.addActivity({
+          id: `act_${Date.now()}_caps`,
+          ts: Date.now(),
+          type: "info",
+          tag: "LOCAL",
+          text: "Capability answer — generated from the registered tool list, no model call",
+        });
+        settle("complete", { holoState: "IDLE" });
+        perf.mark("finalize");
+        perf.end("chat");
+        persistSession();
+        return;
+      }
       const utilityMatch = classifyUtilityIntent(input);
       if (utilityMatch) {
         perf.mark("utility_route");
