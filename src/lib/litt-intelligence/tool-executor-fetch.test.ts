@@ -57,4 +57,27 @@ describe("detectToolIntent routing", () => {
       tool: "web_search",
     });
   });
+
+  it("does not fire the fast path for plain factual questions (Defect A revision)", () => {
+    // The production incident question: no search keywords at all.
+    // The pinned executor contract (tests/litt-intelligence-tool-executor)
+    // is that general-knowledge questions are NOT pre-empted by the
+    // deterministic fast path — they belong to the agent lanes, and
+    // weather follow-ups keep the weather route. The Defect A failure
+    // was never the missing fast-path firing: it was a lane reply
+    // that only NARRATED a lookup and still settled as completed.
+    // That is fixed by the prose tool-intent completion guard, which
+    // executes the ANNOUNCED search for real — not by firing a search
+    // the user never asked for.
+    expect(detectToolIntent("What is the capital of France?")).toBeNull();
+    expect(detectToolIntent("How much does a Tesla Model 3 cost?")).toBeNull();
+    expect(detectToolIntent("Who wrote the novel Dune?")).toBeNull();
+  });
+
+  it("does not reroute assistant-directed or workspace questions to web_search", () => {
+    expect(detectToolIntent("Can you build me a website?")).toBeNull();
+    expect(detectToolIntent("What is the bug in this function?")).toBeNull();
+    expect(detectToolIntent("Why is my site not loading?")).toBeNull();
+    expect(detectToolIntent("How do I center a div?")).toBeNull();
+  });
 });

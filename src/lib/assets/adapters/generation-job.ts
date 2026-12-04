@@ -18,6 +18,7 @@
 import type { GenerationJob } from "@/lib/generation/types";
 import type { AssetKind, AssetSource, StudioAsset } from "../types";
 import { buildCanonicalId } from "../ids";
+import { rescueR2DevUrl } from "../display-url";
 
 /** Map generation_jobs modality to AssetKind. */
 export function modalityToAssetKind(
@@ -119,11 +120,17 @@ export function generationJobToStudioAsset(
   const kind = modalityToAssetKind(job.modality);
   if (!kind) return null;
 
-  const url = extractUrl(job);
-  if (!url) return null; // No URL — not a usable asset.
+  // Read-time R2 base rescue (Defect B): jobs persisted while
+  // R2_PUBLIC_URL was unset carry dead-by-default r2.dev URLs. When
+  // the public base is configured, swap it in at read time so those
+  // rows render without a data rewrite; otherwise pass through.
+  const rawUrl = extractUrl(job);
+  if (!rawUrl) return null; // No URL — not a usable asset.
+  const url = rescueR2DevUrl(rawUrl);
 
   const { width, height } = extractDimensions(job);
-  const thumbnailUrl = extractThumbnailUrl(job);
+  const rawThumbnailUrl = extractThumbnailUrl(job);
+  const thumbnailUrl = rawThumbnailUrl ? rescueR2DevUrl(rawThumbnailUrl) : undefined;
   const mimeType = extractMimeType(job);
   const durationSeconds = extractDurationSeconds(job);
 

@@ -79,6 +79,14 @@ export function mediaThumbnailSrc(
   const url = asset.url;
   if (!url) return url;
 
+  // Same-origin API-served files (the workspace raw-file route) stream
+  // through an authenticated endpoint the optimizer fetches without the
+  // user's session — it can never serve them. Pass through unchanged
+  // so the browser loads them directly with its own auth.
+  if (url.startsWith("/api/studio-projects/")) {
+    return url;
+  }
+
   // Local paths are always servable by the optimizer.
   if (url.startsWith("/") && !url.startsWith("//")) {
     return optimizerUrl(url, width);

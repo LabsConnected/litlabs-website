@@ -32,6 +32,7 @@ import { slugToMode } from "@/lib/litt-intelligence/agent-identity";
 import { runAgentLoop } from "@/lib/litt-intelligence/agent-loop";
 import { runAgentLoopV2, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
 import { findToolCallMarkup, stripToolCallMarkupText } from "@/lib/litt-intelligence/tool-call-markup";
+import { detectProseToolIntent } from "@/lib/litt-intelligence/prose-tool-intent";
 import { withV1NoToolsDirective } from "@/lib/litt-intelligence/text-lane-guard";
 import { sanitizeTextLaneHistory } from "@/lib/litt-intelligence/toolless-lane-guard";
 import { runLaunchFlow, type LaunchFlowResult } from "@/lib/litt-intelligence/launch-flow";
@@ -46,7 +47,7 @@ import { createPausedRun, getLatestPausedRunForConversation, getPendingPausedRun
 import { getActiveExecution, registerExecution, unregisterExecution } from "@/lib/studio/execution-registry";
 import { getOwnerAwareEntitlements } from "@/lib/entitlements";
 import type { SimulatedPlan } from "@/lib/owner";
-import { resolveTurn } from "@/lib/litt-intelligence/turn-resolver";
+import { resolveAffirmationToolTarget, resolveTurn } from "@/lib/litt-intelligence/turn-resolver";
 import { isDeployOnlyInstruction } from "@/lib/litt-intelligence/deploy-intent";
 import { primaryFailureReason } from "@/lib/litt-intelligence/run-settlement";
 import {
@@ -56,7 +57,7 @@ import {
 } from "@/lib/litt-intelligence/canonical-runtime-context";
 import { classifyIntent } from "@/lib/litt-kernel";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
-import { detectAndExecuteTool } from "@/lib/litt-intelligence/tool-executor";
+import { detectAndExecuteTool, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
 import { deploymentEvidenceFrom, evaluateCompletion } from "@/lib/studio/completion-evidence";
 import {
   createActionRun,
@@ -634,7 +635,37 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // feeding them to the deterministic query builder let a prior turn's
   // text become the head of a search query (the weather question that
   // bled into a park phone-number search, 2026-11-29).
-  const toolResult = await detectAndExecuteTool(userId, message, {
+  // Defect A recovery: a bare affirmation ("Yes, go ahead") after a
+  // stalled lookup narration has no paused run to resume — the stalled
+  // turn already closed as completed. When the previous assistant turn
+  // ANNOUNCED a web search and stalled, the affirmation approves THAT
+  // announced search: execute it for real against the ORIGINAL
+  // question, through the same announced-search path the completion
+  // guard below uses. This is not unprompted fast-path firing — the
+  // search was promised in the prior turn and the user just said yes.
+  // Only a successful search settles the turn here; on any failure the
+  // turn falls through to the normal fast path / agent lanes with the
+  // raw current message. Logging, memory, and billing below keep the
+  // raw current message either way.
+  const affirmationTarget = resolveAffirmationToolTarget(message, history);
+  let toolResult: Awaited<ReturnType<typeof detectAndExecuteTool>> | null = null;
+  if (affirmationTarget) {
+    try {
+      const announced = await executeAnnouncedWebSearch(userId, affirmationTarget, {
+        headers: req.headers,
+        history,
+      });
+      if (
+        announced.executed &&
+        (announced.raw as { success?: boolean } | undefined)?.success === true
+      ) {
+        toolResult = announced;
+      }
+    } catch {
+      // The announced search could not run at all — fall through.
+    }
+  }
+  toolResult ??= await detectAndExecuteTool(userId, message, {
     headers: req.headers,
     history,
   });
@@ -2124,6 +2155,49 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             return;
           }
 
+          // Prose tool-intent completion guard (Defect A): the markup
+          // detector above cannot see a narration — a reply that
+          // ANNOUNCES a lookup ("I'll look that up with a web search")
+          // or asks permission for one in prose ("May I proceed?")
+          // carries no markup, yet nothing was executed. Such a reply
+          // must never settle as a completed answer. When the promised
+          // tool is web_search, run the announced lookup for real —
+          // the query is rebuilt from the user's question, never from
+          // the narration — and let the turn complete with the actual
+          // result. On an affirmation turn the question is the
+          // recovered original ask (affirmationTarget), not the bare
+          // "yes". Anything else (or a failed lookup) fails the turn
+          // honestly below via v1Failed.
+          let v1ProseHit = !cancelledV1 && assistantText
+            ? detectProseToolIntent(assistantText)
+            : null;
+          if (v1ProseHit?.tool === "web_search") {
+            try {
+              const announced = await executeAnnouncedWebSearch(userId, affirmationTarget ?? message, {
+                headers: req.headers,
+                history,
+              });
+              const announcedOk =
+                announced.executed &&
+                (announced.raw as { success?: boolean } | undefined)?.success === true;
+              if (announcedOk) {
+                assistantText = announced.text;
+                safeEvent({ type: "status", summary: "Running the lookup now…" });
+                safeEvent({
+                  type: "tool_execution",
+                  toolId: announced.toolId,
+                  success: true,
+                  metadata: announced.metadata,
+                });
+                safeEvent({ type: "text", text: announced.text });
+                v1ProseHit = null;
+              }
+            } catch {
+              // Lookup execution failed — the prose hit stands and the
+              // turn fails honestly below.
+            }
+          }
+
           // Defense in depth: streamText now throws on empty provider
           // payloads, but if a run still resolves with no usable text the
           // outcome is failed — never a completed empty response.
@@ -2142,7 +2216,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // complete regardless of how confident or detailed the model's
           // text sounds.
           const v1MutationRequired = built.kernelResult.decision.routing.requiresExecution === true;
-          const v1Failed = !cancelledV1 && (v1Empty || v1MarkupHit !== null || v1MutationRequired);
+          const v1Failed = !cancelledV1 && (v1Empty || v1MarkupHit !== null || v1ProseHit !== null || v1MutationRequired);
           const v1MessageStatus: MessageStatus = cancelledV1 ? "cancelled" : v1Failed ? "failed" : "completed";
           await updateMessageStatus(
             assistantMessage.id,
@@ -2150,7 +2224,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             v1MessageStatus,
             v1MarkupHit
               ? "The model produced a tool call in a format this run cannot execute, so nothing was executed."
-              : v1MutationRequired
+              : v1ProseHit
+                ? "The assistant described a lookup instead of running it, so no search was performed and the question was not answered. Please try again."
+                : v1MutationRequired
                 ? "This request needs file operations, but no executable workspace was available for this turn, so nothing was created or changed. Please try again."
                 : assistantText ||
                     (v1Empty
@@ -2223,6 +2299,26 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               type: "error",
               code: "TOOL_CALL_PARSE_FAILED",
               message: "The model produced a tool call in a format this run cannot execute. Nothing was executed.",
+              revision: newRevision,
+            });
+          } else if (v1ProseHit) {
+            // Same contract as the markup failure: the model's intended
+            // action never executed, so the turn is a classified
+            // failure, not a done card (Defect A).
+            studioLog("message:prose_tool_intent_in_text", {
+              requestId: rid,
+              conversationId: conversation.id,
+              projectId: runProjectId,
+              userId,
+              provider: r?.provider,
+              model: r?.model,
+              errorClass: `prose_tool_intent_${v1ProseHit.kind}`,
+              tool: v1ProseHit.tool,
+            });
+            safeEvent({
+              type: "error",
+              code: "PROSE_TOOL_INTENT",
+              message: "The assistant described a lookup instead of running it. Nothing was executed.",
               revision: newRevision,
             });
           } else if (v1Empty) {
