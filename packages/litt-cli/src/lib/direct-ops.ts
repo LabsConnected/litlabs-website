@@ -201,23 +201,29 @@ function planRunCommand(clause: string): DirectOp | null {
 function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
   // "replace X with Y in file F" / "in file F replace X with Y" /
   // "edit file F replacing X with Y"
-  let m = clause.match(
+  //
+  // The find text itself may contain "by" or "with" ("replace Built
+  // by litt ask with …"), so a lazy (.+?) separator misparses: "Built
+  // by" splits at the inner "by" and corrupts the file. Match "with"
+  // first (the common form), then fall back to "by" — each pass uses a
+  // greedy find so the LAST valid separator wins.
+  const build = (sep: string) =>
     new RegExp(
       String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:replace|edit|update|change)\s+` +
-        String.raw`["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s+(?:with|by)\s+` +
+        String.raw`["'` + "'" + String.raw`]?(.+)["'` + "'" + String.raw`]?\s+` + sep + String.raw`\s+` +
         String.raw`["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s+in\s+(?:the\s+)?(?:file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
       "is",
-    ),
-  );
+    );
+  let m = clause.match(build(String.raw`with`)) ?? clause.match(build(String.raw`by`));
   if (!m) {
-    m = clause.match(
+    const buildInFile = (sep: string) =>
       new RegExp(
         String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:in|inside)\s+(?:the\s+)?(?:file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*,?\s*(?:replace|edit|change)\s+` +
-          String.raw`["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s+(?:with|by)\s+` +
+          String.raw`["'` + "'" + String.raw`]?(.+)["'` + "'" + String.raw`]?\s+` + sep + String.raw`\s+` +
           String.raw`["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
         "is",
-      ),
-    );
+      );
+    m = clause.match(buildInFile(String.raw`with`)) ?? clause.match(buildInFile(String.raw`by`));
     if (m) {
       const [, path, find, replace] = m;
       if (!find || !replace) return null;

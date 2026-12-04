@@ -51,6 +51,22 @@ describe("planDirectOps", () => {
     expect(planDirectOps("in hello.txt replace foo with bar")).toEqual(ops);
   });
 
+  it("keeps 'by'/'with' inside the find text from misparsing the separator", () => {
+    // Regression: the lazy (.+?) find stopped at the first " by "/" with ",
+    // so "replace Built by litt ask with X in f" planned find="Built",
+    // replace="litt ask with X by litt ask"-style corruption on disk.
+    expect(planDirectOps("replace Built by litt ask with Edited in real.html")).toEqual([
+      { kind: "file_replace", path: "real.html", find: "Built by litt ask", replace: "Edited", label: "Editing real.html" },
+    ]);
+    expect(planDirectOps("in real.html replace Built by litt ask with Edited")).toEqual([
+      { kind: "file_replace", path: "real.html", find: "Built by litt ask", replace: "Edited", label: "Editing real.html" },
+    ]);
+    // "by" as the actual separator still works when "with" is absent.
+    expect(planDirectOps("replace foo by bar in hello.txt")).toEqual([
+      { kind: "file_replace", path: "hello.txt", find: "foo", replace: "bar", label: "Editing hello.txt" },
+    ]);
+  });
+
   it("rejects shell metacharacters and interpreter commands", () => {
     expect(planDirectOps("run echo hi && rm -rf /")).toBeNull();
     expect(planDirectOps("run cat a.txt | grep foo")).toBeNull();
