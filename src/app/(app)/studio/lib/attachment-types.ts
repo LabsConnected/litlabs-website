@@ -76,9 +76,9 @@ export const SIZE_LIMITS: Record<AttachmentCategory, number> = {
 };
 
 export const ACCEPTED_MIME: Record<AttachmentCategory, string[]> = {
-  image: ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif", "image/svg+xml", "image/avif", "image/heic", "image/heif"],
-  video: ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/3gpp", "video/3gpp2"],
-  audio: ["audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/m4a", "audio/x-m4a", "audio/ogg", "audio/flac", "audio/webm", "audio/3gpp", "audio/3gpp2", "audio/amr", "audio/amr-wb"],
+  image: ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif", "image/svg+xml", "image/heic", "image/heif"],
+  video: ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska"],
+  audio: ["audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/m4a", "audio/x-m4a", "audio/ogg", "audio/flac", "audio/webm"],
   document: [
     "application/pdf",
     "application/msword",
@@ -122,13 +122,11 @@ export const ACCEPTED_MIME: Record<AttachmentCategory, string[]> = {
 // File extension fallbacks for when MIME type is empty or generic
 export const EXTENSION_MAP: Record<string, AttachmentCategory> = {
   // Images
-  png: "image", jpg: "image", jpeg: "image", webp: "image", gif: "image", svg: "image",
-  heic: "image", heif: "image", avif: "image",
+  png: "image", jpg: "image", jpeg: "image", webp: "image", gif: "image", svg: "image", heic: "image", heif: "image",
   // Video
-  mp4: "video", mov: "video", webm: "video", mkv: "video", "3gp": "video", "3g2": "video",
+  mp4: "video", mov: "video", webm: "video", mkv: "video",
   // Audio
   mp3: "audio", wav: "audio", m4a: "audio", ogg: "audio", flac: "audio", aac: "audio",
-  amr: "audio",
   // Documents
   pdf: "document", doc: "document", docx: "document",
   xls: "document", xlsx: "document",
@@ -221,8 +219,8 @@ export function linkCategory(url: string): AttachmentCategory {
 
 export const ACCEPT_STRINGS: Record<string, string> = {
   files: ".pdf,.doc,.docx,.txt,.md,.csv,.json,.rtf,.xls,.xlsx,.ppt,.pptx",
-  images: "image/png,image/jpeg,image/jpg,image/webp,image/gif,image/svg+xml,image/avif,image/heic,image/heif,.heic,.heif",
-  video: "video/mp4,video/quicktime,video/webm,video/3gpp,video/3gpp2,.mp4,.mov,.webm,.mkv,.3gp,.3g2",
-  audio: "audio/mpeg,audio/mp3,audio/wav,audio/m4a,audio/ogg,audio/flac,audio/webm,audio/3gpp,audio/amr,.mp3,.wav,.m4a,.ogg,.flac,.amr",
+  images: "image/png,image/jpeg,image/jpg,image/webp,image/gif,image/svg+xml,image/heic,image/heif,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif",
+  video: "video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.mkv",
+  audio: "audio/mpeg,audio/mp3,audio/wav,audio/m4a,audio/ogg,audio/flac,audio/webm,.mp3,.wav,.m4a,.ogg,.flac",
   all: ".pdf,.doc,.docx,.txt,.md,.csv,.json,.rtf,.xls,.xlsx,.ppt,.pptx,image/*,video/*,audio/*,.ts,.tsx,.js,.jsx,.css,.html,.yaml,.yml,.py,.rs,.go,.java,.c,.cpp,.sh,.sql,.zip,.gz,.tar,.7z",
 };

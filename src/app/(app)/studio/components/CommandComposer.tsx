@@ -594,7 +594,13 @@ export default function CommandComposer({
             </span>
           )}
         </button>
-        {showAttach && attachAnchorRect && (
+        {/* AttachmentMenu stays mounted once the attach button has been
+            used (anchorRect is set on first click and never cleared): its
+            hidden file inputs must remain in the document while Android's
+            external file picker is open, or the picker's selection has no
+            element to return to and the upload silently never happens.
+            Only the visible panel is gated on `open`. */}
+        {attachAnchorRect && (
           <AttachmentMenu
             open={showAttach}
             onClose={() => setShowAttach(false)}

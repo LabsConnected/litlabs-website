@@ -49,7 +49,7 @@ interface MenuItem {
 
 const MENU_ITEMS: MenuItem[] = [
   { id: "files", label: "Upload files", icon: <FileText size={14} className="pointer-events-none shrink-0" />, desc: "PDF, DOCX, TXT, MD, CSV, JSON, ZIP" },
-  { id: "images", label: "Upload images", icon: <ImageIcon size={14} className="pointer-events-none shrink-0" />, desc: "PNG, JPG, WEBP, GIF, SVG" },
+  { id: "images", label: "Upload images", icon: <ImageIcon size={14} className="pointer-events-none shrink-0" />, desc: "PNG, JPG, WEBP, GIF, SVG, HEIC" },
   { id: "video", label: "Upload video", icon: <Video size={14} className="pointer-events-none shrink-0" />, desc: "MP4, MOV, WEBM" },
   { id: "audio", label: "Upload audio", icon: <Music size={14} className="pointer-events-none shrink-0" />, desc: "MP3, WAV, M4A, OGG, FLAC" },
   { id: "camera", label: "Take photo", icon: <Camera size={14} className="pointer-events-none shrink-0" /> },
@@ -149,7 +149,15 @@ export default function AttachmentMenu({
     }
   }, [showLinkInput]);
 
-  if (!open) return null;
+  // The component now stays mounted while closed (its hidden file inputs
+  // must outlive the menu — see below), so reset the link sub-view
+  // explicitly whenever the menu closes.
+  useEffect(() => {
+    if (!open) {
+      setShowLinkInput(false);
+      setLinkInput("");
+    }
+  }, [open ]);
 
   const canAdd = attachmentCount < MAX_ATTACHMENTS;
 
@@ -192,9 +200,13 @@ export default function AttachmentMenu({
         handleClose();
         break;
     }
-    if (id !== "link") {
-      handleClose();
-    }
+    // Deliberately NO handleClose() for the file-picker actions above.
+    // The native picker (an external activity on Android) returns the
+    // selection to the hidden input's change event. Closing the menu here
+    // used to unmount that input while the picker was still open, so the
+    // selection had no element to return to — no change event, no chip,
+    // no error. The menu now stays open behind the picker and the input's
+    // own onChange closes it once the selection has actually arrived.
   }
 
   function handleLinkSubmit() {
@@ -217,7 +229,13 @@ export default function AttachmentMenu({
 
   return (
     <>
-      {/* Hidden file inputs */}
+      {/* Hidden file inputs — ALWAYS mounted, even while the menu panel
+          is closed. Android's file picker is an external activity: the
+          selection is delivered to this input's change event when the
+          picker returns, which only works if the input is still in the
+          document at that moment. The parent keeps this component mounted
+          for the same reason; only the visible panel below is gated on
+          `open`. */}
       <input
         ref={filesInputRef}
         type="file"
@@ -267,6 +285,7 @@ export default function AttachmentMenu({
         }}
       />
 
+      {open && (
       <div
         ref={menuRef}
         style={{
@@ -365,6 +384,7 @@ export default function AttachmentMenu({
           </div>
         )}
       </div>
+      )}
     </>
   );
 }
