@@ -12,6 +12,7 @@ import { Box, Text } from "ink";
 import { COLORS } from "./colors.js";
 import { useOverlayKeyboard } from "./overlay-manager.js";
 import { isEnter, isEscape, type KeyInfo } from "./keyboard-utils.js";
+import { SLASH_COMMANDS } from "./shell/slash-command-panel.js";
 
 const CONTROLS: Array<[string, string]> = [
   ["Ctrl+K", "Command palette (/ opens inline commands)"],
@@ -33,31 +34,10 @@ const CONTROLS: Array<[string, string]> = [
   ["?", "This help screen"],
 ];
 
-const COMMANDS: Array<[string, string]> = [
-  ["/new", "New conversation"],
-  ["/resume", "Resume previous session"],
-  ["/inspect", "Inspect project"],
-  ["/fix", "Diagnose + fix"],
-  ["/plan", "Plan — read-only"],
-  ["/act", "Act — execute, ask before changes"],
-  ["/mode", "Choose an execution mode"],
-  ["/verify", "Runtime truth gate"],
-  ["/diff", "Review changes"],
-  ["/ship", "Commit / push"],
-  ["/workspace", "Switch project"],
-  ["/branch", "Switch/create branch"],
-  ["/files", "Find project files"],
-  ["/model", "Select model"],
-  ["/models", "Select model (alias)"],
-  ["/routing", "Routing settings"],
-  ["/refresh", "Re-probe Ollama + refresh models"],
-  ["/status", "Runtime details"],
-  ["/doctor", "Diagnose LiTT"],
-  ["/run", "Run arbitrary command"],
-  ["/clear", "Clear transcript"],
-  ["/exit", "Exit LiTT"],
-  ["/help", "Show this help"],
-];
+// Slash commands render straight from SLASH_COMMANDS — the same list
+// the inline composer panel filters — so help can never advertise a
+// command the controller does not implement (or hide one it does).
+const COMMANDS = SLASH_COMMANDS.map((e) => [e.command, e.description] as [string, string]);
 
 export interface HelpOverlayProps {
   onCancel: () => void;
@@ -84,12 +64,20 @@ export function HelpOverlay({ onCancel }: HelpOverlayProps): React.ReactElement 
 
       <Box marginTop={1} flexDirection="column">
         <Text dimColor>Slash Commands</Text>
-        {COMMANDS.map(([cmd, desc]) => (
-          <Box key={cmd}>
-            <Text color={COLORS.text} bold>{cmd.padEnd(12)}</Text>
-            <Text dimColor>{`  ${desc}`}</Text>
-          </Box>
-        ))}
+        {/* Two columns — the full implemented set must stay visible on
+            a standard 24-row terminal without scrolling. */}
+        <Box flexDirection="row">
+          {([0, 1] as const).map((col) => (
+            <Box key={col} flexDirection="column" flexGrow={1} paddingRight={col === 0 ? 2 : 0}>
+              {COMMANDS.filter((_, i) => i % 2 === col).map(([cmd, desc]) => (
+                <Box key={cmd}>
+                  <Text color={COLORS.text} bold>{cmd.padEnd(12)}</Text>
+                  <Text dimColor>{`  ${desc}`}</Text>
+                </Box>
+              ))}
+            </Box>
+          ))}
+        </Box>
       </Box>
 
       <Box marginTop={1}>

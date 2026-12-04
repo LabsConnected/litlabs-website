@@ -222,6 +222,7 @@ const COMMANDS: Record<string, CommandHandler> = {
   whoami: lazy(() => import("./commands/whoami.js"), "whoamiCommand"),
   workspace: lazy(() => import("./commands/workspace.js"), "workspaceCommand"),
   "workspace-hygiene": lazy(() => import("./commands/workspace-hygiene.js"), "workspaceHygieneCommand"),
+  services: lazy(() => import("./commands/services.js"), "servicesCommand"),
   // Production operator commands
   "production-doctor": lazy(() => import("./commands/production-doctor.js"), "productionDoctorCommand"),
   "production-finish": lazy(() => import("./commands/production-finish.js"), "productionFinishCommand"),
@@ -301,7 +302,7 @@ const LAZY_COMMANDS = new Set(["cockpit", "shell", "tui"]);
  * features remain auth-gated at the provider level (resolveModelProvider
  * and awaitRemoteReady enforce this at call time, not at the gate).
  */
-const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "workspace-hygiene", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "mission"]);
+const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "workspace-hygiene", "services", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "mission"]);
 
 /**
  * LITT_LOCAL_ONLY=1 or LITT_LOCAL_MODE=1 lets the cockpit launch
@@ -600,12 +601,30 @@ async function main(): Promise<number> {
   // ASK can operate completely credential-free when a real local model lane
   // exists. Probe only when needed; cockpit and remote commands do not pay
   // for this localhost request.
-  const localProviderAvailable =
+  let localProviderAvailable =
     command === "ask" &&
     localTarget &&
     !byokKeyPresent
       ? (await (await import("./lib/local-lane.js")).probeLocalLane()).available
       : false;
+
+  // Local lane down on a machine that HAS the dependency: give the shared
+  // service manager one silent, deduplicated chance to start it, then
+  // re-probe. Never blocks when services are already healthy (the ensure
+  // probe reuses them), never opens windows, never spawns duplicates.
+  if (!localProviderAvailable && command === "ask" && localTarget && !byokKeyPresent) {
+    try {
+      const { ensureAutoServices } = await import("./lib/services/index.js");
+      const ensured = await ensureAutoServices();
+      if (ensured.some((r) => r.state === "started")) {
+        const { probeLocalLane, resetLocalLaneCache } = await import("./lib/local-lane.js");
+        resetLocalLaneCache();
+        localProviderAvailable = (await probeLocalLane({ force: true })).available;
+      }
+    } catch {
+      // Service ensure is best-effort — the lane simply stays unavailable.
+    }
+  }
 
   if (
     requiresAuth(
@@ -935,6 +954,7 @@ Commands:
   whoami     Show the current authenticated identity
   workspace  List, select, or show your remote workspace
   workspace-hygiene  Safe archival of untracked top-level entries (never deletes)
+  services   Inspect local services (Ollama, bridge) — status / ensure
   doctor     Check system health (Node, Git, pnpm, network, auth)
   version    Show CLI version
   status     Show project + git status (via @litt/agent-core)

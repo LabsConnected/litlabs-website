@@ -7,7 +7,13 @@
  * scroll events. Sequences split across stdin chunks must still parse.
  */
 import { describe, it, expect } from "vitest";
-import { filterMouseInput } from "../lib/mouse-input.js";
+import { PassThrough } from "node:stream";
+import {
+  BRACKETED_PASTE_ENABLE,
+  PASTE_NEWLINE_SENTINEL,
+  createMouseFilteredStdin,
+  filterMouseInput,
+} from "../lib/mouse-input.js";
 
 function collect(chunk: string, pending = "") {
   const wheels: string[] = [];
@@ -106,5 +112,88 @@ describe("filterMouseInput — passthrough", () => {
     const r = collect("\x1b[1;5A"); // ctrl+up
     expect(r.text).toBe("\x1b[1;5A");
     expect(r.pending).toBe("");
+  });
+});
+
+// ─── Bracketed paste ────────────────────────────────────────────────
+// Owner acceptance 2026-12-04: pasted text must reach the composer as
+// literal draft content — never as keystrokes, never auto-submitted.
+// The stdin tap brackets paste bodies, strips the markers, and swaps
+// every line break for PASTE_NEWLINE_SENTINEL so Ink's keypress parser
+// cannot mistake a paste for Enter.
+
+function makeStdin() {
+  const input = new PassThrough();
+  const handle = createMouseFilteredStdin({
+    input: input as unknown as NodeJS.ReadStream,
+    onWheel: () => {},
+  });
+  const chunks: string[] = [];
+  handle.stream.on("data", (c: Buffer | string) => {
+    chunks.push(typeof c === "string" ? c : c.toString("utf8"));
+  });
+  return {
+    input,
+    chunks,
+    out: () => chunks.join(""),
+    dispose: () => handle.dispose(),
+  };
+}
+
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+
+describe("createMouseFilteredStdin — bracketed paste", () => {
+  it("enables bracketed-paste mode alongside mouse reporting", () => {
+    expect(BRACKETED_PASTE_ENABLE).toBe("\x1b[?2004h");
+  });
+
+  it("strips paste markers and translates newlines to the sentinel", () => {
+    const t = makeStdin();
+    t.input.write(`pre${PASTE_START}line1\n  indented\nline3${PASTE_END}post`);
+    expect(t.out()).toBe(`preline1${PASTE_NEWLINE_SENTINEL}  indented${PASTE_NEWLINE_SENTINEL}line3post`);
+    t.dispose();
+  });
+
+  it("normalizes CRLF inside a paste to the sentinel", () => {
+    const t = makeStdin();
+    t.input.write(`${PASTE_START}a\r\nb\rc${PASTE_END}`);
+    expect(t.out()).toBe(`a${PASTE_NEWLINE_SENTINEL}b${PASTE_NEWLINE_SENTINEL}c`);
+    t.dispose();
+  });
+
+  it("handles a paste split across every chunk boundary", () => {
+    const t = makeStdin();
+    const bytes = `${PASTE_START}ab\ncd${PASTE_END}`;
+    // Feed one byte at a time — the state machine must reassemble.
+    for (const ch of bytes) t.input.write(ch);
+    expect(t.out()).toBe(`ab${PASTE_NEWLINE_SENTINEL}cd`);
+    t.dispose();
+  });
+
+  it("a lone ESC flushes as a real Escape after the grace period", async () => {
+    const t = makeStdin();
+    t.input.write("abc\x1b");
+    // Held briefly as a possible split-marker prefix, then delivered.
+    expect(t.out()).toBe("abc");
+    await new Promise((r) => setTimeout(r, 120));
+    expect(t.out()).toBe("abc\x1b");
+    t.dispose();
+  });
+
+  it("ordinary typing is untouched when no paste is active", () => {
+    const t = makeStdin();
+    t.input.write("hello world");
+    expect(t.out()).toBe("hello world");
+    t.dispose();
+  });
+
+  it("mouse sequences inside a paste body are treated as text, not reports", () => {
+    const t = makeStdin();
+    // Pasted content may legitimately contain escape-looking bytes;
+    // bracketed paste means they are data, not terminal reporting.
+    t.input.write(`${PASTE_START}keep\x1b[<64;1;1Mthis${PASTE_END}`);
+    expect(t.out()).toBe("keep\x1b[<64;1;1Mthis");
+    t.dispose();
   });
 });

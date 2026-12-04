@@ -31,7 +31,7 @@ import { getGitState } from "../lib/git-state.js";
 import { launchShellWindow, currentCliCommand } from "../lib/window-launcher.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
 import { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered } from "../lib/terminal-teardown.js";
-import { createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES } from "../lib/mouse-input.js";
+import { BRACKETED_PASTE_ENABLE, createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES } from "../lib/mouse-input.js";
 import { perfMark } from "../lib/perf.js";
 
 import type { RuntimeSessionOptions } from "../lib/runtime-session.js";
@@ -320,7 +320,7 @@ export async function cockpitCommand(
     ? createMouseFilteredStdin({})
     : null;
   if (mouseStdin && process.stdout.isTTY) {
-    process.stdout.write(MOUSE_ENABLE_SEQUENCES);
+    process.stdout.write(MOUSE_ENABLE_SEQUENCES + BRACKETED_PASTE_ENABLE);
   }
   const { waitUntilExit, rerender } = render(
     React.createElement(CockpitErrorBoundary, null,
@@ -372,6 +372,15 @@ export async function cockpitCommand(
       ),
     );
   });
+
+  // Background service ensure — LOCAL lane dependencies (Ollama) are
+  // probed and started silently while the UI is already interactive.
+  // Detached + hidden + deduplicated inside lib/services; it never
+  // blocks render and never opens a window. Bridge is not auto-ensured
+  // (it is only needed for device connectivity, not local chat).
+  void import("../lib/services/index.js")
+    .then((m) => m.ensureAutoServices())
+    .catch(() => { /* best-effort — the lane reports its own state */ });
 
   try {
     await waitUntilExit();

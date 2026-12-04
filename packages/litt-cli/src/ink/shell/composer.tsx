@@ -44,6 +44,7 @@ import { isReducedMotion } from "../motion.js";
 import { deriveFocusState } from "../focus-state.js";
 import { composerCopy, isBusyState, isFailureState, type RuntimeState } from "../runtime-state.js";
 import { filterSlashCommands, SlashCommandPanel } from "./slash-command-panel.js";
+import { PASTE_NEWLINE_SENTINEL } from "../../lib/mouse-input.js";
 
 // ─── Debug instrumentation for first-input tracing ────────────────
 // Set LITT_INPUT_DEBUG=1 to trace the first several key events to a
@@ -210,7 +211,7 @@ export function Composer({
       return;
     }
 
-    const evt = normalizeKey(input, key);
+    let evt = normalizeKey(input, key);
     debugInput(`normalized: kind=${evt.kind} raw=${JSON.stringify(evt.raw ?? "")} text=${JSON.stringify(evt.text ?? "")}`);
 
     // Handle non-editing keys first (they have side effects).
@@ -287,6 +288,15 @@ export function Composer({
         return;
       }
       case "INSERT_TEXT": {
+        // Bracketed-paste plumbing (mouse-input.ts) translates pasted
+        // line breaks to a private-use sentinel so Ink never sees a
+        // bare "\n" that its keypress parser would read as Enter. Map it
+        // back to a real newline HERE so the draft keeps multiline paste
+        // with indentation — still inserted literally, never submitted.
+        if (evt.text != null && evt.text.includes(PASTE_NEWLINE_SENTINEL)) {
+          evt = { ...evt, text: evt.text.split(PASTE_NEWLINE_SENTINEL).join("\n") };
+        }
+
         // Failure-view shortcut: pressing "v" on an empty draft while the
         // mission is in a terminal failure state opens the failure details
         // overlay. This makes the status bar's `v View` hint functional
@@ -302,27 +312,12 @@ export function Composer({
         // the composer" signal — return to live.
         if (scrolledRef.current) onReturnToLiveRef.current?.();
 
-        // A chunk whose text ENDS in a line boundary is "text + Enter"
-        // delivered as one event (fast terminals coalescing keystrokes,
-        // non-bracketed paste ending in a newline). Insert the text part
-        // as the draft, then submit — the boundary is not draft content.
-        const evtText = evt.text ?? "";
-        const trailingBreak = evtText.match(/[\r\n]+$/);
-        if (trailingBreak && trailingBreak.index !== undefined && trailingBreak.index >= 0) {
-          const head = evtText.slice(0, trailingBreak.index);
-          if (head) {
-            const state: ComposerState = { text: valueRef.current, caret: caretRef.current };
-            const next = applyKeyEvent(state, { kind: "INSERT_TEXT", text: head });
-            onChangeRef.current(next.text);
-            setCaret(next.caret);
-            valueRef.current = next.text;
-            caretRef.current = next.caret;
-            pokeRef.current();
-          }
-          const text = valueRef.current.trim();
-          if (text) onSubmitRef.current(text);
-          return;
-        }
+        // Pasted or coalesced text is inserted LITERALLY — never
+        // auto-submitted. A chunk ending in a newline used to submit the
+        // head as a command, which executed pasted shell commands without
+        // review (owner acceptance 2026-12-04). The draft now keeps the
+        // full text — newlines and indentation preserved — and the user
+        // submits explicitly with Enter.
 
         // Apply through the grapheme-safe editor.
         const state: ComposerState = { text: valueRef.current, caret: caretRef.current };

@@ -360,11 +360,9 @@ export function CockpitApp({
       store.actions.setOverlayQuery("");
     } else if (isCtrl(input, key, "l")) {
       // Ctrl+L — clear the transcript (and any active mission view).
-      store.actions.setHoloState("IDLE");
-      store.actions.clearMission();
-      store.actions.clearChatTranscript();
-      store.actions.clearToolProgress();
-      store.actions.stopBusy();
+      // Routes through the controller so the conversation id rotates
+      // and the saved session on disk is preserved.
+      controller.clearConversation();
     } else if (isCtrl(input, key, "d")) {
       // Ctrl+D — DIFF when a draft exists; EOF/exit on an empty composer.
       // store.composerValueRef is mirrored by setComposerValue at event

@@ -67,7 +67,30 @@ const tables: Record<string, Row[]> = {
       metadata: { durableUrl: "https://cdn.test/unbound.png", contentType: "image/png" },
     }),
   ],
-  user_media: [],
+  user_media: [
+    {
+      id: "media-upload-1",
+      user_id: INTERNAL_USER_ID,
+      url: "https://cdn.test/upload.png",
+      type: "image",
+      caption: "test-upload.png",
+      is_public: false,
+      category: null,
+      likes_count: 0,
+      created_at: "2026-12-04T17:45:00.000Z",
+    },
+    {
+      id: "media-other-user",
+      user_id: "user-internal-2",
+      url: "https://cdn.test/not-mine.png",
+      type: "image",
+      caption: "not-mine.png",
+      is_public: false,
+      category: null,
+      likes_count: 0,
+      created_at: "2026-12-04T17:46:00.000Z",
+    },
+  ],
   music_tracks: [],
 };
 
@@ -157,5 +180,55 @@ describe("listStudioAssets — generation_jobs under scope=project (round 10 Q3a
     // The all+projectId path keeps its existing strictness: jobs bound
     // elsewhere and unbound jobs are filtered by the project scope.
     expect(assets.map((a) => a.id)).not.toContain("generation_job:job-other-project");
+  });
+});
+
+describe("listStudioAssets — user_media under scope=project (chat uploads)", () => {
+  // Chat attachments (purpose "studio-attachment") persist ONLY as
+  // user_media rows: /api/upload stores the file and registers the row
+  // (registerUploadInMedia), and user_media carries no project binding.
+  // The Studio Media panels read with scope "project", so when
+  // user_media was consulted only under user/all, an uploaded photo
+  // could never appear in the panel even though the upload and its
+  // registration both succeeded (verified live 2026-12-04: chip Ready,
+  // no error, Media stuck at its previous count across reloads). These
+  // tests pin the merge, mirroring the generation_jobs fix above.
+  it("a chat upload registered as user_media appears under scope=project", async () => {
+    const { assets, error } = await listStudioAssets({
+      clerkId: "clerk-1",
+      projectId: PROJECT_ID,
+      scope: "project",
+    });
+    expect(error).toBeNull();
+    const upload = assets.find((a) => a.id === "user_media:media-upload-1");
+    expect(upload).toBeDefined();
+    expect(upload?.kind).toBe("image");
+    expect(upload?.url).toBe("https://cdn.test/upload.png");
+    // user_media has no project binding — the asset stays account-owned.
+    expect(upload?.projectId).toBeNull();
+  });
+
+  it("another user's user_media never leaks into the project surface", async () => {
+    const { assets } = await listStudioAssets({
+      clerkId: "clerk-1",
+      projectId: PROJECT_ID,
+      scope: "project",
+    });
+    expect(assets.map((a) => a.id)).not.toContain("user_media:media-other-user");
+  });
+
+  it("the upload appears exactly once under scope=project (no double-count with project sources)", async () => {
+    const { assets } = await listStudioAssets({
+      clerkId: "clerk-1",
+      projectId: PROJECT_ID,
+      scope: "project",
+    });
+    expect(assets.filter((a) => a.id === "user_media:media-upload-1")).toHaveLength(1);
+  });
+
+  it("scope=user still returns the upload (no regression)", async () => {
+    const { assets } = await listStudioAssets({ clerkId: "clerk-1", scope: "user" });
+    expect(assets.map((a) => a.id)).toContain("user_media:media-upload-1");
+    expect(assets.map((a) => a.id)).not.toContain("user_media:media-other-user");
   });
 });
