@@ -1,12 +1,12 @@
 /**
- * ShortcutHints — the keyboard shortcut reference row (spec §2/§16/§60).
+ * ShortcutHints — the keyboard shortcut reference row.
  *
- * Wide:    tab agents   ctrl+p commands   ctrl+k models   ctrl+l activity
- * Standard: tab agents   ctrl+p commands   ctrl+k models   ctrl+l activity
- * Narrow:   ctrl+p · ctrl+k · ctrl+l · esc
+ * Every hint here must name a binding that actually exists in
+ * app.tsx's appShortcutHandler / the composer — no fabricated
+ * capabilities (owner acceptance 2026-12-04).
  *
- * Agent/context hints are shown but marked "(soon)" where the runtime
- * does not yet provide a registry — no fabricated capabilities.
+ * Wide:     tab mode   ctrl+k commands   f2 model   ctrl+l clear
+ * Narrow:   ctrl+k · f2 · esc
  */
 
 import React from "react";
@@ -21,7 +21,7 @@ export function ShortcutHints({ band }: ShortcutHintsProps): React.ReactElement 
   if (band === "narrow") {
     return (
       <Box>
-        <Text dimColor>{" ctrl+p · ctrl+k · ctrl+l · esc"}</Text>
+        <Text dimColor>{" ctrl+k · f2 · esc"}</Text>
       </Box>
     );
   }
@@ -29,7 +29,7 @@ export function ShortcutHints({ band }: ShortcutHintsProps): React.ReactElement 
   return (
     <Box>
       <Text dimColor>
-        {" tab agents   ctrl+p commands   ctrl+k models   ctrl+l activity"}
+        {" tab mode   ctrl+k commands   f2 model   ctrl+l clear"}
       </Text>
     </Box>
   );
