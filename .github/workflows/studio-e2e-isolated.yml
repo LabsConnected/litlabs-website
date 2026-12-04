@@ -74,7 +74,37 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v4
+      # Trust-boundary check BEFORE any untrusted code is checked out onto
+      # the runner or any secret is injected: candidate_sha must be reachable
+      # from a real branch that already exists in THIS repository — not an
+      # arbitrary/crafted/unpushed commit a dispatcher could otherwise name.
+      # This replaces the single-branch guard this workflow previously had
+      # (dispatch was hardcoded to ci/studio-e2e-isolated); the environment
+      # protection rule on `e2e` still independently restricts which branch
+      # may even reach this job (currently ci/studio-e2e-isolated only), so
+      # this is defense-in-depth, not the only control.
+      - name: Checkout (full history, for candidate ancestry verification only)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify candidate_sha belongs to a real branch in this repository
+        run: |
+          sha="${{ inputs.candidate_sha }}"
+          git fetch origin --prune --quiet
+          if ! git cat-file -e "${sha}^{commit}" 2>/dev/null; then
+            echo "::error::candidate_sha $sha is not a known commit object in this repository"
+            exit 1
+          fi
+          matches="$(git branch -r --contains "$sha" | wc -l)"
+          if [ "$matches" -eq 0 ]; then
+            echo "::error::candidate_sha $sha is not reachable from any branch in this repository — refusing to check out and run code that was never pushed to a real branch here"
+            exit 1
+          fi
+          echo "candidate_sha verified reachable from $matches remote branch(es)"
+
+      - name: Checkout candidate_sha (verified above)
+        uses: actions/checkout@v4
         with:
           ref: ${{ inputs.candidate_sha }}
           fetch-depth: 1
