@@ -129,8 +129,8 @@ export const test = base.extend<{
       await route.abort();
     });
 
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- Playwright's
-    // own fixture API parameter is named `use`; it is not a React Hook.
+    // Playwright's own fixture API parameter is named `use`; it is not a React Hook.
+    // eslint-disable-next-line react-hooks/rules-of-hooks
     await use(context);
   },
 
@@ -139,8 +139,6 @@ export const test = base.extend<{
       const violations =
         (context as unknown as { __e2eViolations?: NetworkViolation[] })
           .__e2eViolations ?? [];
-      // eslint-disable-next-line react-hooks/rules-of-hooks -- Playwright's
-      // own fixture API parameter is named `use`; it is not a React Hook.
       await use(violations);
       // Fail closed: ANY off-allowlist request fails the test.
       expect(
