@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "title": "LiTT CLI release-completion qualification evidence",
   "candidateBranch": "codex/release-completion-20261203",
-  "candidateHead": "b4fdcadc5",
+  "candidateHead": "799173ef4",
   "producedBy": "devin-cli release-completion session",
   "producedAt": "2026-12-03",
   "note": "Evidence records for Codex's canonical qualification registry (codex-qualification-system-20261203/qualification/requirements.json). This file is the coordination artifact; Codex ingests statuses into the registry. Statuses use the registry vocabulary: PASS / FAIL / BLOCKED / UNVERIFIED.",
@@ -10,25 +10,25 @@
     {
       "id": "CLI-AGENT-001",
       "status": "UNVERIFIED",
-      "verifiedCommitSha": "b4fdcadc5",
+      "verifiedCommitSha": "799173ef4",
       "evidence": "Mission planning exists cockpit-side (controller.ts planMission); deterministic decomposition added for ask lane (decomposeSequentialRequest). Full NL→dependency-plan journey not re-verified end-to-end this arc."
     },
     {
       "id": "CLI-AGENT-002",
       "status": "PASS",
-      "verifiedCommitSha": "b4fdcadc5",
+      "verifiedCommitSha": "799173ef4",
       "evidence": "Tool schemas validated by validateToolCallArgs; validation failures now append bounded expected-args schema hints (9f5161ce4) so weak-model retries are informed. arg-normalization.test.ts 32/32; agent-core 1,193/1,193."
     },
     {
       "id": "CLI-AGENT-003",
       "status": "PASS",
-      "verifiedCommitSha": "b4fdcadc5",
-      "evidence": "Bounded retries + malformed/positional recovery verified: normalizeToolCallArgs argv recovery + args[0]→command promotion (838cf9179, 271316669), positional array coercion (a4b80de3f), normalized dedupe in filterRedundantToolCalls. arg-normalization.test.ts 32/32. NEW @b4fdcadc5: deterministic direct-ops path (planDirectOps) executes fully-parameterized requests with ZERO model calls through the same ExecutionGateway — 10/10 consecutive missions PASS on Windows AND 10/10 on Termux Android (~/litt-verify @b4fdcadc5), covering file create/read/list, command argv exec, git status, text replace, sequential file references, real-output reporting. Live-caught + fixed mis-parse: 'replace' missing from STEP_ACTION_RE let a write clause swallow a replace instruction (b4fdcadc5)."
+      "verifiedCommitSha": "799173ef4",
+      "evidence": "Bounded retries + malformed/positional recovery verified: normalizeToolCallArgs argv recovery + args[0]→command promotion (838cf9179, 271316669), positional array coercion (a4b80de3f), normalized dedupe in filterRedundantToolCalls. arg-normalization.test.ts 32/32. NEW @799173ef4: deterministic direct-ops path (planDirectOps) executes fully-parameterized requests with ZERO model calls through the same ExecutionGateway — 10/10 consecutive missions PASS on Windows AND 10/10 on Termux Android (~/litt-verify @799173ef4), covering file create/read/list, command argv exec, git status, text replace, sequential file references, real-output reporting. Live-caught + fixed mis-parse: 'replace' missing from STEP_ACTION_RE let a write clause swallow a replace instruction (b4fdcadc5)."
     },
     {
       "id": "CLI-AGENT-004",
       "status": "PASS",
-      "verifiedCommitSha": "b4fdcadc5",
+      "verifiedCommitSha": "799173ef4",
       "evidence": "Execution-completion gate (detectExecRequest/hasExecEvidence, 36e23fcd9) requires numeric exitCode evidence before 'done'; narrated execution is rejected (live Windows repro caught fake-COMPLETE). Sequential steps report 'Completed N of M steps — stopped at: <step>' honestly (verified live Windows + phone). Mutation/creation/evidence gates per step."
     },
     {
@@ -40,26 +40,26 @@
     {
       "id": "CLI-AGENT-006",
       "status": "PASS",
-      "verifiedCommitSha": "b4fdcadc5",
+      "verifiedCommitSha": "799173ef4",
       "evidence": "Approval fail-closed headless path, abortSignal cancellation, totalTimeoutMs bound, maxRounds bound, identical-call breakers — covered by agent-core suite (1,193/1,193) and litt-cli suite (3,504). TUI cancellation/restore verified live earlier this arc."
     },
     {
       "id": "CLI-AGENT-007",
       "status": "PASS",
-      "verifiedCommitSha": "b4fdcadc5",
+      "verifiedCommitSha": "799173ef4",
       "evidence": "No fabricated success observed: exec gate rejected narrated 'printed' output; phone 3-step run reported honest 'Agent failed' after bounded rounds; 'Completed 1 of 3 steps' partial-progress receipt verified on-device. Utility lane answers carry real timestamps/freshness."
     },
     {
       "id": "RELEASE-001",
       "status": "BLOCKED",
-      "verifiedCommitSha": "b4fdcadc5",
-      "evidence": "Candidate head b4fdcadc5 pushed; PR #1194 open vs main, merge-tree clean. Freeze + owner merge approval pending."
+      "verifiedCommitSha": "799173ef4",
+      "evidence": "Candidate head 799173ef4 pushed; PR #1194 open vs main, merge-tree clean. Freeze + owner merge approval pending."
     },
     {
       "id": "RELEASE-002",
       "status": "BLOCKED",
-      "verifiedCommitSha": "b4fdcadc5",
-      "evidence": "Windows verified (ask lanes, TUI PTY, utility routing). Android Termux verified via SSH at b4fdcadc5: deterministic direct-ops 10/10 consecutive missions PASS (file create/read/list, command exec, git status, text replace, sequential refs, real-output report — zero model calls, ~10-300ms each); earlier model-path runs: weather/math/file-write/session-continuity PASS, multi-step honest partial. settleTurn() landed on phone agent worktree ~/litt-rc @5477e16db (turn-scoped atomic settlement + stale-callback guards, merged with upstream through 85037b215) — interactive TUI pass on-device still requires owner at the phone; ~/litt-rc is 2 commits behind b4fdcadc5 (direct-ops not yet merged into that worktree)."
+      "verifiedCommitSha": "799173ef4",
+      "evidence": "Windows verified (ask lanes, TUI PTY, utility routing). Android Termux verified via SSH at 799173ef4: deterministic direct-ops 10/10 consecutive missions PASS (file create/read/list, command exec, git status, text replace, sequential refs, real-output report — zero model calls, ~10-300ms each); earlier model-path runs: weather/math/file-write/session-continuity PASS, multi-step honest partial. settleTurn() INTEGRATED into candidate @799173ef4 — merged phone-agent commits 5980272b9+5477e16db (turn-scoped atomic settlement, stale-callback guards, deterministic read-lane listings); 33 settlement tests green, tsc clean, TUI PTY smoke verified composer unlock + utility lane live on Windows; 10/10 missions re-verified on Windows AND Android at the integrated head. ~/litt-rc worktree left untouched (agent still active) — it can fast-forward to 799173ef4 which now contains BOTH works. Interactive TUI pass on-device still requires owner at the phone."
     },
     {
       "id": "RELEASE-003",

@@ -256,3 +256,7 @@ COMMIT_MSG_DO_FIX*
 *.bak
 *.backup
 *.tar.gz
+
+# Local secret drop files for credential rotation - NEVER commit
+.devin/tmp-*/
+.litt-secrets/
