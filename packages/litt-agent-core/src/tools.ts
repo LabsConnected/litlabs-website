@@ -430,7 +430,13 @@ const runHandler: ToolHandler = async (ctx, args) => {
   }
   const cmdArgs = Array.isArray(args.args) ? args.args.filter((a): a is string => typeof a === "string") : [];
   const stdin = typeof args.stdin === "string" ? args.stdin : undefined;
-  return runCommand(ctx.shell, command, cmdArgs, { cwd: ctx.cwd, stdin });
+  // signal/onStream forwarded for parity with checkHandler/testHandler/
+  // buildHandler above. Verified: every real call site (ExecutionGateway)
+  // routes project.run through CommandExecutor directly and never reaches
+  // this handler, so this was previously-dead inconsistent code, not a
+  // reachable defect — kept aligned with its siblings defensively, in case
+  // a future caller invokes ToolRegistry.execute()/entry.handler directly.
+  return runCommand(ctx.shell, command, cmdArgs, { cwd: ctx.cwd, stdin, signal: ctx.signal, onStream: ctx.onStream });
 };
 
 const writeFileHandler: ToolHandler = async (ctx, args) => {

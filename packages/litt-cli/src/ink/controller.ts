@@ -78,12 +78,13 @@ import {
   type MachineCommandResult,
 } from "../lib/machine-lane.js";
 import { shouldBlockModelPath, CAPABILITY_GATE_MESSAGE, LOCAL_ONLY_GATE_MESSAGE } from "../lib/capability-gate.js";
-import { probeLocalLane, resetLocalLaneCache, warmLocalModel, type LocalLaneStatus } from "../lib/local-lane.js";
+import { probeLocalLane, probeLocalModelInfo, resetLocalLaneCache, warmLocalModel, type LocalLaneStatus } from "../lib/local-lane.js";
 import {
   localRoutePolicy,
   resolveLocalModel,
   resolveRequestedLocalModel,
   resolveMissionLocalModelRequest,
+  estimateAskContextTokens,
   resolveModelArg,
   preferredFastLocalModel,
   remoteSelectionOf,
@@ -3481,9 +3482,30 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // litt-tools:4k (litt-coder:8k cannot sustain multi-round tool
         // use — verified in dogfood). Explicit env overrides win;
         // remote/catalog routing is untouched.
+        //
+        // Context-fit check: litt-tools:4k's real installed window can be
+        // smaller than this lane's own 6000-token scaffolding reserve
+        // alone (before the goal text or tool schemas are even added) —
+        // probe actual per-model facts and the estimated need so the
+        // default is only used when it provably fits; reroute otherwise.
+        const missionModelInfo = localLane?.available
+          ? await probeLocalModelInfo(localLane)
+          : null;
+        const missionNeededTokens = estimateAskContextTokens({
+          question: input,
+          priorMessages: [],
+          toolsJson: JSON.stringify(tools.list()),
+          execMode: "agent",
+        });
         const routed = routeForTarget(
           store, modelRuntime, signedIn, localLane, modelInput,
-          resolveMissionLocalModelRequest(localLane, store.state.selectedModel),
+          resolveMissionLocalModelRequest(
+            localLane,
+            store.state.selectedModel,
+            missionModelInfo
+              ? { modelInfo: missionModelInfo, neededTokens: missionNeededTokens }
+              : undefined,
+          ),
           profileHint,
         );
         perf.mark("route");

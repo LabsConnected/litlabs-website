@@ -22,6 +22,7 @@ import {
   requiresProjectHealth,
   isHealthCheckTool,
   isMutatingToolCall,
+  unverifiedHealthClaim,
 } from "../lib/mission-verification.js";
 
 function makeFullGate(result?: Partial<VerificationResult>): VerificationGateLike & { called: () => number } {
@@ -547,6 +548,41 @@ describe("isHealthCheckTool", () => {
       expect(isHealthCheckTool("project.run", run)).toBe(false);
     }
     expect(isHealthCheckTool("project.status")).toBe(false);
+  });
+});
+
+// ─── unverifiedHealthClaim — regression: the single-shot ask path let a
+// model claim "typechecking will be successful" in free text without
+// ever invoking the typecheck tool. The TUI mission path already has
+// MissionVerificationGate's evidence proof; ask.ts has no gate at all,
+// so a caller must detect the specific case of an unbacked health claim.
+describe("unverifiedHealthClaim", () => {
+  it("flags a health request when no health tool call succeeded", () => {
+    expect(unverifiedHealthClaim("fix any typecheck errors and verify the build", [
+      { toolId: "project.status", success: true },
+    ])).toBe(true);
+  });
+
+  it("flags a health request when the only health tool call FAILED", () => {
+    expect(unverifiedHealthClaim("does it compile cleanly?", [
+      { toolId: "project.typecheck", success: false },
+    ])).toBe(true);
+  });
+
+  it("does not flag when a health tool call actually succeeded", () => {
+    expect(unverifiedHealthClaim("verify the build", [
+      { toolId: "project.build", success: true },
+    ])).toBe(false);
+  });
+
+  it("does not flag a plain inspection request — health was never asked for", () => {
+    expect(unverifiedHealthClaim("what branch am I on?", [])).toBe(false);
+  });
+
+  it("recognizes a health command run through project.run with inputs", () => {
+    expect(unverifiedHealthClaim("run the tests", [
+      { toolId: "project.run", inputs: { command: "pnpm", args: ["run", "test"] }, success: true },
+    ])).toBe(false);
   });
 });
 

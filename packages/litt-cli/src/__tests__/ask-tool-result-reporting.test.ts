@@ -31,6 +31,8 @@ let capturedOptions: Record<string, unknown> | null = null;
  */
 let scriptedModelDeltas: string[] = [];
 let interruptRun = false;
+/** Overrides the mocked runAgentLoop's resolved result for one test. */
+let scriptedResult: Record<string, unknown> | null = null;
 
 vi.mock("../lib/auth/auth-session.js", () => ({
   getAuthSession: () => ({ getAuthState: async () => ({ signedIn: false, email: null }) }),
@@ -57,7 +59,11 @@ vi.mock("@litt/agent-core", async (original) => ({
         return { termination: "cancelled", rounds: 1, toolCalls: [], durationMs: 1 };
       }
     }
-    return { termination: "complete", rounds: 0, toolCalls: [], durationMs: 1 };
+    return {
+      termination: "complete", rounds: 0, toolCalls: [], durationMs: 1,
+      content: "", usage: { total_tokens: 0 },
+      ...scriptedResult,
+    };
   }),
 }));
 
@@ -77,6 +83,7 @@ beforeEach(() => {
   capturedOptions = null;
   scriptedModelDeltas = [];
   interruptRun = false;
+  scriptedResult = null;
   for (const provider of PROVIDERS) {
     if (provider.envKey) vi.stubEnv(provider.envKey, "");
   }
@@ -255,5 +262,43 @@ describe("ask tool-result reporting (regression for 4becca17)", () => {
     const out = loggedLines();
     expect(out).toContain("Checking git status");
     expect(out).toContain("project.status");
+  });
+});
+
+describe("ask truthfulness gate (regression: fabricated health-check success)", () => {
+  it("flags the final answer UNVERIFIED when a health question got no backing tool call", async () => {
+    scriptedResult = {
+      content: "Typechecking will be successful and the build will pass.",
+      toolCalls: [],
+    };
+    const session = createRuntimeSession({ cwd: process.cwd(), mode: "act" });
+    expect(await askCommand(["--json", "verify the build"], session)).toBe(0);
+    const payload = JSON.parse(writtenChunks());
+    expect(payload.content).toContain("UNVERIFIED");
+    expect(payload.content).toContain("Typechecking will be successful");
+  });
+
+  it("does not flag the answer when a health tool call actually succeeded", async () => {
+    scriptedResult = {
+      content: "The build passed.",
+      toolCalls: [{
+        toolCallId: "tc1", toolId: "project.build", toolName: "project.build",
+        inputs: {}, durationMs: 1,
+        result: { status: "success", success: true, message: "exit 0", data: {} },
+      }],
+    };
+    const session = createRuntimeSession({ cwd: process.cwd(), mode: "act" });
+    expect(await askCommand(["--json", "verify the build"], session)).toBe(0);
+    const payload = JSON.parse(writtenChunks());
+    expect(payload.content).not.toContain("UNVERIFIED");
+    expect(payload.content).toBe("The build passed.");
+  });
+
+  it("does not flag a plain question that never asked about project health", async () => {
+    scriptedResult = { content: "You're on branch main.", toolCalls: [] };
+    const session = createRuntimeSession({ cwd: process.cwd(), mode: "act" });
+    expect(await askCommand(["--json", "what branch am I on?"], session)).toBe(0);
+    const payload = JSON.parse(writtenChunks());
+    expect(payload.content).not.toContain("UNVERIFIED");
   });
 });

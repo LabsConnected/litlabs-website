@@ -146,6 +146,25 @@ export function isMutatingToolCall(
   return mutationTools.has(toolId);
 }
 
+/**
+ * Does the final answer need an "unverified" flag?
+ *
+ * Regression: the single-shot `ask` path (unlike the TUI mission path,
+ * which wires MissionVerificationGate) has no evidence gate at all — the
+ * model's own free text was trusted verbatim, so a request like "fix any
+ * typecheck errors and verify the build" could get a confident "this
+ * will succeed" answer with zero tool calls behind it. True whenever the
+ * request asked about project health (requiresProjectHealth) and no
+ * health-check tool call in the actual run both ran AND succeeded.
+ */
+export function unverifiedHealthClaim(
+  requestText: string | null | undefined,
+  toolCalls: readonly { toolId: string; inputs?: Record<string, unknown> | null; success: boolean }[],
+): boolean {
+  if (!requiresProjectHealth(requestText)) return false;
+  return !toolCalls.some((tc) => isHealthCheckTool(tc.toolId, tc.inputs) && tc.success);
+}
+
 export interface MissionVerificationGateOptions {
   /** The full gate — used when the mission mutated the project. */
   fullGate: VerificationGateLike;

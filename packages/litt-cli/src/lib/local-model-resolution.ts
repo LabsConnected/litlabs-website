@@ -106,25 +106,53 @@ export const MISSION_DEFAULT_LOCAL_MODEL = "ollama:litt-tools:4k";
 export const MISSION_MODEL_ENV = "LITT_MISSION_MODEL";
 
 /**
+ * Context the caller supplies to make mission model resolution
+ * context-fit aware. Both fields are required together: a needed-token
+ * estimate without per-model window facts (or vice versa) cannot decide
+ * anything, so the caller either provides both or omits the option
+ * entirely (preserving the pre-existing, context-blind contract below).
+ */
+export interface MissionContextFit {
+  /** Per-model /api/show facts (effective num_ctx + capabilities). */
+  modelInfo: ReadonlyMap<string, OllamaModelInfo>;
+  /** Estimated prompt tokens this mission's first model call will need. */
+  neededTokens: number;
+}
+
+/**
  * Resolve which local model a MISSION should request.
  *
  * Precedence:
  *   1. LITT_MISSION_MODEL env — explicit mission-lane override.
  *   2. LITT_MODEL env — explicit operator request for the session.
  *   3. litt-tools:4k — the mission-lane default, but ONLY when the
- *      probed daemon actually has it installed. Absent → fall through
- *      to the normal request resolution so an uninstalled default can
- *      never hard-fail a mission.
+ *      probed daemon actually has it installed AND (when `contextFit`
+ *      is supplied) its proven context window actually holds this
+ *      mission's estimated need. A real dogfood gap: litt-tools:4k's
+ *      installed window is 4096 tokens, while the agent lane's own
+ *      fixed scaffolding reserve (LOCAL_CONTEXT_RESERVE_TOKENS.agent)
+ *      is 6000 — the "tuned for the lane" default never actually fit
+ *      the lane. When it doesn't fit, selectContextFitModel() picks
+ *      the smallest installed, tool-capable model that provably does;
+ *      when NOTHING installed fits, falls through to step 4 rather
+ *      than hard-failing here (the caller's own resolveLocalModel call
+ *      is where a true no-fit error is reported, same as the ask-session
+ *      path).
  *   4. The normal request chain (persisted ollama: selection, else
  *      the lane preference order).
  *
  * The persisted picker selection is the GENERAL/coding default — the
  * mission lane deliberately prefers its own tool-tuned build unless
  * the operator named a model explicitly via env.
+ *
+ * Callers that omit `contextFit` get the exact pre-existing behavior —
+ * this keeps every call site that cannot (yet) supply model-info facts
+ * working unchanged.
  */
 export function resolveMissionLocalModelRequest(
   lane: LocalLaneStatus | null,
   prefsSelectedModel: string | null | undefined,
+  contextFit?: MissionContextFit,
 ): string | null {
   const missionEnv = process.env[MISSION_MODEL_ENV]?.trim();
   if (missionEnv) return missionEnv;
@@ -134,7 +162,20 @@ export function resolveMissionLocalModelRequest(
   const installed = lane?.available === true && lane.models.some(
     (m) => m === toolsTag || m.startsWith(`${toolsTag}:`),
   );
-  if (installed) return MISSION_DEFAULT_LOCAL_MODEL;
+  if (installed) {
+    if (!contextFit) return MISSION_DEFAULT_LOCAL_MODEL;
+    const defaultInfo = contextFit.modelInfo.get(toolsTag);
+    const defaultFits =
+      defaultInfo?.contextWindow != null &&
+      defaultInfo.contextWindow >= contextFit.neededTokens;
+    if (defaultFits) return MISSION_DEFAULT_LOCAL_MODEL;
+    const alt = selectContextFitModel(
+      lane!.models, contextFit.modelInfo, contextFit.neededTokens, true,
+    );
+    if (alt) return `${OLLAMA_CANONICAL_PREFIX}${alt}`;
+    // No installed model provably fits — fall through to step 4 instead
+    // of hard-failing here.
+  }
   return resolveRequestedLocalModel(prefsSelectedModel).model;
 }
 
