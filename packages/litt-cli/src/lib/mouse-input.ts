@@ -234,7 +234,7 @@ export function createMouseFilteredStdin(options: {
       clearTimeout(carryFlushTimer);
       carryFlushTimer = null;
     }
-    let data = pasteCarry + (typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+    const data = pasteCarry + (typeof chunk === "string" ? chunk : chunk.toString("utf8"));
     pasteCarry = "";
     let i = 0;
 
