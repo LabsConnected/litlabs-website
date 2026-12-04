@@ -36,6 +36,14 @@ vi.mock("@/hooks/useClerkAuth", () => {
   return { useClerkAuth: () => mockClerkAuth };
 });
 
+// D-D (2026-12-04 staging defect brief) regression: spy on the Media-panel
+// refresh signal so tests can assert it fires exactly when a chat turn is
+// server-named "media", and never otherwise.
+const notifyAssetsChangedSpy = vi.hoisted(() => vi.fn());
+vi.mock("./useAssetsRefresh", () => ({
+  notifyAssetsChanged: notifyAssetsChangedSpy,
+}));
+
 vi.mock("./useConnectionSummary", () => {
   const value = {
     capabilities: {
@@ -1599,6 +1607,7 @@ describe("send() turnKind contract (2026-11-29)", () => {
   beforeEach(() => {
     doneTurnKind = "tool_answer";
     includeApprovalEvent = false;
+    notifyAssetsChangedSpy.mockClear();
     useConversationStore.getState().resetForProject();
 
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1677,6 +1686,24 @@ describe("send() turnKind contract (2026-11-29)", () => {
     expect(sendResult?.accepted).toBe(true);
     expect(sendResult?.pendingApproval?.toolId).toBe("files.write");
     expect(sendResult?.turnKind).toBe("build");
+  });
+
+  // D-D regression (2026-12-04 staging defect brief): generated images
+  // appeared in the Media panel only after a full reload, because the
+  // chat path never fired the same refresh signal every other asset-
+  // creation flow (ImageTool/VideoTool/MusicTool/upload) already fires.
+  it("fires notifyAssetsChanged() when the server names the turn 'media'", async () => {
+    doneTurnKind = "media";
+    const sendResult = await renderAndSend("generate a picture of a lion");
+    expect(sendResult?.accepted).toBe(true);
+    expect(notifyAssetsChangedSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fire notifyAssetsChanged() for a non-media turn", async () => {
+    doneTurnKind = "tool_answer";
+    const sendResult = await renderAndSend("explain how tides work");
+    expect(sendResult?.accepted).toBe(true);
+    expect(notifyAssetsChangedSpy).not.toHaveBeenCalled();
   });
 });
 

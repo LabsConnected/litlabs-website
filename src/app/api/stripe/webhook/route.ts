@@ -141,6 +141,51 @@ function planIdForStripePrice(priceId: string | null | undefined): PlanId | null
   return null;
 }
 
+/**
+ * The `subscriptions` row for a `customer.subscription.updated` event —
+ * extracted as a pure function so the field mapping is directly testable
+ * without mocking Stripe signatures or the Supabase admin client.
+ *
+ * D-E (2026-12-04 staging defect brief): cancel_at_period_end is threaded
+ * straight from Stripe, never inferred from status/date — a portal
+ * cancellation keeps status "active" until the period actually ends, and
+ * this field is the only signal Stripe sends for it. Previously omitted
+ * entirely, so the billing page kept showing "Renews" after a real
+ * cancellation.
+ */
+export function buildSubscriptionUpsertRow(
+  sub: Stripe.Subscription,
+  userId: string,
+  planId: PlanId,
+): {
+  user_id: string;
+  stripe_customer_id: string | undefined;
+  stripe_subscription_id: string;
+  plan: PlanId;
+  status: Stripe.Subscription.Status;
+  current_period_start: string | null;
+  current_period_end: string | null;
+  cancel_at_period_end: boolean;
+  updated_at: string;
+} {
+  return {
+    user_id: userId,
+    stripe_customer_id:
+      typeof sub.customer === "string" ? sub.customer : sub.customer?.id,
+    stripe_subscription_id: sub.id,
+    plan: planId,
+    status: sub.status,
+    current_period_start: sub.items?.data?.[0]?.current_period_start
+      ? new Date(sub.items.data[0].current_period_start * 1000).toISOString()
+      : null,
+    current_period_end: sub.items?.data?.[0]?.current_period_end
+      ? new Date(sub.items.data[0].current_period_end * 1000).toISOString()
+      : null,
+    cancel_at_period_end: sub.cancel_at_period_end,
+    updated_at: new Date().toISOString(),
+  };
+}
+
 /** The price actually billed on an invoice's primary line (basil shape). */
 function invoiceLinePriceId(inv: Stripe.Invoice): string | null {
   const priceId = inv.lines?.data?.[0]?.pricing?.price_details?.price;
@@ -782,23 +827,7 @@ export async function POST(req: NextRequest) {
         if (subUserId) {
           const planId: PlanId = subPlanId ?? "creator_beta";
           await sb.from("subscriptions").upsert(
-            {
-              user_id: subUserId,
-              stripe_customer_id:
-                typeof sub.customer === "string"
-                  ? sub.customer
-                  : sub.customer?.id,
-              stripe_subscription_id: sub.id,
-              plan: planId,
-              status: sub.status,
-              current_period_start: sub.items?.data?.[0]?.current_period_start
-                ? new Date(sub.items.data[0].current_period_start * 1000).toISOString()
-                : null,
-              current_period_end: sub.items?.data?.[0]?.current_period_end
-                ? new Date(sub.items.data[0].current_period_end * 1000).toISOString()
-                : null,
-              updated_at: new Date().toISOString(),
-            },
+            buildSubscriptionUpsertRow(sub, subUserId, planId),
             { onConflict: "user_id", ignoreDuplicates: false },
           );
         }

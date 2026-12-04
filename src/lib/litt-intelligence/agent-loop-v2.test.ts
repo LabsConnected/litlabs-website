@@ -610,7 +610,7 @@ describe("runAgentLoopV2 — patch rejection recovery forcing (acceptance run #3
     expect(result.finalText).toBe("The build produced no successful file-writing operation, so it is not complete.");
   });
 
-  it("(e) repeated invalid patches still hit the two-strike cancel in a guarded run", async () => {
+  it("(e) the IDENTICAL invalid patch repeated still hits the two-strike cancel in a guarded run", async () => {
     const { transport } = diskTransport();
     vi.mocked(callLLMWithTools).mockResolvedValue({
       text: "",
@@ -630,6 +630,50 @@ describe("runAgentLoopV2 — patch rejection recovery forcing (acceptance run #3
     expect(result.toolCalls.filter((tool) => tool.toolId === "apply_patch")).toHaveLength(2);
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(2);
     expect(forcedMessages(result)).toHaveLength(0);
+  });
+
+  // D-A fix (2026-12-04 staging defect brief): new contract, not just the
+  // old one re-asserted. Root cause this covers: a chat edit hard-cancelled
+  // after two DIFFERENT invalid patches against the same file in one
+  // conversation — the model re-derived each patch from conversation
+  // history rather than the just-re-read disk bytes, so two genuinely
+  // different (both wrong) attempts cancelled the run as if one patch had
+  // bounced twice. A novel patch must get its own attempt; only repeating
+  // the IDENTICAL rejected patch burns a strike.
+  it("(e2) a DIFFERENT invalid patch at the same path does not inherit the prior patch's strike — only repeating it does", async () => {
+    const { transport } = diskTransport();
+    const patchA = { path: "index.html", patches: [{ search: "stale content A", replace: "new content A" }] };
+    const patchB = { path: "index.html", patches: [{ search: "stale content B", replace: "new content B" }] };
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{ toolCallId: "tc-a", toolId: "apply_patch", inputs: patchA }],
+        finishReason: "tool_calls",
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{ toolCallId: "tc-b1", toolId: "apply_patch", inputs: patchB }],
+        finishReason: "tool_calls",
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{ toolCallId: "tc-b2", toolId: "apply_patch", inputs: patchB }],
+        finishReason: "tool_calls",
+        model: "test-model",
+      });
+
+    const result = await runAgentLoopV2("change the footer", transport, { ...GUARDED });
+
+    // Patch A (attempt 1 for A) bounces, patch B is NOVEL so it gets its
+    // own attempt 1 (not inheriting A's strike) and bounces too — the run
+    // is still alive after two DIFFERENT bad patches. Only the third call,
+    // repeating patch B identically, burns B's second strike and cancels.
+    expect(result.cancelled).toBe(true);
+    expect(result.finalText).toContain("No mutation was executed");
+    expect(result.toolCalls.filter((tool) => tool.toolId === "apply_patch")).toHaveLength(3);
+    expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(3);
   });
 });
 

@@ -5,7 +5,9 @@ import { PREVIEW_CONTENT_SECURITY_POLICY } from "./src/lib/projects/preview-csp"
 import { PROXIED_DOCUMENT_CSP } from "./src/lib/studio/browser-proxy";
 import { devTerminalConnectSrcEntries } from "./src/lib/terminal-csp";
 
-const nextConfig: NextConfig = {
+// Named export of the plain config (pre-Sentry-wrap) so tests can assert on
+// it directly without invoking withSentryConfig's own side effects.
+export const nextConfig: NextConfig = {
   reactCompiler: true,
 
   // Standalone output — produces a minimal self-contained server in
@@ -108,6 +110,12 @@ const nextConfig: NextConfig = {
     formats: ["image/avif", "image/webp"],
     deviceSizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
     imageSizes: [16, 32, 48, 64, 96, 128, 256, 384],
+    // Next 16's optimizer rejects any q= value not explicitly listed here
+    // (default allowlist is [75] only). MEDIA_THUMB_QUALITY (thumbnail.ts)
+    // requests q=60 for every Media grid thumbnail — without 60 listed,
+    // every uploaded-image thumbnail 400s (D-C, 2026-12-04 staging defect
+    // brief). 75 stays listed for every other image path's default quality.
+    qualities: [60, 75],
     remotePatterns: [
       {
         protocol: "https",
@@ -511,8 +519,12 @@ export default withSentryConfig(nextConfig, {
   // Upload a larger set of source maps for more accurate stack traces.
   widenClientFileUpload: true,
 
-  // Hides source maps from generated client bundles.
-  hideSourceMaps: true,
+  // Hides source maps from generated client bundles. hideSourceMaps was
+  // removed from @sentry/nextjs's SentryBuildOptions type (now
+  // sourcemaps.disable) — this was a real, pre-existing type error on
+  // main, just masked by incremental tsc caching; a cold typecheck (any
+  // fresh PR branch) always surfaces it regardless of what the PR touches.
+  sourcemaps: { disable: true },
 
   // Automatically tree-shake Sentry logger statements to reduce bundle size.
   disableLogger: true,

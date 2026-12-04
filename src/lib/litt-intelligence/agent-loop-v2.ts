@@ -3465,6 +3465,28 @@ export function writeRecoveryKey(
 }
 
 /**
+ * D-A fix (2026-12-04 staging defect brief): a cheap content fingerprint
+ * of the fields that actually make two write attempts "the same patch" —
+ * apply_patch's search/replace, files.write's content, everything else's
+ * full input set minus path (path is already the key's own dimension).
+ * Collisions cost nothing here: at worst a genuinely different patch is
+ * treated as a repeat, which only means the OLD (safe, already-proven)
+ * bound applies to it — never less safe than before this fix.
+ */
+function writeRecoveryContentHash(
+  toolId: string,
+  inputs: Record<string, unknown> | undefined,
+): string {
+  const relevant =
+    toolId === "apply_patch"
+      ? { patches: inputs?.patches }
+      : toolId === "files.write"
+        ? { content: inputs?.content }
+        : Object.fromEntries(Object.entries(inputs ?? {}).filter(([k]) => k !== "path"));
+  return JSON.stringify(relevant);
+}
+
+/**
  * Patch-recovery fallback marking: when an apply_patch for a path was
  * rejected earlier in this segment, the loop's own recovery guidance
  * offers files.write of the complete corrected contents as the
@@ -3501,6 +3523,17 @@ interface WriteValidationEnv {
    * through its shared state so attempts accumulate across it.
    */
   writeRecoveryAttempts: Map<string, number>;
+  /**
+   * D-A fix (2026-12-04 staging defect brief): the content hash of the
+   * last REJECTED write at each writeRecoveryKey, so the strike counter
+   * above only climbs when the model repeats the IDENTICAL invalid write
+   * — a novel patch at the same path (e.g. the model correctly re-derived
+   * a different edit after a fresh read) gets its own attempt instead of
+   * inheriting a prior, unrelated patch's strike. Still bounded overall
+   * by writeRecoveryBudget below; this only changes which bounces count
+   * against the per-key limit, never removes a bound.
+   */
+  writeRecoveryContentHashes: Map<string, string>;
   /**
    * Run-level bounce budget as a mutable holder, threaded exactly
    * like writeRecoveryAttempts: every bounced write validation in the
@@ -3690,10 +3723,27 @@ async function runPreApprovalWriteValidation(
   if (!writeError) return { kind: "clear" };
 
   const recoveryKey = writeRecoveryKey(toolCall.toolId, toolCall.inputs);
-  const recoveryAttempt = (env.writeRecoveryAttempts.get(recoveryKey) ?? 0) + 1;
+  // D-A fix (2026-12-04 staging defect brief): a strike only accumulates
+  // against the SAME rejected content repeated at this path. The model
+  // re-deriving a genuinely different patch after being shown the fresh
+  // file content (buildPatchRecoveryMessage below) is a novel attempt,
+  // not a repeat of the one that just bounced — it gets its own fresh
+  // count instead of inheriting (and immediately exhausting) the prior
+  // patch's strikes. Root cause this fixes: the model re-derived its
+  // patch from conversation history rather than the just-re-read bytes,
+  // so two DIFFERENT invalid patches against the same path cancelled the
+  // run as if they were one patch bounced twice.
+  const contentHash = writeRecoveryContentHash(toolCall.toolId, toolCall.inputs);
+  const isIdenticalRepeat = env.writeRecoveryContentHashes.get(recoveryKey) === contentHash;
+  const recoveryAttempt = isIdenticalRepeat
+    ? (env.writeRecoveryAttempts.get(recoveryKey) ?? 0) + 1
+    : 1;
   env.writeRecoveryAttempts.set(recoveryKey, recoveryAttempt);
+  env.writeRecoveryContentHashes.set(recoveryKey, contentHash);
   // Every bounce also draws on the segment-level budget, so rotating
-  // paths or tools cannot dodge the per-key limit below.
+  // paths, tools, or patch content cannot dodge the per-key limit below —
+  // the content-aware fix above only changes which bounces count against
+  // THAT limit, never removes the overall bound.
   env.writeRecoveryBudget.count += 1;
   const attemptExhausted = recoveryAttempt >= WRITE_RECOVERY_ATTEMPT_LIMIT;
   const budgetExhausted = env.writeRecoveryBudget.count > WRITE_RECOVERY_BOUNCE_BUDGET;
@@ -4132,6 +4182,7 @@ async function runAgentLoopV2Inner(
   // verdict too, so a replayed claim keeps the original persisted truth.
   const executedMutations = new Map<string, ExecutedMutation>();
   const patchRecoveryAttempts = new Map<string, number>();
+  const patchRecoveryContentHashes = new Map<string, string>();
   // The latest apply_patch rejection that no file-writing response has
   // answered yet, and how many corrective forces this run has spent on
   // post-rejection silence. Set by the pre-approval validation block;
@@ -5045,6 +5096,7 @@ async function runAgentLoopV2Inner(
             toolCallLog,
             localProgress,
             writeRecoveryAttempts: patchRecoveryAttempts,
+            writeRecoveryContentHashes: patchRecoveryContentHashes,
             writeRecoveryBudget,
             packRepairAttempts,
             topicPackCtx,
@@ -6931,6 +6983,8 @@ export interface DeferredToolBatchState {
    * accumulates attempts across the boundary instead of restarting.
    */
   writeRecoveryAttempts?: Map<string, number>;
+  /** D-A fix: content hashes threaded alongside the counters above. */
+  writeRecoveryContentHashes?: Map<string, string>;
   /** Write-recovery bounce budget, threaded like the counters. */
   writeRecoveryBudget?: { count: number };
   /**
@@ -7222,6 +7276,7 @@ export async function executeDeferredToolCalls(
         toolCallLog: ctx.toolCallLog,
         localProgress: ctx.localProgress,
         writeRecoveryAttempts: (state.writeRecoveryAttempts ??= new Map<string, number>()),
+        writeRecoveryContentHashes: (state.writeRecoveryContentHashes ??= new Map<string, string>()),
         writeRecoveryBudget: (state.writeRecoveryBudget ??= { count: 0 }),
         packRepairAttempts: (state.packRepairAttempts ??= { count: 0 }),
         topicPackCtx: null,
@@ -7693,6 +7748,7 @@ async function resumeAgentLoopV2Inner(
   // same counters and pending-rejection state. The deferred batch
   // threads these through its shared state.
   const patchRecoveryAttempts = new Map<string, number>();
+  const patchRecoveryContentHashes = new Map<string, string>();
   const packRepairAttempts = { count: 0 };
   // Write-recovery bounce budget for this segment (see
   // WRITE_RECOVERY_BOUNCE_BUDGET) — threaded through the env and the
@@ -8154,6 +8210,7 @@ async function resumeAgentLoopV2Inner(
       chatImages,
       readLoopNudges,
       writeRecoveryAttempts: patchRecoveryAttempts,
+      writeRecoveryContentHashes: patchRecoveryContentHashes,
       writeRecoveryBudget,
       deniedWriteKeys,
       deniedEffectKeys,
@@ -8954,6 +9011,7 @@ async function resumeAgentLoopV2Inner(
             toolCallLog,
             localProgress,
             writeRecoveryAttempts: patchRecoveryAttempts,
+            writeRecoveryContentHashes: patchRecoveryContentHashes,
             writeRecoveryBudget,
             packRepairAttempts,
             topicPackCtx,
