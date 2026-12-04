@@ -1679,6 +1679,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     store.actions.addCommand(input);
     // A new turn returns the transcript to LIVE mode (auto-follow).
     store.actions.resetTranscriptScroll();
+    // A new turn owns a FRESH workstream. overallStatus is sticky-terminal
+    // in WorkstreamStore (complete/failed never revert on their own), so
+    // without this reset the dock kept rendering the PREVIOUS turn's
+    // "✓ COMPLETE" card while the new turn was still running — the
+    // Android RC false-COMPLETE + hidden-work feed. workstreamClear was
+    // previously unwired; this is its canonical call site.
+    store.actions.workstreamClear();
     // Mode is authoritative on the session — /plan /act Tab all converge.
     session.setMode(store.state.mode);
 
