@@ -1698,7 +1698,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       return;
     }
     if (input === "/help") {
-      act(store, "Commands: /new /resume /inspect /plan /act /fix /verify /diff /ship /workspace /branch /files /model /status /activity /doctor /settings /run /route /providers /clear /help /exit", "help", "decision", "HELP");
+      act(store, "Commands: /new /resume /inspect /plan /act /mode /fix /verify /diff /ship /pr /build /check /test /workspace /branch /files /model /models /status /activity /route /providers /local /remote /doctor /settings /run /litt /palette /menu /clear /help /exit", "help", "decision", "HELP");
       return;
     }
     // ─── Mode commands — real Plan/Act policy ─────────────────────
@@ -1949,6 +1949,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     }
     if (input === "/palette") {
       store.actions.setOverlay("command-palette");
+      return;
+    }
+    // "menu" and "/menu" open the command menu deterministically —
+    // zero model inference (owner acceptance 2026-12-04: typing "menu"
+    // used to fall through to the AI lane).
+    if (input === "/menu" || input.toLowerCase() === "menu") {
+      openPalette("");
       return;
     }
     if (input === "/activity") {

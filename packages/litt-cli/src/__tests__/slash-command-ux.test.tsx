@@ -172,14 +172,17 @@ describe("slash-command UX: composer keeps slash input local", () => {
   it("lists only commands the controller implements", () => {
     expect(SLASH_COMMANDS.map((entry) => entry.command)).toEqual([
       "/new", "/resume", "/inspect", "/fix", "/plan", "/act", "/mode",
-      "/verify", "/diff", "/ship", "/workspace", "/branch", "/files",
-      "/model", "/models", "/routing", "/refresh", "/status", "/doctor",
-      "/run", "/clear", "/exit", "/help",
+      "/verify", "/diff", "/ship", "/pr", "/build", "/check", "/test",
+      "/workspace", "/branch", "/files",
+      "/model", "/models", "/routing", "/refresh", "/status", "/activity",
+      "/doctor", "/settings",
+      "/run", "/route", "/providers", "/local", "/remote",
+      "/litt", "/palette", "/menu", "/clear", "/exit", "/help",
     ]);
   });
 
   it("filters by the command token and closes after the first argument space", () => {
-    expect(filterSlashCommands("/res").map((entry) => entry.command)).toEqual(["/resume", "/refresh"]);
+    expect(filterSlashCommands("/res").map((entry) => entry.command)).toEqual(["/resume", "/refresh", "/providers"]);
     expect(filterSlashCommands("/resume session-1")).toEqual([]);
   });
 
