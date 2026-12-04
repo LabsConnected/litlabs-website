@@ -44,7 +44,7 @@ import {
   type ReconcileResult,
 } from "../lib/reconcile-run";
 
-export type SendErrorKind = "auth" | "conflict" | "network" | "provider" | "validation" | "cancelled";
+export type SendErrorKind = "auth" | "conflict" | "network" | "provider" | "validation" | "cancelled" | "loading";
 
 /** A project identity as named by the server's project guard. */
 export interface ProjectRef {
@@ -202,6 +202,9 @@ export function toUIMessage(
     execution: msg.execution ?? undefined,
     // Raw per-run activity records — shown only behind the Details expander.
     toolActivity: msg.toolActivity ?? undefined,
+    // Sources channel: the web sources behind the answer, rendered as
+    // the compact Sources list under it. Absent = the turn never searched.
+    sources: msg.sources ?? undefined,
   };
 }
 
@@ -998,7 +1001,12 @@ export function useCanonicalConversation({
 
       // Do not send until Clerk has loaded the session, and block sends
       // while reauthentication is required (expired session banner shown).
-      if (!isLoaded) return { accepted: false, persisted: false };
+      // errorKind "loading" (not bare accepted:false, 2026-12-03 Studio
+      // reliability audit) distinguishes "ask again in a moment" from a
+      // real failure — a brief isLoaded=false tick (remount, Fast Refresh,
+      // Clerk re-sync) must not read the same as auth/network/provider
+      // rejection to any caller branching on errorKind.
+      if (!isLoaded) return { accepted: false, persisted: false, errorKind: "loading" };
       if (requiresReauth) return { accepted: false, persisted: false, errorKind: "auth" };
 
       // Capture the project generation — checked before dispatch so a
@@ -1675,6 +1683,7 @@ export function useCanonicalConversation({
               content: assistantMsg.content,
               status: "completed",
               createdAt: assistantMsg.createdAt,
+              sources: assistantMsg.sources ?? undefined,
             });
             s2.setRevision(data.revision ?? expectedRevision + 1);
             if (data.usedFallbackModel) {
@@ -1702,6 +1711,7 @@ export function useCanonicalConversation({
                 content: assistantMsg.content,
                 status: "completed",
                 createdAt: assistantMsg.createdAt,
+                sources: assistantMsg.sources ?? undefined,
               });
               s2.setRevision(data.revision ?? expectedRevision);
               return {
@@ -1928,6 +1938,7 @@ export function useCanonicalConversation({
             pendingApproval: pendingApprovalState ?? undefined,
             toolActivity: toolActivity.length > 0 ? toolActivity : undefined,
             execution: (assistantMsg as { execution?: MessageExecution }).execution ?? null,
+            sources: assistantMsg.sources ?? undefined,
           });
 
           s3.setRevision((donePayload.revision as number) ?? expectedRevision + 1);

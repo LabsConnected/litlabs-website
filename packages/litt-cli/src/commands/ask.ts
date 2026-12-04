@@ -16,9 +16,12 @@
 
 import {
   runAgentLoop,
+  decomposeSequentialRequest,
   ToolRegistry,
   buildDateContext,
   type AgentLoopResult,
+  type AgentLoopOptions,
+  type ChatMessage,
   type RuntimeEvent,
   type StreamChunk,
   type ExecutionRequest,
@@ -26,6 +29,8 @@ import {
   type ToolResult,
 } from "@litt/agent-core";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
+import { isConversationalPrompt, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
+import { planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
@@ -39,6 +44,7 @@ import {
   resolveLocalModel,
   estimateAskContextTokens,
   selectContextFitModel,
+  preferredFastLocalModel,
 } from "../lib/local-model-resolution.js";
 import {
   modelDefaultDisplayLabel,
@@ -86,54 +92,10 @@ export function isExactAnswerPrompt(question: string): boolean {
   return !!match && !PROJECT_EVIDENCE_RE.test(match[1]);
 }
 
-/**
- * Greetings and small talk need no repository evidence and no tools —
- * a 1–2B local model will otherwise imitate the tool-call protocol and
- * burn the whole ask budget on project.log/project.branch calls.
- */
-const GREETING_RE =
-  /^\s*(?:hi|hello|hey|yo|hiya|howdy|greetings|good\s+(?:morning|afternoon|evening|day|night)|what'?s up|how are you(?: doing)?|how'?s it going|how do you do|nice to meet you|sup|yo\b)/i;
-
-/**
- * Imperative/direct-response openers: the user wants text produced, not
- * the workspace inspected. The remainder is still screened against
- * PROJECT_EVIDENCE_RE so "explain the build error" keeps tools.
- */
-const DIRECT_IMPERATIVE_RE =
-  /^\s*(?:say|tell me|respond|reply|answer|repeat|echo|write|compose|translate|paraphrase|rephrase|count|spell|define|describe|explain|give me|list|name|convert|calculate|compute|solve|prove|what is|what are|who is|who was|who are|when did|where is|why is|how many|how much)\b/i;
-
-/**
- * Broader evidence screen for the conversational fast path. The shared
- * PROJECT_EVIDENCE_RE uses strict \b boundaries and misses plurals
- * ("files", "tests"); a stem match keeps "list files" / "how many
- * tests" on the tool-enabled path. Slightly over-inclusive is safe —
- * it only keeps tools enabled.
- */
-const CONVERSATIONAL_EVIDENCE_RE =
-  /\b\w*(?:project|repo|file|path|git|build|test|check|code|command|tool|read|writ|edit|search|status|diff|log|package|commit|branch|merge|deploy|install|debug|error|fix|refactor|function|class|import|export|endpoint|database|query|schema|config|auth|login|workflow|script|terminal|shell|process|service|server|frontend|backend|lint|typecheck|compile|bug|crash|issue|ticket|pull request|docker|ssh|http)s?\w*/i;
-
-/**
- * True for prompts answerable from the model alone: literal echo asks,
- * greetings, and direct imperatives with no project/file/code reference.
- * Tools stay enabled for anything that could need repository evidence.
- */
-export function isConversationalPrompt(question: string): boolean {
-  const q = question.trim();
-  if (!q) return false;
-  // A greeting only qualifies when the WHOLE prompt is small talk —
-  // "hello, what's the git status?" still needs tools.
-  const masked = q.replace(/javascript|typescript/gi, " ");
-  if (GREETING_RE.test(q) && q.length <= 60 && !CONVERSATIONAL_EVIDENCE_RE.test(masked)) {
-    return true;
-  }
-  const imperative = DIRECT_IMPERATIVE_RE.exec(q);
-  if (!imperative) return false;
-  // Language names contain workspace stems ("java**script**", "type**script**")
-  // but are conversational topics, not repository evidence.
-  const rest = q.slice(imperative[0].length)
-    .replace(/javascript|typescript/gi, " ");
-  return !CONVERSATIONAL_EVIDENCE_RE.test(rest);
-}
+// Conversational classification lives in lib/conversational.ts, shared
+// with the TUI controller. Re-exported so existing tests/consumers keep
+// their import path.
+export { isConversationalPrompt };
 
 /**
  * Identity questions ("who are you", "which model serves this request")
@@ -332,14 +294,8 @@ export function modelEnvForMode(mode: AskExecMode): string {
   return `LITT_MODEL_${mode.toUpperCase()}`;
 }
 
-// Date context is built per-call, not at module load — a long-lived
-// process (embedded ask, tests) must never serve a stale calendar.
-const CHAT_SYSTEM_PROMPT = () => `${buildDateContext()}
-
-You are LiTT in CHAT mode. Answer the user's message directly and concisely.
-No tools are available and none are needed: never inspect the project, never emit tool calls, and never claim to run commands or read files. Just answer the question or respond to the message. The date/time above is authoritative — resolve "today", "tomorrow", and weekday names against it, never against memory.
-If asked who you are, who made you, or what model/company serves this request, answer as LiTT (LiTTree Lab Studios) and name the serving provider/model — never claim a different assistant identity or developer.`;
-
+// Date context is built per-call inside chatSystemPrompt()/CODE prompt —
+// a long-lived process must never serve a stale calendar.
 const CODE_SYSTEM_PROMPT = () => `${buildDateContext()}
 
 You are LiTT in CODE mode. The user wants code produced directly in this reply.
@@ -623,6 +579,46 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     }
   }
 
+  // ─── Deterministic greeting — bare small talk, ZERO model call ────
+  // "hello" on a cold 3 GB-GPU local model measured ~33s (model load +
+  // full tool-schema prompt eval). A bare greeting needs neither —
+  // answer it directly, same contract as the TUI local fast lane.
+  // Exact-match only: "hello, fix the build" falls through untouched.
+  const greetingReply = matchGreeting(question);
+  if (greetingReply) {
+    if (askSession) {
+      askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+      askSession.messages.push({
+        role: "assistant",
+        content: greetingReply,
+        ts: Date.now(),
+        termination: "complete",
+      });
+      if (askSession.messages.length > 400) {
+        askSession.messages = askSession.messages.slice(-400);
+      }
+      try {
+        if (parsed.newSession) saveSession(askSession);
+        else saveSessionTurn(askSession);
+      } catch { /* session save must not fail the ask */ }
+    }
+    if (output.structured) {
+      return output.finish(0, "complete", {
+        content: greetingReply,
+        rounds: 0,
+        durationMs: 0,
+        usage: { total_tokens: 0 },
+        provider: "local",
+        model: "local",
+        toolCalls: [],
+        filesChanged: [],
+      });
+    }
+    console.log(`${c.dim}Local greeting — no model call${c.reset}`);
+    console.log(greetingReply);
+    return 0;
+  }
+
   let inFlightModel: { cancel?: () => void } | null = null;
   const abort = new AbortController();
   let interrupted = false;
@@ -717,6 +713,20 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       // model that provably fits instead of hitting an HTTP 400 mid-run.
       // The reroute is always announced (warn + stats) — never silent.
       let effectiveRequested = requestedLocalModel;
+      // Casual chat turns on the never-chosen built-in default serve
+      // from the smallest installed fast build — the 3.5 GB builder
+      // cannot fully fit a 3 GB GPU and cold load + tool-schema eval
+      // measured ~33s. Any explicit selection (env/prefs/account/
+      // per-mode override) is honoured untouched; agent/code lanes
+      // keep the resolved model.
+      if (
+        execMode === "chat" &&
+        resolvedDefault.source === "built-in" &&
+        !modeModelOverride &&
+        !process.env.LITT_MODEL
+      ) {
+        effectiveRequested = preferredFastLocalModel(lane) ?? effectiveRequested;
+      }
       const first = resolveLocalModel(lane, effectiveRequested, modelInfo);
       if (first.ok) {
         servedContextWindow = first.resolution.contextWindow ?? null;
@@ -798,19 +808,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // provider/model), and small local builds cannot be trusted to
     // self-report it. rounds=0/toolCalls=[] keep the receipt honest.
     const identityOnly = isIdentityQuestion(question);
-    const result: AgentLoopResult = identityOnly
-      ? {
-          content:
-            `I'm LiTT, a coding assistant built by LiTTree Lab Studios. ` +
-            `This request is served by ${providerLabel(model.providerId)} ` +
-            `running the ${model.activeModel ?? model.configuredModel ?? "configured"} model.`,
-          toolCalls: [],
-          rounds: 0,
-          durationMs: Date.now() - askStartedAt,
-          usage: { total_tokens: 0 },
-          termination: "complete",
-        }
-      : await runAgentLoop(question, {
+    const loopOptions: AgentLoopOptions = {
       model,
       tools,
       shell,
@@ -829,7 +827,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         ? Number(process.env.LITT_ASK_TIMEOUT_MS)
         : 120000, // 2 min default — override with LITT_ASK_TIMEOUT_MS for slow local models
       systemPrompt: execMode === "chat"
-        ? CHAT_SYSTEM_PROMPT()
+        ? chatSystemPrompt()
         : execMode === "code"
           ? CODE_SYSTEM_PROMPT()
           : undefined,
@@ -902,7 +900,225 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           );
         }
       },
-      });
+    };
+
+    // Compound sequential requests ("create X, then print it, then …")
+    // are decomposed deterministically and each clause runs through the
+    // SAME gated loop — every mutation/exec/evidence gate still applies
+    // per step. Prior step prompts+answers are replayed as priorMessages
+    // so later steps see real context. Stops at the first step that does
+    // not reach "complete" — never builds on unverified state.
+    const runSequentialSteps = async (steps: string[]): Promise<AgentLoopResult> => {
+      const sessionPriors = askSession ? sessionPriorMessages(askSession) : [];
+      const stepPriors: ChatMessage[] = [...sessionPriors];
+      const allToolCalls: AgentLoopResult["toolCalls"] = [];
+      let rounds = 0;
+      let durationMs = 0;
+      let totalTokens = 0;
+      let last: AgentLoopResult | null = null;
+      let completed = 0;
+      // Prior-step context is injected into each step's user prompt —
+      // NOT into the assistant transcript — so the model reads it as
+      // task context rather than its own prior wording to parrot.
+      const stepContext: string[] = [];
+      for (let i = 0; i < steps.length; i++) {
+        const prior = stepContext.length
+          ? `\n\nCompleted earlier steps:\n${stepContext.join("\n")}`
+          : "";
+        const stepResult = await runAgentLoop(`${steps[i]}${prior}`, {
+          ...loopOptions,
+          priorMessages: i === 0 ? (stepPriors.length ? stepPriors : undefined) : stepPriors,
+        });
+        allToolCalls.push(...stepResult.toolCalls);
+        rounds += stepResult.rounds;
+        durationMs += stepResult.durationMs;
+        totalTokens += stepResult.usage?.total_tokens ?? 0;
+        const evidence = stepResult.toolCalls
+          .slice(-4)
+          .map((tc) => `- ${steps[i]}: ${tc.toolId} ${tc.result.success ? "ok" : "failed"} — ${tc.result.message.slice(0, 120)}`)
+          .join("\n");
+        stepContext.push(evidence || `- ${steps[i]}: ${stepResult.content.slice(0, 200)}`);
+        stepPriors.push(
+          { role: "user", content: steps[i] },
+          { role: "assistant", content: stepResult.content },
+        );
+        last = stepResult;
+        if (stepResult.termination !== "complete") break;
+        completed++;
+      }
+      const finalStep = last!;
+      const allDone = completed === steps.length;
+      // The terminal receipt only prints result.content for "error"
+      // terminations — surface partial progress explicitly so a stopped
+      // sequence never looks like a silent single-step failure.
+      if (!allDone && !output.structured) {
+        console.log(
+          `\n${c.yellow}◐${c.reset} ${c.bold}Completed ${completed} of ${steps.length} steps${c.reset} ${c.dim}— stopped at: "${steps[completed]}"${c.reset}`,
+        );
+      }
+      const content = allDone
+        ? finalStep.content
+        : `Completed ${completed} of ${steps.length} step${steps.length === 1 ? "" : "s"}. ` +
+          `Stopped at step ${completed + 1}: "${steps[completed]}" — it did not verify.\n\n${finalStep.content}`;
+      return {
+        ...finalStep,
+        content,
+        toolCalls: allToolCalls,
+        rounds,
+        durationMs,
+        usage: { ...finalStep.usage, total_tokens: totalTokens },
+        termination: allDone ? "complete" : finalStep.termination,
+      };
+    };
+
+    // Deterministic direct-ops path: when EVERY clause of the request
+    // maps to a fully-parameterized operation (create/read/list file,
+    // literal command, git status/diff, text replace, trailing report),
+    // execute it directly through the SAME gateway — no model call, no
+    // stochastic tool-call formatting. Policy/approval/path checks are
+    // identical; only the planner differs. Anything not fully covered
+    // falls through to the sequential/model paths unchanged.
+    const runDirectOps = async (ops: DirectOp[]): Promise<AgentLoopResult> => {
+      const startedAt = Date.now();
+      const toolCalls: AgentLoopResult["toolCalls"] = [];
+      const lines: string[] = [];
+      let allOk = true;
+      const execOne = async (
+        toolId: string,
+        inputs: Record<string, unknown>,
+        label: string,
+      ): Promise<{ success: boolean; message: string; data: Record<string, unknown> }> => {
+        const toolCallId = `direct_${Date.now()}_${toolCalls.length}`;
+        if (output.structured) {
+          output.event("tool.requested", { toolId, toolCallId });
+        } else {
+          console.log(`\n${c.blue}○${c.reset} ${c.bold}${label}${c.reset} ${c.dim}(${toolId})${c.reset}`);
+        }
+        const t0 = Date.now();
+        let result: { success: boolean; message: string; data: Record<string, unknown>; status?: string };
+        try {
+          const gr = await gateway.execute({
+            toolId,
+            inputs,
+            cwd: projectRoot,
+            mode,
+            identity: {
+              tenantId: "cli-tenant",
+              userId: "cli-user",
+              actorId: "cli-user",
+              trusted: false,
+              interaction: interactive || explicitYes ? "interactive" : "headless",
+            },
+            toolCallId,
+          });
+          result = gr.result;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          result = { success: false, message: msg, data: { error: msg }, status: "failed" };
+        }
+        const durationMs = Date.now() - t0;
+        toolCalls.push({
+          toolCallId,
+          toolId,
+          toolName: toolId,
+          inputs,
+          result: {
+            status: (result.status as ToolResult["status"]) ?? (result.success ? "success" : "failed"),
+            success: result.success,
+            message: result.message,
+            data: result.data ?? {},
+          },
+          durationMs,
+        });
+        if (output.structured) {
+          output.event("tool.result", {
+            toolId,
+            success: result.success,
+            message: result.message,
+            durationMs,
+            toolCallId,
+          });
+        } else {
+          const icon = result.success ? `${c.green}✓${c.reset}` : `${c.red}✗${c.reset}`;
+          console.log(`${icon} ${toolId}: ${result.message}`);
+        }
+        return { success: result.success, message: result.message, data: result.data ?? {} };
+      };
+
+      for (const op of ops) {
+        abort.signal.throwIfAborted();
+        if (op.kind === "report") continue;
+        if (op.kind === "file_replace") {
+          const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
+          if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
+          const current = typeof read.data.content === "string" ? read.data.content : "";
+          if (!op.find || !current.includes(op.find)) {
+            allOk = false;
+            lines.push(`✗ ${op.path}: text not found`);
+            toolCalls[toolCalls.length - 1].result.success = false;
+            toolCalls[toolCalls.length - 1].result.message = "Text not found in file";
+            continue;
+          }
+          const next = current.split(op.find).join(op.replace);
+          const write = await execOne("project.write_file", { path: op.path, content: next }, op.label);
+          if (!write.success) allOk = false;
+          continue;
+        }
+        const r = await execOne(op.toolId, op.args, op.label);
+        if (!r.success) {
+          allOk = false;
+          lines.push(`✗ ${op.label}: ${r.message}`);
+        } else {
+          lines.push(`✓ ${op.label}: ${r.message}`);
+        }
+      }
+
+      // Report actual tool output for read/run ops — truncated, real.
+      const detailLines: string[] = [];
+      for (const tc of toolCalls) {
+        const out =
+          typeof tc.result.data?.stdout === "string" ? tc.result.data.stdout :
+          typeof tc.result.data?.content === "string" ? tc.result.data.content :
+          typeof tc.result.data?.output === "string" ? tc.result.data.output : "";
+        if (out.trim()) {
+          const truncated = out.length > 2000 ? `${out.slice(0, 2000)}\n… (truncated)` : out;
+          detailLines.push(`\n--- ${tc.toolId} output ---\n${truncated}`);
+        }
+      }
+      const header = allOk
+        ? `Completed ${ops.filter((o) => o.kind !== "report").length} operation${ops.length === 1 ? "" : "s"} (direct execution — no model call)`
+        : `Completed with failures — ${lines.filter((l) => l.startsWith("✗")).length} of ${ops.filter((o) => o.kind !== "report").length} operations failed`;
+      return {
+        content: `${header}\n\n${lines.join("\n")}${detailLines.join("")}`,
+        toolCalls,
+        rounds: toolCalls.length,
+        durationMs: Date.now() - startedAt,
+        usage: { total_tokens: 0 },
+        termination: allOk ? "complete" : "failed",
+      };
+    };
+
+    const directOpsPlan = !identityOnly && !directAnswerOnly ? planDirectOps(question) : null;
+    const sequentialSteps = !identityOnly && !directAnswerOnly && !directOpsPlan
+      ? decomposeSequentialRequest(question)
+      : null;
+    const result: AgentLoopResult = identityOnly
+      ? {
+          content:
+            `I'm LiTT, a coding assistant built by LiTTree Lab Studios. ` +
+            `This request is served by ${providerLabel(model.providerId)} ` +
+            `running the ${model.activeModel ?? model.configuredModel ?? "configured"} model.`,
+          toolCalls: [],
+          rounds: 0,
+          durationMs: Date.now() - askStartedAt,
+          usage: { total_tokens: 0 },
+          termination: "complete",
+        }
+      : directOpsPlan
+        ? await runDirectOps(directOpsPlan)
+        : sequentialSteps
+          ? await runSequentialSteps(sequentialSteps)
+          : await runAgentLoop(question, loopOptions);
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
     // Identity answers never streamed model deltas — print the

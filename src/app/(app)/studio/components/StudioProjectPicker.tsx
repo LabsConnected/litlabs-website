@@ -95,7 +95,10 @@ export default function StudioProjectPicker({
   }, [open ]);
 
   useEffect(() => {
-    if (!open || projects.length > 0) return;
+    // Refetch on every open: the list is session-stale otherwise, and a
+    // project created mid-session would never appear until a full reload.
+    // The fetch below is already cache: "no-store".
+    if (!open) return;
     let cancelled = false;
     setLoading(true);
     void (async () => {
@@ -121,7 +124,7 @@ export default function StudioProjectPicker({
       }
     })();
     return () => { cancelled = true; };
-  }, [getToken, open, projects.length]);
+  }, [getToken, open]);
 
   /**
    * Delete a project through the canonical endpoint. The row is removed

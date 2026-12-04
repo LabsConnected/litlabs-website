@@ -84,7 +84,7 @@ describe("litt ask entry point wiring (milestone 1 review)", () => {
   it("askCommand threads the session's plan mode + headless interaction into the loop", async () => {
     // Exactly what index.ts builds from dispatch for `litt ask --mode plan`.
     const session = createRuntimeSession({ cwd: process.cwd(), mode: "plan" });
-    expect(await askCommand(["hello"], session)).toBe(0);
+    expect(await askCommand(["explain the project structure"], session)).toBe(0);
     expect(captured).toHaveLength(1);
     expect(captured[0]!.mode).toBe("plan");
     // No TTY in this environment -> headless must be declared.
@@ -93,7 +93,7 @@ describe("litt ask entry point wiring (milestone 1 review)", () => {
 
   it("askCommand threads the session's act mode into the loop", async () => {
     const session = createRuntimeSession({ cwd: process.cwd(), mode: "act" });
-    expect(await askCommand(["hello"], session)).toBe(0);
+    expect(await askCommand(["explain the project structure"], session)).toBe(0);
     expect(captured).toHaveLength(1);
     expect(captured[0]!.mode).toBe("act");
     expect(captured[0]!.interaction).toBe("headless");
@@ -101,7 +101,7 @@ describe("litt ask entry point wiring (milestone 1 review)", () => {
 
   it("askCommand falls back to act when the session carries no explicit mode", async () => {
     const session = createRuntimeSession({ cwd: process.cwd() });
-    expect(await askCommand(["hello"], session)).toBe(0);
+    expect(await askCommand(["explain the project structure"], session)).toBe(0);
     expect(captured[0]!.mode).toBe("act");
   });
 });

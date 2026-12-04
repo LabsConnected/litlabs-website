@@ -165,6 +165,10 @@ vi.mock("@/lib/litt-intelligence/paused-run-store", async (importOriginal) => {
 
 vi.mock("@/lib/litt-intelligence/turn-resolver", () => ({
   resolveTurn: vi.fn(() => ({ resolved: "test message" })),
+  // Defect A: the route imports this export; the stub returns null
+  // (no stalled-lookup recovery) so these lifecycle tests keep the
+  // exact pre-Defect-A behavior they were written against.
+  resolveAffirmationToolTarget: vi.fn(() => null),
 }));
 
 vi.mock("@/lib/litt-intelligence/canonical-runtime-context", () => ({
@@ -174,6 +178,10 @@ vi.mock("@/lib/litt-intelligence/canonical-runtime-context", () => ({
 
 vi.mock("@/lib/litt-intelligence/tool-executor", () => ({
   detectAndExecuteTool: vi.fn(() => ({ executed: false })),
+  // Defect A: the route imports this export for the completion guard;
+  // the stub reports "not executed" so an announced lookup cannot
+  // succeed inside these lifecycle tests — the pre-Defect-A semantics.
+  executeAnnouncedWebSearch: vi.fn(async () => ({ executed: false })),
 }));
 
 vi.mock("@/lib/llm", () => ({
@@ -3130,5 +3138,240 @@ describe("POST /api/studio/conversations/[conversationId]/messages — turnKind 
     const doneEvents = events.filter((e) => e.type === "done");
     expect(doneEvents.length).toBe(1);
     expect(doneEvents[0].turnKind).toBe("conversation");
+  });
+});
+
+// ── Sources channel (Round 2 diagnosis, defect 2, 2026-12-03): a
+// searched answer must carry its web sources on the persisted message
+// AND the done payload, on every lane that can produce one — the
+// classifier fast path (executor raw results), the V2 agent lane (loop
+// result sources), and the V1 announced-search recovery. A turn that
+// never searched carries no sources and keeps the exact pre-sources
+// persistence call shape.
+describe("POST /api/studio/conversations/[conversationId]/messages — sources channel", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: "proj-123",
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-123",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: "proj-123",
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+    vi.mocked(detectAndExecuteTool).mockResolvedValue({ executed: false } as any);
+  });
+
+  const EXPECTED_SOURCES = [
+    { title: "Paris — Capital of France", url: "https://example.org/paris-capital" },
+    { title: "France country profile", url: "https://example.org/france-profile" },
+  ];
+
+  const braveRaw = {
+    success: true,
+    data: {
+      query: "capital of france",
+      fetchedAt: "2026-12-03T00:00:00.000Z",
+      results: [
+        {
+          title: "<strong>Paris</strong> — Capital of France",
+          url: "https://example.org/paris-capital",
+          description: "Paris is the capital of France.",
+        },
+        {
+          title: "France country profile",
+          url: "https://example.org/france-profile",
+          description: "France is a country in Western Europe.",
+        },
+      ],
+    },
+    formatted: "formatted results",
+    provider: "brave",
+  };
+
+  it("fast path: a web_search tool answer persists and returns its sources", async () => {
+    vi.mocked(detectAndExecuteTool).mockResolvedValue({
+      executed: true,
+      toolId: "web_search",
+      text: "The capital of France is Paris.",
+      metadata: { provider: "brave" },
+      raw: braveRaw,
+    } as any);
+
+    const res = await POST(makeRequest({ message: "what is the capital of France" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.content).toBe("The capital of France is Paris.");
+    expect(doneEvents[0].assistantMessage.sources).toEqual(EXPECTED_SOURCES);
+
+    // Persistence leg: the assistant insert carried the same sources.
+    const assistantInsert = vi.mocked(insertMessage).mock.calls
+      .map((c) => c[0] as any)
+      .find((a) => a.role === "assistant");
+    expect(assistantInsert?.sources).toEqual(EXPECTED_SOURCES);
+  });
+
+  it("agent lane: loop-result sources persist via the finalize write and ride the done payload", async () => {
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: true,
+      status: "preview_ready",
+      previewUrl: "https://preview.example.com",
+      productionUrl: null,
+      finalText: "The capital of France is Paris.",
+      agentLoopResult: {
+        stepsUsed: 2,
+        toolCalls: [
+          { toolId: "web.search", toolCallId: "tc0", inputs: { query: "capital of france" }, success: true, mutating: false, summary: "2 results" },
+          { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+        ],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+        sources: EXPECTED_SOURCES,
+      },
+      cancelled: false,
+      totalDurationMs: 500,
+    } as any);
+
+    const res = await POST(makeRequest({ message: "research Paris then build a landing page" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(doneEvents[0].assistantMessage.sources).toEqual(EXPECTED_SOURCES);
+
+    // Persistence leg: the finalize write carried the sources as the
+    // fifth argument — the pre-sources 4-arg shape is untouched for
+    // turns without sources (see the negative test below).
+    expect(vi.mocked(updateMessageStatus)).toHaveBeenCalledWith(
+      "msg-assistant",
+      "user_123",
+      "completed",
+      "The capital of France is Paris.",
+      EXPECTED_SOURCES,
+    );
+  });
+
+  it("V1 announced-search recovery: the executed lookup's sources persist and ride the done payload", async () => {
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: false,
+      executionMode: "auto",
+    } as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+    vi.mocked(buildPrompt).mockReturnValueOnce({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: false, mode: "think" } } },
+    } as any);
+    vi.mocked(streamText).mockImplementation(async (_p: unknown, onChunk: any) => {
+      onChunk("I'll look up the capital of France with a web search.");
+      return { provider: "groq", model: "m", latencyMs: 5, failover: [], finishReason: "stop" } as any;
+    });
+    const { executeAnnouncedWebSearch } = await import("@/lib/litt-intelligence/tool-executor");
+    vi.mocked(executeAnnouncedWebSearch).mockResolvedValue({
+      executed: true,
+      toolId: "web_search",
+      text: "The capital of France is Paris.",
+      metadata: { provider: "brave" },
+      raw: braveRaw,
+    } as any);
+
+    const res = await POST(makeRequest({ message: "what is the capital of France" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.content).toBe("The capital of France is Paris.");
+    expect(doneEvents[0].assistantMessage.sources).toEqual(EXPECTED_SOURCES);
+
+    const sourceWrites = vi.mocked(updateMessageStatus).mock.calls.filter((c) => c.length === 5);
+    expect(sourceWrites).toHaveLength(1);
+    expect(sourceWrites[0][3]).toBe("The capital of France is Paris.");
+    expect(sourceWrites[0][4]).toEqual(EXPECTED_SOURCES);
+  });
+
+  it("a run without sources keeps the exact pre-sources persistence shape", async () => {
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: true,
+      status: "preview_ready",
+      previewUrl: "https://preview.example.com",
+      productionUrl: null,
+      finalText: "Done.",
+      agentLoopResult: {
+        stepsUsed: 1,
+        toolCalls: [
+          { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+        ],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+      },
+      cancelled: false,
+      totalDurationMs: 500,
+    } as any);
+
+    const res = await POST(makeRequest({ message: "build a landing page" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.sources ?? null).toBeNull();
+    // No 5-arg persistence writes anywhere in the turn.
+    expect(vi.mocked(updateMessageStatus).mock.calls.every((c) => c.length === 4)).toBe(true);
+    const assistantInsert = vi.mocked(insertMessage).mock.calls
+      .map((c) => c[0] as any)
+      .find((a) => a.role === "assistant");
+    expect(assistantInsert && "sources" in assistantInsert).toBe(false);
   });
 });

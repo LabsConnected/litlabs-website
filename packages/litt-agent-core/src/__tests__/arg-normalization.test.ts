@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import {
   normalizeToolCallArgs,
   validateToolCallArgs,
+  describeToolArgSchema,
 } from "../agent-loop.js";
 import type { ToolDefinition } from "../types.js";
 
@@ -149,4 +150,150 @@ test("empty positional array is left untouched", () => {
   const r = normalizeToolCallArgs("project.write_file",
     [] as unknown as Record<string, unknown>, DEFS);
   assert.equal(r.inputs.path, undefined);
+});
+
+// ─── Schema hint on validation failure (bounded self-correction) ──
+
+test("describeToolArgSchema lists required fields with types", () => {
+  const hint = describeToolArgSchema("project.write_file", DEFS);
+  assert.match(hint, /path\*: string/);
+  assert.match(hint, /content\*: string/);
+});
+
+test("describeToolArgSchema marks optional fields without *", () => {
+  const def: ToolDefinition = {
+    id: "project.read_file",
+    name: "read_file",
+    description: "read",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" }, maxLines: { type: "number" } },
+      required: ["path"],
+    },
+    readOnly: true,
+  };
+  const hint = describeToolArgSchema("project.read_file", [def]);
+  assert.match(hint, /path\*: string/);
+  assert.match(hint, /maxLines: number/);
+  assert.doesNotMatch(hint, /maxLines\*/);
+});
+
+test("describeToolArgSchema caps wide schemas", () => {
+  const props: Record<string, { type: string }> = {};
+  for (let i = 0; i < 12; i++) props[`f${i}`] = { type: "string" };
+  const def: ToolDefinition = {
+    id: "wide.tool", name: "wide", description: "w",
+    inputSchema: { type: "object", properties: props, required: [] },
+    readOnly: true,
+  };
+  const hint = describeToolArgSchema("wide.tool", [def]);
+  assert.match(hint, /\+4 more/);
+  assert.doesNotMatch(hint, /f11/);
+});
+
+test("describeToolArgSchema returns empty for unknown tool or no schema", () => {
+  assert.equal(describeToolArgSchema("nope.tool", DEFS), "");
+  const noSchema: ToolDefinition = {
+    id: "bare.tool", name: "bare", description: "b",
+    inputSchema: { type: "object", properties: {} },
+    readOnly: true,
+  };
+  assert.equal(describeToolArgSchema("bare.tool", [noSchema]), "");
+});
+
+// ─── project.run argv recovery (live multi-step gap) ───────────────
+// project.run has NO shell: command must be a bare executable and the
+// rest belongs in args[]. Weak models emit the shell shape.
+
+const RUN_DEF: ToolDefinition = {
+  id: "project.run",
+  name: "run",
+  description: "run",
+  inputSchema: {
+    type: "object",
+    properties: {
+      command: { type: "string" },
+      args: { type: "array", items: { type: "string" } },
+    },
+    required: ["command"],
+  },
+  readOnly: true,
+};
+const RUN_DEFS = [RUN_DEF];
+
+test("space-joined command string splits into argv", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { command: "cat hello.txt" }, RUN_DEFS);
+  assert.equal(r.inputs.command, "cat");
+  assert.deepEqual(r.inputs.args, ["hello.txt"]);
+  assert.equal(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
+});
+
+test("split command prepends to existing args array", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { command: "git status", args: ["--short"] }, RUN_DEFS);
+  assert.equal(r.inputs.command, "git");
+  assert.deepEqual(r.inputs.args, ["status", "--short"]);
+});
+
+test("string args wraps into one-element array", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { command: "cat", args: "hello.txt" }, RUN_DEFS);
+  assert.equal(r.inputs.command, "cat");
+  assert.deepEqual(r.inputs.args, ["hello.txt"]);
+});
+
+test("bare command without spaces is untouched", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { command: "pnpm", args: ["test"] }, RUN_DEFS);
+  assert.equal(r.inputs.command, "pnpm");
+  assert.deepEqual(r.inputs.args, ["test"]);
+  assert.equal(r.renames.filter(([f]) => f.startsWith("command")).length, 0);
+});
+
+test("shell donor alias renames to command then splits", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { shell: "echo hi" }, RUN_DEFS);
+  assert.equal(r.inputs.command, "echo");
+  assert.deepEqual(r.inputs.args, ["hi"]);
+  assert.equal(r.inputs.shell, undefined);
+  assert.equal(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
+});
+
+test("args-only shape promotes argv[0] to command (live Termux gap)", () => {
+  // litt-coder:16k emitted {"args": ["cat", "data/hi.txt"]} with NO
+  // command key — every round failed validation until maxRounds.
+  const r = normalizeToolCallArgs("project.run",
+    { args: ["cat", "data/hi.txt"] }, RUN_DEFS);
+  assert.equal(r.inputs.command, "cat");
+  assert.deepEqual(r.inputs.args, ["data/hi.txt"]);
+  assert.equal(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
+});
+
+test("args-only string wraps then promotes and splits", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { args: "cat hello.txt" }, RUN_DEFS);
+  assert.equal(r.inputs.command, "cat");
+  assert.deepEqual(r.inputs.args, ["hello.txt"]);
+  assert.equal(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
+});
+
+test("args-only with non-string first element is untouched", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { args: [42, "cat"] }, RUN_DEFS);
+  assert.equal(r.inputs.command, undefined);
+  assert.notEqual(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
+});
+
+test("lone string arg containing spaces is NOT split", () => {
+  const r = normalizeToolCallArgs("project.run",
+    { command: "cat", args: ["my file.txt"] }, RUN_DEFS);
+  assert.equal(r.inputs.command, "cat");
+  assert.deepEqual(r.inputs.args, ["my file.txt"]);
+});
+
+test("run argv recovery does not apply to other tools", () => {
+  const r = normalizeToolCallArgs("project.write_file",
+    { path: "a.txt", content: "x y" }, DEFS);
+  assert.equal(r.inputs.content, "x y");
 });

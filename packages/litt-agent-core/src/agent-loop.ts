@@ -959,6 +959,30 @@ export function validateToolCallArgs(
   return null;
 }
 
+/**
+ * Compact expected-arguments hint appended to pre-dispatch validation
+ * failures. A weak local model that emits "Missing required argument:
+ * path" cannot self-correct without knowing the documented field names
+ * and types — the hint turns one blind retry into an informed one. The
+ * list is capped so a wide schema cannot flood the context window.
+ */
+export function describeToolArgSchema(
+  toolId: string,
+  toolDefs: ToolDefinition[],
+): string {
+  const def = toolDefs.find((t) => t.id === toolId);
+  if (!def) return "";
+  const props = (def.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
+  const required = new Set((def.inputSchema?.required ?? []) as string[]);
+  const names = Object.keys(props);
+  if (!names.length) return "";
+  const shown = names
+    .slice(0, 8)
+    .map((n) => `${n}${required.has(n) ? "*" : ""}: ${props[n]?.type ?? "any"}`);
+  const suffix = names.length > 8 ? `, +${names.length - 8} more` : "";
+  return ` Expected arguments (* = required): ${shown.join(", ")}${suffix}.`;
+}
+
 // ─── Bounded argument normalization ────────────────────────────────
 /**
  * Donor-key aliases per canonical argument name. Small local models
@@ -970,7 +994,7 @@ export function validateToolCallArgs(
 const ARG_DONOR_ALIASES: Record<string, string[]> = {
   path: ["file", "filepath", "file_path", "filePath", "filename", "file_name", "fileName", "target", "dest", "destination", "pathname", "relative_path", "relativePath"],
   content: ["text", "data", "body", "value", "contents", "file_content", "fileContent", "new_content", "newContent", "replacement", "content_text", "contentText"],
-  command: ["cmd", "shell_command", "shellCommand", "exec", "script", "command_line", "commandLine"],
+  command: ["cmd", "shell_command", "shellCommand", "exec", "script", "command_line", "commandLine", "shell"],
 };
 
 /**
@@ -1147,6 +1171,58 @@ export function normalizeToolCallArgs(
     }
   }
 
+  // project.run has NO shell: "command" must be a bare executable and
+  // every remaining word belongs in "args". Weak local models emit the
+  // natural shell shape — {"command": "cat hello.txt"} or
+  // {"command": "type", "args": "hello.txt"} — which either fails
+  // validation outright or dies on shell-operator rejection. Recover
+  // the argv deterministically: split a space-joined command string
+  // and wrap a string "args" into a one-element array. Shell metachars
+  // in the pieces are still rejected downstream — nothing is invented.
+  if (toolId === "project.run") {
+    // Wrap a string "args" into a one-element array first so the
+    // promotion below sees a uniform shape.
+    if (typeof out.args === "string" && out.args.trim() !== "") {
+      out.args = [out.args];
+      renames.push(["args:string", "args:[string]"]);
+    }
+    // Args-only shape: {"args": ["cat", "f"]} with no "command" —
+    // observed live on litt-coder:16k (Termux). The first argv element
+    // IS the executable; promote it deterministically. Only string
+    // elements qualify; anything else stays untouched and fails
+    // validation as before.
+    const cmdMissing =
+      out.command === undefined ||
+      out.command === null ||
+      (typeof out.command === "string" && out.command.trim() === "");
+    if (
+      cmdMissing &&
+      Array.isArray(out.args) &&
+      out.args.length > 0 &&
+      typeof out.args[0] === "string" &&
+      (out.args[0] as string).trim() !== ""
+    ) {
+      const argv = out.args as unknown[];
+      out.command = (argv[0] as string).trim();
+      out.args = argv.slice(1);
+      renames.push(["args[0]→command", `argv:${argv.map(String).join(" ")}`]);
+    }
+    const cmd = out.command;
+    if (typeof cmd === "string" && /\s/.test(cmd.trim())) {
+      const parts = cmd.trim().split(/\s+/);
+      const rest = parts.slice(1);
+      const existing = Array.isArray(out.args)
+        ? out.args.filter((a): a is string => typeof a === "string")
+        : [];
+      out.command = parts[0];
+      out.args = [...rest, ...existing];
+      renames.push([`command:"${cmd.trim()}"`, `argv:${parts.join(" ")}`]);
+    }
+    // NOTE: a lone string arg containing spaces (e.g. a filename
+    // "my file.txt") is a legitimate single argv element — it is NOT
+    // split here. Splitting would corrupt real arguments.
+  }
+
   return { inputs: out, renames, changed: changed || renames.length > 0 };
 }
 
@@ -1173,14 +1249,31 @@ export function normalizeToolCallArgs(
 export function filterRedundantToolCalls(
   calls: ParsedToolCall[],
   priorCalls: AgentToolCallRecord[],
+  toolDefs?: ToolDefinition[],
+  cwd?: string,
 ): ParsedToolCall[] {
+  // Compare NORMALIZED inputs: weak models reach the same effective call
+  // through different raw shapes ({"command":"cat f"} vs
+  // {"command":"cat","args":["f"]} vs {"shell":"cat f"}), and a raw-JSON
+  // comparison lets every variant re-dispatch the identical successful
+  // call until maxRounds. Keys are sorted so insertion order cannot
+  // produce a false mismatch.
+  const keyOf = (toolId: string, inputs: Record<string, unknown>): string => {
+    const norm = toolDefs
+      ? normalizeToolCallArgs(toolId, inputs, toolDefs, cwd).inputs
+      : inputs;
+    const sorted = Object.fromEntries(
+      Object.entries(norm).sort(([a], [b]) => a.localeCompare(b)),
+    );
+    return `${toolId}::${JSON.stringify(sorted)}`;
+  };
   const succeededKeys = new Set(
     priorCalls
       .filter((tc) => tc.result.success)
-      .map((tc) => `${tc.toolId}::${JSON.stringify(tc.inputs)}`),
+      .map((tc) => keyOf(tc.toolId, tc.inputs)),
   );
   return calls.filter(
-    (c) => !succeededKeys.has(`${c.toolId}::${JSON.stringify(c.inputs)}`),
+    (c) => !succeededKeys.has(keyOf(c.toolId, c.inputs)),
   );
 }
 
@@ -1241,6 +1334,106 @@ export function detectCreationRequest(prompt: string): boolean {
 export function detectMutationRequest(prompt: string): boolean {
   return detectCreationRequest(prompt)
     || MUTATION_REQUEST_RES.some((re) => hasUnnegatedMatch(prompt, re));
+}
+
+// ─── Execution-request detection ───────────────────────────────────
+// "run a command that prints it", "execute the tests", "run the build"
+// are requests for REAL execution, not narration. Observed live: a
+// model wrote the file then claimed "this was printed to the terminal"
+// without ever dispatching an exec tool — the mutation gate passed on
+// the write and the skipped run step was reported COMPLETE.
+//
+// Conservative on purpose: the verb must be an imperative run/execute
+// directly governing a command-ish noun, and advisory/interrogative
+// framings ("how do I run", "recommend running", "should I run") are
+// excluded — those ask ABOUT execution, they do not request it.
+const EXEC_REQUEST_RE =
+  /\b(?:run|execute|exec)\s+(?:the\s+|a\s+|an\s+|this\s+|that\s+|my\s+|our\s+|your\s+|all\s+|every\s+)?(?:[\w@./-]+\s+){0,3}(?:commands?|scripts?|tests?|builds?|suite|pipelines?|terminal|shell)\b/i;
+const EXEC_ADVISORY_RES: readonly RegExp[] = [
+  /^\s*(?:how|what|why|when|where|which|who)\b/i,
+  /\b(?:recommend(?:s|ed|ing|ation)?|suggest(?:s|ed|ing|ion)?|advise[sd]?|whether\s+to|should\s+(?:i|we|you|they|he|she|it|one)|best\s+(?:way|practice|approach|method)|pros\s+and\s+cons|explain\s+how|tell\s+me\s+how)\b/i,
+];
+
+/** Did the prompt ask for a command/test/build to actually execute? */
+export function detectExecRequest(prompt: string): boolean {
+  return hasUnnegatedMatch(prompt, EXEC_REQUEST_RE)
+    && !EXEC_ADVISORY_RES.some((re) => re.test(prompt));
+}
+
+/**
+ * Tool ids that can genuinely execute a command. Matched on the last
+ * path segment so namespaced variants (e.g. "project.run") qualify.
+ */
+const EXEC_TOOL_ID_RE = /(?:^|\.)(?:run|exec|execute|shell|command|test|tests|build|check)$/i;
+
+/**
+ * Execution evidence = an exec-capable tool actually RAN a command —
+ * proven by a numeric exitCode in the result data. A nonzero exit is
+ * still evidence (the command ran and legitimately failed); a
+ * validation rejection or missing tool produces no exitCode and does
+ * NOT count.
+ */
+function hasExecEvidence(toolCalls: AgentToolCallRecord[]): boolean {
+  return toolCalls.some((tc) => {
+    if (!EXEC_TOOL_ID_RE.test(tc.toolId)) return false;
+    const data = tc.result.data as Record<string, unknown> | undefined;
+    return typeof data?.exitCode === "number";
+  });
+}
+
+// ─── Sequential request decomposition ──────────────────────────────
+// Weak local models degrade on compound prompts: "create X, then run Y,
+// then tell me Z" asks one loop to hold three operations, sequence them,
+// and report — observed live as skipped steps, wrong paths, and narrated
+// execution. Deterministic orchestration alternative to a bigger model:
+// split the request into ordered clauses and run each through the SAME
+// gated loop with prior-step results injected as context. Every step
+// still passes through the mutation/exec/evidence gates — decomposition
+// narrows scope per inference, it does not weaken verification.
+//
+// Conservative: only fires on explicit sequencing punctuation
+// ("then", ";", sentence breaks) where EVERY resulting clause carries
+// an action verb; 2–4 clauses max. Anything else returns null and the
+// caller uses the normal single-loop path.
+const STEP_ACTION_RE =
+  /\b(?:create|write|run|execute|exec|edit|modify|change|update|delete|remove|read|list|show|search|find|check|test|build|fix|add|move|rename|copy|print|display|tell|report|summari[sz]e|analy[sz]e|inspect|explain|answer|open|fetch|get|make|generate|set\s+up|verify|review|compare|describe|identify|recommend|count|measure|calculate|compute|save|commit|push|pull|install|uninstall|start|stop|restart|launch|kill|clean|format|lint|deploy|publish|replace|substitute|swap)\b/i;
+
+/**
+ * Split a compound sequential request into ordered step prompts.
+ * Returns null when the prompt is not a safe decomposition candidate.
+ */
+export function decomposeSequentialRequest(prompt: string): string[] | null {
+  const trimmed = prompt.trim();
+  if (!trimmed || trimmed.length > 2000) return null;
+  // Split on "then" (any case, optional punctuation), semicolons, and
+  // sentence breaks followed by a capital letter.
+  const raw = trimmed
+    .split(/\bthen\b\s*[,.]?\s*|;\s*|\.\s+(?=[A-Z])/gi)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (raw.length < 2 || raw.length > 4) return null;
+  // Fold fragments without an action verb into the previous clause —
+  // "create a file called foo.txt. Then run cat" can leave ".txt"-style
+  // residue attached correctly already, but a stray capitalized fragment
+  // like "Mr. Smith" must not become its own step.
+  const clauses: string[] = [];
+  for (const frag of raw) {
+    if (clauses.length > 0 && !STEP_ACTION_RE.test(frag)) {
+      clauses[clauses.length - 1] += `. ${frag}`;
+    } else {
+      clauses.push(frag);
+    }
+  }
+  if (clauses.length < 2 || clauses.length > 4) return null;
+  // Strip trailing sentence punctuation left on the final fragment
+  // ("run cat hi.txt." → "run cat hi.txt") — filenames like "hi.txt"
+  // keep their interior dots.
+  const cleaned = clauses.map((c) => c.replace(/[.!?;:,\s]+$/, ""));
+  if (!cleaned.every((c) => STEP_ACTION_RE.test(c))) return null;
+  // A trailing pure-report clause ("tell me what it printed") is a
+  // legitimate final step — it needs prior-step context, which the
+  // caller supplies. Steps must not be empty after folding.
+  return cleaned.every((c) => c.length >= 3) ? cleaned : null;
 }
 
 // ─── Mission Planning ──────────────────────────────────────────────
@@ -1560,6 +1753,7 @@ export async function runAgentLoop(
         status: "failed",
         success: false,
         message: `Tool argument validation failed: ${argError}` +
+          describeToolArgSchema(parsed.toolId, toolDefs) +
           (seen > 1
             ? ` — this exact call already failed ${seen - 1}× identically; supply every required argument with the documented names or stop retrying this tool.`
             : ""),
@@ -1739,13 +1933,22 @@ export async function runAgentLoop(
   const acquireProjectEvidence = async (): Promise<AgentToolCallRecord | null> => {
     if (projectEvidenceAttempted) return null;
     projectEvidenceAttempted = true;
+    // Listing requests need a directory listing, not git status — pick
+    // the read-only tool that actually answers the question. Both are
+    // canonical project.* reads; an unregistered tool falls through to
+    // the pre-existing re-prompt path (still fail-closed).
+    const wantsListing =
+      /\b(?:list|show|enumerate|what)\b/i.test(prompt) &&
+      /\b(?:files?|dirs?|directories|directory|folders?)\b/i.test(prompt);
+    const evidenceToolId = wantsListing ? "project.list_files" : PROJECT_EVIDENCE_TOOL_ID;
+    const evidenceInputs: Record<string, unknown> = wantsListing ? { path: "." } : {};
     // The model already ran it and it failed — reuse that real failure
     // rather than paying for an identical second run.
-    const prior = toolCalls.find((tc) => tc.toolId === PROJECT_EVIDENCE_TOOL_ID);
+    const prior = toolCalls.find((tc) => tc.toolId === evidenceToolId);
     if (prior) return prior;
-    const entry = options.tools.get(PROJECT_EVIDENCE_TOOL_ID);
+    const entry = options.tools.get(evidenceToolId);
     if (!entry) return null;
-    const call: ParsedToolCall = { toolId: PROJECT_EVIDENCE_TOOL_ID, inputs: {} };
+    const call: ParsedToolCall = { toolId: evidenceToolId, inputs: evidenceInputs };
     let exec: Awaited<ReturnType<typeof dispatchToolCall>>;
     try {
       exec = await withTotalDeadline(
@@ -1882,6 +2085,7 @@ export async function runAgentLoop(
   // ran matters, which mutationSucceeded/mutationFailed already track).
   const creationRequested = !options.directAnswer && detectCreationRequest(prompt);
   const mutationRequested = !options.directAnswer && detectMutationRequest(prompt);
+  const execRequested = !options.directAnswer && detectExecRequest(prompt);
   let mutationSucceeded = false;
   let mutationFailed = false;
 
@@ -2089,7 +2293,7 @@ export async function runAgentLoop(
     // retry budget before failing. Strip the markup and let the prose
     // stand as the final answer instead.
     const effectiveRawCalls = toolDefs.length === 0 ? [] : rawToolCalls;
-    let allToolCalls = filterRedundantToolCalls(effectiveRawCalls, toolCalls);
+    let allToolCalls = filterRedundantToolCalls(effectiveRawCalls, toolCalls, toolDefs, options.cwd);
     if (allToolCalls.length === 0 && effectiveRawCalls.length > 0 && !stripToolCallBlocks(modelContent).trim()) {
       // Every call in this turn was a redundant repeat AND there is no
       // prose to return as a final answer. Falling through to the
@@ -2109,7 +2313,7 @@ export async function runAgentLoop(
       // as a successful repository inspection.
       const requiresProjectEvidence =
         !options.directAnswer &&
-        /\b(inspect|working tree|git status|project status|current project|use (?:your )?(?:project )?tools|verify (?:the )?(?:project|repo|build|tests?)|run (?:the )?(?:build|tests?|typecheck)|read (?:the )?(?:repo|repository|file)|search (?:the )?(?:repo|repository|codebase)|scan(?:\s+(?:the\s+)?(?:project|repo|repository|codebase))?|audit(?:\s+(?:the\s+)?(?:project|repo|repository))?|diagnose(?:\s+(?:this|the)\s+(?:project|repo|repository))?|list (?:the )?(?:files|dirs?|directory|folder)|what files)\b/i.test(prompt);
+        /\b(inspect|working tree|git status|project status|current project|use (?:your )?(?:project )?tools|verify (?:the )?(?:project|repo|build|tests?)|run (?:the )?(?:build|tests?|typecheck)|read (?:the )?(?:repo|repository|file)|search (?:the )?(?:repo|repository|codebase)|scan(?:\s+(?:the\s+)?(?:project|repo|repository|codebase))?|audit(?:\s+(?:the\s+)?(?:project|repo|repository))?|diagnose(?:\s+(?:this|the)\s+(?:project|repo|repository))?|analy[sz]e\s+(?:this|the|my|our)\s+(?:project|repo(?:sitory)?|codebase|website|site|app)|describe\s+(?:this|the|my|our)\s+(?:project|repo(?:sitory)?|codebase|website|site|app)|what\s+(?:this|the|my|our)\s+(?:project|repo(?:sitory)?|codebase|website|site)\s+(?:is|does|contain|include)|list\s+(?:the\s+)?(?:[\w'-]+\s+){0,2}(?:files?|dirs?|directories|directory|folders?|folder)|what files)\b/i.test(prompt);
       const requiresFileEvidence =
         !options.directAnswer && promptRequiresFileEvidence(prompt);
 
@@ -2447,6 +2651,42 @@ export async function runAgentLoop(
             `shell and cannot do this via redirection), or project.run for other edits, ` +
             `then verify with project.read_file or project.diff. ` +
             `If the edit cannot be made, state plainly that it failed.`,
+        });
+        continue;
+      }
+
+      // ─── Execution completion requirement ─────────────────────────
+      // Same class of fake-complete as the mutation gate, one level
+      // down: the prompt asked for a command/test/build to actually
+      // RUN, the model narrated the result instead of dispatching an
+      // exec tool, and every other gate passed. Require real execution
+      // evidence (a numeric exitCode from an exec-capable tool) before
+      // accepting "done". A command that ran and exited nonzero still
+      // counts — reporting that failure is a legitimate completion.
+      if (execRequested && !hasExecEvidence(toolCalls)) {
+        if (round >= maxRounds - 1) {
+          return {
+            content:
+              `The requested command/test/build was never actually executed — no ` +
+              `execution tool produced a result (no exit code was observed). The task ` +
+              `was NOT completed. No success is being claimed.\n\n${cleanContent}`,
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "failed",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+        messages.push({ role: "assistant", content: modelContent });
+        messages.push({
+          role: "user",
+          content:
+            `You were asked to run/execute something, but no execution tool produced ` +
+            `a real result — describing or assuming the output is not execution. ` +
+            `Actually run it now via project.run (command + args array), project.test, ` +
+            `project.build, or project.check, then report the real exit code and output. ` +
+            `If it cannot be run, state plainly that execution failed.`,
         });
         continue;
       }

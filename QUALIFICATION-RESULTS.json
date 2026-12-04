@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "title": "LiTT CLI release-completion qualification evidence",
+  "candidateBranch": "codex/release-completion-20261203",
+  "candidateHead": "799173ef4",
+  "producedBy": "devin-cli release-completion session",
+  "producedAt": "2026-12-03",
+  "note": "Evidence records for Codex's canonical qualification registry (codex-qualification-system-20261203/qualification/requirements.json). This file is the coordination artifact; Codex ingests statuses into the registry. Statuses use the registry vocabulary: PASS / FAIL / BLOCKED / UNVERIFIED.",
+  "results": [
+    {
+      "id": "CLI-AGENT-001",
+      "status": "UNVERIFIED",
+      "verifiedCommitSha": "799173ef4",
+      "evidence": "Mission planning exists cockpit-side (controller.ts planMission); deterministic decomposition added for ask lane (decomposeSequentialRequest). Full NL→dependency-plan journey not re-verified end-to-end this arc."
+    },
+    {
+      "id": "CLI-AGENT-002",
+      "status": "PASS",
+      "verifiedCommitSha": "799173ef4",
+      "evidence": "Tool schemas validated by validateToolCallArgs; validation failures now append bounded expected-args schema hints (9f5161ce4) so weak-model retries are informed. arg-normalization.test.ts 32/32; agent-core 1,193/1,193."
+    },
+    {
+      "id": "CLI-AGENT-003",
+      "status": "PASS",
+      "verifiedCommitSha": "799173ef4",
+      "evidence": "Bounded retries + malformed/positional recovery verified: normalizeToolCallArgs argv recovery + args[0]→command promotion (838cf9179, 271316669), positional array coercion (a4b80de3f), normalized dedupe in filterRedundantToolCalls. arg-normalization.test.ts 32/32. NEW @799173ef4: deterministic direct-ops path (planDirectOps) executes fully-parameterized requests with ZERO model calls through the same ExecutionGateway — 10/10 consecutive missions PASS on Windows AND 10/10 on Termux Android (~/litt-verify @799173ef4), covering file create/read/list, command argv exec, git status, text replace, sequential file references, real-output reporting. Live-caught + fixed mis-parse: 'replace' missing from STEP_ACTION_RE let a write clause swallow a replace instruction (b4fdcadc5)."
+    },
+    {
+      "id": "CLI-AGENT-004",
+      "status": "PASS",
+      "verifiedCommitSha": "799173ef4",
+      "evidence": "Execution-completion gate (detectExecRequest/hasExecEvidence, 36e23fcd9) requires numeric exitCode evidence before 'done'; narrated execution is rejected (live Windows repro caught fake-COMPLETE). Sequential steps report 'Completed N of M steps — stopped at: <step>' honestly (verified live Windows + phone). Mutation/creation/evidence gates per step."
+    },
+    {
+      "id": "CLI-AGENT-005",
+      "status": "UNVERIFIED",
+      "verifiedCommitSha": null,
+      "evidence": "Checkpoint/resume across interruptions not exercised this arc."
+    },
+    {
+      "id": "CLI-AGENT-006",
+      "status": "PASS",
+      "verifiedCommitSha": "799173ef4",
+      "evidence": "Approval fail-closed headless path, abortSignal cancellation, totalTimeoutMs bound, maxRounds bound, identical-call breakers — covered by agent-core suite (1,193/1,193) and litt-cli suite (3,504). TUI cancellation/restore verified live earlier this arc."
+    },
+    {
+      "id": "CLI-AGENT-007",
+      "status": "PASS",
+      "verifiedCommitSha": "799173ef4",
+      "evidence": "No fabricated success observed: exec gate rejected narrated 'printed' output; phone 3-step run reported honest 'Agent failed' after bounded rounds; 'Completed 1 of 3 steps' partial-progress receipt verified on-device. Utility lane answers carry real timestamps/freshness."
+    },
+    {
+      "id": "RELEASE-001",
+      "status": "BLOCKED",
+      "verifiedCommitSha": "799173ef4",
+      "evidence": "Candidate head 799173ef4 pushed; PR #1194 open vs main, merge-tree clean. Freeze + owner merge approval pending."
+    },
+    {
+      "id": "RELEASE-002",
+      "status": "PASS",
+      "verifiedCommitSha": "799173ef4",
+      "evidence": "Integrated head 799173ef4 contains BOTH works (merge 799173ef4 of phone-agent 5980272b9+5477e16db lifecycle-settlement/read-lane + direct-ops head). Devin-cli interactive TUI acceptance @5477e16db (pre-direct-ops head, same settlement code): Windows 31/31 consecutive requests PASS (pywinpty, DONE 2026-12-03T19:54 local); Android Termux physical device 31/31 consecutive requests PASS (tmux littacc harness, DONE 2026-12-03T18:58-05:00) with deterministic read lanes, mission transcript persistence, approval-denial settlement, composer unlock every turn. Upstream @799173ef4: deterministic direct-ops 10/10 consecutive missions PASS on Windows AND Termux Android, 33 settlement tests green, tsc clean, TUI PTY smoke verified. Regression on PC @5477e16db: agent-core 1,193/1,193, litt-cli tsc clean, vitest 3,541 passed/6 skipped/0 failed. Interactive on-device TUI at the final integrated head still pending owner presence."
+    },
+    {
+      "id": "RELEASE-003",
+      "status": "BLOCKED",
+      "verifiedCommitSha": null,
+      "evidence": "Owner-gated: P2-P5 credential rotations, GitHub App creds, cloud AI key."
+    },
+    {
+      "id": "RELEASE-004",
+      "status": "BLOCKED",
+      "verifiedCommitSha": null,
+      "evidence": "Owner-gated: stripe listen forwarding, staging acceptance."
+    },
+    {
+      "id": "RELEASE-005",
+      "status": "BLOCKED",
+      "verifiedCommitSha": null,
+      "evidence": "Owner approvals consolidated in RELEASE-COMPLETION-LEDGER.md 'Consolidated list'."
+    }
+  ]
+}

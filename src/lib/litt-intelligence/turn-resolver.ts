@@ -12,6 +12,7 @@
 import "server-only";
 
 import { isDeployOnlyInstruction } from "./deploy-intent";
+import { detectProseToolIntent } from "./prose-tool-intent";
 
 export interface ConversationTurn {
   role: "user" | "assistant";
@@ -204,4 +205,79 @@ export function resolveTurn(
   history: ConversationTurn[],
 ): TurnResolverResult {
   return resolveMessage(message, history);
+}
+
+// ─── Affirmation → stalled lookup recovery (Defect A) ─────────────
+
+const AFFIRMATION_PATTERN =
+  /^(yes|yeah|yep|sure|ok|okay|go ahead|proceed|do it|go for it|please do|sounds good|yes please|go|continue)$/i;
+
+/**
+ * A message is a bare affirmation when it is one affirmation phrase or
+ * a comma/"and" chain of them ("Yes, go ahead", "Sure, proceed").
+ * Anything with additional content is a real instruction, not a yes.
+ */
+function isAffirmation(message: string): boolean {
+  const t = message.trim().replace(/[.!]+$/, "");
+  if (AFFIRMATION_PATTERN.test(t)) return true;
+  const parts = t
+    .split(/,|\band\b/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts.length > 1 && parts.every((p) => AFFIRMATION_PATTERN.test(p));
+}
+
+/**
+ * Recover the target of a bare affirmation that follows a STALLED
+ * lookup. The production failure (Defect A): turn 1 ended "completed"
+ * on a narration ("I'll look up X… May I proceed?"), so no paused run
+ * exists for turn 2's "Yes, go ahead" to resume — the affirmation is
+ * meaningless to every downstream resolver and the lookup never runs.
+ *
+ * When the current message is a short affirmation AND the most recent
+ * assistant turn is a prose tool-intent stall that ANNOUNCED A WEB
+ * SEARCH (prose-tool-intent.ts), return the most recent substantive
+ * USER turn before that stall — the original question — so the caller
+ * can execute that announced search for real
+ * (executeAnnouncedWebSearch). The recovery is legitimate precisely
+ * because the search was announced in the prior turn and the user just
+ * approved it; it is NOT an unprompted fast-path firing. Stalls that
+ * announced a generic action (no search was promised) return null:
+ * the affirmation belongs to the agent lanes, which can act on it
+ * with full context. Returns null in every other case (ordinary
+ * affirmations after real answers are untouched).
+ */
+export function resolveAffirmationToolTarget(
+  message: string,
+  history: ConversationTurn[],
+): string | null {
+  const trimmed = message.trim();
+  if (trimmed.length > 40 || !isAffirmation(trimmed)) return null;
+  if (!history || history.length === 0) return null;
+
+  // The most recent assistant turn must be the stall. (History may or
+  // may not already include the current user message — scan from the
+  // end either way.)
+  let assistantIdx = -1;
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].role === "assistant") {
+      assistantIdx = i;
+      break;
+    }
+  }
+  if (assistantIdx < 0) return null;
+  const stall = detectProseToolIntent(history[assistantIdx].content);
+  if (!stall || stall.tool !== "web_search") return null;
+
+  // The original ask is the most recent substantive user turn before
+  // the stall (skipping any earlier bare affirmations).
+  for (let i = assistantIdx - 1; i >= 0; i--) {
+    const turn = history[i];
+    if (turn.role !== "user") continue;
+    const content = turn.content.trim();
+    if (content.length < 8) continue;
+    if (isAffirmation(content)) continue;
+    return turn.content;
+  }
+  return null;
 }

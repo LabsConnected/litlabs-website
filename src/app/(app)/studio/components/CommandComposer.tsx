@@ -35,6 +35,37 @@ import ShareMenu from "./ShareMenu";
     StudioContext (Agent C). Switched to the canonical import once landed. */
 import type { StudioSelectionPayload } from "./studioSelectionPayload";
 
+/**
+ * Human-readable reason for a rejected send, keyed by SendResult.errorKind.
+ * 2026-12-03 Studio reliability audit: previously every rejection restored
+ * the typed text with zero indication of why — this is the one place that
+ * turns the machine-readable reason into something the user can act on.
+ * "cancelled" is deliberately omitted — it is a user-initiated action, not
+ * a failure, and showing an error for it would be dishonest in the other
+ * direction. An unrecognized/undefined errorKind falls back to a generic,
+ * still-truthful message rather than silence.
+ */
+export function sendErrorMessage(errorKind: string | undefined): string | null {
+  switch (errorKind) {
+    case "auth":
+      return "Your session needs to be refreshed — sign in again to send this.";
+    case "loading":
+      return "Still starting up — try sending again in a moment.";
+    case "provider":
+      return "The AI provider couldn't complete this — try again.";
+    case "network":
+      return "Network issue — check your connection and try again.";
+    case "validation":
+      return "That message couldn't be processed — try rephrasing it.";
+    case "conflict":
+      return "This conversation changed elsewhere — refresh and try again.";
+    case "cancelled":
+      return null;
+    default:
+      return "Couldn't send that — try again.";
+  }
+}
+
 /** Composer execution modes. */
 const STATUS_LABELS: Record<VoiceState, string> = {
   idle: "",
@@ -125,6 +156,10 @@ export default function CommandComposer({
   const activeAgentId = useStudioAgentStore((s) => s.activeAgentId);
   const agentMeta = AGENT_META[activeAgentId];
 
+  // 2026-12-03 Studio reliability audit: the one place a rejected send's
+  // reason is shown to the user. Cleared on the next edit or send attempt
+  // so it never lingers as stale information.
+  const [sendError, setSendError] = useState<string | null>(null);
   const [snapshots, setSnapshots] = useState<string[]>([]);
   const [showAttach, setShowAttach] = useState(false);
   const [recorderMode, setRecorderMode] = useState<"audio" | "video" | "screen" | null>(null);
@@ -293,6 +328,7 @@ export default function CommandComposer({
     const readyUrls = getReadyUrls();
     if (!value.trim() && readyUrls.length === 0 && snapshots.length === 0) return;
     submittingRef.current = true;
+    setSendError(null);
     // Merge legacy snapshots (camera data URLs) with new attachment URLs
     const attachments = [...snapshots, ...readyUrls];
     const textToSend = value;
@@ -308,6 +344,7 @@ export default function CommandComposer({
         onChange(textToSend);
         setSnapshots(attachments.filter((a) => a.startsWith("data:")));
         // Note: new attachment system files are not restored — user re-adds
+        setSendError(sendErrorMessage(result?.errorKind));
       }
       if (result?.reply) speakText(result.reply);
     } finally {
@@ -410,6 +447,21 @@ export default function CommandComposer({
           </span>
         )}
       </div>
+      )}
+
+      {/* Rejected-send reason (2026-12-03 Studio reliability audit) — the
+          typed text is already restored above; this is the honest reason
+          it bounced back, instead of the user guessing why "nothing
+          happened." */}
+      {sendError && (
+        <p
+          role="alert"
+          data-testid="composer-send-error"
+          className="mx-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
+          style={{ backgroundColor: "rgba(239,68,68,0.1)", color: "#EF4444" }}
+        >
+          {sendError}
+        </p>
       )}
 
       {/* F1 selection context chips (SLICE B) — derived from the structured
@@ -594,7 +646,13 @@ export default function CommandComposer({
             </span>
           )}
         </button>
-        {showAttach && attachAnchorRect && (
+        {/* AttachmentMenu stays mounted once the attach button has been
+            used (anchorRect is set on first click and never cleared): its
+            hidden file inputs must remain in the document while Android's
+            external file picker is open, or the picker's selection has no
+            element to return to and the upload silently never happens.
+            Only the visible panel is gated on `open`. */}
+        {attachAnchorRect && (
           <AttachmentMenu
             open={showAttach}
             onClose={() => setShowAttach(false)}
@@ -660,7 +718,7 @@ export default function CommandComposer({
           name="command-composer-message"
           ref={textareaRef}
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => { if (sendError) setSendError(null); onChange(e.target.value); }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
