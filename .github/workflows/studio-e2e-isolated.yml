@@ -1,22 +1,27 @@
 # studio-e2e-isolated.yml — MANUAL, fully isolated Studio E2E.
 #
-# Trigger: Actions → "studio-e2e-isolated" → Run workflow. Never runs on push.
-# This file must exist on the default branch to be dispatchable (GitHub
-# requirement); ALWAYS dispatch with ref ci/studio-e2e-isolated — the guard
-# step fails fast on any other ref.
+# Trigger: Actions → "studio-e2e-isolated" → Run workflow, with the exact
+# 40-char candidate SHA to test. Never runs on push. The SHA input is
+# verified against the actual checkout immediately after checkout — a
+# mismatch (stale candidate evidence) fails the run before anything else
+# happens, rather than silently testing a different commit than reported.
 #
 # Isolation contract (mirrors local E2E):
 # - Fresh reduced Supabase stack built from migrations at run time
 #   (supabase_admin default ACLs apply — the local-only postgres-ownership
 #   grants repair is NOT needed or run here).
-# - The SECURITY DEFINER lockdown is deliberately NOT a deployable migration:
-#   it lives at e2e/db/rpc-exec-lockdown.sql and is applied explicitly to the
-#   disposable stack below, keeping supabase/migrations identical to canonical.
+# - The SECURITY DEFINER lockdown and API table-grants patches are
+#   deliberately NOT deployable migrations: they live at e2e/db/*.sql and
+#   are applied explicitly to the disposable stack below, keeping
+#   supabase/migrations identical to canonical.
 # - Clerk DEV instance only (pk_test_/sk_test_ secrets). No production or
 #   staging endpoints anywhere in this file.
 # - Terminal-server runs with a scratch workspace root inside the runner.
 # - The Playwright config (playwright.e2e.config.ts) forwards only its
 #   allowlisted env keys to the server-under-test; ambient env never leaks.
+#   LITT_E2E_MOCK_LLM replaces only the outbound AI-provider call with a
+#   deterministic in-process response (src/lib/llm.ts) — no real AI
+#   credential of any kind exists anywhere in this harness.
 # - Per-run random TERMINAL/AUTH secrets are generated in-runner — shared
 #   between app and terminal-server, never committed.
 #
@@ -26,6 +31,11 @@ name: studio-e2e-isolated
 
 on:
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: "Exact 40-char commit SHA to test (verified against the actual checkout; a mismatch fails the run)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -53,12 +63,33 @@ jobs:
       TERMINAL_ALLOWED_ORIGIN: http://127.0.0.1:3001
       CI: "true"
       PLAYWRIGHT_TEST: "true"
+      LITT_E2E_MOCK_LLM: "true"
 
     steps:
-      - name: Guard — only dispatchable against the isolated E2E branch
-        run: test "$GITHUB_REF_NAME" = "ci/studio-e2e-isolated" || { echo "::error::Dispatch this workflow with branch ref ci/studio-e2e-isolated"; exit 1; }
+      - name: Validate candidate_sha input
+        run: |
+          sha="${{ inputs.candidate_sha }}"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::candidate_sha must be a full 40-char lowercase hex commit SHA, got: $sha"
+            exit 1
+          fi
 
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          fetch-depth: 1
+
+      - name: Reject stale candidate evidence — checked-out HEAD must equal the requested SHA
+        run: |
+          actual="$(git rev-parse HEAD)"
+          expected="${{ inputs.candidate_sha }}"
+          echo "requested candidate_sha=$expected"
+          echo "actual checked-out HEAD=$actual"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::CANDIDATE_DRIFT: checked out $actual but $expected was requested — refusing to run acceptance tests against the wrong commit"
+            exit 1
+          fi
+          echo "candidate SHA verified: $actual"
 
       - uses: pnpm/action-setup@v4
         with:
@@ -116,6 +147,9 @@ jobs:
           echo "exposed definer functions: $exposed"
           test "$exposed" -eq 0
 
+      - name: Apply E2E API table grants to the disposable stack (E2E-only, not a deployable migration)
+        run: docker exec -i supabase_db_LiTTreeLabStudio_E2E psql -v ON_ERROR_STOP=1 -U postgres -d postgres -f - < e2e/db/api-table-grants.sql
+
       - name: Generate e2e/env.e2e (secrets + fresh stack keys, never committed)
         env:
           NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ secrets.E2E_CLERK_PUBLISHABLE_KEY }}
@@ -150,6 +184,7 @@ jobs:
           TERMINAL_AUTH_SECRET=$(openssl rand -hex 32)
           INTERNAL_API_KEY=$(openssl rand -hex 32)
           AUTH_SECRET=$(openssl rand -hex 32)
+          LITT_E2E_MOCK_LLM=true
           EOF
           # Fail closed: every required key present and non-empty.
           for key in NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY \
