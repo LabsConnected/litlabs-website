@@ -108,11 +108,20 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     // unavailable." — the refresh callback already handles 401 (graceful
     // sign-out, not an error) vs 500/network (isError=true) correctly.
     //
-    // Only fetch when Clerk has loaded AND reports the user as signed in.
     // Firing /api/wallet before auth initialization (or for anonymous
     // visitors) generated spurious 401s on every page load because
-    // WalletProvider mounts in the (marketing) layout on public pages.
-    if (!isLoaded || !isSignedIn) {
+    // WalletProvider mounts in the (marketing) layout on public pages —
+    // so wait for Clerk to finish loading before fetching at all.
+    if (!isLoaded) return;
+
+    // Reset to signed-out defaults only once Clerk has CONFIRMED there is
+    // no signed-in user. Previously this branch also fired for `!isLoaded`
+    // (not merely "not signed in" — "don't know yet"), so any remount or
+    // Fast-Refresh re-run that briefly re-reports isLoaded=false for an
+    // already-signed-in user wiped a real balance to a misleading 0
+    // instead of leaving the last known value in place while Clerk
+    // re-syncs (2026-12-03 Studio reliability audit).
+    if (!isSignedIn) {
       setIsLoading(false);
       setBalance(0);
       setClaimed(false);

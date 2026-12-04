@@ -87,6 +87,29 @@ export function resolveActiveProjectIdForUrl(
   return resolved || null;
 }
 
+/**
+ * Whether the create/switch "pending project" pin can be relinquished this
+ * render. The pin exists to outrank BOTH the not-yet-refreshed capabilities
+ * value and a stale ?project= left over from the previously open project
+ * (ACC-03 item 6) — but relinquishing it the instant the URL alone catches
+ * up reopens exactly that gap for one more render: if capabilities hasn't
+ * caught up yet in that same tick, resolveActiveProjectIdForUrl falls
+ * through to a still-stale (or still-null) capabilities value and the
+ * freshly created project silently drops out of the URL (2026-12-03 Studio
+ * reliability audit — reproduced live: the RSC fetch for the correct new
+ * URL completes, then a later render writes a URL missing ?project=
+ * entirely). Require BOTH the URL and the resolved project to agree with
+ * the pin before letting it go.
+ */
+export function shouldClearPendingProjectNavigation(
+  pendingProjectId: string | null | undefined,
+  urlProjectId: string | null | undefined,
+  resolvedProjectId: string | null | undefined,
+): boolean {
+  if (!pendingProjectId) return false;
+  return urlProjectId === pendingProjectId && resolvedProjectId === pendingProjectId;
+}
+
 /** Prompt still pending apply. Does not consume. Survives URL clobber / remount. */
 export function takeFirstRunPrompt(urlPrompt?: string | null): string | null {
   if (read(CONSUMED_KEY) === "1") return null;

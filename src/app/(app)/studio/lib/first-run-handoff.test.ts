@@ -8,6 +8,7 @@ import {
   peekFirstRunPrompt,
   resolveActiveProjectIdForUrl,
   resolveStudioProjectId,
+  shouldClearPendingProjectNavigation,
   takeFirstRunPrompt,
   writeFirstRunHandoff,
 } from "./first-run-handoff";
@@ -97,5 +98,36 @@ describe("resolveActiveProjectIdForUrl — project pinned into the Studio URL", 
     expect(resolveActiveProjectIdForUrl(null, null)).toBeNull();
     expect(resolveActiveProjectIdForUrl(null, undefined)).toBeNull();
     expect(resolveActiveProjectIdForUrl(null, "   ")).toBeNull();
+  });
+});
+
+describe("shouldClearPendingProjectNavigation — 2026-12-03 Studio reliability audit", () => {
+  // Reproduced live (network trace): creating a project fires the correct
+  // RSC navigation to ?project=<new-id> (confirmed 200 OK), but a LATER
+  // render — triggered by capabilities still catching up — wrote the final
+  // URL with no ?project= at all. Root cause: the pending-navigation pin
+  // was released as soon as the URL alone agreed with it, one render
+  // before capabilities.projectId had also caught up; a render landing in
+  // exactly that gap had neither source and dropped the param entirely.
+  it("does not release the pin until BOTH the URL and capabilities agree with it", () => {
+    const pendingId = "9e7f2865-65a7-4588-8196-beae292b1397";
+    // URL has caught up; capabilities has not yet (the exact live gap).
+    expect(shouldClearPendingProjectNavigation(pendingId, pendingId, null)).toBe(false);
+    expect(shouldClearPendingProjectNavigation(pendingId, pendingId, "stale-prev-project")).toBe(false);
+  });
+
+  it("releases the pin once both sources agree", () => {
+    const pendingId = "9e7f2865-65a7-4588-8196-beae292b1397";
+    expect(shouldClearPendingProjectNavigation(pendingId, pendingId, pendingId)).toBe(true);
+  });
+
+  it("never clears when there is no pending navigation to begin with", () => {
+    expect(shouldClearPendingProjectNavigation(null, "some-project", "some-project")).toBe(false);
+    expect(shouldClearPendingProjectNavigation(undefined, "some-project", "some-project")).toBe(false);
+  });
+
+  it("stays pinned while the URL still carries the stale previous project", () => {
+    const pendingId = "new-project";
+    expect(shouldClearPendingProjectNavigation(pendingId, "stale-previous-project", pendingId)).toBe(false);
   });
 });

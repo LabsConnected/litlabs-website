@@ -21,14 +21,19 @@ vi.mock("next/navigation", () => {
   };
 });
 
+// Mutable (vi.hoisted) so a single test can simulate a brief isLoaded=false
+// tick (2026-12-03 Studio reliability audit) without affecting any other
+// test in this file — every test but that one runs with the untouched
+// defaults below.
+const mockClerkAuth = vi.hoisted(() => ({
+  userId: "user-1",
+  getToken: async () => null,
+  isLoaded: true,
+  isSignedIn: true,
+}));
+
 vi.mock("@/hooks/useClerkAuth", () => {
-  const auth = {
-    userId: "user-1",
-    getToken: async () => null,
-    isLoaded: true,
-    isSignedIn: true,
-  };
-  return { useClerkAuth: () => auth };
+  return { useClerkAuth: () => mockClerkAuth };
 });
 
 vi.mock("./useConnectionSummary", () => {
@@ -205,6 +210,28 @@ describe("SendResult contract", () => {
     expect(result.errorKind).toBe("provider");
     // Draft should NOT be restored — user message is on the server
     expect(result.persisted).toBe(true);
+  });
+});
+
+describe("send() while Clerk has not finished loading (2026-12-03 Studio reliability audit)", () => {
+  afterEach(() => {
+    // Every other test in this file relies on isLoaded defaulting to true —
+    // never leave it flipped for a later test.
+    mockClerkAuth.isLoaded = true;
+  });
+
+  it("rejects with errorKind=loading, not a bare unlabeled rejection, so callers never conflate it with auth/network/provider failure", async () => {
+    mockClerkAuth.isLoaded = false;
+    const { result } = renderHook(() => useCanonicalConversation({ serverProjectId: "proj-1" }));
+
+    let sendResult: SendResult | undefined;
+    await act(async () => {
+      sendResult = await result.current.send("hello while still loading");
+    });
+
+    expect(sendResult?.accepted).toBe(false);
+    expect(sendResult?.persisted).toBe(false);
+    expect(sendResult?.errorKind).toBe("loading");
   });
 });
 

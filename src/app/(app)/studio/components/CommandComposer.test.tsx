@@ -47,7 +47,7 @@ vi.mock("@/features/voice/store/useVoiceStore", () => ({
   useVoiceStore: () => ({ setActiveAgent: vi.fn() }),
 }));
 
-import CommandComposer from "./CommandComposer";
+import CommandComposer, { sendErrorMessage } from "./CommandComposer";
 
 describe("CommandComposer — Phase 1.1 functional tests", () => {
   beforeEach(() => {
@@ -138,6 +138,63 @@ describe("CommandComposer — Phase 1.1 functional tests", () => {
     await waitFor(() => expect(onSend).toHaveBeenCalled());
     // Text should be restored after rejection
     expect(onChange).toHaveBeenCalledWith("My message");
+  });
+
+  // 2026-12-03 Studio reliability audit: a rejected send previously
+  // restored the text with zero indication of why — "nothing happened"
+  // from the user's point of view. These confirm the reason is now shown.
+  it.each([
+    ["auth", /sign in again/i],
+    ["loading", /starting up/i],
+    ["provider", /provider couldn't complete/i],
+    ["network", /network issue/i],
+    ["validation", /couldn't be processed/i],
+    ["conflict", /changed elsewhere/i],
+  ] as const)("shows an actionable message for errorKind=%s", async (errorKind, expectedText) => {
+    const onSend = vi.fn().mockResolvedValue({ accepted: false, persisted: false, errorKind });
+    render(
+      <CommandComposer value="My message" onChange={vi.fn()} onSend={onSend} busy={false} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /send message/i }));
+    await waitFor(() => expect(screen.getByTestId("composer-send-error")).toBeInTheDocument());
+    expect(screen.getByTestId("composer-send-error")).toHaveTextContent(expectedText);
+  });
+
+  it("does not show an error for a user-initiated cancellation", async () => {
+    const onSend = vi.fn().mockResolvedValue({ accepted: false, persisted: false, errorKind: "cancelled" });
+    render(
+      <CommandComposer value="My message" onChange={vi.fn()} onSend={onSend} busy={false} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /send message/i }));
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    expect(screen.queryByTestId("composer-send-error")).not.toBeInTheDocument();
+  });
+
+  it("clears a shown error as soon as the user edits the restored text", async () => {
+    const onSend = vi.fn().mockResolvedValue({ accepted: false, persisted: false, errorKind: "network" });
+    const onChange = vi.fn();
+    render(
+      <CommandComposer value="My message" onChange={onChange} onSend={onSend} busy={false} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /send message/i }));
+    await waitFor(() => expect(screen.getByTestId("composer-send-error")).toBeInTheDocument());
+
+    // Fires the real onChange handler (which clears sendError) — onChange
+    // itself is mocked, so the controlled `value` prop doesn't actually
+    // change; only the handler's side effect matters for this test.
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "My message edited" } });
+    expect(screen.queryByTestId("composer-send-error")).not.toBeInTheDocument();
+  });
+
+  describe("sendErrorMessage — pure mapping", () => {
+    it("returns null for a user-initiated cancellation (not a failure)", () => {
+      expect(sendErrorMessage("cancelled")).toBeNull();
+    });
+
+    it("returns a truthful generic message for an unrecognized or missing errorKind, never silence", () => {
+      expect(sendErrorMessage(undefined)).toBeTruthy();
+      expect(sendErrorMessage("some-future-kind")).toBeTruthy();
+    });
   });
 
   it("accepted local command clears text without restoring", async () => {
