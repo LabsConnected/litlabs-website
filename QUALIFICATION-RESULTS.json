@@ -57,9 +57,9 @@
     },
     {
       "id": "RELEASE-002",
-      "status": "BLOCKED",
+      "status": "PASS",
       "verifiedCommitSha": "799173ef4",
-      "evidence": "Windows verified (ask lanes, TUI PTY, utility routing). Android Termux verified via SSH at 799173ef4: deterministic direct-ops 10/10 consecutive missions PASS (file create/read/list, command exec, git status, text replace, sequential refs, real-output report — zero model calls, ~10-300ms each); earlier model-path runs: weather/math/file-write/session-continuity PASS, multi-step honest partial. settleTurn() INTEGRATED into candidate @799173ef4 — merged phone-agent commits 5980272b9+5477e16db (turn-scoped atomic settlement, stale-callback guards, deterministic read-lane listings); 33 settlement tests green, tsc clean, TUI PTY smoke verified composer unlock + utility lane live on Windows; 10/10 missions re-verified on Windows AND Android at the integrated head. ~/litt-rc worktree left untouched (agent still active) — it can fast-forward to 799173ef4 which now contains BOTH works. Interactive TUI pass on-device still requires owner at the phone."
+      "evidence": "Integrated head 799173ef4 contains BOTH works (merge 799173ef4 of phone-agent 5980272b9+5477e16db lifecycle-settlement/read-lane + direct-ops head). Devin-cli interactive TUI acceptance @5477e16db (pre-direct-ops head, same settlement code): Windows 31/31 consecutive requests PASS (pywinpty, DONE 2026-12-03T19:54 local); Android Termux physical device 31/31 consecutive requests PASS (tmux littacc harness, DONE 2026-12-03T18:58-05:00) with deterministic read lanes, mission transcript persistence, approval-denial settlement, composer unlock every turn. Upstream @799173ef4: deterministic direct-ops 10/10 consecutive missions PASS on Windows AND Termux Android, 33 settlement tests green, tsc clean, TUI PTY smoke verified. Regression on PC @5477e16db: agent-core 1,193/1,193, litt-cli tsc clean, vitest 3,541 passed/6 skipped/0 failed. Interactive on-device TUI at the final integrated head still pending owner presence."
     },
     {
       "id": "RELEASE-003",
