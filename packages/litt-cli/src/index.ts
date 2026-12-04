@@ -115,9 +115,44 @@ function loadConfigEnvFiles(): void {
         process.env[key] = value;
       }
     }
+    applyOllamaRoutingFile(dir);
   } catch {
     // Env loading must never break startup.
   }
+}
+
+/**
+ * Replicate ~/.config/litt/ollama-routing.sh for non-shell launches.
+ *
+ * The shell script is the interactive path's source of truth: it exports
+ * LITT_PC_OLLAMA / LITT_PHONE_OLLAMA endpoints, reads the `ollama-mode`
+ * file ("pc" | "standalone"), and sets LITT_OLLAMA_URL + OLLAMA_HOST +
+ * OLLAMA_ROUTE_ORDER accordingly. Direct `node dist/index.js` runs never
+ * execute it, so the local-model probe falls back to localhost and every
+ * model-requiring command fails on the phone. This applies the same
+ * contract — only for variables not already set.
+ */
+function applyOllamaRoutingFile(dir: string): void {
+  const routingFile = join(dir, "ollama-routing.sh");
+  if (!existsSync(routingFile)) return;
+  const src = readFileSync(routingFile, "utf8");
+  const endpoint = (name: string): string | null => {
+    const m = src.match(new RegExp(`export\\s+${name}=["']?([^"'\\s]+)["']?`));
+    return m?.[1] ?? null;
+  };
+  const pc = endpoint("LITT_PC_OLLAMA");
+  const phone = endpoint("LITT_PHONE_OLLAMA");
+  if (!pc && !phone) return;
+  let mode = "pc";
+  try {
+    mode = readFileSync(join(dir, "ollama-mode"), "utf8").trim() || "pc";
+  } catch { /* default pc */ }
+  const selected = mode === "standalone" ? phone ?? pc : pc ?? phone;
+  if (!selected) return;
+  const routeOrder = mode === "standalone" ? "local" : "tailscale,lan";
+  if (process.env.LITT_OLLAMA_URL === undefined) process.env.LITT_OLLAMA_URL = selected;
+  if (process.env.OLLAMA_HOST === undefined) process.env.OLLAMA_HOST = selected;
+  if (process.env.OLLAMA_ROUTE_ORDER === undefined) process.env.OLLAMA_ROUTE_ORDER = routeOrder;
 }
 
 /**
