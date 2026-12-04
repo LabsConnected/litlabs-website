@@ -28,12 +28,13 @@ REVOKE EXECUTE ON FUNCTION public.refund_credits(uuid, integer) FROM PUBLIC, ano
 REVOKE EXECUTE ON FUNCTION public.reserve_credits(uuid, integer) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.reserve_bits(uuid, integer, text, text, text, text, text, text, integer) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.release_bits(uuid, text) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.settle_bits(uuid, integer, text, text, text) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.settle_bits(uuid, integer, text, text, text, boolean) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.get_available_balance(uuid) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.expire_stale_reservations() FROM PUBLIC, anon, authenticated;
 
 -- ── Work queue / runtime mutations (HIGH) ─────────────────────────────────
 REVOKE EXECUTE ON FUNCTION public.action_runtime_create_run(uuid, text, text, text, text, text, uuid) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.action_runtime_create_run(uuid, text, text, text, text, text, uuid, text) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.claim_next_work(text, integer) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.complete_work(uuid, text, jsonb, text, integer) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.mark_stale_mission_runs() FROM PUBLIC, anon, authenticated;
@@ -61,10 +62,11 @@ GRANT EXECUTE ON FUNCTION public.refund_credits(uuid, integer) TO service_role;
 GRANT EXECUTE ON FUNCTION public.reserve_credits(uuid, integer) TO service_role;
 GRANT EXECUTE ON FUNCTION public.reserve_bits(uuid, integer, text, text, text, text, text, text, integer) TO service_role;
 GRANT EXECUTE ON FUNCTION public.release_bits(uuid, text) TO service_role;
-GRANT EXECUTE ON FUNCTION public.settle_bits(uuid, integer, text, text, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.settle_bits(uuid, integer, text, text, text, boolean) TO service_role;
 GRANT EXECUTE ON FUNCTION public.get_available_balance(uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.expire_stale_reservations() TO service_role;
 GRANT EXECUTE ON FUNCTION public.action_runtime_create_run(uuid, text, text, text, text, text, uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.action_runtime_create_run(uuid, text, text, text, text, text, uuid, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.claim_next_work(text, integer) TO service_role;
 GRANT EXECUTE ON FUNCTION public.complete_work(uuid, text, jsonb, text, integer) TO service_role;
 GRANT EXECUTE ON FUNCTION public.mark_stale_mission_runs() TO service_role;
