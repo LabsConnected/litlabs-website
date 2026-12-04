@@ -50,6 +50,9 @@ import "./lib/compile-cache.js";
 // → agent-core, local-lane → network probe, every command module) are
 // imported lazily at their single call site below — a bare `litt` launch
 // must not pay for them.
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { createAskOutput, parseAskArgs } from "./lib/ask-output.js";
 import { resolveActiveProject } from "./lib/active-project.js";
 import { detectProject, ok, fail, header, c, resolveProjectCwd } from "./lib/utils.js";
@@ -78,6 +81,44 @@ const lazyCockpit = async (): Promise<CommandHandler> => {
 };
 
 const VERSION = CLI_VERSION;
+
+/**
+ * Load KEY=VALUE env files from ~/.config/litt/ (Termux/Android layout)
+ * into process.env — only for variables not already set, so explicit
+ * shell exports and per-invocation overrides always win.
+ *
+ * Why this exists: on Android the canonical launcher sources
+ * ~/.config/litt/env + termux.env, but direct `node dist/index.js`
+ * invocations (scripts, ssh, cron) bypass the shell init and hit
+ * "Authentication required" even though credentials are configured.
+ * Values are never printed or logged; the file stays on-device.
+ */
+function loadConfigEnvFiles(): void {
+  try {
+    const dir = join(homedir(), ".config", "litt");
+    for (const name of ["env", "termux.env"]) {
+      const file = join(dir, name);
+      if (!existsSync(file)) continue;
+      for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+        const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+        if (!m) continue;
+        const key = m[1]!;
+        if (process.env[key] !== undefined) continue;
+        let value = m[2]!.trim();
+        if (
+          value.length >= 2 &&
+          ((value.startsWith('"') && value.endsWith('"')) ||
+            (value.startsWith("'") && value.endsWith("'")))
+        ) {
+          value = value.slice(1, -1);
+        }
+        process.env[key] = value;
+      }
+    }
+  } catch {
+    // Env loading must never break startup.
+  }
+}
 
 /**
  * Commands that can be dispatched remotely through terminal-server.
@@ -345,6 +386,7 @@ function hasByokKey(): boolean {
 
 async function main(): Promise<number> {
   perfMark("main:entry");
+  loadConfigEnvFiles();
   // Engine check — LiTT CLI requires Node 22+
   const major = parseInt(process.version.slice(1), 10);
   if (major < 22) {
