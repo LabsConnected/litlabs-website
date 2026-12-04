@@ -16,7 +16,7 @@ import { buildStudioContext } from "@/lib/studio/project-resolver";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
 import { recallMemories, persistMemory, formatMemoryContext, harvestUserPreferences } from "@/lib/studio/memory-service";
 import { studioLog } from "@/lib/studio/logger";
-import type { AgentSlug, MessageStatus } from "@/lib/studio/types";
+import type { AgentSlug, MessageSource, MessageStatus } from "@/lib/studio/types";
 import { parseAgentSelection } from "@/lib/agent-selection";
 import { resolveRuntimeAgent, type RuntimeAgent } from "@/lib/agent-runtime";
 import { reserveCredits, settleRun, estimateCredits } from "@/lib/agent-billing";
@@ -58,6 +58,7 @@ import {
 import { classifyIntent } from "@/lib/litt-kernel";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
 import { detectAndExecuteTool, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
+import { sourcesFromToolResult } from "@/lib/litt-intelligence/search-sources";
 import { deploymentEvidenceFrom, evaluateCompletion } from "@/lib/studio/completion-evidence";
 import {
   createActionRun,
@@ -671,6 +672,12 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   });
 
   if (toolResult.executed) {
+    // Sources channel (Round 2 diagnosis, defect 2): a web_search tool
+    // answer carries its sources from the raw results — persisted on
+    // the message and returned on the done payload below. Empty for
+    // every other tool (weather, fetch), and the insert then keeps its
+    // exact pre-sources shape.
+    const toolSources = sourcesFromToolResult(toolResult);
     // Insert assistant message with the tool result
     const { message: toolAssistantMessage } = await insertMessage({
       conversationId: conversation.id,
@@ -682,6 +689,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       content: toolResult.text,
       status: "completed",
       parentMessageId: userMessage.id,
+      ...(toolSources.length > 0 ? { sources: toolSources } : {}),
     });
 
     if (!toolAssistantMessage) {
@@ -737,6 +745,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             ...toolAssistantMessage,
             content: toolResult.text,
             status: "completed",
+            ...(toolSources.length > 0 ? { sources: toolSources } : {}),
           },
           revision: newRevision,
           toolMetadata: toolResult.metadata,
@@ -1835,7 +1844,14 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 ? "completed"
                 : "failed";
 
-        const statusPersisted = await updateMessageStatus(assistantMessage.id, userId, finalMessageStatus, assistantText);
+        // Sources channel (Round 2 diagnosis, defect 2): the loop
+        // result's sources persist on the message through this same
+        // finalize write (fifth argument). Turns that never searched
+        // keep the exact pre-sources 4-arg call shape.
+        const v2Sources = v2Result?.sources;
+        const statusPersisted = v2Sources && v2Sources.length > 0
+          ? await updateMessageStatus(assistantMessage.id, userId, finalMessageStatus, assistantText, v2Sources)
+          : await updateMessageStatus(assistantMessage.id, userId, finalMessageStatus, assistantText);
         // PR #1114 Greptile thread 2: the primary failure reason is the
         // durable form of the item-1 live reason — record it on the
         // action run so the messages GET can re-attach it to this
@@ -1969,6 +1985,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             // `status` describes the MESSAGE STREAM only (completed/failed/cancelled/awaiting_approval).
             // Whether the WORK completed is judged from `execution` below.
             ...(v2Result ? {
+              // Sources channel: the run's web sources ride the done
+              // payload on the message itself (null when it never
+              // searched) so the client lands them with the answer.
+              sources: v2Result.sources ?? null,
               execution: {
                 mode: built.kernelResult.decision.routing.mode,
                 toolCalls: v2Result.toolCalls.map((c) => ({
@@ -2171,6 +2191,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           let v1ProseHit = !cancelledV1 && assistantText
             ? detectProseToolIntent(assistantText)
             : null;
+          // Sources channel (Round 2 diagnosis, defect 2): when the
+          // announced lookup below executes for real, its sources
+          // persist and ride the done payload like every other lane's.
+          let v1Sources: MessageSource[] | undefined;
           if (v1ProseHit?.tool === "web_search") {
             try {
               const announced = await executeAnnouncedWebSearch(userId, affirmationTarget ?? message, {
@@ -2182,6 +2206,8 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 (announced.raw as { success?: boolean } | undefined)?.success === true;
               if (announcedOk) {
                 assistantText = announced.text;
+                const announcedSources = sourcesFromToolResult(announced);
+                if (announcedSources.length > 0) v1Sources = announcedSources;
                 safeEvent({ type: "status", summary: "Running the lookup now…" });
                 safeEvent({
                   type: "tool_execution",
@@ -2218,21 +2244,24 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           const v1MutationRequired = built.kernelResult.decision.routing.requiresExecution === true;
           const v1Failed = !cancelledV1 && (v1Empty || v1MarkupHit !== null || v1ProseHit !== null || v1MutationRequired);
           const v1MessageStatus: MessageStatus = cancelledV1 ? "cancelled" : v1Failed ? "failed" : "completed";
-          await updateMessageStatus(
-            assistantMessage.id,
-            userId,
-            v1MessageStatus,
-            v1MarkupHit
-              ? "The model produced a tool call in a format this run cannot execute, so nothing was executed."
-              : v1ProseHit
-                ? "The assistant described a lookup instead of running it, so no search was performed and the question was not answered. Please try again."
-                : v1MutationRequired
-                ? "This request needs file operations, but no executable workspace was available for this turn, so nothing was created or changed. Please try again."
-                : assistantText ||
-                    (v1Empty
-                      ? "The model returned an empty response — nothing was produced. Send the request again to retry."
-                      : undefined),
-          );
+          const v1FinalContent = v1MarkupHit
+            ? "The model produced a tool call in a format this run cannot execute, so nothing was executed."
+            : v1ProseHit
+              ? "The assistant described a lookup instead of running it, so no search was performed and the question was not answered. Please try again."
+              : v1MutationRequired
+              ? "This request needs file operations, but no executable workspace was available for this turn, so nothing was created or changed. Please try again."
+              : assistantText ||
+                  (v1Empty
+                    ? "The model returned an empty response — nothing was produced. Send the request again to retry."
+                    : undefined);
+          // Sources persist through the finalize write (fifth
+          // argument) only when the announced lookup produced them —
+          // every other V1 turn keeps the exact pre-sources call.
+          if (v1Sources) {
+            await updateMessageStatus(assistantMessage.id, userId, v1MessageStatus, v1FinalContent, v1Sources);
+          } else {
+            await updateMessageStatus(assistantMessage.id, userId, v1MessageStatus, v1FinalContent);
+          }
           if (agentRunId) {
             // ACC-01 F6: see the V2 settle site — built-in runs settle a
             // real estimated amount, not a forced 0.
@@ -2350,6 +2379,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 ...assistantMessage,
                 content: assistantText,
                 status: v1MessageStatus,
+                ...(v1Sources ? { sources: v1Sources } : {}),
                 // V1 is the read-only fallback: it can inspect but never
                 // mutate. Report the evidence bar and the (read-only) calls so
                 // a build request answered here shows as NOT started, never

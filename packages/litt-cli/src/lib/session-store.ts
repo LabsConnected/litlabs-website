@@ -174,6 +174,46 @@ function withSessionsLock<T>(fn: () => T): T {
   }
 }
 
+/** Rename errors worth retrying — transient filesystem contention (an
+ *  antivirus scan, a second LiTT process, Explorer holding the file open),
+ *  not a real permission/corruption problem. */
+const TRANSIENT_RENAME_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+/** Bounded: a short fixed backoff schedule, never an indefinite retry. */
+const RENAME_RETRY_DELAYS_MS = [10, 40];
+
+function sleepSync(ms: number): void {
+  const until = Date.now() + ms;
+  while (Date.now() < until) { /* deliberate bounded synchronous wait */ }
+}
+
+/**
+ * Windows briefly denies renaming over a file another process still has
+ * open; that denial (EPERM/EACCES/EBUSY) usually clears within
+ * milliseconds. Retry only those codes, on a short bounded schedule — any
+ * other error, or exhausting the schedule, fails immediately. The final
+ * error names the exact target path and states plainly that the rename
+ * never happened, so the previously saved sessions were not touched.
+ */
+function renameWithRetry(tmp: string, target: string): void {
+  let lastErr: NodeJS.ErrnoException | undefined;
+  const attempts = RENAME_RETRY_DELAYS_MS.length + 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      renameSync(tmp, target);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (!code || !TRANSIENT_RENAME_CODES.has(code)) throw err;
+      lastErr = err as NodeJS.ErrnoException;
+      if (attempt < RENAME_RETRY_DELAYS_MS.length) sleepSync(RENAME_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+  throw new Error(
+    `Failed to save session: could not replace ${target} (${lastErr?.code}: ${lastErr?.message}) `
+    + `after ${attempts} attempts — current turn was not saved; previously saved sessions were preserved.`,
+  );
+}
+
 function writeAllSessions(sessions: SessionSnapshot[]): void {
   const target = sessionsFile();
   const dir = dirname(target);
@@ -185,7 +225,7 @@ function writeAllSessions(sessions: SessionSnapshot[]): void {
   const tmp = `${target}.tmp-${process.pid}`;
   try {
     writeFileSync(tmp, JSON.stringify(sessions, null, 2), "utf8");
-    renameSync(tmp, target);
+    renameWithRetry(tmp, target);
   } catch (err) {
     try {
       rmSync(tmp, { force: true });

@@ -29,6 +29,7 @@
  */
 
 import { getGitState, readHeadStateFromGitDir, type GitHeadState } from "./git-state.js";
+import { matchGreeting } from "./conversational.js";
 
 export type LocalFastPathKind =
   | "branch"
@@ -36,6 +37,7 @@ export type LocalFastPathKind =
   | "git-clean"
   | "mode"
   | "compound"
+  | "greeting"
   | "exit";
 
 export interface LocalFastPathContext {
@@ -332,6 +334,16 @@ export function matchLocalFastPath(
   // ─── Strip trailing policy text first, then normalize ────────────────
   const stripped = stripTrailingPolicy(input);
   const n = normalizeLocalInput(stripped);
+
+  // ─── GREETING — bare small talk, deterministic reply, no model ──────
+  // Exact-match only (see lib/conversational.ts): "hello" answers in
+  // ~1ms instead of paying a cold local-model load + tool-schema eval
+  // (~33s measured on a 3 GB GPU). Anything with a request bundled in
+  // falls through to the normal path.
+  const greeting = matchGreeting(stripped);
+  if (greeting) {
+    return { kind: "greeting", text: greeting };
+  }
 
   // ─── EXIT — bare "exit" / "quit" (slash /exit /quit stay slash commands) ──
   if (n === "exit" || n === "quit") {

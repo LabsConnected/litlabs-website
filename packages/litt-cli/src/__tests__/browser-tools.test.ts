@@ -323,22 +323,55 @@ describe("startEgressProxy (network-level destination enforcement)", () => {
 
 describe.skipIf(!LIVE)("live CDP browser (real Chrome)", () => {
   it("navigate → snapshot → click → type → screenshot → close", async () => {
+    // Deterministic local fixture: the click-through assertion must not
+    // depend on external network reachability. The previous version
+    // clicked example.com's "Learn more" link and asserted landing on
+    // iana.org — under parallel suite load that hop intermittently
+    // committed to chrome-error:// (transient upstream failure), which
+    // is a network flake, not a click/navigation defect. A localhost
+    // two-page fixture exercises the identical mechanics (real mouse
+    // events → real navigation → landed URL) with zero external hops.
+    // LITT_BROWSER_ALLOW_PRIVATE=1 is the documented dev opt-out that
+    // disables the egress proxy + private-host guards for this test.
+    const prevAllow = process.env.LITT_BROWSER_ALLOW_PRIVATE;
+    process.env.LITT_BROWSER_ALLOW_PRIVATE = "1";
+    const server = createHttpServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      if (req.url === "/page-b") {
+        res.end("<!doctype html><title>Page B</title><h1>arrived at page b</h1>");
+      } else {
+        res.end(
+          "<!doctype html><title>Page A</title><h1>page a</h1>" +
+          '<p>some content for the snapshot</p><a href="/page-b">Go to page B</a>',
+        );
+      }
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
     const b = await CdpBrowser.launch({ width: 1280, height: 800 });
     try {
-      const nav = await b.navigate("https://example.com");
-      expect(nav.url).toContain("example.com");
-      expect(nav.title).toBe("Example Domain");
+      const nav = await b.navigate(`${base}/page-a`);
+      expect(nav.url).toContain("/page-a");
+      expect(nav.title).toBe("Page A");
 
       const snap = await b.snapshot();
       expect(snap.elements.some((e) => e.tag === "a")).toBe(true);
 
-      // Real click via Input.dispatchMouseEvent on the "Learn more" link.
+      // Real click via Input.dispatchMouseEvent on the "Go to page B" link.
       const link = snap.elements.find((e) => e.tag === "a");
       expect(link).toBeDefined();
       await b.click(link!.selector);
-      await new Promise((r) => setTimeout(r, 800));
-      const after = await b.evaluate<{ url: string }>("({url: location.href})");
-      expect(after.url).toContain("iana.org");
+      // Wait for the navigation to commit (bounded poll, not a fixed
+      // sleep): the assertion is on the LANDED url, so give the local
+      // navigation a real window without depending on external timing.
+      let after = "";
+      for (let i = 0; i < 100; i++) {
+        after = await b.evaluate<string>("location.href");
+        if (after.includes("/page-b")) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(after).toContain("/page-b");
 
       // Screenshot produces a real PNG.
       const png = await b.screenshot();
@@ -346,6 +379,9 @@ describe.skipIf(!LIVE)("live CDP browser (real Chrome)", () => {
       expect(png.subarray(1, 4).toString()).toBe("PNG");
     } finally {
       await b.close();
+      await new Promise<void>((r) => server.close(() => r()));
+      if (prevAllow === undefined) delete process.env.LITT_BROWSER_ALLOW_PRIVATE;
+      else process.env.LITT_BROWSER_ALLOW_PRIVATE = prevAllow;
     }
   }, 60_000);
 

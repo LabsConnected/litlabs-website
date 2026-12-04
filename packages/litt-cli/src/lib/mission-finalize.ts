@@ -131,10 +131,16 @@ async function markWorkedMissionStepsPassed(
   if (!mission) return;
   for (const step of mission.steps) {
     if (step.status === "passed" || step.status === "skipped") continue;
-    if (isSynthesisStep(step)) continue; // handled by markSynthesisStepsPassed
 
     const hasContract =
       Array.isArray(step.requiredEvidence) && step.requiredEvidence.length > 0;
+    // Contract-less synthesis steps are handled by
+    // markSynthesisStepsPassed. A synthesis-TITLED step that carries a
+    // real evidence contract (live repro: the planner folded the whole
+    // request into one step whose title happened to contain "summary")
+    // must still satisfy its contract here — skipping it strands the
+    // step at "working" and fails a proven, fully-evidenced run.
+    if (!hasContract && isSynthesisStep(step)) continue;
     const contractMet =
       !hasContract ||
       (step.requiredEvidence ?? []).every(

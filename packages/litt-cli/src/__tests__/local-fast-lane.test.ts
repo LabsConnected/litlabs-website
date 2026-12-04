@@ -244,16 +244,19 @@ describe("Local Fast Lane — regression suite", () => {
   });
 
   // 7 — ambiguous chat does NOT match (falls through to model path).
+  // Bare greetings are the deliberate exception: they match the
+  // deterministic greeting lane (kind "greeting") since the latency
+  // tranche — a cold local model took ~33s to answer "hello".
   it("7: ambiguous chat does NOT match (returns null → model path)", () => {
-    // "whats up" is the proven baseline chat query — must NOT be hijacked.
-    expect(matchLocalFastPath("whats up", baseCtx)).toBeNull();
-    // Variant phrasings that are NOT in the exact phrase set fall through.
+    // Bare greetings now take the deterministic greeting lane.
+    expect(matchLocalFastPath("whats up", baseCtx)?.kind).toBe("greeting");
+    expect(matchLocalFastPath("hello", baseCtx)?.kind).toBe("greeting");
+    // Variant phrasings that are NOT greetings or in the exact phrase set fall through.
     expect(matchLocalFastPath("what's my branch", baseCtx)).toBeNull();
     expect(matchLocalFastPath("tell me the branch", baseCtx)).toBeNull();
     expect(matchLocalFastPath("which branch", baseCtx)).toBeNull();
     expect(matchLocalFastPath("am i clean", baseCtx)).toBeNull();
     expect(matchLocalFastPath("what are you", baseCtx)).toBeNull();
-    expect(matchLocalFastPath("hello", baseCtx)).toBeNull();
   });
 
   // 8 + 9 — local path does not create a Mission / call VerificationGate.
@@ -1914,5 +1917,28 @@ describe("Local Fast Lane — real temp-repo detached HEAD + header truth", () =
     // Header truth: onHeadResolved called with not-git state
     expect(resolvedStates).toHaveLength(1);
     expect(resolvedStates[0].kind).toBe("not-git");
+  });
+});
+
+describe("Local Fast Lane — deterministic greeting", () => {
+  it("bare greetings answer locally with no model call", () => {
+    for (const input of ["hello", "hi", "hey", "Hello!", "good morning", "how are you", "what's up", "sup", "hi there", "hello litt"]) {
+      const res = matchLocalFastPath(input, baseCtx);
+      expect(res?.kind).toBe("greeting");
+      expect(res?.text.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("greeting bundled with a request falls through to the model path", () => {
+    for (const input of [
+      "hello, what's the git status?",
+      "hi, fix the build error",
+      "hey can you write me a poem",
+      "hello, list the files",
+      "good morning, what branch am i on",
+    ]) {
+      const res = matchLocalFastPath(input, baseCtx);
+      expect(res?.kind).not.toBe("greeting");
+    }
   });
 });
