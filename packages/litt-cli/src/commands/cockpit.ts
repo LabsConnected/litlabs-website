@@ -373,6 +373,15 @@ export async function cockpitCommand(
     );
   });
 
+  // Background service ensure — LOCAL lane dependencies (Ollama) are
+  // probed and started silently while the UI is already interactive.
+  // Detached + hidden + deduplicated inside lib/services; it never
+  // blocks render and never opens a window. Bridge is not auto-ensured
+  // (it is only needed for device connectivity, not local chat).
+  void import("../lib/services/index.js")
+    .then((m) => m.ensureAutoServices())
+    .catch(() => { /* best-effort — the lane reports its own state */ });
+
   try {
     await waitUntilExit();
   } finally {
