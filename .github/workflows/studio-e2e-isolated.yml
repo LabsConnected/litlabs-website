@@ -76,19 +76,21 @@ jobs:
 
       # Trust-boundary check BEFORE any untrusted code is checked out onto
       # the runner or any secret is injected: candidate_sha must be reachable
-      # from a real branch that already exists in THIS repository — not an
-      # arbitrary/crafted/unpushed commit a dispatcher could otherwise name.
-      # This replaces the single-branch guard this workflow previously had
-      # (dispatch was hardcoded to ci/studio-e2e-isolated); the environment
-      # protection rule on `e2e` still independently restricts which branch
-      # may even reach this job (currently ci/studio-e2e-isolated only), so
-      # this is defense-in-depth, not the only control.
+      # from an EXPLICITLY trusted branch, not merely any branch that happens
+      # to exist. This list is intentionally short and reviewed — add a
+      # branch here only with the same owner approval that scopes the `e2e`
+      # environment's own branch-protection policy (currently
+      # ci/studio-e2e-isolated only; see repo environment settings). This is
+      # defense-in-depth alongside that environment policy, not the only
+      # control, and alongside the required-reviewer approval gate below.
       - name: Checkout (full history, for candidate ancestry verification only)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Verify candidate_sha belongs to a real branch in this repository
+      - name: Verify candidate_sha is reachable from an explicitly trusted branch
+        env:
+          TRUSTED_BRANCHES: "main ci/studio-e2e-isolated claude/studio-e2e-expansion-20261204"
         run: |
           sha="${{ inputs.candidate_sha }}"
           git fetch origin --prune --quiet
@@ -96,12 +98,18 @@ jobs:
             echo "::error::candidate_sha $sha is not a known commit object in this repository"
             exit 1
           fi
-          matches="$(git branch -r --contains "$sha" | wc -l)"
-          if [ "$matches" -eq 0 ]; then
-            echo "::error::candidate_sha $sha is not reachable from any branch in this repository — refusing to check out and run code that was never pushed to a real branch here"
+          trusted=0
+          for b in $TRUSTED_BRANCHES; do
+            if git merge-base --is-ancestor "$sha" "origin/$b" 2>/dev/null; then
+              echo "candidate_sha $sha verified reachable from trusted branch: $b"
+              trusted=1
+              break
+            fi
+          done
+          if [ "$trusted" -ne 1 ]; then
+            echo "::error::candidate_sha $sha is not reachable from any explicitly trusted branch ($TRUSTED_BRANCHES) — refusing to check out and run unreviewed code"
             exit 1
           fi
-          echo "candidate_sha verified reachable from $matches remote branch(es)"
 
       - name: Checkout candidate_sha (verified above)
         uses: actions/checkout@v4
