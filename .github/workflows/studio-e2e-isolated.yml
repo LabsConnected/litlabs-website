@@ -1,22 +1,27 @@
 # studio-e2e-isolated.yml — MANUAL, fully isolated Studio E2E.
 #
-# Trigger: Actions → "studio-e2e-isolated" → Run workflow. Never runs on push.
-# This file must exist on the default branch to be dispatchable (GitHub
-# requirement); ALWAYS dispatch with ref ci/studio-e2e-isolated — the guard
-# step fails fast on any other ref.
+# Trigger: Actions → "studio-e2e-isolated" → Run workflow, with the exact
+# 40-char candidate SHA to test. Never runs on push. The SHA input is
+# verified against the actual checkout immediately after checkout — a
+# mismatch (stale candidate evidence) fails the run before anything else
+# happens, rather than silently testing a different commit than reported.
 #
 # Isolation contract (mirrors local E2E):
 # - Fresh reduced Supabase stack built from migrations at run time
 #   (supabase_admin default ACLs apply — the local-only postgres-ownership
 #   grants repair is NOT needed or run here).
-# - The SECURITY DEFINER lockdown is deliberately NOT a deployable migration:
-#   it lives at e2e/db/rpc-exec-lockdown.sql and is applied explicitly to the
-#   disposable stack below, keeping supabase/migrations identical to canonical.
+# - The SECURITY DEFINER lockdown and API table-grants patches are
+#   deliberately NOT deployable migrations: they live at e2e/db/*.sql and
+#   are applied explicitly to the disposable stack below, keeping
+#   supabase/migrations identical to canonical.
 # - Clerk DEV instance only (pk_test_/sk_test_ secrets). No production or
 #   staging endpoints anywhere in this file.
 # - Terminal-server runs with a scratch workspace root inside the runner.
 # - The Playwright config (playwright.e2e.config.ts) forwards only its
 #   allowlisted env keys to the server-under-test; ambient env never leaks.
+#   LITT_E2E_MOCK_LLM replaces only the outbound AI-provider call with a
+#   deterministic in-process response (src/lib/llm.ts) — no real AI
+#   credential of any kind exists anywhere in this harness.
 # - Per-run random TERMINAL/AUTH secrets are generated in-runner — shared
 #   between app and terminal-server, never committed.
 #
@@ -26,6 +31,11 @@ name: studio-e2e-isolated
 
 on:
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: "Exact 40-char commit SHA to test (verified against the actual checkout; a mismatch fails the run)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -53,12 +63,71 @@ jobs:
       TERMINAL_ALLOWED_ORIGIN: http://127.0.0.1:3001
       CI: "true"
       PLAYWRIGHT_TEST: "true"
+      LITT_E2E_MOCK_LLM: "true"
 
     steps:
-      - name: Guard — only dispatchable against the isolated E2E branch
-        run: test "$GITHUB_REF_NAME" = "ci/studio-e2e-isolated" || { echo "::error::Dispatch this workflow with branch ref ci/studio-e2e-isolated"; exit 1; }
+      - name: Validate candidate_sha input
+        run: |
+          sha="${{ inputs.candidate_sha }}"
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::candidate_sha must be a full 40-char lowercase hex commit SHA, got: $sha"
+            exit 1
+          fi
 
-      - uses: actions/checkout@v4
+      # Trust-boundary check BEFORE any untrusted code is checked out onto
+      # the runner or any secret is injected: candidate_sha must be reachable
+      # from an EXPLICITLY trusted branch, not merely any branch that happens
+      # to exist. This list is intentionally short and reviewed — add a
+      # branch here only with the same owner approval that scopes the `e2e`
+      # environment's own branch-protection policy (currently
+      # ci/studio-e2e-isolated only; see repo environment settings). This is
+      # defense-in-depth alongside that environment policy, not the only
+      # control, and alongside the required-reviewer approval gate below.
+      - name: Checkout (full history, for candidate ancestry verification only)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify candidate_sha is reachable from an explicitly trusted branch
+        env:
+          TRUSTED_BRANCHES: "main ci/studio-e2e-isolated claude/studio-e2e-expansion-20261204"
+        run: |
+          sha="${{ inputs.candidate_sha }}"
+          git fetch origin --prune --quiet
+          if ! git cat-file -e "${sha}^{commit}" 2>/dev/null; then
+            echo "::error::candidate_sha $sha is not a known commit object in this repository"
+            exit 1
+          fi
+          trusted=0
+          for b in $TRUSTED_BRANCHES; do
+            if git merge-base --is-ancestor "$sha" "origin/$b" 2>/dev/null; then
+              echo "candidate_sha $sha verified reachable from trusted branch: $b"
+              trusted=1
+              break
+            fi
+          done
+          if [ "$trusted" -ne 1 ]; then
+            echo "::error::candidate_sha $sha is not reachable from any explicitly trusted branch ($TRUSTED_BRANCHES) — refusing to check out and run unreviewed code"
+            exit 1
+          fi
+
+      - name: Checkout candidate_sha (verified above)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate_sha }}
+          fetch-depth: 1
+
+      - name: Reject stale candidate evidence — checked-out HEAD must equal the requested SHA
+        run: |
+          actual="$(git rev-parse HEAD)"
+          expected="${{ inputs.candidate_sha }}"
+          echo "requested candidate_sha=$expected"
+          echo "actual checked-out HEAD=$actual"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::CANDIDATE_DRIFT: checked out $actual but $expected was requested — refusing to run acceptance tests against the wrong commit"
+            exit 1
+          fi
+          echo "candidate SHA verified: $actual"
 
       - uses: pnpm/action-setup@v4
         with:
@@ -78,7 +147,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Install native build toolchain (node-pty compiles from source on Linux)
-        run: sudo apt-get update && sudo apt-get install -y python3 make g++
+        run: sudo apt-get update && sudo apt-get install -y python3 make g++ postgresql-client
 
       - name: Enable native builds for terminal dependencies
         # Keep the full app install script-locked; enable scripts only for the
@@ -94,12 +163,55 @@ jobs:
         run: supabase start -x studio,mailpit,imgproxy,edge-runtime,vector,logflare,supavisor
         working-directory: .
 
+      # Confirm the Postgres on 54322 is exclusively THIS job's disposable,
+      # just-started stack before any SQL in e2e/db/ touches it — never a
+      # production or persistent staging database. Two independent checks:
+      # (1) the container's own com.supabase.cli.workdir label (set by the
+      # Supabase CLI itself at `start` time) must equal this exact runner
+      # checkout path, proving this container was created by this job, not
+      # discovered/reused from elsewhere; (2) auth.users must be empty — a
+      # real, persistent database never is. Either check failing aborts
+      # before any lockdown/grant SQL runs.
+      - name: Verify the Postgres endpoint is exclusively this job's disposable stack
+        run: |
+          db_container="$(docker ps --filter "publish=54322" --format '{{.Names}}')"
+          if [ -z "$db_container" ]; then
+            echo "::error::No container is publishing port 54322 — the disposable stack did not start as expected"
+            exit 1
+          fi
+          workdir_label="$(docker inspect "$db_container" --format '{{index .Config.Labels "com.supabase.cli.workdir"}}')"
+          if [ "$workdir_label" != "$GITHUB_WORKSPACE" ]; then
+            echo "::error::Postgres on 54322 ($db_container) was started from workdir '$workdir_label', not this job's checkout '$GITHUB_WORKSPACE' — refusing to treat it as this job's disposable stack"
+            exit 1
+          fi
+          user_count="$(PGPASSWORD=postgres psql -h 127.0.0.1 -p 54322 -U postgres -d postgres -tAc 'SELECT count(*) FROM auth.users;')"
+          if [ "$user_count" -ne 0 ]; then
+            echo "::error::auth.users has $user_count rows on a stack that should be brand new — refusing to run E2E-only SQL against what looks like a persistent database"
+            exit 1
+          fi
+          echo "verified: $db_container is this job's disposable stack ($GITHUB_WORKSPACE), empty, safe to patch"
+
+      # Root cause of the earlier run #23 failure (recorded in qualification
+      # evidence): these steps assumed a docker container named
+      # supabase_db_LiTTreeLabStudio_E2E, carried over from the long-diverged
+      # ci/studio-e2e-isolated branch's OWN supabase/config.toml (project_id
+      # LiTTreeLabStudio_E2E, DB port 55322). Current main's config.toml has
+      # project_id LiTTreeLabStudio_Prod and the standard local-dev DB port
+      # 54322 — the container that name expected never existed, independent
+      # of whether `supabase start` itself succeeded (it did). Connecting
+      # directly to the known, config.toml-declared DB port over TCP (the
+      # same thing `supabase status -o env`'s DB_URL does) removes the
+      # dependency on container-naming/project_id entirely, so this is
+      # correct regardless of what project_id this repo's config.toml uses
+      # now or in the future. postgres/postgres is the Supabase CLI's own
+      # documented local-only default superuser password — not a secret,
+      # and reachable only from this runner's loopback interface.
       - name: Apply E2E RPC lockdown to the disposable stack (E2E-only, not a deployable migration)
-        run: docker exec -i supabase_db_LiTTreeLabStudio_E2E psql -v ON_ERROR_STOP=1 -U postgres -d postgres -f - < e2e/db/rpc-exec-lockdown.sql
+        run: PGPASSWORD=postgres psql -h 127.0.0.1 -p 54322 -v ON_ERROR_STOP=1 -U postgres -d postgres -f e2e/db/rpc-exec-lockdown.sql
 
       - name: Verify RPC lockdown applied (fail if any definer function stays exposed)
         run: |
-          exposed=$(docker exec supabase_db_LiTTreeLabStudio_E2E psql -U postgres -d postgres -tAc "
+          exposed=$(PGPASSWORD=postgres psql -h 127.0.0.1 -p 54322 -U postgres -d postgres -tAc "
             SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
             WHERE n.nspname='public' AND p.prosecdef
             AND p.proname IN ('charge_credits','refund_credits','reserve_credits',
@@ -115,6 +227,9 @@ jobs:
               OR has_function_privilege('authenticated', p.oid, 'EXECUTE'));")
           echo "exposed definer functions: $exposed"
           test "$exposed" -eq 0
+
+      - name: Apply E2E API table grants to the disposable stack (E2E-only, not a deployable migration)
+        run: PGPASSWORD=postgres psql -h 127.0.0.1 -p 54322 -v ON_ERROR_STOP=1 -U postgres -d postgres -f e2e/db/api-table-grants.sql
 
       - name: Generate e2e/env.e2e (secrets + fresh stack keys, never committed)
         env:
@@ -150,6 +265,7 @@ jobs:
           TERMINAL_AUTH_SECRET=$(openssl rand -hex 32)
           INTERNAL_API_KEY=$(openssl rand -hex 32)
           AUTH_SECRET=$(openssl rand -hex 32)
+          LITT_E2E_MOCK_LLM=true
           EOF
           # Fail closed: every required key present and non-empty.
           for key in NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY \

@@ -512,7 +512,11 @@ export default withSentryConfig(nextConfig, {
   widenClientFileUpload: true,
 
   // Hides source maps from generated client bundles.
-  hideSourceMaps: true,
+  // hideSourceMaps was removed from @sentry/nextjs's SentryBuildOptions
+  // type (now sourcemaps.disable) — a pre-existing type error on main,
+  // masked there by incremental tsc caching; any cold-cache typecheck
+  // (every PR branch) surfaces it regardless of what the PR touches.
+  sourcemaps: { disable: true },
 
   // Automatically tree-shake Sentry logger statements to reduce bundle size.
   disableLogger: true,
