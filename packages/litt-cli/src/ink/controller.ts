@@ -1560,6 +1560,24 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     act(store, "New session", "info", "decision", "NEW");
   }, [store, persistSession]);
 
+  /**
+   * /clear and Ctrl+L — clear the VISIBLE conversation and transient
+   * execution state, then rotate the conversation id so the next save
+   * writes a NEW session record. The pre-clear transcript stays on disk
+   * untouched and remains resumable via /resume (owner acceptance
+   * 2026-12-04). Active operations are unreachable here — submit() and
+   * the app shortcut layer both reject/ignore clears while processing.
+   */
+  const clearConversation = useCallback(() => {
+    persistSession();
+    conversationId.current = null;
+    store.actions.setHoloState("IDLE");
+    store.actions.clearMission();
+    store.actions.clearChatTranscript();
+    store.actions.clearToolProgress();
+    store.actions.stopBusy();
+  }, [store, persistSession]);
+
   // ─── /ship ──────────────────────────────────────────────────────
   const runShipVerify = useCallback(async (): Promise<VerificationResult> => {
     const result = await session.verify();
@@ -1691,10 +1709,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
 
     // Handle special commands
     if (input === "/clear") {
-      store.actions.setHoloState("IDLE");
-      store.actions.clearMission();
-      store.actions.clearChatTranscript();
-      store.actions.clearToolProgress();
+      clearConversation();
       return;
     }
     if (input === "/help") {
@@ -4364,6 +4379,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     switchWorkspace,
     restoreSession,
     newSession,
+    clearConversation,
     runShipVerify,
     runShipCommit,
     cancelRemoteModel,
