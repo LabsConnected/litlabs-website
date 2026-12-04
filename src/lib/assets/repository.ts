@@ -46,7 +46,10 @@ export interface ListStudioAssetsOptions {
    *                user's generation_jobs bound to that project
    *                (metadata.projectId) — image.generate persists ONLY
    *                a job row, so a project surface without them can
-   *                never show a generated asset
+   *                never show a generated asset — plus the user's own
+   *                user_media (chat uploads persist ONLY as user_media
+   *                rows and carry no project binding, so a project
+   *                surface without them can never show an upload)
    *   "user"     — only the user's own user_media
    *   "all"      — both (default)
    */
@@ -296,14 +299,31 @@ export async function listStudioAssets(
   // succeeded (round-10 diagnosis Q3a). fetchGenerationJobs with a
   // projectId already restricts to jobs bound to that project;
   // unbound jobs stay account-wide Library records and never leak
-  // into a project surface. user_media and music_tracks keep their
-  // user/all scoping — they are not part of the generation chain.
+  // into a project surface. music_tracks keep their user/all scoping
+  // — they are not part of the generation chain. user_media does NOT
+  // keep it: see the fetch inside the block below.
   if (scope === "project" && opts.projectId) {
     try {
       const internalUserId = await resolveInternalUserId(opts.clerkId);
       if (internalUserId) {
         const jobAssets = await fetchGenerationJobs(internalUserId, limit, opts.projectId);
         results.push(...jobAssets);
+
+        // Chat uploads persist ONLY as user_media rows: /api/upload
+        // stores the file and registers the row (registerUploadInMedia,
+        // purpose "studio-attachment"), and user_media carries no
+        // project binding (the adapter maps projectId: null). When
+        // this source was consulted only under user/all, the project
+        // Media panels could never display an uploaded photo even
+        // though the upload and its registration both succeeded —
+        // the upload-side counterpart of the Q3a defect above.
+        // fetchUserMedia scopes to the caller's own rows, and
+        // scope=all already returns them alongside a projectId, so
+        // project scope now matches. Project-bound sources
+        // (project_assets, generation_jobs, music_tracks) keep their
+        // strict binding; user_media stays account-owned.
+        const userAssets = await fetchUserMedia(internalUserId, limit);
+        results.push(...userAssets);
       }
     } catch {
       // If the generation_jobs fetch fails, continue with what we have.
