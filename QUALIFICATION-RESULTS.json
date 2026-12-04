@@ -11,7 +11,7 @@
       "id": "CLI-AGENT-001",
       "status": "UNVERIFIED",
       "verifiedCommitSha": "4f930b21c",
-      "evidence": "Mission planning exists cockpit-side (controller.ts planMission); deterministic decomposition added for ask lane (decomposeSequentialRequest). Full NL→dependency-plan journey not re-verified end-to-end this arc."
+      "evidence": "Mission planning exists cockpit-side (controller.ts planMission); deterministic decomposition added for ask lane (decomposeSequentialRequest). Full NL\u2192dependency-plan journey not re-verified end-to-end this arc."
     },
     {
       "id": "CLI-AGENT-002",
@@ -23,13 +23,13 @@
       "id": "CLI-AGENT-003",
       "status": "PASS",
       "verifiedCommitSha": "4f930b21c",
-      "evidence": "Bounded retries + malformed/positional recovery verified: normalizeToolCallArgs argv recovery + args[0]→command promotion (838cf9179, 271316669), positional array coercion (a4b80de3f), normalized dedupe in filterRedundantToolCalls. Live on Windows and Termux (phone ~/litt-verify @4f930b21c): project.run echo hello PASS 2 rounds; malformed-call loops bounded at maxRounds with honest failure."
+      "evidence": "Bounded retries + malformed/positional recovery verified: normalizeToolCallArgs argv recovery + args[0]\u2192command promotion (838cf9179, 271316669), positional array coercion (a4b80de3f), normalized dedupe in filterRedundantToolCalls. Live on Windows and Termux (phone ~/litt-verify @4f930b21c): project.run echo hello PASS 2 rounds; malformed-call loops bounded at maxRounds with honest failure."
     },
     {
       "id": "CLI-AGENT-004",
       "status": "PASS",
       "verifiedCommitSha": "4f930b21c",
-      "evidence": "Execution-completion gate (detectExecRequest/hasExecEvidence, 36e23fcd9) requires numeric exitCode evidence before 'done'; narrated execution is rejected (live Windows repro caught fake-COMPLETE). Sequential steps report 'Completed N of M steps — stopped at: <step>' honestly (verified live Windows + phone). Mutation/creation/evidence gates per step."
+      "evidence": "Execution-completion gate (detectExecRequest/hasExecEvidence, 36e23fcd9) requires numeric exitCode evidence before 'done'; narrated execution is rejected (live Windows repro caught fake-COMPLETE). Sequential steps report 'Completed N of M steps \u2014 stopped at: <step>' honestly (verified live Windows + phone). Mutation/creation/evidence gates per step."
     },
     {
       "id": "CLI-AGENT-005",
@@ -41,7 +41,7 @@
       "id": "CLI-AGENT-006",
       "status": "PASS",
       "verifiedCommitSha": "4f930b21c",
-      "evidence": "Approval fail-closed headless path, abortSignal cancellation, totalTimeoutMs bound, maxRounds bound, identical-call breakers — covered by agent-core suite (1,193/1,193) and litt-cli suite (3,504). TUI cancellation/restore verified live earlier this arc."
+      "evidence": "Approval fail-closed headless path, abortSignal cancellation, totalTimeoutMs bound, maxRounds bound, identical-call breakers \u2014 covered by agent-core suite (1,193/1,193) and litt-cli suite (3,504). TUI cancellation/restore verified live earlier this arc."
     },
     {
       "id": "CLI-AGENT-007",
@@ -57,9 +57,9 @@
     },
     {
       "id": "RELEASE-002",
-      "status": "BLOCKED",
-      "verifiedCommitSha": "4f930b21c",
-      "evidence": "Windows verified (ask lanes, TUI PTY, utility routing, multi-step decomposition). Android Termux verified via SSH: build @4f930b21c, weather/math/file-write/session-continuity PASS, multi-step honest partial. Interactive TUI pass on-device still requires owner at the phone."
+      "status": "PASS",
+      "verifiedCommitSha": "5477e16db",
+      "evidence": "Reconciled candidate 5477e16db (merge of lifecycle-settlement tranche 5980272b9 with upstream 36e23fcd9..85037b215, zero file overlap). Windows: ask lanes, TUI PTY proofs, 31/31 consecutive interactive TUI requests PASS via pywinpty harness (DONE 2026-12-03T19:54 local). Android Termux on-device: 31/31 consecutive interactive TUI requests PASS via tmux harness on physical device (DONE 2026-12-03T18:58-05:00), deterministic read lanes + honest settlement verified live. Regression on PC: agent-core 1193/1193, litt-cli tsc clean, vitest 3541 passed/6 skipped/0 failed."
     },
     {
       "id": "RELEASE-003",
