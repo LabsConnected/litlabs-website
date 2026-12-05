@@ -816,19 +816,41 @@ export async function POST(req: NextRequest) {
             .single();
           subUserId = subUser?.id ?? null;
         }
-        if (!subUserId && sub.customer && typeof sub.customer === "object") {
-          const { data: subMatch } = await sb
-            .from("subscriptions")
-            .select("user_id")
-            .eq("stripe_customer_id", (sub.customer as Stripe.Customer).id)
-            .single();
-          subUserId = subMatch?.user_id ?? null;
+        if (!subUserId) {
+          // FR-019: Stripe webhook payloads never expand `customer` — it
+          // arrives as the string ID "cus_...". The previous fallback
+          // required an expanded Customer object, so it could never fire
+          // for a real delivery: any subscription event whose metadata
+          // lacked clerk_id (subscriptions created before checkout set
+          // subscription_data metadata, or outside the app checkout) was
+          // silently dropped, so a portal cancellation
+          // (cancel_at_period_end on customer.subscription.updated) never
+          // reached the subscriptions row the billing page reads. Resolve
+          // by the customer ID in the form Stripe actually sends.
+          const customerId =
+            typeof sub.customer === "string"
+              ? sub.customer
+              : sub.customer?.id;
+          if (customerId) {
+            const { data: subMatch } = await sb
+              .from("subscriptions")
+              .select("user_id")
+              .eq("stripe_customer_id", customerId)
+              .single();
+            subUserId = subMatch?.user_id ?? null;
+          }
         }
         if (subUserId) {
           const planId: PlanId = subPlanId ?? "creator_beta";
           await sb.from("subscriptions").upsert(
             buildSubscriptionUpsertRow(sub, subUserId, planId),
             { onConflict: "user_id", ignoreDuplicates: false },
+          );
+        } else {
+          // Never drop a subscription event silently — an unresolved
+          // owner means the billing page keeps showing stale state.
+          console.error(
+            `[stripe.webhook] ${event.type} for subscription ${sub.id}: owner unresolved (no clerk_id metadata, no subscriptions row for its customer); event not applied`,
           );
         }
         break;

@@ -18,10 +18,12 @@
  */
 
 import { decomposeSequentialRequest } from "@litt/agent-core";
+import { isPronounRunClause, runtimeCandidatesForPath } from "./run-file.js";
 
 export type DirectOp =
   | { kind: "tool"; toolId: string; args: Record<string, unknown>; label: string }
   | { kind: "file_replace"; path: string; find: string; replace: string; label: string }
+  | { kind: "run_file"; path: string; runtimes: string[][]; label: string }
   | { kind: "report"; label: string };
 
 interface PlanContext {
@@ -79,6 +81,15 @@ export function parseCommandArgv(input: string): string[] | null {
 /** Shell metacharacters that project.run cannot express — reject. */
 const SHELL_META_RE = /&&|\|\||[;|><`$(){}]|\$\(|`/;
 
+/**
+ * Words that appear only in prose instructions, never as a literal argv
+ * word. "node --version in the project and report the exact version"
+ * executed `node` with the instruction as arguments and exited 0, which
+ * read as success; any prose token rejects the plan instead.
+ */
+const PROSE_ARG_RE =
+  /^(?:and|then|so|please|to|for|from|with|that|which|tell|report|show|give|me|it|its|the|a|an|of|on|at|by|is|are|was|were|will|should|must|could|would|let|now|just|also|again|back|confirm|verify|explain|describe|summari[sz]e|outputs?|results?)$/i;
+
 function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
   const m = clause.match(
     new RegExp(
@@ -120,7 +131,7 @@ function planReadFile(clause: string, ctx: PlanContext): DirectOp | null {
   const m = clause.match(
     new RegExp(
       String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:read|show|display|print|cat|output|dump|view|open|tell me|give me|what(?:'s| is| are) in|whats in)\s+` +
-        String.raw`(?:me\s+)?(?:the\s+)?(?:contents?\s+(?:of|in|for)\s+|file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
+        String.raw`(?:me\s+)?(?:the\s+)?(?:contents?\s+(?:of|in|for)\s+|file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*(?:back|again)?\s*(?:,?\s*(?:and|then)\s+(?:confirm|verify|check|tell me|report|show me|print)\s+(?:that\s+)?(?:its|the|your)?\s*(?:contents?|content|text|value|file|output)?)?\s*[?.!]*\s*$`,
       "i",
     ),
   );
@@ -145,6 +156,22 @@ function planListFiles(clause: string): DirectOp | null {
     args: dir ? { path: dir } : {},
     label: dir ? `Listing ${dir}` : "Listing project files",
   };
+}
+
+/**
+ * "Report the git status and list the top-level files" is two deterministic
+ * operations. Planning only the first silently dropped the second; leaving
+ * both to the model produced a confused summary after the tools had already
+ * returned correct evidence.
+ */
+function planStatusAndList(clause: string): DirectOp[] | null {
+  const wantsList = /\b(?:list|show)\b[^.]*\bfiles\b/i.test(clause);
+  const wantsStatus = /\bgit\s+status\b|\b(?:repo|repository|project)\s+status\b|\bstatus\s+of\b/i.test(clause);
+  if (!wantsList || !wantsStatus) return null;
+  return [
+    { kind: "tool", toolId: "project.status", args: {}, label: "Git status" },
+    { kind: "tool", toolId: "project.list_files", args: {}, label: "Listing project files" },
+  ];
 }
 
 function planGit(clause: string): DirectOp | null {
@@ -183,9 +210,30 @@ function planRunCommand(clause: string): DirectOp | null {
   // to the model path rather than inventing argv for "a command ...".
   if (/^(?:a|an|the|some|this|that)\s+(?:command|cmd|script|program|thing|tool)\b/i.test(raw)) return null;
   if (raw.includes(" that ")) return null;
-  if (SHELL_META_RE.test(raw)) return null;
-  const argv = parseCommandArgv(raw);
+  // "then run it" refers to the work done in the previous step, not a
+  // program named "it". Measured: "Create calc.js … then run it" planned
+  // a project.run of the literal command "it" and created no file.
+  if (/^(?:it|this|that|them|it\s+again|the\s+(?:file|script|program|command|code|module))\b/i.test(raw)) return null;
+
+  // An explicitly delimited command (`node --version`, "pnpm test") is
+  // unambiguous: use the delimited text verbatim, treating the remainder
+  // as the report request. This is what makes "Run `node --version` and
+  // report the output." deterministic instead of model-guessed.
+  let commandText = raw;
+  const delimited = raw.match(/^`([^`]+)`/)
+    ?? raw.match(/^"([^"]+)"/)
+    ?? raw.match(/^'([^']+)'/);
+  if (delimited?.[1] !== undefined) {
+    commandText = delimited[1];
+    const rest = raw.slice(delimited[0].length).trim();
+    // Only a report tail may follow a delimited command.
+    if (rest && !/^(?:and\b|then\b|,|\.|;|-)/i.test(rest)) return null;
+  }
+
+  if (SHELL_META_RE.test(commandText)) return null;
+  const argv = parseCommandArgv(commandText);
   if (!argv || argv.length === 0) return null;
+  if (argv.slice(1).some((tok) => PROSE_ARG_RE.test(tok))) return null;
   const command = argv[0];
   // Bare interpreter/shell invocations stay on the model path — the
   // gateway's risk policy decides, but we never construct them here.
@@ -195,6 +243,26 @@ function planRunCommand(clause: string): DirectOp | null {
     toolId: "project.run",
     args: { command, args: argv.slice(1) },
     label: `Running ${command}`,
+  };
+}
+
+/**
+ * "then run it" / "execute the script" resolves to the file this same
+ * request just wrote, with the runtime chosen from its extension. The
+ * executor verifies the file exists before running and still dispatches
+ * project.run through the gateway — deterministic target, identical
+ * guards. No prior write or no known runtime returns null so the clause
+ * stays off the direct path rather than inventing a command.
+ */
+function planRunAnaphora(clause: string, ctx: PlanContext): DirectOp | null {
+  if (!isPronounRunClause(clause) || !ctx.lastWritePath) return null;
+  const runtimes = runtimeCandidatesForPath(ctx.lastWritePath);
+  if (!runtimes) return null;
+  return {
+    kind: "run_file",
+    path: ctx.lastWritePath,
+    runtimes,
+    label: `Running ${ctx.lastWritePath}`,
   };
 }
 
@@ -227,6 +295,7 @@ function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
     if (m) {
       const [, path, find, replace] = m;
       if (!find || !replace) return null;
+      ctx.lastWritePath = path.trim();
       return {
         kind: "file_replace",
         path: path.trim(),
@@ -239,6 +308,7 @@ function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
   }
   const [, find, replace, path] = m;
   if (!find || !replace || !path) return null;
+  ctx.lastWritePath = path.trim();
   return {
     kind: "file_replace",
     path: path.trim(),
@@ -246,6 +316,16 @@ function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
     replace: stripWrappingQuotes(replace),
     label: `Editing ${path.trim()}`,
   };
+}
+
+/**
+ * True when the clause is a pure report of work already done ("tell me what
+ * it printed"). Exported so the sequential orchestrator can answer it from the
+ * real captured output instead of asking the model to restate — measured:
+ * the model reported "4" for a command that printed 5.
+ */
+export function isReportClause(clause: string): boolean {
+  return planReport(clause) !== null;
 }
 
 function planReport(clause: string): DirectOp | null {
@@ -272,6 +352,7 @@ function planSingleOp(clause: string, ctx: PlanContext): DirectOp | null {
     planListFiles(clause) ??
     planGit(clause) ??
     planScript(clause) ??
+    planRunAnaphora(clause, ctx) ??
     planRunCommand(clause) ??
     planReport(clause)
   );
@@ -289,6 +370,11 @@ export function planDirectOps(prompt: string): DirectOp[] | null {
   const ctx: PlanContext = { lastWritePath: null };
   const ops: DirectOp[] = [];
   for (const clause of clauses) {
+    const multi = planStatusAndList(clause);
+    if (multi) {
+      ops.push(...multi);
+      continue;
+    }
     const op = planSingleOp(clause, ctx);
     if (!op) return null;
     ops.push(op);

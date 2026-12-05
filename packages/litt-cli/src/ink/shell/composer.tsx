@@ -406,7 +406,11 @@ export function Composer({
       <SlashCommandPanel commands={slashCommands} selectedIndex={slashSelection} />
       <Box flexDirection="row">
         <Box flexGrow={1}>
-          <Text bold color={copy?.gold ? COLORS.gold : value.startsWith("/") ? COLORS.info : value.startsWith("@") ? COLORS.secondaryBright : COLORS.brand}>› </Text>
+          {/* The prompt glyph is the lime brand accent: purple stays the
+              identity color (mark, wordmark, mode) while lime marks the one
+              place the operator is actually typing. Approval gold still
+              outranks both. */}
+          <Text bold color={copy?.gold ? COLORS.gold : value.startsWith("/") ? COLORS.info : value.startsWith("@") ? COLORS.secondaryBright : COLORS.lime}>› </Text>
           {renderInput()}
         </Box>
         {copy?.hint && (
