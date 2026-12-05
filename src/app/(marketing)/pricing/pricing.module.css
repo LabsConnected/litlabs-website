@@ -924,6 +924,34 @@
   color: #63745f;
   line-height: 1.45;
 }
+.serviceCta {
+  display: inline-block;
+  margin-top: 0.6rem;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #0c5a26;
+  text-decoration: none;
+}
+.serviceCta:hover {
+  text-decoration: underline;
+}
+.publishNote {
+  margin: 0.4rem 0 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #0c5a26;
+}
+.serviceTerms {
+  margin: 0.45rem 0 0;
+  font-size: 0.72rem;
+  color: #63745f;
+}
+.serviceTerms a {
+  color: #0c5a26;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 @media (max-width: 720px) {
   .trustGrid {
     grid-template-columns: 1fr;

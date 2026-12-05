@@ -1,6 +1,9 @@
 /* ============================================================
    Homepage mockup port (Larry's Littree_Labstudios_Mockup_Pages,
    approved 2026-11-18) — scoped styles for HomePageClient.
+   Palette aligned to the hybrid homepage proposal (2026-12-05):
+   premium black #0A0A0B, charcoal #161618, electric lime #B8FF2E,
+   subtle purple #A855F7 (unchanged).
 
    Everything here is scoped under .litt-home-mockup so the
    mockup's dark palette can live on the homepage without
@@ -10,13 +13,13 @@
    ============================================================ */
 
 .litt-home-mockup {
-  --hm-bg: #06060c;
-  --hm-surface: #0d0d18;
-  --hm-surface-2: #141422;
-  --hm-line: #26263a;
-  --hm-text: #f2f2f8;
-  --hm-muted: #a9a9c0;
-  --hm-green: #00ff9d;
+  --hm-bg: #0a0a0b;
+  --hm-surface: #161618;
+  --hm-surface-2: #1d1d20;
+  --hm-line: #26262b;
+  --hm-text: #f5f5f5;
+  --hm-muted: #b9b9c0;
+  --hm-green: #b8ff2e;
   --hm-purple: #a855f7;
   --hm-violet: #7c3aed;
 
@@ -44,7 +47,7 @@
 }
 
 .litt-home-mockup .hm-glow-green {
-  text-shadow: 0 0 28px rgba(0, 255, 157, 0.55);
+  text-shadow: 0 0 28px rgba(184, 255, 46, 0.55);
 }
 
 .litt-home-mockup .hm-grid-bg {
@@ -57,7 +60,7 @@
 .litt-home-mockup .hm-noise {
   background-image:
     radial-gradient(circle at 18% 18%, rgba(168, 85, 247, 0.22), transparent 28%),
-    radial-gradient(circle at 82% 22%, rgba(0, 255, 157, 0.16), transparent 30%),
+    radial-gradient(circle at 82% 22%, rgba(184, 255, 46, 0.16), transparent 30%),
     radial-gradient(circle at 50% 90%, rgba(124, 58, 237, 0.22), transparent 34%);
 }
 
@@ -70,10 +73,10 @@
 
 .litt-home-mockup .hm-card-hover:hover {
   transform: translateY(-4px);
-  border-color: rgba(0, 255, 157, 0.55);
+  border-color: rgba(184, 255, 46, 0.55);
   box-shadow:
     0 18px 45px rgba(0, 0, 0, 0.45),
-    0 0 0 1px rgba(0, 255, 157, 0.12);
+    0 0 0 1px rgba(184, 255, 46, 0.12);
 }
 
 .litt-home-mockup .hm-btn-primary {
@@ -82,7 +85,7 @@
 
 .litt-home-mockup .hm-btn-primary:hover {
   transform: translateY(-1px);
-  box-shadow: 0 0 34px rgba(0, 255, 157, 0.45);
+  box-shadow: 0 0 34px rgba(184, 255, 46, 0.45);
   filter: brightness(1.08);
 }
 
@@ -93,5 +96,5 @@
 .litt-home-mockup .hm-btn-ghost:hover {
   border-color: var(--hm-green);
   color: var(--hm-green);
-  background: rgba(0, 255, 157, 0.08);
+  background: rgba(184, 255, 46, 0.08);
 }

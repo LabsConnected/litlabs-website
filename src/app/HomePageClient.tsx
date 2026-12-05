@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { track } from "@/lib/analytics";
@@ -11,9 +12,6 @@ import {
   Building2,
   Check,
   ChevronDown,
-  Cpu,
-  Download,
-  Eye,
   FileStack,
   MessageSquare,
   Mic,
@@ -29,34 +27,53 @@ import "@/app/homepage-tlc.css";
 import "@/app/homepage-mockup.css";
 
 /* ============================================================
-   Homepage — seven sections (2026-12-05 restructure)
+   Homepage — hybrid layout (2026-12-05, owner-approved final
+   proposal, supersedes the seven-section restructure in the
+   first commit of this PR)
 
-   Owner-ordered restructure: the page is exactly seven
-   sections, in this order — hero, proof band, how it works
-   (3 steps), what you get (4 cards), done-for-you, pricing
-   line, FAQ + final CTA. The repeated blocks from the mockup
-   port — the six-step loop, the stats row, the capabilities
-   grid, and the three overlapping pitch blocks — are gone.
+   LiTT is an AI creation and development platform with a
+   separate Business Services division, so the page carries two
+   clear visitor paths: Start Building (the platform) and Get a
+   Website Built for You (the services). Sections, in order:
+   hero (two paths), platform preview, Business Services,
+   AI capabilities, project showcase, LiTT CLI, pricing
+   (platform plans and services in separate blocks), FAQ +
+   final CTA. Header/footer live in the marketing layout.
 
-   Truth rules carried over from the mockup port and the copy
-   truth pass: the only build proof on this page is the real,
-   live Grand Haven Roofing site, linked — there is no
-   simulated mission panel and no invented metrics. Prices:
-   the canonical tiers live in
-   src/config/plans.ts and /pricing.
+   Truth rules (carried from the copy-truth pass and the asset
+   manifest, docs/landing/REAL-ASSET-MANIFEST.md):
+   - Only verified, currently-live builds appear as proof,
+     each labeled accurately (example build / preview build).
+   - No fabricated screenshots, no invented metrics, no fake
+     testimonials. The showcase captures are real captures of
+     the live sites they link to.
+   - Unqualified features are not claimed: the CLI section
+     ships as "coming soon" until CLI qualification passes.
+   - Prices: platform tiers live in src/config/plans.ts and
+     /pricing; Business Services prices are Larry's locked
+     offers ($50 / $150 / $20-mo / $400).
    ============================================================ */
 
-/** The live Grand Haven Roofing site — the homepage's one proof link. */
+/** The live Grand Haven Roofing site — the showcase's lead build. */
 const GRAND_HAVEN_SITE_URL =
   "https://www.litlabs.net/sites/e15fb697-03a1-43c5-a4d4-71f163ef2d79/";
 
 /**
- * Done-for-you checkout target for the "Book my build" CTA.
- * Swap this one constant for the Stripe payment link when it
- * exists; until then it opens a pre-addressed email to support.
+ * Done-for-you checkout target for the $400 package CTA — the
+ * live Stripe payment link for the Done-For-You Website Build
+ * offer (created 2026-12-05). Single source for every $400 CTA
+ * on the page.
  */
 export const DONE_FOR_YOU_CHECKOUT_URL =
-  "mailto:support@litlabs.net?subject=Done-for-you%20website%20build";
+  "https://buy.stripe.com/4gM14o3jUev8acn0vHcIE04";
+
+/** Live Stripe payment links for the Business Services packages. */
+const SERVICE_CHECKOUT_URLS = {
+  starter: "https://buy.stripe.com/6oU14obQqgDg4S31zLcIE01",
+  website: "https://buy.stripe.com/7sY14o5s21Imacn2DPcIE02",
+  care: "https://buy.stripe.com/bJe00kcUu4Uybgr1zLcIE03",
+  doneForYou: DONE_FOR_YOU_CHECKOUT_URL,
+} as const;
 
 function MpPill({
   children,
@@ -95,7 +112,7 @@ function MpSectionHead({
     <div className={`${align === "center" ? "mx-auto items-center text-center" : ""} flex max-w-3xl flex-col gap-3`}>
       <span className="hm-mono text-[11px] font-bold uppercase tracking-[0.22em] text-[var(--hm-green)]">{kicker}</span>
       <h2 className="text-[clamp(1.85rem,5vw,3.25rem)] font-bold leading-[0.98] tracking-tight">{title}</h2>
-      {copy && <p className="text-base leading-relaxed text-[#b9b9cd] sm:text-lg">{copy}</p>}
+      {copy && <p className="text-base leading-relaxed text-[#B9B9C0] sm:text-lg">{copy}</p>}
     </div>
   );
 }
@@ -106,7 +123,7 @@ function MpSectionHead({
  * not a recording — and it carries no invented metrics.
  */
 function GrandHavenSiteCard({
-  blurb = "A roofing company site with services up front and one clear call to action — designed, written, and published by LiTT from a single brief.",
+  blurb = "A roofing company site with services up front and one clear call to action — designed, written, and published by LiTT from a single brief. Live today, hosted on LiTT.",
 }: {
   blurb?: string;
 }) {
@@ -115,7 +132,7 @@ function GrandHavenSiteCard({
       href={GRAND_HAVEN_SITE_URL}
       target="_blank"
       rel="noreferrer"
-      className="group block overflow-hidden rounded-3xl border border-white/15 bg-[#0b0b17] shadow-2xl"
+      className="group block overflow-hidden rounded-3xl border border-white/15 bg-[#161618] shadow-2xl"
     >
       <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
         <div className="flex gap-1.5">
@@ -145,29 +162,24 @@ function GrandHavenSiteCard({
   );
 }
 
-/* ── 1. Hero ─────────────────────────────────────────────── */
+/* ── 1. Hero — the two-path door ─────────────────────────── */
 
 function HeroSection() {
   return (
     <section className="hm-noise hm-grid-bg relative overflow-hidden border-b border-white/10">
       <div className="mx-auto grid max-w-[1280px] items-center gap-10 px-4 pb-14 pt-28 sm:px-6 sm:pb-16 lg:grid-cols-[1.2fr_.8fr] lg:py-20 lg:pt-32">
         <div>
-          <div className="flex flex-wrap gap-2">
-            <MpPill>
-              <Sparkles size={13} /> Creative Workspace
-            </MpPill>
-            <MpPill tone="purple">
-              <Cpu size={13} /> Project Operator
-            </MpPill>
-          </div>
+          <MpPill>
+            <Sparkles size={13} /> The AI Project Operator
+          </MpPill>
           <h1 className="mt-5 text-[clamp(2.7rem,8vw,5.2rem)] font-black leading-[0.92] tracking-[-0.04em]">
-            Describe your website.
+            From idea to reality.
             <br />
-            <span className="hm-glow-green text-[var(--hm-green)]">LiTT builds it and puts it live.</span>
+            <span className="hm-glow-green text-[var(--hm-green)]">Powered by LiTT.</span>
           </h1>
-          <p className="mt-6 max-w-2xl text-lg leading-relaxed text-[#c8c8da] sm:text-xl">
-            You describe the website you want in plain words. LiTT designs it, writes it, builds it, checks it,
-            and publishes it to a real address — and you shape every step by talking.
+          <p className="mt-6 max-w-2xl text-lg leading-relaxed text-[#B9B9C0] sm:text-xl">
+            Create websites, build applications and work with AI without the complexity. Everything you need
+            to create, develop and launch — in one connected workspace.
           </p>
           <div className="mt-7 flex flex-wrap gap-3">
             <Link
@@ -175,28 +187,19 @@ function HeroSection() {
               onClick={() => track("hero_cta_click", { source: "homepage_hero" })}
               className="hm-btn-primary flex items-center gap-2 rounded-full bg-[var(--hm-green)] px-6 py-3.5 font-black text-black"
             >
-              Start free <ArrowRight size={18} />
+              Start Building <ArrowRight size={18} />
             </Link>
             <a
-              href={GRAND_HAVEN_SITE_URL}
-              target="_blank"
-              rel="noreferrer"
+              href="#business-services"
+              onClick={() => track("done_for_you_cta_click", { source: "homepage_hero" })}
               className="hm-btn-ghost flex items-center gap-2 rounded-full border border-white/20 px-6 py-3.5 font-bold"
             >
-              See a live example <ArrowUpRight size={18} />
+              Get a Website Built for You <ArrowRight size={18} />
             </a>
           </div>
-          <div className="mt-7 flex flex-wrap gap-x-5 gap-y-2 text-xs text-zinc-400">
-            <span className="flex items-center gap-1.5">
-              <Check size={14} className="text-[var(--hm-green)]" /> No credit card to start
-            </span>
-            <span className="flex items-center gap-1.5">
-              <Check size={14} className="text-[var(--hm-green)]" /> Live preview
-            </span>
-            <span className="flex items-center gap-1.5">
-              <Check size={14} className="text-[var(--hm-green)]" /> 0 LiTTBits on failed builds
-            </span>
-          </div>
+          <p className="mt-7 text-sm font-semibold text-zinc-400">
+            Your projects. Your files. Your control.
+          </p>
         </div>
 
         <GrandHavenSiteCard />
@@ -205,71 +208,117 @@ function HeroSection() {
   );
 }
 
-/* ── 2. Proof band ───────────────────────────────────────── */
+/* ── 2. Platform preview ─────────────────────────────────── */
 
-function ProofBandSection() {
+function PlatformPreviewSection() {
   return (
-    <section id="case-study" className="border-b border-white/10 bg-[#0a0a14]">
+    <section className="border-b border-white/10 bg-[#0A0A0B]">
       <div className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 sm:py-20">
-        <div className="grid items-center gap-8 lg:grid-cols-[1.1fr_.9fr]">
-          <div>
-            <MpPill>
-              <Building2 size={13} /> Example build
-            </MpPill>
-            <h2 className="mt-4 text-[clamp(2rem,5vw,3.5rem)] font-black leading-none">
-              Grand Haven Roofing
-            </h2>
-            <p className="mt-4 max-w-xl text-lg leading-relaxed text-zinc-300">
-              Example build: a roofing site LiTT designed, wrote and published from one brief. Open it, it’s live.
-            </p>
-            <a
-              href={GRAND_HAVEN_SITE_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="hm-btn-ghost mt-6 inline-flex items-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
-            >
-              Visit the live site <ArrowUpRight size={18} />
-            </a>
-          </div>
-          <GrandHavenSiteCard blurb="The brief was one paragraph: a roofing website that turns visitors into estimate requests. This is the site LiTT shipped from it — published, not screenshotted." />
+        <MpSectionHead
+          kicker="LiTT Studio"
+          title={
+            <>
+              One workspace. <span className="text-[var(--hm-green)]">The whole creative loop.</span>
+            </>
+          }
+          copy="Describe the outcome. Watch the plan, preview, checks, files, and launch happen in one connected loop."
+        />
+        <div className="relative mt-10 aspect-[16/8] overflow-hidden rounded-3xl border border-white/10">
+          <Image
+            src="/studio/creative-engine-hero.png"
+            alt="Artwork produced in LiTT's creative workspace"
+            fill
+            sizes="(max-width: 1280px) 100vw, 1280px"
+            className="object-cover"
+          />
+        </div>
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
+          <p className="max-w-xl text-sm leading-relaxed text-zinc-400">
+            No mockups and no staged screenshots: the workspace itself is live. Open Studio and see the real
+            thing — plan, canvas, code, and preview in one place.
+          </p>
+          <Link
+            href="/studio"
+            className="hm-btn-ghost inline-flex items-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
+          >
+            Explore Studio <ArrowRight size={18} />
+          </Link>
         </div>
       </div>
     </section>
   );
 }
 
-/* ── 3. How it works — 3 steps ───────────────────────────── */
+/* ── 3. Business Services ────────────────────────────────── */
 
-function HowItWorksSection() {
-  const steps = [
-    {
-      icon: <Mic size={18} />,
-      t: "Describe it",
-      d: "Say what you want in plain words — your business, your pages, your style. No wireframes, no jargon.",
-    },
-    {
-      icon: <Wand2 size={18} />,
-      t: "Shape it by talking",
-      d: "LiTT drafts the site and shows you a live preview. Ask for changes out loud and watch it update.",
-    },
-    {
-      icon: <Rocket size={18} />,
-      t: "Publish it",
-      d: "When it looks right, publish to a real address on litlabs.net — and keep editing whenever you like.",
-    },
-  ];
+const SERVICE_STEPS = [
+  {
+    icon: <Mic size={18} />,
+    t: "Tell us about your business",
+    d: "One sentence is enough: “I’m a roofer in Grand Haven and I want more estimate requests.”",
+  },
+  {
+    icon: <Wand2 size={18} />,
+    t: "We build it — you review the live preview",
+    d: "We build it and show you a live preview. Click around the real site. Change anything by just telling us.",
+  },
+  {
+    icon: <Rocket size={18} />,
+    t: "You approve it, we launch it",
+    d: "It goes live at its own web address. Your files, your site — take it anywhere.",
+  },
+];
+
+const SERVICE_PACKAGES = [
+  {
+    name: "Starter",
+    price: "$50",
+    suffix: "one-time",
+    d: "One-page site that says who you are, what you do, and how to reach you. Copy included.",
+    cta: "Get the Starter",
+    href: SERVICE_CHECKOUT_URLS.starter,
+  },
+  {
+    name: "Website",
+    price: "$150",
+    suffix: "$75 to start, $75 at launch",
+    d: "Full small-business site with an estimate/contact form. You see a live preview before the second half is due.",
+    cta: "Get the Website",
+    href: SERVICE_CHECKOUT_URLS.website,
+  },
+  {
+    name: "Care",
+    price: "$20",
+    suffix: "/month, optional",
+    d: "Edits, updates, and hosting handled. Email us what to change at support@litlabs.net — no mandatory subscription, cancel anytime.",
+    cta: "Add Website Care",
+    href: SERVICE_CHECKOUT_URLS.care,
+  },
+  {
+    name: "Done-For-You",
+    price: "$400",
+    suffix: "one-time",
+    d: "The full build, hands-off, launched for you — design, copy, build, and launch, live in 3 days.",
+    cta: "Book my build",
+    href: SERVICE_CHECKOUT_URLS.doneForYou,
+  },
+];
+
+function BusinessServicesSection() {
   return (
-    <section className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 sm:py-20">
+    <section id="business-services" className="mx-auto max-w-[1280px] scroll-mt-24 px-4 py-14 sm:px-6 sm:py-20">
       <MpSectionHead
-        kicker="How it works"
+        kicker="Business Services"
         title={
           <>
-            Three steps. <span className="text-[var(--hm-green)]">Idea to live.</span>
+            Need it built for you? <span className="text-[var(--hm-green)]">We do that too.</span>
           </>
         }
+        copy="Real, live websites for small businesses — written, designed, checked, and launched. You approve everything before it goes live."
       />
+
       <div className="mt-10 grid gap-3 md:grid-cols-3">
-        {steps.map((s, idx) => (
+        {SERVICE_STEPS.map((s, idx) => (
           <div key={s.t} className="rounded-2xl border border-white/10 bg-black/30 p-5">
             <span className="hm-mono flex items-center justify-between text-xs text-[var(--hm-green)]">
               STEP 0{idx + 1}
@@ -280,47 +329,93 @@ function HowItWorksSection() {
           </div>
         ))}
       </div>
+
+      <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {SERVICE_PACKAGES.map((p) => (
+          <article
+            key={p.name}
+            className="hm-card-hover flex flex-col rounded-3xl border border-white/10 bg-[var(--hm-surface)] p-6"
+          >
+            <p className="hm-mono text-[11px] font-bold uppercase tracking-[0.22em] text-zinc-400">{p.name}</p>
+            <p className="mt-3 text-4xl font-black">
+              {p.price} <span className="text-sm font-bold text-zinc-400">{p.suffix}</span>
+            </p>
+            <p className="mt-3 flex-1 text-sm leading-relaxed text-zinc-400">{p.d}</p>
+            <a
+              href={p.href}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => track("done_for_you_cta_click", { source: `homepage_services_${p.name}` })}
+              className="hm-btn-ghost mt-6 inline-flex items-center justify-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
+            >
+              {p.cta} <ArrowUpRight size={16} />
+            </a>
+            <p className="mt-3 text-center text-[11px] leading-5 text-zinc-500">
+              By paying, you agree to{" "}
+              <Link href="/agreement" className="underline underline-offset-2 hover:text-zinc-300">
+                these terms
+              </Link>
+              .
+            </p>
+          </article>
+        ))}
+      </div>
+
+      <p className="mt-8 text-center text-sm font-semibold text-zinc-300">
+        Full refund any time before you approve your preview. If we can’t deliver what we promised, full
+        refund — no fine print.
+      </p>
+      <div className="mt-6 text-center">
+        <Link
+          href="/pricing#business-services"
+          className="hm-btn-primary inline-flex items-center gap-2 rounded-full bg-[var(--hm-green)] px-6 py-3.5 font-black text-black"
+        >
+          Get a Website Built for You <ArrowRight size={18} />
+        </Link>
+        <p className="mt-4 text-xs text-zinc-500">
+          Questions first? Email{" "}
+          <a href="mailto:support@litlabs.net" className="font-bold text-[var(--hm-green)] underline-offset-2 hover:underline">
+            support@litlabs.net
+          </a>
+          .
+        </p>
+      </div>
     </section>
   );
 }
 
-/* ── 4. What you get — 4 cards ───────────────────────────── */
+/* ── 4. AI capabilities ──────────────────────────────────── */
 
-function WhatYouGetSection() {
+function CapabilitiesSection() {
   const cards = [
     {
-      icon: <Eye />,
-      t: "Live preview",
-      d: "Watch the real site take shape as LiTT builds — the actual pages, not a mockup.",
+      icon: <Braces />,
+      t: "LiTT Studio",
+      d: "Turn a plain-language brief into working sites, apps, and dashboards — with a live preview while it builds.",
     },
     {
       icon: <MessageSquare />,
-      t: "Edit by talking",
-      d: "Say what to change in plain words. LiTT makes the edit and shows you the result.",
+      t: "LiTT AI",
+      d: "Chat, create, analyze, and solve problems with your project’s full context — files, history, and goals included.",
     },
     {
       icon: <ShieldCheck />,
-      t: "Checked before it goes live",
-      d: "Every build is checked before it can publish. If a build fails, it costs 0 LiTTBits.",
-    },
-    {
-      icon: <Download />,
-      t: "Your files to export anytime",
-      d: "Download your whole project as a ZIP from the Studio whenever you want. Your work stays yours.",
+      t: "Quality + control",
+      d: "Every build is checked before it goes live, approvals come before anything ships, and you can export your files and leave anytime.",
     },
   ];
   return (
-    <section className="border-y border-white/10 bg-[#0a0a14]">
+    <section className="border-y border-white/10 bg-[#0A0A0B]">
       <div className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 sm:py-20">
         <MpSectionHead
-          kicker="What you get"
+          kicker="AI capabilities"
           title={
             <>
-              Everything you need. <span className="text-[var(--hm-green)]">Nothing you don’t.</span>
+              The platform behind <span className="text-[var(--hm-green)]">both paths.</span>
             </>
           }
         />
-        <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-10 grid gap-4 md:grid-cols-3">
           {cards.map((c) => (
             <article key={c.t} className="hm-card-hover rounded-3xl border border-white/10 bg-[var(--hm-surface)] p-6">
               <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--hm-green)]/10 text-[var(--hm-green)]">
@@ -336,75 +431,241 @@ function WhatYouGetSection() {
   );
 }
 
-/* ── 5. Done for you ─────────────────────────────────────── */
+/* ── 5. Project showcase — verified live builds only ─────── */
 
-function DoneForYouSection() {
+type ShowcaseBuild = {
+  name: string;
+  trade: string;
+  location: string;
+  /** Accurate label: "Example build" or "Preview build" — never blurred. */
+  label: "Example build" | "Preview build";
+  blurb: string;
+  url: string;
+  /** Real capture of the live site's hero, taken from the site itself. */
+  screenshot: string;
+};
+
+/**
+ * The showcase is a data-driven list: to add a build, add one
+ * entry here (plus its hero capture in public/showcase/).
+ * Rule: only verified, currently-live builds appear, each
+ * labeled accurately — example builds and preview builds are
+ * not customer work and are never labeled as such.
+ */
+const SHOWCASE_BUILDS: ShowcaseBuild[] = [
+  {
+    name: "Grand Haven Roofing",
+    trade: "Roofing company website",
+    location: "Grand Haven, Michigan",
+    label: "Example build",
+    blurb:
+      "Example build: a roofing site LiTT designed, wrote and published from one brief. Open it, it’s live. Services up front, one clear call to action: request a free estimate. The site is hosted on LiTT.",
+    url: GRAND_HAVEN_SITE_URL,
+    screenshot: "/showcase/hero-grand-haven-roofing.jpg",
+  },
+  {
+    name: "Sterling Maintenance",
+    trade: "Roof cleaning & exterior services",
+    location: "Grand Haven, Michigan",
+    label: "Preview build",
+    blurb:
+      "A preview build for a local roof-cleaning company: a photo-led hero, image-topped service cards, process, service area, and a working quote form.",
+    url: "https://litt-preview-sterling-maintenance.netlify.app/",
+    screenshot: "/showcase/hero-sterling-maintenance.jpg",
+  },
+  {
+    name: "Roof Cleaning 101",
+    trade: "Roof cleaning",
+    location: "Ferrysburg, Michigan",
+    label: "Preview build",
+    blurb:
+      "A preview build for a roof-cleaning company in business since 1980: a page for each service, a process section, service area, FAQ, and a quote form.",
+    url: "https://litt-preview-roof-cleaning-101.netlify.app/",
+    screenshot: "/showcase/hero-roof-cleaning-101.jpg",
+  },
+  {
+    name: "Frank’s Plumbing and Heating",
+    trade: "Plumbing & HVAC",
+    location: "Grand Haven, Michigan",
+    label: "Preview build",
+    blurb:
+      "A preview build for a plumbing and heating company working since 1946: services laid out properly, click-to-call for emergencies, and reviews up front.",
+    url: "https://litt-preview-franks-plumbing.netlify.app/",
+    screenshot: "/showcase/hero-franks-plumbing.jpg",
+  },
+  {
+    name: "Action Roofing & Sheet Metal",
+    trade: "Roofing & sheet-metal fabrication",
+    location: "Grand Haven, Michigan",
+    label: "Preview build",
+    blurb:
+      "A preview build that leads with the sheet-metal fabrication side of the business — roofing and sheet-metal services, a gallery section, and an estimate form.",
+    url: "https://litt-preview-action-roofing.netlify.app/",
+    screenshot: "/showcase/hero-action-roofing.jpg",
+  },
+  {
+    name: "AAA Roofing LLC",
+    trade: "Roofing",
+    location: "Spring Lake, Michigan",
+    label: "Preview build",
+    blurb:
+      "A preview build for a Spring Lake roofing company: services, the towns it serves, click-to-call, and a quote form — a simple, professional one-visit read.",
+    url: "https://litt-preview-aaa-roofing.netlify.app/",
+    screenshot: "/showcase/hero-aaa-roofing.jpg",
+  },
+];
+
+function ShowcaseCard({ build, lead = false }: { build: ShowcaseBuild; lead?: boolean }) {
   return (
-    <section className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 sm:py-20">
-      <div className="grid items-center gap-8 lg:grid-cols-[1.1fr_.9fr]">
-        <div>
-          <MpPill tone="purple">Done for you</MpPill>
-          <h2 className="mt-4 text-[clamp(2rem,5vw,3.5rem)] font-black leading-none">
-            Don’t want to build it yourself?
-          </h2>
-          <p className="mt-4 max-w-xl text-lg leading-relaxed text-zinc-300">
-            We’ll build your site for $400, live in 3 days. Tell us about your business — we design it, write
-            it, and publish it, and you approve the preview before it goes live.
-          </p>
+    <article
+      className={`hm-card-hover flex flex-col overflow-hidden rounded-3xl border border-white/10 bg-[var(--hm-surface)] ${
+        lead ? "lg:col-span-2" : ""
+      }`}
+    >
+      <div className={`relative w-full overflow-hidden ${lead ? "aspect-[16/7]" : "aspect-[16/9]"}`}>
+        <Image
+          src={build.screenshot}
+          alt={`${build.name} — live site hero`}
+          fill
+          sizes={lead ? "(max-width: 1024px) 100vw, 840px" : "(max-width: 1024px) 100vw, 420px"}
+          className="object-cover object-top"
+        />
+      </div>
+      <div className="flex flex-1 flex-col p-6">
+        <div className="flex items-center gap-2">
+          <MpPill tone={build.label === "Example build" ? "green" : "purple"}>
+            <Building2 size={13} /> {build.label}
+          </MpPill>
+          <span className="hm-mono text-[10px] uppercase tracking-widest text-zinc-500">{build.location}</span>
         </div>
-        <div className="rounded-3xl border border-[var(--hm-green)]/30 bg-[var(--hm-green)]/5 p-6 sm:p-8">
-          <p className="text-4xl font-black">
-            $400 <span className="text-base font-bold text-zinc-400">one-time</span>
-          </p>
-          <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-            Design, copy, build, and launch — one flat price, live in 3 days.
-          </p>
-          <a
-            href={DONE_FOR_YOU_CHECKOUT_URL}
-            onClick={() => track("done_for_you_cta_click", { source: "homepage_done_for_you" })}
-            className="hm-btn-primary mt-6 flex items-center justify-center gap-2 rounded-full bg-[var(--hm-green)] px-6 py-3.5 font-black text-black"
-          >
-            Book my build <ArrowRight size={18} />
-          </a>
-          <p className="mt-4 text-center text-xs text-zinc-500">
-            Prefer to build it yourself?{" "}
-            <Link href="/sign-up" className="font-bold text-[var(--hm-green)] underline-offset-2 hover:underline">
-              Start free
-            </Link>
-            .
-          </p>
-        </div>
+        <h3 className="mt-3 text-2xl font-black leading-tight">{build.name}</h3>
+        <p className="hm-mono mt-1 text-[11px] uppercase tracking-[0.18em] text-zinc-500">{build.trade}</p>
+        <p className="mt-3 flex-1 text-sm leading-relaxed text-zinc-400">{build.blurb}</p>
+        <a
+          href={build.url}
+          target="_blank"
+          rel="noreferrer"
+          className="hm-btn-ghost mt-5 inline-flex items-center gap-2 self-start rounded-full border border-white/20 px-5 py-3 font-bold"
+        >
+          Visit the live site <ArrowUpRight size={18} />
+        </a>
+      </div>
+    </article>
+  );
+}
+
+function ShowcaseSection() {
+  return (
+    <section id="showcase" className="mx-auto max-w-[1280px] scroll-mt-24 px-4 py-14 sm:px-6 sm:py-20">
+      <MpSectionHead
+        kicker="Project showcase"
+        title={
+          <>
+            Real projects. <span className="text-[var(--hm-green)]">Real possibilities.</span>
+          </>
+        }
+        copy="Only verified, currently-live builds appear here, and each one is labeled accurately — an example build or a preview build, never blurred. Every image is a real capture of the live site it links to."
+      />
+      <div className="mt-10 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+        {SHOWCASE_BUILDS.map((b, i) => (
+          <ShowcaseCard key={b.name} build={b} lead={i === 0} />
+        ))}
       </div>
     </section>
   );
 }
 
-/* ── 6. Pricing line ─────────────────────────────────────── */
+/* ── 6. LiTT CLI — coming soon until it qualifies ────────── */
 
-function PricingLineSection() {
+function CliSection() {
   return (
-    <section className="border-y border-white/10 bg-[#0a0a14]">
-      <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-4 py-10 sm:px-6">
-        <p className="text-xl font-bold sm:text-2xl">
-          Build and preview free. Publish to a live address from $9.99 a month.
-        </p>
+    <section className="border-y border-white/10 bg-[#0A0A0B]">
+      <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-6 px-4 py-14 sm:px-6 sm:py-16">
+        <div className="max-w-2xl">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="hm-mono text-[11px] font-bold uppercase tracking-[0.22em] text-[var(--hm-green)]">
+              LiTT CLI
+            </span>
+            <MpPill tone="purple">Coming soon</MpPill>
+          </div>
+          <h2 className="mt-3 text-[clamp(1.85rem,5vw,3rem)] font-bold leading-[0.98] tracking-tight">
+            Take LiTT with you.
+          </h2>
+          <p className="mt-3 text-base leading-relaxed text-[#B9B9C0]">
+            AI-powered development in your terminal. Work local, stay in flow. The CLI is in qualification
+            now — it ships when it passes, and until then this section makes no feature claims.
+          </p>
+        </div>
         <Link
-          href="/pricing"
-          className="hm-btn-ghost flex items-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
+          href="/cli"
+          className="hm-btn-ghost inline-flex items-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
         >
-          See pricing <ArrowRight size={18} />
+          Read the CLI docs <ArrowRight size={18} />
         </Link>
       </div>
     </section>
   );
 }
 
-/* ── 7. FAQ + final CTA ──────────────────────────────────── */
+/* ── 7. Pricing — two blocks, never mixed ────────────────── */
+
+const PLATFORM_PLANS = [
+  { name: "Starter", price: "Free", suffix: "$0 forever" },
+  { name: "Creator Lite", price: "$9.99", suffix: "/month" },
+  { name: "Creator", price: "$19.99", suffix: "/month" },
+  { name: "Pro Builder", price: "$39.99", suffix: "/month" },
+];
+
+function PricingSection() {
+  return (
+    <section className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 sm:py-20">
+      <div>
+        <MpSectionHead
+          kicker="Platform plans — for builders"
+          title="Build and preview free. Publish from $9.99 a month."
+          copy="Credits pay for billable AI actions — chat, builds, media, and runtime. A build that fails costs 0 credits. Every plan includes a live preview link; Creator Lite and up publish your site to a real address on litlabs.net. Custom domains are coming soon."
+        />
+        <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {PLATFORM_PLANS.map((p) => (
+            <div key={p.name} className="rounded-3xl border border-white/10 bg-[var(--hm-surface)] p-6">
+              <p className="hm-mono text-[11px] font-bold uppercase tracking-[0.22em] text-zinc-400">{p.name}</p>
+              <p className="mt-3 text-3xl font-black">
+                {p.price} <span className="text-sm font-bold text-zinc-400">{p.suffix}</span>
+              </p>
+            </div>
+          ))}
+        </div>
+        <Link
+          href="/pricing"
+          className="hm-btn-ghost mt-6 inline-flex items-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
+        >
+          See full platform pricing <ArrowRight size={18} />
+        </Link>
+      </div>
+
+      <div className="mt-16 border-t border-white/10 pt-12">
+        <MpSectionHead
+          kicker="Business Services — for businesses"
+          title="Or have it built for you."
+          copy="Separate from the platform plans: these are our team building your site, at flat prices — $50 Starter, $150 Website ($75 to start, $75 at launch), $20/mo optional Care, $400 Done-For-You. No mandatory subscriptions, no hidden fees."
+        />
+        <Link
+          href="/pricing#business-services"
+          className="hm-btn-ghost mt-6 inline-flex items-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
+        >
+          See Business Services pricing <ArrowRight size={18} />
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+/* ── 8. FAQ + final CTA ──────────────────────────────────── */
 
 const HOME_FAQS = [
   {
     q: "What does a failed build cost?",
-    a: "0 LiTTBits. A build that fails is never charged — and you can retry without starting over.",
+    a: "0 credits. A build that fails is never charged — and you can retry without starting over.",
   },
   {
     q: "Can I export my site?",
@@ -423,55 +684,63 @@ const HOME_FAQS = [
 function FaqAndCtaSection() {
   const [faq, setFaq] = useState(0);
   return (
-    <section className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 sm:py-20">
-      <MpSectionHead
-        kicker="Questions"
-        title="Before you start"
-        align="center"
-      />
-      <div className="mx-auto mt-10 max-w-3xl">
-        <div className="space-y-2">
-          {HOME_FAQS.map((f, i) => (
-            <button
-              key={f.q}
-              onClick={() => setFaq(i)}
-              aria-expanded={faq === i}
-              className={`w-full rounded-xl border px-4 py-3 text-left text-sm font-semibold transition ${
-                faq === i
-                  ? "border-[var(--hm-green)]/50 bg-[var(--hm-green)]/10"
-                  : "border-white/10 bg-black/20 hover:border-white/25"
-              }`}
-            >
-              <span className="flex justify-between gap-3">
-                {f.q}
-                <ChevronDown size={16} className={faq === i ? "rotate-180" : ""} />
-              </span>
-            </button>
-          ))}
+    <section className="border-t border-white/10 bg-[#0A0A0B]">
+      <div className="mx-auto max-w-[1280px] px-4 py-14 sm:px-6 sm:py-20">
+        <MpSectionHead
+          kicker="Questions"
+          title="Before you start"
+          align="center"
+        />
+        <div className="mx-auto mt-10 max-w-3xl">
+          <div className="space-y-2">
+            {HOME_FAQS.map((f, i) => (
+              <button
+                key={f.q}
+                onClick={() => setFaq(i)}
+                aria-expanded={faq === i}
+                className={`w-full rounded-xl border px-4 py-3 text-left text-sm font-semibold transition ${
+                  faq === i
+                    ? "border-[var(--hm-green)]/50 bg-[var(--hm-green)]/10"
+                    : "border-white/10 bg-black/20 hover:border-white/25"
+                }`}
+              >
+                <span className="flex justify-between gap-3">
+                  {f.q}
+                  <ChevronDown size={16} className={faq === i ? "rotate-180" : ""} />
+                </span>
+              </button>
+            ))}
+          </div>
+          <p className="mt-4 rounded-xl bg-black/30 p-4 text-sm leading-relaxed text-zinc-300">{HOME_FAQS[faq].a}</p>
         </div>
-        <p className="mt-4 rounded-xl bg-black/30 p-4 text-sm leading-relaxed text-zinc-300">{HOME_FAQS[faq].a}</p>
-      </div>
 
-      <div className="hm-noise relative mt-14 overflow-hidden rounded-[2rem] border border-[var(--hm-green)]/30 bg-[#07130f] px-5 py-12 text-center sm:px-8 sm:py-16">
-        <MpPill>Ready when you are</MpPill>
-        <h2 className="mx-auto mt-5 max-w-3xl text-[clamp(2.1rem,6vw,4rem)] font-black leading-[0.95]">
-          Your next project starts with one sentence.
-        </h2>
-        <p className="mx-auto mt-4 max-w-xl text-zinc-300">
-          Describe it. Preview it. Shape it by talking. Launch it to a real address.
-        </p>
-        <div className="mt-7 flex flex-wrap justify-center gap-3">
-          <Link
-            href="/sign-up"
-            onClick={() => track("hero_cta_click", { source: "homepage_final_cta" })}
-            className="hm-btn-primary rounded-full bg-[var(--hm-green)] px-7 py-3.5 font-black text-black"
-          >
-            Start free
-          </Link>
+        <div className="hm-noise relative mt-14 overflow-hidden rounded-[2rem] border border-[var(--hm-green)]/30 bg-[#0c0f06] px-5 py-12 text-center sm:px-8 sm:py-16">
+          <MpPill>Ready when you are</MpPill>
+          <h2 className="mx-auto mt-5 max-w-3xl text-[clamp(2.1rem,6vw,4rem)] font-black leading-[0.95]">
+            Your next project starts with one sentence.
+          </h2>
+          <p className="mx-auto mt-4 max-w-xl text-zinc-300">
+            Describe it. Preview it. Shape it by talking. Launch it to a real address.
+          </p>
+          <div className="mt-7 flex flex-wrap justify-center gap-3">
+            <Link
+              href="/sign-up"
+              onClick={() => track("hero_cta_click", { source: "homepage_final_cta" })}
+              className="hm-btn-primary rounded-full bg-[var(--hm-green)] px-7 py-3.5 font-black text-black"
+            >
+              Start Building
+            </Link>
+            <a
+              href="#business-services"
+              className="hm-btn-ghost rounded-full border border-white/20 px-7 py-3.5 font-bold"
+            >
+              Get a Website Built for You
+            </a>
+          </div>
+          <p className="hm-mono mt-5 text-[10px] uppercase tracking-[0.2em] text-zinc-500">
+            No credit card required • Starter is free
+          </p>
         </div>
-        <p className="hm-mono mt-5 text-[10px] uppercase tracking-[0.2em] text-zinc-500">
-          No credit card required • Starter is free
-        </p>
       </div>
     </section>
   );
@@ -481,11 +750,12 @@ function LandingPage() {
   return (
     <main id="main-content" className="litt-home-mockup min-h-dvh overflow-x-clip text-white">
       <HeroSection />
-      <ProofBandSection />
-      <HowItWorksSection />
-      <WhatYouGetSection />
-      <DoneForYouSection />
-      <PricingLineSection />
+      <PlatformPreviewSection />
+      <BusinessServicesSection />
+      <CapabilitiesSection />
+      <ShowcaseSection />
+      <CliSection />
+      <PricingSection />
       <FaqAndCtaSection />
     </main>
   );

@@ -25,8 +25,9 @@ export default function AboutPage() {
               LiTT turns a plain-language idea into a <span className="text-transparent bg-clip-text bg-linear-to-r from-accent to-[#8fd14f]">live website.</span>
             </h1>
             <p className="mt-8 text-xl leading-relaxed text-[#37463a]">
-              LiTTree LabStudios is the home of <strong>LiTT</strong>, the AI Project Operator —
-              an AI software-building workspace designed to turn ideas into real, ownable projects.
+              LiTT builds websites for small businesses — and gives you the tools to build your
+              own. Describe what you want, and it is ready to publish. Build it yourself in
+              LiTT Studio, or have our team build it for you.
             </p>
           </div>
         </div>
@@ -41,25 +42,27 @@ export default function AboutPage() {
                 <h2 className="text-3xl font-black tracking-tight mb-4">What is LiTTree LabStudios?</h2>
                 <p className="text-[#37463a] leading-relaxed">
                   LiTTree LabStudios builds LiTT, the AI Project Operator. Unlike simple chat interfaces that forget context or provide generic answers, 
-                  LiTT is built for <strong>work</strong>. It preserves project memory, understands architectural constraints, 
-                  and operates inside a real development environment.
+                  LiTT is built for <strong>work</strong>. It keeps your project’s memory, works inside a real workspace, and checks its own work before calling anything done.
                 </p>
               </div>
               
               <div>
-                <h2 className="text-3xl font-black tracking-tight mb-4">Who is behind it?</h2>
+                \1
+                <div className="mb-5 flex h-44 w-44 items-center justify-center rounded-2xl border-2 border-dashed border-[#cfdec4] bg-[#f2f7ea] p-4 text-center text-xs font-bold text-[#63745f]">
+                  Photo of Larry Bol — founder photo coming soon
+                </div>
                 <p className="text-[#37463a] leading-relaxed">
-                  LiTTree LabStudios is founded and run by <strong>Larry Bol</strong>, Founder @ LiTTree LabStudios.
-                  He builds LiTT hands-on — the product, the platform, and example sites like the
-                  Grand Haven Roofing build featured in the Showcase.
+                  LiTTree LabStudios is founded and run by <strong>Larry Bol</strong> — Founder,
+                  LiTTree LabStudios — in Spring Lake, Michigan. He builds LiTT hands-on — the
+                  product, the platform, and example sites like the Grand Haven Roofing build
+                  featured in the Showcase.
                 </p>
               </div>
 
               <div>
                 <h2 className="text-3xl font-black tracking-tight mb-4">Who is LiTT?</h2>
                 <p className="text-[#37463a] leading-relaxed">
-                  <strong>LiTT</strong> is the AI Project Operator at the center of the platform. LiTT handles the heavy lifting: 
-                  writing code, managing project files, running terminal commands, and planning complex missions.
+                  <strong>LiTT</strong> is the AI Project Operator at the center of the platform. LiTT handles the heavy lifting: writing the words and the code, managing project files, and planning the work step by step.
                 </p>
               </div>
 
@@ -106,8 +109,8 @@ export default function AboutPage() {
                 </div>
                 <div className="rounded-xl border border-[#cfdec4] bg-white p-5 shadow-[0_12px_30px_rgba(14,60,26,0.07)]">
                   <Zap className="text-[#177a36] mb-3" size={20} />
-                  <div className="text-xs font-black uppercase tracking-wider mb-1">Missions</div>
-                  <div className="text-[10px] text-[#63745f]">Structured execution plans with clear outcomes.</div>
+                  <div className="text-xs font-black uppercase tracking-wider mb-1">Step by step</div>
+                  <div className="text-[10px] text-[#63745f]">Big jobs broken into clear steps, with the work shown as it happens.</div>
                 </div>
               </div>
             </div>
@@ -115,32 +118,22 @@ export default function AboutPage() {
         </div>
       </section>
 
-      {/* ── Beta Section ── */}
+      {/* ── Two ways to get a website ── */}
       <section className="py-24 bg-[#f2f7ea]">
         <div className="mx-auto max-w-screen-xl px-5 lg:px-10 text-center">
-          <h2 className="text-3xl font-black mb-6">Current Beta Status</h2>
-          <p className="max-w-2xl mx-auto text-[#63745f] mb-12">
-            LiTTree is evolving rapidly. While core building and media tools are ready for use, 
-            features like file checkpoints and publishing are currently in beta. Publishing puts your 
-            project live at its own litlabs.net address when you approve it — nothing ships without you saying so.
+          <h2 className="text-3xl font-black mb-6">Build it yourself, or have it built for you</h2>
+          <p className="max-w-2xl mx-auto text-[#63745f] mb-10">
+            LiTT Studio is free to start. Or skip the tools entirely — our Business Services
+            team builds your site for a flat price, and you approve a live preview before the
+            final payment is due.
           </p>
-          <div className="inline-flex flex-wrap justify-center gap-3">
-            {[
-              { label: "Core Chat", status: "Live" },
-              { label: "Project Memory", status: "Live" },
-              { label: "Terminal Access", status: "Live" },
-              { label: "Visual Canvas", status: "Live" },
-              { label: "Image Forge", status: "Live" },
-              { label: "Audio & Music", status: "Parked" },
-              { label: "File Checkpoints", status: "Beta" },
-              { label: "Publishing", status: "Beta" },
-            ].map(feature => (
-              <span key={feature.label} className="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-[#cfdec4] bg-white text-xs font-bold text-[#37463a] shadow-[0_8px_22px_rgba(14,60,26,0.06)]">
-                <span className={`h-1.5 w-1.5 rounded-full ${feature.status === "Live" ? "bg-[#8fd14f]" : "bg-[#e8a317]"}`} />
-                {feature.label}
-                <span className="text-[10px] font-black uppercase tracking-wider text-[#63745f]">{feature.status}</span>
-              </span>
-            ))}
+          <div className="flex flex-wrap justify-center gap-4">
+            <Link href="/sign-up" className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-3 text-sm font-black text-on-accent shadow-accent-glow transition hover:scale-[1.02]">
+              Start Building <ArrowRight size={14} />
+            </Link>
+            <Link href="/#business-services" className="inline-flex items-center gap-2 rounded-xl border border-[#cfdec4] bg-white px-5 py-3 text-sm font-black text-[#0e1510] transition hover:scale-[1.02]">
+              Get a Website Built for You
+            </Link>
           </div>
         </div>
       </section>
