@@ -30,7 +30,9 @@
  *   OPENAI_MODEL       — optional OpenAI model override (default: gpt-4o)
  */
 
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GoogleGenerativeAI, type Part } from "@google/generative-ai";
+import { geminiGenerationConfig, toGeminiContent } from "./litt-intelligence/llm-tool-calling";
+import { getEligibleModels } from "./litt-intelligence/model-registry";
 import { SITE_URL } from "@/lib/siteConfig";
 import { logLLMCall, type LLMCallMetadata } from "@/lib/evals/braintrust";
 import { recordLLMCall } from "@/lib/metrics";
@@ -122,6 +124,8 @@ export interface LLMOptions {
   /** Hint to prefer free tier even if a paid key is available. */
   preferFree?: boolean;
   maxTokens?: number;
+  /** Already-uploaded image URLs for the text-only vision stream. */
+  images?: string[];
   temperature?: number;
   /** Stop sequences (Gemini + OpenAI-style both support). */
   stop?: string[];
@@ -1182,9 +1186,23 @@ export async function streamText(
     billableIdempotencyKey: string | null;
   };
 }> {
-  const task = options.task ?? "chat";
+  const hasImages = (options.images?.length ?? 0) > 0;
+  if (hasImages && (options.category === "local" || options.category === "byok" ||
+    /^(1|true)$/i.test(process.env.LITT_LOCAL_ONLY ?? ""))) {
+    throw new Error("Vision is not available on the selected connection. The attachment was not sent elsewhere.");
+  }
+  if (hasImages && !visionParts(options.images!).length) {
+    throw new Error("There were no usable image attachments.");
+  }
+  const task = hasImages ? "vision" : options.task ?? "chat";
+  // Image input may only reach the existing vision chain and its known
+  // model choices, never an arbitrary paid or text-only model override.
+  const providerOptions = hasImages ? { ...options, modelOverride: undefined } : options;
   const timeoutMs = options.timeoutMs ?? 60_000;
-  const chain = defaultChain(task, options);
+  const chain = hasImages
+    ? defaultChain("vision", { ...options, provider: undefined, category: "vision", allowLittPaidProviders: false })
+      .filter((provider) => provider === "gemini" || provider === "openrouter-vision")
+    : defaultChain(task, options);
   const failover: LLMProvider[] = [];
   const emptyProviders: LLMProvider[] = [];
   const t0 = Date.now();
@@ -1231,7 +1249,7 @@ export async function streamText(
       let result: { provider: LLMProvider; model: string; latencyMs: number; failover: LLMProvider[]; finishReason?: string };
       if (provider === "gemini") {
         result = await streamViaGemini(
-          { prompt, systemPrompt, task, opts: options },
+          { prompt, systemPrompt, task, opts: providerOptions },
           wrappedOnChunk,
           t0,
           failover,
@@ -1266,7 +1284,7 @@ export async function streamText(
       } else {
         result = await streamViaOpenRouter(
           provider,
-          { prompt, systemPrompt, task, opts: options },
+          { prompt, systemPrompt, task, opts: providerOptions },
           wrappedOnChunk,
           t0,
           failover,
@@ -1409,7 +1427,13 @@ async function streamViaGemini(
 }> {
   const requestedModel =
     p.opts.modelOverride?.["gemini"] ?? DEFAULT_MODELS["gemini"];
-  const candidates = geminiStreamCandidates(requestedModel);
+  const visionModels = p.opts.images?.length
+    ? getEligibleModels({ vision: true, text: true }).filter((model) => model.provider === "gemini")
+      .map((model) => model.providerModelId)
+    : null;
+  const candidates = visionModels
+    ? [...new Set([requestedModel, ...visionModels])].filter((model) => visionModels.includes(model))
+    : geminiStreamCandidates(requestedModel);
   let lastErr: unknown = null;
   for (const modelName of candidates) {
     // A stepdown is only clean before any text reached the caller:
@@ -1444,6 +1468,21 @@ async function streamViaGemini(
     : new ProviderError("gemini", null, "Gemini streaming failed");
 }
 
+type VisionInputPart = { fileData: { mimeType: string; fileUri: string } } |
+  { inlineData: { mimeType: string; data: string } };
+
+function visionParts(images: string[]): VisionInputPart[] {
+  const parts: VisionInputPart[] = [];
+  for (const part of toGeminiContent({
+    role: "user", content: "",
+    images: images.filter((url) => /^(https?:\/\/|data:image\/)/i.test(url)),
+  }).parts) {
+    if (part.fileData) parts.push({ fileData: part.fileData });
+    if (part.inlineData) parts.push({ inlineData: part.inlineData });
+  }
+  return parts;
+}
+
 async function streamViaGeminiModel(
   p: GenerateParams,
   onChunk: (text: string) => void,
@@ -1464,9 +1503,11 @@ async function streamViaGeminiModel(
   const fullPrompt = p.systemPrompt
     ? `${p.systemPrompt}\n\n${p.prompt}`
     : p.prompt;
-  const result = await model.generateContentStream(fullPrompt, {
-    signal: p.opts.signal,
-  });
+  const input = p.opts.images?.length ? {
+    contents: [{ role: "user", parts: [{ text: fullPrompt }, ...visionParts(p.opts.images)] as Part[] }],
+    generationConfig: geminiGenerationConfig({ maxTokens: p.opts.maxTokens ?? 2_048, temperature: p.opts.temperature }),
+  } : fullPrompt;
+  const result = await model.generateContentStream(input, { signal: p.opts.signal });
   let finishReason: string | undefined;
   for await (const chunk of result.stream) {
     if (p.opts.signal?.aborted) {
@@ -1529,7 +1570,13 @@ async function streamViaOpenRouter(
     stream: true,
     messages: [
       ...(p.systemPrompt ? [{ role: "system", content: p.systemPrompt }] : []),
-      { role: "user", content: p.prompt },
+      { role: "user", content: p.opts.images?.length ? [
+        { type: "text", text: p.prompt },
+        ...visionParts(p.opts.images).map((part) => ({ type: "image_url", image_url: {
+          url: "fileData" in part ? part.fileData.fileUri
+            : `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`,
+        } })),
+      ] : p.prompt },
     ],
   };
   if (p.opts.maxTokens) body.max_tokens = p.opts.maxTokens;

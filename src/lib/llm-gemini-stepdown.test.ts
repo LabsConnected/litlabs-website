@@ -95,6 +95,35 @@ function streamOf(chunks: string[]) {
   };
 }
 
+describe("streamText — tool-less vision", () => {
+  it("sends actual image parts on the existing Gemini stream without workspace tools", async () => {
+    geminiStreamMock.mockResolvedValue(streamOf(["A red cup."]));
+    const chunks: string[] = [];
+    const { streamText } = await import("./llm");
+    const output = await streamText("Describe the photo.", (chunk) => chunks.push(chunk), {
+      task: "vision", images: ["https://example.com/photo.png"], maxTokens: 2048,
+    });
+    expect(output.provider).toBe("gemini");
+    expect(chunks).toEqual(["A red cup."]);
+    expect(geminiStreamMock.mock.calls[0][1]).toMatchObject({
+      contents: [{ role: "user", parts: [
+        { text: "Describe the photo." },
+        { fileData: { mimeType: "image/png", fileUri: "https://example.com/photo.png" } },
+      ] }],
+      generationConfig: { maxOutputTokens: 2048, thinkingConfig: { thinkingBudget: 512 } },
+    });
+    expect(geminiStreamMock.mock.calls[0][1]).not.toHaveProperty("tools");
+  });
+
+  it("does not send images to cloud when the local connection was selected", async () => {
+    const { streamText } = await import("./llm");
+    await expect(streamText("Describe it", () => {}, {
+      category: "local", images: ["https://example.com/photo.png"],
+    })).rejects.toThrow("attachment was not sent elsewhere");
+    expect(geminiStreamMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("streamText — Gemini 429 stepdown to flash-lite (D3)", () => {
   it("steps down within the same call on a pre-output 429", async () => {
     geminiStreamMock.mockImplementation((model: string) => {
