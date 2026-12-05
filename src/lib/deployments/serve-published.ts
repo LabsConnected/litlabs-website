@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { readPublishedFile } from "./deployment-store";
+import { wirePublishedForms } from "./form-wiring";
 import { deploymentPublicPath, isBinaryContentType } from "./user-deployment";
 
 /**
@@ -90,23 +91,17 @@ export async function publishedFileResponse(opts: {
   if (binary) {
     content = new Uint8Array(Buffer.from(file.content, "base64"));
   }
-  // LiTT form wiring: static exports render forms with an empty
-  // `deploymentId` hidden input (the id doesn't exist until the deploy
-  // is created). At serve time the id is known, so fill it in for any
-  // page that carries a LiTT form — the form backend resolves the site
+  // LiTT form wiring: at serve time the deployment id is known, so
+  // wirePublishedForms connects every form that has no working
+  // delivery target on this host to the platform form backend
+  // (/api/forms/submit) — filling an empty `deploymentId` hidden input
+  // on platform forms, and normalizing free-hand forms that lack the
+  // platform convention entirely. The form backend resolves the site
   // owner from this id. Without this, a published form can never
   // submit. The id is the resolved snapshot's own id (validated by the
   // calling route), so it is safe to interpolate.
-  if (
-    file.contentType.includes("text/html") &&
-    typeof content === "string" &&
-    content.includes('data-litt-form="1"') &&
-    content.includes('name="deploymentId" value=""')
-  ) {
-    content = content.replaceAll(
-      'name="deploymentId" value=""',
-      `name="deploymentId" value="${deploymentId}"`,
-    );
+  if (file.contentType.includes("text/html") && typeof content === "string") {
+    content = wirePublishedForms(content, deploymentId);
   }
 
   // Deployed markup references assets RELATIVELY (assets/images/x) so
