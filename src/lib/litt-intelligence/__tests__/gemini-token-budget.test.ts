@@ -1,0 +1,266 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+
+/**
+ * Gemini thinking/output budget partition + MAX_TOKENS recovery tests.
+ *
+ * Incident (staging, 2026-12-05, build a67ef233): a photo-only turn ran
+ * the V2 agent loop; the pre-approval Gemini attempt succeeded with a
+ * valid assets_save tool call. After the owner approved, the loop's
+ * RESUME step called Gemini again and the attempt failed with
+ * "empty completion (finishReason=MAX_TOKENS)" (~10.5s), the router's
+ * in-place bad_response retry repeated the identical configuration and
+ * failed identically (~3.2s), the model cooled down, and with Gemini
+ * the only vision route the run surfaced "all currently available AI
+ * routes were unavailable or reached their limits."
+ *
+ * Root cause: Gemini 2.5 models think with a dynamic budget billed
+ * against maxOutputTokens, and attemptGemini set NO thinkingConfig —
+ * the resume step's thinking spent the entire 4096-token output budget
+ * and returned zero visible parts.
+ *
+ * Contract under test:
+ *   - every Gemini attempt's generationConfig partitions the budget:
+ *     thinkingBudget is capped (1024 at the agent loop's 4096) so
+ *     visible output always has room
+ *   - an empty MAX_TOKENS completion is retried ONCE inside the
+ *     adapter with a doubled output budget (thinking cap held, so the
+ *     escalation lands entirely on visible output) and can recover
+ *   - a persistently empty MAX_TOKENS completion still maps to
+ *     bad_response and fails over — no unbounded internal retry
+ */
+
+// Mock braintrust logging
+vi.mock("@/lib/evals/braintrust", () => ({
+  logLLMCall: vi.fn(),
+}));
+
+// Mock siteConfig
+vi.mock("@/lib/siteConfig", () => ({
+  SITE_URL: "https://test.example.com",
+}));
+
+// Mock fetch to simulate provider responses (Gemini REST path)
+const mockFetch = vi.fn();
+vi.stubGlobal("fetch", mockFetch);
+
+import {
+  callLLMWithTools,
+  AllRoutesFailedError,
+  geminiGenerationConfig,
+  _setGeminiModelFactory,
+  type GeminiModelLike,
+} from "../llm-tool-calling";
+import { _resetProviderHealthForTests } from "../provider-registry";
+
+// ─── Test helpers ──────────────────────────────────────────────
+
+const TEST_TOOL = {
+  id: "test.tool",
+  description: "A test tool",
+  inputSchema: { type: "object", properties: {}, required: [] },
+};
+
+const PROVIDER_ENVS = [
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "OPENROUTER_API_KEY",
+  "GROQ_API_KEY",
+  "MISTRAL_API_KEY",
+  "CLOUDFLARE_ACCOUNT_ID",
+  "CLOUDFLARE_AI_API_TOKEN",
+  "OLLAMA_BASE_URL",
+  "OLLAMA_HOST",
+  "OLLAMA_HOST_PC",
+  "LITT_OLLAMA_URL",
+  "OLLAMA_MODEL",
+  "RAILWAY_ENVIRONMENT",
+  "RAILWAY_PROJECT_ID",
+  "VERCEL",
+];
+
+function clearProviderEnvs() {
+  for (const key of PROVIDER_ENVS) vi.stubEnv(key, "");
+  vi.stubEnv("LITT_DISABLE_OLLAMA", "1");
+}
+
+function geminiResponse(body: unknown) {
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    json: async () => body,
+    text: async () => "",
+  };
+}
+
+/** The incident shape: thinking spent the whole budget — MAX_TOKENS, no parts. */
+function maxTokensEmptyResponse() {
+  return geminiResponse({
+    candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [] } }],
+  });
+}
+
+function toolCallResponse() {
+  return geminiResponse({
+    candidates: [
+      {
+        finishReason: "STOP",
+        content: {
+          parts: [
+            { functionCall: { name: "test_tool", args: { name: "cyberpunk-bg" } } },
+          ],
+        },
+      },
+    ],
+  });
+}
+
+function geminiFetchCalls(): Array<{ url: string; body: Record<string, never> }> {
+  return mockFetch.mock.calls
+    .filter(([url]) => String(url).includes("generativelanguage.googleapis.com"))
+    .map(([url, init]) => ({
+      url: String(url),
+      body: JSON.parse((init as { body: string }).body) as Record<string, never>,
+    }));
+}
+
+// ─── Tests ─────────────────────────────────────────────────────
+
+describe("geminiGenerationConfig — thinking/output partition", () => {
+  it("partitions the agent loop's 4096 budget: thinking capped at 1024, visible output keeps 3072", () => {
+    expect(geminiGenerationConfig({ temperature: 0.15, maxTokens: 4096 })).toEqual({
+      temperature: 0.15,
+      maxOutputTokens: 4096,
+      thinkingConfig: { thinkingBudget: 1024 },
+    });
+  });
+
+  it("defaults match the previous attempt defaults (0.15 / 4096) plus the partition", () => {
+    expect(geminiGenerationConfig({})).toEqual({
+      temperature: 0.15,
+      maxOutputTokens: 4096,
+      thinkingConfig: { thinkingBudget: 1024 },
+    });
+  });
+
+  it("the thinking cap holds for larger budgets — escalation room goes to visible output", () => {
+    expect(geminiGenerationConfig({ maxTokens: 8192 }).thinkingConfig.thinkingBudget).toBe(1024);
+    expect(geminiGenerationConfig({ maxTokens: 16_384 }).thinkingConfig.thinkingBudget).toBe(1024);
+  });
+
+  it("the partition scales down proportionally for smaller budgets", () => {
+    expect(geminiGenerationConfig({ maxTokens: 2048 }).thinkingConfig.thinkingBudget).toBe(512);
+  });
+});
+
+describe("callLLMWithTools — Gemini token budget (incident regression)", () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    _resetProviderHealthForTests();
+    vi.unstubAllEnvs();
+    clearProviderEnvs();
+    _setGeminiModelFactory(null);
+  });
+
+  afterEach(() => {
+    _resetProviderHealthForTests();
+    vi.unstubAllEnvs();
+    _setGeminiModelFactory(null);
+  });
+
+  it("the SDK seam receives the partitioned generationConfig", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    let capturedConfig: Record<string, unknown> | undefined;
+    const model: GeminiModelLike = {
+      generateContent: async () => ({
+        response: { functionCalls: () => [], text: () => "ok" },
+      }),
+    };
+    _setGeminiModelFactory((config) => {
+      capturedConfig = config;
+      return model;
+    });
+
+    const result = await callLLMWithTools(
+      "You are LiTT.",
+      [{ role: "user", content: "Hello" }],
+      [TEST_TOOL],
+      { maxTokens: 4096 },
+    );
+
+    expect(result.text).toBe("ok");
+    expect(capturedConfig?.generationConfig).toEqual({
+      temperature: 0.15,
+      maxOutputTokens: 4096,
+      thinkingConfig: { thinkingBudget: 1024 },
+    });
+  });
+
+  it("an empty MAX_TOKENS completion retries once with a doubled output budget and recovers the tool call", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    // First send: the incident shape. Second send (escalated): the tool call.
+    mockFetch
+      .mockResolvedValueOnce(maxTokensEmptyResponse())
+      .mockResolvedValueOnce(toolCallResponse());
+
+    const result = await callLLMWithTools(
+      "You are LiTT.",
+      [{ role: "user", content: "Save this image." }],
+      [TEST_TOOL],
+      // The incident's exact call shape: agent-loop budget + vision routing.
+      { maxTokens: 4096, requireVision: true },
+    );
+
+    expect(result.provider).toBe("gemini");
+    expect(result.toolCalls).toHaveLength(1);
+    expect(result.toolCalls[0].toolId).toBe("test.tool");
+
+    const calls = geminiFetchCalls();
+    expect(calls).toHaveLength(2);
+    // First attempt: partitioned 4096.
+    expect(calls[0].body.generationConfig).toEqual({
+      temperature: 0.15,
+      maxOutputTokens: 4096,
+      thinkingConfig: { thinkingBudget: 1024 },
+    });
+    // Escalated retry: output doubled, thinking cap HELD — the entire
+    // escalation is visible-output room, not more thinking.
+    expect(calls[1].body.generationConfig).toEqual({
+      temperature: 0.15,
+      maxOutputTokens: 8192,
+      thinkingConfig: { thinkingBudget: 1024 },
+    });
+  });
+
+  it("a persistently empty MAX_TOKENS completion still fails as bad_response — no unbounded internal retry", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    mockFetch.mockImplementation(async () => maxTokensEmptyResponse());
+
+    const promise = callLLMWithTools(
+      "You are LiTT.",
+      [{ role: "user", content: "Save this image." }],
+      [TEST_TOOL],
+      { maxTokens: 4096, requireVision: true },
+    );
+
+    try {
+      await promise;
+      expect.unreachable("should have thrown");
+    } catch (err) {
+      expect(err).toBeInstanceOf(AllRoutesFailedError);
+      const e = err as AllRoutesFailedError;
+      expect(e.failures.length).toBeGreaterThan(0);
+      expect(e.failures.every((f) => f.class === "bad_response")).toBe(true);
+      expect(e.failures[0].message).toContain("MAX_TOKENS");
+    }
+
+    // Every attempt body carried the partition — the failure is the
+    // model's, not a missing-budget configuration.
+    const calls = geminiFetchCalls();
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      const cfg = call.body.generationConfig as { thinkingConfig?: unknown };
+      expect(cfg.thinkingConfig).toEqual({ thinkingBudget: 1024 });
+    }
+  });
+});
