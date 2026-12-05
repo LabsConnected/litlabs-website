@@ -132,6 +132,18 @@ export async function ensureStarterTopUp(
   return { toppedUp: true };
 }
 
+/**
+ * The authoritative DISPLAY balance (FR-054): bucket totals come from the
+ * `get_user_balances` RPC, and this function is the single server read
+ * behind both display endpoints (`GET /api/wallet` — the feed every
+ * client surface renders, via WalletContext — and the balances block of
+ * `GET /api/billing/subscription`). The GATING authority is a different
+ * RPC, `reserve_bits` (src/lib/agent-billing.ts): it decides whether a
+ * run may proceed and settles charges. Display code must never read
+ * reserve_bits results, and gating must never read this display total —
+ * the two answer different questions and can legitimately differ
+ * mid-run. Client formatting lives in src/lib/wallet-display.ts.
+ */
 export async function getCreditBalances(clerkId: string): Promise<CreditBalances> {
   const admin = getSupabaseAdmin();
   if (!admin) throw new Error("Wallet service is not configured");

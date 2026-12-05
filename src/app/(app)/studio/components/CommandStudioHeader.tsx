@@ -4,6 +4,7 @@ import { HEALTH_LEVEL_COLOR, terminalHealthOf } from "@/lib/studio/terminal-heal
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useWallet } from "@/context/WalletContext";
+import { getWalletDisplay, type WalletDisplay } from "@/lib/wallet-display";
 import StudioProjectPicker from "./StudioProjectPicker";
 import StudioLayoutSwitch from "./StudioLayoutSwitch";
 import {
@@ -165,7 +166,10 @@ export default function CommandStudioHeader({
    */
   onReconnectWorkspaceAction?: () => void | Promise<void>;
 }) {
-  const { balance, isLoading: walletLoading } = useWallet();
+  // FR-054: one shared wallet formatter — the raw numeric balance alone
+  // never showed the billing-exempt "DEV ∞" and read a real balance of 0
+  // as a failed wallet in the status popover.
+  const walletDisplay = getWalletDisplay(useWallet());
   const selectedModel = useStudioModelStore((s) => s.selectedModel);
   const fallbackNotice = useStudioModelStore((s) => s.fallbackNotice);
   const providerHealth = useStudioModelStore((s) => s.providerHealth);
@@ -429,7 +433,7 @@ export default function CommandStudioHeader({
             modelLabel={selectedModel.label}
             modelHealth={modelHealth}
             fallbackNotice={fallbackNotice}
-            walletBalance={walletLoading ? null : balance}
+            walletDisplay={walletDisplay}
           />,
           document.body,
         )}
@@ -594,7 +598,7 @@ function WorkspaceStatusPopover({
   modelLabel,
   modelHealth,
   fallbackNotice,
-  walletBalance,
+  walletDisplay,
 }: {
   rect: DOMRect;
   onClose: () => void;
@@ -609,7 +613,7 @@ function WorkspaceStatusPopover({
   /** Undefined while provider health is unverified — renders "Checking". */
   modelHealth: ProviderHealth | undefined;
   fallbackNotice: string | null;
-  walletBalance: number | null;
+  walletDisplay: WalletDisplay;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -748,8 +752,19 @@ function WorkspaceStatusPopover({
         />
         <StatusRow
           label="Wallet"
-          value={walletBalance === null ? "—" : `${walletBalance.toLocaleString()} LBC`}
-          ok={walletBalance !== null && walletBalance > 0}
+          value={
+            walletDisplay.kind === "loading"
+              ? "—"
+              : walletDisplay.kind === "error"
+                ? "Unavailable"
+                : walletDisplay.exempt
+                  ? walletDisplay.text
+                  : `${walletDisplay.text} LBC`
+          }
+          ok={
+            walletDisplay.kind === "value" &&
+            (walletDisplay.exempt || walletDisplay.balance > 0)
+          }
           detail="AI credits balance"
         />
         <StatusRow

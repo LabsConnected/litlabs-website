@@ -617,6 +617,76 @@ describe("Webhook event processing — state mutations", () => {
     expect(subUpsert!.row.stripe_subscription_id).toBe("sub_portal_upgrade");
   });
 
+  it("customer.subscription.updated → portal cancellation writes cancel_at_period_end to the row the billing page reads (FR-019)", async () => {
+    // The exact event shape Stripe sends when a user cancels in the
+    // customer portal: status stays "active" until the period ends; only
+    // cancel_at_period_end flips. The subscriptions row written here is
+    // the row /api/billing/subscription returns to the Settings billing
+    // page, which renders "Cancels <date>" from this field.
+    const { sb, upserts } = buildTrackingSupabase();
+    vi.mocked(isAdminSupabaseConfigured).mockReturnValue(true);
+    vi.mocked(getAdminSupabase).mockReturnValue(sb as any);
+
+    mockConstructEvent.mockReturnValue(makeStripeEvent("customer.subscription.updated", {
+      object: {
+        id: "sub_test_456",
+        status: "active",
+        customer: "cus_test_456",
+        cancel_at_period_end: true,
+        metadata: { clerk_id: "user_456", plan_id: "creator_beta" },
+        items: { data: [{ current_period_start: 1700000000, current_period_end: 1702678400 }] },
+      },
+    }));
+
+    const { POST: webhookPOST } = await import("@/app/api/stripe/webhook/route");
+    const req = makeWebhookRequest("body", "sig");
+    const res = await webhookPOST(req);
+
+    expect(res.status).toBe(200);
+
+    const subUpsert = upserts.find((u) => u.table === "subscriptions");
+    expect(subUpsert).toBeDefined();
+    expect(subUpsert!.row.status).toBe("active");
+    expect(subUpsert!.row.cancel_at_period_end).toBe(true);
+    expect(subUpsert!.row.current_period_end).toBe(new Date(1702678400 * 1000).toISOString());
+  });
+
+  it("customer.subscription.updated → cancellation still lands when the subscription carries no clerk_id metadata (FR-019 fallback)", async () => {
+    // Subscriptions created before checkout stamped subscription_data
+    // metadata (or outside the app checkout) have no clerk_id in their
+    // metadata. Stripe webhook payloads carry `customer` as a plain
+    // string ID — never an expanded object — so owner resolution must
+    // fall back to the subscriptions row by that string customer ID.
+    // Before the fix this event was silently dropped and the billing
+    // page kept showing "Renews" after a real portal cancellation.
+    const { sb, upserts } = buildTrackingSupabase();
+    vi.mocked(isAdminSupabaseConfigured).mockReturnValue(true);
+    vi.mocked(getAdminSupabase).mockReturnValue(sb as any);
+
+    mockConstructEvent.mockReturnValue(makeStripeEvent("customer.subscription.updated", {
+      object: {
+        id: "sub_legacy_789",
+        status: "active",
+        customer: "cus_test_789",
+        cancel_at_period_end: true,
+        metadata: {},
+        items: { data: [{ current_period_start: 1700000000, current_period_end: 1702678400 }] },
+      },
+    }));
+
+    const { POST: webhookPOST } = await import("@/app/api/stripe/webhook/route");
+    const req = makeWebhookRequest("body", "sig");
+    const res = await webhookPOST(req);
+
+    expect(res.status).toBe(200);
+
+    const subUpsert = upserts.find((u) => u.table === "subscriptions");
+    expect(subUpsert).toBeDefined();
+    expect(subUpsert!.row.user_id).toBe("user_internal_123");
+    expect(subUpsert!.row.stripe_customer_id).toBe("cus_test_789");
+    expect(subUpsert!.row.cancel_at_period_end).toBe(true);
+  });
+
   it("invoice.paid → billed line price determines the grant plan and remaps the stored plan", async () => {
     // An upgrade can land on invoice.paid before customer.subscription.updated
     // is processed. The grant amount and stored plan must follow the billed
