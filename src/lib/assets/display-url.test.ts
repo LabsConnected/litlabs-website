@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   rescueR2DevUrl,
+  resolveChatImageSrc,
   resolveProjectAssetDisplayUrl,
   workspacePathForStoredUrl,
   workspaceRawFileUrl,
@@ -115,5 +116,44 @@ describe("resolveProjectAssetDisplayUrl", () => {
         "https://images.unsplash.com/photo-1",
       ),
     ).toBe("https://images.unsplash.com/photo-1");
+  });
+});
+
+describe("resolveChatImageSrc — chat renders what Media renders", () => {
+  it("rewrites a site-relative workspace path to the raw-file route for the active project", () => {
+    expect(resolveChatImageSrc("proj-1", "/assets/images/blue-mug.png")).toBe(
+      "/api/studio-projects/proj-1/files/raw?path=public%2Fassets%2Fimages%2Fblue-mug.png",
+    );
+    expect(resolveChatImageSrc("proj-1", "assets/images/blue-mug.png")).toBe(
+      "/api/studio-projects/proj-1/files/raw?path=assets%2Fimages%2Fblue-mug.png",
+    );
+  });
+
+  it("passes durable public URLs through unchanged", () => {
+    const url = "https://xyz.supabase.co/storage/v1/object/public/media/u/photo.png";
+    expect(resolveChatImageSrc("proj-1", url)).toBe(url);
+    expect(resolveChatImageSrc(null, url)).toBe(url);
+  });
+
+  it("applies the r2.dev rescue to absolute URLs", () => {
+    vi.stubEnv("R2_PUBLIC_URL", "https://media.litlabs.net");
+    expect(resolveChatImageSrc("proj-1", "https://bucket.acct.r2.dev/mug.png")).toBe(
+      "https://media.litlabs.net/mug.png",
+    );
+  });
+
+  it("leaves relative paths unchanged without an active project (no fabricated rewrite)", () => {
+    expect(resolveChatImageSrc(null, "assets/images/blue-mug.png")).toBe(
+      "assets/images/blue-mug.png",
+    );
+  });
+
+  it("passes data: and blob: sources through unchanged", () => {
+    expect(resolveChatImageSrc("proj-1", "data:image/png;base64,iVBORw0KGgo=")).toBe(
+      "data:image/png;base64,iVBORw0KGgo=",
+    );
+    expect(resolveChatImageSrc("proj-1", "blob:https://www.litlabs.net/6f2b1d3a")).toBe(
+      "blob:https://www.litlabs.net/6f2b1d3a",
+    );
   });
 });

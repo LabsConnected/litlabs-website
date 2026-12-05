@@ -191,6 +191,79 @@ describe("validateNoFabricatedContent", () => {
     expect(result.violations[0].matched.length).toBeLessThanOrEqual(140);
   });
 
+  it("detects placeholder contact details shipped on a generated site (Harbor City Cycles shape)", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<footer><p>123 Main St, Grand Haven, MI 49417</p><p>(616) 555-1234</p><p>info@example.com</p></footer>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(false);
+    const v = result.violations.find((x) => x.section === "Contact details");
+    expect(v).toBeDefined();
+    expect(v!.message).toContain("Contact details");
+    expect(v!.message).not.toMatch(/error|exception|stack|undefined/i);
+  });
+
+  it("detects an example-domain email on its own", () => {
+    const result = validateNoFabricatedContent({
+      files: [file("contact.html", `<a href="mailto:hello@example.org">Email us</a>`)],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.violations.some((v) => v.section === "Contact details")).toBe(true);
+  });
+
+  it("detects a 555 placeholder number but not the fictional-safe 0100–0199 block", () => {
+    const flagged = validateNoFabricatedContent({
+      files: [file("index.html", `<p>Call us at 616-555-1234 today.</p>`)],
+    });
+    expect(flagged.ok).toBe(false);
+    const safe = validateNoFabricatedContent({
+      files: [file("index.html", `<p>Call (231) 555-0134 for appointments.</p>`)],
+    });
+    expect(safe.ok).toBe(true);
+  });
+
+  it("detects lorem ipsum and placeholder filler text", () => {
+    const lorem = validateNoFabricatedContent({
+      files: [file("index.html", `<p>Lorem ipsum dolor sit amet, consectetur.</p>`)],
+    });
+    expect(lorem.ok).toBe(false);
+    expect(lorem.violations.some((v) => v.section === "Placeholder text")).toBe(true);
+    const filler = validateNoFabricatedContent({
+      files: [file("index.html", `<p>This is placeholder text for the about section.</p>`)],
+    });
+    expect(filler.ok).toBe(false);
+  });
+
+  it("does not flag example emails inside placeholder attributes (form hints, not contact details)", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<form><input type="email" name="email" placeholder="you@example.com"></form>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
+  it("does not flag a real address, phone, and email", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<footer><p>418 Washington Ave, Grand Haven, MI 49417</p><p>(616) 842-1070</p><p>ride@harborcitycycles.com</p></footer>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
   it("tolerates null/empty content without crashing", () => {
     const result = validateNoFabricatedContent({
       files: [
