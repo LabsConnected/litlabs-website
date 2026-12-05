@@ -40,6 +40,18 @@ export type ProjectStateInput = {
    * failure instead (stored-refusal fix, 2026-11-14).
    */
   sandboxAvailable?: boolean;
+  /**
+   * The project's served preview URL, when one exists (the same field
+   * ProjectCard renders its "Preview live" link from). Static
+   * previews are served straight from the workspace files and never
+   * start the dev runtime, so runtimeStatus alone can never turn
+   * "ready" for them — a project whose preview is visibly working in
+   * Studio read as "preview has not started yet" on /projects while
+   * its own card linked to the live preview (Remediation Batch A,
+   * 2026-12-05). When a preview URL exists, the preview HAS started;
+   * the derivation below says so.
+   */
+  previewUrl?: string | null;
 };
 
 export type ProjectStateDescription = {
@@ -138,7 +150,9 @@ export function describeProjectState(
     return { label: "Preparing", color: AMBER, detail: null, canRetry: false };
   }
 
-  if (ws === "ready" && rt === "ready") {
+  if (ws === "ready" && (rt === "ready" || project.previewUrl)) {
+    // A served preview URL is preview-started truth even when the
+    // dev runtime never started (static previews serve from files).
     return { label: "Preview ready", color: GREEN, detail: null, canRetry: false };
   }
 

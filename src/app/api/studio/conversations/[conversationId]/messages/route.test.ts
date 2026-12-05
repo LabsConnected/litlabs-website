@@ -3375,3 +3375,312 @@ describe("POST /api/studio/conversations/[conversationId]/messages — sources c
     expect(assistantInsert && "sources" in assistantInsert).toBe(false);
   });
 });
+
+// ── Photo-only sends (2026-12-04 live defect) ──
+//
+// The studio composer legally sends a photo with NO text: the client
+// POSTs message: "" plus images: [uploadedUrl]. The route used to
+// reject that with 400 "message is required" (staging logs 2026-12-04
+// 20:11:55 ET) and never read body.images at all, so the attachment
+// was lost even when text accompanied it. The client masked the 400
+// as a generic "Network issue", sending the diagnosis in circles.
+// These tests pin the repaired contract: images satisfy the message
+// requirement, are sanitized, and reach runLaunchFlow.
+
+describe("POST /api/studio/conversations/[conversationId]/messages — photo-only sends", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: "proj-123",
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-123",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: "proj-123",
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+  });
+
+  function mockSuccessfulLaunchFlow() {
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: true,
+      status: "preview_ready",
+      previewUrl: "https://preview.example.com",
+      productionUrl: null,
+      finalText: "I can see your photo.",
+      agentLoopResult: {
+        stepsUsed: 1,
+        toolCalls: [
+          { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+        ],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+      } as any,
+      cancelled: false,
+      totalDurationMs: 100,
+    } as any);
+  }
+
+  it("accepts a photo-only send (empty message + images) and forwards the images to the launch flow", async () => {
+    mockSuccessfulLaunchFlow();
+
+    const req = makeRequest({ message: "", images: ["https://example.com/photo.png"] });
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/event-stream");
+
+    const { events, raw } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(raw).toContain("data: [DONE]");
+
+    // The images the client attached reach the launch flow untouched —
+    // before the fix they were never read off the request body.
+    expect(runLaunchFlow).toHaveBeenCalledTimes(1);
+    const launchOptions = vi.mocked(runLaunchFlow).mock.calls[0][0];
+    expect(launchOptions.images).toEqual(["https://example.com/photo.png"]);
+  });
+
+  it("sanitizes the images array: blanks and non-strings are dropped before forwarding", async () => {
+    mockSuccessfulLaunchFlow();
+
+    const req = makeRequest({
+      message: "",
+      images: ["", "   ", 42, null, "  https://example.com/a.png  ", "https://example.com/b.png"],
+    });
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    const launchOptions = vi.mocked(runLaunchFlow).mock.calls[0][0];
+    expect(launchOptions.images).toEqual([
+      "https://example.com/a.png",
+      "https://example.com/b.png",
+    ]);
+  });
+
+  it("still rejects an empty message with no images at all", async () => {
+    const req = makeRequest({ message: "" });
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: "message is required" });
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+  });
+
+  it("still rejects an empty message whose images array is empty", async () => {
+    const req = makeRequest({ message: "", images: [] });
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toEqual({ error: "message is required" });
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+  });
+});
+
+// ── Image turns route to V2 (photo-vision defect, second layer) ──
+//
+// #1208 made photo-only sends legal and threaded the images into the
+// V2 sinks — but V2 itself is gated on execution intent. The kernel
+// classifies a photo-only (or plain photo-question) turn as
+// no-execution, so the turn fell to the V1 text lane, whose streamText
+// has no image channel at all: the photo was silently dropped and the
+// model answered the empty turn with a generic greeting (staging
+// 2026-12-04 22:39 ET — upload 200, send 200, message:sent logged
+// "v2: false"). These tests pin the repaired routing: any turn
+// carrying images takes the V2 launch-flow path, WITHOUT becoming an
+// execution turn (no mutation evidence is demanded for a photo
+// question), and fails honestly when no V2 path exists instead of
+// dropping the photo.
+
+describe("POST /api/studio/conversations/[conversationId]/messages — image turns route to V2", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: "proj-123",
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-123",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: "proj-123",
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+  });
+
+  // The live defect's kernel verdict: a photo turn is NOT an execution
+  // turn. The shared buildPrompt mock derives requiresExecution from
+  // the message text (an empty message reads as execution there), so
+  // pin the real classifier's answer explicitly.
+  function mockKernelNoExecution() {
+    vi.mocked(buildPrompt).mockReturnValueOnce({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: false, mode: "think" } } },
+    } as any);
+  }
+
+  function mockSuccessfulLaunchFlow() {
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: true,
+      status: "preview_ready",
+      previewUrl: "https://preview.example.com",
+      productionUrl: null,
+      finalText: "I can see your photo.",
+      agentLoopResult: {
+        stepsUsed: 1,
+        toolCalls: [
+          { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+        ],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+      } as any,
+      cancelled: false,
+      totalDurationMs: 100,
+    } as any);
+  }
+
+  it("routes a photo-only turn to the V2 launch flow even when the kernel requires no execution", async () => {
+    mockKernelNoExecution();
+    mockSuccessfulLaunchFlow();
+
+    const req = makeRequest({ message: "", images: ["https://example.com/photo.png"] });
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+    expect(res.status).toBe(200);
+
+    const { events } = await readSSE(res);
+    expect(events.filter((e) => e.type === "done")).toHaveLength(1);
+
+    // The V2 path ran with the images — the V1 text lane never ran.
+    expect(runLaunchFlow).toHaveBeenCalledTimes(1);
+    const launchOptions = vi.mocked(runLaunchFlow).mock.calls[0][0] as any;
+    expect(launchOptions.images).toEqual(["https://example.com/photo.png"]);
+    // Routing the photo must not turn the turn into an execution turn:
+    // no mutation/artifact completion evidence is demanded.
+    expect(launchOptions.requiresExecution).toBe(false);
+    expect(runAgentLoop).not.toHaveBeenCalled();
+    expect(streamText).not.toHaveBeenCalled();
+  });
+
+  it("routes a text + photo turn to V2 when the kernel requires no execution", async () => {
+    mockKernelNoExecution();
+    mockSuccessfulLaunchFlow();
+
+    const req = makeRequest({ message: "hello there", images: ["https://example.com/photo.png"] });
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    expect(runLaunchFlow).toHaveBeenCalledTimes(1);
+    const launchOptions = vi.mocked(runLaunchFlow).mock.calls[0][0] as any;
+    expect(launchOptions.images).toEqual(["https://example.com/photo.png"]);
+    expect(runAgentLoop).not.toHaveBeenCalled();
+    expect(streamText).not.toHaveBeenCalled();
+  });
+
+  it("fails honestly (409) instead of dropping the photo when no workspace execution path exists", async () => {
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: false,
+      workspaceId: null,
+      executionMode: "auto",
+    } as any);
+
+    const req = makeRequest({ message: "", images: ["https://example.com/photo.png"] });
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toMatchObject({
+      code: "TOOL_EXECUTION_UNAVAILABLE",
+    });
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(runAgentLoop).not.toHaveBeenCalled();
+    expect(streamText).not.toHaveBeenCalled();
+  });
+
+  it("leaves a text-only no-execution turn on the V1 path", async () => {
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: false,
+      executionMode: "auto",
+    } as any);
+    mockKernelNoExecution();
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+    vi.mocked(streamText).mockImplementation(async (_p: any, onChunk: any) => {
+      onChunk("Hello! Happy to help.");
+      return { provider: "groq", model: "m", latencyMs: 5, failover: [], finishReason: "stop" } as any;
+    });
+
+    const req = makeRequest({ message: "hello there" });
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+
+    expect(events.filter((e) => e.type === "done")).toHaveLength(1);
+    expect(runAgentLoop).toHaveBeenCalled();
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+  });
+});

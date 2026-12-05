@@ -93,6 +93,10 @@ const STALE_STREAMING_MESSAGE_MS = 2 * 60 * 1000;
 // misjudged, even across instances or after registry pruning.
 const STREAM_LIVENESS_MS = 30_000;
 
+// Per-message image attachment cap — mirrors the client's own
+// MAX_ATTACHMENTS limit (src/app/(app)/studio/lib/attachment-types).
+const MAX_MESSAGE_IMAGES = 10;
+
 // Anaphoric follow-ups ("build it", "do that again but lime") name no target.
 // With a project in context, steer the model to ask a short, targeted
 // clarification about what to do on the project instead of a generic chat reply.
@@ -214,7 +218,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   }
 
   const runtimeContext = parseRuntimeContextHint(body.runtimeContext);
-  const message = body.message;
+  // A non-string message normalizes to "" — an attachment-only send
+  // (photo with no text) is a legal client send, validated below
+  // against the parsed images instead of being rejected outright.
+  const message = typeof body.message === "string" ? body.message : "";
   const clientRequestId = body.clientRequestId;
   const expectedRevision = body.expectedRevision;
   const requestedAgentSlug = body.requestedAgentSlug;
@@ -249,7 +256,21 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   const selectedPreviewSelector = typeof previewSelection?.selector === "string" ? previewSelection.selector.slice(0, 240) : null;
   const selectedPreviewTag = typeof previewSelection?.tagName === "string" ? previewSelection.tagName.slice(0, 32) : null;
 
-  if (typeof message !== "string" || !message.trim()) {
+  // Image attachments on this send (uploaded URLs from the client's
+  // attachment flow). The composer legally sends a photo with NO text,
+  // so images are part of the message contract: they satisfy the
+  // message requirement below and ride into the agent loop (see
+  // buildV2Config's userImages). Keep only usable URL strings, capped
+  // at the client's own attachment limit.
+  const images: string[] = Array.isArray(body.images)
+    ? body.images
+        .filter((value): value is string => typeof value === "string")
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0)
+        .slice(0, MAX_MESSAGE_IMAGES)
+    : [];
+
+  if (!message.trim() && images.length === 0) {
     return NextResponse.json({ error: "message is required" }, { status: 400 });
   }
   if (typeof clientRequestId !== "string" || !clientRequestId.trim()) {
@@ -862,6 +883,19 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     && canonicalCtx.executionMode === "auto";
   const executionRequired =
     !!built.kernelResult.decision.routing.requiresExecution || detcodegenPinned;
+  // Image-carrying turn (photo-only sends included): the V1 text lane
+  // (@/lib/llm streamText) has no image channel at all, so a turn routed
+  // there silently loses its attachments and the model answers an empty
+  // prompt as a conversation opener (staging 2026-12-04 22:39 ET:
+  // upload 200, send 200, message:sent logged "v2: false", reply was a
+  // generic greeting that never saw the photo). An image turn therefore
+  // routes like an execution turn — it takes the V2 path, whose agent
+  // loop attaches the images to the current user message and requests
+  // a vision route (buildV2Config userImages). This does NOT make the
+  // turn an execution turn: effectiveRequiresExecution in runV2Execution
+  // stays kernel-driven, so no mutation/artifact completion evidence is
+  // demanded for a photo question.
+  const turnHasImages = images.length > 0;
   // Read-only workspace inspection, per the kernel's classification
   // (#905 pattern group, recorded as routing.taskKind). Such a turn
   // executes through the tool lane but must never be completed like a
@@ -906,7 +940,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
 
   const useV2 = canonicalCtx.workspaceExecutionAvailable
     && !!runProjectId
-    && executionRequired;
+    && (executionRequired || turnHasImages);
 
   let v2Result: Awaited<ReturnType<typeof runAgentLoopV2>> | null = null;
   let launchFlowResult: LaunchFlowResult | null = null;
@@ -951,7 +985,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // Execution-required turns must never fall through to the read-only V1
   // inspection + text-only stream. That path cannot execute mutations and
   // would expose model pseudo-tool markup as if it were an answer.
-  if (executionRequired && !(useV2 && v2Transport)) {
+  // Image-carrying turns get the same honest failure: V1 cannot carry
+  // the attachments, so if no V2 path exists the turn is rejected here
+  // instead of silently dropping the user's photo.
+  if ((executionRequired || turnHasImages) && !(useV2 && v2Transport)) {
     studioLog("message:tool_execution_unavailable", {
       conversationId: conversation.id,
       projectId: runProjectId,
@@ -985,6 +1022,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     // Conversation scope — injected into browser.start_session so the
     // agent reuses its live browser session across chat turns.
     conversationId: conversation.id,
+    // This turn's image attachments (a photo-only send included): the
+    // agent loop attaches them to the current user message and requests
+    // a vision route, so the model can actually see what the user sent.
+    // Undefined for text-only sends — the config shape is unchanged.
+    userImages: images.length > 0 ? images : undefined,
     // Quality loop: gate serious ACT/AUTO-mode builds through the
     // UNDERSTAND→VERIFY evidence stages + visual-quality judge.
     qualityLoop: shouldEnableQualityLoop(canonicalCtx.executionMode, runProjectId)
@@ -1571,6 +1613,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // Quality loop: the launch flow passes this to the main agent-loop
           // phase (it was silently dropped before AUTO-mode support).
           qualityLoop: cfg.qualityLoop,
+          // This turn's image attachments (photo-only sends included):
+          // forwarded to the agent loop's current user message.
+          images: cfg.userImages,
           enableDeploy: built.kernelResult.decision.routing.mode === "ship",
           requiresExecution: effectiveRequiresExecution,
           // Kernel-classified read-only turn: completion is the read's
