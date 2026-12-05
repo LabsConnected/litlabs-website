@@ -52,6 +52,7 @@ import {
   type GeminiModelLike,
 } from "../llm-tool-calling";
 import { _resetProviderHealthForTests } from "../provider-registry";
+import * as modelRegistry from "../model-registry";
 
 // ─── Test helpers ──────────────────────────────────────────────
 
@@ -231,6 +232,65 @@ describe("callLLMWithTools — Gemini token budget (incident regression)", () =>
       maxOutputTokens: 8192,
       thinkingConfig: { thinkingBudget: 1024 },
     });
+  });
+
+  it.each(["initial", "after budget retry", "after tool-mode retry"])(
+    "never returns parseable tool parts with a terminal MALFORMED_FUNCTION_CALL (%s)",
+    async (stage) => {
+      vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+      const malformedParts = geminiResponse({
+        candidates: [{ finishReason: "MALFORMED_FUNCTION_CALL", content: { parts: [
+          { functionCall: { name: "test_tool", args: { name: "do-not-dispatch" } } },
+        ] } }],
+      });
+      if (stage === "after budget retry") mockFetch.mockResolvedValueOnce(maxTokensEmptyResponse());
+      if (stage === "after tool-mode retry") mockFetch.mockResolvedValueOnce(geminiResponse({
+        candidates: [{ finishReason: "MALFORMED_FUNCTION_CALL", content: { parts: [] } }],
+      }));
+      mockFetch.mockResolvedValue(malformedParts);
+
+      const result = await callLLMWithTools("sys", [{ role: "user", content: "save image" }],
+        [TEST_TOOL], { requireVision: true, toolChoice: "required", maxTokens: 4096 })
+        .catch((error) => error);
+      expect(result).toBeInstanceOf(AllRoutesFailedError);
+      expect(result.failures.length).toBeGreaterThan(0);
+      expect(result.failures.every((failure: { class: string; message: string }) =>
+        failure.class === "tool_call_parse_failed" && failure.message.includes("MALFORMED_FUNCTION_CALL"))).toBe(true);
+    },
+  );
+
+  it.each([1700, 740])("keeps Flash-Lite thinking legal when only a narrow model window is available (%s)", async (contextWindow) => {
+    const lite = "gemini-2.5-flash-lite";
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    const find = modelRegistry.findModelRecord;
+    const spy = vi.spyOn(modelRegistry, "findModelRecord").mockImplementation((provider, id) => {
+      const record = find(provider, id);
+      if (record && provider === "gemini" && id === lite) {
+        return { ...record, capabilities: { ...record.capabilities, contextWindow } };
+      }
+      return record;
+    });
+    mockFetch.mockResolvedValue(toolCallResponse());
+    const exclusions: Array<{ provider: string; reason: string }> = [];
+    try {
+      await callLLMWithTools("sys", [{ role: "user", content: "generate a base file" }],
+        [TEST_TOOL], { model: lite, fileGenerationBudget: true, maxTokens: 4096,
+          onRoutePlan: (plan) => exclusions.push(...plan.excluded) });
+      const sent = geminiFetchCalls().filter((call) => call.url.includes(lite));
+      if (contextWindow === 1700) {
+        expect(sent).toHaveLength(1);
+        const config = sent[0].body.generationConfig as { maxOutputTokens: number; thinkingConfig: { thinkingBudget: number } };
+        expect(config.maxOutputTokens).toBeLessThan(2048);
+        expect(config.thinkingConfig.thinkingBudget).toBe(512);
+        expect(config.maxOutputTokens - config.thinkingConfig.thinkingBudget).toBeGreaterThanOrEqual(256);
+      } else {
+        expect(sent).toHaveLength(0);
+        expect(geminiFetchCalls()).toHaveLength(1);
+        expect(exclusions).toContainEqual({ provider: "gemini", reason: `request_exceeds_model_context_window:${lite}` });
+      }
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("fails closed after one budget-adjusted MAX_TOKENS retry per model, with no identical replay", async () => {

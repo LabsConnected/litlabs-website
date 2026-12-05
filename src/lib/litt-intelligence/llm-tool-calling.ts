@@ -889,9 +889,17 @@ function toGeminiResponse(
  * 512–24576), and the quarter share keeps the partition proportional
  * for smaller caller budgets.
  */
+const MIN_VISIBLE_BUILD_OUTPUT_TOKENS = 256;
+
+function geminiMinimumThinkingTokens(model?: string): number {
+  // Flash-Lite rejects positive thinking budgets below 512.
+  return model?.toLowerCase().includes("flash-lite") ? 512 : 0;
+}
+
 export function geminiGenerationConfig(req: {
   temperature?: number;
   maxTokens?: number;
+  model?: string;
 }): {
   temperature: number;
   maxOutputTokens: number;
@@ -902,7 +910,7 @@ export function geminiGenerationConfig(req: {
     temperature: req.temperature ?? 0.15,
     maxOutputTokens,
     thinkingConfig: {
-      thinkingBudget: Math.min(1024, Math.floor(maxOutputTokens / 4)),
+      thinkingBudget: Math.max(geminiMinimumThinkingTokens(req.model), Math.min(1024, Math.floor(maxOutputTokens / 4))),
     },
   };
 }
@@ -922,6 +930,7 @@ const GEMINI_MAX_OUTPUT_TOKENS_CAP = 32_768;
 function escalateGeminiBody(
   body: Record<string, unknown>,
   req: AttemptRequest,
+  model: string,
 ): Record<string, unknown> | null {
   const current = geminiGenerationConfig(req).maxOutputTokens;
   const escalated = Math.min(current * 2, req.maxOutputTokensCeiling ?? Infinity, GEMINI_MAX_OUTPUT_TOKENS_CAP);
@@ -931,6 +940,7 @@ function escalateGeminiBody(
     generationConfig: geminiGenerationConfig({
       temperature: req.temperature,
       maxTokens: escalated,
+      model,
     }),
   };
 }
@@ -943,6 +953,15 @@ async function attemptGemini(
   req: AttemptRequest,
   ctx: AttemptContext,
 ): Promise<LLMToolCallResponse> {
+  const minimumThinking = geminiMinimumThinkingTokens(model);
+  if (minimumThinking > 0 && req.maxTokens !== undefined &&
+    req.maxTokens < minimumThinking + MIN_VISIBLE_BUILD_OUTPUT_TOKENS) {
+    throw new ProviderAttemptError("gemini", model, {
+      class: "model_unavailable",
+      scope: "model",
+      message: "Gemini Flash-Lite output budget is too small for legal thinking and visible tool output",
+    });
+  }
   const key = getGeminiKey();
   if (!key && !_geminiModelFactoryOverride) {
     throw new ProviderAttemptError("gemini", model, {
@@ -958,7 +977,7 @@ async function attemptGemini(
   const body: Record<string, unknown> = {
     contents,
     systemInstruction: { role: "user", parts: [{ text: req.systemPrompt }] },
-    generationConfig: geminiGenerationConfig(req),
+    generationConfig: geminiGenerationConfig({ ...req, model }),
   };
   if (functionDeclarations.length > 0) {
     body.tools = [{ functionDeclarations }];
@@ -1091,7 +1110,7 @@ async function attemptGemini(
     // escalation goes entirely to visible output because the thinking
     // cap is recomputed, not scaled. A still-empty escalated reply maps
     // to a non-retryable protocol failure for this model attempt.
-    const retryBody = escalateGeminiBody(body, req);
+    const retryBody = escalateGeminiBody(body, req, model);
     if (retryBody) {
       result = await sendOnce(retryBody);
       if (result.candidates?.length) {
@@ -1105,6 +1124,15 @@ async function attemptGemini(
         message: "Gemini completion hit its output limit after bounded recovery; no tool calls dispatched",
       });
     }
+  }
+  // Do not trust parseable content when Gemini classified the entire
+  // candidate as malformed, including after either adjusted retry.
+  if (result.candidates?.[0]?.finishReason === "MALFORMED_FUNCTION_CALL") {
+    throw new ProviderAttemptError("gemini", model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Gemini reported MALFORMED_FUNCTION_CALL; no tool calls dispatched",
+    });
   }
   // Candidates present but empty (no text, no function calls) — same
   // empty-payload failure class as the OpenAI-compatible parser; fail over
@@ -2337,10 +2365,12 @@ export async function callLLMWithTools(
     const ceiling = Math.min(profile?.retryCeilingTokens ?? declaredMaxTokens,
       (route.requestTokenCeiling ?? Infinity) - estimatedInputTokens,
       (contextWindow ?? Infinity) - contextAdjustedInputTokens);
-    // Tiny or negative headroom remains a capacity exclusion: do not try
-    // to start a model with fewer than 256 tokens on a build step.
+    // Use the existing request/context exclusion when the window cannot
+    // hold both a legal thinking allocation and a visible build response.
+    const minimumTokens = MIN_VISIBLE_BUILD_OUTPUT_TOKENS +
+      (route.adapter === "gemini" ? geminiMinimumThinkingTokens(model) : 0);
     const tokens = options?.fileGenerationBudget
-      ? Math.max(256, Math.min(profile?.initialTokens ?? declaredMaxTokens, ceiling))
+      ? Math.max(minimumTokens, Math.min(profile?.initialTokens ?? declaredMaxTokens, ceiling))
       : declaredMaxTokens;
     return { tokens, ceiling, contextWindow, estimated: estimatedInputTokens + tokens,
       adjusted: contextAdjustedInputTokens + tokens };
