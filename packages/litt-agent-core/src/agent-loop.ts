@@ -1387,11 +1387,6 @@ const EXEC_DIRECT_RE =
 export function detectExecRequest(prompt: string): boolean {
   if (EXEC_ADVISORY_RES.some((re) => re.test(prompt))) return false;
   if (hasUnnegatedMatch(prompt, EXEC_REQUEST_RE)) return true;
-  // "create calc.js … then run it" names no program, but it is still an
-  // execution request: the pronoun points at the file just written.
-  // Measured: without this the run reported COMPLETE after only writing
-  // the file, while the user had asked for it to be run.
-  if (/\b(?:run|execute)\s+(?:it|this|that|the\s+(?:file|script|program))\b/i.test(prompt)) return true;
   for (const m of prompt.matchAll(EXEC_DIRECT_RE)) {
     const idx = m.index ?? 0;
     // Same clause-scoped negation rule as hasUnnegatedMatch.

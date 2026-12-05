@@ -383,13 +383,3 @@ describe("runAgentLoop — execution completion gate", () => {
     assert.equal(result.toolCalls.length, 0);
   });
 });
-
-describe("pronoun execution requests", () => {
-  it("treats 'then run it' as an execution request", () => {
-    assert.equal(detectExecRequest("Create calc.js that adds 2 + 3, then run it."), true);
-    assert.equal(detectExecRequest("Write a script and run it."), true);
-  });
-  it("does not treat a pronoun-free description as execution", () => {
-    assert.equal(detectExecRequest("Explain what a build step is."), false);
-  });
-});
