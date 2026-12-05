@@ -32,5 +32,159 @@
     { "number": 28, "id": "ACCEPT-STRIPE-TEST", "name": "Verify Stripe TEST payment processing", "platforms": ["ci", "windows"], "mutatesState": true, "fixtureIsolation": "disposable", "requiresRealOllama": false, "requiresInstalledCli": false },
     { "number": 29, "id": "ACCEPT-ISOLATION", "name": "Verify account and project isolation", "platforms": ["ci", "windows"], "mutatesState": true, "fixtureIsolation": "disposable", "requiresRealOllama": false, "requiresInstalledCli": false },
     { "number": 30, "id": "ACCEPT-ROLLBACK", "name": "Verify rollback and recovery procedures", "platforms": ["windows", "ci"], "mutatesState": true, "fixtureIsolation": "disposable", "requiresRealOllama": false, "requiresInstalledCli": false }
-  ]
+  ],
+  "executionReliability": {
+    "rule": "Release acceptance requires fresh runtime evidence for every applicable row on one frozen Studio/terminal/CLI candidate set. Code review, CI, older runs and fixture replay alone cannot pass the gate.",
+    "checks": [
+      {
+        "id": "EXEC-REL-001",
+        "name": "Answer a normal question",
+        "reuses": [
+          "ACCEPT-CURRENT-FACT"
+        ],
+        "surfaces": [
+          "studio",
+          "cli"
+        ],
+        "passCriteria": "Answer is correct and visible in the originating conversation; no build card, unintended writes, duplicate job or false completion."
+      },
+      {
+        "id": "EXEC-REL-002",
+        "name": "Analyze an uploaded image",
+        "reuses": [
+          "ACCEPT-STUDIO-CHAT",
+          "ACCEPT-ISOLATION"
+        ],
+        "surfaces": [
+          "studio",
+          "cli-if-supported"
+        ],
+        "passCriteria": "Use a disposable image containing a unique visual detail; a normal image question answers that detail without requiring a build/project. In Studio separately distinguish image attached as build input."
+      },
+      {
+        "id": "EXEC-REL-003",
+        "name": "Generate a complete website",
+        "reuses": [
+          "ACCEPT-STUDIO-GENERATE",
+          "ACCEPT-STUDIO-PREVIEW",
+          "ACCEPT-STUDIO-REOPEN",
+          "ACCEPT-MULTISTEP"
+        ],
+        "surfaces": [
+          "studio",
+          "cli"
+        ],
+        "passCriteria": "Use each enabled generation route and a valid file larger than a safe single-call output allowance. Record effective budget and finish reason; show bounded writes or patches, exact artifacts after reopen and automatically initialized preview."
+      },
+      {
+        "id": "EXEC-REL-004",
+        "name": "Modify an existing website",
+        "reuses": [
+          "ACCEPT-STUDIO-CHAT",
+          "ACCEPT-STUDIO-PREVIEW",
+          "ACCEPT-STUDIO-REOPEN",
+          "ACCEPT-EDIT"
+        ],
+        "surfaces": [
+          "studio",
+          "cli"
+        ],
+        "passCriteria": "Change one exact fixture string; confirm file hashes for changed and untouched files, reload/reopen, and see updated preview without manual init on supported surfaces."
+      },
+      {
+        "id": "EXEC-REL-005",
+        "name": "Build a multi-file app",
+        "reuses": [
+          "ACCEPT-STUDIO-GENERATE",
+          "ACCEPT-MULTISTEP"
+        ],
+        "surfaces": [
+          "studio",
+          "cli"
+        ],
+        "passCriteria": "Persist every required file, verify local imports and executable build/test result; missing or partial files must not yield completion."
+      },
+      {
+        "id": "EXEC-REL-006",
+        "name": "Execute and verify code",
+        "reuses": [
+          "ACCEPT-SHELL",
+          "ACCEPT-TESTS"
+        ],
+        "surfaces": [
+          "studio",
+          "cli"
+        ],
+        "passCriteria": "Approved fixture runs have recorded working directory, stdout/stderr and exit code; nonzero path stays visibly failed. Check file persistence independently of the agent report."
+      },
+      {
+        "id": "EXEC-REL-007",
+        "name": "Recover from simulated provider failure",
+        "reuses": [
+          "ACCEPT-BAD-ARGS",
+          "ACCEPT-RECOVER-TEST"
+        ],
+        "surfaces": [
+          "studio",
+          "cli"
+        ],
+        "passCriteria": "Use the existing provider boundary to inject an outage and truncated/malformed tool call while running the real product. Confirm no invalid call executes, identical bad calls are bounded, permitted fallback retains project/session/checkpoint, and final outcome is truthful if recovery is exhausted. No silent paid fallback."
+      },
+      {
+        "id": "EXEC-REL-008",
+        "name": "Cancel and resume authorized work",
+        "reuses": [
+          "ACCEPT-CANCEL",
+          "ACCEPT-RECONNECT",
+          "ACCEPT-CONTINUE"
+        ],
+        "surfaces": [
+          "studio",
+          "cli"
+        ],
+        "passCriteria": "Cancel a running disposable task after tool start; observe correct terminal state, cleanup, no late writes, restored controls, and successful next authorized turn. Reconnect without duplicating work."
+      },
+      {
+        "id": "EXEC-REL-009",
+        "name": "Switch projects without leakage",
+        "reuses": [
+          "ACCEPT-ISOLATION",
+          "ACCEPT-CONTINUE"
+        ],
+        "surfaces": [
+          "studio",
+          "cli"
+        ],
+        "passCriteria": "Use two disposable projects with distinct markers; switch while a task is active and check conversations, file paths, preview and queued progress remain correctly scoped. Exercise desktop and mobile/narrow layout without duplicate panels."
+      },
+      {
+        "id": "EXEC-REL-010",
+        "name": "Publish a verified staging project",
+        "reuses": [
+          "ACCEPT-STAGING"
+        ],
+        "surfaces": [
+          "staging-only"
+        ],
+        "passCriteria": "Require exact scoped owner approval and independently validate target before action. Capture deployment ID and staging URL, reopen and match expected build/content; verify no production change."
+      }
+    ],
+    "evidenceFields": [
+      "candidateStudioSha",
+      "candidateTerminalSha",
+      "candidateCliSha",
+      "timestamp",
+      "surfaceAndPlatform",
+      "providerAndModelOrDeterministic",
+      "routeAndToolSchema",
+      "fixtureId",
+      "jobOrSessionId",
+      "expected",
+      "observed",
+      "verdict",
+      "redactedArtifactOrRuntimeRecord"
+    ],
+    "modelMatrixRule": "Inventory routes advertised on the frozen build. For each supported provider/model/tool-or-vision combination record schema validity, effective output cap, observed finish reason and persisted result; label unsupported capabilities explicitly. Do not count another model or an unapproved fallback as passing evidence for the selected route.",
+    "safetyRule": "Disposable fixtures only; secrets and photo originals excluded from evidence. Production frozen. Staging publishing requires separate, exact-target approval under the existing publish gate. Never enable the legacy workflow."
+  }
 }
