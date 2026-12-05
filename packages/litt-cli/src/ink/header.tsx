@@ -2,7 +2,8 @@
  * Header — the compact LiTT identity bar.
  *
  * ```
- *   ◈ LiTT                                          Ollama · local
+ *    █o█  LiTT                                       litt-coder:8k · Ollama · local
+ *   █████ AI DEVELOPMENT OS
  *   litlabs-website / fix/studio-mission-20261030
  *   ──────────────────────────────────────────────────────────────
  * ```
@@ -25,7 +26,7 @@ import { Box, Text, useStdout } from "ink";
 import { COLORS } from "./colors.js";
 import type { ExecutionTarget } from "../lib/execution-target.js";
 import { SectionDivider, classifyWidth, truncateMid } from "./ui-primitives.js";
-import { LiTTMark } from "./litt-mark.js";
+import { TreeLockup } from "./litt-tree.js";
 import { CONTENT_MEASURE, shortModelName } from "./text-wrap.js";
 import type { ModelDefaultSource } from "../lib/model-default.js";
 
@@ -136,10 +137,17 @@ export function Header({
     : project;
 
   return (
-    <Box flexDirection="column" paddingX={2}>
+    <Box flexDirection="column" paddingX={w === "narrow" ? 1 : 2}>
       <Box flexDirection="column" width={contentWidth}>
-        <Box justifyContent="space-between">
-          <LiTTMark state={executionTarget === "remote" ? "remote" : "local"} showWordmark size={w === "narrow" ? "compact" : "normal"} />
+        {/* Two rows of identity: the Tree mark + wordmark/tagline on the
+            left, the lane the next turn will actually use on the right.
+            The lane keeps its top alignment so a 2-row mark never pushes
+            it off the first line. */}
+        <Box justifyContent="space-between" alignItems="flex-start">
+          <TreeLockup
+            variant={w === "narrow" ? "nano" : "mark"}
+            showTagline={w !== "narrow"}
+          />
           <Text color={laneColor}>{laneText}</Text>
         </Box>
         {w !== "narrow" && projectLine.length > 0 && (
