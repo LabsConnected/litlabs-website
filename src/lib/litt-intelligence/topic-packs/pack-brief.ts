@@ -157,6 +157,12 @@ export function buildPackBrief(pack: TopicPack): string {
     `Build this site with ONE site.compose call whose plan satisfies the ${pack.id} pack, and pass "pack": "${pack.id}" in the call. ` +
       `Theme default: ${pack.themeDefaults.theme}, accentHue ${pack.themeDefaults.accentHue} (override only if the user asked).`,
   );
+  if (pack.design?.navPattern || pack.design?.visualDirection) {
+    const bits: string[] = [];
+    if (pack.design.visualDirection) bits.push(`visual direction "${pack.design.visualDirection}"`);
+    if (pack.design.navPattern) bits.push(`navigation pattern "${pack.design.navPattern}" (see the project design specification for its build rules)`);
+    lines.push(`Design: ${bits.join(", ")}. The persisted project design specification carries the full contract — follow it.`);
+  }
   lines.push(`Hero: image subject MUST be one of: ${pack.hero.imageSubjects.join(" | ")}. Primary call to action: "${pack.hero.cta}".`);
   if (pack.hero.requiredElements.length) {
     lines.push(`Hero must carry: ${pack.hero.requiredElements.join("; ")}.`);
