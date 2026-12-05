@@ -9,6 +9,7 @@
 
 export type PlatformProvider =
   | "open_meteo"
+  | "server_clock"
   | "brave_search"
   | "firecrawl"
   | "nango"
@@ -111,6 +112,14 @@ export const PLATFORM_PROVIDERS: Record<PlatformProvider, ProviderDefinition> = 
     capabilities: ["weather.current", "weather.hourly", "weather.daily", "weather.geocode"],
     envVars: ["WEATHER_PROVIDER", "OPEN_METEO_BASE_URL", "OPEN_METEO_API_KEY", "OPEN_METEO_COMMERCIAL"],
     description: "Weather data provider with current conditions and forecasts",
+  },
+  server_clock: {
+    id: "server_clock",
+    label: "Server Clock",
+    category: "platform",
+    capabilities: ["time.current"],
+    envVars: [],
+    description: "Deterministic current time/date computed from the server clock and IANA timezones — no external API",
   },
   brave_search: {
     id: "brave_search",
