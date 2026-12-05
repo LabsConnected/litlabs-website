@@ -44,6 +44,12 @@ import {
 
 export interface LaunchFlowOptions {
   userMessage: string;
+  /**
+   * Image attachments on the current turn (uploaded URLs). Forwarded
+   * to the agent loop as `userImages` so the model sees the images the
+   * user sent — including a photo-only send whose userMessage is "".
+   */
+  images?: string[];
   projectId: string;
   userId: string;
   transport: WorkspaceTransport;
@@ -758,6 +764,9 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
               ? { maxStepsWithoutFileWrite: 3 }
               : undefined,
           evalMetadata: options.evalMetadata,
+          // The current turn's image attachments ride on the user
+          // message the loop builds (vision routing included).
+          userImages: options.images,
           // A bounded reprompt continues the SAME conversation: pass the
           // previous loop's messages so a patch-recovery (validation error
           // + re-read file content) survives the second attempt instead of

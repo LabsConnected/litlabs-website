@@ -289,6 +289,14 @@ export interface AgentLoopConfig {
    * OpenAI) are eligible as last-resort fallback in v2 routing.
    */
   allowLittPaidProviders?: boolean;
+  /**
+   * Image attachments on the current user turn (uploaded URLs from the
+   * studio chat's attachment flow). Attached to the current user
+   * message the loop builds, and the step calls request a vision route
+   * (requireVision) while any message carries images — including a
+   * resumed run, whose snapshot preserves the message (and its images).
+   */
+  userImages?: string[];
 }
 
 export const DEFAULT_LOOP_CONFIG: AgentLoopConfig = {
@@ -4346,7 +4354,9 @@ async function runAgentLoopV2Inner(
   // real context instead of starting blind.
   const llmMessages: LLMMessage[] = [
     ...(cfg.initialMessages ?? []),
-    { role: "user", content: userMessage },
+    cfg.userImages && cfg.userImages.length > 0
+      ? { role: "user", content: userMessage, images: cfg.userImages }
+      : { role: "user", content: userMessage },
   ];
 
   let finalText = "";
@@ -4513,6 +4523,11 @@ async function runAgentLoopV2Inner(
           // initial routing starts on a proven file writer instead of a
           // chat-only model that the 3-step guard would rule out anyway.
           requireReliableFileWriting: cfg.buildCapabilityGuard != null,
+          // Vision: while any message carries images (this turn's
+          // attachments), the step must route to a vision-capable model
+          // or the images are silently dropped by the serializer.
+          requireVision:
+            llmMessages.some((m) => (m.images?.length ?? 0) > 0) || undefined,
           // P1: Server-derived paid-provider entitlement (never from client).
           allowLittPaidProviders: cfg.allowLittPaidProviders,
           allowTransientPlanRetry: true,
@@ -8507,6 +8522,11 @@ async function resumeAgentLoopV2Inner(
           // Same preventive BUILD guard as the main loop: a resumed BUILD
           // run starts on a proven file writer.
           requireReliableFileWriting: cfg.buildCapabilityGuard != null,
+          // Vision (parity with the main loop): the paused snapshot
+          // preserves the user message and its images, so a resumed
+          // run still needs a vision route while they are present.
+          requireVision:
+            llmMessages.some((m) => (m.images?.length ?? 0) > 0) || undefined,
           // P1: Server-derived paid-provider entitlement (never from client).
           allowLittPaidProviders: cfg.allowLittPaidProviders,
           allowTransientPlanRetry: true,
