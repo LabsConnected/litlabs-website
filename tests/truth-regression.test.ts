@@ -144,8 +144,8 @@ describe("Billable cost claims are accurate", () => {
     // chargeLlmUsage charges AFTER a successful call based on actual
     // token usage. There is no pre-run cost estimate for chat. This
     // means the claim "Every action shows its cost before it runs" is
-    // FALSE for chat. The corrected claim is "Expensive actions show
-    // an estimate before they run."
+    // FALSE for chat. The owner-approved corrected claim is "LiTT asks
+    // for your approval before publishing or deploying."
     //
     // We verify the billing module's post-hoc nature by checking that
     // chargeLlmUsage takes actual token counts (not estimates).
@@ -188,9 +188,13 @@ describe("Billable cost claims are accurate", () => {
     expect(src).not.toContain(
       "Billable actions show cost before they run",
     );
-    // Corrected claims should be present.
-    expect(src).toContain(
+    // The estimate claim was removed by owner directive (2026-12-05) as
+    // unverified; it must not return, and the corrected claim must be present.
+    expect(src).not.toContain(
       "Expensive actions show an estimate before they run",
+    );
+    expect(src).toContain(
+      "LiTT asks for your approval before publishing or deploying",
     );
   });
 });

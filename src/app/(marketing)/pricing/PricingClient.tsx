@@ -117,7 +117,7 @@ const usageRules = [
   },
   {
     title: "Fair usage tracking",
-    copy: "Expensive actions show an estimate before they run. You never get charged twice for the same thing.",
+    copy: "LiTT asks for your approval before publishing or deploying. You never get charged twice for the same thing.",
   },
 ];
 
@@ -130,7 +130,7 @@ const faq = [
   {
     question: "How does video generation work?",
     answer:
-      "Video is metered usage. Create a 5-second clip starting at $0.79 in LiTTBits. Choose Draft, Quality, or Video with Audio. The exact cost is shown before you generate. Cinema and 4K are coming soon.",
+      "Video is metered usage. Create a 5-second clip starting at about 79 LiTTBits. Choose Draft, Quality, or Video with Audio. Cinema and 4K are coming soon.",
   },
   {
     question: "Do I keep my existing Beta LiTTBits?",
@@ -145,7 +145,7 @@ const faq = [
   {
     question: "Is this unlimited AI?",
     answer:
-      "No. Billable AI and runtime actions have a LiTTBits cost. Free navigation, project organization, and local editing do not. Expensive actions show an estimate before they run.",
+      "No. Billable AI and runtime actions have a LiTTBits cost. Free navigation, project organization, and local editing do not. LiTT asks for your approval before publishing or deploying.",
   },
 ];
 
@@ -346,8 +346,8 @@ export default function PricingClient() {
         </div>
 
         <h1>
-          Your AI creative studio.
-          <span> Build apps, media, and projects with LiTT.</span>
+          Describe it. LiTT builds it.
+          <span> Build a live website from a plain-language description. Apps and more in beta.</span>
         </h1>
 
         <p className={styles.heroCopy}>
@@ -371,7 +371,7 @@ export default function PricingClient() {
             <h2>Simple plans. Real limits. No billing tricks.</h2>
           </div>
           <p>
-            Beta pricing stays lower during the beta period. Cancel anytime — your work and LiTTBits are always yours.
+            Beta pricing stays lower during the beta period. Cancel anytime — your work and LiTTBits are always yours. Every plan gives you a live preview link. Creator Lite and up publish your site to a real address on litlabs.net. Custom domains are coming soon.
           </p>
         </div>
 
@@ -400,7 +400,7 @@ export default function PricingClient() {
         <div className={styles.trustGrid}>
           {[
             { title: "Cancel anytime", copy: "Cancellation stops future renewals. Access continues through the paid period." },
-            { title: "No surprise charges", copy: "Expensive actions show an estimate before they run. LiTTBits are used predictably." },
+            { title: "No surprise charges", copy: "LiTT asks for your approval before publishing or deploying. LiTTBits are used predictably." },
             { title: "Your assets stay yours", copy: "Downgrades and cancellations never delete projects, media, or data." },
             { title: "Support channel", copy: "Need help? Email support@litlabs.net — we read every one." },
           ].map((item) => (
@@ -416,9 +416,9 @@ export default function PricingClient() {
         <div className={styles.sectionHeading}>
           <div>
             <p className={styles.eyebrow}>Billing integrity</p>
-            <h2>The pricing system should explain itself.</h2>
+            <h2>How LiTTBits work: what you get, what resets, and what's always yours.</h2>
           </div>
-          <p>Show users what they receive, what resets, and what never disappears.</p>
+          <p>Clear allowances, clear resets, and a balance that stays yours.</p>
         </div>
 
         <div className={styles.rulesGrid}>
@@ -462,7 +462,7 @@ export default function PricingClient() {
         <div className={styles.sectionHeading}>
           <div>
             <p className={styles.eyebrow}>Pricing FAQ</p>
-            <h2>Answer the questions before users have to ask.</h2>
+            <h2>Pricing questions</h2>
           </div>
         </div>
 
