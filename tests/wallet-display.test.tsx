@@ -62,6 +62,7 @@ describe("Wallet page display text", () => {
   it("renders '0' when balance is 0, not loading, no error", async () => {
     vi.mocked(mockedUseWallet).mockReturnValue({
       balance: 0,
+      balances: { monthly: 0, purchased: 0, beta_promotional: 0, starter: 0 },
       claimed: false,
       isLoading: false,
       isClaiming: false,
@@ -84,6 +85,7 @@ describe("Wallet page display text", () => {
   it("renders 'Credit balance unavailable.' when isError is true", async () => {
     vi.mocked(mockedUseWallet).mockReturnValue({
       balance: 0,
+      balances: { monthly: 0, purchased: 0, beta_promotional: 0, starter: 0 },
       claimed: false,
       isLoading: false,
       isClaiming: false,
@@ -106,6 +108,7 @@ describe("Wallet page display text", () => {
   it("renders a spinner when isLoading is true (not 0 or unavailable)", async () => {
     vi.mocked(mockedUseWallet).mockReturnValue({
       balance: 0,
+      balances: { monthly: 0, purchased: 0, beta_promotional: 0, starter: 0 },
       claimed: false,
       isLoading: true,
       isClaiming: false,
