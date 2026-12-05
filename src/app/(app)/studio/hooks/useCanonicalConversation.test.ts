@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 import { shouldDeferConversationUrlSync, useConversationStore, type ChatMessage, type ChatMessage as StoreChatMessage } from "../stores/useConversationStore";
 import { useExecutionStore } from "../stores/useExecutionStore";
 import type { Conversation, ConversationMessage } from "@/lib/studio/types";
@@ -1768,4 +1768,35 @@ describe("send() short-circuited intents suppress completion (2026-11-29)", () =
     expect(sendResult?.accepted).toBe(true);
     expect(sendResult?.suppressCompletion).toBe(true);
   });
+});
+
+it("does not apply a previous project's conversation list after project switch", async () => {
+  useConversationStore.getState().resetForProject();
+  let resolveA!: (value: unknown) => void;
+  const aBody = new Promise<unknown>((resolve) => { resolveA = resolve; });
+  const aJson = vi.fn(() => aBody);
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url === "/api/studio/conversations?projectId=project-a") {
+      return { ok: true, json: aJson } as unknown as Response;
+    }
+    if (url === "/api/studio/conversations?projectId=project-b") {
+      return Response.json({ conversations: [{ id: "conv-b", projectId: "project-b", title: "B" }] });
+    }
+    return Response.json({ messages: [], revision: 1 });
+  });
+  try {
+    const { rerender } = renderHook(({ id }) => useCanonicalConversation({ serverProjectId: id }), {
+      initialProps: { id: "project-a" },
+    });
+    await waitFor(() => expect(aJson).toHaveBeenCalled());
+    rerender({ id: "project-b" });
+    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-b"));
+    await act(async () => resolveA({ conversations: [{ id: "conv-a", projectId: "project-a", title: "A" }] }));
+    expect(useConversationStore.getState().conversations.map(({ id }) => id)).toEqual(["conv-b"]);
+    expect(useConversationStore.getState().selectedConversationId).toBe("conv-b");
+  } finally {
+    fetchSpy.mockRestore();
+    useConversationStore.getState().resetForProject();
+  }
 });

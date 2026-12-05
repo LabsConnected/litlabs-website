@@ -440,6 +440,7 @@ export function useCanonicalConversation({
 
   // Load messages for a conversation
   const loadMessages = useCallback(async (conversationId: string) => {
+    const generation = projectGenerationRef.current;
     try {
       const res = await fetch(`/api/studio/conversations/${conversationId}/messages`, {
         cache: "no-store",
@@ -451,10 +452,13 @@ export function useCanonicalConversation({
       });
       if (!res.ok) return;
       const data = await res.json();
+      if (projectGenerationRef.current !== generation) return;
       const msgs = (data.messages || []) as ConversationMessage[];
       const chatMsgs = msgs.map(toCanonicalChatMessage);
       const s = getStore();
       s.setMessages(conversationId, chatMsgs);
+      // Revision and restored approvals are shared by the selected conversation.
+      if (getStore().selectedConversationId !== conversationId) return;
       s.setRevision(data.revision ?? 1);
       // Rehydrate a paused approval gate: when the latest assistant message
       // carries a resumable pausedRunId, the Approve/Reject card must remount
@@ -781,6 +785,8 @@ export function useCanonicalConversation({
       return;
     }
 
+    const generation = projectGenerationRef.current;
+    const isCurrent = () => projectGenerationRef.current === generation && loadedProjectIdRef.current === projectId;
     s.setLoading(true);
     try {
       const res = await fetch(`/api/studio/conversations?projectId=${encodeURIComponent(projectId)}`, {
@@ -793,6 +799,7 @@ export function useCanonicalConversation({
       });
       if (!res.ok) return;
       const data = await res.json();
+      if (!isCurrent()) return;
       const conversations = (data.conversations || []) as Conversation[];
       s.setConversations(conversations);
 
@@ -806,7 +813,7 @@ export function useCanonicalConversation({
       // applies only when there is no live selection to keep: first
       // mount, a project switch (which resets the store first), or the
       // selected conversation no longer exists.
-      const liveSelection = s.selectedConversationId;
+      const liveSelection = getStore().selectedConversationId;
       const keepSelection =
         liveSelection !== null && conversations.some((c) => c.id === liveSelection);
       if (!keepSelection) {
@@ -821,18 +828,22 @@ export function useCanonicalConversation({
             setActiveAgentId(agentSlug);
           }
           await loadMessages(conversationId);
-          await recoverInterruptedRuns(conversationId);
+          if (isCurrent() && getStore().selectedConversationId === conversationId) {
+            await recoverInterruptedRuns(conversationId);
+          }
         } else if (conversations.length > 0) {
           s.selectConversation(conversations[0].id);
           await loadMessages(conversations[0].id);
-          await recoverInterruptedRuns(conversations[0].id);
+          if (isCurrent() && getStore().selectedConversationId === conversations[0].id) {
+            await recoverInterruptedRuns(conversations[0].id);
+          }
         }
       }
-      conversationsHydratedRef.current = true;
+      if (isCurrent()) conversationsHydratedRef.current = true;
     } catch {
       // Non-fatal — offline or server unavailable
     } finally {
-      getStore().setLoading(false);
+      if (isCurrent()) getStore().setLoading(false);
     }
   }, [getStore, setActiveAgentId, loadMessages, recoverInterruptedRuns, serverProjectId, userId, authHeaders]);
 

@@ -678,6 +678,7 @@ export default function StudioPreviewPanel({
       // Ignore late responses — a newer request has already superseded this one.
       if (seq !== statusSeqRef.current) return;
       const payload = await response.json().catch(() => null) as PreviewPayload | null;
+      if (seq !== statusSeqRef.current) return;
       if (!response.ok || !payload) {
         throw new Error(typeof payload?.runtimeError === "string" ? payload.runtimeError : `Preview status failed (${response.status})`);
       }
@@ -757,7 +758,8 @@ export default function StudioPreviewPanel({
           return;
         }
         const payload = await res.json().catch(() => null) as { scaffolded?: unknown; touched?: unknown; starterContent?: unknown; workspaceErrorCode?: unknown } | null;
-        if (cancelled || !payload) {
+        if (cancelled) return;
+        if (!payload) {
           setWorkspaceTruth("no_content");
           setWorkspaceRefusalCode(null);
           return;
@@ -954,7 +956,7 @@ export default function StudioPreviewPanel({
         });
         if (cancelled) return;
         const payload = await response.json().catch(() => null) as PreviewPayload | null;
-        if (!response.ok || !payload) return;
+        if (cancelled || !response.ok || !payload) return;
         const next = statusFromPayload(payload, workspaceStatus);
         if (next.state !== "ready") {
           // The runtime died post-ready. statusFromPayload maps a stopped

@@ -81,6 +81,30 @@ describe("StudioPreviewPanel", () => {
     });
   });
 
+  it("keeps the selected project's preview when the previous status body arrives late", async () => {
+    const aBody = deferred<unknown>();
+    const aJson = vi.fn(() => aBody.promise);
+    const aResponse = jsonResponse(null);
+    aResponse.json = aJson;
+    const aUrl = "/preview-fixture/project-a";
+    const bUrl = "/preview-fixture/project-b";
+    mockFetch((input) => {
+      const url = String(input);
+      if (url === "/api/studio-projects/project-a/preview") return aResponse;
+      if (url === "/api/studio-projects/project-b/preview") {
+        return jsonResponse({ runtimeStatus: "ready", previewUrl: bUrl });
+      }
+      return new Response(null, { status: 200 });
+    });
+    const view = (id: string, name: string) => <StudioPreviewPanel projectId={id} projectName={name} repositoryName={null} branch="main" workspaceStatus="ready" />;
+    const { rerender } = render(view("project-a", "Project A"));
+    await waitFor(() => expect(aJson).toHaveBeenCalled());
+    rerender(view("project-b", "Project B"));
+    await waitFor(() => expect(screen.getByTitle("Project B preview").getAttribute("src")).toContain(bUrl));
+    await act(async () => { aBody.resolve({ runtimeStatus: "ready", previewUrl: aUrl }); });
+    expect(screen.getByTitle("Project B preview").getAttribute("src")).toContain(bUrl);
+  });
+
   it("auto-starts preview when status is not_started (no manual button click required)", async () => {
     let postCalled = false;
     mockFetch((_input, init) => {
