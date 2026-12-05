@@ -221,6 +221,14 @@ export interface AgentLoopOptions {
    */
   directAnswer?: boolean;
   /**
+   * The instruction the completion gates classify, when it differs from
+   * the text sent to the model. Sequential decomposition appends prior
+   * step evidence to the prompt, and that history re-matched "create …"
+   * for a later "tell me what it printed" step, which then failed the
+   * mutation gate. Gates read this; the model still sees the whole prompt.
+   */
+  gatePrompt?: string;
+  /**
    * Approximate INPUT budget (not output budget) used by compact mode.
    * The Ollama default is intentionally conservative so a 4096-token
    * runtime still has room to generate a tool call/final response.
@@ -2135,8 +2143,10 @@ export async function runAgentLoop(
   // "complete". `creationRequested` (below) closes that gap, scoped
   // deliberately narrower than general mutation detection — see there
   // for why.
+  // Gate classification reads the instruction, not injected history.
+  const gatePrompt = options.gatePrompt ?? prompt;
   const mentionedArtifactFiles = Array.from(
-    new Set(Array.from(prompt.matchAll(new RegExp(ARTIFACT_FILENAME_RE.source, "gi")), (m) => m[0])),
+    new Set(Array.from(gatePrompt.matchAll(new RegExp(ARTIFACT_FILENAME_RE.source, "gi")), (m) => m[0])),
   );
   // Verbs that imply a NEW artifact should come into existence, as
   // opposed to edit/change/modify/update/... which imply a file that
@@ -2147,16 +2157,16 @@ export async function runAgentLoop(
   // there, and in a mocked/remote tool environment checking THIS
   // process's disk for it is meaningless — only whether the mutation
   // ran matters, which mutationSucceeded/mutationFailed already track).
-  const creationRequested = !options.directAnswer && detectCreationRequest(prompt);
-  const mutationRequested = !options.directAnswer && detectMutationRequest(prompt);
-  const execRequested = !options.directAnswer && detectExecRequest(prompt);
+  const creationRequested = !options.directAnswer && detectCreationRequest(gatePrompt);
+  const mutationRequested = !options.directAnswer && detectMutationRequest(gatePrompt);
+  const execRequested = !options.directAnswer && detectExecRequest(gatePrompt);
   // "do the tests pass?" / "is the build green?" ask ABOUT an observable
   // result — answering requires running it, so a claim in the answer needs
   // the same exit-code evidence as an imperative request.
   const verificationRequested = !options.directAnswer
-    && VERIFICATION_ASK_RE.test(prompt)
-    && VERIFICATION_TARGET_RE.test(prompt)
-    && VERIFICATION_OUTCOME_RE.test(prompt);
+    && VERIFICATION_ASK_RE.test(gatePrompt)
+    && VERIFICATION_TARGET_RE.test(gatePrompt)
+    && VERIFICATION_OUTCOME_RE.test(gatePrompt);
   let mutationSucceeded = false;
   let mutationFailed = false;
 
@@ -3244,6 +3254,34 @@ export async function runAgentLoop(
     // the dispatchToolCall closure, which CFA cannot see.)
     const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" } | null;
     if (invalidStop) {
+      // A zero-evidence loop is a failure, but the same loop AFTER the
+      // requested work landed is not: the model detoured into unrelated
+      // commands (project.check/project.log in a bare directory) and kept
+      // retrying one of them. Measured live: "create calc.js, then run it"
+      // wrote the correct file, then died on repeated project.log failures
+      // and reported the step as not completed. Report what is proven
+      // instead, and still refuse when the prompt also required execution
+      // or verification that never happened.
+      const artifactsPresent = !creationRequested || mentionedArtifactFiles.length === 0
+        || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f)));
+      const workProven = mutationSucceeded && artifactsPresent
+        && !execRequested && !verificationRequested;
+      if (workProven) {
+        return {
+          content:
+            `The requested change was completed and is on disk` +
+            `${mentionedArtifactFiles.length ? ` (${mentionedArtifactFiles.join(", ")})` : ""}. ` +
+            `The run was stopped early because the model kept retrying a failing ` +
+            `${invalidStop.toolId} call that the request did not ask for; that failure ` +
+            `does not affect the completed change.`,
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: "complete",
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
+      }
       return {
         content:
           `Stopped: the model repeated the same ${invalidStop.kind === "invalid" ? "invalid" : "failing"} ` +

@@ -7,7 +7,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -103,18 +103,21 @@ describe("litt ask — sequential decomposition", () => {
       session,
     );
     expect(code).toBe(0);
-    expect(runAgentLoop).toHaveBeenCalledTimes(3);
-    expect(seenPrompts[0]).toBe("create a file called a.txt");
-    expect(seenPrompts[1]).toMatch(/^analyze the findings/);
-    expect(seenPrompts[2]).toMatch(/^tell me what it printed/);
+    // The fully-specified write step runs deterministically through the
+    // gateway (no model call); the two prose steps still use the loop.
+    expect(existsSync(join(repoDir, "a.txt"))).toBe(true);
+    expect(runAgentLoop).toHaveBeenCalledTimes(2);
+    expect(seenPrompts[0]).toMatch(/^analyze the findings/);
+    expect(seenPrompts[1]).toMatch(/^tell me what it printed/);
   });
 
   it("injects prior-step tool evidence into later step prompts", async () => {
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
     await askCommand(["--yes", "create a.txt then analyze the findings"], session);
-    expect(seenPrompts[1]).toContain("Completed earlier steps:");
-    expect(seenPrompts[1]).toContain("project.write_file");
-    expect(seenPrompts[1]).toContain("Wrote 2 bytes");
+    // Step 1 is a direct op, so the first MODEL prompt is step 2 — it must
+    // still receive the real tool evidence from the deterministic step.
+    expect(seenPrompts[0]).toContain("Completed earlier steps:");
+    expect(seenPrompts[0]).toContain("project.write_file");
   });
 
   it("keeps the single-loop path for non-compound prompts", async () => {
@@ -125,23 +128,21 @@ describe("litt ask — sequential decomposition", () => {
   });
 
   it("stops at the first unverified step and reports progress honestly", async () => {
-    vi.mocked(runAgentLoop)
-      .mockImplementationOnce(async (prompt: string) => ({
-        termination: "complete", rounds: 1, durationMs: 1,
-        usage: { total_tokens: 1 }, content: "step1 done", toolCalls: [],
-      }))
-      .mockImplementation(async (prompt: string) => ({
-        termination: "max_rounds", rounds: 12, durationMs: 1,
-        usage: { total_tokens: 1 }, content: "step2 stuck", toolCalls: [],
-      }));
+    // Step 1 (direct op) succeeds, so the FIRST model call is step 2 — it
+    // must fail and stop the sequence there.
+    vi.mocked(runAgentLoop).mockImplementation(async () => ({
+      termination: "max_rounds", rounds: 12, durationMs: 1,
+      usage: { total_tokens: 1 }, content: "step2 stuck", toolCalls: [],
+    }));
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
     const code = await askCommand(
       ["--yes", "create a.txt then analyze the findings then tell me what it printed"],
       session,
     );
     expect(code).not.toBe(0);
-    // Step 3 must never run once step 2 fails verification.
-    expect(runAgentLoop).toHaveBeenCalledTimes(2);
+    // Step 1 ran deterministically (no model call); step 3 must never run
+    // once step 2 fails verification.
+    expect(runAgentLoop).toHaveBeenCalledTimes(1);
     const printed = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
     expect(printed).toContain("Completed 1 of 3 steps");
   });

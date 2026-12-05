@@ -940,69 +940,6 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // per step. Prior step prompts+answers are replayed as priorMessages
     // so later steps see real context. Stops at the first step that does
     // not reach "complete" — never builds on unverified state.
-    const runSequentialSteps = async (steps: string[]): Promise<AgentLoopResult> => {
-      const sessionPriors = askSession ? sessionPriorMessages(askSession) : [];
-      const stepPriors: ChatMessage[] = [...sessionPriors];
-      const allToolCalls: AgentLoopResult["toolCalls"] = [];
-      let rounds = 0;
-      let durationMs = 0;
-      let totalTokens = 0;
-      let last: AgentLoopResult | null = null;
-      let completed = 0;
-      // Prior-step context is injected into each step's user prompt —
-      // NOT into the assistant transcript — so the model reads it as
-      // task context rather than its own prior wording to parrot.
-      const stepContext: string[] = [];
-      for (let i = 0; i < steps.length; i++) {
-        const prior = stepContext.length
-          ? `\n\nCompleted earlier steps:\n${stepContext.join("\n")}`
-          : "";
-        const stepResult = await runAgentLoop(`${steps[i]}${prior}`, {
-          ...loopOptions,
-          priorMessages: i === 0 ? (stepPriors.length ? stepPriors : undefined) : stepPriors,
-        });
-        allToolCalls.push(...stepResult.toolCalls);
-        rounds += stepResult.rounds;
-        durationMs += stepResult.durationMs;
-        totalTokens += stepResult.usage?.total_tokens ?? 0;
-        const evidence = stepResult.toolCalls
-          .slice(-4)
-          .map((tc) => `- ${steps[i]}: ${tc.toolId} ${tc.result.success ? "ok" : "failed"} — ${tc.result.message.slice(0, 120)}`)
-          .join("\n");
-        stepContext.push(evidence || `- ${steps[i]}: ${stepResult.content.slice(0, 200)}`);
-        stepPriors.push(
-          { role: "user", content: steps[i] },
-          { role: "assistant", content: stepResult.content },
-        );
-        last = stepResult;
-        if (stepResult.termination !== "complete") break;
-        completed++;
-      }
-      const finalStep = last!;
-      const allDone = completed === steps.length;
-      // The terminal receipt only prints result.content for "error"
-      // terminations — surface partial progress explicitly so a stopped
-      // sequence never looks like a silent single-step failure.
-      if (!allDone && !output.structured) {
-        console.log(
-          `\n${c.yellow}◐${c.reset} ${c.bold}Completed ${completed} of ${steps.length} steps${c.reset} ${c.dim}— stopped at: "${steps[completed]}"${c.reset}`,
-        );
-      }
-      const content = allDone
-        ? finalStep.content
-        : `Completed ${completed} of ${steps.length} step${steps.length === 1 ? "" : "s"}. ` +
-          `Stopped at step ${completed + 1}: "${steps[completed]}" — it did not verify.\n\n${finalStep.content}`;
-      return {
-        ...finalStep,
-        content,
-        toolCalls: allToolCalls,
-        rounds,
-        durationMs,
-        usage: { ...finalStep.usage, total_tokens: totalTokens },
-        termination: allDone ? "complete" : finalStep.termination,
-      };
-    };
-
     // Deterministic direct-ops path: when EVERY clause of the request
     // maps to a fully-parameterized operation (create/read/list file,
     // literal command, git status/diff, text replace, trailing report),
@@ -1127,6 +1064,81 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         durationMs: Date.now() - startedAt,
         usage: { total_tokens: 0 },
         termination: allOk ? "complete" : "failed",
+      };
+    };
+
+    const runSequentialSteps = async (steps: string[]): Promise<AgentLoopResult> => {
+      const sessionPriors = askSession ? sessionPriorMessages(askSession) : [];
+      const stepPriors: ChatMessage[] = [...sessionPriors];
+      const allToolCalls: AgentLoopResult["toolCalls"] = [];
+      let rounds = 0;
+      let durationMs = 0;
+      let totalTokens = 0;
+      let last: AgentLoopResult | null = null;
+      let completed = 0;
+      // Prior-step context is injected into each step's user prompt —
+      // NOT into the assistant transcript — so the model reads it as
+      // task context rather than its own prior wording to parrot.
+      const stepContext: string[] = [];
+      for (let i = 0; i < steps.length; i++) {
+        const prior = stepContext.length
+          ? `\n\nCompleted earlier steps:\n${stepContext.join("\n")}`
+          : "";
+        // A step that is fully specified ("run `node calc.js`") executes
+        // deterministically — measured: litt-coder:16k answered step 2 of
+        // "create calc.js, then run it" with JSON reasoning instead of a
+        // tool call, so the sequence stopped after a correct write. The
+        // gateway applies the same policy either way.
+        const stepOps = planDirectOps(steps[i]);
+        const stepResult = stepOps
+          ? await runDirectOps(stepOps)
+          : await runAgentLoop(`${steps[i]}${prior}`, {
+              ...loopOptions,
+              // The injected prior-step history must not re-trigger the
+              // completion gates (a later "tell me what it printed" step was
+              // classified as a mutation because step 1 said "create …").
+              gatePrompt: steps[i],
+              priorMessages: i === 0 ? (stepPriors.length ? stepPriors : undefined) : stepPriors,
+            });
+        allToolCalls.push(...stepResult.toolCalls);
+        rounds += stepResult.rounds;
+        durationMs += stepResult.durationMs;
+        totalTokens += stepResult.usage?.total_tokens ?? 0;
+        const evidence = stepResult.toolCalls
+          .slice(-4)
+          .map((tc) => `- ${steps[i]}: ${tc.toolId} ${tc.result.success ? "ok" : "failed"} — ${tc.result.message.slice(0, 120)}`)
+          .join("\n");
+        stepContext.push(evidence || `- ${steps[i]}: ${stepResult.content.slice(0, 200)}`);
+        stepPriors.push(
+          { role: "user", content: steps[i] },
+          { role: "assistant", content: stepResult.content },
+        );
+        last = stepResult;
+        if (stepResult.termination !== "complete") break;
+        completed++;
+      }
+      const finalStep = last!;
+      const allDone = completed === steps.length;
+      // The terminal receipt only prints result.content for "error"
+      // terminations — surface partial progress explicitly so a stopped
+      // sequence never looks like a silent single-step failure.
+      if (!allDone && !output.structured) {
+        console.log(
+          `\n${c.yellow}◐${c.reset} ${c.bold}Completed ${completed} of ${steps.length} steps${c.reset} ${c.dim}— stopped at: "${steps[completed]}"${c.reset}`,
+        );
+      }
+      const content = allDone
+        ? finalStep.content
+        : `Completed ${completed} of ${steps.length} step${steps.length === 1 ? "" : "s"}. ` +
+          `Stopped at step ${completed + 1}: "${steps[completed]}" — it did not verify.\n\n${finalStep.content}`;
+      return {
+        ...finalStep,
+        content,
+        toolCalls: allToolCalls,
+        rounds,
+        durationMs,
+        usage: { ...finalStep.usage, total_tokens: totalTokens },
+        termination: allDone ? "complete" : finalStep.termination,
       };
     };
 

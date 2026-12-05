@@ -249,6 +249,48 @@ describe("runAgentLoop — execution completion gate", () => {
     assert.match(result.content, /NOT completed|no tool produced|could not obtain/i);
   });
 
+  it("does not fail a completed write because an unrelated call keeps failing", async () => {
+    // Live: "create calc.js, then run it" wrote the correct file, then the
+    // model retried project.log (not a git repo) three times and the run
+    // reported the step as not completed.
+    const cwd = mkdtempSync(join(tmpdir(), "litt-exec-spiral-"));
+    const registry = makeRegistry([
+      makeTool("project.write_file", WRITE_OK),
+      makeTool("project.log", { status: "failed", success: false, message: "git log failed: Exit code 128", data: {} }),
+    ]);
+    const model = mockModelMultiRound([
+      '```tool_call\n{ "tool": "project.write_file", "inputs": { "path": "calc.js", "content": "console.log(2 + 3)" } }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+    ]);
+    writeFileSync(join(cwd, "calc.js"), "console.log(2 + 3)");
+    const result = await runAgentLoop("Create calc.js that prints the sum of 2 and 3", {
+      model, tools: registry, shell: null as unknown as any, cwd, maxRounds: 8,
+    });
+    assert.equal(result.termination, "complete");
+    assert.match(result.content, /completed and is on disk/i);
+  });
+
+  it("still fails that spiral when execution was also required but never happened", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "litt-exec-spiral-"));
+    writeFileSync(join(cwd, "calc.js"), "console.log(2 + 3)");
+    const registry = makeRegistry([
+      makeTool("project.write_file", WRITE_OK),
+      makeTool("project.log", { status: "failed", success: false, message: "git log failed: Exit code 128", data: {} }),
+    ]);
+    const model = mockModelMultiRound([
+      '```tool_call\n{ "tool": "project.write_file", "inputs": { "path": "calc.js", "content": "console.log(2 + 3)" } }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+    ]);
+    const result = await runAgentLoop("Create calc.js, then run `node calc.js`", {
+      model, tools: registry, shell: null as unknown as any, cwd, maxRounds: 8,
+    });
+    assert.equal(result.termination, "failed");
+  });
+
   it("cancellation terminates instead of leaving the run RUNNING", async () => {
     const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
     const controller = new AbortController();
