@@ -4139,6 +4139,8 @@ function CommandStudioContent() {
             canvasContent={renderCanvasDesignStage()}
             planCapabilities={capabilities}
             planModelLabel={modelLabel}
+            onOpenPlanStage={() => openStageSurface("plan")}
+            onOpenCanvasStage={() => openStageSurface("design")}
             onPreviewRefreshRequest={handlePreviewRefreshRequest}
             onSummonPanel={(panelId) => {
               if (panelId === "terminal") openStageSurface("terminal");
@@ -4811,6 +4813,16 @@ function CommandStudioContent() {
                       }}
                       planCapabilities={capabilities}
                       planModelLabel={modelLabel}
+                      onOpenPlanStage={() => {
+                        setDestination("studio");
+                        setStudioMode("work");
+                        // Any explicit stage selection exits the Builder surface.
+                        setWorkSurface("conversation");
+                      }}
+                      onOpenCanvasStage={() => {
+                        setDestination("studio");
+                        setStudioMode("files");
+                      }}
                       onPreviewRefreshRequest={handlePreviewRefreshRequest}
                       onSummonPanel={(panelId) => {
                         if (panelId === "terminal") handleOpenTerminal();
