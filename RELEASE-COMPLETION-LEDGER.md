@@ -6,7 +6,7 @@
 
 **Remaining order:** #1227 → #1226 → #1229 → #1216. #1226 must precede #1229 (project-confirmation contract). #1223, #1228 and #1225 landed in order on `main`; #1224 landed on the qualification ledger branch only. #1222 and #1215 landed outside the queue at `52f96fc0e2ceee2eafcd717f37cd2199dbb1aebb` and `0c44f9d24544d13cb0c6755199b9ec613c41088e`; neither will be queued twice. #1216 was retargeted to main and is not clear to merge on stale CI. Railway production deployment IDs remained unchanged. #1227 CI passed on `bfc436eba739da69f16e55cb1eafeb2293c21475`, but that head is again stale after the #1215 merge and must be refreshed. No final candidate runtime qualification yet.
 
-**Pending disposition (not queued):** #1230 addresses a CLI question being misrouted into project execution. Observed open at `d0fc0186c6a9d21c06abde3474bddfe3390b6232`. Check independent review, approval, and exact-head CI and installed runtime provenance before including it in a frozen CLI build. Existing queue order is unchanged.
+**Blocked (not queued):** #1230 addresses CLI questions entering project execution. Independent exact-head review at `d0fc0186c6a9d21c06abde3474bddfe3390b6232` reproduced two cases: a positive command after a prohibition can be silently dropped, and “Do not run the tests” can still trigger project preflight on a conversational request. Positive Windows/Android receipts are not pinned to this head. Keep it out of the integration order pending repair, fresh review and owner scope.
 
 Use independent review, exact-head required CI and verified production deployment isolation before merging. After integration, freeze one consolidated staging-only candidate and attach real runtime evidence to the existing gates. Production stays frozen.
 
