@@ -27,6 +27,7 @@ export const TRADES_HOME_SERVICES_PACK: TopicPack = {
     negativeKeywords: ["roofing company", "rooftop"],
   },
   themeDefaults: { theme: "light", accentHue: 205 },
+  design: { navPattern: "solid-sticky", visualDirection: "corporate-professional" },
   hero: {
     imageSubjects: [
       "plumber fixing sink faucet",

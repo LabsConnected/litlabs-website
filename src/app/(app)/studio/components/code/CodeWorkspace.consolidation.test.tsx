@@ -11,8 +11,19 @@ import { CodeWorkspace } from "./CodeWorkspace";
  * box, the box offers a Files view (Files' only home in Regular) and
  * a Run view (Plan · Checks · Approvals · Changes · Activity ·
  * Deploy), and external entry points can summon them via
- * STUDIO_EVENT_OPEN_CODE_VIEW. Mounts without the threaded content
- * keep exactly the original views.
+ * STUDIO_EVENT_OPEN_CODE_VIEW.
+ *
+ * Tab consolidation (Larry, 2026-12-05 — supersedes Amendment 4's
+ * two-level tab design): exactly ONE stage tab set exists per layout.
+ * Mounts whose parent owns the Studio stage rail (the shell stage
+ * layout, the Regular layout) thread onOpenPlanStage /
+ * onOpenCanvasStage in: the box then offers NO Plan or Canvas /
+ * Design views of its own — those stages live on the top-level tabs,
+ * Plan view requests route to the stage handler, and with no Files /
+ * Run content threaded in there is no Code-box tab bar at all.
+ * Mounts with no stage rail (the board Code panel, whose standalone
+ * Plan / Canvas panels are retired) thread neither handler and keep
+ * the original views — there the box's tabs are the single tab set.
  */
 
 vi.mock("@/hooks/useClerkAuth", () => ({
@@ -89,13 +100,60 @@ describe("CodeWorkspace — rail consolidation views", () => {
     cleanup();
   });
 
-  it("without threaded content there is no Files or Run view (board mount unchanged)", async () => {
+  it("without threaded content or stage handlers there is no Files or Run view (board mount: the box's tabs are the only tab set)", async () => {
     mockFilesFetch();
     render(<CodeWorkspace {...baseProps} />);
     await screen.findByText("index.html");
     expect(screen.queryByTestId("code-box-view-files")).toBeNull();
     expect(screen.queryByTestId("code-box-view-run")).toBeNull();
     expect(screen.getByTestId("code-box-view-plan")).toBeTruthy();
+    expect(screen.getByTestId("code-box-view-canvas-design")).toBeTruthy();
+  });
+
+  it("stage-owned mount: no Plan or Canvas / Design tabs inside the box and no second tab bar", async () => {
+    mockFilesFetch();
+    render(
+      <CodeWorkspace
+        {...baseProps}
+        canvasContent={<div data-testid="canvas-design-content" />}
+        planCapabilities={{} as unknown as ConnectionCapabilities}
+        planModelLabel="test-model"
+        onOpenPlanStage={vi.fn()}
+        onOpenCanvasStage={vi.fn()}
+      />,
+    );
+    await screen.findByText("index.html");
+    // The top-level stage rail is the single navigation: the box
+    // renders the Code stage's content directly, with no tab bar.
+    expect(screen.getByTestId("code-box-code-view")).toBeTruthy();
+    expect(screen.queryByTestId("code-box-view-tabs")).toBeNull();
+    expect(screen.queryByTestId("code-box-view-plan")).toBeNull();
+    expect(screen.queryByTestId("code-box-view-canvas-design")).toBeNull();
+    expect(screen.queryByTestId("code-box-plan-view")).toBeNull();
+    expect(screen.queryByTestId("code-box-canvas-design-view")).toBeNull();
+  });
+
+  it("stage-owned mount: a Plan view request routes to the top-level stage handler", async () => {
+    mockFilesFetch();
+    const onOpenPlanStage = vi.fn();
+    render(
+      <CodeWorkspace
+        {...baseProps}
+        planCapabilities={{} as unknown as ConnectionCapabilities}
+        planModelLabel="test-model"
+        onOpenPlanStage={onOpenPlanStage}
+        onOpenCanvasStage={vi.fn()}
+      />,
+    );
+    await screen.findByText("index.html");
+    fireEvent(
+      window,
+      new CustomEvent(STUDIO_EVENT_OPEN_CODE_VIEW, { detail: { view: "plan" } }),
+    );
+    expect(onOpenPlanStage).toHaveBeenCalledTimes(1);
+    // The box itself stays on the Code view — no duplicate Plan view.
+    expect(screen.getByTestId("code-box-code-view")).toBeTruthy();
+    expect(screen.queryByTestId("code-box-plan-view")).toBeNull();
   });
 
   it("Files view hosts the threaded files composition", async () => {
@@ -104,6 +162,8 @@ describe("CodeWorkspace — rail consolidation views", () => {
       <CodeWorkspace
         {...baseProps}
         filesContent={<div data-testid="files-composition">files</div>}
+        onOpenPlanStage={vi.fn()}
+        onOpenCanvasStage={vi.fn()}
       />,
     );
     await screen.findByText("index.html");
@@ -121,11 +181,19 @@ describe("CodeWorkspace — rail consolidation views", () => {
         runContent={runContent}
         planCapabilities={{} as unknown as ConnectionCapabilities}
         planModelLabel="test-model"
+        onOpenPlanStage={vi.fn()}
+        onOpenCanvasStage={vi.fn()}
       />,
     );
     await screen.findByText("index.html");
     // The standalone Plan tab folds into Run when the run section exists.
     expect(screen.queryByTestId("code-box-view-plan")).toBeNull();
+    // Tab consolidation: Canvas & Design is a top-level stage in this
+    // mount, never a Code-box tab; the remaining tabs are exactly the
+    // Code stage's own sections (Code / Run here).
+    expect(screen.queryByTestId("code-box-view-canvas-design")).toBeNull();
+    expect(screen.getByTestId("code-box-view-code")).toBeTruthy();
+    expect(screen.getByTestId("code-box-view-run")).toBeTruthy();
     fireEvent.click(screen.getByTestId("code-box-view-run"));
     expect(screen.getByTestId("code-box-run-view")).toBeTruthy();
     // Plan is the default section.
@@ -152,6 +220,8 @@ describe("CodeWorkspace — rail consolidation views", () => {
         runContent={runContent}
         planCapabilities={{} as unknown as ConnectionCapabilities}
         planModelLabel="test-model"
+        onOpenPlanStage={vi.fn()}
+        onOpenCanvasStage={vi.fn()}
       />,
     );
     await screen.findByText("index.html");

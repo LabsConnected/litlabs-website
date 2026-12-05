@@ -25,15 +25,17 @@ const NAV_ITEMS: MarketingNavItem[] = [
 
 export default function MarketingHeader() {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
   const { isLoaded, isSignedIn } = useClerkAuth();
-  // Swap auth CTAs only after hydration — Clerk state is client-only,
-  // so render the signed-out CTAs on first paint to avoid a mismatch.
-  const signedIn = mounted && isLoaded && isSignedIn;
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  // Auth display (Remediation Batch A, 2026-12-05): this header used
+  // to render the signed-out CTAs ("Sign in / Start free") until a
+  // post-hydration `mounted` flag flipped, so a signed-in user saw a
+  // signed-out header on every public page load — while Studio,
+  // reading the same Clerk session, already knew they were signed in.
+  // The header now reads the SAME session state Studio reads and,
+  // until Clerk reports it loaded, renders a neutral placeholder
+  // instead of asserting a signed-out state it does not know yet
+  // (the same pattern AppShell's IdentityDock uses).
+  const signedIn = isLoaded && isSignedIn;
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -72,7 +74,14 @@ export default function MarketingHeader() {
         </nav>
 
         <div className="flex items-center gap-2">
-          {signedIn ? (
+          {!isLoaded ? (
+            <span
+              aria-hidden="true"
+              className="inline-block !min-h-10 !px-4 !py-2 text-sm opacity-0"
+            >
+              Start free
+            </span>
+          ) : signedIn ? (
             <Link href="/studio" className="litt-primary-button !min-h-10 !px-4 !py-2 text-sm" onClick={() => track("hero_cta_click", { source: "header" })}>
               Open Studio <ArrowRight size={14} />
             </Link>

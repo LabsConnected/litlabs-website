@@ -24,6 +24,7 @@ export const RESTAURANT_FOOD_PACK: TopicPack = {
     negativeKeywords: ["roofing"],
   },
   themeDefaults: { theme: "warm", accentHue: 25 },
+  design: { navPattern: "solid-sticky", visualDirection: "warm-editorial" },
   hero: {
     imageSubjects: [
       "chef plating gourmet dish",

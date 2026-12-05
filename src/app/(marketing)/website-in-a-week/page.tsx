@@ -5,10 +5,12 @@ import { buildMetadata } from "@/lib/seo";
 import { PLANS, formatPrice } from "@/config/plans";
 import OfferCta from "./OfferCta";
 
+const creatorBetaPlan = PLANS.creator_beta;
+
 export const metadata: Metadata = buildMetadata({
   title: "Website in a Week — for local businesses",
   description:
-    "A real website for your local business, built with LiTT and live in a week. Creator Beta is $19.99/month, beta pricing, cancel anytime. Serving Grand Haven, Spring Lake, Holland, and Muskegon, Michigan.",
+    `A real website for your local business, built with LiTT and live in a week. Creator Beta is ${formatPrice(creatorBetaPlan.default_price)}/month, beta pricing, cancel anytime. Serving Grand Haven, Spring Lake, Holland, and Muskegon, Michigan.`,
   path: "/website-in-a-week",
   index: true,
 });
@@ -26,7 +28,7 @@ export const metadata: Metadata = buildMetadata({
  * page can never drift from product truth. Do not hardcode plan details.
  */
 
-const creatorBeta = PLANS.creator_beta;
+const creatorBeta = creatorBetaPlan;
 const price = formatPrice(creatorBeta.default_price);
 const bitsPerCycle = creatorBeta.monthlyCredits.toLocaleString();
 
