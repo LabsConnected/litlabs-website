@@ -42,6 +42,10 @@ export const PASTE_NEWLINE_SENTINEL = String.fromCharCode(0xE000);
 export type WheelDirection = "up" | "down";
 export type WheelListener = (direction: WheelDirection) => void;
 
+/** Non-wheel buttons we care about: both are paste gestures in a terminal. */
+export type MouseButton = "right" | "middle";
+export type ButtonListener = (button: MouseButton) => void;
+
 // SGR mouse: ESC [ < Cb ; Cx ; Cy (M = press, m = release)
 const SGR_MOUSE_RE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
 // Legacy X10/normal tracking: ESC [ M Cb Cx Cy — each byte is value+32.
@@ -56,6 +60,23 @@ const PARTIAL_MOUSE_RE = /\x1b\[<?[0-9;]*$/;
 function wheelDirectionFromButton(cb: number): WheelDirection | null {
   if ((cb & 64) === 0) return null;
   return (cb & 1) === 1 ? "down" : "up";
+}
+
+/**
+ * SGR/X10 button byte → paste gesture.
+ *
+ * With mouse reporting enabled the terminal stops turning right-click into
+ * its own paste keystroke — the press reaches us instead. Left clicks and
+ * drags are deliberately ignored (no selection model in the cockpit), and
+ * a wheel notch is not a button.
+ */
+export function pasteButtonFromCb(cb: number): MouseButton | null {
+  if ((cb & 64) !== 0) return null;   // wheel
+  if ((cb & 32) !== 0) return null;   // drag/motion
+  const button = cb & 3;              // 0 left, 1 middle, 2 right
+  if (button === 2) return "right";
+  if (button === 1) return "middle";
+  return null;
 }
 
 export interface FilteredMouseInput {
@@ -73,6 +94,7 @@ export function filterMouseInput(
   chunk: string,
   pendingIn: string,
   onWheel: WheelListener,
+  onButton?: ButtonListener,
 ): FilteredMouseInput {
   const buffer = pendingIn + chunk;
   let out = "";
@@ -96,13 +118,23 @@ export function filterMouseInput(
     if (m === sgr) {
       // Act on press only — terminals emit a release ('m') per notch too.
       if (m[4] === "M") {
-        const dir = wheelDirectionFromButton(parseInt(m[1], 10));
+        const cb = parseInt(m[1], 10);
+        const dir = wheelDirectionFromButton(cb);
         if (dir) onWheel(dir);
+        else {
+          const button = pasteButtonFromCb(cb);
+          if (button) onButton?.(button);
+        }
       }
     } else {
       // X10 payload bytes are value+32; only the first byte is the button.
-      const dir = wheelDirectionFromButton(m[1].charCodeAt(0) - 32);
+      const cb = m[1].charCodeAt(0) - 32;
+      const dir = wheelDirectionFromButton(cb);
       if (dir) onWheel(dir);
+      else {
+        const button = pasteButtonFromCb(cb);
+        if (button) onButton?.(button);
+      }
     }
     pos = index + m[0].length;
   }
@@ -137,9 +169,34 @@ export function emitMouseWheel(direction: WheelDirection): void {
   for (const listener of wheelListeners) listener(direction);
 }
 
+// ─── Clipboard paste bus ────────────────────────────────────────────
+// Same seam as the wheel bus: a right/middle click (or a paste shortcut)
+// is detected at the input layer, and the clipboard read + injection
+// happens wherever the stdin wrapper lives (cockpit.ts).
+
+export type PasteSource = "right-click" | "middle-click" | "keyboard";
+export type PasteRequestListener = (source: PasteSource) => void;
+
+const pasteListeners = new Set<PasteRequestListener>();
+
+export function onPasteRequest(listener: PasteRequestListener): () => void {
+  pasteListeners.add(listener);
+  return () => { pasteListeners.delete(listener); };
+}
+
+export function requestClipboardPaste(source: PasteSource = "keyboard"): void {
+  for (const listener of pasteListeners) listener(source);
+}
+
 export interface MouseStdinHandle {
   /** Filtered stream — pass to Ink's render({ stdin }). */
   stream: PassThrough;
+  /**
+   * Inject clipboard text as a paste: newlines become the private-use
+   * sentinel, so a multi-line paste lands in the draft instead of being
+   * parsed as a burst of Enters that execute each line.
+   */
+  injectPaste(text: string): void;
   dispose(): void;
 }
 
@@ -174,10 +231,21 @@ function asInkStdin(stream: PassThrough): PassThrough {
  */
 export function createMouseFilteredStdin(options: {
   onWheel?: WheelListener;
+  /** Paste gestures from the mouse; defaults to the paste-request bus. */
+  onButton?: ButtonListener;
   input?: NodeJS.ReadStream;
 }): MouseStdinHandle {
   const input = options.input ?? process.stdin;
   const onWheel = options.onWheel ?? emitMouseWheel;
+  // Windows Terminal already pastes on middle-click and there is no way to
+  // tell whether the press reached us because reporting is on — handling
+  // it here as well would paste twice. Right-click is safe everywhere:
+  // with reporting enabled the terminal does nothing with it.
+  const defaultButton: ButtonListener = (button) => {
+    if (button === "middle" && process.platform === "win32") return;
+    requestClipboardPaste(button === "right" ? "right-click" : "middle-click");
+  };
+  const onButton = options.onButton ?? defaultButton;
   const stream = asInkStdin(new PassThrough());
   let pending = "";
 
@@ -213,7 +281,7 @@ export function createMouseFilteredStdin(options: {
 
   const emitNormal = (text: string): void => {
     if (!text) return;
-    const { text: clean, pending: next } = filterMouseInput(text, pending, onWheel);
+    const { text: clean, pending: next } = filterMouseInput(text, pending, onWheel, onButton);
     pending = next;
     if (clean.length > 0) stream.write(clean);
   };
@@ -298,6 +366,10 @@ export function createMouseFilteredStdin(options: {
 
   return {
     stream,
+    injectPaste(text: string) {
+      if (!text) return;
+      emitPaste(text);
+    },
     dispose() {
       if (carryFlushTimer) {
         clearTimeout(carryFlushTimer);

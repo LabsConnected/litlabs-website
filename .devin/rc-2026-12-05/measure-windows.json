@@ -1,0 +1,74 @@
+[
+ {
+  "label": "cold turn (model unloaded)",
+  "wallMs": 8447,
+  "exit": 0,
+  "termination": "complete",
+  "durationMs": 6083,
+  "rounds": 1,
+  "tokens": 0,
+  "model": "litt-hermes-fast:4k",
+  "peakRssMB": 72,
+  "content": "391"
+ },
+ {
+  "label": "warm turn 1",
+  "wallMs": 1859,
+  "exit": 0,
+  "termination": "complete",
+  "durationMs": 164,
+  "rounds": 1,
+  "tokens": 0,
+  "model": "litt-hermes-fast:4k",
+  "peakRssMB": 72,
+  "content": "391"
+ },
+ {
+  "label": "warm turn 2",
+  "wallMs": 1995,
+  "exit": 0,
+  "termination": "complete",
+  "durationMs": 158,
+  "rounds": 1,
+  "tokens": 0,
+  "model": "litt-hermes-fast:4k",
+  "peakRssMB": 65,
+  "content": "391"
+ },
+ {
+  "label": "warm turn 3",
+  "wallMs": 1822,
+  "exit": 0,
+  "termination": "complete",
+  "durationMs": 158,
+  "rounds": 1,
+  "tokens": 0,
+  "model": "litt-hermes-fast:4k",
+  "peakRssMB": 71,
+  "content": "391"
+ },
+ {
+  "label": "direct exec (no model)",
+  "wallMs": 2756,
+  "exit": 0,
+  "termination": "complete",
+  "durationMs": 272,
+  "rounds": 1,
+  "tokens": 0,
+  "model": "litt-coder:16k",
+  "peakRssMB": 69,
+  "content": "Completed 1 operation (direct execution — no model call)\n\n✓ "
+ },
+ {
+  "label": "inspection run",
+  "wallMs": 15192,
+  "exit": 0,
+  "termination": "complete",
+  "durationMs": 13292,
+  "rounds": 3,
+  "tokens": 0,
+  "model": "litt-coder:16k",
+  "peakRssMB": 74,
+  "content": "The project's top-level directory is '.litt', containing one"
+ }
+]

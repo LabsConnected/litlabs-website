@@ -44,12 +44,14 @@ const OTHER_MODEL = "qwen3:4b-instruct-16k";
 /** The persisted REMOTE selection that was staying authoritative. */
 const PERSISTED_REMOTE = "minimax-m3-free";
 /**
- * How the status bar renders MODEL. shortModelName() title-cases the tag
- * and drops the hyphen, so the badge reads "Qwen3:4b Instruct · Ollama".
+ * How the status bar renders MODEL. A local tag is an identifier, so
+ * shortModelName() shows it verbatim — the badge reads
+ * "qwen3:4b-instruct · Ollama". It used to title-case the tag
+ * ("Qwen3:4b Instruct"), inventing a name the daemon never served.
  * Asserting on the RENDERED form is the point — this is the badge the
  * operator reported as showing MiniMax.
  */
-const RENDERED_BADGE = "Qwen3:4b Instruct";
+const RENDERED_BADGE = MODEL;
 const RENDERED_PROVIDER = "Ollama";
 /** The exact sentence the capability gate emits for the cloud-auth path. */
 const CLOUD_GATE_PHRASE = "requires LiTT cloud/model access";

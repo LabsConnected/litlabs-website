@@ -815,7 +815,7 @@ export class OpenRouterModelProvider implements ModelProvider {
         model: resolvedModel,
         actualServedModel,
         provider: "openrouter",
-        usage: { total_tokens: totalTokens || Math.ceil(content.length / 4) },
+        usage: { total_tokens: totalTokens },
         timing: { ttftMs: 0, generationMs: 0, totalMs: 0 },
         profile: this._profile,
       };
@@ -1109,6 +1109,14 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
           model: this._model,
           messages: messages.map((m) => ({ role: m.role, content: m.content })),
           stream: true,
+          // Streaming token counts are opt-in on the OpenAI wire format.
+          // Ollama (0.5+) and OpenAI both honour include_usage and emit a
+          // final chunk with prompt/completion totals; without it the run
+          // had no real usage to report. Providers that reject the field
+          // are left untouched.
+          ...(this.providerId === "ollama" || this.providerId === "openai"
+            ? { stream_options: { include_usage: true } }
+            : {}),
           // Provider-boundary parameter translation: OpenAI's newer model
           // families (gpt-5.x, o1, o3, etc.) reject the legacy `max_tokens`
           // parameter and require `max_completion_tokens`. Other
@@ -1246,12 +1254,19 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
 
       this._activeModel = resolvedModel;
 
+      // Report the provider's own count when it sent one; otherwise report
+      // nothing rather than inventing an estimate (total_tokens 0 means
+      // "not reported").
+      if (totalTokens > 0) {
+        emit({ type: "done", model: resolvedModel, usage: { total_tokens: totalTokens }, timing: { ttftMs: 0, generationMs: 0, totalMs: 0 } });
+      }
+
       return {
         content,
         model: resolvedModel,
         actualServedModel,
         provider: this.providerId,
-        usage: { total_tokens: totalTokens || Math.ceil(content.length / 4) },
+        usage: { total_tokens: totalTokens },
         timing: { ttftMs: 0, generationMs: 0, totalMs: 0 },
         profile: this._profile,
       };

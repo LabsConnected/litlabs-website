@@ -31,7 +31,8 @@ import { getGitState } from "../lib/git-state.js";
 import { launchShellWindow, currentCliCommand } from "../lib/window-launcher.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
 import { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered } from "../lib/terminal-teardown.js";
-import { BRACKETED_PASTE_ENABLE, createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES } from "../lib/mouse-input.js";
+import { BRACKETED_PASTE_ENABLE, createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES, onPasteRequest } from "../lib/mouse-input.js";
+import { readClipboard } from "../lib/clipboard.js";
 import { perfMark } from "../lib/perf.js";
 
 import type { RuntimeSessionOptions } from "../lib/runtime-session.js";
@@ -322,6 +323,17 @@ export async function cockpitCommand(
   if (mouseStdin && process.stdout.isTTY) {
     process.stdout.write(MOUSE_ENABLE_SEQUENCES + BRACKETED_PASTE_ENABLE);
   }
+  // Clipboard paste, driven from the app: a right/middle click while mouse
+  // reporting is on, or Ctrl+Shift+V. The clipboard read is bounded and
+  // happens off the render path; the text is injected as bracketed paste so
+  // a multi-line clipboard fills the draft instead of submitting line by
+  // line. Unavailable clipboard tools resolve to "" — nothing happens.
+  const disposePaste = onPasteRequest(() => {
+    if (!mouseStdin) return;
+    void readClipboard().then((text) => {
+      if (text) mouseStdin.injectPaste(text);
+    }).catch(() => { /* clipboard is best-effort */ });
+  });
   const { waitUntilExit, rerender } = render(
     React.createElement(CockpitErrorBoundary, null,
       React.createElement(CockpitApp, {
@@ -387,6 +399,7 @@ export async function cockpitCommand(
   } finally {
     // Centralized teardown, not a happy-path unmount: this runs whether
     // waitUntilExit() resolved, threw, or the UI was cancelled mid-run.
+    disposePaste();
     mouseStdin?.dispose();
     restoreTerminal();
     disposeTeardown();
