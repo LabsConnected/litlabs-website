@@ -1084,7 +1084,7 @@ async function attemptGemini(
     // escalation goes entirely to visible output because the thinking
     // cap is recomputed, not scaled. A still-empty escalated reply maps
     // to bad_response and fails over exactly as before.
-    if (result.candidates[0]?.finishReason === "MAX_TOKENS") {
+    if (result.candidates?.[0]?.finishReason === "MAX_TOKENS") {
       const retryBody = escalateGeminiBody(body, req);
       if (retryBody) {
         result = await sendOnce(retryBody);
