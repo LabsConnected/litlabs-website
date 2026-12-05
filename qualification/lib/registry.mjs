@@ -39,6 +39,9 @@ export function validateRegistry(input) {
     assertString(item.description, `${item.id}.description`);
     if (!PRIORITIES.has(item.priority)) throw new Error(`${item.id}.priority is unsupported`);
     if (!STATUSES.has(item.status)) throw new Error(`${item.id}.status is unsupported`);
+    if (["EXEC-GATE-001", "RELEASE-001"].includes(item.id) && item.status === "PASS") {
+      throw new Error(`${item.id} cannot declare a static PASS; use fresh trusted runtime evidence`);
+    }
     if (!REPAIR_CLASSES.has(item.repairClassification)) throw new Error(`${item.id}.repairClassification is unsupported`);
     if (!APPROVAL_LEVELS.has(item.requiredApprovalLevel)) throw new Error(`${item.id}.requiredApprovalLevel is unsupported`);
     for (const field of ["platform", "dependencies", "acceptanceCriteria", "evidenceRequirements", "knownLimitations", "profiles", "relevantPaths"]) {

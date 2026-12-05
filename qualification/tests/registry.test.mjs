@@ -56,3 +56,27 @@ test("acceptance fixture enumerates all 30 requested journeys and isolates mutat
   assert.ok(scenarios.scenarios.some((item) => item.requiresRealOllama));
   assert.ok(scenarios.scenarios.some((item) => item.requiresInstalledCli));
 });
+
+
+test("execution reliability is a release dependency with ten evidence-backed journeys", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const registry = await loadRegistry(registryPath);
+  const gate = registry.requirements.find((item) => item.id === "EXEC-GATE-001");
+  const release = registry.requirements.find((item) => item.id === "RELEASE-001");
+  assert.equal(gate.priority, "P0");
+  assert.equal(gate.verificationCommand.checkId, "execution.runtime");
+  assert.ok(release.dependencies.includes(gate.id));
+  const fixture = JSON.parse(await readFile(scenariosPath, "utf8"));
+  const profile = fixture.executionReliability;
+  assert.deepEqual(gate.evidenceRequirements, profile.evidenceFields);
+  assert.equal(profile.checks.length, 10);
+  assert.equal(new Set(profile.checks.map(({ id }) => id)).size, 10);
+  const ids = new Set(fixture.scenarios.map(({ id }) => id));
+  for (const check of profile.checks) {
+    assert.ok(check.reuses.length > 0 && check.reuses.every((id) => ids.has(id)));
+    assert.ok(check.passCriteria.length > 0 && check.surfaces.length > 0);
+  }
+  const publish = profile.checks.find(({ id }) => id === "EXEC-REL-010");
+  assert.deepEqual(publish.surfaces, ["staging-only"]);
+  assert.match(publish.passCriteria, /scoped owner approval/);
+});
