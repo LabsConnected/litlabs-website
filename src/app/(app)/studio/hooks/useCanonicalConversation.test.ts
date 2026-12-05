@@ -1320,9 +1320,27 @@ describe("send() project guard — stop-and-ask prompt + confirmed resubmit", ()
     expect(result.current.projectDecisionPrompt).toBeNull();
     expect(postBodies).toHaveLength(2);
     expect(postBodies[1].projectContextDecision).toBe("switch");
+    expect(postBodies[1].confirmedProjectId).toBe("proj-old");
     expect(postBodies[1].clientRequestId).toBe(firstRequestId);
     // The resubmit uses the revision refreshed by the refusal reload.
     expect(postBodies[1].expectedRevision).toBe(2);
+  });
+
+  it("Rebind pins the project shown in the prompt", async () => {
+    const { result } = await renderAndSend();
+    await act(async () => { await result.current.confirmProjectDecision("rebind"); });
+    expect(postBodies).toHaveLength(2);
+    expect(postBodies[1]).toMatchObject({
+      clientRequestId: postBodies[0].clientRequestId,
+      projectContextDecision: "rebind", confirmedProjectId: "proj-new", projectId: "proj-new",
+    });
+  });
+
+  it("does not reuse a stopped send in a different conversation", async () => {
+    const { result } = await renderAndSend();
+    act(() => useConversationStore.getState().selectConversation("another-conversation"));
+    await act(async () => { await result.current.confirmProjectDecision("rebind"); });
+    expect(postBodies).toHaveLength(1);
   });
 });
 

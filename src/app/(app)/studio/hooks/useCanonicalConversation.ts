@@ -67,6 +67,7 @@ export interface ProjectDecisionPrompt {
   conversationProject: ProjectRef | null;
   viewedProject: ProjectRef | null;
   targetProject: ProjectRef | null;
+  conversationId: string;
   /** The stopped send's original text/attachments, for the resubmit. */
   message: string;
   attachments?: string[];
@@ -1031,7 +1032,7 @@ export function useCanonicalConversation({
     async (
       value: string,
       attachments?: string[],
-      projectResume?: { decision: "switch" | "rebind"; clientRequestId: string },
+      projectResume?: { decision: "switch" | "rebind"; clientRequestId: string; confirmedProjectId: string },
     ): Promise<SendResult> => {
       const text = value.trim();
       if ((!text && !attachments?.length) || busy) return { accepted: false, persisted: false };
@@ -1513,10 +1514,13 @@ export function useCanonicalConversation({
               // the conversation's bound project and refuses the send with
               // an explicit error on mismatch, instead of silently mutating
               // the wrong project's workspace.
-              projectId: getActiveProjectId(serverProjectId, userId) || undefined,
+              projectId: projectResume?.decision === "rebind"
+                ? projectResume.confirmedProjectId
+                : getActiveProjectId(serverProjectId, userId) || undefined,
               // The user's explicit stop-and-ask decision — present ONLY
               // on a confirmed resubmit after a project-guard 409.
               projectContextDecision: projectResume?.decision,
+              confirmedProjectId: projectResume?.confirmedProjectId,
               provider: isAutoBest ? undefined : selectedModel.apiProvider || selectedModel.provider,
               category: isAutoBest ? "auto" : selectedModel.category,
               model: selectedModel.model,
@@ -1591,6 +1595,7 @@ export function useCanonicalConversation({
               message: text,
               attachments,
               clientRequestId,
+              conversationId: activeConversationId,
             });
             mobileDiag("chat_api", "project_decision_required", { code: conflictData.code });
             return { accepted: false, persisted: true, errorKind: "conflict" };
@@ -2467,12 +2472,20 @@ export function useCanonicalConversation({
       const prompt = projectDecisionPrompt;
       if (!prompt) return undefined;
       setProjectDecisionPrompt(null);
+      const target = decision === "rebind"
+        ? prompt.targetProject ?? prompt.viewedProject
+        : prompt.conversationProject;
+      if (!target?.id || getStore().selectedConversationId !== prompt.conversationId) {
+        setSendError("That project confirmation is no longer current. Send the request again to verify its target.");
+        return undefined;
+      }
       return send(prompt.message, prompt.attachments, {
         decision,
         clientRequestId: prompt.clientRequestId,
+        confirmedProjectId: target.id,
       });
     },
-    [projectDecisionPrompt, send],
+    [projectDecisionPrompt, send, getStore, setSendError],
   );
   const dismissProjectDecision = useCallback(() => {
     setProjectDecisionPrompt(null);
