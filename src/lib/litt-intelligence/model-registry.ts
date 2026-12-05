@@ -52,6 +52,8 @@ export interface ModelCapabilities {
   deterministicCodegen?: boolean;
   vision: boolean;
   contextWindow: number;
+  /** Application-side budgets for native structured file generation, not vendor max limits. */
+  fileGenerationOutput?: { initialTokens: number; retryCeilingTokens: number };
 }
 
 export interface ModelRecord {
@@ -126,6 +128,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: true, // reference build model — proven file writer
         vision: true,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 8_192, retryCeilingTokens: 32_768 },
       },
       priority: 20,
       healthState: "unknown",
@@ -142,6 +145,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: true,
         vision: true,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 8_192, retryCeilingTokens: 32_768 },
       },
       // Priority 10 — the version-pinned model verified serving agent
       // tool-calls on staging (2026-11-08): gemini-2.5-flash completed
@@ -170,6 +174,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: false,
         vision: false,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 6_144, retryCeilingTokens: 12_288 },
       },
       priority: 25,
       healthState: "unknown",
@@ -191,6 +196,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: true,
         vision: true,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 8_192, retryCeilingTokens: 32_768 },
       },
       priority: 30,
       healthState: "unknown",
@@ -220,6 +226,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: true,
         vision: false,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 6_144, retryCeilingTokens: 12_288 },
       },
       priority: 22,
       healthState: "unknown",
@@ -241,6 +248,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: true,
         vision: false,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 6_144, retryCeilingTokens: 12_288 },
       },
       priority: 23,
       healthState: "unknown",
@@ -413,6 +421,7 @@ function seedRecords(): Map<string, ModelRecord> {
         vision: false,
         // Verified from the OpenRouter catalog (Nov 2026).
         contextWindow: 1_000_000,
+        fileGenerationOutput: { initialTokens: 8_192, retryCeilingTokens: 8_192 },
       },
       // First free writer in the chain: direct evidence beats the
       // higher-priority nemotron variants' Sep/Oct-era assumptions.
