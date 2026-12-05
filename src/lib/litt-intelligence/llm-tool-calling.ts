@@ -862,6 +862,72 @@ function toGeminiResponse(
   };
 }
 
+/**
+ * Gemini generation config for tool-calling attempts.
+ *
+ * Gemini 2.5 models think by default with a DYNAMIC thinking budget, and
+ * thought tokens are billed against maxOutputTokens. Unpartitioned, a
+ * hard-thinking step can spend the entire output budget on thought and
+ * return finishReason=MAX_TOKENS with zero visible parts — an "empty
+ * completion" that fails the step over (observed 2026-12-05 on the agent
+ * loop's approval-resume step: the pre-approval attempt succeeded, the
+ * resume attempt empty-completed at MAX_TOKENS after ~10.5s, the
+ * router's in-place bad_response retry repeated the identical
+ * configuration and failed identically in ~3.2s, and with Gemini the
+ * only vision route the run surfaced "all routes unavailable").
+ * Partition the budget: cap thinking at a quarter of the output budget
+ * (1024 at the agent loop's 4096), so the visible reply — the tool call
+ * itself — always has room. 1024 sits inside every ladder model's
+ * supported thinking range (2.5-flash 0–24576, 2.5-flash-lite
+ * 512–24576), and the quarter share keeps the partition proportional
+ * for smaller caller budgets.
+ */
+export function geminiGenerationConfig(req: {
+  temperature?: number;
+  maxTokens?: number;
+}): {
+  temperature: number;
+  maxOutputTokens: number;
+  thinkingConfig: { thinkingBudget: number };
+} {
+  const maxOutputTokens = req.maxTokens ?? 4096;
+  return {
+    temperature: req.temperature ?? 0.15,
+    maxOutputTokens,
+    thinkingConfig: {
+      thinkingBudget: Math.min(1024, Math.floor(maxOutputTokens / 4)),
+    },
+  };
+}
+
+/** Ceiling for the escalated MAX_TOKENS retry in attemptGemini — one
+ *  doubling of any sane caller budget stays far under the 2.5 family's
+ *  65k output limit. */
+const GEMINI_MAX_OUTPUT_TOKENS_CAP = 32_768;
+
+/**
+ * The escalated retry body for an empty MAX_TOKENS completion: same
+ * request, double the output budget. The thinking partition is
+ * recomputed by geminiGenerationConfig, so the thinking cap holds and
+ * the entire escalation lands on visible output. Returns null when the
+ * current budget is already at the cap — nothing left to escalate.
+ */
+function escalateGeminiBody(
+  body: Record<string, unknown>,
+  req: AttemptRequest,
+): Record<string, unknown> | null {
+  const current = geminiGenerationConfig(req).maxOutputTokens;
+  const escalated = Math.min(current * 2, GEMINI_MAX_OUTPUT_TOKENS_CAP);
+  if (escalated <= current) return null;
+  return {
+    ...body,
+    generationConfig: geminiGenerationConfig({
+      temperature: req.temperature,
+      maxTokens: escalated,
+    }),
+  };
+}
+
 /** Single Gemini generateContent attempt — bounded by ctx.timeoutMs and the
  *  upstream signal. No internal retries: 429s and timeouts route around the
  *  provider via the circuit breaker instead of sleeping inside the request. */
@@ -885,10 +951,7 @@ async function attemptGemini(
   const body: Record<string, unknown> = {
     contents,
     systemInstruction: { role: "user", parts: [{ text: req.systemPrompt }] },
-    generationConfig: {
-      temperature: req.temperature ?? 0.15,
-      maxOutputTokens: req.maxTokens ?? 4096,
-    },
+    generationConfig: geminiGenerationConfig(req),
   };
   if (functionDeclarations.length > 0) {
     body.tools = [{ functionDeclarations }];
@@ -1005,6 +1068,29 @@ async function attemptGemini(
       result = await sendOnce(retryBody);
       if (result.candidates?.length) {
         parsed = toGeminiResponse(result, model, req.toolIdMap);
+      }
+    }
+  }
+  if (!parsed.text.trim() && parsed.toolCalls.length === 0) {
+    // MAX_TOKENS with zero visible parts: the model's thinking spent the
+    // output budget before any reply token was emitted. The thinking
+    // partition in geminiGenerationConfig bounds this, but a step whose
+    // visible reply alone exceeds the remaining budget lands here too —
+    // and the router's bad_response retry would repeat the identical
+    // configuration and fail identically (observed 2026-12-05: the
+    // repeated failure cooled the only vision-capable model and killed
+    // the run). Recover in place, once, with a doubled output budget —
+    // the MALFORMED_FUNCTION_CALL retry above is the precedent, and the
+    // escalation goes entirely to visible output because the thinking
+    // cap is recomputed, not scaled. A still-empty escalated reply maps
+    // to bad_response and fails over exactly as before.
+    if (result.candidates[0]?.finishReason === "MAX_TOKENS") {
+      const retryBody = escalateGeminiBody(body, req);
+      if (retryBody) {
+        result = await sendOnce(retryBody);
+        if (result.candidates?.length) {
+          parsed = toGeminiResponse(result, model, req.toolIdMap);
+        }
       }
     }
   }
