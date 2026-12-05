@@ -1269,7 +1269,17 @@ export function CodeWorkspace({
           <div
             className="flex min-w-0 flex-1 flex-col"
             data-testid="code-preview-region"
-            style={{ borderLeft: "1px solid var(--studio-border)" }}
+            // Remediation Batch A (2026-12-05): this region previously
+            // took an equal flex-1 share alongside the editor and the
+            // file preview, so in Split mode the live preview was
+            // squeezed to roughly a third of the box (~390px) and
+            // rendered sites wrapped like a phone inside a desktop
+            // workspace. The preview is the widest consumer in the
+            // row, so it now takes a double share (1/2 of the center
+            // in Split mode, 2/3 in Code mode) while the editor and
+            // file preview keep their full shares relative to each
+            // other.
+            style={{ borderLeft: "1px solid var(--studio-border)", flexGrow: 2 }}
           >
             {previewContent ?? previewPlaceholder ?? (
               <div

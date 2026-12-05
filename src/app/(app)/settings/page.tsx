@@ -220,6 +220,14 @@ function OverviewSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColors
   const connectedProviders = capabilities.connectedProviders;
   const hasGitHub = connectedProviders.includes("repository");
   const hasTerminal = capabilities.terminalStatus === "connected";
+  // Workspace-card truth (Remediation Batch A, 2026-12-05): the
+  // "Workspace" overview card below used to read ONLY the terminal
+  // status, so a user with an active Studio project open read as
+  // "No active session" whenever no terminal was connected. The card
+  // now reads the same connection summary Studio reads: an active
+  // project (capabilities.projectId, from useConnectionSummary) is an
+  // active workspace session even without a terminal.
+  const hasActiveProject = Boolean(capabilities.projectId);
 
   const goToSection = useCallback((sectionId: string) => {
     setActiveSection(sectionId);
@@ -263,7 +271,11 @@ function OverviewSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColors
     },
     {
       label: "Workspace",
-      value: hasTerminal ? "Terminal connected" : "No active session",
+      value: hasTerminal
+        ? "Terminal connected"
+        : hasActiveProject
+          ? "Project active"
+          : "No active session",
       action: "Open workspace settings",
       section: "workspace",
       icon: <Briefcase size={14} />,
