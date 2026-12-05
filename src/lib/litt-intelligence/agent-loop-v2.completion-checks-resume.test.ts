@@ -259,6 +259,9 @@ describe("ACC-08 Defect 1 — automatic checks on the approval-resumed path", ()
     const buildResults = result.events.filter((e) => e.type === "build_result");
     expect(buildResults.map((e) => (e as { check: string }).check)).toEqual([
       "Layout",
+      // Design Intelligence Tranche 1: the header/nav verdict streams
+      // on the resume path too, ahead of the seven project checks.
+      "Header/nav",
       "Build",
       "TypeScript",
       "Lint",

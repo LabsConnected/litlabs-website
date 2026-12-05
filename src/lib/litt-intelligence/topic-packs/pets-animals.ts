@@ -22,6 +22,7 @@ export const PETS_ANIMALS_PACK: TopicPack = {
     ],
   },
   themeDefaults: { theme: "warm", accentHue: 35 },
+  design: { navPattern: "solid-sticky", visualDirection: "playful-energetic" },
   hero: {
     imageSubjects: [
       "happy dog playing in yard",

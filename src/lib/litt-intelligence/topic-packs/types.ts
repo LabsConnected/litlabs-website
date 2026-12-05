@@ -77,6 +77,18 @@ export interface TopicPack {
   /** Overridable by the user/model. theme is a site-compose theme name. */
   themeDefaults: { theme: string; accentHue: number };
 
+  /**
+   * Design-intelligence defaults (Tranche 1, 2026-11-29): the nav
+   * architecture and visual direction this topic defaults to. Consumed
+   * by design-spec derivation (`src/lib/design-spec.ts`) — packs that
+   * omit it fall back to the per-pack default maps there, so adding a
+   * pack never requires setting this.
+   */
+  design?: {
+    navPattern?: "solid-sticky" | "floating-glass" | "centered";
+    visualDirection?: string;
+  };
+
   hero: {
     /** Enrichment keywords, e.g. "roofers installing shingles". */
     imageSubjects: string[];
