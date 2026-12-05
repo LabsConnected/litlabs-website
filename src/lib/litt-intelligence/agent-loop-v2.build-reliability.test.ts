@@ -62,6 +62,16 @@ function diskTransport(initial: Record<string, string> = {}, opts: { cleanGit?: 
     writeFile: vi.fn(async (path: string, content: string) => {
       if (!opts.dropWritePaths?.has(path)) disk.set(path, content);
     }),
+    applyPatch: vi.fn(async (path: string, patches: Array<{ search: string; replace: string }>) => {
+      let content = disk.get(path);
+      if (content === undefined) return { applied: false };
+      for (const patch of patches) {
+        if (!content.includes(patch.search)) return { applied: false };
+        content = content.replace(patch.search, patch.replace);
+      }
+      disk.set(path, content);
+      return { applied: true };
+    }),
     mkdir: vi.fn(async () => ({ created: true })),
     createCheckpointBeforeMutation: vi.fn(async (label: string) => ({ checkpointId: "cp-1", label, gitSha: "a".repeat(40) })),
     gitStatus: vi.fn(async () => ({
@@ -209,6 +219,35 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
     expect(result.cancelled).toBe(false);
   });
 
+  it("bounces an oversized generated write and verifies the smaller base and exact follow-up patch", async () => {
+    const { transport, disk } = diskTransport({}, { cleanGit: true });
+    const expanded = PAGE.replace("Your daily dose of coastal calm.", "The cafe opens at seven.");
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(toolReply("files.write", {
+        projectId: "p-test", path: "index.html", content: " café".repeat(6_000),
+      }, "oversized"))
+      .mockResolvedValueOnce(toolReply("files.write", {
+        projectId: "p-test", path: "index.html", content: PAGE,
+      }, "base"))
+      .mockResolvedValueOnce(toolReply("apply_patch", {
+        projectId: "p-test", path: "index.html",
+        patches: [{ search: "Your daily dose of coastal calm.", replace: "The cafe opens at seven." }],
+      }, "patch"))
+      .mockResolvedValueOnce(textReply("Page built and updated."));
+
+    const result = await runAgentLoopV2("build a coffee shop website", transport, {
+      ...BASE_CFG,
+      buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+    });
+
+    expect(String(toolResultFor(result, "oversized")?.content)).toContain("generated chunk limit");
+    expect(transport.writeFile).toHaveBeenCalledTimes(1);
+    expect(transport.applyPatch).toHaveBeenCalledTimes(1);
+    expect(disk.get("index.html")).toBe(expanded);
+    expect(result.toolCalls.filter((call) => call.persisted === true).map((call) => call.toolId))
+      .toEqual(["files.write", "apply_patch"]);
+  });
+
   it("does not fail a read-back-verified build solely because the git diff channel is clean", async () => {
     const { transport, disk } = diskTransport({}, { cleanGit: true });
     vi.mocked(callLLMWithTools)
@@ -294,6 +333,28 @@ describe("P0 F2 — write-validation parity on resume (production run 8efba402 s
       },
     };
   }
+
+  it("resumes by patching the saved base, and never applies an oversized patch", async () => {
+    const { transport, disk } = diskTransport({ "index.html": PAGE });
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(toolReply("apply_patch", {
+        projectId: "p-test", path: "index.html",
+        patches: [{ search: "Your daily dose of coastal calm.", replace: " café".repeat(6_000) }],
+      }, "oversized-resume"))
+      .mockResolvedValueOnce(toolReply("apply_patch", {
+        projectId: "p-test", path: "index.html",
+        patches: [{ search: "Your daily dose of coastal calm.", replace: "Open at seven." }],
+      }, "resume-patch"))
+      .mockResolvedValueOnce(textReply("Completed the coffee shop homepage."));
+
+    const result = await resumeAgentLoopV2(approvedMkdirResume(), transport);
+
+    expect(String(toolResultFor(result, "oversized-resume")?.content)).toContain("generated chunk limit");
+    expect(transport.applyPatch).toHaveBeenCalledTimes(1);
+    expect(transport.writeFile).not.toHaveBeenCalled();
+    expect(disk.get("index.html")).toBe(PAGE.replace("Your daily dose of coastal calm.", "Open at seven."));
+    expect(result.toolCalls.find((item) => item.toolId === "apply_patch" && item.success)?.persisted).toBe(true);
+  });
 
   it("a resumed run's gate-tripping files.write bounces pre-execution with recovery feedback instead of dying at the handler", async () => {
     const { transport, disk } = diskTransport({ "index.html": PAGE });

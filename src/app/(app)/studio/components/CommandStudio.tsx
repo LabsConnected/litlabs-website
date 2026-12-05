@@ -3617,6 +3617,7 @@ function CommandStudioContent() {
         active={conversation.busy}
       />
       <CommandComposer
+        key={activeProjectId ?? "studio-unbound-composer"}
         value={composerValue}
         onChange={setComposerValue}
         onSend={handleComposerSend}

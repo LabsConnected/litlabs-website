@@ -41,6 +41,24 @@ const SNAKE_BRACKET_TOKEN = /\[[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\]/;
  */
 const SINGLE_WORD_REDACTION_TOKEN = /\[(?:EMAIL|PHONE|ADDRESS)\]/;
 
+export const MAX_GENERATED_WRITE_BYTES = 32 * 1024;
+
+/** Model-generated text writes are incremental; validate the full call before approval. */
+export function generatedWriteChunkError(toolId: string, inputs: Record<string, unknown>): string | null {
+  let textBytes = 0;
+  if (toolId === "files.write" && typeof inputs.content === "string") {
+    textBytes = Buffer.byteLength(inputs.content, "utf8");
+  } else if (toolId === "apply_patch" && Array.isArray(inputs.patches)) {
+    for (const patch of inputs.patches) {
+      if (!patch || typeof patch !== "object") continue;
+      if (typeof patch.search === "string") textBytes += Buffer.byteLength(patch.search, "utf8");
+      if (typeof patch.replace === "string") textBytes += Buffer.byteLength(patch.replace, "utf8");
+    }
+  }
+  if (textBytes <= MAX_GENERATED_WRITE_BYTES) return null;
+  return `${toolId} exceeds the ${MAX_GENERATED_WRITE_BYTES}-byte generated chunk limit. No mutation was executed. Use a smaller coherent write, or re-read the current file and use one small exact patch per step. Do not repeat this call.`;
+}
+
 export function findPlaceholderToken(text: string): string | null {
   const moustache = text.match(MOUSTACHE_TOKEN);
   if (moustache) return moustache[0];
@@ -342,6 +360,7 @@ export async function buildFilesWriteRecoveryMessage(
       `Do not repeat the rejected write. Either use apply_patch with search text copied exactly from ` +
       `CURRENT FILE CONTENT below, or use files.write with the complete corrected contents ` +
       `(declare "allowOverwrite": true only if replacing the whole page is the intent). ` +
+      `For large files, patch one small section at a time rather than rewriting the entire file. ` +
       `Use a SHORT search string (5-15 words or one tag) that appears exactly once — long search strings ` +
       `are easy to mistype.\n\n` +
       `CURRENT FILE CONTENT (${path}):\n${bounded}`
