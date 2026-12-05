@@ -883,6 +883,19 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     && canonicalCtx.executionMode === "auto";
   const executionRequired =
     !!built.kernelResult.decision.routing.requiresExecution || detcodegenPinned;
+  // Image-carrying turn (photo-only sends included): the V1 text lane
+  // (@/lib/llm streamText) has no image channel at all, so a turn routed
+  // there silently loses its attachments and the model answers an empty
+  // prompt as a conversation opener (staging 2026-12-04 22:39 ET:
+  // upload 200, send 200, message:sent logged "v2: false", reply was a
+  // generic greeting that never saw the photo). An image turn therefore
+  // routes like an execution turn — it takes the V2 path, whose agent
+  // loop attaches the images to the current user message and requests
+  // a vision route (buildV2Config userImages). This does NOT make the
+  // turn an execution turn: effectiveRequiresExecution in runV2Execution
+  // stays kernel-driven, so no mutation/artifact completion evidence is
+  // demanded for a photo question.
+  const turnHasImages = images.length > 0;
   // Read-only workspace inspection, per the kernel's classification
   // (#905 pattern group, recorded as routing.taskKind). Such a turn
   // executes through the tool lane but must never be completed like a
@@ -927,7 +940,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
 
   const useV2 = canonicalCtx.workspaceExecutionAvailable
     && !!runProjectId
-    && executionRequired;
+    && (executionRequired || turnHasImages);
 
   let v2Result: Awaited<ReturnType<typeof runAgentLoopV2>> | null = null;
   let launchFlowResult: LaunchFlowResult | null = null;
@@ -972,7 +985,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // Execution-required turns must never fall through to the read-only V1
   // inspection + text-only stream. That path cannot execute mutations and
   // would expose model pseudo-tool markup as if it were an answer.
-  if (executionRequired && !(useV2 && v2Transport)) {
+  // Image-carrying turns get the same honest failure: V1 cannot carry
+  // the attachments, so if no V2 path exists the turn is rejected here
+  // instead of silently dropping the user's photo.
+  if ((executionRequired || turnHasImages) && !(useV2 && v2Transport)) {
     studioLog("message:tool_execution_unavailable", {
       conversationId: conversation.id,
       projectId: runProjectId,

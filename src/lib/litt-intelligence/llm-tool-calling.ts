@@ -130,9 +130,11 @@ export type LLMMessage = {
    */
   origin?: "internal";
   /**
-   * Optional image attachments (PNG data URLs) for vision-capable calls.
-   * Serialized as Gemini inlineData parts or OpenAI image_url content parts.
-   * Only honored when the call requests vision (requireVision).
+   * Optional image attachments for vision-capable calls: data URLs or
+   * remote https URLs (uploaded attachments). Serialized as Gemini
+   * inlineData (data URLs) or fileData (remote URLs) parts, or OpenAI
+   * image_url content parts. Only honored when the call requests
+   * vision (requireVision).
    */
   images?: string[];
   /** Gemini-specific raw model parts preserved for subsequent turns. */
@@ -304,6 +306,8 @@ export type GeminiPart = {
   text?: string;
   /** Image input for vision calls (Gemini inlineData part). */
   inlineData?: { mimeType: string; data: string };
+  /** Remote image input for vision calls (Gemini fileData part). */
+  fileData?: { mimeType: string; fileUri: string };
   functionCall?: { id?: string; name: string; args: Record<string, unknown> };
   functionResponse?: { name: string; response: unknown };
   thoughtSignature?: string;
@@ -607,11 +611,22 @@ function createGeminiModel(config: Record<string, unknown>): GeminiModelLike {
  * Convert LiTT tool definitions to Gemini FunctionDeclaration format.
  * Gemini expects parameters as a JSON schema with type, properties, required.
  */
-function toGeminiContent(m: LLMMessage): { role: "user" | "model"; parts: GeminiPart[] } {
+export function toGeminiContent(m: LLMMessage): { role: "user" | "model"; parts: GeminiPart[] } {
   const parts: GeminiPart[] = [...(m.parts ?? [{ text: m.content }])];
   for (const image of m.images ?? []) {
     const parsed = parseImageDataUrl(image);
-    if (parsed) parts.push({ inlineData: parsed });
+    if (parsed) {
+      parts.push({ inlineData: parsed });
+    } else if (/^https?:\/\//i.test(image.trim())) {
+      // Uploaded attachments are remote https URLs (Supabase storage),
+      // not data URLs. parseImageDataUrl returns null for them, and the
+      // image used to be dropped silently — the model answered as if
+      // no photo was sent (staging 2026-12-04 22:39 ET). Carry the URL
+      // as a Gemini fileData part instead.
+      parts.push({
+        fileData: { mimeType: imageMimeTypeFromUrl(image), fileUri: image },
+      });
+    }
   }
   return {
     role: m.role === "assistant" ? "model" : "user",
@@ -624,6 +639,25 @@ function parseImageDataUrl(dataUrl: string): { mimeType: string; data: string } 
   const match = /^data:([^;,]+);base64,(.+)$/.exec(dataUrl.trim());
   if (!match) return null;
   return { mimeType: match[1], data: match[2] };
+}
+
+/**
+ * Best-effort image MIME type for a remote image URL, derived from the
+ * file extension (mirrors the upload route's extension map in
+ * src/app/api/upload/route.ts). Gemini requires a mimeType on fileData
+ * parts; a URL without a recognizable image extension falls back to
+ * image/jpeg.
+ */
+function imageMimeTypeFromUrl(url: string): string {
+  const path = url.split(/[?#]/)[0].toLowerCase();
+  if (path.endsWith(".png")) return "image/png";
+  if (path.endsWith(".jpg") || path.endsWith(".jpeg")) return "image/jpeg";
+  if (path.endsWith(".webp")) return "image/webp";
+  if (path.endsWith(".gif")) return "image/gif";
+  if (path.endsWith(".heic")) return "image/heic";
+  if (path.endsWith(".heif")) return "image/heif";
+  if (path.endsWith(".avif")) return "image/avif";
+  return "image/jpeg";
 }
 
 /**
