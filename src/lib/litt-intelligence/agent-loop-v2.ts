@@ -28,7 +28,7 @@ import { callLLMWithTools, buildToolResultMessage, buildAssistantToolCallMessage
 export type { LLMMessage };
 import type { LLMCallMetadata } from "@/lib/evals/braintrust";
 import { runBuildFixLoop, type BuildFixLoopResult } from "./build-fix-loop";
-import { buildFilesWriteRecoveryMessage, buildPatchRecoveryMessage, existingPageOverwriteError, simulatePatchResult, validateApplyPatchInputs, validateFilesWriteInputs } from "./patch-validation";
+import { buildFilesWriteRecoveryMessage, buildPatchRecoveryMessage, existingPageOverwriteError, generatedWriteChunkError, simulatePatchResult, validateApplyPatchInputs, validateFilesWriteInputs } from "./patch-validation";
 import { computeWorkspaceChange, workspaceChangeFromVolumeListing, workspaceChangeFromDirectReads } from "./workspace-change-producer";
 import { checkRequestedLiteral, requestedLiteralFailureMessage, requestedLiteralRepairPrompt } from "./requested-literal";
 import { checkInstructionLeakage, instructionLeakageFailureMessage } from "./instruction-leakage";
@@ -3530,6 +3530,8 @@ function markPatchRecoveryOverwrite(toolCall: ToolCallRequest, writeRecoveryAtte
 
 interface WriteValidationEnv {
   transport: WorkspaceTransport;
+  /** Generated BUILD mutations use bounded, individually persisted chunks. */
+  boundGeneratedWrites?: boolean;
   llmMessages: LLMMessage[];
   toolCallLog: AgentToolCallLogEntry[];
   localProgress: ProgressEmitter;
@@ -3619,7 +3621,9 @@ async function runPreApprovalWriteValidation(
   // inputs, so approving a dead write can only fail on resume or
   // persist the token verbatim. Feed the error back as a tool result
   // so the model re-reads and regenerates.
-  let writeError =
+  let writeError = env.boundGeneratedWrites
+    ? generatedWriteChunkError(toolCall.toolId, toolCall.inputs) : null;
+  writeError ??=
     toolCall.toolId === "apply_patch"
       ? await validateApplyPatchInputs(toolCall.inputs, transport)
       : toolCall.toolId === "files.write"
@@ -5143,6 +5147,7 @@ async function runAgentLoopV2Inner(
                 pendingWriteRejection = rejection;
               }
             },
+            boundGeneratedWrites: cfg.buildCapabilityGuard != null,
             recoveryOverwriteEscalation: true,
           },
           toolCall,
@@ -7390,6 +7395,7 @@ export async function executeDeferredToolCalls(
         },
         // Deferred calls carry already-approved inputs — never
         // rewrite them, so no recovery-overwrite escalation here.
+        boundGeneratedWrites: ctx.buildGuardActive,
         recoveryOverwriteEscalation: false,
       },
       toolCall,
@@ -9140,6 +9146,7 @@ async function resumeAgentLoopV2Inner(
                 pendingWriteRejection = rejection;
               }
             },
+            boundGeneratedWrites: cfg.buildCapabilityGuard != null,
             recoveryOverwriteEscalation: true,
           },
           toolCall,

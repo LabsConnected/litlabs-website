@@ -50,7 +50,7 @@ import {
   type ProviderFailure,
   type RouteRequirements,
 } from "./provider-registry";
-import { recordModelAttemptOutcome } from "./model-registry";
+import { findModelRecord, recordModelAttemptOutcome } from "./model-registry";
 import { ollamaContextTokens, estimateOllamaPromptTokens, preferredLocalToolModel } from "./ollama-shared";
 
 // ─── Types ────────────────────────────────────────────────────────
@@ -802,6 +802,7 @@ function routeModelSkipReason(
   model: string,
   estimatedRequestTokens: number,
   contextAdjustedRequestTokens: number,
+  contextWindow = route.contextWindows?.[model],
 ): RouteModelSkipReason {
   if (isModelCoolingDown(route.provider, model)) return "model_cooldown";
   if (
@@ -810,7 +811,6 @@ function routeModelSkipReason(
   ) {
     return "request_exceeds_route_token_ceiling";
   }
-  const contextWindow = route.contextWindows?.[model];
   if (contextWindow !== undefined && contextAdjustedRequestTokens > contextWindow) {
     return "request_exceeds_model_context_window";
   }
@@ -924,7 +924,7 @@ function escalateGeminiBody(
   req: AttemptRequest,
 ): Record<string, unknown> | null {
   const current = geminiGenerationConfig(req).maxOutputTokens;
-  const escalated = Math.min(current * 2, req.maxOutputTokensCeiling ?? GEMINI_MAX_OUTPUT_TOKENS_CAP);
+  const escalated = Math.min(current * 2, req.maxOutputTokensCeiling ?? Infinity, GEMINI_MAX_OUTPUT_TOKENS_CAP);
   if (escalated <= current) return null;
   return {
     ...body,
@@ -2326,21 +2326,36 @@ export async function callLLMWithTools(
   // code/JSON-heavy transcripts, so the input portion gets headroom before
   // it is compared against a model's total window (input + output).
   const estimatedInputTokens = Math.max(0, estimatedRequestTokens - declaredMaxTokens);
-  const contextAdjustedRequestTokens =
-    Math.ceil(estimatedInputTokens * CONTEXT_ESTIMATE_SAFETY_FACTOR) + declaredMaxTokens;
+  const contextAdjustedInputTokens = Math.ceil(estimatedInputTokens * CONTEXT_ESTIMATE_SAFETY_FACTOR);
+  const budgetFor = (route: PlannedProvider, model: string) => {
+    // Unprofiled models retain the conservative caller budget. The cap is a
+    // policy, not a runtime claim; no route is upgraded by adapter name alone.
+    const capabilities = options?.fileGenerationBudget
+      ? findModelRecord(route.provider, model)?.capabilities : undefined;
+    const profile = capabilities?.fileGenerationOutput;
+    const contextWindow = route.contextWindows?.[model] ?? capabilities?.contextWindow;
+    const ceiling = Math.min(profile?.retryCeilingTokens ?? declaredMaxTokens,
+      (route.requestTokenCeiling ?? Infinity) - estimatedInputTokens,
+      (contextWindow ?? Infinity) - contextAdjustedInputTokens);
+    // Tiny or negative headroom remains a capacity exclusion: do not try
+    // to start a model with fewer than 256 tokens on a build step.
+    const tokens = options?.fileGenerationBudget
+      ? Math.max(256, Math.min(profile?.initialTokens ?? declaredMaxTokens, ceiling))
+      : declaredMaxTokens;
+    return { tokens, ceiling, contextWindow, estimated: estimatedInputTokens + tokens,
+      adjusted: contextAdjustedInputTokens + tokens };
+  };
+  const skipFor = (route: PlannedProvider, model: string) => {
+    const budget = budgetFor(route, model);
+    return routeModelSkipReason(route, model, budget.estimated, budget.adjusted, budget.contextWindow);
+  };
 
   const countAttemptableModels = (p: typeof plan): number =>
     p.providers.reduce(
       (n, route) =>
         n +
         route.models.filter(
-          (m) =>
-            routeModelSkipReason(
-              route,
-              m,
-              estimatedRequestTokens,
-              contextAdjustedRequestTokens,
-            ) === null,
+          (m) => skipFor(route, m) === null,
         ).length,
       0,
     );
@@ -2371,12 +2386,7 @@ export async function callLLMWithTools(
   const planModelExclusions: Array<{ provider: string; reason: string }> = [];
   for (const route of plan.providers) {
     for (const model of route.models) {
-      const reason = routeModelSkipReason(
-        route,
-        model,
-        estimatedRequestTokens,
-        contextAdjustedRequestTokens,
-      );
+      const reason = skipFor(route, model);
       if (reason !== null) {
         planModelExclusions.push({ provider: route.provider, reason: `${reason}:${model}` });
       }
@@ -2427,11 +2437,9 @@ export async function callLLMWithTools(
 
     for (let mi = 0; mi < route.models.length; mi++) {
       const model = route.models[mi];
+      const budget = budgetFor(route, model);
       const skipReason = routeModelSkipReason(
-        route,
-        model,
-        estimatedRequestTokens,
-        contextAdjustedRequestTokens,
+        route, model, budget.estimated, budget.adjusted, budget.contextWindow,
       );
       if (skipReason === "model_cooldown") {
         callExcluded.push({ provider: route.provider, reason: `model_cooldown:${model}` });
@@ -2459,14 +2467,14 @@ export async function callLLMWithTools(
         const limit =
           skipReason === "request_exceeds_route_token_ceiling"
             ? route.requestTokenCeiling
-            : route.contextWindows?.[model];
+            : budget.contextWindow;
         callExcluded.push({ provider: route.provider, reason: `${skipReason}:${model}` });
         logRoute("attempt_skipped", {
           provider: route.provider,
           model,
           reason: skipReason,
-          estimatedRequestTokens,
-          contextAdjustedRequestTokens,
+          estimatedRequestTokens: budget.estimated,
+          contextAdjustedRequestTokens: budget.adjusted,
           limit,
         });
         continue;
@@ -2495,16 +2503,8 @@ export async function callLLMWithTools(
       // Keep the original request and fallback eligibility immutable. Only the
       // selected attempt's output allowance changes, not messages, tools,
       // credentials, entitlement, or route choice.
-      const fileOutputRoute = route.adapter === "gemini" ||
-        (route.provider === "openrouter" && model === "nvidia/nemotron-3.5-lightning:free");
-      const routeHeadroom = route.requestTokenCeiling === undefined
-        ? Infinity : route.requestTokenCeiling - estimatedInputTokens;
-      const contextHeadroom = route.contextWindows?.[model] === undefined ? Infinity
-        : route.contextWindows[model]! - Math.ceil(estimatedInputTokens * CONTEXT_ESTIMATE_SAFETY_FACTOR);
-      const outputCeiling = Math.min(routeHeadroom, contextHeadroom,
-        route.adapter === "gemini" ? GEMINI_MAX_OUTPUT_TOKENS_CAP : 8_192);
-      const attemptReq = options?.fileGenerationBudget && fileOutputRoute
-        ? { ...req, maxTokens: Math.min(8_192, outputCeiling), maxOutputTokensCeiling: outputCeiling }
+      const attemptReq = options?.fileGenerationBudget
+        ? { ...req, maxTokens: budget.tokens, maxOutputTokensCeiling: budget.ceiling }
         : req;
 
       ctx.timeoutMs = attemptTimeoutMs;
