@@ -156,6 +156,22 @@ function planListFiles(clause: string): DirectOp | null {
   };
 }
 
+/**
+ * "Report the git status and list the top-level files" is two deterministic
+ * operations. Planning only the first silently dropped the second; leaving
+ * both to the model produced a confused summary after the tools had already
+ * returned correct evidence.
+ */
+function planStatusAndList(clause: string): DirectOp[] | null {
+  const wantsList = /\b(?:list|show)\b[^.]*\bfiles\b/i.test(clause);
+  const wantsStatus = /\bgit\s+status\b|\b(?:repo|repository|project)\s+status\b|\bstatus\s+of\b/i.test(clause);
+  if (!wantsList || !wantsStatus) return null;
+  return [
+    { kind: "tool", toolId: "project.status", args: {}, label: "Git status" },
+    { kind: "tool", toolId: "project.list_files", args: {}, label: "Listing project files" },
+  ];
+}
+
 function planGit(clause: string): DirectOp | null {
   const c = clause.trim();
   if (/\bgit\s+status\b|\b(?:repo|repository|project)\s+status\b|\bstatus\s+of\s+(?:the\s+)?(?:repo|repository|project|git)\b/i.test(c)) {
@@ -325,6 +341,11 @@ export function planDirectOps(prompt: string): DirectOp[] | null {
   const ctx: PlanContext = { lastWritePath: null };
   const ops: DirectOp[] = [];
   for (const clause of clauses) {
+    const multi = planStatusAndList(clause);
+    if (multi) {
+      ops.push(...multi);
+      continue;
+    }
     const op = planSingleOp(clause, ctx);
     if (!op) return null;
     ops.push(op);

@@ -588,7 +588,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
             content: lookup.text,
             rounds: 0,
             durationMs,
-            usage: { total_tokens: 0 },
+            usage: { total_tokens: 0, available: true },
             provider: "utility-lane",
             model: "utility-lane",
             toolCalls: utilityToolCalls.map(({ toolId, toolCallId, durationMs: d, result }) => ({
@@ -639,7 +639,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         content: greetingReply,
         rounds: 0,
         durationMs: 0,
-        usage: { total_tokens: 0 },
+        usage: { total_tokens: 0, available: true },
         provider: "local",
         model: "local",
         toolCalls: [],
@@ -1062,7 +1062,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         toolCalls,
         rounds: toolCalls.length,
         durationMs: Date.now() - startedAt,
-        usage: { total_tokens: 0 },
+        usage: { total_tokens: 0, available: true },
         termination: allOk ? "complete" : "failed",
       };
     };
@@ -1104,7 +1104,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
               toolCalls: [],
               rounds: 0,
               durationMs: 0,
-              usage: { total_tokens: 0 },
+              usage: { total_tokens: 0, available: true },
               termination: "complete" as const,
             }
           : stepOps
@@ -1172,7 +1172,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           toolCalls: [],
           rounds: 0,
           durationMs: Date.now() - askStartedAt,
-          usage: { total_tokens: 0 },
+          usage: { total_tokens: 0, available: true },
           termination: "complete",
         }
       : directOpsPlan
@@ -1239,7 +1239,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         durationMs: result.durationMs,
         // A provider that reports no counts yields 0 from the adapter —
         // say "unavailable" rather than presenting that as a real zero.
-        usage: result.usage && result.usage.total_tokens > 0
+        usage: result.usage?.available === true || (result.usage?.total_tokens ?? 0) > 0
           ? result.usage
           : { total_tokens: null, available: false },
         provider: model.providerId,

@@ -255,7 +255,10 @@ export interface AgentLoopResult {
   /** Total duration in milliseconds */
   durationMs: number;
   /** Model usage info */
-  usage: { total_tokens: number };
+  /** `available: true` with 0 tokens means "genuinely none" (deterministic
+   *  direct execution); absent/0 from a model run means the provider
+   *  reported no counts, which callers must present as unavailable. */
+  usage: { total_tokens: number; available?: boolean };
   /**
    * Why the loop terminated.
    *   complete:             model gave a final answer AND (no gate configured OR gate proven)
