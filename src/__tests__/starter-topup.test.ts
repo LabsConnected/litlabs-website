@@ -11,9 +11,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@/lib/supabase", () => ({ getSupabaseAdmin: vi.fn() }));
+vi.mock("@/lib/billing/canonical-pricing", () => ({
+  recordChargeEvidence: vi.fn(),
+}));
 
 import { getSupabaseAdmin } from "@/lib/supabase";
-import { ensureStarterTopUp } from "@/lib/wallet-ledger";
+import { ensureStarterTopUp, getCreditBalances } from "@/lib/wallet-ledger";
 import {
   PLAN_ENTITLEMENTS,
   STARTER_TOPUP_BITS,
@@ -24,13 +27,14 @@ import {
 } from "@/config/plan-entitlements";
 
 const USER_ID = "user_legacy_123";
+const CLERK_ID = "clerk_legacy_123";
 
 // ─── Mock supabase admin ─────────────────────────────────────────────
 // ledgerKeys: the set of idempotency_key values "present" in credit_ledger.
 function makeAdmin(ledgerKeys: Set<string>) {
   const rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
 
-  const newBuilder = (): any => {
+  const newBuilder = (table: string): any => {
     const builder: any = {
       _filters: {} as Record<string, unknown>,
       _in: null as null | { col: string; vals: string[] },
@@ -45,10 +49,25 @@ function makeAdmin(ledgerKeys: Set<string>) {
         builder._in = { col, vals };
         return builder;
       },
+      order() {
+        return builder;
+      },
+      like() {
+        return builder;
+      },
+      gte() {
+        return builder;
+      },
       limit() {
         return builder;
       },
       maybeSingle() {
+        if (table === "users") {
+          return Promise.resolve({ data: { id: USER_ID }, error: null });
+        }
+        if (table === "subscriptions") {
+          return Promise.resolve({ data: null, error: null });
+        }
         return Promise.resolve({
           data: resolveRows()[0] ?? null,
           error: null,
@@ -58,6 +77,13 @@ function makeAdmin(ledgerKeys: Set<string>) {
       then(
         resolve: (v: { data: unknown[]; error: null }) => void,
       ) {
+        if (table === "credit_ledger" && !builder._in && !("idempotency_key" in builder._filters)) {
+          // The starter-split display select (amount, created_at) and the
+          // monthly-debits select — irrelevant to the grant-decision bug
+          // this file tests; return empty, which the caller tolerates.
+          resolve({ data: [], error: null });
+          return;
+        }
         resolve({ data: resolveRows(), error: null });
       },
     };
@@ -77,7 +103,7 @@ function makeAdmin(ledgerKeys: Set<string>) {
   };
 
   const admin: any = {
-    from: vi.fn(() => newBuilder()),
+    from: vi.fn((table: string) => newBuilder(table)),
     rpc: vi.fn(async (fn: string, args: Record<string, unknown>) => {
       rpcCalls.push({ fn, args });
       // Simulate DB-level idempotency: a duplicate key is a no-op, not an error.
@@ -86,6 +112,9 @@ function makeAdmin(ledgerKeys: Set<string>) {
         typeof args.p_idempotency_key === "string"
       ) {
         ledgerKeys.add(args.p_idempotency_key);
+      }
+      if (fn === "get_user_balances") {
+        return { data: [{ monthly: 0, purchased: 0, betaPromotional: 0 }], error: null };
       }
       return { data: { success: true }, error: null };
     }),
@@ -194,5 +223,90 @@ describe("ensureStarterTopUp", () => {
     const amounts = grants.map((g) => g.args.p_amount);
     expect(amounts.every((n) => n === 1000)).toBe(true);
     expect(a.toppedUp || b.toppedUp).toBe(true);
+  });
+});
+
+// ─── getCreditBalances: the 2026-12-01 double-credit bug ─────────────
+// Production audit found 3 users each with two starter_plan grants
+// (legacy 500 + a full second 1,500) totaling 2,000 instead of the
+// locked 1,500 — ensureStarterTopUp's own idempotency never fires a
+// second grant with the SAME key, so the extra grant could only have
+// come from getCreditBalances's main block checking only the v1 key and
+// missing the legacy key.
+describe("getCreditBalances — legacy grant double-credit fix (2026-12-01)", () => {
+  it("grants only the full 1,500 to a brand-new account (no prior grants)", async () => {
+    const { admin, rpcCalls } = makeAdmin(new Set());
+    (getSupabaseAdmin as any).mockReturnValue(admin);
+
+    await getCreditBalances(CLERK_ID);
+
+    const grants = rpcCalls.filter((c) => c.fn === "grant_credits");
+    expect(grants).toHaveLength(1);
+    expect(grants[0].args.p_amount).toBe(1500);
+    expect(grants[0].args.p_idempotency_key).toBe(`${STARTER_GRANT_KEY_PREFIX}${USER_ID}`);
+  });
+
+  it("REGRESSION: a legacy-only account gets exactly the +1,000 top-up, never a second full 1,500 grant", async () => {
+    const { admin, rpcCalls } = makeAdmin(
+      new Set([`${LEGACY_STARTER_GRANT_KEY_PREFIX}${USER_ID}`]),
+    );
+    (getSupabaseAdmin as any).mockReturnValue(admin);
+
+    await getCreditBalances(CLERK_ID);
+
+    const grants = rpcCalls.filter((c) => c.fn === "grant_credits");
+    // Pre-fix behavior granted a SECOND row here: 1,500 under the v1 key
+    // (main block missed the legacy check), then ensureStarterTopUp saw
+    // the v1 key it had just created and no-op'd — net result 500
+    // (existing) + 1,500 (bug) = 2,000, exactly the audit's finding.
+    expect(grants).toHaveLength(1);
+    expect(grants[0].args.p_amount).toBe(1000);
+    expect(grants[0].args.p_idempotency_key).toBe(`${STARTER_TOPUP_KEY_PREFIX}${USER_ID}`);
+    // Explicitly: the v1 full-grant key must never be written for this account.
+    expect(grants.some((g) => g.args.p_idempotency_key === `${STARTER_GRANT_KEY_PREFIX}${USER_ID}`)).toBe(false);
+  });
+
+  it("is a no-op for an account that already holds the v1 grant", async () => {
+    const { admin, rpcCalls } = makeAdmin(
+      new Set([`${STARTER_GRANT_KEY_PREFIX}${USER_ID}`]),
+    );
+    (getSupabaseAdmin as any).mockReturnValue(admin);
+
+    await getCreditBalances(CLERK_ID);
+
+    expect(rpcCalls.filter((c) => c.fn === "grant_credits")).toHaveLength(0);
+  });
+
+  it("is a no-op for an account already correctly topped up (legacy + top-up present)", async () => {
+    const { admin, rpcCalls } = makeAdmin(
+      new Set([
+        `${LEGACY_STARTER_GRANT_KEY_PREFIX}${USER_ID}`,
+        `${STARTER_TOPUP_KEY_PREFIX}${USER_ID}`,
+      ]),
+    );
+    (getSupabaseAdmin as any).mockReturnValue(admin);
+
+    await getCreditBalances(CLERK_ID);
+
+    expect(rpcCalls.filter((c) => c.fn === "grant_credits")).toHaveLength(0);
+  });
+
+  it("a legacy account's lifetime starter total is always 1,500, never 2,000, across repeated calls", async () => {
+    const keys = new Set([`${LEGACY_STARTER_GRANT_KEY_PREFIX}${USER_ID}`]);
+    const { admin, rpcCalls } = makeAdmin(keys);
+    (getSupabaseAdmin as any).mockReturnValue(admin);
+
+    // Simulate the account being visited multiple times (days apart, per
+    // the audit's reported intervals) — each call re-reads the same
+    // mutated `keys` set, same as production's ledger would.
+    await getCreditBalances(CLERK_ID);
+    await getCreditBalances(CLERK_ID);
+    await getCreditBalances(CLERK_ID);
+
+    const grantedTotal = rpcCalls
+      .filter((c) => c.fn === "grant_credits")
+      .reduce((sum, c) => sum + Number(c.args.p_amount), 0);
+    // 500 (pre-existing legacy, not re-granted) + 1,000 (one top-up) = 1,500 lifetime.
+    expect(grantedTotal).toBe(1000);
   });
 });

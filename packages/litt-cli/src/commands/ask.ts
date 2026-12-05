@@ -16,34 +16,69 @@
 
 import {
   runAgentLoop,
+  decomposeSequentialRequest,
   ToolRegistry,
-  createShellExecutor,
-  CommandExecutor,
-  RuntimeStore,
-  ExecutionGateway,
+  buildDateContext,
+  type AgentLoopResult,
+  type AgentLoopOptions,
+  type ChatMessage,
   type RuntimeEvent,
   type StreamChunk,
+  type ExecutionRequest,
+  type RiskAssessment,
+  type ToolResult,
 } from "@litt/agent-core";
+import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
+import { isConversationalPrompt, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
+import { planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
-import { createAskOutput, parseAskArgs } from "../lib/ask-output.js";
+import { createAskOutput } from "../lib/ask-output.js";
 import { hasAnyProviderKey, resolveProviderAdapter, providerLabel, resolveIdleStallMs } from "../lib/model-provider.js";
 import { ModelRuntime } from "../lib/model-runtime.js";
-import { probeLocalLane } from "../lib/local-lane.js";
+import { probeLocalLane, probeLocalModelInfo } from "../lib/local-lane.js";
 import {
   localRoutePolicy,
   resolveRequestedLocalModel,
+  resolveLocalModel,
+  estimateAskContextTokens,
+  selectContextFitModel,
+  preferredFastLocalModel,
 } from "../lib/local-model-resolution.js";
+import {
+  modelDefaultDisplayLabel,
+  modelSelectionResolutionIssue,
+  resolveModelDefault,
+  type ResolvedModelDefault,
+} from "../lib/model-default.js";
 import { getDefaultPrefsPath, loadModelPrefs } from "../lib/provider-registry.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
-import { ok, fail, warn, header, c, detectProject } from "../lib/utils.js";
+import { ok, fail, warn, header, c, detectProject, resolveProjectCwd } from "../lib/utils.js";
 import { resolveActiveProject } from "../lib/active-project.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
 import { getTerminalUrl } from "../lib/auth/auth-config.js";
 import { ApprovalBridge } from "../ink/approval-bridge.js";
+import { getGitState } from "../lib/git-state.js";
+import {
+  captureFilesystemMissionBaseline,
+  computeFilesystemMissionDelta,
+  porcelainPaths,
+  computeMissionDelta,
+} from "../lib/mission-delta.js";
+import { toolLabel } from "../lib/tool-labels.js";
 import * as readline from "node:readline/promises";
+import * as fs from "node:fs";
+import {
+  createSession,
+  listSessions,
+  loadSession,
+  saveSession,
+  saveSessionTurn,
+  sessionPriorMessages,
+  type AskSession,
+} from "../lib/ask-session.js";
 
 const EXACT_ANSWER_RE = /^\s*(?:reply|respond|answer|say)\s+(?:with\s+)?exactly(?:\s*:\s*|\s+)(.+?)\s*$/i;
 const PROJECT_EVIDENCE_RE = /\b(project|repo|repository|file|path|git|build|test|check|code|command|tool|read|write|edit|search|status|diff|log|package)\b/i;
@@ -57,26 +92,262 @@ export function isExactAnswerPrompt(question: string): boolean {
   return !!match && !PROJECT_EVIDENCE_RE.test(match[1]);
 }
 
+// Conversational classification lives in lib/conversational.ts, shared
+// with the TUI controller. Re-exported so existing tests/consumers keep
+// their import path.
+export { isConversationalPrompt };
+
+/**
+ * Identity questions ("who are you", "which model serves this request")
+ * are answered by the runtime, not the model: small local builds
+ * routinely recite their base-model identity (e.g. a Tongyi/Qwen
+ * creator) over the LiTT persona, and prompt rules alone cannot make
+ * that reliable. The deterministic answer names LiTT and the ACTUAL
+ * serving provider/model resolved by routing — never a guessed one.
+ */
+const IDENTITY_SUBJECT_RE =
+  /\b(?:who\s+(?:are|r)\s+you|who\s+(?:made|built|created|developed|trained|designed|owns?)\s+(?:you|this|it|litt)\b|what\s+(?:are|r)\s+you|what'?s\s+your\s+name|what\s+is\s+your\s+name|introduce\s+yourself|which\s+(?:model|llm|ai)\s+are\s+you|what\s+(?:model|llm|ai)\s+(?:are|is)\s+(?:you|this|that|running|serving))\b/i;
+
+const IDENTITY_ROUTE_RE =
+  /\b(?:which|what)\s+(?:model|provider|llm|engine|backend)\b[^?]{0,100}\b(?:serv\w+|behind|power\w+|run\w+|answer\w+|respond\w+)/i;
+
+export function isIdentityQuestion(question: string): boolean {
+  const q = question.trim();
+  if (!q || q.length > 400) return false;
+  if (!IDENTITY_SUBJECT_RE.test(q) && !IDENTITY_ROUTE_RE.test(q)) return false;
+  // Any project/task evidence keeps the normal path — "who are you,
+  // then fix the build" is not an identity question.
+  return !CONVERSATIONAL_EVIDENCE_RE.test(q);
+}
+
+// ─── Execution modes (CHAT / CODE / AGENT) ─────────────────────────
+//
+// `litt ask` supports three distinct execution lanes:
+//
+//   CHAT  — conversational reply. Zero tools, direct-answer system
+//           prompt, no project inspection, no mutation tracking.
+//   CODE  — generate code directly in the reply. Zero tools, code-
+//           focused system prompt. The code is the answer; nothing is
+//           written to the project.
+//   AGENT — controlled project tool execution. Full default tool
+//           registry; every call still passes through the
+//           ExecutionGateway (identity, policy, approval).
+//
+// Selection: explicit `--chat|--code|--agent` (or `--exec <mode>`,
+// LITT_EXEC_MODE=chat|code|agent) wins; otherwise auto-classification:
+// code-generation phrasing → CODE, conversational phrasing → CHAT,
+// everything else → AGENT.
+
+export type AskExecMode = "chat" | "code" | "agent";
+
+/** Leading polite/filler prefixes stripped before mode classification. */
+const POLITE_PREFIX_RE =
+  /^\s*(?:please|pls|can you|could you|would you|will you|help me|i need you to|i want you to|i'd like you to|let's|lets)\s+/i;
+
+/**
+ * Creation imperatives — the user wants an artifact PRODUCED, not a
+ * project inspected. Kept tighter than DIRECT_IMPERATIVE_RE: "explain"
+ * and "describe" stay conversational, "list" stays evidence-seeking.
+ */
+const CODE_CREATE_RE =
+  /^\s*(?:write|implement|create|generate|make|build|code|script|develop|design|craft|produce|compose|draft|code up| whip up)\b/i;
+
+/** Nouns that indicate the desired output is code or a document. */
+const CODE_ARTIFACT_RE =
+  /\b(?:function|func|script|program|calculator|calc|regex|regexp|algorithm|class|component|module|snippet|app|application|game|cli|bot|parser|sorter|converter|scraper|endpoint|api|query|code|coding|website|web\s?site|webpage|web\s?page|landing\s?page|dashboard|form|schema|workflow|agent|skill|prompt|documentation|docs|readme|readme\.md|sql|html|css|json|xml|yaml|macro|plugin|extension|widget|animation|effect|shader|model(?:\s+in\s+\w+)?|neural\s+net(?:work)?|machine\s+learning\s+model)\b/i;
+
+/** Programming-language names count as code intent on their own. */
+const CODE_LANG_RE =
+  /\b(?:python|javascript|typescript|java|kotlin|swift|go|golang|rust|ruby|php|cpp|c\+\+|c#|csharp|bash|shell|powershell|lua|perl|scala|haskell|dart|julia|matlab|fortran|cobol|assembly|asm|vimscript|solidity|move|lean|ocaml|f#|fsharp|zig|nim|crystal|elixir|erlang|clojure|racket|common\s+lisp|scheme|prolog|smalltalk|forth|ada|pascal|delphi|objective-\w+|groovy|apex|plsql|tcl|awk|sed|regex|sql|html|css|scss|less|xml|json|yaml|toml)\b/i;
+
+/**
+ * References that mean the request is about THIS project/repo or an
+ * existing artifact — those belong to AGENT (tools), never CODE.
+ * Deliberately does NOT include bare "code"/"function"/"script" (those
+ * are codegen artifacts) — only concrete project/file/test signals.
+ */
+const PROJECT_REF_RE =
+  /(?:\b[\w.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts|json|jsonc|md|mdx|css|scss|less|html?|py|pyi|rs|go|java|kt|kts|rb|php|sh|bash|zsh|fish|ps1|psm1|yaml|yml|toml|sql|xml|env|lock|gradle|cmake|proto|graphql|prisma|vue|svelte|astro|swift|m|mm|h|hpp|c|cc|cpp|cs|fs|ex|exs|erl|hrl|clj|cljs|edn|hs|lhs|ml|mli|fsx|fsi|dart|lua|pl|pm|r|jl|m|nb|scala|sc|groovy|gvy|gsh|adb|ads|apex|cls|trigger|ipynb)\b|\b(?:project|repo|repository|codebase|workspace|git|github|gitlab|bitbucket|branch|commit|diff|merge|package\.json|src\/|lib\/|app\/|test\/|tests\/|spec\/|__tests__|node_modules|existing|bug|error|fix|debug|failing|flaky|lint|typecheck|tsc|eslint|prettier|refactor|migrate|migration|deploy|deployment|install|uninstall|dependenc|server|database|db|auth|login|signup|checkout|payment|stripe|webhook|cron|queue|worker|docker|kubernetes|k8s|ci\/cd|pipeline|workflow\s+file|env\s+var|secret|credential|ssh|ftp|api\s+key|token)\b)/i;
+
+/**
+ * True when the prompt asks for code/artifacts to be PRODUCED as the
+ * reply itself — "write a python calculator", "implement a REST client
+ * in TypeScript", "create a regex that...". Requests that reference the
+ * project, existing files, tests, bugs, or deployments stay on the
+ * AGENT lane where tools can gather evidence.
+ */
+export function isCodeGenPrompt(question: string): boolean {
+  const q = question.trim().replace(POLITE_PREFIX_RE, "");
+  if (!q) return false;
+  if (!CODE_CREATE_RE.test(q)) return false;
+  if (PROJECT_REF_RE.test(q)) return false;
+  return CODE_ARTIFACT_RE.test(q) || CODE_LANG_RE.test(q);
+}
+
+/**
+ * Resolve the execution lane for an ask. Explicit mode (flag/env) wins;
+ * otherwise auto-classify: codegen → code, conversational → chat,
+ * everything else → agent.
+ */
+export function resolveAskExecMode(
+  question: string,
+  explicit?: AskExecMode | null,
+): AskExecMode {
+  if (explicit === "chat" || explicit === "code" || explicit === "agent") {
+    return explicit;
+  }
+  if (isCodeGenPrompt(question)) return "code";
+  if (isExactAnswerPrompt(question) || isConversationalPrompt(question)) return "chat";
+  return "agent";
+}
+
+/** Parse leading execution-mode/approval/session flags out of ask args. */
+export interface ParsedAskArgs {
+  question: string;
+  execMode?: AskExecMode;
+  /** Explicit non-interactive authorization for approval-required actions. */
+  yes: boolean;
+  /** Session name for persistent conversation history (--session). */
+  session?: string;
+  /** Start the named session fresh instead of resuming it. */
+  newSession: boolean;
+  /** List stored sessions and exit (--sessions). */
+  sessionsList: boolean;
+  /** Read the question from a UTF-8 file (--prompt-file). */
+  promptFile?: string;
+  /** Structured output format (--json / --jsonl). */
+  format: "text" | "json" | "jsonl";
+  /** Both --json and --jsonl were passed. */
+  conflict: boolean;
+}
+
+export function parseAskArgs(args: string[]): ParsedAskArgs {
+  // Everything after a bare "--" is question text, matching the
+  // lib/ask-output.ts contract used by the index.ts early dispatch.
+  const separator = args.indexOf("--");
+  const flagArgs = separator < 0 ? args : args.slice(0, separator);
+  const rest = [...flagArgs];
+  const json = flagArgs.includes("--json");
+  const jsonl = flagArgs.includes("--jsonl");
+  let execMode: AskExecMode | undefined;
+  let yes = false;
+  let session: string | undefined;
+  let promptFile: string | undefined;
+  let newSession = false;
+  let sessionsList = false;
+  const takeMode = (value: string | undefined): void => {
+    if (value === "chat" || value === "code" || value === "agent") {
+      execMode = value;
+    }
+  };
+  while (rest.length > 0) {
+    const head = rest[0]!;
+    if (head === "--chat") { execMode = "chat"; rest.shift(); continue; }
+    if (head === "--code") { execMode = "code"; rest.shift(); continue; }
+    if (head === "--agent") { execMode = "agent"; rest.shift(); continue; }
+    if (head === "--yes" || head === "-y") { yes = true; rest.shift(); continue; }
+    if (head === "--json" || head === "--jsonl") { rest.shift(); continue; }
+    if (head === "--sessions" || head === "--list-sessions") { sessionsList = true; rest.shift(); continue; }
+    if (head === "--new" || head === "--new-session") { newSession = true; rest.shift(); continue; }
+    if (head === "--prompt-file" && rest.length > 1) {
+      promptFile = rest[1];
+      rest.splice(0, 2);
+      continue;
+    }
+    if ((head === "--session" || head === "--resume") && rest.length > 1) {
+      session = rest[1];
+      rest.splice(0, 2);
+      continue;
+    }
+    if ((head === "--exec" || head === "--mode-exec") && rest.length > 1) {
+      takeMode(rest[1]);
+      rest.splice(0, 2);
+      continue;
+    }
+    break;
+  }
+  // --json/--jsonl are flags wherever they appear before "--" (same
+  // contract as lib/ask-output.ts), not just in the leading-flag run.
+  const questionWords = rest.filter((a) => a !== "--json" && a !== "--jsonl");
+  if (separator >= 0) questionWords.push(...args.slice(separator + 1));
+  return {
+    question: questionWords.join(" ").trim(),
+    execMode,
+    yes,
+    session,
+    promptFile,
+    newSession,
+    sessionsList,
+    format: jsonl ? "jsonl" : json ? "json" : "text",
+    conflict: json && jsonl,
+  };
+}
+
+/** Env override for the execution lane (bridge/launcher use). */
+export function execModeFromEnv(): AskExecMode | null {
+  const raw = process.env.LITT_EXEC_MODE?.trim().toLowerCase();
+  return raw === "chat" || raw === "code" || raw === "agent" ? raw : null;
+}
+
+/** Per-mode model override: LITT_MODEL_<MODE> beats LITT_MODEL. */
+export function modelEnvForMode(mode: AskExecMode): string {
+  return `LITT_MODEL_${mode.toUpperCase()}`;
+}
+
+// Date context is built per-call inside chatSystemPrompt()/CODE prompt —
+// a long-lived process must never serve a stale calendar.
+const CODE_SYSTEM_PROMPT = () => `${buildDateContext()}
+
+You are LiTT in CODE mode. The user wants code produced directly in this reply.
+Output the complete, runnable code plus a brief explanation. No tools are available: do not inspect the project, do not emit tool calls, and do not ask for files. If the request genuinely requires changing the project, say so plainly instead of pretending to edit anything.
+If asked who you are, who made you, or what model/company serves this request, answer as LiTT (LiTTree Lab Studios) and name the serving provider/model — never claim a different assistant identity or developer.`;
+
 export async function askCommand(args: string[], session?: RuntimeSession): Promise<number> {
-  const { question, format, conflict } = parseAskArgs(args);
+  const parsed = parseAskArgs(args);
+  const { format, conflict } = parsed;
   const output = createAskOutput(format);
   const problem = (message: string) => {
     if (output.structured) console.error(message);
     else fail(message);
     return output.finish(1, "error", { message });
   };
+  const explicitYes = parsed.yes || process.env.LITT_ASK_YES === "1";
+
+  let question = parsed.question;
+  if (parsed.promptFile) {
+    try {
+      question = fs.readFileSync(parsed.promptFile, "utf8").trim();
+    } catch {
+      return problem(`Cannot read prompt file: ${parsed.promptFile}`);
+    }
+    if (!question) return problem(`Prompt file is empty: ${parsed.promptFile}`);
+  }
+
+  if (parsed.sessionsList) {
+    const sessions = listSessions();
+    if (sessions.length === 0) {
+      console.log("No saved sessions. Start one with: litt ask --session <name> \"your question\"");
+      return 0;
+    }
+    for (const s of sessions) {
+      console.log(`${s.name}  [${s.ws}]  (${s.turns} turns, updated ${s.updatedAt})`);
+      console.log(`  ${s.preview || "(empty)"}`);
+    }
+    return 0;
+  }
 
   if (conflict) return problem("Choose either --json or --jsonl.");
   if (!question) {
     return problem("Please provide a question. Example: litt ask \"How do I fix the build?\"");
   }
 
-  let project = detectProject(process.env.LITT_CWD);
+  const startCwd = resolveProjectCwd();
+  let project = detectProject(startCwd);
 
   if (!project.hasPackageJson) {
     if (output.structured) return problem("No package.json found. Set --cwd to the project root.");
     // Recover via the canonical resolution pipeline instead of dying.
-    const resolved = await resolveActiveProject();
+    const resolved = await resolveActiveProject({ cwd: startCwd });
     if (!resolved) {
       fail("No package.json found. Run this command from your project root.");
       return 1;
@@ -86,18 +357,41 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
 
   if (!output.structured) header("LiTT Ask");
 
+  // Execution lane: explicit flag/env wins, else auto-classify. CHAT and
+  // CODE get a zero-tool registry — tool restriction is enforced by the
+  // registry itself at runtime, not by prompt wording alone.
+  const execMode = resolveAskExecMode(question, parsed.execMode ?? execModeFromEnv());
+
   // A credential-less Ollama daemon is a real provider lane. Only drop to
   // heuristic analysis when neither hosted/BYOK credentials nor a proven
   // local model are available.
-  const providerConfigured = hasAnyProviderKey();
+  const strictRouting = process.env.OLLAMA_ROUTE_STRICT === "1";
+  const providerConfigured = !strictRouting && hasAnyProviderKey();
   const localLane = providerConfigured ? null : await probeLocalLane();
+  const resolvedDefault = resolveModelDefault();
   const persistedPrefs = loadModelPrefs(getDefaultPrefsPath());
-  const selectedModel = process.env.LITT_MODEL?.trim()
-    || process.env.OPENROUTER_MODEL?.trim()
-    || persistedPrefs.selectedModel
-    || null;
+  // Per-mode model pin: LITT_MODEL_CHAT / LITT_MODEL_CODE / LITT_MODEL_AGENT
+  // beat the generic LITT_MODEL so each lane can run its verified best.
+  // resolveModelDefault already covers env LITT_MODEL/OPENROUTER_MODEL,
+  // the account-synced cache, legacy prefs, and the built-in local default.
+  const modeModelEnv = modelEnvForMode(execMode);
+  const modeModelOverride = process.env[modeModelEnv]?.trim() || null;
+  const selectedModel = modeModelOverride || resolvedDefault.selectedModel;
+  const executionTarget = resolveExecutionTarget();
+  // A per-mode env pin is an explicit operator choice (same class as
+  // resolvedDefault.source === "environment"): the strict router validates
+  // it and fails without substitution, so the stored-selection block
+  // below only applies when no explicit override is in effect.
+  if (!modeModelOverride) {
+    const selectionIssue = modelSelectionResolutionIssue(resolvedDefault, executionTarget);
+    if (selectionIssue) return problem(selectionIssue);
+  }
 
   if (!providerConfigured && !localLane?.available) {
+    if (strictRouting) {
+      fail(`PC inference unavailable: ${localLane?.reason ?? "No permitted endpoint reachable"}`);
+      return 1;
+    }
     if (selectedModel) {
       return problem(`Cannot serve selected model "${selectedModel}": ${localLane?.reason ?? "no provider available"}`);
     }
@@ -110,6 +404,20 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // Full agent path: RuntimeSession → ExecutionGateway → runAgentLoop
   // Use the detected project root (walks upward from cwd)
   const projectRoot = project.rootDir;
+
+  // Persistent conversation: --session NAME resumes stored history,
+  // --new starts the named session over. History is replayed through
+  // compactHistory so small context windows stay bounded.
+  let askSession: AskSession | null = null;
+  if (parsed.session) {
+    askSession = parsed.newSession ? null : loadSession(parsed.session, projectRoot);
+    if (!askSession) {
+      askSession = createSession(parsed.session, projectRoot, execMode, selectedModel);
+    } else {
+      askSession.execMode = execMode;
+      askSession.model = selectedModel;
+    }
+  }
   const sess = session ?? createRuntimeSession({ cwd: projectRoot, mode: "act" });
 
   // The effective mode comes from the session, which carries the --mode
@@ -122,33 +430,194 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // Interactive TTY: a prompt drives the bridge and the human decides.
   // Non-interactive: the loop declares headless interaction and the
   // gateway's policy layer denies approval-required actions (fail closed).
-  // The old unconditional auto-approval is removed.
+  // Structured (--json/--jsonl) output is always non-interactive so events
+  // stay machine-readable. --yes runs reach the explicitYes policy branch.
   const interactive = !output.structured && Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const approvalBridge = new ApprovalBridge();
   let closeApprovalPrompt: (() => void) | null = null;
+  let onApprovalRequired: (
+    request: ExecutionRequest,
+    risk: RiskAssessment | null,
+  ) => Promise<boolean>;
   if (interactive) {
     closeApprovalPrompt = driveApprovalBridgeFromTty(approvalBridge);
+    onApprovalRequired = (request, risk) => approvalBridge.request(request, risk);
+  } else if (explicitYes) {
+    onApprovalRequired = async (request, risk) => {
+      // --yes is explicit operator authorization for approval-required
+      // work on this invocation. Dangerous/destructive risk is NEVER
+      // auto-approved; non-shell mutating tools arrive with risk=null
+      // and only project.write_file is approved (path safety is enforced
+      // by its handler).
+      if (risk?.level === "dangerous") return false;
+      if (risk) return true;
+      return request.toolId === "project.write_file";
+    };
+  } else {
+    onApprovalRequired = async () => false;
   }
 
-  const store = new RuntimeStore();
-  const shell = createShellExecutor(projectRoot);
-  const executor = new CommandExecutor(shell, store);
-  // Exact-answer prompts need no repository evidence. Keeping tools enabled
-  // lets weak local models invoke expensive checks for a prompt that cannot
-  // use their results (observed: `Reply with exactly...` -> project.check).
-  const directAnswerOnly = isExactAnswerPrompt(question);
+  // The session's own store/shell/executor — the ONE canonical runtime
+  // host for this process. ask() used to build a second, disconnected
+  // store/shell/executor/gateway here, which meant a `litt ask` running
+  // inside an existing session (e.g. a future TUI /ask) shared none of
+  // that session's cancellation, mission persistence, or event bus.
+  const store = sess.getStore();
+  const shell = sess.getShell();
+  // CHAT/CODE lanes register ZERO tools: a weak local model that imitates
+  // the tool-call protocol produces "unknown tool" noise for no benefit —
+  // and the empty registry is the runtime enforcement, not a prompt hint.
+  // AGENT keeps the full default surface; the gateway still gates every
+  // call (policy, approval, path safety). Exact-answer prompts need no
+  // repository evidence either way (observed: `Reply with exactly...` ->
+  // project.check), so they get the zero-tool registry in every lane.
+  const directAnswerOnly = execMode !== "agent" || isExactAnswerPrompt(question);
   const tools = new ToolRegistry(
     directAnswerOnly ? {} : BROWSER_TOOL_ENTRIES,
     { includeDefaults: !directAnswerOnly },
   );
-  const gateway = new ExecutionGateway({
-    tools,
-    shell,
-    executor,
-    store,
-    projectId: projectRoot,
-    onApprovalRequired: (request, risk) => approvalBridge.request(request, risk),
-  });
+  // ask's own ToolRegistry (exact-answer/lane scoping) and its own
+  // TTY-driven ApprovalBridge both need a gateway built for THIS call —
+  // createGateway still shares the session's shell/executor/store rather
+  // than forking a second host for them.
+  const gateway = sess.createGateway(tools, onApprovalRequired);
+
+  // ─── UTILITY lane — the same direct-lookup fast path the TUI uses ───
+  // Trivial factual lookups (weather/time/date/calculator/business-
+  // hours/local-place) are answered by ONE bounded realtime tool call —
+  // or pure local computation — instead of auth resolution, model
+  // routing, and an agent loop. This runs BEFORE all of that, so a
+  // weather question costs one HTTPS fetch, not a model round trip.
+  //
+  // Scope: skipped for CODE mode (the user explicitly wants model
+  // output). Auto-classified "agent" queries still get the lane — a
+  // weather/date/calculator question is trivial regardless of which
+  // lane the classifier picked, and this is where the <5s target lives.
+  // A declined classification or an unsatisfied lookup falls through
+  // untouched — identical contract to the TUI lane.
+  if (execMode !== "code") {
+    const utilityMatch = classifyUtilityIntent(question);
+    if (utilityMatch) {
+      const utilityStartMs = Date.now();
+      const utilityToolCalls: Array<{
+        toolId: string;
+        toolCallId: string;
+        durationMs: number;
+        result: ToolResult;
+      }> = [];
+      const lookup = await executeUtilityLookup(utilityMatch, async (toolId, args) => {
+        const t0 = Date.now();
+        const gr = await gateway.execute({
+          toolId,
+          inputs: args,
+          cwd: projectRoot,
+          mode,
+          identity: {
+            tenantId: "cli-tenant",
+            userId: "cli-user",
+            actorId: "cli-user",
+            trusted: false,
+            interaction: interactive ? "interactive" : "headless",
+          },
+        });
+        utilityToolCalls.push({
+          toolId,
+          toolCallId: `tc_utility_${utilityToolCalls.length}`,
+          durationMs: Date.now() - t0,
+          result: gr.result,
+        });
+        return gr.result;
+      });
+      if (lookup.satisfied) {
+        const durationMs = Date.now() - utilityStartMs;
+        if (askSession) {
+          askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+          askSession.messages.push({
+            role: "assistant",
+            content: lookup.text,
+            ts: Date.now(),
+            termination: "complete",
+          });
+          if (askSession.messages.length > 400) {
+            askSession.messages = askSession.messages.slice(-400);
+          }
+          try {
+            if (parsed.newSession) saveSession(askSession);
+            else saveSessionTurn(askSession);
+          } catch { /* session save must not fail the ask */ }
+        }
+        if (output.structured) {
+          output.event("utility.lookup", {
+            kind: utilityMatch.kind,
+            toolsUsed: lookup.toolsUsed,
+            durationMs,
+          });
+          return output.finish(0, "complete", {
+            content: lookup.text,
+            rounds: 0,
+            durationMs,
+            usage: { total_tokens: 0 },
+            provider: "utility-lane",
+            model: "utility-lane",
+            toolCalls: utilityToolCalls.map(({ toolId, toolCallId, durationMs: d, result }) => ({
+              toolId,
+              toolCallId,
+              durationMs: d,
+              status: result.status,
+              success: result.success,
+              message: result.message,
+            })),
+            filesChanged: [],
+          });
+        }
+        console.log(`${c.dim}Direct lookup (${utilityMatch.kind}) — no model call${c.reset}`);
+        console.log(lookup.text);
+        return 0;
+      }
+      // Unsatisfied — nothing was rendered; the normal path below runs
+      // exactly as if the lane did not exist.
+    }
+  }
+
+  // ─── Deterministic greeting — bare small talk, ZERO model call ────
+  // "hello" on a cold 3 GB-GPU local model measured ~33s (model load +
+  // full tool-schema prompt eval). A bare greeting needs neither —
+  // answer it directly, same contract as the TUI local fast lane.
+  // Exact-match only: "hello, fix the build" falls through untouched.
+  const greetingReply = matchGreeting(question);
+  if (greetingReply) {
+    if (askSession) {
+      askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+      askSession.messages.push({
+        role: "assistant",
+        content: greetingReply,
+        ts: Date.now(),
+        termination: "complete",
+      });
+      if (askSession.messages.length > 400) {
+        askSession.messages = askSession.messages.slice(-400);
+      }
+      try {
+        if (parsed.newSession) saveSession(askSession);
+        else saveSessionTurn(askSession);
+      } catch { /* session save must not fail the ask */ }
+    }
+    if (output.structured) {
+      return output.finish(0, "complete", {
+        content: greetingReply,
+        rounds: 0,
+        durationMs: 0,
+        usage: { total_tokens: 0 },
+        provider: "local",
+        model: "local",
+        toolCalls: [],
+        filesChanged: [],
+      });
+    }
+    console.log(`${c.dim}Local greeting — no model call${c.reset}`);
+    console.log(greetingReply);
+    return 0;
+  }
 
   let inFlightModel: { cancel?: () => void } | null = null;
   const abort = new AbortController();
@@ -190,17 +659,17 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       process.env.DEEPSEEK_API_KEY ||
       process.env.MISTRAL_API_KEY
     );
-    const executionTarget = resolveExecutionTarget();
     const localOnly = resolveLocalOnly();
     const modelRuntime = new ModelRuntime(authState.signedIn && !hasLocalKey);
-    await modelRuntime.refresh();
-    abort.signal.throwIfAborted();
 
     // Determine whether the local daemon must serve this request.
     // When executionTarget=local (LITT_LOCAL_MODE=1, --local, or default),
     // the local daemon (Ollama/LM Studio) is the ONLY provider lane.
     // A persisted or env-selected remote model is never used in LOCAL mode.
-    const requestedLocalModel = resolveRequestedLocalModel(persistedPrefs.selectedModel).model;
+    const requestedLocalModel = resolveRequestedLocalModel(
+      resolvedDefault.selectedModel,
+      modeModelOverride ?? process.env.LITT_MODEL,
+    ).model;
     const policy = localRoutePolicy({
       executionTarget,
       localOnly,
@@ -209,12 +678,82 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       hasCloudCredential: hasLocalKey,
     });
 
+    // Catalog discovery/health refresh is only meaningful for the remote
+    // lane. In local-required mode routeLocal() picks from the daemon's own
+    // /api/tags (already fetched by probeLocalLane) — refresh() would just
+    // re-fetch /api/tags and POST /api/show for every unknown model,
+    // adding hundreds of ms of pure latency to every local ask.
+    if (policy.kind !== "local-required") {
+      await modelRuntime.refresh();
+    }
+    abort.signal.throwIfAborted();
+
     let routed;
-    let routingMode: "auto" | "fixed";
+    let routingMode: ResolvedModelDefault["routingMode"];
+    // Context-routing evidence for @@STATS@@: the effective window of the
+    // model that actually serves, and any proven-necessary reroute away
+    // from a model whose num_ctx cannot hold this request.
+    let servedContextWindow: number | null = null;
+    let contextReroute: string | null = null;
     if (policy.kind === "local-required") {
       // LOCAL mode: route through the local daemon.
       const lane = await probeLocalLane();
-      routed = modelRuntime.routeLocal(lane, requestedLocalModel);
+      // Per-model /api/show facts (effective num_ctx + capabilities),
+      // cached ~30s — one parallel batch, never throws, empty map when
+      // the daemon cannot answer (unknown stays unknown, never guessed).
+      const modelInfo = await probeLocalModelInfo(lane);
+      const neededTokens = estimateAskContextTokens({
+        question,
+        priorMessages: askSession ? sessionPriorMessages(askSession) : [],
+        toolsJson: JSON.stringify(tools.list()),
+        execMode,
+      });
+      // Context-aware routing: when the resolved model's PROVEN window is
+      // smaller than this request needs, serve the smallest installed
+      // model that provably fits instead of hitting an HTTP 400 mid-run.
+      // The reroute is always announced (warn + stats) — never silent.
+      let effectiveRequested = requestedLocalModel;
+      // Casual chat turns on the never-chosen built-in default serve
+      // from the smallest installed fast build — the 3.5 GB builder
+      // cannot fully fit a 3 GB GPU and cold load + tool-schema eval
+      // measured ~33s. Any explicit selection (env/prefs/account/
+      // per-mode override) is honoured untouched; agent/code lanes
+      // keep the resolved model.
+      if (
+        execMode === "chat" &&
+        resolvedDefault.source === "built-in" &&
+        !modeModelOverride &&
+        !process.env.LITT_MODEL
+      ) {
+        effectiveRequested = preferredFastLocalModel(lane) ?? effectiveRequested;
+      }
+      const first = resolveLocalModel(lane, effectiveRequested, modelInfo);
+      if (first.ok) {
+        servedContextWindow = first.resolution.contextWindow ?? null;
+        const ctx = first.resolution.contextWindow;
+        if (ctx != null && ctx < neededTokens) {
+          const alt = selectContextFitModel(
+            lane.models, modelInfo, neededTokens, execMode === "agent",
+          );
+          if (alt && alt !== first.resolution.tag) {
+            contextReroute = `${first.resolution.tag} -> ${alt}`;
+            effectiveRequested = `ollama:${alt}`;
+            const second = resolveLocalModel(lane, effectiveRequested, modelInfo);
+            if (second.ok) servedContextWindow = second.resolution.contextWindow ?? null;
+          } else if (!alt) {
+            return problem(
+              `Local model "${first.resolution.tag}" has a ${ctx}-token context window ` +
+              `but this request needs ~${neededTokens} tokens (estimated). ` +
+              `No installed model has a proven larger window — install a bigger-context ` +
+              `build (e.g. litt-builder:16k) or shorten the request.`,
+            );
+          }
+        }
+      }
+      if (contextReroute && !output.structured) {
+        warn(`context reroute: ${contextReroute} (~${neededTokens} tokens needed)`);
+      }
+      routed = modelRuntime.routeLocal(lane, effectiveRequested, modelInfo);
       routingMode = "fixed";
     } else {
       // REMOTE/BYOK mode: route through the cloud catalog.
@@ -224,19 +763,20 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           entry.providerModelId === selectedModel || entry.openRouterModelId === selectedModel,
         )?.canonicalId ?? selectedModel
       );
-      routingMode = selectedId ? "fixed" : "auto";
+      routingMode = resolvedDefault.routingMode;
       routed = modelRuntime.route(routingMode, selectedId, question);
     }
     abort.signal.throwIfAborted();
     const model = resolveProviderAdapter(routed, {
       tools: tools.list(),
-      routingMode,
+      routingMode: routingMode === "fixed" ? "fixed" : "auto",
       idleStallMs: resolveIdleStallMs(),
     });
     inFlightModel = model as { cancel?: () => void };
 
     output.event("run.started", { provider: model.providerId, model: model.configuredModel });
     if (!output.structured) {
+      console.log(`${c.dim}Default: ${modelDefaultDisplayLabel(resolvedDefault)}${c.reset}`);
       console.log(`${c.dim}Provider: ${providerLabel(model.providerId)} | Model: ${model.configuredModel}${c.reset}`);
       console.log(`${c.cyan}▶${c.reset} Asking: ${c.bold}${question}${c.reset}\n`);
     }
@@ -247,8 +787,28 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       if (output.structured) output.event("model.delta", { text });
       else process.stdout.write(text);
     };
+    const askStartedAt = Date.now();
+    let firstDeltaAt = 0;
 
-    const result = await runAgentLoop(question, {
+    // Mission delta baseline — captured BEFORE the loop runs, same
+    // pattern the TUI's mission tracking uses (controller.ts), so the
+    // terminal receipt can truthfully say "files changed: none" instead
+    // of silently omitting the fact when nothing changed, or attributing
+    // pre-existing dirty files to this ask.
+    const initialGitState = getGitState(projectRoot);
+    const missionBaselineFiles = initialGitState.isGitRepo
+      ? porcelainPaths(initialGitState.porcelain)
+      : null;
+    const missionFilesystemBaseline = initialGitState.isGitRepo
+      ? null
+      : captureFilesystemMissionBaseline(projectRoot);
+
+    // Identity questions bypass the model entirely: the runtime already
+    // knows the truthful answer (LiTT + the resolved serving
+    // provider/model), and small local builds cannot be trusted to
+    // self-report it. rounds=0/toolCalls=[] keep the receipt honest.
+    const identityOnly = isIdentityQuestion(question);
+    const loopOptions: AgentLoopOptions = {
       model,
       tools,
       shell,
@@ -259,15 +819,25 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       abortSignal: abort.signal,
       // Non-interactive runs declare headless interaction so the gateway's
       // policy layer denies approval-required actions (fail closed).
-      interaction: interactive ? "interactive" : "headless",
+      // --yes runs "interactive" so approvals reach the policy callback
+      // above; plain headless stays fail-closed at the provider.
+      interaction: interactive || explicitYes ? "interactive" : "headless",
       maxRounds: 12,
       totalTimeoutMs: Number(process.env.LITT_ASK_TIMEOUT_MS) > 0
         ? Number(process.env.LITT_ASK_TIMEOUT_MS)
         : 120000, // 2 min default — override with LITT_ASK_TIMEOUT_MS for slow local models
+      systemPrompt: execMode === "chat"
+        ? chatSystemPrompt()
+        : execMode === "code"
+          ? CODE_SYSTEM_PROMPT()
+          : undefined,
+      directAnswer: directAnswerOnly,
+      priorMessages: askSession ? sessionPriorMessages(askSession) : undefined,
       projectContext: {
         name: String(project.packageJson?.name ?? "unnamed"),
         root: project.rootDir,
         branch: project.gitBranch ?? "unknown",
+        sha: project.gitSha ?? null,
         authenticated: authState.signedIn,
         authEmail: authState.email,
         authProvider: authState.signedIn ? "Clerk OAuth" : null,
@@ -276,6 +846,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       store,
       onModelStream: (event) => {
         if (event.type === "delta") {
+          if (!firstDeltaAt) firstDeltaAt = Date.now();
           // Suppress tool_call/json protocol markup — never dump model
           // protocol internals to the user-facing transcript.
           const visible = toolCallFilter.next(event.text);
@@ -306,7 +877,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
             output.event("tool.requested", { toolId, toolCallId: event.toolCallId });
             return;
           }
-          console.log(`\n${c.blue}○${c.reset} Tool call: ${c.bold}${toolId}${c.reset}`);
+          // The same plain-language phrasing the TUI's tool-progress
+          // panel uses (tool-labels.ts) — "Checking git status" rather
+          // than the raw "project.status" — with the raw toolId kept
+          // alongside so scripts/tests that grep for it still find it.
+          console.log(`\n${c.blue}○${c.reset} ${c.bold}${toolLabel(toolId)}${c.reset} ${c.dim}(${toolId})${c.reset}`);
         } else if (event.subtype === "agent_tool_result") {
           const data = event.data as {
             toolId?: string;
@@ -325,9 +900,247 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           );
         }
       },
-      });
+    };
+
+    // Compound sequential requests ("create X, then print it, then …")
+    // are decomposed deterministically and each clause runs through the
+    // SAME gated loop — every mutation/exec/evidence gate still applies
+    // per step. Prior step prompts+answers are replayed as priorMessages
+    // so later steps see real context. Stops at the first step that does
+    // not reach "complete" — never builds on unverified state.
+    const runSequentialSteps = async (steps: string[]): Promise<AgentLoopResult> => {
+      const sessionPriors = askSession ? sessionPriorMessages(askSession) : [];
+      const stepPriors: ChatMessage[] = [...sessionPriors];
+      const allToolCalls: AgentLoopResult["toolCalls"] = [];
+      let rounds = 0;
+      let durationMs = 0;
+      let totalTokens = 0;
+      let last: AgentLoopResult | null = null;
+      let completed = 0;
+      // Prior-step context is injected into each step's user prompt —
+      // NOT into the assistant transcript — so the model reads it as
+      // task context rather than its own prior wording to parrot.
+      const stepContext: string[] = [];
+      for (let i = 0; i < steps.length; i++) {
+        const prior = stepContext.length
+          ? `\n\nCompleted earlier steps:\n${stepContext.join("\n")}`
+          : "";
+        const stepResult = await runAgentLoop(`${steps[i]}${prior}`, {
+          ...loopOptions,
+          priorMessages: i === 0 ? (stepPriors.length ? stepPriors : undefined) : stepPriors,
+        });
+        allToolCalls.push(...stepResult.toolCalls);
+        rounds += stepResult.rounds;
+        durationMs += stepResult.durationMs;
+        totalTokens += stepResult.usage?.total_tokens ?? 0;
+        const evidence = stepResult.toolCalls
+          .slice(-4)
+          .map((tc) => `- ${steps[i]}: ${tc.toolId} ${tc.result.success ? "ok" : "failed"} — ${tc.result.message.slice(0, 120)}`)
+          .join("\n");
+        stepContext.push(evidence || `- ${steps[i]}: ${stepResult.content.slice(0, 200)}`);
+        stepPriors.push(
+          { role: "user", content: steps[i] },
+          { role: "assistant", content: stepResult.content },
+        );
+        last = stepResult;
+        if (stepResult.termination !== "complete") break;
+        completed++;
+      }
+      const finalStep = last!;
+      const allDone = completed === steps.length;
+      // The terminal receipt only prints result.content for "error"
+      // terminations — surface partial progress explicitly so a stopped
+      // sequence never looks like a silent single-step failure.
+      if (!allDone && !output.structured) {
+        console.log(
+          `\n${c.yellow}◐${c.reset} ${c.bold}Completed ${completed} of ${steps.length} steps${c.reset} ${c.dim}— stopped at: "${steps[completed]}"${c.reset}`,
+        );
+      }
+      const content = allDone
+        ? finalStep.content
+        : `Completed ${completed} of ${steps.length} step${steps.length === 1 ? "" : "s"}. ` +
+          `Stopped at step ${completed + 1}: "${steps[completed]}" — it did not verify.\n\n${finalStep.content}`;
+      return {
+        ...finalStep,
+        content,
+        toolCalls: allToolCalls,
+        rounds,
+        durationMs,
+        usage: { ...finalStep.usage, total_tokens: totalTokens },
+        termination: allDone ? "complete" : finalStep.termination,
+      };
+    };
+
+    // Deterministic direct-ops path: when EVERY clause of the request
+    // maps to a fully-parameterized operation (create/read/list file,
+    // literal command, git status/diff, text replace, trailing report),
+    // execute it directly through the SAME gateway — no model call, no
+    // stochastic tool-call formatting. Policy/approval/path checks are
+    // identical; only the planner differs. Anything not fully covered
+    // falls through to the sequential/model paths unchanged.
+    const runDirectOps = async (ops: DirectOp[]): Promise<AgentLoopResult> => {
+      const startedAt = Date.now();
+      const toolCalls: AgentLoopResult["toolCalls"] = [];
+      const lines: string[] = [];
+      let allOk = true;
+      const execOne = async (
+        toolId: string,
+        inputs: Record<string, unknown>,
+        label: string,
+      ): Promise<{ success: boolean; message: string; data: Record<string, unknown> }> => {
+        const toolCallId = `direct_${Date.now()}_${toolCalls.length}`;
+        if (output.structured) {
+          output.event("tool.requested", { toolId, toolCallId });
+        } else {
+          console.log(`\n${c.blue}○${c.reset} ${c.bold}${label}${c.reset} ${c.dim}(${toolId})${c.reset}`);
+        }
+        const t0 = Date.now();
+        let result: { success: boolean; message: string; data: Record<string, unknown>; status?: string };
+        try {
+          const gr = await gateway.execute({
+            toolId,
+            inputs,
+            cwd: projectRoot,
+            mode,
+            identity: {
+              tenantId: "cli-tenant",
+              userId: "cli-user",
+              actorId: "cli-user",
+              trusted: false,
+              interaction: interactive || explicitYes ? "interactive" : "headless",
+            },
+            toolCallId,
+          });
+          result = gr.result;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          result = { success: false, message: msg, data: { error: msg }, status: "failed" };
+        }
+        const durationMs = Date.now() - t0;
+        toolCalls.push({
+          toolCallId,
+          toolId,
+          toolName: toolId,
+          inputs,
+          result: {
+            status: (result.status as ToolResult["status"]) ?? (result.success ? "success" : "failed"),
+            success: result.success,
+            message: result.message,
+            data: result.data ?? {},
+          },
+          durationMs,
+        });
+        if (output.structured) {
+          output.event("tool.result", {
+            toolId,
+            success: result.success,
+            message: result.message,
+            durationMs,
+            toolCallId,
+          });
+        } else {
+          const icon = result.success ? `${c.green}✓${c.reset}` : `${c.red}✗${c.reset}`;
+          console.log(`${icon} ${toolId}: ${result.message}`);
+        }
+        return { success: result.success, message: result.message, data: result.data ?? {} };
+      };
+
+      for (const op of ops) {
+        abort.signal.throwIfAborted();
+        if (op.kind === "report") continue;
+        if (op.kind === "file_replace") {
+          const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
+          if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
+          const current = typeof read.data.content === "string" ? read.data.content : "";
+          if (!op.find || !current.includes(op.find)) {
+            allOk = false;
+            lines.push(`✗ ${op.path}: text not found`);
+            toolCalls[toolCalls.length - 1].result.success = false;
+            toolCalls[toolCalls.length - 1].result.message = "Text not found in file";
+            continue;
+          }
+          const next = current.split(op.find).join(op.replace);
+          const write = await execOne("project.write_file", { path: op.path, content: next }, op.label);
+          if (!write.success) allOk = false;
+          continue;
+        }
+        const r = await execOne(op.toolId, op.args, op.label);
+        if (!r.success) {
+          allOk = false;
+          lines.push(`✗ ${op.label}: ${r.message}`);
+        } else {
+          lines.push(`✓ ${op.label}: ${r.message}`);
+        }
+      }
+
+      // Report actual tool output for read/run ops — truncated, real.
+      const detailLines: string[] = [];
+      for (const tc of toolCalls) {
+        const out =
+          typeof tc.result.data?.stdout === "string" ? tc.result.data.stdout :
+          typeof tc.result.data?.content === "string" ? tc.result.data.content :
+          typeof tc.result.data?.output === "string" ? tc.result.data.output : "";
+        if (out.trim()) {
+          const truncated = out.length > 2000 ? `${out.slice(0, 2000)}\n… (truncated)` : out;
+          detailLines.push(`\n--- ${tc.toolId} output ---\n${truncated}`);
+        }
+      }
+      const header = allOk
+        ? `Completed ${ops.filter((o) => o.kind !== "report").length} operation${ops.length === 1 ? "" : "s"} (direct execution — no model call)`
+        : `Completed with failures — ${lines.filter((l) => l.startsWith("✗")).length} of ${ops.filter((o) => o.kind !== "report").length} operations failed`;
+      return {
+        content: `${header}\n\n${lines.join("\n")}${detailLines.join("")}`,
+        toolCalls,
+        rounds: toolCalls.length,
+        durationMs: Date.now() - startedAt,
+        usage: { total_tokens: 0 },
+        termination: allOk ? "complete" : "failed",
+      };
+    };
+
+    const directOpsPlan = !identityOnly && !directAnswerOnly ? planDirectOps(question) : null;
+    const sequentialSteps = !identityOnly && !directAnswerOnly && !directOpsPlan
+      ? decomposeSequentialRequest(question)
+      : null;
+    const result: AgentLoopResult = identityOnly
+      ? {
+          content:
+            `I'm LiTT, a coding assistant built by LiTTree Lab Studios. ` +
+            `This request is served by ${providerLabel(model.providerId)} ` +
+            `running the ${model.activeModel ?? model.configuredModel ?? "configured"} model.`,
+          toolCalls: [],
+          rounds: 0,
+          durationMs: Date.now() - askStartedAt,
+          usage: { total_tokens: 0 },
+          termination: "complete",
+        }
+      : directOpsPlan
+        ? await runDirectOps(directOpsPlan)
+        : sequentialSteps
+          ? await runSequentialSteps(sequentialSteps)
+          : await runAgentLoop(question, loopOptions);
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
+    // Identity answers never streamed model deltas — print the
+    // deterministic content so text output isn't silently empty.
+    if (identityOnly && !output.structured) {
+      console.log(result.content);
+    }
+
+    // Terminal failure/completion receipt must be truthful about what
+    // actually changed on disk — not silent about it. Pre-existing dirty
+    // files are never attributed to this ask (computeMissionDelta), and
+    // "files changed: none" is said explicitly rather than omitted.
+    const currentGitState = getGitState(projectRoot);
+    const missionDelta = missionBaselineFiles && currentGitState.isGitRepo
+      ? computeMissionDelta(
+          missionBaselineFiles,
+          porcelainPaths(currentGitState.porcelain),
+        )
+      : computeFilesystemMissionDelta(
+          missionFilesystemBaseline ?? new Map(),
+          captureFilesystemMissionBaseline(projectRoot),
+        );
 
     const exitCode = interrupted || result.termination === "cancelled" ? 130 : result.termination === "complete" ? 0 : 1;
     if (output.structured) {
@@ -342,6 +1155,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           toolId, toolCallId, durationMs, status: tool.status, success: tool.success, message: tool.message,
           exitCode: typeof tool.data?.exitCode === "number" ? tool.data.exitCode : undefined,
         })),
+        filesChanged: missionDelta.changed,
       });
     }
 
@@ -360,6 +1174,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     if (model.activeModel) {
       console.log(`${c.dim}Served by: ${providerLabel(model.providerId)} | Model: ${model.activeModel}${c.reset}`);
     }
+    console.log(
+      missionDelta.changed.length === 0
+        ? `${c.dim}Files changed: none${c.reset}`
+        : `${c.dim}Files changed: ${missionDelta.changed.length} (${missionDelta.changed.join(", ")})${c.reset}`,
+    );
 
     if (result.termination === "max_rounds") {
       warn("Stopped at max rounds — agent may not have finished.");
@@ -371,6 +1190,57 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       // Surface the actual error/reason so the user can see why the agent
       // stopped, instead of just "Agent stopped (error)" with no context.
       console.log(`${c.dim}Reason: ${result.content}${c.reset}`);
+    }
+
+    // Persist the turn so the next --session ask sees this conversation.
+    // Stored history is capped — compaction handles the model-side budget.
+    if (askSession) {
+      askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+      if (result.content?.trim()) {
+        askSession.messages.push({
+          role: "assistant",
+          content: result.content,
+          ts: Date.now(),
+          termination: result.termination,
+        });
+      }
+      if (askSession.messages.length > 400) {
+        askSession.messages = askSession.messages.slice(-400);
+      }
+      try {
+        // --new intentionally overwrites; resumed sessions merge so a
+        // concurrent writer's turns are never silently lost.
+        if (parsed.newSession) saveSession(askSession);
+        else saveSessionTurn(askSession);
+      } catch { /* session save must not fail the ask */ }
+    }
+
+    // Machine-readable run stats for the POCKETOS bridge (latency, tps,
+    // mode, tools). Written only when the caller asks for it.
+    const statsFile = process.env.LITT_ASK_STATS_FILE;
+    if (statsFile) {
+      try {
+        fs.writeFileSync(statsFile, JSON.stringify({
+          termination: result.termination,
+          rounds: result.rounds,
+          toolCalls: result.toolCalls.length,
+          toolIds: result.toolCalls.map((tc) => tc.toolId),
+          durationMs: result.durationMs,
+          ttftMs: firstDeltaAt ? firstDeltaAt - askStartedAt : null,
+          totalTokens: result.usage?.total_tokens ?? 0,
+          execMode,
+          provider: model.providerId,
+          model: model.activeModel ?? model.configuredModel ?? selectedModel,
+          contextWindow: servedContextWindow,
+          contextReroute,
+          session: askSession?.id ?? null,
+          workspace: project.rootDir,
+          cwd: startCwd,
+          requestedCwd: process.env.LITT_REQUEST_CWD ?? null,
+          gitBranch: project.gitBranch,
+          gitSha: project.gitSha,
+        }));
+      } catch { /* stats are best-effort */ }
     }
 
     return exitCode;

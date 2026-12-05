@@ -19,6 +19,20 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import {
+  parsePorcelainEntries,
+  parsePorcelainPath,
+  summarizePorcelain,
+  type PorcelainEntry,
+  type PorcelainSummary,
+} from "@litt/agent-core";
+
+// The categorized porcelain parser lives in @litt/agent-core — the ONE
+// implementation shared by the CLI, agent-core project.status, and the
+// mission-delta consumer. Re-exported here so existing CLI imports keep
+// working.
+export { parsePorcelainEntries, parsePorcelainPath, summarizePorcelain };
+export type { PorcelainEntry, PorcelainSummary };
 
 export interface GitState {
   /** Whether the cwd is inside a git work tree. */
@@ -37,6 +51,9 @@ export interface GitState {
   files: string[];
   /** Raw `git status --porcelain=v1` output (trimmed). */
   porcelain: string;
+  /** Categorized porcelain summary — staged/unstaged/untracked/
+   *  renamed/deleted/conflicted, parsed by the ONE shared parser. */
+  summary: PorcelainSummary;
 }
 
 // ─── Fresh branch via .git/HEAD filesystem read ───────────────────
@@ -223,11 +240,12 @@ function runGit(args: string[], cwd: string): string | null {
  * Parse porcelain v1 output into changed/untracked counts.
  * A line is "untracked" when it starts with `??`; every other line is
  * a change to a tracked file. Exported for direct unit testing.
+ * Delegates to the shared categorized parser — counts can never drift
+ * from the per-entry classification.
  */
 export function countGitChanges(porcelain: string): { changed: number; untracked: number } {
-  const lines = porcelain.split("\n").filter((l) => l.trim().length > 0);
-  const untracked = lines.filter((l) => l.startsWith("??")).length;
-  return { changed: lines.length - untracked, untracked };
+  const summary = summarizePorcelain(porcelain);
+  return { changed: summary.changed, untracked: summary.untracked };
 }
 
 /**
@@ -271,6 +289,7 @@ export function getGitState(cwd: string): GitState {
       clean: true,
       files: [],
       porcelain: "",
+      summary: summarizePorcelain(""),
     };
   }
 
@@ -285,6 +304,7 @@ export function getGitState(cwd: string): GitState {
   const fileLines = lines.slice(1).filter((l) => l.trim().length > 0);
   const porcelain = fileLines.join("\n");
   const { changed, untracked } = countGitChanges(porcelain);
+  const summary = summarizePorcelain(porcelain);
 
   return {
     isGitRepo: true,
@@ -295,5 +315,6 @@ export function getGitState(cwd: string): GitState {
     clean: changed === 0 && untracked === 0,
     files: fileLines,
     porcelain,
+    summary,
   };
 }

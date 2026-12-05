@@ -30,7 +30,8 @@ import { buildModelState, modelDisplayLabel } from "../lib/model-provider.js";
 import { getGitState } from "../lib/git-state.js";
 import { launchShellWindow, currentCliCommand } from "../lib/window-launcher.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
-import { installTerminalTeardown, restoreTerminal } from "../lib/terminal-teardown.js";
+import { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered } from "../lib/terminal-teardown.js";
+import { BRACKETED_PASTE_ENABLE, createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES } from "../lib/mouse-input.js";
 import { perfMark } from "../lib/perf.js";
 
 import type { RuntimeSessionOptions } from "../lib/runtime-session.js";
@@ -302,6 +303,25 @@ export async function cockpitCommand(
   // the background (above) and useEventBridge handles the "connecting"
   // and "offline" states.
   perfMark("cockpit:pre-render");
+  // Full-screen terminal ownership: the cockpit renders in the terminal's
+  // alternate screen buffer, so Ink's fixed-height layout (header +
+  // scrollable transcript + bottom composer) never collides with shell
+  // scrollback and the user's prior terminal content is restored on exit.
+  // markAlternateScreenEntered() lets the teardown path emit ?1049l on
+  // abnormal exits (signals, crashes) where Ink's own unmount never runs.
+  if (process.stdout.isTTY) markAlternateScreenEntered();
+  // Mouse wheel → internal transcript scroll. The filtered stdin strips
+  // every mouse-reporting sequence before Ink sees it (a wheel tick can
+  // never type "<64;10;5M" into the composer) and re-emits notches as
+  // scroll events. Ink is handed the PassThrough, so this wrapper owns
+  // process.stdin's raw mode; terminal-teardown restores it on exit and
+  // disables every mouse mode the terminal may have enabled.
+  const mouseStdin = process.stdin.isTTY
+    ? createMouseFilteredStdin({})
+    : null;
+  if (mouseStdin && process.stdout.isTTY) {
+    process.stdout.write(MOUSE_ENABLE_SEQUENCES + BRACKETED_PASTE_ENABLE);
+  }
   const { waitUntilExit, rerender } = render(
     React.createElement(CockpitErrorBoundary, null,
       React.createElement(CockpitApp, {
@@ -320,6 +340,13 @@ export async function cockpitCommand(
         signedIn: actuallySignedIn,
       }),
     ),
+    {
+      alternateScreen: true,
+      // Ink types stdin as a TTY ReadStream, but it only needs a
+      // readable 'data' source — the PassThrough is exactly that.
+      // (Raw mode stays owned by createMouseFilteredStdin above.)
+      ...(mouseStdin ? { stdin: mouseStdin.stream as unknown as NodeJS.ReadStream } : {}),
+    },
   );
 
   // Update the header with the auth email once it resolves — re-render
@@ -346,11 +373,21 @@ export async function cockpitCommand(
     );
   });
 
+  // Background service ensure — LOCAL lane dependencies (Ollama) are
+  // probed and started silently while the UI is already interactive.
+  // Detached + hidden + deduplicated inside lib/services; it never
+  // blocks render and never opens a window. Bridge is not auto-ensured
+  // (it is only needed for device connectivity, not local chat).
+  void import("../lib/services/index.js")
+    .then((m) => m.ensureAutoServices())
+    .catch(() => { /* best-effort — the lane reports its own state */ });
+
   try {
     await waitUntilExit();
   } finally {
     // Centralized teardown, not a happy-path unmount: this runs whether
     // waitUntilExit() resolved, threw, or the UI was cancelled mid-run.
+    mouseStdin?.dispose();
     restoreTerminal();
     disposeTeardown();
     if (client) client.disconnect();

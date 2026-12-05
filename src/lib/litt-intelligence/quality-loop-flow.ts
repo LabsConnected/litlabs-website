@@ -1107,6 +1107,7 @@ export function noteStaticVisualAudit(
   session: QualityLoopSession,
   placeholderRefs: string[],
   brokenRefs: string[] = [],
+  coverageFindings: string[] = [],
 ): void {
   try {
     if (session.state.isStaticWorkspace !== true) return;
@@ -1129,7 +1130,14 @@ export function noteStaticVisualAudit(
         ),
       ),
     ];
-    session.state.visualAudit = { placeholderRefs: refs, brokenRefs: broken };
+    const coverage = [
+      ...new Set(
+        (coverageFindings ?? []).filter(
+          (r): r is string => typeof r === "string" && r.length > 0,
+        ),
+      ),
+    ];
+    session.state.visualAudit = { placeholderRefs: refs, brokenRefs: broken, coverageFindings: coverage };
     if (refs.length > 0 || broken.length > 0) {
       const problems: string[] = [];
       if (refs.length > 0) {
@@ -1625,6 +1633,20 @@ export function finalizeQualityLoop(
       `Broken asset reference(s) in the built page — files that do not exist ` +
         `in the project: ${brokenAssetRefs.join(", ")} — the build references ` +
         `assets that were never written.`,
+    );
+  }
+  // Thin image coverage is a verdict-level blocker, deliberately NOT a
+  // stagePassable block: it is a count deficiency no single ref repair
+  // can clear, so blocking TEST here would stall the ordered sweep
+  // before deploy/verify evidence could be filed — a verified publish
+  // then read as "deploy pending" in the verdict (staging golden runs
+  // 2026-11-30). The sweep completes, the stages record what actually
+  // happened, and the verdict still refuses success honestly.
+  const coverageFindings = state.visualAudit?.coverageFindings ?? [];
+  if (coverageFindings.length > 0) {
+    auditBlockers.push(
+      `Thin image coverage in the built page: ${coverageFindings.join(", ")} — ` +
+        `a visual marketing page needs at least three distinct photographs.`,
     );
   }
   const verdict: SuccessVerdict =

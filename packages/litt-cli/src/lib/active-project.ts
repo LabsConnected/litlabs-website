@@ -37,7 +37,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import * as readline from "node:readline/promises";
 import { stdin as rlInput, stdout as rlOutput } from "node:process";
 import { getLittHome } from "./config.js";
-import { detectProject, isLiTTInstallDir, type ProjectInfo } from "./utils.js";
+import { detectProject, invalidateDetectProject, isLiTTInstallDir, type ProjectInfo } from "./utils.js";
 import { getSelectedRemoteWorkspace, type RemoteWorkspaceSelection } from "./remote-workspace-store.js";
 
 // ─── Canonical contract ────────────────────────────────────────────
@@ -481,6 +481,7 @@ export function scaffoldProject(dir: string, name?: string): boolean {
       },
     };
     writeFileSync(join(dir, "package.json"), JSON.stringify(pkg, null, 2) + "\n", "utf8");
+    invalidateDetectProject(dir);
     return true;
   } catch {
     return false;

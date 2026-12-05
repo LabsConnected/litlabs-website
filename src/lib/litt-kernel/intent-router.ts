@@ -233,6 +233,19 @@ const MODE_PATTERNS: ModePattern[] = [
       // temporal word hijacked these into research ("now"); match the verb
       // pair first so they enter the execution lane.
       /\b(now|then|also|next)\s+(add|build|create|make|edit|update|fix|remove|delete|change)\b/i,
+      // Mid-build continuations: "continue building the site", "keep
+      // building the landing page", "finish building the homepage", "keep
+      // working on the site". These name a real site artifact but use the
+      // gerund form (building/working on) — \bbuild\b above does not match
+      // "building" (the word boundary fails: the character after "d" is
+      // "i", a word character). The turn fell through to think/research
+      // with requiresExecution=false; the model then replied "I can't
+      // write to the workspace directly on this turn" — narration, not a
+      // mutation, while the turn still completed and charged credits
+      // (live Studio acceptance finding, release-completion tranche,
+      // 2026-12-03). Question openings are excluded like the other
+      // mutation patterns above.
+      /^(?!\s*(how|what|why|when|where|which|who|explain|describe|tell\s+me|show\s+me)\b)[\s\S]*?\b(continue|keep|resume|finish)\b[^.!?]{0,20}\b(building|editing|working\s+on|updating|creating|writing)\b[\s\S]*?\b(website|web ?site|web ?app|site|landing site|landing page|homepage|web page|webpage|blog|portfolio|store|shop|dashboard|app|extension|page)\b/i,
       // Terse imperatives: "landing page. puppet master theme. go."
       // Site-artifact noun (never media nouns: image/logo/video) + imperative
       // cue. Note: a [^.] gap cannot work here — the example itself has a

@@ -407,4 +407,21 @@ describe("interactive LOCAL cockpit — signed out, Ollama reachable", () => {
       c.cleanup();
     }
   }, 30000);
+
+  it("uses Tab inside the slash panel without also changing Act mode", async () => {
+    const c = await mountCockpit();
+    try {
+      await c.waitFor((o) => o.includes(RENDERED_BADGE));
+      await c.send("/");
+      await c.send("\t");
+      await c.send(CR);
+
+      const tail = c.output().slice(-6000);
+      expect(tail).toContain("/resume");
+      expect(tail).toContain("Act ·");
+      expect(tail).not.toContain("Plan ·");
+    } finally {
+      c.cleanup();
+    }
+  }, 30000);
 });

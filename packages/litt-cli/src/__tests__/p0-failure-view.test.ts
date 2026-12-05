@@ -6,8 +6,8 @@
  * output excerpt, last successful step, and recommended next action.
  */
 import { describe, it, expect } from "vitest";
-import { buildFailureViewReport } from "../ink/overlays/failure-view.js";
-import type { MissionState, ActivityEntry } from "../ink/cockpit-store.js";
+import { buildFailureViewReport, buildGenericFailureReport } from "../ink/overlays/failure-view.js";
+import type { MissionState, ActivityEntry, TerminalFailure } from "../ink/cockpit-store.js";
 
 function mission(partial: Partial<MissionState> & { text: string; state: "FAILED" | "CANCELLED" | "TIMEOUT" }): MissionState {
   return {
@@ -106,5 +106,34 @@ describe("P0: FailureView report", () => {
     const report = buildFailureViewReport(m, log);
     expect(report.reason).toBe("Mission failed");
     expect(report.failedStep).toBeNull();
+  });
+});
+
+describe("P0: FailureView generic (non-mission) failures", () => {
+  const failure: TerminalFailure = { state: "FAILED", failedAt: 1_700_000_000_000 };
+
+  it("builds a report for a chat/provider failure with no MissionState", () => {
+    const log: ActivityEntry[] = [
+      { id: "1", ts: 1, type: "error", tag: "ERROR", text: "Agent error: provider timeout", fullText: "Agent error: provider timeout\nStack: ..." },
+    ];
+    const report = buildGenericFailureReport(failure, log, "why is the sky blue");
+    expect(report.task).toBe("why is the sky blue");
+    expect(report.reason).toContain("provider timeout");
+    expect(report.recommendedNextAction).toBeTruthy();
+  });
+
+  it("falls back to a state-appropriate reason when the log has no failure entry", () => {
+    const cancelled: TerminalFailure = { state: "CANCELLED", failedAt: 1 };
+    const report = buildGenericFailureReport(cancelled, [], null);
+    expect(report.task).toBe("LiTT request");
+    expect(report.reason).toBe("Run cancelled");
+  });
+
+  it("extracts the failed step from tool.failed entries", () => {
+    const log: ActivityEntry[] = [
+      { id: "1", ts: 1, type: "tool.failed", tag: "FAIL", text: "read_file — ENOENT: no such file" },
+    ];
+    const report = buildGenericFailureReport(failure, log, "read the config");
+    expect(report.failedStep).toBe("read_file");
   });
 });

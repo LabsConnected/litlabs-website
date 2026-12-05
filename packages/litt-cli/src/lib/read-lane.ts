@@ -28,6 +28,9 @@
  */
 
 import type { ToolResult } from "@litt/agent-core";
+import { parsePorcelainEntries } from "./git-state.js";
+import { isFullyCoveredRequest } from "./local-tool-mission.js";
+import { NON_WORKSPACE_FILE_LOCATION } from "./intent.js";
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -58,6 +61,83 @@ export interface ReadMatch {
 }
 
 // ─── Query → Tool mapping ──────────────────────────────────────────
+
+/**
+ * Workspace listing queries — "list the top-level directories",
+ * "what files are in this project", "show me the root folder",
+ * "what's inside this directory". Bounded non-recursive listing via
+ * project.list_files. These MUST be matched here: intent.ts routes them
+ * to READ, and without a tool call the lane returns null → the request
+ * falls through to CHAT and the model stalls (observed live on Android
+ * RC acceptance: >60s RUNNING, no results, composer locked).
+ *
+ * The patterns deliberately mirror the READ_PATTERNS listing entries in
+ * intent.ts — keep them in sync. Change-related and non-workspace
+ * phrasings are excluded for the same reasons.
+ */
+const LIST_MODIFIER =
+  "(?:the\\s+|my\\s+|all\\s+|some\\s+|any\\s+|top[-\\s]?level\\s+|root\\s+|project\\s+|workspace\\s+|repo\\s+|repository\\s+|current\\s+|first\\s+|last\\s+|up\\s+to\\s+|around\\s+|about\\s+|\\d+\\s+)*";
+const LIST_IMPERATIVE = new RegExp(
+  `^(?:list|show|display)\\s+(?:me\\s+)?${LIST_MODIFIER}(?:files?|folders?|director(?:y|ies))\\b`,
+);
+const LIST_WHAT = /^what\s+(?:files?|folders?|directories)\b/;
+const LIST_INSIDE =
+  /^what'?s?\s+(?:inside|in)\s+(?:this|the|my|current)\s+(?:directory|folder|dir|project|repo|repository|workspace|codebase|cwd)\b/;
+const LIST_EXCLUDE =
+  /\b(?:changed|changes|modified|deleted|created|added|committed|contain(?:s|ing)?|matching|named|called)\b/;
+
+/** Workspace/self words that are NOT a subdirectory path. */
+const LIST_PATH_STOPWORDS =
+  /^(?:this|the|my|that|current|here|project|repo|repository|workspace|codebase|cwd|root|top|all|any|some|files?|folders?|directories|directory|folder|dir|me|you|it)$/i;
+
+/**
+ * Extract an optional relative subdirectory from a listing query
+ * ("list files in src" → "src"). Anything that isn't path-shaped —
+ * workspace nouns, articles, English words — resolves to "." (the
+ * project root). The tool itself sandbox-resolves the path, so a bad
+ * guess fails honestly rather than escaping the project.
+ */
+function listingPath(lower: string): string {
+  const m = /\b(?:in|inside|under|from)\s+([^\s,;.?!]+)/.exec(lower);
+  if (!m) return ".";
+  const tok = m[1].replace(/^["'`]+|["'`.,;:)\]]+$/g, "");
+  if (!tok || LIST_PATH_STOPWORDS.test(tok)) return ".";
+  if (!/^[.\w~/-]+$/.test(tok)) return ".";
+  return tok;
+}
+
+interface WorkspaceListingMatch {
+  path: string;
+  label: string;
+}
+
+/**
+ * Match a bounded workspace listing query, or null when the input is
+ * not a listing request. Single source for the READ lane's
+ * project.list_files dispatch.
+ */
+export function matchWorkspaceListing(lower: string): WorkspaceListingMatch | null {
+  // Non-workspace locations ("directories in /tmp", "folders on my D
+  // drive") stay on the MISSION path — same guard intent.ts applies.
+  // Defense in depth: this lane must never dispatch project.list_files
+  // at an out-of-sandbox target even if reached directly.
+  if (NON_WORKSPACE_FILE_LOCATION.test(lower)) return null;
+  const isListing =
+    LIST_IMPERATIVE.test(lower) ||
+    LIST_INSIDE.test(lower) ||
+    (LIST_WHAT.test(lower) && !LIST_EXCLUDE.test(lower));
+  if (!isListing || LIST_EXCLUDE.test(lower)) return null;
+  const path = listingPath(lower);
+  // Absolute/traversal paths are never a workspace listing — the tool
+  // would reject them anyway, but don't dispatch at all.
+  if (path !== "." && (/^([a-zA-Z]:[\\/]|\/|~)/.test(path) || path.split("/").includes(".."))) {
+    return null;
+  }
+  return {
+    path,
+    label: path === "." ? "List project root" : `List ${path}`,
+  };
+}
 
 /**
  * Map a read-intent query to canonical read-only tool calls.
@@ -104,12 +184,18 @@ export function matchReadTools(input: string): ReadMatch | null {
   const wantsStatus = statusSignals.some((s) => lower.includes(s));
   const wantsLog = logSignals.some((s) => lower.includes(s));
   const wantsBranch = branchSignals.some((s) => lower.includes(s));
+  const listing = matchWorkspaceListing(lower);
 
   if (wantsPackage) {
+    // project.profile is the ONE bounded repository-identity evidence
+    // path — detected framework, package manager, scripts, and
+    // dependency names — shared with local-tool missions and Studio.
+    // Raw project.inspect_package stays for explicit "read
+    // package.json" file requests, not identity questions.
     calls.push({
-      toolId: "project.inspect_package",
+      toolId: "project.profile",
       args: {},
-      label: "Inspect package metadata",
+      label: "Inspect project profile",
     });
   }
 
@@ -132,8 +218,16 @@ export function matchReadTools(input: string): ReadMatch | null {
   if (wantsLog) {
     calls.push({
       toolId: "project.log",
-      args: { limit: 10 },
+      args: { count: 10 },
       label: "Show recent commits",
+    });
+  }
+
+  if (listing) {
+    calls.push({
+      toolId: "project.list_files",
+      args: { path: listing.path },
+      label: listing.label,
     });
   }
 
@@ -141,11 +235,31 @@ export function matchReadTools(input: string): ReadMatch | null {
     return null;
   }
 
-  // Compound queries need synthesis to combine results.
-  // Package inspection also needs synthesis because its structured metadata
-  // must be interpreted. A single git-status result is formatted
-  // deterministically below instead of spending a model call.
-  needsSynthesis = calls.length >= 2 || wantsPackage;
+  // Only COMPOUND queries need synthesis — a single bounded tool result
+  // is formatted deterministically by formatDeterministicReadAnswer
+  // (git status, project profile, ...). Single-call package queries used
+  // to force a model round-trip here; project.profile already returns
+  // interpreted identity evidence, so synthesis added latency without
+  // adding facts.
+  needsSynthesis = calls.length >= 2;
+
+  // ─── Coverage guard ───────────────────────────────────────────────
+  // Keyword presence is not coverage: a compound query like "what
+  // framework is this and does the build pass" would otherwise run only
+  // the profile call and silently drop "does the build pass". Every
+  // clause must map to a read signal, reporting, or filler — anything
+  // else returns null so the model/tool path sees the WHOLE request.
+  const readSignals: RegExp[] = [
+    /\b(?:framework|stack|technolog(?:y|ies)|package\s+manager|scripts?|dependencies|deps|dev\s*dependencies|project\s+(?:name|type|info)|build\s+tool|bundler|node\s+version|typescript\s+version|packages?)\b/i,
+    /\b(?:git\s+status|files?\s+changed|what\s+changed|changes|diff)\b/i,
+    /\b(?:commits?|git\s+log|show\s+(?:log|commits?))\b/i,
+    /\bbranch\b/i,
+    // Workspace listing vocabulary — "list the top-level directories",
+    // "what files are in this project". Without this the coverage guard
+    // rejected pure listing queries and they fell through to CHAT.
+    /\b(?:files?|folders?|directories|directory|contents?|top[-\s]?level|listing)\b/i,
+  ];
+  if (!isFullyCoveredRequest(lower, readSignals)) return null;
 
   const summary = calls.length === 1
     ? calls[0].label
@@ -235,6 +349,10 @@ export function formatDeterministicReadAnswer(
   if (results.length !== 1) return null;
 
   const entry = results[0];
+  if (entry.toolId === "project.profile") return formatProjectProfileAnswer(entry);
+  if (entry.toolId === "project.branch") return formatBranchAnswer(entry);
+  if (entry.toolId === "project.log") return formatLogAnswer(entry);
+  if (entry.toolId === "project.list_files") return formatListFilesAnswer(entry);
   if (entry.toolId !== "project.status" || !entry.result.success) return null;
 
   const data = entry.result.data;
@@ -270,19 +388,14 @@ export function formatDeterministicReadAnswer(
   const trackedFiles: string[] = [];
   const untrackedFiles: string[] = [];
 
-  for (const raw of files) {
-    const line = raw.trimEnd();
-
-    // Git porcelain uses two status columns followed by a space and path:
-    // " M file", "M  file", "?? file", etc.
-    const path = line.length >= 4 ? line.slice(3).trim() : line.trim();
-
-    if (!path) continue;
-
-    if (line.startsWith("??")) {
-      untrackedFiles.push(path);
+  // Shared porcelain parser handles quoted paths and `old -> new`
+  // renames identically to every other status surface.
+  for (const entry of parsePorcelainEntries(files.join("\n"))) {
+    if (!entry.path) continue;
+    if (entry.untracked) {
+      untrackedFiles.push(entry.path);
     } else {
-      trackedFiles.push(path);
+      trackedFiles.push(entry.path);
     }
   }
 
@@ -319,6 +432,132 @@ export function formatDeterministicReadAnswer(
   return lines.join("\n");
 }
 
+/**
+ * Deterministic answer for a single successful `project.profile` result.
+ * The profile tool already returns interpreted identity evidence
+ * (framework, package manager, scripts, dependency names) — rendering it
+ * directly answers framework/stack/scripts/deps questions without a
+ * model round-trip, and cannot fabricate anything the scan did not find.
+ */
+function formatProjectProfileAnswer(entry: ReadToolResult): string | null {
+  if (!entry.result.success) return null;
+  const data = entry.result.data;
+  if (!data || typeof data !== "object") return null;
+  const record = data as Record<string, unknown>;
+
+  const str = (v: unknown): string | null =>
+    typeof v === "string" && v.trim() ? v.trim() : null;
+  const strList = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+
+  const dirName = str(record.dirName);
+  const packageName = str(record.packageName);
+  const version = str(record.version);
+  const framework = str(record.framework);
+  const packageManager = str(record.packageManager);
+
+  if (record.hasPackageJson !== true) {
+    return dirName
+      ? `No package.json found in \`${dirName}\` — this does not appear to be a Node.js project.`
+      : "No package.json found — this does not appear to be a Node.js project.";
+  }
+
+  const title = packageName ?? dirName ?? "this project";
+  const versionPart = version ? `@${version}` : "";
+  const pmPart = packageManager ? `, package manager: ${packageManager}` : "";
+  const frameworkPart = framework ? `, framework: ${framework}` : "";
+  const tsPart = record.hasTsConfig === true ? ", TypeScript" : "";
+
+  const headline = `\`${title}${versionPart}\`${pmPart}${frameworkPart}${tsPart}.`;
+  const details: string[] = [];
+
+  if (record.isMonorepo === true) {
+    const ws = strList(record.workspacePackages);
+    details.push(
+      ws.length > 0
+        ? `monorepo with ${ws.length} workspace package${ws.length === 1 ? "" : "s"} (${ws.slice(0, 12).join(", ")}${ws.length > 12 ? ", …" : ""})`
+        : "monorepo (workspace packages declared)",
+    );
+  }
+
+  const scripts = strList(record.scripts);
+  if (scripts.length > 0) {
+    details.push(`scripts: ${scripts.slice(0, 20).join(", ")}${scripts.length > 20 ? `, +${scripts.length - 20} more` : ""}`);
+  }
+
+  const depCount =
+    typeof record.dependencyCount === "number" && Number.isFinite(record.dependencyCount)
+      ? record.dependencyCount
+      : strList(record.dependencies).length;
+  if (depCount > 0) {
+    const deps = strList(record.dependencies);
+    const sample = deps.slice(0, 15);
+    details.push(
+      `${depCount} dependenc${depCount === 1 ? "y" : "ies"}` +
+        (sample.length > 0 ? ` including ${sample.join(", ")}${depCount > sample.length ? ", …" : ""}` : ""),
+    );
+  }
+
+  return details.length > 0 ? `${headline}\n${details.join("\n")}` : headline;
+}
+
+/** Single `project.branch` result → one-line deterministic answer. */
+function formatBranchAnswer(entry: ReadToolResult): string | null {
+  if (!entry.result.success) return null;
+  const data = entry.result.data;
+  if (!data || typeof data !== "object") return null;
+  const branch = (data as Record<string, unknown>).branch;
+  if (typeof branch === "string" && branch.trim()) {
+    return `Current branch: \`${branch.trim()}\`.`;
+  }
+  return "HEAD is detached (not on a branch).";
+}
+
+/**
+ * Single `project.list_files` result → the actual directory entries,
+ * rendered deterministically (dirs marked with a trailing "/"). This is
+ * the answer surface for "list the top-level directories" — the real
+ * filesystem listing, never a model paraphrase.
+ */
+function formatListFilesAnswer(entry: ReadToolResult): string | null {
+  if (!entry.result.success) return null;
+  const data = entry.result.data;
+  if (!data || typeof data !== "object") return null;
+  const files = (data as Record<string, unknown>).files;
+  if (!Array.isArray(files)) return null;
+
+  const names = files
+    .map((f) => {
+      if (!f || typeof f !== "object") return null;
+      const rec = f as Record<string, unknown>;
+      const name = typeof rec.name === "string" ? rec.name : null;
+      if (!name) return null;
+      return rec.type === "dir" ? `${name}/` : name;
+    })
+    .filter((n): n is string => n !== null);
+
+  if (names.length === 0) return "The directory is empty.";
+
+  const MAX_SHOW = 100;
+  const shown = names.slice(0, MAX_SHOW);
+  const header = `Top-level entries (${names.length}):`;
+  const body = shown.join("  ");
+  const tail = names.length > MAX_SHOW ? `\n… and ${names.length - MAX_SHOW} more` : "";
+  return `${header}\n${body}${tail}`;
+}
+
+/** Single `project.log` result → bounded commit list, no model needed. */
+function formatLogAnswer(entry: ReadToolResult): string | null {
+  if (!entry.result.success) return null;
+  const data = entry.result.data;
+  if (!data || typeof data !== "object") return null;
+  const commits = (data as Record<string, unknown>).commits;
+  if (!Array.isArray(commits)) return null;
+  const lines = commits.filter((c): c is string => typeof c === "string" && c.trim().length > 0);
+  if (lines.length === 0) return "No commits found.";
+  return [`Recent commits (${lines.length}):`, ...lines.map((c) => `- ${c}`)].join("\n");
+}
+
 // ─── Full inspection (for /inspect) ────────────────────────────────
 
 /**
@@ -337,7 +576,10 @@ export function buildFullInspectionMatch(extraFocus?: string): ReadMatch {
     { toolId: "project.status", args: {}, label: "Git status" },
     { toolId: "project.log", args: { count: 10 }, label: "Recent commits" },
     { toolId: "project.branch", args: {}, label: "Current branch" },
-    { toolId: "project.inspect_package", args: {}, label: "Package metadata" },
+    // project.profile — the shared bounded identity evidence (framework,
+    // package manager, scripts, deps, workspace) — not a raw
+    // package.json dump the synthesizer must re-interpret.
+    { toolId: "project.profile", args: {}, label: "Project profile" },
     { toolId: "project.list_files", args: { path: "." }, label: "Root directory" },
     { toolId: "project.list_files", args: { path: "src" }, label: "src/ directory" },
   ];

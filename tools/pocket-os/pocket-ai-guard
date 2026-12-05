@@ -1,0 +1,138 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# pocket-ai-guard — runtime memory/swap/thermal watchdog for managed Ollama
+# inference. Singleton loop; on emergency breach it calls `dex-ctl emergency`,
+# which sets a persistent cooldown, gracefully unloads models, then terminates
+# only VERIFIED managed ollama/llama-server processes.
+#
+#   pocket-ai-guard start [tag]   start watchdog (idempotent)
+#   pocket-ai-guard stop          stop watchdog
+#   pocket-ai-guard status        state + last readings
+#   pocket-ai-guard once          one reading (test/diagnostic)
+#
+# Env overrides for SIMULATED verification (never use for real loads):
+#   POCKET_AI_GUARD_MEM_AVAIL_KB / _SWAP_TOTAL_KB / _SWAP_FREE_KB / _TEMP_C
+# Thresholds (mode.env supplies LITT_HEAVY_*; explicit env wins):
+#   POCKET_AI_EMERG_MEM_KB (default 1 GiB), POCKET_AI_EMERG_SWAP_KB (256 MiB),
+#   POCKET_AI_EMERG_SWAP_PCT (10%), POCKET_AI_MAX_TEMP_C (else mode temp),
+#   POCKET_AI_GUARD_SEC (poll interval, default 15s).
+set -uo pipefail
+
+TH=/data/data/com.termux/files/home
+PREFIX=/data/data/com.termux/files/usr
+STATE=$TH/.local/state/pocket-ai-guard
+PIDF=$STATE/guard.pid
+TAGF=$STATE/guard.tag
+PPIDF=$STATE/guard.ppid
+LOG=$STATE/guard.log
+DEX_CTL="$PREFIX/bin/dex-ctl"
+[ -x "$DEX_CTL" ] || DEX_CTL="$TH/private-agent/tune/dex-ctl"
+mkdir -p "$STATE"
+
+load_mode_env() { [ -f "$HOME/.config/pocket/mode.env" ] && . "$HOME/.config/pocket/mode.env" 2>/dev/null || true; }
+
+batt_temp() {
+  command -v termux-battery-status >/dev/null 2>&1 || { echo "n/a"; return; }
+  termux-battery-status 2>/dev/null | python3 -c \
+    'import json,sys
+try: print(json.load(sys.stdin).get("temperature","n/a"))
+except Exception: print("n/a")' 2>/dev/null
+}
+
+readings() { # mem_avail_kb swap_total_kb swap_free_kb temp_c
+  local a t f temp
+  read -r a t f <<EOF
+$(awk '/^MemAvailable:/{a=$2}/^SwapTotal:/{t=$2}/^SwapFree:/{f=$2}END{print a+0,t+0,f+0}' /proc/meminfo)
+EOF
+  a=${POCKET_AI_GUARD_MEM_AVAIL_KB:-${a:-0}}
+  t=${POCKET_AI_GUARD_SWAP_TOTAL_KB:-${t:-0}}
+  f=${POCKET_AI_GUARD_SWAP_FREE_KB:-${f:-0}}
+  temp="${POCKET_AI_GUARD_TEMP_C:-$(batt_temp)}"
+  printf '%s %s %s %s\n' "$a" "$t" "$f" "${temp:-n/a}"
+}
+
+breach_reason() { # prints reason or nothing
+  load_mode_env
+  local a t f temp swpct
+  read -r a t f temp <<<"$(readings)"
+  swpct=0; [ "$t" -gt 0 ] && swpct=$((f * 100 / t))
+  local emem="${POCKET_AI_EMERG_MEM_KB:-${LITT_HEAVY_EMERG_MEM_KB:-1048576}}"
+  local eswap_kb="${POCKET_AI_EMERG_SWAP_KB:-262144}"
+  local eswap_pct="${POCKET_AI_EMERG_SWAP_PCT:-10}"
+  local emax_temp="${POCKET_AI_MAX_TEMP_C:-${LITT_HEAVY_MAX_TEMP_C:-43}}"
+  local why=""
+  [ "$a" -lt "$emem" ] && why="MemAvailable ${a}kB < emergency ${emem}kB; "
+  if [ "$t" -gt 0 ]; then
+    [ "$f" -lt "$eswap_kb" ] && why="${why}SwapFree ${f}kB < emergency ${eswap_kb}kB; "
+    [ "$swpct" -lt "$eswap_pct" ] && why="${why}SwapFree ${swpct}% < emergency ${eswap_pct}%; "
+  fi
+  if [ "$temp" != "n/a" ] && [ -n "$temp" ] && awk "BEGIN{exit !(($temp+0) > ($emax_temp+0))}"; then
+    why="${why}battery ${temp}C > emergency ${emax_temp}C; "
+  fi
+  printf '%s' "$why"
+}
+
+is_running() {
+  [ -f "$PIDF" ] || return 1
+  local p; p=$(cat "$PIDF" 2>/dev/null || true)
+  [ -n "$p" ] && kill -0 "$p" 2>/dev/null || return 1
+  tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -q 'pocket-ai-guard' || return 1
+  echo "$p"
+}
+
+cmd_once() {
+  local r a t f temp swpct
+  read -r a t f temp <<<"$(readings)"
+  swpct=0; [ "$t" -gt 0 ] && swpct=$((f * 100 / t))
+  r=$(breach_reason)
+  if [ -n "$r" ]; then
+    echo "BREACH mem=${a}kB swap=${f}/${t}kB (${swpct}%) temp=${temp}C :: ${r% ; }"
+    return 1
+  fi
+  echo "OK mem=${a}kB swap=${f}/${t}kB (${swpct}%) temp=${temp}C"
+  return 0
+}
+
+cmd_start() {
+  local tag="${1:-inference}" parent="${2:-}" p
+  if p=$(is_running); then echo "pocket-ai-guard: already running (pid $p, $(cat "$TAGF" 2>/dev/null || echo '?'))"; return 0; fi
+  # Optional parent pid: guard exits when the owning process dies — used by
+  # exec paths (litt tui/cockpit) that have no EXIT trap to stop the guard.
+  if [ -n "$parent" ]; then echo "$parent" >"$PPIDF"; else rm -f "$PPIDF"; fi
+  ( interval="${POCKET_AI_GUARD_SEC:-15}"
+    while sleep "$interval"; do
+      pp=$(cat "$PPIDF" 2>/dev/null || true)
+      if [ -n "$pp" ] && ! kill -0 "$pp" 2>/dev/null; then
+        rm -f "$PIDF" "$TAGF" "$PPIDF"; exit 0
+      fi
+      r=$(breach_reason)
+      if [ -n "$r" ]; then
+        echo "$(date -Is) guard($tag) breach: $r" >>"$LOG"
+        "$DEX_CTL" emergency "pocket-ai-guard($tag): $r" >>"$LOG" 2>&1 || true
+        rm -f "$PIDF" "$TAGF" "$PPIDF"
+        exit 0
+      fi
+    done ) &
+  echo $! >"$PIDF"; echo "$tag" >"$TAGF"
+  echo "pocket-ai-guard: started pid $(cat "$PIDF") tag=$tag interval=${POCKET_AI_GUARD_SEC:-15}s"
+}
+
+cmd_stop() {
+  local p; p=$(is_running || true)
+  [ -n "$p" ] && kill "$p" 2>/dev/null && echo "pocket-ai-guard: stopped pid $p" || echo "pocket-ai-guard: not running"
+  rm -f "$PIDF" "$TAGF" "$PPIDF"
+}
+
+cmd_status() {
+  if p=$(is_running); then echo "running (pid $p, tag $(cat "$TAGF" 2>/dev/null || echo '?'), interval ${POCKET_AI_GUARD_SEC:-15}s)"; else echo "not running"; fi
+  cmd_once || true
+  [ -f "$LOG" ] && { echo "-- last log --"; tail -5 "$LOG"; }
+}
+
+case "${1:-status}" in
+  start)  cmd_start "${2:-inference}" "${3:-}" ;;
+  stop)   cmd_stop ;;
+  status) cmd_status ;;
+  once)   cmd_once ;;
+  loop)   : ;;  # internal; cmd_start owns the subshell
+  *) echo "usage: pocket-ai-guard start [tag]|stop|status|once" >&2; exit 2 ;;
+esac

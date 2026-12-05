@@ -1,0 +1,697 @@
+# ~/.litt-functions — LiTT shell functions shared by bash and zsh.
+# Sourced LAST from .bashrc/.zshrc so these definitions win over older
+# copies elsewhere. Keep this file POSIX-compatible (no bashisms/zshisms)
+# except inside the clearly-marked bash/zsh prompt sections.
+# Idempotent: safe to source multiple times.
+#
+# Performance contract (Agent 2 — shell speed):
+#   * sourcing this file MUST NOT spawn subprocesses beyond one mkdir -p
+#   * prompt render MUST NOT spawn any process and MUST NOT touch network
+#   * all git/model status is served from $LITT_STATE_DIR cache files that
+#     are refreshed by a disowned background job AFTER the prompt renders
+
+[ -n "${_LITT_FUNCTIONS_LOADED:-}" ] && return 0
+_LITT_FUNCTIONS_LOADED=1
+
+# ------------------------------------------------------------------
+# State dir for prompt caches (one mkdir at source time, then never again)
+# ------------------------------------------------------------------
+LITT_STATE_DIR="${TMPDIR:-${XDG_RUNTIME_DIR:-/tmp}}/litt-shell-${UID:-$(id -u 2>/dev/null || echo 0)}"
+[ -d "$LITT_STATE_DIR" ] || mkdir -p "$LITT_STATE_DIR" 2>/dev/null
+export LITT_STATE_DIR
+
+# ------------------------------------------------------------------
+# litt-work <name>
+# Create an isolated dev worktree off canonical main and move the
+# CURRENT shell into it. The executable (litt-work-core) cannot cd our
+# shell for us, so it prints the new path on stdout and we cd here.
+# ------------------------------------------------------------------
+litt-work() {
+  local dir
+  dir="$(command litt-work-core "$@")" || {
+    echo "litt-work: worktree creation failed" >&2
+    return 1
+  }
+
+  if [ -z "$dir" ]; then
+    echo "litt-work: litt-work-core returned an empty path" >&2
+    return 1
+  fi
+
+  if [ ! -d "$dir" ]; then
+    echo "litt-work: not a directory: $dir" >&2
+    return 1
+  fi
+
+  cd "$dir" || {
+    echo "litt-work: could not enter $dir" >&2
+    return 1
+  }
+
+  echo
+  echo "⚡ LiTT WORKTREE READY"
+  echo "   path:   $(pwd)"
+  echo "   branch: $(git branch --show-current 2>/dev/null)"
+  echo
+  git status -sb
+}
+
+# ------------------------------------------------------------------
+# litt-main — return to the canonical checkout and show its state.
+# ------------------------------------------------------------------
+litt-main() {
+  local canon="${LITT_CANONICAL:-$HOME/litt-canonical}"
+
+  cd "$canon" || {
+    echo "litt-main: canonical repo missing: $canon" >&2
+    return 1
+  }
+
+  local br head counts ahead behind
+  br="$(git branch --show-current 2>/dev/null)"
+  head="$(git rev-parse --short=8 HEAD 2>/dev/null)"
+
+  echo
+  echo "◬ LiTT CANONICAL"
+  echo "   path:   $canon"
+  echo "   branch: ${br:-detached}"
+  echo "   HEAD:   $head"
+
+  if [ -z "$(git status --porcelain 2>/dev/null)" ]; then
+    echo "   git:    clean"
+  else
+    echo "   git:    DIRTY"
+    git status --short
+  fi
+
+  counts="$(git rev-list --left-right --count main...origin/main 2>/dev/null || true)"
+  if [ -n "$counts" ]; then
+    ahead="${counts%%	*}"
+    behind="${counts##*	}"
+    echo "   sync:   ahead $ahead, behind $behind vs origin/main (last fetch)"
+  fi
+
+  echo
+  if [ "$br" = "main" ]; then
+    echo "   RULE: main = clean reference only — use 'litt work <name>' to develop"
+  fi
+  echo
+}
+
+# ------------------------------------------------------------------
+# litt devin — launch the Devin CLI inside the CURRENT worktree.
+#
+# Rules:
+#   * must be inside a git worktree of the LiTT repo
+#   * refuses to run on canonical main — make a worktree first
+#   * if already inside the ubuntu proot, runs devin directly (the
+#     worktree path is already bound); otherwise launches
+#     `proot-distro login ubuntu` with the worktree bound at the
+#     identical path and execs devin there
+#   * never nests proot inside proot
+#
+# `litt devin --dry-run` prints the launch plan without executing.
+# ------------------------------------------------------------------
+_litt_devin() {
+  local dry=0 canon top br inner
+  [ "${1:-}" = "--dry-run" ] || [ "${1:-}" = "-n" ] && { dry=1; shift; }
+
+  canon="${LITT_CANONICAL:-$HOME/litt-canonical}"
+
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+    echo "litt devin: not inside a git worktree." >&2
+    echo "  run 'litt work <name>' first, or cd into a worktree." >&2
+    return 1
+  }
+
+  # canonical-checkout guard: refuse on main
+  if [ "$top" = "$canon" ] || [ "$top" -ef "$canon" ] 2>/dev/null; then
+    br="$(git -C "$top" branch --show-current 2>/dev/null)"
+    if [ "$br" = "main" ]; then
+      echo "litt devin: refusing to launch on canonical main." >&2
+      echo "  canonical main is a clean reference — isolate first:" >&2
+      echo "    litt work <name>   # create + enter a worktree" >&2
+      echo "    litt devin         # then launch devin inside it" >&2
+      return 1
+    fi
+    echo "litt devin: warning — canonical checkout on '$br' (not a worktree)" >&2
+  fi
+
+  # nested-proot detection: env markers or a proot-built kernel string
+  local in_proot=0
+  if [ -n "${PROOT_L2S_DIR:-}${PROOT_TMP_DIR:-}" ]; then
+    in_proot=1
+  elif uname -r 2>/dev/null | grep -qi proot; then
+    in_proot=1
+  fi
+
+  if [ "$in_proot" = "1" ]; then
+    # Already inside a proot distro — a second `proot-distro login` is
+    # refused by Termux. The worktree is already reachable via the shared
+    # binds, so just cd and exec devin in a subshell.
+    if [ "$dry" = "1" ]; then
+      echo "litt devin [dry-run] — already inside proot (nested launch refused)"
+      echo "  worktree: $top"
+      echo "  branch:   $(git -C "$top" branch --show-current 2>/dev/null || echo '?')"
+      echo "  would run: ( cd '$top' && exec $HOME/.local/bin/devin )"
+      return 0
+    fi
+    echo "◬ LiTT DEVIN — ${top##*/}"
+    ( cd "$top" && exec "$HOME/.local/bin/devin" "$@" )
+    return $?
+  fi
+
+  # Raw Termux side: launch ubuntu proot, bind the worktree at the SAME
+  # path so git/devin see identical absolute paths inside and out.
+  if ! command -v proot-distro >/dev/null 2>&1; then
+    echo "litt devin: proot-distro not found on PATH." >&2
+    return 1
+  fi
+
+  # Path passed positionally ($1) — no quoting hazards in the inner cmd.
+  inner='cd "$1" && exec /root/.local/bin/devin'
+  if [ "$dry" = "1" ]; then
+    echo "litt devin [dry-run] — would launch ubuntu proot"
+    echo "  worktree: $top"
+    echo "  branch:   $(git -C "$top" branch --show-current 2>/dev/null || echo '?')"
+    echo "  cmd: proot-distro login ubuntu --bind '$top:$top' -- bash -lc '$inner' _ '$top'"
+    return 0
+  fi
+
+  echo "◬ LiTT DEVIN — ${top##*/}"
+  exec proot-distro login ubuntu \
+    --bind "$top:$top" \
+    -- bash -lc "$inner" _ "$top"
+}
+
+# ------------------------------------------------------------------
+# litt model — show/select the LiTT model for this session.
+#   litt model          show current model + route cache
+#   litt model <name>   export LITT_MODEL for this shell session
+# ------------------------------------------------------------------
+_litt_model() {
+  if [ -n "${1:-}" ]; then
+    LITT_MODEL="$1"
+    export LITT_MODEL
+    echo "◬ LiTT model (this session): $LITT_MODEL"
+    echo "  persist by editing ~/.config/litt/termux-env.sh"
+    return 0
+  fi
+  echo "◬ LiTT MODEL"
+  echo "   model:      ${LITT_MODEL:-auto}"
+  echo "   lan:        ${OLLAMA_LAN_URL:-unset}"
+  echo "   tailscale:  ${OLLAMA_TAILSCALE_URL:-unset}"
+  if [ -f "$LITT_STATE_DIR/model" ]; then
+    local mr; mr="$(cat "$LITT_STATE_DIR/model" 2>/dev/null)"
+    printf '   route:      %s\n' "${mr#*|}"
+  else
+    echo "   route:      (not probed yet — refreshes in background)"
+  fi
+}
+
+# ------------------------------------------------------------------
+# litt speed — quick shell-startup benchmark (5 interactive bashes).
+# ------------------------------------------------------------------
+_litt_speed() {
+  local i s e t
+  echo "◬ LiTT SPEED — bash -i -c exit (ms)"
+  i=0
+  while [ $i -lt 5 ]; do
+    s=$(date +%s%N); bash -i -c exit 2>/dev/null; e=$(date +%s%N)
+    echo "  $(( (e - s) / 1000000 ))"
+    i=$((i + 1))
+  done
+  echo "target: <= 220ms median"
+}
+
+# ------------------------------------------------------------------
+# litt ps — LiTT-related processes.
+# ------------------------------------------------------------------
+_litt_ps() {
+  echo "◬ LiTT PROCESSES"
+  { ps -ef 2>/dev/null || ps aux 2>/dev/null || ps 2>/dev/null; } \
+    | grep -iE 'litt|devin|ollama|node.*litt-cli' \
+    | grep -v grep || echo "  (none)"
+}
+
+# ------------------------------------------------------------------
+# litt — unified dispatcher.
+# Intercepts LiTT shell subcommands; EVERYTHING else delegates to the
+# real product CLI (bare `litt` still launches LiTT).
+# ------------------------------------------------------------------
+litt() {
+  case "${1:-}" in
+    status) shift; command litt-status "$@"; return ;;
+    doctor) shift; command litt-doctor "$@"; return ;;
+    work)   shift; litt-work "$@"; return ;;
+    works)  shift; command litt-works "$@"; return ;;
+    main)   shift; litt-main "$@"; return ;;
+    local)  shift; command litt-local "$@"; return ;;
+    devin)  shift; _litt_devin "$@"; return ;;
+    sync)   shift; command litt-sync "$@"; return ;;
+    save)   shift; command litt-save "$@"; return ;;
+    pr)     shift; command litt-pr "$@"; return ;;
+    clean)  shift; command litt-clean-worktrees "$@"; return ;;
+    model)  shift; _litt_model "$@"; return ;;
+    speed)  shift; _litt_speed "$@"; return ;;
+    ps)     shift; _litt_ps "$@"; return ;;
+    menu|center)
+      shift
+      if [ -x "$HOME/LiTT/bin/litt" ]; then
+        command "$HOME/LiTT/bin/litt" "$@"
+      else
+        echo "LiTT command center not installed at ~/LiTT/bin/litt" >&2
+        return 1
+      fi
+      return ;;
+    help)
+      cat <<'EOF'
+◬ LiTT shell commands
+  litt              canonical LiTT product CLI (litt menu = command center)
+  litt health|web|gh|cost|ollama|dex|dex-check|claude   (see: litt menu → help)
+  litt work <name>  create + enter an isolated worktree
+  litt works        list worktrees
+  litt main         return to canonical main
+  litt devin        launch Devin inside the current worktree
+  litt status       git + ollama + models
+  litt doctor       environment health check
+  litt local        start LiTT local
+  litt sync         sync working branch
+  litt save "msg"   verify + commit + push
+  litt pr           create/show PR → main
+  litt clean        prune stale worktree metadata
+  litt model [m]    show/set session model
+  litt speed        shell startup benchmark
+  litt ps           LiTT-related processes
+  anything else → delegated to the real litt binary
+EOF
+      return ;;
+  esac
+
+  # ---- delegate to the canonical product CLI --------------------
+  # Bare `litt` must launch the same global/canonical CLI as non-interactive
+  # shells. The legacy command center remains available as `litt menu`.
+  local launcher="${PREFIX:-/data/data/com.termux/files/usr}/bin/litt"
+  [ -x "$launcher" ] || launcher="$HOME/.local/bin/litt"
+  [ -x "$launcher" ] || launcher="/data/data/com.termux/files/usr/bin/litt"
+  local entry=""
+
+  if [ -f "$PWD/packages/litt-cli/dist/index.js" ]; then
+    entry="$PWD/packages/litt-cli/dist/index.js"
+  elif [ -f "$HOME/litt-canonical/packages/litt-cli/dist/index.js" ]; then
+    entry="$HOME/litt-canonical/packages/litt-cli/dist/index.js"
+  fi
+
+  if [ -n "$entry" ]; then
+    LITT_CLI_ENTRY="$entry" command "$launcher" "$@"
+  else
+    command "$launcher" "$@"
+  fi
+}
+
+# ------------------------------------------------------------------
+# Thin wrappers: guarantee these resolve to the $PREFIX/bin
+# implementations even if an older toolbox file defined a same-named
+# function earlier in startup.
+# ------------------------------------------------------------------
+litt-works()            { command litt-works "$@"; }
+litt-clean-worktrees()  { command litt-clean-worktrees "$@"; }
+litt-status()           { command litt-status "$@"; }
+litt-doctor()           { command litt-doctor "$@"; }
+
+# ==================================================================
+# LiTT PROMPT — cached, zero-subprocess, zero-network render.
+#
+# Cache file per directory: $LITT_STATE_DIR/pwd-<mangled-path>
+#   fields: epoch|toplevel|branch|dirty(0/1)|kind(main|wt|-)
+# Model route cache:       $LITT_STATE_DIR/model  (epoch|route-text)
+#
+# A disowned background job refreshes both AFTER each prompt renders,
+# at most every few seconds. The render path itself is pure builtins.
+# ==================================================================
+
+_litt_cache_file() {
+  # mangle $PWD into a filename-safe key without forking
+  local k="${PWD//\//_}"
+  printf '%s/pwd%s' "$LITT_STATE_DIR" "$k"
+}
+
+# _litt_read_cache → sets _LC_EPOCH _LC_TOP _LC_BR _LC_DIRTY _LC_KIND
+_litt_read_cache() {
+  _LC_EPOCH=0; _LC_TOP=""; _LC_BR=""; _LC_DIRTY=""; _LC_KIND="-"
+  local f; f="$(_litt_cache_file)"
+  [ -f "$f" ] || return 1
+  local line
+  IFS='|' read -r line 2>/dev/null < "$f" || return 1
+  _LC_EPOCH="${line%%|*}"; line="${line#*|}"
+  _LC_TOP="${line%%|*}";   line="${line#*|}"
+  _LC_BR="${line%%|*}";    line="${line#*|}"
+  _LC_DIRTY="${line%%|*}"; _LC_KIND="${line#*|}"
+  return 0
+}
+
+# background refresh — detached double-fork so the interactive shell sees
+# no job (no "[1] pid" noise, nothing to disown). Writes cache atomically.
+# A lock file prevents overlapping refreshes while a slow `git status`
+# is still running.
+_litt_refresh_bg() {
+  (
+    d="$1"; f="$2"
+    now="$(date +%s)"
+
+    top="$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)"
+    if [ -n "$top" ]; then
+      br="$(git -C "$d" branch --show-current 2>/dev/null)"
+      [ -n "$br" ] || br="detached"
+      if git -C "$d" status --porcelain --untracked-files=no 2>/dev/null | grep -q .; then
+        dirty=1
+      else
+        dirty=0
+      fi
+      canon="${LITT_CANONICAL:-$HOME/litt-canonical}"
+      if [ "$top" = "$canon" ] || [ "$top" -ef "$canon" ] 2>/dev/null; then
+        kind="main"
+      else
+        kind="wt"
+      fi
+      printf '%s|%s|%s|%s|%s\n' "$now" "$top" "$br" "$dirty" "$kind" > "$f.tmp.$$" 2>/dev/null \
+        && mv -f "$f.tmp.$$" "$f" 2>/dev/null
+    else
+      printf '%s|||-|-\n' "$now" > "$f.tmp.$$" 2>/dev/null \
+        && mv -f "$f.tmp.$$" "$f" 2>/dev/null
+    fi
+
+    # model route probe — throttled, max 1x per 120s, 1.5s network cap
+    mf="$LITT_STATE_DIR/model"
+    mo=0
+    if [ -f "$mf" ]; then
+      mo="$(cat "$mf" 2>/dev/null)"; mo="${mo%%|*}"
+      case "$mo" in ''|*[!0-9]*) mo=0 ;; esac
+    fi
+    if [ $(( now - mo )) -gt 120 ]; then
+      route="offline"
+      if [ -n "${OLLAMA_LAN_URL:-}" ] \
+        && curl --max-time 1.5 -fsS "$OLLAMA_LAN_URL/api/tags" >/dev/null 2>&1; then
+        route="lan"
+      elif [ -n "${OLLAMA_TAILSCALE_URL:-}" ] \
+        && curl --max-time 2 -fsS "$OLLAMA_TAILSCALE_URL/api/tags" >/dev/null 2>&1; then
+        route="tailscale"
+      fi
+      printf '%s|%s\n' "$now" "$route" > "$mf.tmp.$$" 2>/dev/null \
+        && mv -f "$mf.tmp.$$" "$mf" 2>/dev/null
+    fi
+
+    # reap stale once-per-session banner markers — every marker except the
+    # live one belongs to a dead shell PID; a stale match would suppress a
+    # later banner on PID reuse. Off the prompt path; costs nothing here.
+    # Only reap when the live marker is identifiable.
+    if [ -n "${_LITT_BANNER_MARK:-}" ]; then
+      [ -n "${ZSH_VERSION:-}" ] && setopt no_nomatch 2>/dev/null
+      for _m in "$LITT_STATE_DIR"/banner-*; do
+        [ "$_m" = "$_LITT_BANNER_MARK" ] || rm -f "$_m" 2>/dev/null
+      done
+    fi
+
+    rm -f "$f.lock" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  # zsh keeps the job in the subshell's job table and would wait for the
+  # whole refresh (git + curl probes, several seconds) at subshell exit —
+  # disown detaches it. No-op in bash/non-job-control subshells.
+  disown 2>/dev/null || true
+}
+
+# spawn a refresh only if none is running (lock holds a start epoch)
+_litt_maybe_refresh() {
+  local f="$1" lock="$1.lock" le=0
+  if [ -f "$lock" ]; then
+    IFS= read -r le 2>/dev/null < "$lock"
+    case "$le" in ''|*[!0-9]*) le=0 ;; esac
+    # a lock younger than 15s means a refresh is in flight — skip
+    [ $(( _LITT_NOW - le )) -lt 15 ] && return 0
+  fi
+  printf '%s\n' "$_LITT_NOW" > "$lock" 2>/dev/null
+  ( _litt_refresh_bg "$PWD" "$f" ) >/dev/null 2>&1
+}
+
+# shared segment assembly — sets _LP_GIT _LP_MODEL _LP_DIR (no forks)
+_litt_prompt_segments() {
+  _litt_read_cache
+
+  # directory display: mobile-aware — basename when narrow
+  if [ "${COLUMNS:-80}" -lt 50 ]; then
+    _LP_DIR="${PWD##*/}"
+    [ -n "$_LP_DIR" ] || _LP_DIR="/"
+    [ "$PWD" = "$HOME" ] && _LP_DIR="~"
+  else
+    _LP_DIR="${PWD/#$HOME/\~}"   # \~ — unquoted ~ would re-expand to $HOME
+    # keep last 3 components when deep — pure expansion, no fork
+    case "$PWD" in
+      */*/*/*)
+        _LP_DIR="…${PWD#"${PWD%/*/*/*}"}" ;;
+    esac
+  fi
+
+  _LP_GIT=""
+  if [ "$_LC_KIND" != "-" ] && [ -n "$_LC_BR" ]; then
+    local mark=""
+    [ "$_LC_DIRTY" = "1" ] && mark="*"
+    case "$_LC_KIND" in
+      wt)   _LP_GIT="⑂${_LC_BR}${mark}" ;;
+      main) _LP_GIT="${_LC_BR}${mark}" ;;
+    esac
+  fi
+
+  _LP_MODEL=""
+  if [ -f "$LITT_STATE_DIR/model" ]; then
+    local mr=''
+    IFS= read -r mr 2>/dev/null < "$LITT_STATE_DIR/model"
+    mr="${mr#*|}"
+    [ -n "$mr" ] && [ "$mr" != "offline" ] && _LP_MODEL="$mr"
+    [ "$mr" = "offline" ] && _LP_MODEL="offline"
+  fi
+
+  # stale-cache kick (async, never blocks): refresh every >2s or on miss.
+  # epoch without forking: bash printf %T builtin, zsh EPOCHSECONDS.
+  _LITT_NOW=0
+  if [ -n "${BASH_VERSION:-}" ]; then
+    printf -v _LITT_NOW '%(%s)T' -1 2>/dev/null || _LITT_NOW=0
+  elif [ -n "${ZSH_VERSION:-}" ]; then
+    _LITT_NOW="${EPOCHSECONDS:-0}"
+  fi
+  [ "$_LITT_NOW" = "0" ] && _LITT_NOW="$(date +%s)"
+  case "$_LC_EPOCH" in ''|*[!0-9]*) _LC_EPOCH=0 ;; esac
+  if [ $(( _LITT_NOW - _LC_EPOCH )) -gt 2 ]; then
+    _litt_maybe_refresh "$(_litt_cache_file)"
+  fi
+}
+
+# ------------------------------------------------------------------
+# once-per-session welcome banner — the LiTT command-center face.
+#
+# Warm path is pure builtins: no forks, no network, cache-only.
+#   project/branch/dirty  ← $LITT_STATE_DIR/pwd-* cache (_litt_read_cache)
+#   ollama route          ← $LITT_STATE_DIR/model cache
+#   model name            ← ${LITT_STATE_HOME:-$HOME/.litt}/model-prefs.json
+# Cold-cache fallback: ONE `git branch --show-current` fork.
+# Guards: $_LITT_BANNER_DONE + $LITT_STATE_DIR/banner-$$ marker; stale
+# banner-* markers are reaped once per session (PID-reuse safety).
+# ------------------------------------------------------------------
+_litt_banner() {
+  [ -n "${_LITT_BANNER_DONE:-}" ] && return 0
+  _LITT_BANNER_DONE=1
+  # never paint into pipes/files — interactive TTYs only
+  [ -t 1 ] || return 0
+  local mark="$LITT_STATE_DIR/banner-$$"
+  [ -f "$mark" ] && return 0
+  : > "$mark" 2>/dev/null
+  # stale markers are reaped by the detached refresh job, not here —
+  # keeps this once-per-session path fork-free
+  _LITT_BANNER_MARK="$mark"
+
+  # colors as \033 literals, emitted via printf %b — all empty in plain
+  # mode (non-TTY or TERM=dumb)
+  local c_cyan='' c_purp='' c_gold='' c_green='' c_blue=''
+  local c_dim='' c_txt='' c_rst=''
+  if [ -t 1 ] && [ "${TERM:-dumb}" != "dumb" ]; then
+    c_cyan='\033[36m';  c_purp='\033[38;5;135m'; c_gold='\033[33m'
+    c_green='\033[32m'; c_blue='\033[34m'
+    c_dim='\033[90m';   c_txt='\033[37m';        c_rst='\033[0m'
+  fi
+
+  # ---- state (cache-only) -------------------------------------------
+  local proj br='' dirty='' kind='' route='' model=''
+  _litt_read_cache 2>/dev/null
+  if [ -n "${_LC_TOP:-}" ]; then
+    proj="${_LC_TOP##*/}"
+    br="${_LC_BR:-}"; dirty="${_LC_DIRTY:-}"; kind="${_LC_KIND:-}"
+  else
+    proj="${PWD##*/}"; [ "$PWD" = "$HOME" ] && proj='~'
+    br="$(git branch --show-current 2>/dev/null)"
+  fi
+
+  if [ -f "$LITT_STATE_DIR/model" ]; then
+    local _m=''
+    IFS='|' read -r _m 2>/dev/null < "$LITT_STATE_DIR/model"
+    route="${_m#*|}"
+  fi
+
+  local _prefs="${LITT_STATE_HOME:-$HOME/.litt}/model-prefs.json" _pj=''
+  if [ -f "$_prefs" ]; then
+    IFS= read -r -d '' _pj < "$_prefs" 2>/dev/null || true
+    case "$_pj" in
+      *lastUsedModel*)
+        _pj="${_pj#*lastUsedModel}"
+        _pj="${_pj#*:}"
+        case "$_pj" in
+          *\"*) _pj="${_pj#*\"}"; model="${_pj%%\"*}" ;;
+        esac
+        ;;
+    esac
+  fi
+  model="${model#ollama:}"
+  [ -n "$model" ] || model='auto'
+
+  # ---- segments -------------------------------------------------------
+  local w="${COLUMNS:-80}"
+  case "$w" in ''|*[!0-9]*) w=80 ;; esac
+
+  local seg_ctx=''
+  if [ -n "$br" ]; then
+    local _br="$br"
+    [ "$kind" = "wt" ] && _br="⑂${_br}"
+    if [ "$w" -lt 60 ]; then
+      # narrow: keep "proj · branch*" inside the terminal width
+      local _maxbr=$(( w - ${#proj} - 7 ))
+      [ "$_maxbr" -lt 8 ] && _maxbr=8
+      [ "${#_br}" -gt "$_maxbr" ] && _br="${_br:0:$_maxbr}…"
+    fi
+    if [ "$dirty" = "1" ]; then
+      seg_ctx="${c_dim} · ${c_txt}${_br}${c_gold}*${c_rst}"
+    else
+      seg_ctx="${c_dim} · ${c_txt}${_br}${c_rst}"
+    fi
+  fi
+
+  local rcolor="$c_dim" rlabel='probing…'
+  case "$route" in
+    lan|local)  rcolor="$c_green"; rlabel="$route" ;;
+    tailscale)  rcolor="$c_blue";  rlabel="$route" ;;
+    offline)    rcolor="$c_dim";   rlabel='offline' ;;
+  esac
+
+  # ---- render ----------------------------------------------------------
+  printf '\n'
+  if [ "$w" -lt 60 ]; then
+    printf ' %b◬%b %bLiTT%b %b· command center%b\n' \
+      "$c_cyan" "$c_rst" "$c_purp" "$c_rst" "$c_dim" "$c_rst"
+    printf ' %b%s%b%b\n' "$c_purp" "$proj" "$c_rst" "$seg_ctx"
+    printf ' %b◆%b %b%s%b %b·%b %b%s%b\n' \
+      "$rcolor" "$c_rst" "$rcolor" "$rlabel" "$c_rst" \
+      "$c_dim" "$c_rst" "$c_txt" "$model" "$c_rst"
+    printf ' %blitt%b %b·%b %bstatus%b %b·%b %bwork%b %b·%b %bmenu%b\n\n' \
+      "$c_cyan" "$c_rst" "$c_dim" "$c_rst" "$c_cyan" "$c_rst" \
+      "$c_dim" "$c_rst" "$c_cyan" "$c_rst" "$c_dim" "$c_rst" \
+      "$c_cyan" "$c_rst"
+    return 0
+  fi
+
+  printf ' %b◬%b %bLiTT%b %b· command center%b\n' \
+    "$c_cyan" "$c_rst" "$c_purp" "$c_rst" "$c_dim" "$c_rst"
+  printf ' %b──────────────────────────────────%b\n' "$c_dim" "$c_rst"
+  printf ' %bBUILD · SHIP · CREATE%b\n\n' "$c_purp" "$c_rst"
+  printf ' %b%s%b%b\n' "$c_purp" "$proj" "$c_rst" "$seg_ctx"
+  printf ' %b◆%b %bollama%b %b·%b %b%s%b %b·%b %b%s%b\n\n' \
+    "$rcolor" "$c_rst" "$c_dim" "$c_rst" "$c_dim" "$c_rst" \
+    "$rcolor" "$rlabel" "$c_rst" "$c_dim" "$c_rst" "$c_txt" "$model" "$c_rst"
+  printf '   %blitt%b            %bcockpit%b\n' \
+    "$c_cyan" "$c_rst" "$c_dim" "$c_rst"
+  printf '   %blitt status%b     %brepos + ollama%b\n' \
+    "$c_cyan" "$c_rst" "$c_dim" "$c_rst"
+  printf '   %blitt work <n>%b   %bnew worktree%b\n' \
+    "$c_cyan" "$c_rst" "$c_dim" "$c_rst"
+  printf '   %blitt menu%b       %bcommand center%b\n\n' \
+    "$c_cyan" "$c_rst" "$c_dim" "$c_rst"
+}
+
+# ---- bash --------------------------------------------------------
+if [ -n "${BASH_VERSION:-}" ]; then
+  _litt_prompt_bash() {
+    _litt_banner
+    _litt_prompt_segments
+    local p='\[\e[36m\]◬\[\e[0m\] \[\e[34m\]'"${_LP_DIR}"'\[\e[0m\]'
+    [ -n "$_LP_GIT" ] && p="$p \[\e[38;5;135m\]${_LP_GIT}\[\e[0m\]"
+    [ -n "$_LP_MODEL" ] && p="$p \[\e[90m\]${_LP_MODEL}\[\e[0m\]"
+    p="$p \[\e[36m\]❯\[\e[0m\] "
+    PS1="$p"
+  }
+  PROMPT_COMMAND="_litt_prompt_bash"
+fi
+
+# ---- zsh ---------------------------------------------------------
+if [ -n "${ZSH_VERSION:-}" ]; then
+  zmodload zsh/datetime 2>/dev/null || true   # EPOCHSECONDS, no fork
+  _litt_prompt_zsh() {
+    _litt_banner
+    _litt_prompt_segments
+    local p='%F{cyan}◬%f %F{blue}'"${_LP_DIR}"'%f'
+    [ -n "$_LP_GIT" ] && p="$p %F{135}${_LP_GIT}%f"
+    [ -n "$_LP_MODEL" ] && p="$p %F{240}${_LP_MODEL}%f"
+    p="$p %F{cyan}❯%f "
+    PS1="$p"
+    PROMPT="$p"
+  }
+  autoload -Uz add-zsh-hook 2>/dev/null || true
+  if command -v add-zsh-hook >/dev/null 2>&1; then
+    add-zsh-hook precmd _litt_prompt_zsh
+  else
+    precmd() { _litt_prompt_zsh; }
+  fi
+fi
+
+# >>> LITT LAN STARTUP >>>
+# lan command center: shell function + once-per-terminal-session summary.
+# Opt out with LITT_STARTUP=0. No network, inference, services, or prompt changes.
+lan() {
+  local _lan_impl='/data/data/com.termux/files/home/.config/litt/lan'
+  [ -x "$_lan_impl" ] || _lan_impl="$HOME/.config/litt/lan"
+  if [ -x "$_lan_impl" ]; then
+    "$_lan_impl" "$@"
+  else
+    command lan "$@"
+  fi
+}
+
+_litt_lan_startup() {
+  [ "${LITT_STARTUP:-1}" = '0' ] && return 0
+  [ -n "${_LITT_LAN_STARTED:-}" ] && return 0
+  case $- in *i*) ;; *) return 0 ;; esac
+  [ -t 1 ] || return 0
+  local _lan_impl='/data/data/com.termux/files/home/.config/litt/lan'
+  [ -x "$_lan_impl" ] || _lan_impl="$HOME/.config/litt/lan"
+  [ -x "$_lan_impl" ] || return 0
+  _LITT_LAN_STARTED=1
+  export _LITT_LAN_STARTED
+
+  local proj='' br='' mark='' c_cyan='' c_purp='' c_dim='' c_rst=''
+  _litt_read_cache 2>/dev/null || true
+  if [ -n "${_LC_TOP:-}" ]; then
+    proj="${_LC_TOP##*/}"
+    br="${_LC_BR:-}"
+    [ "${_LC_DIRTY:-}" = '1' ] && mark='*'
+  else
+    proj="${PWD##*/}"
+    [ "$PWD" = "$HOME" ] && proj='~'
+  fi
+  if [ -t 1 ] && [ "${TERM:-dumb}" != 'dumb' ] && [ -z "${NO_COLOR:-}" ]; then
+    c_cyan='\033[36m'; c_purp='\033[38;5;135m'; c_dim='\033[90m'; c_rst='\033[0m'
+  fi
+  printf '\n %b◬%b %bLiTT lan%b %b·%b %b%s%s%b\n' \
+    "$c_cyan" "$c_rst" "$c_purp" "$c_rst" "$c_dim" "$c_rst" "$c_purp" "$proj" "$br$mark" "$c_rst"
+  printf ' %btry:%b %blan status%b %b·%b %blan ai%b %b·%b %blan dev%b %b·%b %blan doctor%b %b(LITT_STARTUP=0 to hide)%b\n\n' \
+    "$c_dim" "$c_rst" "$c_cyan" "$c_rst" "$c_dim" "$c_rst" \
+    "$c_cyan" "$c_rst" "$c_dim" "$c_rst" \
+    "$c_cyan" "$c_rst" "$c_dim" "$c_rst" \
+    "$c_cyan" "$c_rst" "$c_dim" "$c_rst"
+}
+_litt_lan_startup
+# <<< LITT LAN STARTUP <<<

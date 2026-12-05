@@ -14,6 +14,7 @@ import {
   matchReadTools,
   executeReadTools,
   formatReadResultsForSynthesis,
+  formatDeterministicReadAnswer,
   readCompletionActivityType,
   type ReadToolResult,
 } from "../lib/read-lane.js";
@@ -34,17 +35,17 @@ const fail = (message: string): ToolResult => ({
 });
 
 describe("matchReadTools", () => {
-  it("maps 'what framework is this' to project.inspect_package", () => {
+  it("maps 'what framework is this' to project.profile", () => {
     const m = matchReadTools("what framework is this");
     expect(m).not.toBeNull();
     expect(m!.calls).toHaveLength(1);
-    expect(m!.calls[0].toolId).toBe("project.inspect_package");
+    expect(m!.calls[0].toolId).toBe("project.profile");
   });
 
-  it("maps 'what package manager is this' to project.inspect_package", () => {
+  it("maps 'what package manager is this' to project.profile", () => {
     const m = matchReadTools("what package manager is this");
     expect(m).not.toBeNull();
-    expect(m!.calls[0].toolId).toBe("project.inspect_package");
+    expect(m!.calls[0].toolId).toBe("project.profile");
   });
 
   it("maps 'what files changed' to project.status", () => {
@@ -70,7 +71,7 @@ describe("matchReadTools", () => {
     expect(m).not.toBeNull();
     expect(m!.calls).toHaveLength(2);
     const toolIds = m!.calls.map((c) => c.toolId).sort();
-    expect(toolIds).toEqual(["project.branch", "project.inspect_package"]);
+    expect(toolIds).toEqual(["project.branch", "project.profile"]);
     expect(m!.needsSynthesis).toBe(true);
   });
 
@@ -87,9 +88,9 @@ describe("matchReadTools", () => {
     expect(matchReadTools("hello")).toBeNull();
   });
 
-  it("single inspect_package query needs synthesis (raw data needs formatting)", () => {
+  it("single project.profile query does not need synthesis (deterministic answer)", () => {
     const m = matchReadTools("what framework is this");
-    expect(m!.needsSynthesis).toBe(true);
+    expect(m!.needsSynthesis).toBe(false);
   });
 
   it("single branch query does not need synthesis", () => {
@@ -205,6 +206,86 @@ describe("formatReadResultsForSynthesis", () => {
     const prompt = formatReadResultsForSynthesis("framework and branch", results);
     expect(prompt).toContain("project.inspect_package");
     expect(prompt).toContain("project.branch");
+  });
+});
+
+describe("formatDeterministicReadAnswer", () => {
+  const result = (toolId: string, data: Record<string, unknown>): ReadToolResult => ({
+    toolId,
+    label: toolId,
+    ms: 1,
+    result: ok("ok", data),
+  });
+
+  it("answers a single project.profile result without a model call", () => {
+    const answer = formatDeterministicReadAnswer([
+      result("project.profile", {
+        root: "/repo",
+        dirName: "litlabs-website",
+        hasPackageJson: true,
+        packageName: "@litlabs1/litt-cli",
+        version: "1.0.0",
+        framework: "Next.js",
+        packageManager: "pnpm",
+        hasTsConfig: true,
+        isMonorepo: true,
+        scripts: ["build", "dev", "test"],
+        dependencies: ["next", "react", "zod"],
+        dependencyCount: 3,
+        workspacePackages: ["@litlabs1/litt-cli", "@litlabs1/models"],
+      }),
+    ]);
+    expect(answer).not.toBeNull();
+    expect(answer).toContain("@litlabs1/litt-cli@1.0.0");
+    expect(answer).toContain("Next.js");
+    expect(answer).toContain("pnpm");
+    expect(answer).toContain("TypeScript");
+    expect(answer).toContain("monorepo");
+    expect(answer).toContain("scripts:");
+    expect(answer).toContain("3 dependencies");
+  });
+
+  it("reports honestly when no package.json exists", () => {
+    const answer = formatDeterministicReadAnswer([
+      result("project.profile", {
+        dirName: "plain-dir",
+        hasPackageJson: false,
+        packageName: null,
+        version: null,
+        framework: null,
+        packageManager: null,
+        hasTsConfig: false,
+        isMonorepo: false,
+        scripts: [],
+        dependencies: [],
+        dependencyCount: 0,
+        workspacePackages: [],
+      }),
+    ]);
+    expect(answer).toContain("No package.json");
+    expect(answer).toContain("plain-dir");
+  });
+
+  it("answers project.branch deterministically", () => {
+    expect(formatDeterministicReadAnswer([result("project.branch", { branch: "main" })]))
+      .toBe("Current branch: `main`.");
+    expect(formatDeterministicReadAnswer([result("project.branch", { branch: null })]))
+      .toContain("detached");
+  });
+
+  it("answers project.log deterministically", () => {
+    const answer = formatDeterministicReadAnswer([
+      result("project.log", { commits: ["abc123 fix", "def456 feat"], raw: "" }),
+    ]);
+    expect(answer).toContain("Recent commits (2)");
+    expect(answer).toContain("- abc123 fix");
+  });
+
+  it("returns null for compound results (synthesis still required)", () => {
+    expect(formatDeterministicReadAnswer([
+      result("project.profile", { hasPackageJson: true }),
+      result("project.branch", { branch: "main" }),
+    ])).toBeNull();
   });
 });
 

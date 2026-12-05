@@ -1,5 +1,5 @@
 /**
- * Slash-command UX regression — typing "/" is PLAIN composer input.
+ * Slash-command UX regression — typing "/" opens the inline 16-command panel.
  *
  * The 2026-08-29 regression: typing "/" (or "/doc", "/doctor") in the
  * composer auto-opened the full command palette, replacing the entire
@@ -33,6 +33,8 @@ const _require = createRequire(import.meta.url);
 const _inkRoot = dirname(_require.resolve("ink"));
 const parseKeypress = _require(join(_inkRoot, "parse-keypress.js")).default as typeof import("../../node_modules/ink/build/parse-keypress.js").default;
 import { Composer } from "../ink/shell/composer.js";
+import { formatHeaderLaneText } from "../ink/header.js";
+import { SLASH_COMMANDS, filterSlashCommands } from "../ink/shell/slash-command-panel.js";
 import {  fuzzyScore, normalizeCommandQuery } from "../ink/command-palette.js";
 import { LiTTShell } from "../ink/shell/shell.js";
 import type { LiTTShellProps } from "../ink/shell/shell.js";
@@ -82,6 +84,7 @@ interface ComposerHarness {
   paletteCalls: () => string[];
   contextCalls: () => string[];
   submitted: () => string[];
+  output: () => string;
   cleanup: () => void;
 }
 
@@ -98,7 +101,8 @@ async function mountComposer(): Promise<ComposerHarness> {
   stdout.columns = 100;
   stdout.rows = 30;
   stdout.isTTY = true;
-  stdout.on("data", () => {});
+  let output = "";
+  stdout.on("data", (chunk) => { output += chunk.toString(); });
 
   let current = "";
   const paletteCalls: string[] = [];
@@ -142,6 +146,7 @@ async function mountComposer(): Promise<ComposerHarness> {
     paletteCalls: () => paletteCalls,
     contextCalls: () => contextCalls,
     submitted: () => submitted,
+    output: () => stripAnsi(output),
     cleanup: () => {
       instance.unmount();
       stdin.end();
@@ -158,6 +163,50 @@ describe("slash-command UX: composer keeps slash input local", () => {
       await h.send("/");
       expect(h.value()).toBe("/");
       expect(h.paletteCalls()).toEqual([]);
+      expect(h.output()).toContain("/resume [session-id]");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("lists only commands the controller implements", () => {
+    expect(SLASH_COMMANDS.map((entry) => entry.command)).toEqual([
+      "/new", "/resume", "/inspect", "/fix", "/plan", "/act", "/mode",
+      "/verify", "/diff", "/ship", "/pr", "/build", "/check", "/test",
+      "/workspace", "/branch", "/files",
+      "/model", "/models", "/routing", "/refresh", "/status", "/activity",
+      "/doctor", "/settings",
+      "/run", "/route", "/providers", "/local", "/remote",
+      "/litt", "/palette", "/menu", "/clear", "/exit", "/help",
+    ]);
+  });
+
+  it("filters by the command token and closes after the first argument space", () => {
+    expect(filterSlashCommands("/res").map((entry) => entry.command)).toEqual(["/resume", "/refresh", "/providers"]);
+    expect(filterSlashCommands("/resume session-1")).toEqual([]);
+  });
+
+  it("Tab selects the next row and Enter accepts it without submitting", async () => {
+    const h = await mountComposer();
+    try {
+      await h.send("/");
+      await h.send("\t");
+      await h.send(CR);
+      expect(h.value()).toBe("/resume ");
+      expect(h.submitted()).toEqual([]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("Shift+Tab wraps to the final row and Enter accepts it", async () => {
+    const h = await mountComposer();
+    try {
+      await h.send("/");
+      await h.send("\x1b[Z");
+      await h.send(CR);
+      expect(h.value()).toBe("/help ");
+      expect(h.submitted()).toEqual([]);
     } finally {
       h.cleanup();
     }
@@ -185,13 +234,43 @@ describe("slash-command UX: composer keeps slash input local", () => {
     }
   });
 
-  it("Enter submits '/doctor' through the normal onSubmit path", async () => {
+  it("Enter accepts an arg-taking command, then submits it on the next Enter", async () => {
+    const h = await mountComposer();
+    try {
+      await h.send("/fix");
+      expect(h.value()).toBe("/fix");
+      // /fix takes an optional problem argument — the first Enter accepts
+      // the panel selection (appends the argument space)…
+      await h.send(CR);
+      expect(h.value()).toBe("/fix ");
+      expect(h.submitted()).toEqual([]);
+      // …and the second Enter submits it through the normal onSubmit path.
+      await h.send(CR);
+      expect(h.submitted()).toEqual(["/fix"]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("Enter submits an exact no-argument command immediately", async () => {
     const h = await mountComposer();
     try {
       await h.send("/doctor");
-      expect(h.value()).toBe("/doctor");
+      // /doctor takes no arguments — one Enter runs it; there is no
+      // second "accept" step to wait through.
       await h.send(CR);
       expect(h.submitted()).toEqual(["/doctor"]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("Enter submits an exact /exit immediately (no accept-then-submit trap)", async () => {
+    const h = await mountComposer();
+    try {
+      await h.send("/exit");
+      await h.send(CR);
+      expect(h.submitted()).toEqual(["/exit"]);
     } finally {
       h.cleanup();
     }
@@ -341,9 +420,26 @@ describe("slash-command UX: Welcome stays visible while typing", () => {
       expect(frame).toContain("What do you want to build?");
       // …AND the composer shows the slash draft in the same frame.
       expect(frame).toContain("/doctor");
+      for (const word of ["MENU", "STATUS", "SYNC", "SERVICES", "HELP"]) {
+        expect(frame).toContain(word);
+      }
+      expect(frame).toContain("┌");
+      expect(frame).toContain("└");
     } finally {
       instance.unmount();
     }
+  });
+});
+
+describe("CLI-PC welcome header", () => {
+  // Header is a pure Ink component with no effects/timers; its label text
+  // is asserted directly via formatHeaderLaneText rather than through a
+  // full Ink render — see header-badge.test.ts for the same rationale
+  // (a full render harness proved unreliable under headless CI).
+  it("renders Builder:8k in the framed local header without a source suffix", () => {
+    const text = formatHeaderLaneText("litt-builder:8k", null, "Ollama", true, null, "local", false);
+    expect(text).toBe("Litt Builder:8k · Ollama · local");
+    expect(text).not.toContain("[account]");
   });
 });
 

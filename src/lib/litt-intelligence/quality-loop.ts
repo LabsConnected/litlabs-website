@@ -337,8 +337,16 @@ export interface QualityLoopState {
    * points at a never-written file is not complete, and completion
    * must discover it here rather than at publish. Optional for
    * snapshot compatibility (audits recorded before R3 lack it).
+   *
+   * coverageFindings carries the thin-image-coverage audit's findings
+   * (a marketing page with fewer than three distinct existing raster
+   * photos). Unlike placeholderRefs/brokenRefs these do NOT block the
+   * TEST stage's passability: they are a verdict-level blocker recorded
+   * by finalizeQualityLoop, so the ordered stage sweep can still file
+   * later-stage evidence (deploy/verify) instead of deadlocking on an
+   * unrepairable-by-ref count. Optional for snapshot compatibility.
    */
-  visualAudit?: { placeholderRefs: string[]; brokenRefs?: string[] };
+  visualAudit?: { placeholderRefs: string[]; brokenRefs?: string[]; coverageFindings?: string[] };
   startedAt: string;
   updatedAt: string;
 }

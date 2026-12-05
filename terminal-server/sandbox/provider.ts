@@ -107,6 +107,14 @@ export interface ExecuteCommandInput {
    * must write into it. Ordinary command execution never sets this.
    */
   user?: string;
+  /**
+   * Caller cancellation (e.g. the agent run's abort signal, surfaced
+   * through the exec route's disconnect handling). When it fires the
+   * provider must stop the in-flight command — for E2B that means
+   * destroying the sandbox, since a runCommand cannot be killed
+   * individually — and reject with an AbortError.
+   */
+  signal?: AbortSignal;
 }
 
 export interface ExecuteCommandResult {

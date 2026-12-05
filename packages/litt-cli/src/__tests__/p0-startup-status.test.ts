@@ -58,6 +58,20 @@ describe("P0-7: Startup Status", () => {
       expect(status.execution).toBe("LOCAL");
     });
 
+    it("uses and identifies the shared built-in model default", () => {
+      const oldStateHome = process.env.LITT_STATE_HOME;
+      process.env.LITT_STATE_HOME = tmpDir;
+      try {
+        const status = collectStartupStatus(tmpDir);
+        expect(status.model).toBe("ollama:litt-builder:8k");
+        expect(status.modelSource).toBe("built-in");
+        expect(formatStartupStatus(status)).toContain("litt-builder:8k (built-in)");
+      } finally {
+        if (oldStateHome) process.env.LITT_STATE_HOME = oldStateHome;
+        else delete process.env.LITT_STATE_HOME;
+      }
+    });
+
     it("detects provider from env vars", () => {
       const oldVal = process.env.OLLAMA_BASE_URL;
       process.env.OLLAMA_BASE_URL = "http://localhost:11434";

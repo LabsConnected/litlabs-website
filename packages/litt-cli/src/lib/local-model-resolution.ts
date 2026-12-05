@@ -22,7 +22,7 @@
  * the probed lane status (lib/local-lane.ts) and the session facts.
  */
 
-import type { LocalLaneStatus } from "./local-lane.js";
+import type { LocalLaneStatus, OllamaModelInfo } from "./local-lane.js";
 import { selectLocalModel } from "./local-lane.js";
 import type { ExecutionTarget } from "./execution-target.js";
 import type { RoutedModel } from "./model-runtime.js";
@@ -79,8 +79,9 @@ export interface RequestedModelInfo {
  */
 export function resolveRequestedLocalModel(
   prefsSelectedModel: string | null | undefined,
+  envModel?: string | null,
 ): RequestedModelInfo {
-  const env = process.env.LITT_MODEL?.trim();
+  const env = (envModel !== undefined ? envModel : process.env.LITT_MODEL)?.trim();
   if (env) return { model: env, source: "env" };
   if (prefsSelectedModel && isLocalModelId(prefsSelectedModel)) {
     return { model: prefsSelectedModel, source: "prefs" };
@@ -259,6 +260,12 @@ export interface LocalModelResolution {
    * "fallback" — it's the default path).
    */
   isRouteChange: boolean;
+  /**
+   * The model's EFFECTIVE context window in tokens (its num_ctx), when
+   * the caller probed /api/show facts. undefined = unknown — display
+   * layers must not substitute a guess for it.
+   */
+  contextWindow?: number;
 }
 
 export type LocalModelOutcome =
@@ -280,11 +287,14 @@ export type LocalModelOutcome =
 export function resolveLocalModel(
   lane: LocalLaneStatus,
   requested: string | null,
+  modelInfo?: ReadonlyMap<string, OllamaModelInfo>,
 ): LocalModelOutcome {
   // Track the configured input and its source so callers (doctor, ask,
   // TUI) can surface route-change decisions instead of silently serving
   // a different model than the one the operator named.
   const configuredInput = requested ? ollamaTagOf(requested) : null;
+  const contextWindowOf = (tag: string): number | undefined =>
+    modelInfo?.get(tag)?.contextWindow ?? undefined;
 
   if (!lane.available) {
     const detail = lane.reason ?? "the local model daemon is not available";
@@ -324,6 +334,7 @@ export function resolveLocalModel(
         configuredInput,
         configuredSource: "env",
         isRouteChange: hit !== tag,
+        contextWindow: contextWindowOf(hit),
       },
     };
   }
@@ -346,8 +357,61 @@ export function resolveLocalModel(
       configuredInput: null,
       configuredSource: "none",
       isRouteChange: false,
+      contextWindow: contextWindowOf(picked),
     },
   };
+}
+
+// ─── Fast-lane model preference (casual chat / read synthesis) ──────
+//
+// The built-in default (litt-builder:8k, ~3.5 GB) cannot fully fit a
+// 3 GB GPU — it runs partially on CPU and a cold load plus a full
+// tool-schema prompt eval measured ~33s for a bare greeting on this
+// machine. Casual turns (chat answers, read-result synthesis) do not
+// need builder-class capability; the small fast builds fit entirely in
+// VRAM and answer in ~1-3s warm.
+//
+// This preference applies ONLY when the operator never chose a model:
+// callers gate on modelDefaultSource === "built-in" (no env override,
+// no persisted prefs, no account-synced selection). Any explicit pin —
+// /model, LITT_MODEL, synced account default — is honoured untouched.
+// Mission/deep turns never consult this list; builder/coder stay the
+// default for work that needs them.
+
+/**
+ * Ordered candidates for casual-turn local serving. First installed
+ * match wins; a bare name matches "name" or "name:<tag>" exactly like
+ * resolveLocalModel's request matching.
+ */
+export const FAST_LOCAL_MODEL_PREFERENCE = [
+  "litt-hermes-fast:4k",
+  "litt-hermes-fast:8k",
+  "litt-fast:2k",
+  "litt-fast",
+  "litt-tools:4k",
+  "litt-tools",
+] as const;
+
+/**
+ * Return the installed tag that should serve a casual (fast-class)
+ * turn, or null when none of the fast builds is installed — callers
+ * then fall back to the normal resolved model.
+ */
+export function preferredFastLocalModel(lane: LocalLaneStatus): string | null {
+  if (!lane.available || lane.models.length === 0) return null;
+  for (const candidate of FAST_LOCAL_MODEL_PREFERENCE) {
+    const hit = lane.models.find((m) => m === candidate)
+      ?? (!candidate.includes(":")
+        ? lane.models.find((m) => m.startsWith(`${candidate}:`))
+        : undefined);
+    if (hit) return hit;
+  }
+  // Last resort: any installed litt fast/tools build the preference
+  // list did not name (future tags like litt-hermes-fast:32k).
+  const generic = lane.models.find(
+    (m) => /^litt-(?:hermes-)?fast(?::|$)/.test(m) || /^litt-tools(?::|$)/.test(m),
+  );
+  return generic ?? null;
 }
 
 // ─── 3b. Explicit-selection helpers (/model <arg>, /remote) ─────────
@@ -431,6 +495,87 @@ export function resolveModelArg(
   };
 }
 
+// ─── 2b. Context-aware local routing ────────────────────────────────
+
+/**
+ * Rough chars-per-token for estimate math — same convention as
+ * ask-session's compaction budget (English prose ~4).
+ */
+const CONTEXT_CHARS_PER_TOKEN = 4;
+
+/**
+ * Fixed token reserve per exec lane covering the system prompt scaffolding
+ * that is not measurable from the caller's side (project status block,
+ * lane instructions, output-format rules). Agent is the heaviest: tool
+ * schemas ride in the prompt every round.
+ */
+export const LOCAL_CONTEXT_RESERVE_TOKENS: Record<string, number> = {
+  chat: 1_000,
+  code: 2_500,
+  agent: 6_000,
+};
+
+export interface ContextNeedInput {
+  /** The user's question/prompt text. */
+  question: string;
+  /** Prior conversation turns already compacted for replay. */
+  priorMessages: readonly { content: string }[];
+  /** JSON-serialized tool schemas registered for this run ("[]" when none). */
+  toolsJson: string;
+  /** Exec lane — selects the fixed reserve. Unknown lanes use the agent reserve. */
+  execMode: string;
+}
+
+/**
+ * Estimate the prompt tokens a local request will consume on its FIRST
+ * model call. Deliberately conservative on the reserve side: under-
+ * estimating is what produces the HTTP 400 this routing exists to
+ * prevent; over-estimating only reroutes to a larger-window model.
+ */
+export function estimateAskContextTokens(input: ContextNeedInput): number {
+  const textChars =
+    input.question.length +
+    input.priorMessages.reduce((n, m) => n + m.content.length, 0) +
+    input.toolsJson.length;
+  const reserve = LOCAL_CONTEXT_RESERVE_TOKENS[input.execMode] ?? LOCAL_CONTEXT_RESERVE_TOKENS.agent;
+  return Math.ceil(textChars / CONTEXT_CHARS_PER_TOKEN) + reserve;
+}
+
+/**
+ * Pick an installed model whose EFFECTIVE context window can hold
+ * `neededTokens`. Candidates must have a PROVEN window (a model with no
+ * /api/show facts is never assumed to fit — unknown is not a fit).
+ *
+ * `requireTools` additionally demands the "tools" capability when the
+ * daemon reported capabilities at all; a model whose capability list is
+ * empty/unknown stays eligible (older daemons do not report it).
+ *
+ * Returns the smallest sufficient window — the cheapest KV allocation —
+ * or null when nothing installed provably fits. Lane order is preserved
+ * among equal windows.
+ */
+export function selectContextFitModel(
+  models: readonly string[],
+  modelInfo: ReadonlyMap<string, OllamaModelInfo>,
+  neededTokens: number,
+  requireTools: boolean,
+): string | null {
+  const candidates: { tag: string; ctx: number }[] = [];
+  for (const tag of models) {
+    const info = modelInfo.get(tag);
+    if (!info || info.contextWindow == null || info.contextWindow < neededTokens) continue;
+    if (
+      requireTools &&
+      info.capabilities.length > 0 &&
+      !info.capabilities.includes("tools")
+    ) continue;
+    candidates.push({ tag, ctx: info.contextWindow });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.ctx - b.ctx);
+  return candidates[0].tag;
+}
+
 // ─── 3. The RoutedModel the adapter layer consumes ──────────────────
 
 /**
@@ -453,5 +598,6 @@ export function localRoutedModel(resolution: LocalModelResolution): RoutedModel 
     appliedPolicy: "pinned",
     openRouterModelId: undefined,
     providerModelId: resolution.tag,
+    localEndpoint: resolution.endpoint,
   };
 }

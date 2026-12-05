@@ -10,6 +10,8 @@
  * for the SSRF defense and the single network implementation.
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import type {
   ToolDefinition,
   ToolHandler,
@@ -20,16 +22,19 @@ import type {
   ShellExecutor,
 } from "./types.js";
 import { REALTIME_TOOL_ENTRIES } from "./realtime.js";
+import { discoverProjectProfile } from "./project-profile.js";
 import {
   gitDiff,
   gitLog,
   gitBranch,
   listFiles,
+  projectStatus,
   readFile,
   writeFile,
   searchFiles,
   inspectPackageJson,
   findFilesByName,
+  resolveSandboxedPath,
   runTypecheck,
   runTest,
   runBuild,
@@ -146,8 +151,43 @@ const FIND_FILES_DEF: ToolDefinition = {
 const INSPECT_PKG_DEF: ToolDefinition = {
   id: "project.inspect_package",
   name: "inspect_package",
-  description: "Read and parse package.json",
-  inputSchema: { type: "object", properties: {} },
+  description:
+    "Read and parse a package.json. By default inspects the project root; " +
+    "pass \"path\" to inspect a subdirectory's package.json instead " +
+    "(e.g. \"packages/litt-cli\"). For an arbitrary file use project.read_file.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      path: {
+        type: "string",
+        description:
+          "Optional directory relative to the project root containing the package.json to inspect. Omit for the root package.json.",
+      },
+    },
+  },
+  readOnly: true,
+};
+
+const PROFILE_DEF: ToolDefinition = {
+  id: "project.profile",
+  name: "profile",
+  description:
+    "Bounded read-only project identity: detected framework, package " +
+    "manager, package.json metadata, script names, dependency names, " +
+    "TypeScript/monorepo markers, and declared workspace packages. " +
+    "This is the canonical evidence source for 'what is this project' " +
+    "questions — prefer it over raw package.json inspection. For git " +
+    "state use project.status/project.branch/project.log.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      path: {
+        type: "string",
+        description:
+          "Optional directory relative to the project root to profile instead of the root (e.g. \"packages/litt-cli\").",
+      },
+    },
+  },
   readOnly: true,
 };
 
@@ -232,7 +272,17 @@ const MUTATING_META: ToolMetadata = {
 };
 
 const statusHandler: ToolHandler = async (ctx) => {
-  const { projectStatus } = await import("./project.js");
+  // Static import (matching every sibling function from "./project.js"
+  // above) — NOT a dynamic import. A dynamic import of a local module
+  // here gets split by litt-cli's esbuild bundle into its own chunk file
+  // that only re-exports `default` (the raw CJS module.exports object),
+  // not individual named bindings. Destructuring `projectStatus` off that
+  // namespace silently resolved to undefined in the shipped bundle —
+  // "Tool execution error: projectStatus is not a function" on every
+  // real `project.status` call — while every statically-imported sibling
+  // function kept working, because static imports don't hit that
+  // chunk-splitting path at all.
+
   const status = await projectStatus(ctx.shell, ctx.cwd);
   if (!status.isGitRepo) {
     return {
@@ -316,8 +366,49 @@ const findFilesHandler: ToolHandler = async (ctx, args) => {
   });
 };
 
-const inspectPkgHandler: ToolHandler = async (ctx) => {
-  return inspectPackageJson(ctx.shell, ctx.cwd);
+const inspectPkgHandler: ToolHandler = async (ctx, args) => {
+  const dir = typeof args.path === "string" ? args.path.trim() : "";
+  if (!dir) {
+    return inspectPackageJson(ctx.shell, ctx.cwd);
+  }
+  const resolved = resolveSandboxedPath(ctx.cwd, dir);
+  if (!resolved.ok) {
+    return { status: "failed", success: false, message: resolved.reason, data: {} };
+  }
+  // Models naturally pass the FILE ("package.json") not its directory —
+  // a package.json file path inspects its own directory instead of
+  // failing with a misleading "No package.json found".
+  try {
+    if (
+      path.basename(resolved.resolvedPath) === "package.json" &&
+      fs.existsSync(resolved.resolvedPath) &&
+      fs.statSync(resolved.resolvedPath).isFile()
+    ) {
+      return inspectPackageJson(ctx.shell, path.dirname(resolved.resolvedPath));
+    }
+  } catch { /* fall through to directory handling */ }
+  return inspectPackageJson(ctx.shell, resolved.resolvedPath);
+};
+
+const profileHandler: ToolHandler = async (ctx, args) => {
+  let targetRoot = ctx.cwd;
+  const dir = typeof args.path === "string" ? args.path.trim() : "";
+  if (dir) {
+    const resolved = resolveSandboxedPath(ctx.cwd, dir);
+    if (!resolved.ok) {
+      return { status: "failed", success: false, message: resolved.reason, data: {} };
+    }
+    targetRoot = resolved.resolvedPath;
+  }
+  const profile = discoverProjectProfile(targetRoot);
+  return {
+    status: "success",
+    success: true,
+    message: profile.hasPackageJson
+      ? `${profile.packageName ?? profile.dirName}${profile.version ? `@${profile.version}` : ""}${profile.framework ? ` — ${profile.framework}` : ""}${profile.packageManager ? ` (${profile.packageManager})` : ""}`
+      : `No package.json at ${profile.dirName}`,
+    data: { ...profile },
+  };
 };
 
 const checkHandler: ToolHandler = async (ctx) => {
@@ -364,6 +455,7 @@ const ENTRIES: Record<string, ToolEntry> = {
   "project.search": { definition: SEARCH_DEF, handler: searchHandler, metadata: READ_ONLY_META },
   "filesystem.search": { definition: FIND_FILES_DEF, handler: findFilesHandler, metadata: READ_ONLY_META },
   "project.inspect_package": { definition: INSPECT_PKG_DEF, handler: inspectPkgHandler, metadata: READ_ONLY_META },
+  "project.profile": { definition: PROFILE_DEF, handler: profileHandler, metadata: READ_ONLY_META },
   "project.check": { definition: CHECK_DEF, handler: checkHandler, metadata: READ_ONLY_META },
   "project.test": { definition: TEST_DEF, handler: testHandler, metadata: READ_ONLY_META },
   "project.build": { definition: BUILD_DEF, handler: buildHandler, metadata: READ_ONLY_META },

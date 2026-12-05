@@ -32,6 +32,7 @@ import { isCtrl, isRawF2, ctrlDAction } from "./keyboard-utils.js";
 import { useTerminalSize } from "./use-terminal-size.js";
 import { Header } from "./header.js";
 import { LiTTShell } from "./shell/shell.js";
+import { filterSlashCommands } from "./shell/slash-command-panel.js";
 import { ApprovalUX } from "./approval-ux.js";
 import { HelpOverlay } from "./help-overlay.js";
 import { ModelPicker } from "./model-picker.js";
@@ -62,6 +63,7 @@ import type { ApprovalBridge } from "./approval-bridge.js";
 import type { SessionEventBridge } from "./session-event-bridge.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
 import type { RuntimeClient } from "../lib/runtime-client.js";
+import { onMouseWheel } from "../lib/mouse-input.js";
 
 export interface CockpitAppProps {
   session: RuntimeSession;
@@ -298,6 +300,15 @@ export function CockpitApp({
     store.actions.stopBusy();
   }, [session, controller, approvalBridge, store]);
 
+  // ─── Mouse wheel → transcript scroll ────────────────────────────
+  // Wheel notches arrive via the filtered stdin tap (lib/mouse-input)
+  // as high-level events — they never touch the composer or overlays.
+  // Each notch moves a few messages inside the fixed viewport.
+  useEffect(
+    () => onMouseWheel((direction) => store.actions.scrollWheel(direction)),
+    [store.actions.scrollWheel],
+  );
+
   // ─── App shortcuts (only when no overlay owns the keyboard) ─────
   const appShortcutHandler = useCallback<KeyboardHandler>((input, key) => {
     if (isRawF2(input)) {
@@ -311,6 +322,10 @@ export function CockpitApp({
     if (key.home) { store.actions.scrollHome(); return; }
     if (key.end) { store.actions.scrollEnd(); return; }
     if (key.tab) {
+      // The inline slash panel owns Tab while it has matches. Composer will
+      // move the highlighted row; the global Plan/Act shortcut must stand
+      // down for the same keypress.
+      if (filterSlashCommands(store.state.composerValue).length > 0) return;
       // Tab → Plan/Act toggle. Never mid-processing.
       if (!store.state.isProcessing) controller.toggleMode();
       return;
@@ -345,11 +360,9 @@ export function CockpitApp({
       store.actions.setOverlayQuery("");
     } else if (isCtrl(input, key, "l")) {
       // Ctrl+L — clear the transcript (and any active mission view).
-      store.actions.setHoloState("IDLE");
-      store.actions.clearMission();
-      store.actions.clearChatTranscript();
-      store.actions.clearToolProgress();
-      store.actions.stopBusy();
+      // Routes through the controller so the conversation id rotates
+      // and the saved session on disk is preserved.
+      controller.clearConversation();
     } else if (isCtrl(input, key, "d")) {
       // Ctrl+D — DIFF when a draft exists; EOF/exit on an empty composer.
       // store.composerValueRef is mirrored by setComposerValue at event
@@ -449,6 +462,7 @@ export function CockpitApp({
         branch={store.state.branch}
         brain={brain}
         activeModel={store.state.activeModel}
+        defaultSource={store.state.modelDefaultSource}
         providerLane={
           store.state.executionTarget === "remote"
             ? (store.state.activeProvider ? providerLabel(store.state.activeProvider) : "LiTT remote")
@@ -569,8 +583,10 @@ export function CockpitApp({
           {overlay === "help" && <HelpOverlay onCancel={closeOverlay} />}
           {overlay === "failure-view" && (
             <FailureView
+              failure={store.state.lastFailure}
               mission={store.state.missionState}
               lastMission={store.state.lastCompletedMission}
+              messages={store.state.chatTranscript}
               activityLog={store.state.activityLog}
               onClose={closeOverlay}
             />
@@ -603,6 +619,7 @@ export function CockpitApp({
             isProcessing={store.state.isProcessing}
             busySince={store.state.busySince}
             missionState={store.state.missionState}
+            lastFailure={store.state.lastFailure}
             gitModified={store.state.gitModified}
             gitUntracked={store.state.gitUntracked}
             toolProgress={store.state.toolProgress}
@@ -647,6 +664,7 @@ export function CockpitApp({
             }}
             transcriptAnchor={store.state.transcriptAnchor}
             onTranscriptPageChange={store.actions.setTranscriptPage}
+            onLiveViewportStart={store.actions.setTranscriptLiveStart}
             onTranscriptAnchorChange={store.actions.setTranscriptAnchor}
             project={store.state.project}
             branch={store.state.branch}

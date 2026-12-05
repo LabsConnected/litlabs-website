@@ -235,12 +235,12 @@ describe("LiTTLiveActivity", () => {
     expect(screen.getByText(/Model openai\/gpt-4o failed/)).toBeTruthy();
   });
 
-  it("renders reasoning/status summary events from SSE", () => {
+  it("drops reasoning events from SSE while keeping safe status summaries", () => {
     act(() => {
       useExecutionStore.getState().startRun();
       feedSSEEventToExecutionStore({
         type: "reasoning",
-        summary: "Inspecting project structure to find landing page components",
+        summary: "INTERNAL_REASONING_SENTINEL_7c91",
       });
       feedSSEEventToExecutionStore({
         type: "status",
@@ -249,7 +249,7 @@ describe("LiTTLiveActivity", () => {
     });
 
     render(<LiTTLiveActivity />);
-    expect(screen.getByText("Inspecting project structure to find landing page components")).toBeTruthy();
+    expect(screen.queryByText("INTERNAL_REASONING_SENTINEL_7c91")).toBeNull();
     expect(screen.getByText("Step 1: reasoning with google/gemini-2.5-flash")).toBeTruthy();
   });
 

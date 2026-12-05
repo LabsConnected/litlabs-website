@@ -316,6 +316,29 @@ describe("provider registry — model hints", () => {
     const plan = planBasicRoutes(TOOL_REQ, { model: "ollama/litt-hermes-fast:8k" });
     expect(plan.providers[0].provider).toBe("ollama");
   });
+
+  // Live Studio acceptance finding, 2026-12-03: a BUILD request (the only
+  // caller that sets reliableFileWriting: true) with an explicit
+  // "ollama/litt-coder:16k" pin — the Studio picker's "recommended" local
+  // model — silently dropped the hint and fell back to auto/cloud routing,
+  // logged only as "model_hint_dropped ... reason=not_eligible_under_
+  // basic_cost_policy" with no visible indication to the user. Root cause:
+  // no model-registry entry existed for the 16k tag, so
+  // findModelRecord("ollama","litt-coder:16k")?.capabilities
+  // .reliableFileWriting was undefined (!== true), tripping the "hinted
+  // model is not a proven file writer" drop at line ~1000. The sibling
+  // tests above never required reliableFileWriting, so they never
+  // exercised this path.
+  it("honors an explicit ollama/litt-coder:16k pin on a BUILD request (reliableFileWriting required)", () => {
+    vi.stubEnv("GEMINI_API_KEY", "x");
+    const plan = planBasicRoutes(
+      { ...TOOL_REQ, reliableFileWriting: true },
+      { model: "ollama/litt-coder:16k" },
+    );
+    expect(plan.droppedModelHint).toBeUndefined();
+    expect(plan.providers[0].provider).toBe("ollama");
+    expect(plan.providers[0].models[0]).toBe("litt-coder:16k");
+  });
 });
 
 describe("provider registry — openrouter auto-router tool exclusion", () => {

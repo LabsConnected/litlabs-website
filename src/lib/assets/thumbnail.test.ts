@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mediaThumbnailSrc, MEDIA_THUMB_WIDTH, MEDIA_THUMB_QUALITY } from "./thumbnail";
+import { nextConfig } from "../../../next.config";
 
 const optimizer = (source: string, width = MEDIA_THUMB_WIDTH) =>
   `/_next/image?url=${encodeURIComponent(source)}&w=${width}&q=${MEDIA_THUMB_QUALITY}`;
@@ -35,6 +36,12 @@ describe("mediaThumbnailSrc", () => {
     );
   });
 
+  it("passes workspace raw-file URLs through unchanged (optimizer cannot fetch the authenticated route)", () => {
+    const url =
+      "/api/studio-projects/proj-1/files/raw?path=public%2Fassets%2Fimages%2Fhero.png";
+    expect(mediaThumbnailSrc({ url })).toBe(url);
+  });
+
   it("passes unconfigured hosts through unchanged (optimizer would 400)", () => {
     const url = "https://cdn.example-cdn.com/some/image.png";
     expect(mediaThumbnailSrc({ url })).toBe(url);
@@ -57,5 +64,17 @@ describe("mediaThumbnailSrc", () => {
 
   it("returns an empty url unchanged", () => {
     expect(mediaThumbnailSrc({ url: "" })).toBe("");
+  });
+
+  // D-C regression (2026-12-04 staging defect brief): the optimizer URL
+  // string was always correctly built with q=MEDIA_THUMB_QUALITY — that was
+  // never the bug. Next 16's image optimizer 400s any q= value not in
+  // next.config.ts's images.qualities allowlist (default [75] only), so
+  // every real upload thumbnail 400'd despite this file's own tests above
+  // passing. Assert the actual runtime contract between the two files
+  // directly, so a future quality-constant change can't silently reopen
+  // this without one of these two values moving together.
+  it("next.config.ts's images.qualities allowlist actually permits MEDIA_THUMB_QUALITY", () => {
+    expect(nextConfig.images?.qualities).toContain(MEDIA_THUMB_QUALITY);
   });
 });

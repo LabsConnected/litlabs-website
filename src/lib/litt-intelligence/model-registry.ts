@@ -161,10 +161,13 @@ function seedRecords(): Map<string, ModelRecord> {
         // Per-model-quota escape rung (Nov 2026): flash-lite carries the
         // largest free-tier quota of the Gemini ladder (higher RPM/RPD than
         // both flash and pro) so a saturated flash no longer ends the whole
-        // Gemini lane. Promotion to reliableFileWriting is provisional —
-        // same doctrine as the OpenRouter writer candidates: a real build
-        // run is the proof and recorded failures demote via health state.
-        reliableFileWriting: true,
+        // Gemini lane. DEMOTED from reliableFileWriting 2026-12-01: the
+        // provisional promotion's own proof run failed — with flash and
+        // flash-latest quota-cooled, lite served a BUILD run's first step
+        // by calling project.deploy on an empty workspace (no files
+        // written, run settled on quality-gate failure). It remains
+        // chat/tool eligible; BUILD selection requires a proven writer.
+        reliableFileWriting: false,
         vision: false,
         contextWindow: 1_048_576,
       },
@@ -190,6 +193,56 @@ function seedRecords(): Map<string, ModelRecord> {
         contextWindow: 1_048_576,
       },
       priority: 30,
+      healthState: "unknown",
+    },
+    {
+      provider: "gemini",
+      canonicalId: "gemini-flash-lite",
+      // Alias, not a versioned slug: self-heals as Google rotates the
+      // lite tier — the production-safe rung when the pinned 2.5 models
+      // are ineligible (2026-12-01 prod probe: gemini-2.5-flash/pro/
+      // flash-lite all return 404 "no longer available to new users"
+      // on the production key while gemini-flash-lite-latest serves
+      // tool calls).
+      providerModelId: "gemini-flash-lite-latest",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        // PROVISIONAL promotion (same doctrine as the openrouter :free
+        // writers): direct probe 2026-12-01 on the production key —
+        // app-shaped request (systemInstruction + tools + AUTO +
+        // generationConfig) returned a correct files_write function
+        // call in ~1.1s. reliableFileWriting stays provisional until a
+        // real build run proves file writes; recorded failures demote
+        // via health state as usual.
+        reliableFileWriting: true,
+        vision: false,
+        contextWindow: 1_048_576,
+      },
+      priority: 22,
+      healthState: "unknown",
+    },
+    {
+      provider: "gemini",
+      canonicalId: "gemini-3.5-flash-lite",
+      providerModelId: "gemini-3.5-flash-lite",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        // PROVISIONAL promotion: same 2026-12-01 production-key probe —
+        // correct files_write tool call, fastest of the lite candidates
+        // (~0.56s). Version-pinned alternative to the self-healing
+        // gemini-flash-lite alias; promotion to proven writer requires
+        // a real build run, demotion on recorded failures.
+        reliableFileWriting: true,
+        vision: false,
+        contextWindow: 1_048_576,
+      },
+      priority: 23,
       healthState: "unknown",
     },
     {
@@ -546,6 +599,44 @@ function seedRecords(): Map<string, ModelRecord> {
         deterministicCodegen: true,
       },
       priority: 30,
+      healthState: "unknown",
+    },
+    {
+      // litt-coder:16k (Qwen2.5-Coder 1.5B, num_ctx 16384) is the Studio
+      // picker's "recommended" local model and ollama-shared.ts's
+      // preferredLocalToolModel() names it FIRST, citing "the ONLY local
+      // build that completed the full Studio loop end-to-end on
+      // CPU-bound hardware (3×12/12 acceptance: real HTML writes,
+      // approval-gated edits, persistence, preview, export at
+      // ~5-20s/turn)" — but no registry entry existed for the 16k tag
+      // (only litt-coder:8k), so findModelRecord() returned undefined and
+      // planBasicRoutes()'s reliableFileWriting gate silently dropped a
+      // user's explicit "ollama/litt-coder:16k" selection, falling back
+      // to auto/cloud routing with no visible indication the pick was
+      // ignored (live Studio acceptance finding, release-completion
+      // tranche, 2026-12-03). reliableFileWriting: true reflects the
+      // acceptance evidence already on record in ollama-shared.ts, not a
+      // new, unproven promotion.
+      provider: "ollama",
+      canonicalId: "ollama-litt-coder-16k",
+      providerModelId: "litt-coder:16k",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: true,
+        vision: false,
+        contextWindow: 16_384,
+        deterministicCodegen: true,
+      },
+      // Priority 29 — ranked ahead of the unproven litt-coder:8k (30) as
+      // the proven local writer, but behind the cloud defaults (10-25):
+      // auto-mode selection should still prefer fast cloud models by
+      // default, not a ~5-20s/turn CPU-bound local model. Local routing
+      // is reached by explicit pin (the Studio picker) or cloud fallback
+      // exhaustion, not by outranking cloud in the default sort.
+      priority: 29,
       healthState: "unknown",
     },
   ];

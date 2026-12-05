@@ -120,6 +120,8 @@ export {
   parseOpenRouterModels,
   parseOpenAICompatibleModels,
   parseLocalModels,
+  ollamaShowContextWindow,
+  ollamaShowCapabilities,
   matchAgainstCatalog,
   applyDiscoveryToRegistry,
 } from "./discovery";

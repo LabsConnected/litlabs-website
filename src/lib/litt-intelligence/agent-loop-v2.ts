@@ -53,6 +53,9 @@ import { designSpecPromptForRun, loadProjectDesignSpec } from "./design-spec-flo
 import { studioLog } from "@/lib/studio/logger";
 import { DEPLOY_ONLY_PROMPT_NOTE, DEPLOY_TOOL_IDS, NO_DEPLOY_PROMPT_NOTE, deployOnlyRefusalError, instructionRequestsDeploy, isBlockedInDeployOnlyRun, isDeployOnlyInstruction, isDeployTool, noDeployRefusalError } from "./deploy-intent";
 import { settleRunOutcome, type RunFailureContributor } from "./run-settlement";
+import { cleanSearchText } from "./search-text";
+import { MAX_MESSAGE_SOURCES } from "./search-sources";
+import type { MessageSource } from "@/lib/studio/types";
 import type { WorkspaceChangeEvidence } from "@/lib/studio/completion-evidence";
 import { recordModelFailure } from "./provider-registry";
 import {
@@ -289,6 +292,14 @@ export interface AgentLoopConfig {
    * OpenAI) are eligible as last-resort fallback in v2 routing.
    */
   allowLittPaidProviders?: boolean;
+  /**
+   * Image attachments on the current user turn (uploaded URLs from the
+   * studio chat's attachment flow). Attached to the current user
+   * message the loop builds, and the step calls request a vision route
+   * (requireVision) while any message carries images — including a
+   * resumed run, whose snapshot preserves the message (and its images).
+   */
+  userImages?: string[];
 }
 
 export const DEFAULT_LOOP_CONFIG: AgentLoopConfig = {
@@ -486,6 +497,16 @@ export interface AgentLoopResult {
    * workspace is untouched.
    */
   workspaceChange?: WorkspaceChangeEvidence;
+  /**
+   * Sources channel (Round 2 diagnosis, defect 2, 2026-12-03): the web
+   * sources this run's answer rests on — the grounded evidence the
+   * loop already extracts from web.search / web.fetch tool messages,
+   * surfaced on the result so the chat route can persist it on the
+   * message and the Studio UI can render the Sources list. Previously
+   * the evidence was discarded whenever synthesis succeeded. Absent
+   * when the run never searched.
+   */
+  sources?: MessageSource[];
   cancelled: boolean;
   cancelReason?: string;
   /**
@@ -581,6 +602,15 @@ export interface AgentLoopResult {
 interface ToolCallRecord {
   toolId: string;
   inputsHash: string;
+  /**
+   * Equivalence hash (hashEquivalentInputs): like inputsHash but with
+   * string leaves normalized (case / whitespace / trailing
+   * punctuation), so a re-issued research query that differs only in
+   * phrasing surface still matches its earlier executions. Populated
+   * on executed-call records; refused/bounced records may omit it
+   * (the exact-hash detector still covers those).
+   */
+  inputsEquivHash?: string;
   resultHash: string;
   step: number;
   // Set by the resume path when it records an approved execution (§6.1)
@@ -715,6 +745,255 @@ function detectRepeatedCalls(
   );
 
   return identical.length >= 3;
+}
+
+/**
+ * Equivalence normalization for research inputs: two queries that
+ * differ only in letter case, whitespace runs, or trailing
+ * punctuation are the SAME question wearing different surface text.
+ * The exact inputs hash treats them as distinct calls, so a model
+ * re-asking "when was the grand haven lighthouse built" after
+ * "When was the Grand Haven lighthouse built?" sailed past the
+ * identical-call detector and re-ran the search until the watchdog
+ * cancelled the turn (production, 2026-12-01). String leaves are
+ * trimmed, whitespace-collapsed, lowercased, and stripped of trailing
+ * sentence punctuation; structure and non-string leaves are untouched.
+ */
+function normalizeForEquivalence(value: unknown): unknown {
+  if (typeof value === "string") {
+    return value.trim().replace(/\s+/g, " ").toLowerCase().replace(/[.!?…]+$/u, "");
+  }
+  if (Array.isArray(value)) return value.map(normalizeForEquivalence);
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = normalizeForEquivalence((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+const QUERY_STOP_WORDS: ReadonlySet<string> = new Set([
+  "the", "a", "an", "of", "in", "on", "for", "to", "is", "was", "what", "when",
+]);
+
+/**
+ * Strong query normalization for evidence-gathering tools (adapted
+ * from Larry's adopted reference pattern, 2026-12-01): NFKD-fold,
+ * lowercase, strip punctuation, split into tokens, drop stop words,
+ * dedupe, SORT, join. Reordered or lightly rephrased queries built
+ * from the same words produce the same key — "Grand Haven lighthouse
+ * built when?" and "when was the Grand Haven lighthouse built" are
+ * one research question. Known limits (declared in the reference):
+ * a true rephrase with DIFFERENT words still differs — the per-run
+ * research-round and total-call caps bound that class instead; and
+ * stop-word dropping can over-merge in rare cases ("who is" vs
+ * "who was"), accepted because the consequence is answering from
+ * already-gathered evidence, never executing a wrong mutation
+ * (equivalence is only consulted for read-only tools).
+ */
+export function normalizeQueryText(query: string): string {
+  const tokens = query
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((token) => token.length > 0 && !QUERY_STOP_WORDS.has(token));
+  return [...new Set(tokens)].sort().join(" ");
+}
+
+export function hashEquivalentInputs(inputs: Record<string, unknown>, toolId?: string): string {
+  try {
+    const normalized = normalizeForEquivalence(inputs) as Record<string, unknown>;
+    // For evidence-gathering tools the `query` field carries the
+    // research intent — apply the strong token normalization to it
+    // so word order and filler words cannot disguise a repeat.
+    if (toolId && isEvidenceGatheringTool(toolId) && typeof normalized.query === "string") {
+      normalized.query = normalizeQueryText(normalized.query);
+    }
+    const json = JSON.stringify(normalized);
+    return json.length > 500 ? `sha256:${createHash("sha256").update(json).digest("hex")}` : json;
+  } catch {
+    return String(inputs).slice(0, 500);
+  }
+}
+
+/**
+ * The equivalence twin of detectRepeatedCalls: same bound (3 prior
+ * executions), keyed on the normalized hash. Consulted only for
+ * read-only tools, exactly like the exact detector.
+ */
+export function detectEquivalentRepeats(
+  records: ToolCallRecord[],
+  currentToolId: string,
+  currentEquivHash: string,
+  hasInterveningMutation: boolean,
+): boolean {
+  if (hasInterveningMutation) return false;
+  const equivalent = records.filter(
+    (r) => r.toolId === currentToolId && r.inputsEquivHash === currentEquivHash,
+  );
+  return equivalent.length >= 3;
+}
+
+/**
+ * Evidence-gathering tools: a successful call's RESULT is itself the
+ * material the user asked for (sources for an answer), unlike a
+ * workspace read, whose result is raw material for a later mutation.
+ * When a model loops one of these past the nudge budget, the correct
+ * terminal behavior is to ANSWER from the gathered evidence — not to
+ * cancel a turn that already holds everything it needs (production
+ * incident, 2026-12-01: three good web.search results in context, the
+ * fourth identical search cancelled the whole turn and the user got
+ * a cancellation notice instead of the answer).
+ */
+const EVIDENCE_GATHERING_TOOLS: ReadonlySet<string> = new Set(["web.search", "web.fetch"]);
+
+export function isEvidenceGatheringTool(toolId: string): boolean {
+  return EVIDENCE_GATHERING_TOOLS.has(toolId);
+}
+
+/**
+ * True when the run already holds at least one PROVEN successful
+ * execution of this tool — usable evidence in context. Bounced
+ * records never executed and prove nothing; unknown outcomes
+ * (success undefined) are not evidence either.
+ */
+export function hasGatheredEvidence(records: ToolCallRecord[], toolId: string): boolean {
+  return records.some((r) => r.toolId === toolId && r.success === true && !r.bounced);
+}
+
+/**
+ * The tool result fed back when a duplicate evidence-gathering call
+ * is blocked at the recovery point: the call does NOT execute, the
+ * earlier results stay in context, and the steering is unambiguous —
+ * answer now, from what is already gathered, with citations.
+ */
+function buildEvidenceSufficientResult(toolCall: ToolCallRequest, messages: LLMMessage[]): ToolCallResult {
+  const evidence = extractGroundedEvidence(messages, toolCall.toolId).slice(0, 5);
+  if (evidence.length > 0) {
+    // Inform-don't-kill, literally: the model gets the EARLIER
+    // result back — the same sources it already fetched — with the
+    // signal that a different approach (answering) is now required.
+    return {
+      toolCallId: toolCall.toolCallId,
+      toolId: toolCall.toolId,
+      result: {
+        duplicateBlocked: true,
+        instruction:
+          `${toolCall.toolId} was NOT run again — this research already succeeded and its results ` +
+          `are re-served below. Do not call any more tools: answer the user's question now from ` +
+          `this evidence, and cite the sources (page titles and URLs) you rely on.`,
+        results: evidence,
+      },
+      success: true,
+    };
+  }
+  return {
+    toolCallId: toolCall.toolCallId,
+    toolId: toolCall.toolId,
+    result: null,
+    success: false,
+    error:
+      `${toolCall.toolId} was NOT run again: the same research already succeeded and its results ` +
+      `are in context above. The evidence is sufficient — do not call any more tools. Answer the ` +
+      `user's question now from the results already gathered, and cite the sources (page titles ` +
+      `and URLs) you rely on.`,
+  };
+}
+
+/**
+ * Hard bound on research rounds per run (production incident,
+ * 2026-12-01: one question turn logged 150+ web-search steps over
+ * ~15 minutes — the identical-call watchdog keys on exact inputs, so
+ * a model rotating near-duplicate queries never tripped it, and the
+ * same-tool streak breaker deliberately does not govern read-only
+ * tools). Successful evidence-gathering executions are the round
+ * count: past the limit, another search cannot execute. With usable
+ * evidence in hand the run transitions to answer synthesis; without
+ * any, the call is refused with a budget notice and the model must
+ * answer from what it has or say plainly that the research failed.
+ */
+export const EVIDENCE_ROUND_LIMIT = 5;
+
+export function countEvidenceRounds(records: ToolCallRecord[]): number {
+  return records.filter((r) => r.success === true && !r.bounced && isEvidenceGatheringTool(r.toolId)).length;
+}
+
+/**
+ * Hard backstop on TOTAL executed tool calls per run — the bound
+ * that query variation can never bypass (Larry's acceptance
+ * criteria, 2026-12-01): duplicate detection, however normalized,
+ * only sees repeats; a model emitting endless DISTINCT calls is
+ * stopped here. Sized ~2× the largest legitimate single-run build
+ * in the acceptance record (~30 calls) and well under the incident's
+ * 150+. Bounced (never-executed) records do not count — only real
+ * executions burn the budget.
+ */
+export const TOTAL_TOOL_CALL_LIMIT = 60;
+
+export function countExecutedToolCalls(records: ToolCallRecord[]): number {
+  return records.filter((r) => !r.bounced).length;
+}
+
+function buildCallBudgetExhaustedResult(toolCall: ToolCallRequest, limitDescription: string): ToolCallResult {
+  return {
+    toolCallId: toolCall.toolCallId,
+    toolId: toolCall.toolId,
+    result: null,
+    success: false,
+    error:
+      `${toolCall.toolId} was NOT run: ${limitDescription}. No further calls will execute ` +
+      `in this run. Answer from the results already in context, or tell the user ` +
+      `plainly what you could not find or finish.`,
+  };
+}
+
+function researchLimitDescription(): string {
+  return `this run has reached its research limit (${EVIDENCE_ROUND_LIMIT} successful searches/fetches)`;
+}
+
+function totalCallLimitDescription(): string {
+  return `this run has reached its tool-call limit (${TOTAL_TOOL_CALL_LIMIT} executed calls)`;
+}
+
+/**
+ * The most recent PROVEN successful read-only tool in the run — the
+ * tool whose gathered results an at-cap answer synthesis rests on.
+ * Seeded records with unknown outcomes never qualify.
+ */
+function lastSuccessfulReadToolId(records: ToolCallRecord[]): string | null {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
+    if (record.success === true && !record.bounced && record.mutating === false) return record.toolId;
+  }
+  return null;
+}
+
+/**
+ * True when the same model batch also carries a mutating tool call
+ * (other than the read-only call being checked). A repeated read
+ * bundled with a write attempt is not a read loop — the write is the
+ * step's intent, and cancelling the run on the incidental re-read
+ * kills the mutation before it can land (observed live: a follow-up
+ * edit run was cancelled on files.read while apply_patch rode the
+ * same batch). The sibling write still faces its own gates —
+ * approval, validation bounce, write-recovery budget — so exempting
+ * the read cannot hide a real loop: a model that keeps re-reading
+ * WITHOUT attempting writes still trips the detector on a later
+ * batch.
+ */
+function batchHasMutatingSibling(
+  batch: ReadonlyArray<{ toolCallId: string; toolId: string }>,
+  currentToolCallId: string,
+  tools: ReadonlyArray<{ id: string; readOnly?: boolean }>,
+): boolean {
+  return batch.some((tc) => {
+    if (tc.toolCallId === currentToolCallId) return false;
+    const def = tools.find((t) => t.id === tc.toolId);
+    return def !== undefined && !def.readOnly;
+  });
 }
 
 // ─── Same-tool streak breaker (coordination fix) ──────────────────
@@ -899,6 +1178,7 @@ export function seedToolCallRecordsFromHistory(
       records.push({
         toolId,
         inputsHash: hashInputs(inputs),
+        inputsEquivHash: hashEquivalentInputs(inputs, toolId),
         resultHash: "",
         step: step++,
         success,
@@ -1102,20 +1382,14 @@ function hasLandedBuildWrite(calls: AgentToolCallLogEntry[]): boolean {
 }
 
 /**
- * P0 F1 (production runs c2963c68 / 8efba402, 2026-11-27): true when
- * the log HAS failure entries and every one of them is a read-only
- * call the loop refused before execution (an input-validation
- * bounce). A bounced call never ran — it is steering feedback, not
- * build failure evidence. When a workspace write verifiably landed
- * alongside only such bounces, the build-verification stamp must not
- * settle the run failed on its diff channel alone: in both production
- * runs the page file was written while the persisted diff evidence
- * came back empty, and the stamp converted a correctable tool error
- * into a failed build with no completion message.
+ * ACC-06: per-write read-back is stronger evidence than a Git diff
+ * channel that reports clean or unavailable. Stand the diff-only stamp
+ * down only when every successful file-writing call explicitly read back
+ * as persisted; an absent or contradicted read-back must still fail closed.
  */
-function onlyBouncedReadOnlyFailures(calls: AgentToolCallLogEntry[]): boolean {
-  const failed = calls.filter((call) => !call.success);
-  return failed.length > 0 && failed.every((call) => call.bounced === true && call.bouncedReadOnly === true);
+function hasOnlyReadBackVerifiedBuildWrites(calls: AgentToolCallLogEntry[]): boolean {
+  const writes = calls.filter((call) => call.success && isFileWritingTool(call.toolId));
+  return writes.length > 0 && writes.every((call) => call.persisted === true);
 }
 
 function unverifiedBuildMessage(change: WorkspaceChangeEvidence | undefined): string | undefined {
@@ -1164,6 +1438,16 @@ const CONTINUATION_MARKERS: RegExp[] = [
   /\blet me\s+(?:create|add|write|build|generate|update|fix|continue|finish)\b/i,
   /\bmoving on to\b/i,
   /\bup next\b/i,
+  // Lookup announcements ("I'll look up…", "Let me search…") stall the
+  // same way build announcements do: the reply promises a web_search /
+  // fetch tool call and stops. Research turns now route here with
+  // execution required (Defect A), and the announcement must nudge —
+  // never settle as the answer — regardless of turn type.
+  /\bi(?:'ll| will)\s+(?:now\s+)?(?:look up|search|fetch|check online)\b/i,
+  /\blet me\s+(?:look up|search|fetch|check online)\b/i,
+  /\bi(?:'ll| will)\s+(?:now\s+)?look\s+(?:that|this|it)\s+up\b/i,
+  /\blet me\s+look\s+(?:that|this|it)\s+up\b/i,
+  /\bi(?:'m| am)\s+going to\s+(?:look up|search|fetch|check online)\b/i,
 ];
 
 /** How many times a run may nudge a stalled model before failing honestly. */
@@ -1242,10 +1526,11 @@ const APPROVAL_ASK_MARKERS: RegExp[] = [
   /confirm.*proceed/i,
   /how does that sound/i,
   /sound good\?/i,
-  /shall i (?:proceed|continue|go ahead|start)/i,
+  /shall i (?:proceed|continue|go ahead|start|search|look up|fetch|check)/i,
+  /\bmay i (?:proceed|continue|go ahead)\b/i,
   /confirm (?:and|to) i(?:'|’)ll/i,
   /if you(?:'|’)re ready/i,
-  /want me to (?:proceed|continue|go ahead|start|build|create|write)/i,
+  /want me to (?:proceed|continue|go ahead|start|build|create|write|search|look up|fetch|check)/i,
 ];
 
 /**
@@ -1261,6 +1546,34 @@ const PROSE_WORK_CLAIM_MARKERS: RegExp[] = [
 
 export function asksForApprovalInProse(text: string): boolean {
   return APPROVAL_ASK_MARKERS.some((re) => re.test(text));
+}
+
+/**
+ * Prose approval-asks about a LOOKUP ("Shall I search…?", "Want me to
+ * look it up?", or a bare "May I proceed?" attached to a lookup
+ * announcement). Unlike mutation approval-asks, these are stalls on
+ * EVERY turn type: web.search is readOnly / low-risk / always-allowed
+ * in the capability registry, so there is no approval gate to wait for
+ * — the ask only ever means the lookup never ran (Defect A: "I'll look
+ * up the capital of France with a web search… May I proceed?" settled
+ * as a completed answer). The bare-proceed form additionally requires
+ * lookup context in the same reply, so plan check-ins on ordinary chat
+ * turns ("Here's the plan… Shall I proceed?") stay final answers.
+ */
+const SEARCH_APPROVAL_ASK_MARKERS: RegExp[] = [
+  /\bmay i\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i,
+  /\bshall i\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i,
+  /\bshould i\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i,
+  /\bwant me to\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i,
+];
+const BARE_PROCEED_ASK_PATTERN =
+  /\b(?:may i|shall i|can i|should i)\s+(?:proceed|continue|go ahead)\b|\bwant me to\s+(?:proceed|continue|go ahead)\b/i;
+const LOOKUP_CONTEXT_PATTERN =
+  /\b(?:web search|look up|look (?:that|this|it) up|search|fetch|sources?|online|google)\b/i;
+
+export function asksForSearchApprovalInProse(text: string): boolean {
+  if (SEARCH_APPROVAL_ASK_MARKERS.some((re) => re.test(text))) return true;
+  return BARE_PROCEED_ASK_PATTERN.test(text) && LOOKUP_CONTEXT_PATTERN.test(text);
 }
 
 export function claimsOngoingWork(text: string): boolean {
@@ -1307,6 +1620,28 @@ export function resolveZeroToolCalls(
   nudgesUsed: number,
   opts?: { requiredToolCallPending?: boolean; executionRequested?: boolean },
 ): ZeroCallResolution {
+  // A prose approval-ask about a LOOKUP is checked before everything
+  // else and is NOT gated on executionRequested: a search needs no
+  // approval, so the ask can never be a legitimate final reply — it
+  // only means the lookup never ran (Defect A). Nudge toward the real
+  // tool call; on exhaustion fail honestly rather than settle a
+  // narration as the answer.
+  if (asksForSearchApprovalInProse(text)) {
+    if (nudgesUsed < MAX_CONTINUATION_NUDGES) {
+      return {
+        action: "nudge",
+        nudgeMessage:
+          "You asked in prose whether to run a lookup, but web search needs no approval and no search has run yet. " +
+          "Emit the `web_search` tool call now (or `fetch` for a specific URL) and answer from its results — do not ask permission for a read-only lookup.",
+      };
+    }
+    return {
+      action: "fail",
+      failureMessage:
+        "I couldn't complete the lookup: I asked for approval in words instead of running the web search, " +
+        "so no search was performed and there is no sourced answer. Nothing was changed — please try again.",
+    };
+  }
   // The prose approval-ask is the most specific signal and is checked
   // first: the model wants to perform a gated mutation but never emitted
   // the tool call, so no approval card exists. Present-continuous work
@@ -2538,6 +2873,10 @@ async function maybeEnrichStaticSiteVisuals(
     const { enrichStaticSiteVisuals } = await import("@/lib/site-enrich/enrich");
     const report = await enrichStaticSiteVisuals(transport, {
       topicKeywords: qualitySession?.userRequest,
+      // Media Tranche 1: materialized images register as project assets.
+      projectId: transport.projectId,
+      userId: transport.userId,
+      workspaceId: transport.workspaceId,
     });
     // Feed the audit's surviving placeholder refs into the quality
     // loop: while any remain, the run cannot earn a clean pass — the
@@ -2557,12 +2896,21 @@ async function maybeEnrichStaticSiteVisuals(
         report.audit?.brokenRefs ?? [],
       );
     }
-    if (report.imagesResolved > 0 || report.imagesFailed > 0 || report.filesChanged.length > 0) {
+    if (
+      report.imagesResolved > 0 ||
+      report.imagesFailed > 0 ||
+      report.filesChanged.length > 0 ||
+      report.registrationFailures.length > 0
+    ) {
       localProgress.emit({
         type: "status",
         summary:
           `Visual enrichment: ${report.imagesResolved} image(s) resolved` +
           (report.imagesFailed > 0 ? `, ${report.imagesFailed} unavailable` : "") +
+          (report.assetsRegistered > 0 ? `, ${report.assetsRegistered} registered in Media` : "") +
+          (report.registrationFailures.length > 0
+            ? `, asset registration failed: ${report.registrationFailures.join("; ")}`
+            : "") +
           (report.placeholdersUsed > 0 ? `, ${report.placeholdersUsed} placeholder fallback(s)` : "") +
           (report.unresolvedPlaceholders.length > 0
             ? `, ${report.unresolvedPlaceholders.length} unresolved placeholder(s): ${report.unresolvedPlaceholders.join(", ")}`
@@ -2627,7 +2975,7 @@ async function verifyStaticSiteAssetReferences(
   // starter page's defects in its verdict.
   if (!attributeToRun) return [];
   try {
-    const { auditStaticSiteHtml, resolveRefAgainstDir } = await import("@/lib/site-enrich/audit");
+    const { auditStaticSiteHtml, extractImageRefs, resolveRefAgainstDir } = await import("@/lib/site-enrich/audit");
     const fileSet = new Set<string>();
     const htmlFiles: string[] = [];
     const cssFiles: string[] = [];
@@ -2656,10 +3004,29 @@ async function verifyStaticSiteAssetReferences(
     if (htmlFiles.length === 0) return [];
     const broken = new Set<string>();
     const placeholders = new Set<string>();
+    const coverageFindings = new Set<string>();
+    // Distinct raster photographs that resolve to real workspace files —
+    // the completion-time proxy for "successfully loaded" imagery. Deduped
+    // by resolved path so the same photo reused across sections counts
+    // once, and restricted to refs that exist on disk (broken refs are
+    // already gated separately; a missing file is not a photograph).
+    const distinctPhotos = new Set<string>();
+    let marketingPage = false;
     for (const file of htmlFiles) {
       const read = await transport.readFile(file).catch(() => null);
       if (!read?.content) continue;
       const audit = auditStaticSiteHtml(read.content, fileSet);
+      const fileDir = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+      for (const ref of extractImageRefs(read.content)) {
+        if (ref.kind !== "img" && !(ref.kind === "css" && ref.src)) continue;
+        const src = ref.src;
+        if (!src || /^(data:|blob:|about:|javascript:)/i.test(src)) continue;
+        if (/\.svg(?:[?#]|$)/i.test(src)) continue;
+        const resolved = resolveRefAgainstDir(src.split(/[?#]/)[0].replace(/^\.\//, "").replace(/^\//, ""), fileDir);
+        if (!fileSet.has(resolved) && !fileSet.has(`public/${resolved}`)) continue;
+        distinctPhotos.add(resolved);
+      }
+      if (!marketingPage && MARKETING_SECTION_RE.test(read.content)) marketingPage = true;
       // Judge each broken ref the way it will actually be served:
       // resolved against the referencing page's directory (the deploy
       // validator's semantics), so a nested page's "../assets/…"
@@ -2694,14 +3061,42 @@ async function verifyStaticSiteAssetReferences(
         broken.add(ref);
       }
     }
+    // Thin-coverage gate (golden acceptance visual_images_verified):
+    // a page carrying commercial section markers (hero, gallery,
+    // product, pricing, menu, team, testimonial, portfolio, showcase)
+    // must ship at least three DISTINCT raster photographs that resolve
+    // to real files — the same bar the acceptance journey enforces and
+    // the build prompts now state. The finding rides the dedicated
+    // coverageFindings channel — a verdict-level blocker, NOT the
+    // placeholder channel: a count deficiency cannot be repaired by
+    // fixing a ref, so blocking TEST's passability deadlocked the
+    // ordered stage sweep before deploy/verify evidence could file
+    // (staging golden runs 2026-11-30 settled failed on a verified,
+    // live publish). The scope is bounded to marketing-marked pages so
+    // text-only workspaces (docs, notes, app shells) are unaffected.
+    // Repair stays bounded: the quality loop's existing design-pass
+    // cap (MAX_DESIGN_PASSES) limits retries, and recovery uses the
+    // already-declared image paths — no new model calls.
+    if (marketingPage && distinctPhotos.size < 3) {
+      coverageFindings.add(
+        `(thin image coverage: ${distinctPhotos.size} distinct photo(s), >=3 required for a visual marketing page)`,
+      );
+    }
     if (qualitySession) {
-      noteStaticVisualAudit(qualitySession, [...placeholders], [...broken]);
+      noteStaticVisualAudit(qualitySession, [...placeholders], [...broken], [...coverageFindings]);
     }
     return [...broken];
   } catch {
     return [];
   }
 }
+
+/** Commercial-section markers that scope the thin-image-coverage gate
+ *  to visual marketing pages. Deliberately excludes generic terms like
+ *  "contact"/"about" so documentation and app-shell workspaces stay
+ *  out of scope. */
+const MARKETING_SECTION_RE =
+  /hero|gallery|product|pricing|menu|team|testimonial|portfolio|showcase/i;
 
 /**
  * P0 R4: record one model transition on the run — appended to the
@@ -3086,6 +3481,28 @@ export function writeRecoveryKey(
 }
 
 /**
+ * D-A fix (2026-12-04 staging defect brief): a cheap content fingerprint
+ * of the fields that actually make two write attempts "the same patch" —
+ * apply_patch's search/replace, files.write's content, everything else's
+ * full input set minus path (path is already the key's own dimension).
+ * Collisions cost nothing here: at worst a genuinely different patch is
+ * treated as a repeat, which only means the OLD (safe, already-proven)
+ * bound applies to it — never less safe than before this fix.
+ */
+function writeRecoveryContentHash(
+  toolId: string,
+  inputs: Record<string, unknown> | undefined,
+): string {
+  const relevant =
+    toolId === "apply_patch"
+      ? { patches: inputs?.patches }
+      : toolId === "files.write"
+        ? { content: inputs?.content }
+        : Object.fromEntries(Object.entries(inputs ?? {}).filter(([k]) => k !== "path"));
+  return JSON.stringify(relevant);
+}
+
+/**
  * Patch-recovery fallback marking: when an apply_patch for a path was
  * rejected earlier in this segment, the loop's own recovery guidance
  * offers files.write of the complete corrected contents as the
@@ -3122,6 +3539,17 @@ interface WriteValidationEnv {
    * through its shared state so attempts accumulate across it.
    */
   writeRecoveryAttempts: Map<string, number>;
+  /**
+   * D-A fix (2026-12-04 staging defect brief): the content hash of the
+   * last REJECTED write at each writeRecoveryKey, so the strike counter
+   * above only climbs when the model repeats the IDENTICAL invalid write
+   * — a novel patch at the same path (e.g. the model correctly re-derived
+   * a different edit after a fresh read) gets its own attempt instead of
+   * inheriting a prior, unrelated patch's strike. Still bounded overall
+   * by writeRecoveryBudget below; this only changes which bounces count
+   * against the per-key limit, never removes a bound.
+   */
+  writeRecoveryContentHashes: Map<string, string>;
   /**
    * Run-level bounce budget as a mutable holder, threaded exactly
    * like writeRecoveryAttempts: every bounced write validation in the
@@ -3311,10 +3739,27 @@ async function runPreApprovalWriteValidation(
   if (!writeError) return { kind: "clear" };
 
   const recoveryKey = writeRecoveryKey(toolCall.toolId, toolCall.inputs);
-  const recoveryAttempt = (env.writeRecoveryAttempts.get(recoveryKey) ?? 0) + 1;
+  // D-A fix (2026-12-04 staging defect brief): a strike only accumulates
+  // against the SAME rejected content repeated at this path. The model
+  // re-deriving a genuinely different patch after being shown the fresh
+  // file content (buildPatchRecoveryMessage below) is a novel attempt,
+  // not a repeat of the one that just bounced — it gets its own fresh
+  // count instead of inheriting (and immediately exhausting) the prior
+  // patch's strikes. Root cause this fixes: the model re-derived its
+  // patch from conversation history rather than the just-re-read bytes,
+  // so two DIFFERENT invalid patches against the same path cancelled the
+  // run as if they were one patch bounced twice.
+  const contentHash = writeRecoveryContentHash(toolCall.toolId, toolCall.inputs);
+  const isIdenticalRepeat = env.writeRecoveryContentHashes.get(recoveryKey) === contentHash;
+  const recoveryAttempt = isIdenticalRepeat
+    ? (env.writeRecoveryAttempts.get(recoveryKey) ?? 0) + 1
+    : 1;
   env.writeRecoveryAttempts.set(recoveryKey, recoveryAttempt);
+  env.writeRecoveryContentHashes.set(recoveryKey, contentHash);
   // Every bounce also draws on the segment-level budget, so rotating
-  // paths or tools cannot dodge the per-key limit below.
+  // paths, tools, or patch content cannot dodge the per-key limit below —
+  // the content-aware fix above only changes which bounces count against
+  // THAT limit, never removes the overall bound.
   env.writeRecoveryBudget.count += 1;
   const attemptExhausted = recoveryAttempt >= WRITE_RECOVERY_ATTEMPT_LIMIT;
   const budgetExhausted = env.writeRecoveryBudget.count > WRITE_RECOVERY_BOUNCE_BUDGET;
@@ -3415,23 +3860,36 @@ function attachEventPersistence(
 }
 
 /**
- * Route honesty — record the run-start route plan. The router reports
+ * Route honesty — record the run's route plans. The router reports
  * the plan of EVERY LLM call through onRoutePlan; a run re-plans per
- * step as health and context change, but the post-mortem anchor is the
- * FIRST plan — the one that decided whether the run had any live route
- * at all (2026-11-09 Sudsy run: a hollow chain was invisible because
- * the plan was only ever logged when it was completely empty). Emits
- * exactly one route_plan progress event per run; the event persists
- * into the run's action_events record via persistEvent, alongside the
- * run's steps.
+ * step as health and context change, but the post-mortem anchor is
+ * the FIRST plan — the one that decided whether the run had any live
+ * route at all (2026-11-09 Sudsy run: a hollow chain was invisible
+ * because the plan was only ever logged when it was completely
+ * empty). The event persists into the run's action_events record via
+ * persistEvent, alongside the run's steps.
+ *
+ * Exclusion visibility (2026-12-01): the first plan is no longer the
+ * ONLY one emitted. A provider benched mid-run (a health cooldown
+ * after a 429, a credential failure) changes the exclusion set, and
+ * that change is exactly what a post-mortem needs — under the old
+ * first-only latch it never reached the record, and the work log
+ * showed a truncated "Excluded: g…" with no way to see which
+ * provider was out or why. Emit the first plan, then re-emit
+ * whenever the exclusion set changes; identical re-plans stay
+ * latched, so the record gains signal, not volume.
  */
 function makeRoutePlanRecorder(
   progress: ProgressEmitter,
 ): (summary: RoutePlanSummary) => void {
-  let recorded = false;
+  let lastExclusionKey: string | null = null;
   return (summary) => {
-    if (recorded) return;
-    recorded = true;
+    const exclusionKey = summary.excluded
+      .map((e) => `${e.provider}:${e.reason}`)
+      .sort()
+      .join("|");
+    if (exclusionKey === lastExclusionKey) return;
+    lastExclusionKey = exclusionKey;
     progress.emit({
       type: "route_plan",
       routes: summary.routes.map((r) => ({ provider: r.provider, models: r.models })),
@@ -3752,6 +4210,7 @@ async function runAgentLoopV2Inner(
   // verdict too, so a replayed claim keeps the original persisted truth.
   const executedMutations = new Map<string, ExecutedMutation>();
   const patchRecoveryAttempts = new Map<string, number>();
+  const patchRecoveryContentHashes = new Map<string, string>();
   // The latest apply_patch rejection that no file-writing response has
   // answered yet, and how many corrective forces this run has spent on
   // post-rejection silence. Set by the pre-approval validation block;
@@ -3825,6 +4284,7 @@ async function runAgentLoopV2Inner(
           cfg.userId != null ? isTerminalOwnerUser(cfg.userId) : undefined,
         isStaticWorkspace: cfg.isStaticWorkspace,
       },
+      deploy: { userId: cfg.userId },
     },
   );
   const { offerable: offerableToolIds, degraded: degradedToolIds } =
@@ -3914,7 +4374,9 @@ async function runAgentLoopV2Inner(
   // real context instead of starting blind.
   const llmMessages: LLMMessage[] = [
     ...(cfg.initialMessages ?? []),
-    { role: "user", content: userMessage },
+    cfg.userImages && cfg.userImages.length > 0
+      ? { role: "user", content: userMessage, images: cfg.userImages }
+      : { role: "user", content: userMessage },
   ];
 
   let finalText = "";
@@ -3968,6 +4430,12 @@ async function runAgentLoopV2Inner(
   // calls (the silent mid-build stall) — see resolveZeroToolCalls.
   let continuationNudges = 0;
   let readLoopNudges = 0;
+  // Evidence-answer recovery (2026-12-01): set when a duplicate or
+  // over-budget evidence-gathering call is blocked with usable
+  // results already in context — the finalize synthesizes the answer
+  // from that evidence instead of settling cancelled.
+  let evidenceAnswerForced = false;
+  let evidenceToolId: string | undefined;
   // ACC-01 F9: the requested-literal repair feedback fires at most
   // once per run; the tail check is the final word either way.
   let literalRepairFeedbackGiven = false;
@@ -4075,6 +4543,11 @@ async function runAgentLoopV2Inner(
           // initial routing starts on a proven file writer instead of a
           // chat-only model that the 3-step guard would rule out anyway.
           requireReliableFileWriting: cfg.buildCapabilityGuard != null,
+          // Vision: while any message carries images (this turn's
+          // attachments), the step must route to a vision-capable model
+          // or the images are silently dropped by the serializer.
+          requireVision:
+            llmMessages.some((m) => (m.images?.length ?? 0) > 0) || undefined,
           // P1: Server-derived paid-provider entitlement (never from client).
           allowLittPaidProviders: cfg.allowLittPaidProviders,
           allowTransientPlanRetry: true,
@@ -4187,9 +4660,16 @@ async function runAgentLoopV2Inner(
         type: "model_failed",
         model: "all-routes",
         category: "all_fallbacks_exhausted",
-        message: errMsg.slice(0, 200),
+        // Exclusion visibility (2026-12-01): the all-routes message
+        // ENDS with the exclusion list ("Excluded: provider(reason),
+        // …") — the old 200-char slice cut it mid-word
+        // ("cloudflare(credent…"), hiding exactly which provider was
+        // out and why in every client view. The bound is now sized
+        // to carry the full attempts + exclusions chain; the
+        // structured route_plan event carries it separately as well.
+        message: errMsg.slice(0, 2000),
       });
-      modelFailed = errMsg.slice(0, 200);
+      modelFailed = errMsg.slice(0, 2000);
       // P0 R4: a step that died on its routes still leaves its
       // transition record — the attempts and their failure classes
       // are the reason no model served.
@@ -4228,6 +4708,10 @@ async function runAgentLoopV2Inner(
     // model (bounded) to emit the promised tool calls; when the nudges
     // are exhausted, fail honestly instead of claiming completion.
     if (llmResponse.toolCalls.length === 0) {
+      // Activity truth (2026-12-01): a tool-free reply IS the answer
+      // being produced — name the phase so the client's live label
+      // reads "Answering" instead of whatever the last tool left up.
+      localProgress.emit({ type: "phase", phase: "answering", step: stepsUsed });
       // Quality gate: the visual judge may demand another design pass
       // before this answer is accepted as final.
       if (
@@ -4647,6 +5131,7 @@ async function runAgentLoopV2Inner(
             toolCallLog,
             localProgress,
             writeRecoveryAttempts: patchRecoveryAttempts,
+            writeRecoveryContentHashes: patchRecoveryContentHashes,
             writeRecoveryBudget,
             packRepairAttempts,
             topicPackCtx,
@@ -4872,8 +5357,63 @@ async function runAgentLoopV2Inner(
       // — a streak of successful calls to one non-writing tool with
       // varying inputs and no file written is the same loop wearing
       // different arguments.
+      // Total-call cap (2026-12-01): the variation-proof backstop —
+      // see TOTAL_TOOL_CALL_LIMIT. No call executes past it. An
+      // unguarded run holding gathered read evidence settles through
+      // answer synthesis at finalize; anything else is refused with
+      // the budget notice and the model keeps its text turn.
+      if (countExecutedToolCalls(toolCallRecords) >= TOTAL_TOOL_CALL_LIMIT) {
+        const evidenceTool = lastSuccessfulReadToolId(toolCallRecords);
+        if (!cfg.buildCapabilityGuard && evidenceTool !== null) {
+          evidenceAnswerForced = true;
+          evidenceToolId = evidenceTool;
+          localProgress.emit({
+            type: "status",
+            summary: "Tool-call limit reached — answering from the work already gathered",
+          });
+          llmMessages.push(buildToolResultMessage(buildCallBudgetExhaustedResult(toolCall, totalCallLimitDescription())));
+          break;
+        }
+        llmMessages.push(buildToolResultMessage(buildCallBudgetExhaustedResult(toolCall, totalCallLimitDescription())));
+        continue;
+      }
+
+      // Research-round cap (2026-12-01): evidence-gathering calls are
+      // bounded per run regardless of query variation — the breakers
+      // below key on repeated inputs or success streaks, and a model
+      // rotating near-duplicate queries slipped both (production:
+      // 150+ web-search steps in a single question turn). Past the
+      // cap the call does not execute: with usable evidence in hand
+      // the run transitions to answer synthesis at finalize; without
+      // any, the call is refused and the model must answer from what
+      // it has or report the gap.
+      if (
+        toolDef.readOnly &&
+        isEvidenceGatheringTool(toolCall.toolId) &&
+        !hasInterveningMutation &&
+        countEvidenceRounds(toolCallRecords) >= EVIDENCE_ROUND_LIMIT
+      ) {
+        if (hasGatheredEvidence(toolCallRecords, toolCall.toolId)) {
+          evidenceAnswerForced = true;
+          evidenceToolId = toolCall.toolId;
+          localProgress.emit({
+            type: "status",
+            summary: "Research limit reached — answering from the results already gathered",
+          });
+          llmMessages.push(buildToolResultMessage(buildEvidenceSufficientResult(toolCall, llmMessages)));
+          break;
+        }
+        llmMessages.push(buildToolResultMessage(buildCallBudgetExhaustedResult(toolCall, researchLimitDescription())));
+        continue;
+      }
+
       const inputsHash = hashInputs(toolCall.inputs);
-      const identicalRepeat = toolDef.readOnly && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation);
+      const exactRepeat = toolDef.readOnly && !batchHasMutatingSibling(llmResponse.toolCalls, toolCall.toolCallId, offerableTools) && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation);
+      // Equivalence (2026-12-01): the same research re-asked with
+      // surface differences (case / spacing / punctuation) is the
+      // same duplicate — the exact hash alone let it loop.
+      const equivalentRepeat = !exactRepeat && toolDef.readOnly && !batchHasMutatingSibling(llmResponse.toolCalls, toolCall.toolCallId, offerableTools) && detectEquivalentRepeats(toolCallRecords, toolCall.toolId, hashEquivalentInputs(toolCall.inputs, toolCall.toolId), hasInterveningMutation);
+      const identicalRepeat = exactRepeat || equivalentRepeat;
       const sameToolStreak = identicalRepeat || toolDef.readOnly || cfg.buildCapabilityGuard
         ? 0
         : countSameToolNonWritingStreak(toolCallRecords, toolCall.toolId);
@@ -4891,9 +5431,32 @@ async function runAgentLoopV2Inner(
           ));
           continue;
         }
+        // Evidence recovery (2026-12-01): an evidence-gathering tool
+        // looped past the nudge budget in an unguarded run, and the
+        // run already holds proven results for it — cancelling here
+        // throws away a finished research task and hands the user a
+        // cancellation notice instead of the answer. Block the
+        // duplicate, keep the evidence, and let finalize synthesize
+        // the answer. Build-guarded runs keep the honest cancel: in
+        // a build, gathered research is an input, never the answer.
+        if (
+          identicalRepeat &&
+          !cfg.buildCapabilityGuard &&
+          isEvidenceGatheringTool(toolCall.toolId) &&
+          hasGatheredEvidence(toolCallRecords, toolCall.toolId)
+        ) {
+          evidenceAnswerForced = true;
+          evidenceToolId = toolCall.toolId;
+          localProgress.emit({
+            type: "status",
+            summary: `Duplicate ${toolCall.toolId} blocked — answering from the results already gathered`,
+          });
+          llmMessages.push(buildToolResultMessage(buildEvidenceSufficientResult(toolCall, llmMessages)));
+          break;
+        }
         cancelled = true;
         cancelReason = identicalRepeat
-          ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with same inputs and no intervening mutation`
+          ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with ${equivalentRepeat && !exactRepeat ? "equivalent" : "same"} inputs and no intervening mutation`
           : sameToolStreakCancelReason(toolCall.toolId, sameToolStreak);
         break;
       }
@@ -4968,6 +5531,7 @@ async function runAgentLoopV2Inner(
       toolCallRecords.push({
         toolId: toolCall.toolId,
         inputsHash,
+        inputsEquivHash: hashEquivalentInputs(toolCall.inputs, toolCall.toolId),
         resultHash: hashResult(result.result),
         step: stepsUsed,
         success: mutationSucceeded(result),
@@ -5068,6 +5632,9 @@ async function runAgentLoopV2Inner(
     }
 
     if (cancelled) break;
+    // Evidence recovery exits the step loop too — finalize owes the
+    // user a synthesized answer from the gathered evidence.
+    if (evidenceAnswerForced) break;
     // P0 R6: a destructive-loop stop inside the batch settles the run
     // failed — exit before any further step (the resume loop's
     // post-batch check does the same for its breaker).
@@ -5577,6 +6144,24 @@ async function runAgentLoopV2Inner(
     });
   }
 
+  // Evidence-answer recovery (2026-12-01): the loop exited through
+  // the duplicate / research-cap path — the run holds gathered
+  // research and owes the user an answer, not a cancellation.
+  // Synthesize it now (forced tool-free completion through the run's
+  // own routes; the deterministic grounded partial answer is the
+  // fallback inside attemptEvidenceAnswer).
+  if (evidenceAnswerForced && !finalText && !cancelled) {
+    const evidenceAnswer = await attemptEvidenceAnswer({
+      cfg,
+      llmMessages,
+      toolId: evidenceToolId ?? "web.search",
+      model: lastServedModel ?? cfg.model,
+      startTime,
+      localProgress,
+    });
+    if (evidenceAnswer) finalText = evidenceAnswer;
+  }
+
   // Finalize
   if (stepsUsed >= cfg.maxSteps && !cancelled && !finalText) {
     cancelled = true;
@@ -5711,14 +6296,10 @@ async function runAgentLoopV2Inner(
   const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
-  // P0 F1: the stamp judges only the diff channel. When a workspace
-  // write verifiably landed (read-back evidence in the log) and the
-  // run's ONLY failure entries are read-only calls bounced before
-  // execution, the diff channel is what failed — not the build — so
-  // the stamp stands down and the bounces remain ordinary failure
-  // contributors instead of settling the run failed.
+  // ACC-06: explicit per-write read-back evidence outranks a false-negative
+  // diff channel. Fail closed when any successful write lacks that evidence.
   const buildVerificationFailure =
-    unverifiedBuild && hasLandedBuildWrite(toolCallLog) && onlyBouncedReadOnlyFailures(toolCallLog)
+    unverifiedBuild && hasOnlyReadBackVerifiedBuildWrites(toolCallLog)
       ? undefined
       : unverifiedBuild;
   if (buildVerificationFailure) failedHonestly = buildVerificationFailure;
@@ -5840,6 +6421,7 @@ async function runAgentLoopV2Inner(
     }
   }
 
+  const runSources = collectRunSources(llmMessages);
   return {
     finalText: finalTextWithCleanupNote,
     stepsUsed,
@@ -5876,6 +6458,7 @@ async function runAgentLoopV2Inner(
         }
       : undefined,
     qualityLoopState: qualitySession ? snapshotQualityLoopSession(qualitySession) : undefined,
+    sources: runSources.length > 0 ? runSources : undefined,
     finalMessages: [...llmMessages],
     // Observability (Part J): the complete run record.
     runObservability: finishRunObservability(runObs, settlement.outcome),
@@ -5980,6 +6563,160 @@ async function attemptForcedClosingSummary(opts: {
   }
 }
 
+
+/**
+ * Extract the search-shaped evidence preserved in the run's messages:
+ * successful tool results whose payload carries a results list
+ * ({ title, url, snippet }) — the web.search / web.fetch result
+ * shape. Deduped by URL, in the order the run gathered them.
+ */
+export function extractGroundedEvidence(
+  messages: LLMMessage[],
+  toolId: string,
+): Array<{ title: string; url: string; snippet: string }> {
+  const wireName = toolId.replace(/\./g, "_");
+  const found: Array<{ title: string; url: string; snippet: string }> = [];
+  const seenUrls = new Set<string>();
+  for (const message of messages) {
+    if (message.role !== "tool") continue;
+    const responseName = message.parts?.find((p) => p.functionResponse)?.functionResponse?.name;
+    if (responseName !== undefined && responseName !== wireName) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(message.content);
+    } catch {
+      continue;
+    }
+    const payload =
+      parsed && typeof parsed === "object" && "result" in parsed
+        ? (parsed as { result: unknown }).result
+        : parsed;
+    if (!payload || typeof payload !== "object") continue;
+    const record = payload as { answer?: unknown; abstract?: unknown; results?: unknown };
+    if (typeof record.abstract === "string" && record.abstract.trim()) {
+      found.push({
+        title: typeof record.answer === "string" && record.answer.trim() ? record.answer.trim() : "Summary",
+        url: "",
+        snippet: record.abstract.trim(),
+      });
+    }
+    if (Array.isArray(record.results)) {
+      for (const item of record.results) {
+        if (!item || typeof item !== "object") continue;
+        const entry = item as { title?: unknown; url?: unknown; snippet?: unknown; description?: unknown };
+        const url = typeof entry.url === "string" ? entry.url : "";
+        if (!url || seenUrls.has(url)) continue;
+        seenUrls.add(url);
+        found.push({
+          title: typeof entry.title === "string" && entry.title ? entry.title : url,
+          url,
+          snippet: typeof entry.snippet === "string" ? entry.snippet : typeof entry.description === "string" ? entry.description : "",
+        });
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * Deterministic grounded partial answer, built ONLY from the search
+ * evidence the run preserved — the last-resort closing when the
+ * forced synthesis call itself fails. It invents nothing: each line
+ * is a source the run actually fetched, quoted with its URL. Returns
+ * null when no usable evidence exists (the caller then keeps the
+ * honest cancellation).
+ */
+export function buildGroundedPartialAnswer(messages: LLMMessage[], toolId: string): string | null {
+  const evidence = extractGroundedEvidence(messages, toolId).slice(0, 5);
+  if (evidence.length === 0) return null;
+  const lines = evidence.map((e) => {
+    const snippet = e.snippet ? ` — ${e.snippet}` : "";
+    return e.url ? `- ${e.title}${snippet} (${e.url})` : `- ${e.title}${snippet}`;
+  });
+  return [
+    "I gathered the research for your question, but I could not finish composing the answer. Here is what the sources found:",
+    "",
+    ...lines,
+  ].join("\n");
+}
+
+/**
+ * Sources channel (Round 2 diagnosis, defect 2, 2026-12-03): the
+ * run's web sources in the shared {title, url} message shape, built
+ * from the SAME grounded evidence the recovery path uses — so the
+ * Sources list under an answer names exactly the results the run
+ * actually gathered. Merges web.search and web.fetch evidence,
+ * deduped by URL in gather order; the abstract entry (URL-less by
+ * construction) never enters the channel; titles are cleaned through
+ * cleanSearchText like every other search presentation point; the
+ * list caps at MAX_MESSAGE_SOURCES, matching the grounded partial.
+ */
+export function collectRunSources(messages: LLMMessage[]): MessageSource[] {
+  const seen = new Set<string>();
+  const sources: MessageSource[] = [];
+  for (const toolId of ["web.search", "web.fetch"]) {
+    for (const evidence of extractGroundedEvidence(messages, toolId)) {
+      if (!evidence.url || seen.has(evidence.url)) continue;
+      seen.add(evidence.url);
+      sources.push({
+        title: cleanSearchText(evidence.title) || evidence.url,
+        url: evidence.url,
+      });
+      if (sources.length >= MAX_MESSAGE_SOURCES) return sources;
+    }
+  }
+  return sources;
+}
+
+/**
+ * Evidence-answer recovery (2026-12-01): a run whose model looped an
+ * evidence-gathering tool past the nudge budget settles by ANSWERING,
+ * not by cancelling. One forced, tool-free completion through the
+ * run's own route chain (same cost policy — allowLittPaidProviders
+ * rides through untouched, so no paid route is silently activated),
+ * grounded in the run's own messages, which already carry the
+ * gathered tool results. When that call fails or returns nothing,
+ * the deterministic grounded partial answer stands instead. Returns
+ * null only when neither produces text.
+ */
+async function attemptEvidenceAnswer(opts: {
+  cfg: AgentLoopConfig;
+  llmMessages: LLMMessage[];
+  toolId: string;
+  model: string | undefined;
+  startTime: number;
+  localProgress: ProgressEmitter;
+}): Promise<string | null> {
+  const directive: LLMMessage = {
+    role: "user",
+    origin: "internal",
+    content:
+      "Answer the user's question now, using only the tool results already gathered above. " +
+      "Cite the sources (page titles and URLs) you rely on. Do not call any tools, and do not " +
+      "claim anything the results above do not support.",
+  };
+  try {
+    opts.localProgress.emit({
+      type: "status",
+      summary: "Answering from the research already gathered",
+    });
+    const response = await callLLMWithTools(opts.cfg.systemPrompt, [...opts.llmMessages, directive], [], {
+      model: opts.model,
+      temperature: 0.3,
+      maxTokens: 1024,
+      toolChoice: "none",
+      evalMetadata: opts.cfg.evalMetadata,
+      deadlineMs: opts.startTime + opts.cfg.maxRuntimeMs,
+      signal: opts.cfg.signal,
+      allowLittPaidProviders: opts.cfg.allowLittPaidProviders,
+    });
+    const text = response.text?.trim();
+    if (text) return text;
+  } catch {
+    // Fall through to the deterministic grounded answer.
+  }
+  return buildGroundedPartialAnswer(opts.llmMessages, opts.toolId);
+}
 
 /**
  * A deployment that already completed during this run.
@@ -6320,6 +7057,16 @@ export interface DeferredToolBatchState {
   /** Bounded read-loop nudges spent — shared with the resumed loop. */
   readLoopNudges?: number;
   /**
+   * Evidence-answer recovery (2026-12-01): set when a duplicate or
+   * over-budget evidence-gathering call was blocked inside the batch
+   * with usable results in context. The resume path copies it into
+   * its own flag and the finalize synthesizes the answer from the
+   * gathered evidence instead of settling cancelled.
+   */
+  evidenceAnswerForced?: boolean;
+  /** The evidence-gathering tool whose results the answer rests on. */
+  evidenceToolId?: string;
+  /**
    * Set when the gated-repeat breaker trips inside the deferred batch:
    * the same gated mutation was requested a third time without a
    * successful save. The resume path copies it into `failedHonestly`
@@ -6338,6 +7085,8 @@ export interface DeferredToolBatchState {
    * accumulates attempts across the boundary instead of restarting.
    */
   writeRecoveryAttempts?: Map<string, number>;
+  /** D-A fix: content hashes threaded alongside the counters above. */
+  writeRecoveryContentHashes?: Map<string, string>;
   /** Write-recovery bounce budget, threaded like the counters. */
   writeRecoveryBudget?: { count: number };
   /**
@@ -6629,6 +7378,7 @@ export async function executeDeferredToolCalls(
         toolCallLog: ctx.toolCallLog,
         localProgress: ctx.localProgress,
         writeRecoveryAttempts: (state.writeRecoveryAttempts ??= new Map<string, number>()),
+        writeRecoveryContentHashes: (state.writeRecoveryContentHashes ??= new Map<string, string>()),
         writeRecoveryBudget: (state.writeRecoveryBudget ??= { count: 0 }),
         packRepairAttempts: (state.packRepairAttempts ??= { count: 0 }),
         topicPackCtx: null,
@@ -6759,7 +7509,52 @@ export async function executeDeferredToolCalls(
     // inputsHash was computed above, before the permission check.
     // The same-tool streak breaker shares the site and budget,
     // exactly as in the main loop (see there).
-    const identicalRepeat = toolDef.readOnly && detectRepeatedCalls(ctx.toolCallRecords, toolCall.toolId, inputsHash, state.hasInterveningMutation);
+    // Total-call cap — same backstop as the main loop (see there):
+    // no call executes past TOTAL_TOOL_CALL_LIMIT, across the pause
+    // boundary too.
+    if (countExecutedToolCalls(ctx.toolCallRecords) >= TOTAL_TOOL_CALL_LIMIT) {
+      const evidenceTool = lastSuccessfulReadToolId(ctx.toolCallRecords);
+      if (!ctx.buildGuardActive && evidenceTool !== null) {
+        state.evidenceAnswerForced = true;
+        state.evidenceToolId = evidenceTool;
+        ctx.localProgress.emit({
+          type: "status",
+          summary: "Tool-call limit reached — answering from the work already gathered",
+        });
+        ctx.llmMessages.push(buildToolResultMessage(buildCallBudgetExhaustedResult(toolCall, totalCallLimitDescription())));
+        break;
+      }
+      ctx.llmMessages.push(buildToolResultMessage(buildCallBudgetExhaustedResult(toolCall, totalCallLimitDescription())));
+      continue;
+    }
+
+    // Research-round cap — same bound as the main loop (see there):
+    // evidence-gathering calls are capped per run regardless of
+    // query variation, across the pause boundary too.
+    if (
+      toolDef.readOnly &&
+      isEvidenceGatheringTool(toolCall.toolId) &&
+      !state.hasInterveningMutation &&
+      countEvidenceRounds(ctx.toolCallRecords) >= EVIDENCE_ROUND_LIMIT
+    ) {
+      if (hasGatheredEvidence(ctx.toolCallRecords, toolCall.toolId)) {
+        state.evidenceAnswerForced = true;
+        state.evidenceToolId = toolCall.toolId;
+        ctx.localProgress.emit({
+          type: "status",
+          summary: "Research limit reached — answering from the results already gathered",
+        });
+        ctx.llmMessages.push(buildToolResultMessage(buildEvidenceSufficientResult(toolCall, ctx.llmMessages)));
+        break;
+      }
+      ctx.llmMessages.push(buildToolResultMessage(buildCallBudgetExhaustedResult(toolCall, researchLimitDescription())));
+      continue;
+    }
+
+    const exactRepeat = toolDef.readOnly && !batchHasMutatingSibling(deferred, toolCall.toolCallId, ctx.availableTools) && detectRepeatedCalls(ctx.toolCallRecords, toolCall.toolId, inputsHash, state.hasInterveningMutation);
+    // Equivalence twin of the exact detector (see the main loop).
+    const equivalentRepeat = !exactRepeat && toolDef.readOnly && !batchHasMutatingSibling(deferred, toolCall.toolCallId, ctx.availableTools) && detectEquivalentRepeats(ctx.toolCallRecords, toolCall.toolId, hashEquivalentInputs(toolCall.inputs, toolCall.toolId), state.hasInterveningMutation);
+    const identicalRepeat = exactRepeat || equivalentRepeat;
     const sameToolStreak = identicalRepeat || toolDef.readOnly || ctx.buildGuardActive
       ? 0
       : countSameToolNonWritingStreak(ctx.toolCallRecords, toolCall.toolId);
@@ -6777,9 +7572,27 @@ export async function executeDeferredToolCalls(
         ));
         continue;
       }
+      // Evidence recovery — same contract as the main loop (see
+      // there): with proven results in context, an unguarded run
+      // answers from its evidence instead of cancelling.
+      if (
+        identicalRepeat &&
+        !ctx.buildGuardActive &&
+        isEvidenceGatheringTool(toolCall.toolId) &&
+        hasGatheredEvidence(ctx.toolCallRecords, toolCall.toolId)
+      ) {
+        state.evidenceAnswerForced = true;
+        state.evidenceToolId = toolCall.toolId;
+        ctx.localProgress.emit({
+          type: "status",
+          summary: `Duplicate ${toolCall.toolId} blocked — answering from the results already gathered`,
+        });
+        ctx.llmMessages.push(buildToolResultMessage(buildEvidenceSufficientResult(toolCall, ctx.llmMessages)));
+        break;
+      }
       state.cancelled = true;
       state.cancelReason = identicalRepeat
-        ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with same inputs and no intervening mutation`
+        ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with ${equivalentRepeat && !exactRepeat ? "equivalent" : "same"} inputs and no intervening mutation`
         : sameToolStreakCancelReason(toolCall.toolId, sameToolStreak);
       break;
     }
@@ -6841,7 +7654,7 @@ export async function executeDeferredToolCalls(
       state.cleanupPending = true;
     }
 
-    ctx.toolCallRecords.push({ toolId: toolCall.toolId, inputsHash, resultHash: hashResult(result.result), step: ctx.stepsUsed, success: mutationSucceeded(result), mutating: !toolDef.readOnly });
+    ctx.toolCallRecords.push({ toolId: toolCall.toolId, inputsHash, inputsEquivHash: hashEquivalentInputs(toolCall.inputs, toolCall.toolId), resultHash: hashResult(result.result), step: ctx.stepsUsed, success: mutationSucceeded(result), mutating: !toolDef.readOnly });
 
     if (!toolDef.readOnly) {
       if (mutationSucceeded(result)) state.hasInterveningMutation = true;
@@ -7046,6 +7859,7 @@ async function resumeAgentLoopV2Inner(
   // same counters and pending-rejection state. The deferred batch
   // threads these through its shared state.
   const patchRecoveryAttempts = new Map<string, number>();
+  const patchRecoveryContentHashes = new Map<string, string>();
   const packRepairAttempts = { count: 0 };
   // Write-recovery bounce budget for this segment (see
   // WRITE_RECOVERY_BOUNCE_BUDGET) — threaded through the env and the
@@ -7111,6 +7925,7 @@ async function resumeAgentLoopV2Inner(
         // (terminal.execute, preview dev-server tools).
         isStaticWorkspace: cfg.isStaticWorkspace,
       },
+      deploy: { userId: cfg.userId },
     },
   );
   const { offerable: resumeOfferableIds } = filterOfferableTools(resumeToolHealthMap);
@@ -7222,6 +8037,12 @@ async function resumeAgentLoopV2Inner(
   // calls (the silent mid-build stall) — see resolveZeroToolCalls.
   let continuationNudges = 0;
   let readLoopNudges = 0;
+  // Evidence-answer recovery (2026-12-01): same contract as the
+  // initial loop — set locally or copied back from the deferred
+  // batch state; the finalize synthesizes the answer from the
+  // gathered evidence instead of settling cancelled.
+  let evidenceAnswerForced = false;
+  let evidenceToolId: string | undefined;
   // ACC-01 F9: the requested-literal repair feedback fires at most
   // once per run; the tail check is the final word either way.
   let literalRepairFeedbackGiven = false;
@@ -7405,6 +8226,7 @@ async function resumeAgentLoopV2Inner(
       toolCallRecords.push({
         toolId: resume.toolId,
         inputsHash: approvedInputsHash,
+        inputsEquivHash: hashEquivalentInputs(resume.inputs, resume.toolId),
         resultHash: hashResult(result.result),
         step: stepsUsed,
         success: succeeded,
@@ -7499,6 +8321,7 @@ async function resumeAgentLoopV2Inner(
       chatImages,
       readLoopNudges,
       writeRecoveryAttempts: patchRecoveryAttempts,
+      writeRecoveryContentHashes: patchRecoveryContentHashes,
       writeRecoveryBudget,
       deniedWriteKeys,
       deniedEffectKeys,
@@ -7540,6 +8363,12 @@ async function resumeAgentLoopV2Inner(
     batchHasMutation = deferredState.batchHasMutation;
     completedDeployment = deferredState.completedDeployment;
     readLoopNudges = deferredState.readLoopNudges ?? readLoopNudges;
+    // Evidence recovery inside the deferred batch carries into this
+    // segment: skip the step loop and let finalize synthesize.
+    if (deferredState.evidenceAnswerForced) {
+      evidenceAnswerForced = true;
+      evidenceToolId = deferredState.evidenceToolId ?? evidenceToolId;
+    }
     // P0 F2: a files.write bounced inside the deferred batch leaves
     // its pending rejection for this segment's zero-tool-call branch.
     if (deferredState.pendingWriteRejection) {
@@ -7687,6 +8516,34 @@ async function resumeAgentLoopV2Inner(
     }
   }
 
+  // Resumed-build continuation nudge: an approved build resume can leave
+  // a small model re-gathering assets (image.stock / web.search) instead
+  // of returning to the page, so the zero-write guard stops the run
+  // mid-build (staging acceptance run 45930737200 iter 4 — four successful
+  // image.stock calls, zero file writes, guard fired at step 6). When the
+  // build capability guard is armed this resume IS a build, and while no
+  // deployment has completed the remaining work is files + deploy — state
+  // it once up front so the continuation drives there instead of
+  // wandering. The guard itself is unchanged.
+  if (
+    resume.decision === "approved" &&
+    cfg.buildCapabilityGuard != null &&
+    !completedDeployment &&
+    !cancelled &&
+    !failedHonestly &&
+    // pausedMessages carry loop-injected messages forward across
+    // approval cycles — don't stack a second copy on the next resume.
+    !llmMessages.some(
+      (m) => m.role === "user" && typeof m.content === "string" && m.content.includes("has not deployed yet"),
+    )
+  ) {
+    llmMessages.push({
+      role: "user",
+      content:
+        "The build is not finished — it has not deployed yet. Continue now: finish writing the project files, then run the deploy step. Do not end your turn having only fetched assets or searched.",
+    });
+  }
+
   // Route honesty: record the resumed run's first route plan too —
   // a resume is a fresh observability record for the continuation.
   const recordRoutePlan = makeRoutePlanRecorder(localProgress);
@@ -7703,8 +8560,14 @@ async function resumeAgentLoopV2Inner(
   // stall-guard approval-accounting contract).
   const resumeLoopLogStart = toolCallLog.length;
 
-  // Continue the loop
+  // Continue the loop (skipped entirely when the deferred batch
+  // already forced the evidence-answer settle).
   while (stepsUsed < cfg.maxSteps && !cancelled && !failedHonestly) {
+    // Evidence-answer settle (2026-12-01): a cap or the duplicate
+    // guard forced answer synthesis — stop stepping and let finalize
+    // produce it. Checked at the top of the body so the loop-exit
+    // condition above keeps its long-standing shape.
+    if (evidenceAnswerForced) break;
     if (cfg.buildCapabilityGuard && !shellMutationVerified) {
       shellMutationVerified = await shellWriteLanded(
         toolCallLog.slice(shellProbeAt), transport, baselineCheckpoint ?? checkpoint ?? null,
@@ -7755,6 +8618,11 @@ async function resumeAgentLoopV2Inner(
           // Same preventive BUILD guard as the main loop: a resumed BUILD
           // run starts on a proven file writer.
           requireReliableFileWriting: cfg.buildCapabilityGuard != null,
+          // Vision (parity with the main loop): the paused snapshot
+          // preserves the user message and its images, so a resumed
+          // run still needs a vision route while they are present.
+          requireVision:
+            llmMessages.some((m) => (m.images?.length ?? 0) > 0) || undefined,
           // P1: Server-derived paid-provider entitlement (never from client).
           allowLittPaidProviders: cfg.allowLittPaidProviders,
           allowTransientPlanRetry: true,
@@ -7855,9 +8723,16 @@ async function resumeAgentLoopV2Inner(
         type: "model_failed",
         model: "all-routes",
         category: "all_fallbacks_exhausted",
-        message: errMsg.slice(0, 200),
+        // Exclusion visibility (2026-12-01): the all-routes message
+        // ENDS with the exclusion list ("Excluded: provider(reason),
+        // …") — the old 200-char slice cut it mid-word
+        // ("cloudflare(credent…"), hiding exactly which provider was
+        // out and why in every client view. The bound is now sized
+        // to carry the full attempts + exclusions chain; the
+        // structured route_plan event carries it separately as well.
+        message: errMsg.slice(0, 2000),
       });
-      modelFailed = errMsg.slice(0, 200);
+      modelFailed = errMsg.slice(0, 2000);
       // P0 R4: a step that died on its routes still leaves its
       // transition record (same as the initial loop).
       if (stepRouteAttempts.length > 0) {
@@ -7895,6 +8770,10 @@ async function resumeAgentLoopV2Inner(
     // model (bounded) to emit the promised tool calls; when the nudges
     // are exhausted, fail honestly instead of claiming completion.
     if (llmResponse.toolCalls.length === 0) {
+      // Activity truth (2026-12-01): a tool-free reply IS the answer
+      // being produced — name the phase so the client's live label
+      // reads "Answering" instead of whatever the last tool left up.
+      localProgress.emit({ type: "phase", phase: "answering", step: stepsUsed });
       if (
         await maybeInspectBeforeFinal(
           qualitySession,
@@ -8248,6 +9127,7 @@ async function resumeAgentLoopV2Inner(
             toolCallLog,
             localProgress,
             writeRecoveryAttempts: patchRecoveryAttempts,
+            writeRecoveryContentHashes: patchRecoveryContentHashes,
             writeRecoveryBudget,
             packRepairAttempts,
             topicPackCtx,
@@ -8412,8 +9292,52 @@ async function resumeAgentLoopV2Inner(
       // loop; nudges spent in the deferred batch carry over here.
       // The same-tool streak breaker shares the site and budget,
       // exactly as in the initial loop (see there).
+      // Total-call cap — same backstop as the initial loop (see
+      // there): no call executes past TOTAL_TOOL_CALL_LIMIT.
+      if (countExecutedToolCalls(toolCallRecords) >= TOTAL_TOOL_CALL_LIMIT) {
+        const evidenceTool = lastSuccessfulReadToolId(toolCallRecords);
+        if (!cfg.buildCapabilityGuard && evidenceTool !== null) {
+          evidenceAnswerForced = true;
+          evidenceToolId = evidenceTool;
+          localProgress.emit({
+            type: "status",
+            summary: "Tool-call limit reached — answering from the work already gathered",
+          });
+          llmMessages.push(buildToolResultMessage(buildCallBudgetExhaustedResult(toolCall, totalCallLimitDescription())));
+          break;
+        }
+        llmMessages.push(buildToolResultMessage(buildCallBudgetExhaustedResult(toolCall, totalCallLimitDescription())));
+        continue;
+      }
+
+      // Research-round cap — same bound as the initial loop (see
+      // there): evidence-gathering calls are capped per run
+      // regardless of query variation.
+      if (
+        toolDef.readOnly &&
+        isEvidenceGatheringTool(toolCall.toolId) &&
+        !hasInterveningMutation &&
+        countEvidenceRounds(toolCallRecords) >= EVIDENCE_ROUND_LIMIT
+      ) {
+        if (hasGatheredEvidence(toolCallRecords, toolCall.toolId)) {
+          evidenceAnswerForced = true;
+          evidenceToolId = toolCall.toolId;
+          localProgress.emit({
+            type: "status",
+            summary: "Research limit reached — answering from the results already gathered",
+          });
+          llmMessages.push(buildToolResultMessage(buildEvidenceSufficientResult(toolCall, llmMessages)));
+          break;
+        }
+        llmMessages.push(buildToolResultMessage(buildCallBudgetExhaustedResult(toolCall, researchLimitDescription())));
+        continue;
+      }
+
       const inputsHash = hashInputs(toolCall.inputs);
-      const identicalRepeat = toolDef.readOnly && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation);
+      const exactRepeat = toolDef.readOnly && !batchHasMutatingSibling(llmResponse.toolCalls, toolCall.toolCallId, resumeOfferableTools) && detectRepeatedCalls(toolCallRecords, toolCall.toolId, inputsHash, hasInterveningMutation);
+      // Equivalence twin of the exact detector (see the initial loop).
+      const equivalentRepeat = !exactRepeat && toolDef.readOnly && !batchHasMutatingSibling(llmResponse.toolCalls, toolCall.toolCallId, resumeOfferableTools) && detectEquivalentRepeats(toolCallRecords, toolCall.toolId, hashEquivalentInputs(toolCall.inputs, toolCall.toolId), hasInterveningMutation);
+      const identicalRepeat = exactRepeat || equivalentRepeat;
       const sameToolStreak = identicalRepeat || toolDef.readOnly || cfg.buildCapabilityGuard
         ? 0
         : countSameToolNonWritingStreak(toolCallRecords, toolCall.toolId);
@@ -8431,9 +9355,27 @@ async function resumeAgentLoopV2Inner(
           ));
           continue;
         }
+        // Evidence recovery — same contract as the initial loop (see
+        // there): with proven results in context, an unguarded run
+        // answers from its evidence instead of cancelling.
+        if (
+          identicalRepeat &&
+          !cfg.buildCapabilityGuard &&
+          isEvidenceGatheringTool(toolCall.toolId) &&
+          hasGatheredEvidence(toolCallRecords, toolCall.toolId)
+        ) {
+          evidenceAnswerForced = true;
+          evidenceToolId = toolCall.toolId;
+          localProgress.emit({
+            type: "status",
+            summary: `Duplicate ${toolCall.toolId} blocked — answering from the results already gathered`,
+          });
+          llmMessages.push(buildToolResultMessage(buildEvidenceSufficientResult(toolCall, llmMessages)));
+          break;
+        }
         cancelled = true;
         cancelReason = identicalRepeat
-          ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with same inputs and no intervening mutation`
+          ? `Repeated tool call detected: ${toolCall.toolId} called 3+ times with ${equivalentRepeat && !exactRepeat ? "equivalent" : "same"} inputs and no intervening mutation`
           : sameToolStreakCancelReason(toolCall.toolId, sameToolStreak);
         break;
       }
@@ -8481,7 +9423,7 @@ async function resumeAgentLoopV2Inner(
       if (!toolDef.readOnly && cfg.signal?.aborted && !result.success && isExecutionCutoffError(result.error)) {
         cleanupPending = true;
       }
-      toolCallRecords.push({ toolId: toolCall.toolId, inputsHash, resultHash: hashResult(result.result), step: stepsUsed, success: mutationSucceeded(result), mutating: !toolDef.readOnly });
+      toolCallRecords.push({ toolId: toolCall.toolId, inputsHash, inputsEquivHash: hashEquivalentInputs(toolCall.inputs, toolCall.toolId), resultHash: hashResult(result.result), step: stepsUsed, success: mutationSucceeded(result), mutating: !toolDef.readOnly });
 
       if (!toolDef.readOnly) {
         if (mutationSucceeded(result)) hasInterveningMutation = true;
@@ -8543,6 +9485,9 @@ async function resumeAgentLoopV2Inner(
     }
 
     if (cancelled) break;
+    // Evidence recovery exits the step loop too — finalize owes the
+    // user a synthesized answer from the gathered evidence.
+    if (evidenceAnswerForced) break;
     // The gated-repeat breaker (§6.1) already settled the run failed —
     // exit before the build-capability guard below can overwrite the
     // loop error with a less specific one.
@@ -8988,6 +9933,22 @@ async function resumeAgentLoopV2Inner(
     });
   }
 
+  // Evidence-answer recovery (2026-12-01): same contract as the
+  // initial loop — a resumed run that exited through the duplicate /
+  // research-cap path synthesizes its answer from the gathered
+  // evidence instead of settling cancelled.
+  if (evidenceAnswerForced && !finalText && !cancelled) {
+    const evidenceAnswer = await attemptEvidenceAnswer({
+      cfg,
+      llmMessages,
+      toolId: evidenceToolId ?? "web.search",
+      model: lastServedModel ?? cfg.model,
+      startTime,
+      localProgress,
+    });
+    if (evidenceAnswer) finalText = evidenceAnswer;
+  }
+
   if (stepsUsed >= cfg.maxSteps && !cancelled && !finalText) {
     cancelled = true;
     cancelReason = `Max steps reached (${cfg.maxSteps})`;
@@ -9136,11 +10097,10 @@ async function resumeAgentLoopV2Inner(
   const unverifiedBuild = cfg.buildCapabilityGuard && !cancelled && !failedHonestly && !modelFailureExplainsNoBuild
     ? unverifiedBuildMessage(workspaceChange)
     : undefined;
-  // P0 F1: identical stand-down to the initial loop — a verifiably
-  // landed write plus only bounced read-only failures is not an
-  // unverified build (see onlyBouncedReadOnlyFailures).
+  // ACC-06 resume parity: use the same explicit per-write read-back
+  // evidence after approval resume.
   const buildVerificationFailure =
-    unverifiedBuild && hasLandedBuildWrite(toolCallLog) && onlyBouncedReadOnlyFailures(toolCallLog)
+    unverifiedBuild && hasOnlyReadBackVerifiedBuildWrites(toolCallLog)
       ? undefined
       : unverifiedBuild;
   if (buildVerificationFailure) failedHonestly = buildVerificationFailure;
@@ -9233,6 +10193,7 @@ async function resumeAgentLoopV2Inner(
     localProgress,
   );
 
+  const runSources = collectRunSources(llmMessages);
   return {
     finalText: finalTextWithCleanupNote,
     stepsUsed,
@@ -9269,6 +10230,7 @@ async function resumeAgentLoopV2Inner(
         }
       : undefined,
     qualityLoopState: qualitySession ? snapshotQualityLoopSession(qualitySession) : undefined,
+    sources: runSources.length > 0 ? runSources : undefined,
     finalMessages: [...llmMessages],
     // Observability (Part J): the resumed segment's run record.
     runObservability: finishRunObservability(resumeRunObs, settlement.outcome),

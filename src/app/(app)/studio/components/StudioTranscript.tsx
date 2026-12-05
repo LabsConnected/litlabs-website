@@ -173,21 +173,34 @@ function executionDetailsFor(message: ChatMessage): ExecutionDetailRecord[] {
 
 /* ── Live run progress shown inline in the streaming assistant bubble ── */
 
-/** Concise headline labels for the chat surface — no low-level noise. */
-function phaseHeadline(phase: ExecutionPhase): string {
+/**
+ * Concise headline labels for the chat surface — no low-level noise.
+ *
+ * Activity truth (2026-12-01): the headline names the activity the
+ * runtime is actually in (see activityPhaseForTool / mapPhase in the
+ * execution store). "Building" appears ONLY for the editing phase —
+ * real construction or modification. A question turn reads Thinking
+ * → Searching → Reading sources → Answering, never Building.
+ */
+export function phaseHeadline(phase: ExecutionPhase): string {
   switch (phase) {
-    case "planning": return "Understanding request";
-    case "researching": return "Researching";
+    case "planning": return "Thinking";
+    case "researching": return "Searching";
+    case "reading": return "Reading sources";
+    case "answering": return "Answering";
     case "inspecting": return "Looking at the project";
     case "creating": return "Creating";
     case "editing": return "Building";
     case "browsing": return "Browsing";
     case "running": return "Running commands";
-    case "testing": return "Checking the build";
+    case "testing": return "Testing";
     case "verifying": return "Verifying";
-    case "deploying": return "Deploying";
+    case "deploying": return "Publishing";
     case "awaiting_approval": return "Waiting for your approval";
     case "awaiting_input": return "Waiting for your answer";
+    case "done": return "Completed";
+    case "failed": return "Failed";
+    case "cancelled": return "Cancelled";
     default: return "Working";
   }
 }
@@ -208,9 +221,10 @@ function eventDotColor(event: ExecutionEvent): string {
  * StreamingProgress — the concise, live progress block at the top of the
  * streaming assistant bubble. Reads the existing execution store (the same
  * state that feeds the LiTT Live tab), so no new plumbing was needed.
- * Shows a headline ("Understanding request" → "Building" →
- * "Starting preview" → "Preview ready") plus the last few meaningful
- * steps, never low-level file reads or model-routing chatter.
+ * Shows a headline ("Thinking" → "Searching" → "Answering", or
+ * "Building" → "Starting preview" → "Preview ready" for build turns)
+ * plus the last few meaningful steps, never low-level file reads or
+ * model-routing chatter.
  */
 function StreamingProgress() {
   const phase = useExecutionStore((s) => s.phase);
@@ -511,41 +525,6 @@ function MessageHoverActions({
   );
 }
 
-function ReasoningBlock({ reasoning, color, streaming }: { reasoning: string; color: string; streaming: boolean }) {
-  const [open, setOpen] = useState(streaming);
-  return (
-    <div className="mb-1 w-full">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1.5 text-[9px] font-bold uppercase tracking-[.14em] transition hover:opacity-80"
-        style={{ color: `${color}cc` }}
-        aria-expanded={Boolean(open)}
-      >
-        <span
-          className="inline-block h-0 w-0 border-y-[3px] border-l-[5px] border-y-transparent transition-transform"
-          style={{ borderLeftColor: color, transform: open ? "rotate(90deg)" : "none" }}
-        />
-        {streaming ? "Thinking…" : "Thought process"}
-      </button>
-      {open && (
-        <div
-          className="mt-1 max-h-60 overflow-y-auto rounded-xl border px-3 py-2 text-[11px] leading-5 italic"
-          style={{
-            borderColor: `${color}1f`,
-            background: `${color}08`,
-            color: "var(--text-muted)",
-            overflowWrap: "anywhere",
-            wordBreak: "break-word",
-          }}
-        >
-          {reasoning}
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** Small "Copied" confirmation that fades after 2 seconds. */
 function CopiedBadge({ show }: { show: boolean }) {
   if (!show) return null;
@@ -816,6 +795,24 @@ export default function StudioTranscript({
     ? completion.changes.added + completion.changes.modified + completion.changes.deleted + completion.changes.renamed
     : 0;
 
+  // Conversational lifecycle repair (2026-11-29), defense in depth: the
+  // completion card presents landed work only. Even if a caller sets a
+  // completion with no landed changes, no preview update, and no repair,
+  // the card must not render — a "Done · No files changed" card on a
+  // plain chat turn is the approval-fatigue defect this repair removes.
+  // Execution state is the authority, here as at the composer.
+  const completionIsChangeBearing = Boolean(
+    completion && (completedMutationCount > 0 || completion.previewUpdated || completion.repaired),
+  );
+  // Continue is a recovery action: it belongs to runs whose real terminal
+  // state is failed, paused at an approval gate, or still in flight —
+  // never to a cleanly completed turn.
+  const lastAssistantStatus = [...messages].reverse().find((m) => m.role === "assistant")?.status;
+  const runNeedsContinue =
+    lastAssistantStatus === "failed" ||
+    lastAssistantStatus === "awaiting_approval" ||
+    lastAssistantStatus === "streaming";
+
   return (
     <div
       ref={scrollRef}
@@ -915,13 +912,6 @@ export default function StudioTranscript({
                     </button>
                     {!ptyUsable && <span className="text-[8px]" style={{ color: "#e3b341" }}>Terminal not connected</span>}
                   </div>
-                )}
-                {!isUser && message.reasoning && message.reasoning.trim() && (
-                  <ReasoningBlock
-                    reasoning={message.reasoning}
-                    color={agentColor}
-                    streaming={busy && index === messages.length - 1}
-                  />
                 )}
                 <div
                   className={`relative min-w-0 max-w-full rounded-2xl border px-4 py-3 text-[13px] leading-6 ${isCollapsible && !longExpanded ? "max-lg:max-h-80 max-lg:overflow-hidden" : ""}`}
@@ -1074,6 +1064,39 @@ export default function StudioTranscript({
                   />
                 )}
                 {/*
+                  Sources channel (Round 2 diagnosis, defect 2): the web
+                  sources behind a searched answer, as a compact linked
+                  list under the answer. Server-populated on every lane
+                  that searched and persisted on the message, so the
+                  list is identical live and after a reload. Rendered
+                  only for a settled assistant answer — never mid-stream
+                  and never for user messages.
+                */}
+                {!isUser && !isStreaming && hasContent && message.sources && message.sources.length > 0 && (
+                  <div className="mt-2 px-1" data-testid="message-sources">
+                    <div
+                      className="text-[10px] font-bold uppercase tracking-wider"
+                      style={{ color: "var(--litt-primary)" }}
+                    >
+                      Sources
+                    </div>
+                    <ul className="mt-1 space-y-0.5">
+                      {message.sources.map((source) => (
+                        <li key={source.url} className="text-[12px] leading-snug">
+                          <a
+                            href={source.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline decoration-dotted underline-offset-2 transition hover:opacity-80"
+                          >
+                            {source.title}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {/*
                   Execution lane — visually distinct from the conversation
                   bubble above. The verdict line is derived ONLY from execution
                   evidence (see deriveWorkLog); the raw low-level events sit
@@ -1158,7 +1181,7 @@ export default function StudioTranscript({
             </div>
           </div>
         )}
-        {completion && !busy && (
+        {completion && completionIsChangeBearing && !busy && (
           <div
             className="mx-auto w-full max-w-[88%] rounded-xl border px-3 py-2.5"
             style={{ borderColor: "rgba(114,242,56,0.22)", backgroundColor: "rgba(114,242,56,0.05)" }}
@@ -1205,7 +1228,9 @@ export default function StudioTranscript({
                   Open Preview
                 </button>
               )}
-              <button type="button" onClick={onContinueCompletion} className="rounded-md px-2 py-1 text-[10px] font-bold" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}>Continue</button>
+              {runNeedsContinue && (
+                <button type="button" onClick={onContinueCompletion} className="rounded-md px-2 py-1 text-[10px] font-bold" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}>Continue</button>
+              )}
             </div>
           </div>
         )}

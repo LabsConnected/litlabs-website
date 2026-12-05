@@ -11,7 +11,12 @@
  *   sourceType "stock"     → source "imported"
  *   sourceType "project"   → source "imported"
  *
- *   storedUrl    → url
+ *   storedUrl    → url, resolved at read time via display-url.ts:
+ *                  site-relative workspace paths are rewritten to the
+ *                  authenticated raw-file route (the stored path itself
+ *                  is preserved in metadata.storedUrl when rewritten),
+ *                  and dead-by-default r2.dev bases are swapped for the
+ *                  configured R2_PUBLIC_URL base
  *   originalUrl  → metadata.originalUrl
  *   provider     → provider
  *   prompt       → prompt
@@ -30,6 +35,7 @@ import "server-only";
 import type { ProjectAsset, VisualSourceType } from "@/lib/visual-builds/types";
 import type { AssetKind, AssetSource, StudioAsset } from "../types";
 import { buildCanonicalId } from "../ids";
+import { resolveProjectAssetDisplayUrl } from "../display-url";
 
 /** Map visual-builds sourceType → Asset Lake source. */
 export function mapSource(sourceType: VisualSourceType): AssetSource {
@@ -95,13 +101,21 @@ export function projectAssetToStudioAsset(asset: ProjectAsset): StudioAsset | nu
   if (asset.query) metadata.query = asset.query;
   if (asset.rejectionReason) metadata.rejectionReason = asset.rejectionReason;
 
+  // Read-time display URL resolution (Defect B): the storedUrl is the
+  // path the built SITE references — it is not loadable from the Studio
+  // origin for workspace-stored files, and r2.dev bases are dead unless
+  // a public domain is configured. Resolve it into a servable URL and
+  // keep the original stored path in metadata for site-HTML use.
+  const displayUrl = resolveProjectAssetDisplayUrl(asset.projectId, asset.storedUrl);
+  if (displayUrl !== asset.storedUrl) metadata.storedUrl = asset.storedUrl;
+
   const studioAsset: StudioAsset = {
     id: buildCanonicalId("project_asset", asset.id),
     projectId: asset.projectId,
     kind,
     source: mapSource(asset.sourceType),
     name: deriveName(asset),
-    url: asset.storedUrl,
+    url: displayUrl,
     mimeType: asset.contentType,
     provider: asset.provider || undefined,
     prompt: asset.prompt || undefined,
@@ -114,6 +128,14 @@ export function projectAssetToStudioAsset(asset: ProjectAsset): StudioAsset | nu
   // Only include dimensions when actually present.
   if (asset.width != null) studioAsset.width = asset.width;
   if (asset.height != null) studioAsset.height = asset.height;
+
+  // Workspace-served assets: the raw-file route is the only servable
+  // URL, so it is also the grid thumbnail source (the Next.js image
+  // optimizer cannot fetch an authenticated API route — thumbnail.ts
+  // passes these URLs through unchanged).
+  if (displayUrl.startsWith("/api/studio-projects/")) {
+    studioAsset.thumbnailUrl = displayUrl;
+  }
 
   return studioAsset;
 }

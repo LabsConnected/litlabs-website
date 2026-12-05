@@ -505,16 +505,17 @@ describe("CommandStudioHeader — failed run must not sit under a green Ready pi
   });
 });
 
-describe("CommandStudioHeader — Board demotion (Larry, 2026-11-22)", () => {
+describe("CommandStudioHeader — layout switch restored (Larry, 2026-11-26; reaffirmed 2026-12-01)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockProviderHealth = {};
   });
 
-  // The header carries NO layout switch: Regular is the default and
-  // the Board is opt-in only, enabled from Settings as "Enable
-  // advanced workspace" — never an equal segmented control here.
-  it("renders no layout switch in the header", () => {
+  // The header carries the workspace layout switch: Regular is the
+  // default and Board is opt-in, and the choice is discoverable in
+  // the workspace itself — not only in Settings. This supersedes the
+  // 2026-11-22 Board demotion presentation.
+  it("renders the layout switch in the header", () => {
     render(
       <CommandStudioHeader
         onPreviewAction={vi.fn()}
@@ -523,8 +524,8 @@ describe("CommandStudioHeader — Board demotion (Larry, 2026-11-22)", () => {
         capabilities={mockCapabilities}
       />,
     );
-    expect(screen.queryByTestId("studio-layout-switch")).toBeNull();
-    expect(screen.queryByTestId("studio-layout-mode-board")).toBeNull();
-    expect(screen.queryByTestId("studio-layout-mode-classic")).toBeNull();
+    expect(screen.getByTestId("studio-layout-switch")).toBeTruthy();
+    expect(screen.getByTestId("studio-layout-mode-board")).toBeTruthy();
+    expect(screen.getByTestId("studio-layout-mode-classic")).toBeTruthy();
   });
 });

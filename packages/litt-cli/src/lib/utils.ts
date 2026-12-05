@@ -6,6 +6,7 @@ import { execFileSync, spawnSync, type SpawnSyncOptionsWithStringEncoding } from
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve, dirname, basename } from "node:path";
 import { getCliPackageDir as getCliPackageDirFromMeta } from "./build-metadata.js";
+import { detectFramework, detectPackageManager } from "@litt/agent-core";
 
 // ANSI colors (no dependency needed — use raw codes)
 export const c = {
@@ -129,6 +130,7 @@ export interface ProjectInfo {
   packageJson: Record<string, unknown> | null;
   hasGit: boolean;
   gitBranch: string | null;
+  gitSha: string | null;
   gitStatus: string | null;
   gitRemote: string | null;
   hasTsConfig: boolean;
@@ -252,7 +254,32 @@ export function isLiTTInstallDir(dir: string): boolean {
   return false;
 }
 
+// detectProject shells out to git (and pnpm/yarn probes) — on Windows each
+// spawn costs ~50-80ms and a single `litt ask` calls it several times within
+// milliseconds (index.ts dispatch + ask.ts). Memoize briefly so repeat calls
+// in the same process reuse the result; the TTL keeps long-lived sessions
+// (cockpit) honest about repo changes.
+const DETECT_PROJECT_TTL_MS = 1000;
+const detectProjectCache = new Map<string, { at: number; info: ProjectInfo }>();
+
 export function detectProject(dir = process.cwd()): ProjectInfo {
+  const key = resolve(dir);
+  const hit = detectProjectCache.get(key);
+  if (hit && Date.now() - hit.at < DETECT_PROJECT_TTL_MS) return { ...hit.info };
+  const info = detectProjectUncached(dir);
+  detectProjectCache.set(key, { at: Date.now(), info });
+  if (detectProjectCache.size > 32) detectProjectCache.clear();
+  return { ...info };
+}
+
+/** Drop the memoized entry for `dir` (and its resolved form). Call after
+ *  mutating project markers (package.json, .git) so the next detectProject
+ *  sees the new state instead of a sub-second stale negative. */
+export function invalidateDetectProject(dir: string): void {
+  detectProjectCache.delete(resolve(dir));
+}
+
+function detectProjectUncached(dir = process.cwd()): ProjectInfo {
   // Walk upward to find the project root.
   // Resolution order:
   //   1. Walk up looking for .git or pnpm-workspace.yaml (true project root)
@@ -320,38 +347,35 @@ export function detectProject(dir = process.cwd()): ProjectInfo {
     : null;
   const gitStatus = hasGit ? tryExecFileSync("git", ["status", "--short"], rootDir) : null;
   const gitRemote = hasGit ? tryExecFileSync("git", ["remote", "get-url", "origin"], rootDir) : null;
+  const gitSha = hasGit ? tryExecFileSync("git", ["rev-parse", "HEAD"], rootDir) : null;
 
   const hasTsConfig = existsSync(join(rootDir, "tsconfig.json"));
 
-  // Detect framework
-  let framework: string | null = null;
-  if (packageJson) {
-    const deps = { ...(packageJson.dependencies as Record<string, string> ?? {}), ...(packageJson.devDependencies as Record<string, string> ?? {}) };
-    if (deps["next"]) framework = "Next.js";
-    else if (deps["react-scripts"]) framework = "Create React App";
-    else if (deps["vite"] && deps["react"]) framework = "Vite + React";
-    else if (deps["vite"]) framework = "Vite";
-    else if (deps["astro"]) framework = "Astro";
-    else if (deps["@remix-run/dev"]) framework = "Remix";
-    else if (deps["svelte"]) framework = "Svelte";
-    else if (deps["vue"]) framework = "Vue";
-  }
+  // Detect framework — the ONE shared rule table in @litt/agent-core
+  // (same table project.profile uses), so the cockpit header and the
+  // read lane can never disagree about what this project is.
+  const framework = packageJson
+    ? detectFramework(
+        Object.keys({
+          ...(packageJson.dependencies as Record<string, string> ?? {}),
+          ...(packageJson.devDependencies as Record<string, string> ?? {}),
+        }),
+      )
+    : null;
 
-  // Detect package manager — filesystem checks first (no subprocess),
-  // then try execFileSync (no shell overhead) as fallback.
-  let packageManager: string | null = null;
-  if (existsSync(join(rootDir, "pnpm-lock.yaml"))) packageManager = "pnpm";
-  else if (existsSync(join(rootDir, "yarn.lock"))) packageManager = "yarn";
-  else if (existsSync(join(rootDir, "package-lock.json"))) packageManager = "npm";
-  else if (tryExecFileSync("pnpm", ["--version"])) packageManager = "pnpm";
-  else if (tryExecFileSync("yarn", ["--version"])) packageManager = "yarn";
-  else packageManager = "npm";
+  // Detect package manager — shared lockfile detection first (no
+  // subprocess), then try execFileSync (no shell overhead) as fallback.
+  let packageManager: string | null = detectPackageManager(rootDir);
+  if (!packageManager && tryExecFileSync("pnpm", ["--version"])) packageManager = "pnpm";
+  else if (!packageManager && tryExecFileSync("yarn", ["--version"])) packageManager = "yarn";
+  else if (!packageManager) packageManager = "npm";
 
   return {
     hasPackageJson,
     packageJson,
     hasGit,
     gitBranch,
+    gitSha,
     gitStatus,
     gitRemote,
     hasTsConfig,

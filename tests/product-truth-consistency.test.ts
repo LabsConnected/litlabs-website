@@ -130,8 +130,8 @@ describe("Product-truth consistency", () => {
       expect(LITTBITS_TERMINOLOGY.bannedTerms).toContain("coin pack");
     });
 
-    it("plural is 'AI credits'", () => {
-      expect(LITTBITS_TERMINOLOGY.plural).toBe("AI credits");
+    it("plural is 'LiTTBits'", () => {
+      expect(LITTBITS_TERMINOLOGY.plural).toBe("LiTTBits");
     });
   });
 

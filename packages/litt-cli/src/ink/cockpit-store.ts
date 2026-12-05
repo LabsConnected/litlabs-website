@@ -23,6 +23,9 @@ import {
   type ModelPrefs,
 } from "../lib/provider-registry.js";
 import { reconcileActivity } from "./activity-reconciler.js";
+import { resolveModelDefault, type ModelDefaultSource } from "../lib/model-default.js";
+import { pullAccountModelDefault } from "../lib/account-model-sync.js";
+import { getAuthSession } from "../lib/auth/auth-session.js";
 
 export type CockpitPanel = "runtime" | "terminal" | "memory" | "agent" | "model" | "gateway" | "credentials";
 
@@ -172,6 +175,21 @@ export interface MissionState {
 }
 
 /**
+ * Terminal failure record — the persisted "what failed last" truth for
+ * the `v View` failure overlay. holoState returns to IDLE after the
+ * display delay, and chat-lane failures never create a MissionState at
+ * all, so neither the footer nor the overlay can rely on those alone.
+ * This record survives the idle transition and is cleared when the next
+ * turn begins (beginTurn) or the session view is reset (clearMission).
+ */
+export interface TerminalFailure {
+  /** The terminal holo state that produced this record. */
+  state: "FAILED" | "CANCELLED" | "TIMEOUT";
+  /** Epoch ms when the terminal state was recorded. */
+  failedAt: number;
+}
+
+/**
  * Canonical mission projection — a lightweight projection of
  * RuntimeStore.mission that the UI renders directly. This is NOT
  * a competing authority — it's a render cache of canonical truth.
@@ -247,10 +265,18 @@ export interface CockpitUIState {
    *  the session — changing requires a restart. */
   localOnly: boolean;
   currentRunId: string | null;
+  selectedModel: string | null;
+  routingMode: RoutingMode;
+  modelDefaultSource: ModelDefaultSource;
+  activeModel: string | null;
+  activeProvider: string | null;
   /** Mission tracking — null when no mission is active */
   missionState: MissionState | null;
   /** Last completed mission (retained for display) */
   lastCompletedMission: MissionState | null;
+  /** Last terminal failure (chat, tool, mission, timeout, cancel) —
+   *  persists after holoState returns to IDLE so `v View` stays truthful. */
+  lastFailure: TerminalFailure | null;
   /** Canonical mission projection from RuntimeStore.mission.
    *  This is a render cache — RuntimeStore.mission is the authority. */
   canonicalMission: CanonicalMissionProjection | null;
@@ -293,6 +319,10 @@ export interface CockpitUIState {
   /** Page size (messages per PgUp/PgDn) — set by the shell from the
    *  live-mode visible count. */
   transcriptPage: number;
+  /** Index of the top visible message in LIVE mode — reported by the
+   *  shell so mouse-wheel scrolls reveal older content one notch at a
+   *  time instead of jumping a full page. */
+  transcriptLiveStart: number;
   /** Focus epoch — bumped EXACTLY ONCE per composer-restoration
    *  transition (overlay close, run settle, explicit return-to-live).
    *  The composer restarts its steady caret on change. Never bumped by
@@ -357,9 +387,22 @@ export function useCockpitStore() {
   // via React's eager-state path, and its stale result overwrote
   // COMPLETE). Event handlers must read this ref, never store.state.
   const holoStateRef = useRef<HoloState>("IDLE");
+  // Persisted terminal-failure record — see TerminalFailure. Written
+  // synchronously inside setHoloState so EVERY terminal failure path
+  // (chat lane, mission lane, tool lane, verify, watchdog-adjacent
+  // failures) is captured without per-call-site plumbing.
+  const [lastFailure, setLastFailure] = useState<TerminalFailure | null>(null);
   const setHoloState = useCallback((v: HoloState | ((prev: HoloState) => HoloState)) => {
     const next = typeof v === "function" ? v(holoStateRef.current) : v;
     holoStateRef.current = next;
+    if (next === "FAILED" || next === "CANCELLED" || next === "TIMEOUT") {
+      setLastFailure({ state: next, failedAt: Date.now() });
+    } else if (next === "COMPLETE") {
+      // A proven success supersedes any earlier failure record — lanes
+      // that bypass beginTurn (machine/verify) must not inherit a stale
+      // `v View` target.
+      setLastFailure(null);
+    }
     setHoloStateRaw(next);
   }, []);
   const [commandHistory, setCommandHistory] = useState<string[]>([]);
@@ -395,9 +438,41 @@ export function useCockpitStore() {
   }, []);
   // Model prefs — loaded once from ~/.litt/model-prefs.json so the chosen
   // model + routing mode survive closing and reopening litt.
-  const [modelPrefs] = useState(() => loadModelPrefs(getDefaultPrefsPath()));
-  const [selectedModel, setSelectedModel] = useState<string | null>(modelPrefs.selectedModel);
-  const [routingMode, setRoutingMode] = useState<RoutingMode>(modelPrefs.routingMode);
+  const [resolvedDefault] = useState(() => resolveModelDefault());
+  const [selectedModel, setSelectedModel] = useState<string | null>(resolvedDefault.selectedModel);
+  const [routingMode, setRoutingMode] = useState<RoutingMode>(resolvedDefault.routingMode);
+  const [modelDefaultSource, setModelDefaultSource] = useState<ModelDefaultSource>(resolvedDefault.source);
+  // True once the user has explicitly chosen a model/routing mode THIS
+  // session (via /model or similar) — distinct from modelDefaultSource,
+  // which the initial boot-time value also sets to "prefs"/"account".
+  // The post-auth account hydration effect below checks this so a quick
+  // explicit choice made before auth resolves is never clobbered by a
+  // slower account pull landing afterward.
+  const explicitModelSelectionRef = useRef(false);
+  // Post-auth account hydration: resolveModelDefault() at mount (above)
+  // runs synchronously, before sign-in state is known, so it can never
+  // see an account-synced default on first render. Once signed in, pull
+  // the account's synced choice into the local cache and re-resolve —
+  // skipped entirely if the user already made an explicit choice, and
+  // never overriding a one-run LITT_MODEL/OPENROUTER_MODEL override
+  // (resolveModelDefault always keeps returning "environment" for that).
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      if (explicitModelSelectionRef.current) return;
+      const authState = await getAuthSession().getAuthState();
+      if (cancelled || explicitModelSelectionRef.current || !authState.signedIn) return;
+      const pulled = await pullAccountModelDefault();
+      if (cancelled || explicitModelSelectionRef.current || !pulled.ok) return;
+      const refreshed = resolveModelDefault();
+      if (refreshed.source === "environment") return;
+      if (cancelled || explicitModelSelectionRef.current) return;
+      setSelectedModel(refreshed.selectedModel);
+      setRoutingMode(refreshed.routingMode);
+      setModelDefaultSource(refreshed.source);
+    })();
+    return () => { cancelled = true; };
+  }, []);
   const [activeModel, setActiveModel] = useState<string | null>(null);
   // The provider that ACTUALLY served the most recent request (source
   // truth). Set optimistically from routed.servedBy before streaming,
@@ -447,6 +522,7 @@ export function useCockpitStore() {
   const focusTrackerRef = useRef<FocusEpochTracker>(focusTracker);
   const [focusEpoch, setFocusEpoch] = useState<number>(() => focusTracker.epoch);
   const [transcriptPage, setTranscriptPage] = useState(5);
+  const [transcriptLiveStart, setTranscriptLiveStart] = useState(0);
   // The transcript is owned by a pure ChatTranscriptStore (testable in
   // node env without a React renderer). The hook mirrors its snapshot
   // into React state so renders stay reactive. useState with a lazy
@@ -571,14 +647,18 @@ export function useCockpitStore() {
   }, []);
 
   const updateSelectedModel = useCallback((modelId: string | null) => {
+    explicitModelSelectionRef.current = true;
     setSelectedModel(modelId);
+    setModelDefaultSource("prefs");
     savePrefs(modelId
       ? { selectedModel: modelId, lastUsedModel: modelId }
       : { selectedModel: modelId });
   }, [savePrefs]);
 
   const updateRoutingMode = useCallback((mode: RoutingMode) => {
+    explicitModelSelectionRef.current = true;
     setRoutingMode(mode);
+    setModelDefaultSource("prefs");
     savePrefs({ routingMode: mode });
   }, [savePrefs]);
 
@@ -848,6 +928,7 @@ export function useCockpitStore() {
   /** Clear the mission (after completion display) */
   const clearMission = useCallback(() => {
     terminalMissionStateRef.current = null;
+    setLastFailure(null);
     setMission(null);
     setMissionState(null);
   }, []);
@@ -1009,6 +1090,9 @@ export function useCockpitStore() {
       terminalIdleTimerRef.current = null;
     }
     terminalMissionStateRef.current = null;
+    // A new turn supersedes the previous failure record — `v View`
+    // must never show a stale failure once new work has begun.
+    setLastFailure(null);
     setHoloState((prev) =>
       prev === "COMPLETE" || prev === "FAILED" || prev === "CANCELLED" || prev === "TIMEOUT"
         ? "IDLE"
@@ -1050,6 +1134,25 @@ export function useCockpitStore() {
   const scrollEnd = useCallback(() => setTranscriptAnchor(null), []);
   const resetTranscriptScroll = useCallback(() => setTranscriptAnchor(null), []);
 
+  // ─── Mouse wheel — one notch moves a few messages, never a page ──
+  // Wheel-up from LIVE anchors just above the live window's top (the
+  // shell reports it as transcriptLiveStart) so each notch reveals a
+  // little more history. Wheel-down returns to live at the bottom.
+  const MOUSE_WHEEL_STEP = 2;
+  const scrollWheel = useCallback((direction: "up" | "down") => {
+    setTranscriptAnchor((prev) => {
+      const len = chatTranscript.length;
+      if (len === 0) return prev ?? null;
+      if (direction === "up") {
+        const base = prev ?? transcriptLiveStart;
+        return Math.max(0, base - MOUSE_WHEEL_STEP);
+      }
+      if (prev === null) return null;
+      const next = prev + MOUSE_WHEEL_STEP;
+      return next >= len ? null : next;
+    });
+  }, [chatTranscript.length, transcriptLiveStart]);
+
   // Auto-clear approval prompt when holoState transitions away from APPROVAL
   useEffect(() => {
     if (holoStateRaw !== "APPROVAL" && approvalPrompt) {
@@ -1073,12 +1176,14 @@ export function useCockpitStore() {
       currentRunId,
       selectedModel,
       routingMode,
+      modelDefaultSource,
       activeModel,
       activeProvider,
       overlay,
       mission,
       missionState,
       lastCompletedMission,
+      lastFailure,
       canonicalMission,
       isProcessing,
       branch,
@@ -1096,6 +1201,7 @@ export function useCockpitStore() {
       approvalAccumMs,
       transcriptAnchor,
       transcriptPage,
+      transcriptLiveStart,
       focusEpoch,
       toolDetails,
       expandedActivityIds,
@@ -1168,10 +1274,12 @@ export function useCockpitStore() {
       bumpFocus,
       setTranscriptAnchor,
       setTranscriptPage,
+      setTranscriptLiveStart,
       scrollPgUp,
       scrollPgDn,
       scrollHome,
       scrollEnd,
+      scrollWheel,
       resetTranscriptScroll,
       toggleToolDetails,
       toggleActivityExpanded,

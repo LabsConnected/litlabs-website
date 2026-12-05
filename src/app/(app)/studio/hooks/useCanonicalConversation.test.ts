@@ -21,15 +21,28 @@ vi.mock("next/navigation", () => {
   };
 });
 
+// Mutable (vi.hoisted) so a single test can simulate a brief isLoaded=false
+// tick (2026-12-03 Studio reliability audit) without affecting any other
+// test in this file — every test but that one runs with the untouched
+// defaults below.
+const mockClerkAuth = vi.hoisted(() => ({
+  userId: "user-1",
+  getToken: async () => null,
+  isLoaded: true,
+  isSignedIn: true,
+}));
+
 vi.mock("@/hooks/useClerkAuth", () => {
-  const auth = {
-    userId: "user-1",
-    getToken: async () => null,
-    isLoaded: true,
-    isSignedIn: true,
-  };
-  return { useClerkAuth: () => auth };
+  return { useClerkAuth: () => mockClerkAuth };
 });
+
+// D-D (2026-12-04 staging defect brief) regression: spy on the Media-panel
+// refresh signal so tests can assert it fires exactly when a chat turn is
+// server-named "media", and never otherwise.
+const notifyAssetsChangedSpy = vi.hoisted(() => vi.fn());
+vi.mock("./useAssetsRefresh", () => ({
+  notifyAssetsChanged: notifyAssetsChangedSpy,
+}));
 
 vi.mock("./useConnectionSummary", () => {
   const value = {
@@ -205,6 +218,28 @@ describe("SendResult contract", () => {
     expect(result.errorKind).toBe("provider");
     // Draft should NOT be restored — user message is on the server
     expect(result.persisted).toBe(true);
+  });
+});
+
+describe("send() while Clerk has not finished loading (2026-12-03 Studio reliability audit)", () => {
+  afterEach(() => {
+    // Every other test in this file relies on isLoaded defaulting to true —
+    // never leave it flipped for a later test.
+    mockClerkAuth.isLoaded = true;
+  });
+
+  it("rejects with errorKind=loading, not a bare unlabeled rejection, so callers never conflate it with auth/network/provider failure", async () => {
+    mockClerkAuth.isLoaded = false;
+    const { result } = renderHook(() => useCanonicalConversation({ serverProjectId: "proj-1" }));
+
+    let sendResult: SendResult | undefined;
+    await act(async () => {
+      sendResult = await result.current.send("hello while still loading");
+    });
+
+    expect(sendResult?.accepted).toBe(false);
+    expect(sendResult?.persisted).toBe(false);
+    expect(sendResult?.errorKind).toBe("loading");
   });
 });
 
@@ -1519,5 +1554,218 @@ describe("reconciled terminal state ends the execution run (ACC-05)", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(useExecutionStore.getState().isRunning).toBe(false);
     expect(useExecutionStore.getState().phase).toBe("done");
+  });
+});
+
+// ── Conversational lifecycle repair (2026-11-29): the done event's
+// turnKind must reach the composer through SendResult, on the plain
+// accepted exit AND on the pending-approval exit (the approval branch
+// stays first in the composer either way).
+describe("send() turnKind contract (2026-11-29)", () => {
+  const CONVERSATION: Conversation = {
+    id: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    title: "Test",
+    activeAgentSlug: "litt",
+    activeAgentMode: "standard",
+    agentInstanceId: null,
+    revision: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    archivedAt: null,
+  };
+
+  const makeMsg = (overrides: Partial<ConversationMessage>): ConversationMessage => ({
+    id: "msg-x",
+    conversationId: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    role: "assistant",
+    agentSlug: "litt",
+    agentMode: "standard",
+    agentInstanceId: null,
+    content: "",
+    status: "completed",
+    parentMessageId: null,
+    regenerationOfMessageId: null,
+    clientRequestId: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  });
+
+  let doneTurnKind: string | undefined;
+  let includeApprovalEvent: boolean;
+
+  const jsonResponse = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  beforeEach(() => {
+    doneTurnKind = "tool_answer";
+    includeApprovalEvent = false;
+    notifyAssetsChangedSpy.mockClear();
+    useConversationStore.getState().resetForProject();
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "POST" && /\/api\/studio\/conversations\/[^/]+\/messages$/.test(url)) {
+        const clientRequestId = (JSON.parse(String(init?.body)) as { clientRequestId: string }).clientRequestId;
+        const events: Record<string, unknown>[] = [
+          { type: "text", text: "It is 72°F and sunny in Grand Haven." },
+        ];
+        if (includeApprovalEvent) {
+          events.push({
+            type: "pending_approval",
+            toolId: "files.write",
+            reason: "Mutation requires approval in ACT mode",
+            pausedRunId: "paused-kind-1",
+          });
+        }
+        events.push({
+          type: "done",
+          userMessage: makeMsg({ id: "user-1", role: "user", clientRequestId, content: "explain how tides work" }),
+          assistantMessage: makeMsg({
+            id: "asst-1",
+            role: "assistant",
+            parentMessageId: "user-1",
+            status: includeApprovalEvent ? "awaiting_approval" : "completed",
+            content: "It is 72°F and sunny in Grand Haven.",
+          }),
+          revision: 2,
+          turnKind: doneTurnKind,
+        });
+        const body = events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") + "data: [DONE]\n\n";
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+        });
+      }
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    useConversationStore.getState().resetForProject();
+  });
+
+  async function renderAndSend(text: string): Promise<SendResult | undefined> {
+    const { result } = renderHook(() => useCanonicalConversation({ serverProjectId: "proj-1" }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    act(() => {
+      const st = useConversationStore.getState();
+      st.setConversations([CONVERSATION]);
+      st.selectConversation("conv-1");
+    });
+    let sendResult: SendResult | undefined;
+    await act(async () => {
+      sendResult = await result.current.send(text);
+    });
+    return sendResult;
+  }
+
+  it("carries turnKind from the done event onto the accepted SendResult", async () => {
+    doneTurnKind = "tool_answer";
+    const sendResult = await renderAndSend("explain how tides work");
+    expect(sendResult?.accepted).toBe(true);
+    expect(sendResult?.turnKind).toBe("tool_answer");
+  });
+
+  it("carries turnKind on the pending-approval exit too — approval state is not lost", async () => {
+    doneTurnKind = "build";
+    includeApprovalEvent = true;
+    const sendResult = await renderAndSend("explain how tides work");
+    expect(sendResult?.accepted).toBe(true);
+    expect(sendResult?.pendingApproval?.toolId).toBe("files.write");
+    expect(sendResult?.turnKind).toBe("build");
+  });
+
+  // D-D regression (2026-12-04 staging defect brief): generated images
+  // appeared in the Media panel only after a full reload, because the
+  // chat path never fired the same refresh signal every other asset-
+  // creation flow (ImageTool/VideoTool/MusicTool/upload) already fires.
+  it("fires notifyAssetsChanged() when the server names the turn 'media'", async () => {
+    doneTurnKind = "media";
+    const sendResult = await renderAndSend("generate a picture of a lion");
+    expect(sendResult?.accepted).toBe(true);
+    expect(notifyAssetsChangedSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fire notifyAssetsChanged() for a non-media turn", async () => {
+    doneTurnKind = "tool_answer";
+    const sendResult = await renderAndSend("explain how tides work");
+    expect(sendResult?.accepted).toBe(true);
+    expect(notifyAssetsChangedSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ── Conversational lifecycle repair (2026-11-29): EVERY short-circuited
+// deterministic intent suppresses the completion card, not only
+// generate_music. An "open the terminal" turn is not an agent run and
+// must never land a "Done · No files changed" card.
+describe("send() short-circuited intents suppress completion (2026-11-29)", () => {
+  const CONVERSATION: Conversation = {
+    id: "conv-1",
+    ownerId: "user-1",
+    projectId: "proj-1",
+    title: "Test",
+    activeAgentSlug: "litt",
+    activeAgentMode: "standard",
+    agentInstanceId: null,
+    revision: 1,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    archivedAt: null,
+  };
+
+  const jsonResponse = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  beforeEach(() => {
+    useConversationStore.getState().resetForProject();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/studio/conversations")) {
+        return jsonResponse({ conversations: [] });
+      }
+      return jsonResponse({});
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    useConversationStore.getState().resetForProject();
+  });
+
+  it("suppresses completion for a non-music intent (open_terminal)", async () => {
+    const onRouteToolAction = vi.fn();
+    const { result } = renderHook(() =>
+      useCanonicalConversation({ serverProjectId: "proj-1", onRouteToolAction }),
+    );
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    act(() => {
+      const st = useConversationStore.getState();
+      st.setConversations([CONVERSATION]);
+      st.selectConversation("conv-1");
+    });
+
+    let sendResult: SendResult | undefined;
+    await act(async () => {
+      sendResult = await result.current.send("open the terminal");
+    });
+
+    expect(sendResult?.accepted).toBe(true);
+    expect(sendResult?.suppressCompletion).toBe(true);
   });
 });

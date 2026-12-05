@@ -31,6 +31,7 @@ import type { ChatMessage, ModelProvider, ModelStreamEvent, ProjectContext } fro
 import type { RuntimeStore } from "./state.js";
 import type { Mission, MissionStep } from "./missions/mission-entities.js";
 import type { EvidenceType, MissionEvidence } from "./missions/mission-types.js";
+import { buildDateContext } from "./date-context.js";
 
 // ─── Plan types ────────────────────────────────────────────────────
 
@@ -130,6 +131,7 @@ Rules:
 - 4–9 steps is ideal. Fewer is fine if the goal is simple.
 - Each step has a short "title" (≤60 chars) and optional "description".
 - The final step should be verification ("Verify production readiness" or similar).
+- Current date/time: ${buildDateContext().split("\n")[1] ?? ""}. Resolve any relative dates in the goal ("tomorrow", weekday names) against it — never guess the date.
 - DOMAIN SAFETY: the goal decides the domain. Include repository steps
   (git status, typecheck, tests, build) ONLY when the goal is about a
   repository, project, app, or code. For a PC/system goal, plan system

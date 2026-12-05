@@ -212,6 +212,23 @@ describe("cancellation containment — abort during a mutating tool", () => {
 });
 
 describe("cancellation containment — registry dispatch guard", () => {
+  it("threads the run abort signal into terminal.execute's transport request", async () => {
+    const { transport } = diskTransport();
+    const exec = vi.fn(async (_command?: string, _timeoutMs?: number, _stdin?: unknown, _signal?: AbortSignal) => ({ exitCode: 0, stdout: "ok", stderr: "", durationMs: 1 }));
+    (transport as { exec: unknown }).exec = exec;
+    const controller = new AbortController();
+
+    const outcome = await toolRegistry.execute(
+      "terminal.execute",
+      { command: "node --version", projectId: "p-test" },
+      { hasApproval: true, transport, signal: controller.signal },
+    );
+
+    expect(outcome.ok).toBe(true);
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(exec.mock.calls[0]?.[3]).toBe(controller.signal);
+  });
+
   it("a mutating tool invoked with an already-aborted signal is refused before dispatch and performs no mutation", async () => {
     const { transport, disk } = diskTransport({ "index.html": PAGE });
     const controller = new AbortController();

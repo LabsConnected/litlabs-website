@@ -66,6 +66,7 @@ export type AgentLoopPhase =
   | "idle"
   | "inspect"
   | "call_llm"
+  | "answering"
   | "validate"
   | "permission"
   | "execute"

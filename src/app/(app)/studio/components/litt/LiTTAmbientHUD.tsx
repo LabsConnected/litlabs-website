@@ -82,6 +82,8 @@ const PHASE_ICON: Record<ExecutionPhase, ComponentType<{ size?: number; strokeWi
   awaiting_input: AlertTriangle,
   // Station Control bridge (§9) — additive entries for the new phases.
   researching: Eye,
+  reading: Eye,
+  answering: Eye,
   creating: Edit3,
   browsing: Eye,
   running: Activity,
@@ -102,6 +104,8 @@ const PHASE_COLOR: Record<ExecutionPhase, string> = {
   awaiting_input: "#e3b341",
   // Station Control bridge (§9) — additive entries for the new phases.
   researching: "var(--spark-primary)",
+  reading: "var(--spark-primary)",
+  answering: "var(--spark-primary)",
   creating: "var(--litt-primary)",
   browsing: "var(--spark-primary)",
   running: "#e3b341",

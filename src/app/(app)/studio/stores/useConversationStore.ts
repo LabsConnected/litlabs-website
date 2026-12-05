@@ -1,7 +1,7 @@
 "use client";
 
 import { create } from "zustand";
-import type { AgentSlug, AgentMode, Conversation, ConversationMessage } from "@/lib/studio/types";
+import type { AgentSlug, AgentMode, Conversation, ConversationMessage, MessageSource } from "@/lib/studio/types";
 import type { MessageExecution } from "./useStudioAgentStore";
 
 export interface ChatMessage {
@@ -33,6 +33,12 @@ export interface ChatMessage {
    * the work.
    */
   execution?: MessageExecution | null;
+  /**
+   * Web sources behind this answer (sources channel) — persisted on
+   * the server message and re-delivered on the done payload, so the
+   * Sources list renders identically live and after a reload.
+   */
+  sources?: MessageSource[] | null;
 }
 
 // Zustand selectors are backed by useSyncExternalStore. Returning a fresh []
@@ -182,6 +188,7 @@ export function toChatMessage(msg: ConversationMessage): ChatMessage {
     parentMessageId: msg.parentMessageId,
     regenerationOfMessageId: msg.regenerationOfMessageId,
     clientRequestId: msg.clientRequestId ?? null,
+    sources: msg.sources ?? undefined,
     // PR #1114 Greptile thread 2: the server re-attaches the failed
     // run's reason on GET — carry it into the execution record the
     // work log reads, so the reason survives reloads and

@@ -50,6 +50,9 @@ import "./lib/compile-cache.js";
 // → agent-core, local-lane → network probe, every command module) are
 // imported lazily at their single call site below — a bare `litt` launch
 // must not pay for them.
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { createAskOutput, parseAskArgs } from "./lib/ask-output.js";
 import { resolveActiveProject } from "./lib/active-project.js";
 import { detectProject, ok, fail, header, c, resolveProjectCwd } from "./lib/utils.js";
@@ -78,6 +81,79 @@ const lazyCockpit = async (): Promise<CommandHandler> => {
 };
 
 const VERSION = CLI_VERSION;
+
+/**
+ * Load KEY=VALUE env files from ~/.config/litt/ (Termux/Android layout)
+ * into process.env — only for variables not already set, so explicit
+ * shell exports and per-invocation overrides always win.
+ *
+ * Why this exists: on Android the canonical launcher sources
+ * ~/.config/litt/env + termux.env, but direct `node dist/index.js`
+ * invocations (scripts, ssh, cron) bypass the shell init and hit
+ * "Authentication required" even though credentials are configured.
+ * Values are never printed or logged; the file stays on-device.
+ */
+function loadConfigEnvFiles(): void {
+  try {
+    const dir = join(homedir(), ".config", "litt");
+    for (const name of ["env", "termux.env"]) {
+      const file = join(dir, name);
+      if (!existsSync(file)) continue;
+      for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+        const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+        if (!m) continue;
+        const key = m[1]!;
+        if (process.env[key] !== undefined) continue;
+        let value = m[2]!.trim();
+        if (
+          value.length >= 2 &&
+          ((value.startsWith('"') && value.endsWith('"')) ||
+            (value.startsWith("'") && value.endsWith("'")))
+        ) {
+          value = value.slice(1, -1);
+        }
+        process.env[key] = value;
+      }
+    }
+    applyOllamaRoutingFile(dir);
+  } catch {
+    // Env loading must never break startup.
+  }
+}
+
+/**
+ * Replicate ~/.config/litt/ollama-routing.sh for non-shell launches.
+ *
+ * The shell script is the interactive path's source of truth: it exports
+ * LITT_PC_OLLAMA / LITT_PHONE_OLLAMA endpoints, reads the `ollama-mode`
+ * file ("pc" | "standalone"), and sets LITT_OLLAMA_URL + OLLAMA_HOST +
+ * OLLAMA_ROUTE_ORDER accordingly. Direct `node dist/index.js` runs never
+ * execute it, so the local-model probe falls back to localhost and every
+ * model-requiring command fails on the phone. This applies the same
+ * contract — only for variables not already set.
+ */
+function applyOllamaRoutingFile(dir: string): void {
+  const routingFile = join(dir, "ollama-routing.sh");
+  if (!existsSync(routingFile)) return;
+  const src = readFileSync(routingFile, "utf8");
+  const endpoint = (name: string): string | null => {
+    const m = src.match(new RegExp(`export\\s+${name}=["']?([^"'\\s]+)["']?`));
+    return m?.[1] ?? null;
+  };
+  const pc = endpoint("LITT_PC_OLLAMA");
+  const phone = endpoint("LITT_PHONE_OLLAMA");
+  if (!pc && !phone) return;
+  let mode = "pc";
+  try {
+    mode = readFileSync(join(dir, "ollama-mode"), "utf8").trim() || "pc";
+  } catch { /* default pc */ }
+  const selected = mode === "standalone" ? phone ?? pc : pc ?? phone;
+  if (!selected) return;
+  const routeOrder = mode === "standalone" ? "local" : "tailscale,lan";
+  if (process.env.LITT_OLLAMA_URL === undefined) process.env.LITT_OLLAMA_URL = selected;
+  if (process.env.OLLAMA_HOST === undefined) process.env.OLLAMA_HOST = selected;
+  if (process.env.OLLAMA_ROUTE_ORDER === undefined) process.env.OLLAMA_ROUTE_ORDER = routeOrder;
+}
 
 /**
  * Commands that can be dispatched remotely through terminal-server.
@@ -145,6 +221,8 @@ const COMMANDS: Record<string, CommandHandler> = {
   logout: lazy(() => import("./commands/logout.js"), "logoutCommand"),
   whoami: lazy(() => import("./commands/whoami.js"), "whoamiCommand"),
   workspace: lazy(() => import("./commands/workspace.js"), "workspaceCommand"),
+  "workspace-hygiene": lazy(() => import("./commands/workspace-hygiene.js"), "workspaceHygieneCommand"),
+  services: lazy(() => import("./commands/services.js"), "servicesCommand"),
   // Production operator commands
   "production-doctor": lazy(() => import("./commands/production-doctor.js"), "productionDoctorCommand"),
   "production-finish": lazy(() => import("./commands/production-finish.js"), "productionFinishCommand"),
@@ -224,7 +302,7 @@ const LAZY_COMMANDS = new Set(["cockpit", "shell", "tui"]);
  * features remain auth-gated at the provider level (resolveModelProvider
  * and awaitRemoteReady enforce this at call time, not at the gate).
  */
-const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "mission"]);
+const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "workspace-hygiene", "services", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "mission"]);
 
 /**
  * LITT_LOCAL_ONLY=1 or LITT_LOCAL_MODE=1 lets the cockpit launch
@@ -344,6 +422,7 @@ function hasByokKey(): boolean {
 
 async function main(): Promise<number> {
   perfMark("main:entry");
+  loadConfigEnvFiles();
   // Engine check — LiTT CLI requires Node 22+
   const major = parseInt(process.version.slice(1), 10);
   if (major < 22) {
@@ -522,12 +601,30 @@ async function main(): Promise<number> {
   // ASK can operate completely credential-free when a real local model lane
   // exists. Probe only when needed; cockpit and remote commands do not pay
   // for this localhost request.
-  const localProviderAvailable =
+  let localProviderAvailable =
     command === "ask" &&
     localTarget &&
     !byokKeyPresent
       ? (await (await import("./lib/local-lane.js")).probeLocalLane()).available
       : false;
+
+  // Local lane down on a machine that HAS the dependency: give the shared
+  // service manager one silent, deduplicated chance to start it, then
+  // re-probe. Never blocks when services are already healthy (the ensure
+  // probe reuses them), never opens windows, never spawns duplicates.
+  if (!localProviderAvailable && command === "ask" && localTarget && !byokKeyPresent) {
+    try {
+      const { ensureAutoServices } = await import("./lib/services/index.js");
+      const ensured = await ensureAutoServices();
+      if (ensured.some((r) => r.state === "started")) {
+        const { probeLocalLane, resetLocalLaneCache } = await import("./lib/local-lane.js");
+        resetLocalLaneCache();
+        localProviderAvailable = (await probeLocalLane({ force: true })).available;
+      }
+    } catch {
+      // Service ensure is best-effort — the lane simply stays unavailable.
+    }
+  }
 
   if (
     requiresAuth(
@@ -573,11 +670,14 @@ async function main(): Promise<number> {
 
       // Same guarantee as the cockpit: this screen puts the terminal in
       // raw mode, so every exit path must hand it back clean.
-      const { installTerminalTeardown, restoreTerminal } = await import(
+      const { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered } = await import(
         "./lib/terminal-teardown.js"
       );
       const disposeTeardown = installTerminalTeardown();
 
+      // Same full-screen ownership as the cockpit — sign-in renders in the
+      // alternate screen so it never pollutes shell scrollback.
+      if (process.stdout.isTTY) markAlternateScreenEntered();
       const { waitUntilExit } = render(
         React.createElement(CockpitErrorBoundary, null,
           React.createElement(SignInRequired, {
@@ -587,6 +687,7 @@ async function main(): Promise<number> {
             configAvailable: true,
           }),
         ),
+        { alternateScreen: true },
       );
       try {
         await waitUntilExit();
@@ -670,8 +771,11 @@ async function main(): Promise<number> {
   let session: RuntimeSession | undefined;
   if (SESSION_COMMANDS.has(command)) {
     const startCwd = resolveProjectCwd(dispatch.cwd);
-    let projectRoot = detectProject(startCwd).rootDir;
-    if (!structuredAsk && (!detectProject(startCwd).hasPackageJson || detectProject(startCwd).isSelfInstall)) {
+    // detectProject shells out to git (branch/sha/remote/status) — calling
+    // it three times here tripled that cost on every session command.
+    const detected = detectProject(startCwd);
+    let projectRoot = detected.rootDir;
+    if (!structuredAsk && (!detected.hasPackageJson || detected.isSelfInstall)) {
       const resolved = await resolveActiveProject({ cwd: startCwd });
       if (resolved) {
         projectRoot = resolved.project.rootDir;
@@ -849,6 +953,8 @@ Commands:
   logout     Sign out and clear local credentials
   whoami     Show the current authenticated identity
   workspace  List, select, or show your remote workspace
+  workspace-hygiene  Safe archival of untracked top-level entries (never deletes)
+  services   Inspect local services (Ollama, bridge) — status / ensure
   doctor     Check system health (Node, Git, pnpm, network, auth)
   version    Show CLI version
   status     Show project + git status (via @litt/agent-core)

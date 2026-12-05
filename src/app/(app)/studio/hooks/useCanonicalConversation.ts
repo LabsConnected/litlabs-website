@@ -34,6 +34,7 @@ import {
   type StudioSelectionPayload,
 } from "../context/StudioContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
+import { notifyAssetsChanged } from "./useAssetsRefresh";
 import {
   isOptimisticConversationId,
   OPTIMISTIC_CONVERSATION_ID_PREFIX,
@@ -44,7 +45,7 @@ import {
   type ReconcileResult,
 } from "../lib/reconcile-run";
 
-export type SendErrorKind = "auth" | "conflict" | "network" | "provider" | "validation" | "cancelled";
+export type SendErrorKind = "auth" | "conflict" | "network" | "provider" | "validation" | "cancelled" | "loading";
 
 /** A project identity as named by the server's project guard. */
 export interface ProjectRef {
@@ -100,7 +101,31 @@ export interface SendResult {
    * the agent — the card would read as a fake generation success.
    */
   suppressCompletion?: boolean;
+  /**
+   * Terminal presentation contract (conversational lifecycle repair,
+   * 2026-11-29): the kind of turn the server says just finished, carried
+   * on the `done` event. The composer uses it for landing shape only —
+   * execution state (landed changes, preview/repair outcomes, terminal
+   * status) stays the authority for completion controls. Absent on
+   * pre-contract servers and on reconciled (transport-loss) results.
+   */
+  turnKind?: TurnKind;
 }
+
+/**
+ * The named terminal kinds a send can land as. `tool_answer` is the
+ * classifier fast-path (weather/search/stock answers); `conversation` is
+ * the read-only V1 text lane; `inspection` / `exec` / `media` / `deploy`
+ * mirror the kernel task kinds; `build` is the general execution lane.
+ */
+export type TurnKind =
+  | "tool_answer"
+  | "conversation"
+  | "inspection"
+  | "exec"
+  | "media"
+  | "deploy"
+  | "build";
 
 const ACTIVE_PROJECT_KEY_PREFIX = "litt:active-project-id";
 
@@ -178,6 +203,9 @@ export function toUIMessage(
     execution: msg.execution ?? undefined,
     // Raw per-run activity records — shown only behind the Details expander.
     toolActivity: msg.toolActivity ?? undefined,
+    // Sources channel: the web sources behind the answer, rendered as
+    // the compact Sources list under it. Absent = the turn never searched.
+    sources: msg.sources ?? undefined,
   };
 }
 
@@ -974,7 +1002,12 @@ export function useCanonicalConversation({
 
       // Do not send until Clerk has loaded the session, and block sends
       // while reauthentication is required (expired session banner shown).
-      if (!isLoaded) return { accepted: false, persisted: false };
+      // errorKind "loading" (not bare accepted:false, 2026-12-03 Studio
+      // reliability audit) distinguishes "ask again in a moment" from a
+      // real failure — a brief isLoaded=false tick (remount, Fast Refresh,
+      // Clerk re-sync) must not read the same as auth/network/provider
+      // rejection to any caller branching on errorKind.
+      if (!isLoaded) return { accepted: false, persisted: false, errorKind: "loading" };
       if (requiresReauth) return { accepted: false, persisted: false, errorKind: "auth" };
 
       // Capture the project generation — checked before dispatch so a
@@ -1226,13 +1259,14 @@ export function useCanonicalConversation({
           accepted: true,
           persisted: true,
           reply: intentMessage,
-          // P1-1: an intent that opens a tool surface is not an agent run,
-          // so the "Done · No files changed" completion card must not
-          // render (it would fake a generation success). generate_music
-          // opens the Music Studio that way (ART-20261111-035).
-          // generate_image no longer reaches this branch — it falls
-          // through to the real agent run above.
-          suppressCompletion: intent.intent === "generate_music",
+          // P1-1 + conversational lifecycle repair (2026-11-29): EVERY
+          // short-circuited deterministic intent lands here — none of them
+          // is an agent run, so none of them may render the "Done · No
+          // files changed" completion card (it would fake a generation
+          // success). generate_music opens the Music Studio that way
+          // (ART-20261111-035). generate_image no longer reaches this
+          // branch — it falls through to the real agent run above.
+          suppressCompletion: true,
         };
       }
 
@@ -1650,6 +1684,7 @@ export function useCanonicalConversation({
               content: assistantMsg.content,
               status: "completed",
               createdAt: assistantMsg.createdAt,
+              sources: assistantMsg.sources ?? undefined,
             });
             s2.setRevision(data.revision ?? expectedRevision + 1);
             if (data.usedFallbackModel) {
@@ -1677,6 +1712,7 @@ export function useCanonicalConversation({
                 content: assistantMsg.content,
                 status: "completed",
                 createdAt: assistantMsg.createdAt,
+                sources: assistantMsg.sources ?? undefined,
               });
               s2.setRevision(data.revision ?? expectedRevision);
               return {
@@ -1903,6 +1939,7 @@ export function useCanonicalConversation({
             pendingApproval: pendingApprovalState ?? undefined,
             toolActivity: toolActivity.length > 0 ? toolActivity : undefined,
             execution: (assistantMsg as { execution?: MessageExecution }).execution ?? null,
+            sources: assistantMsg.sources ?? undefined,
           });
 
           s3.setRevision((donePayload.revision as number) ?? expectedRevision + 1);
@@ -1920,8 +1957,32 @@ export function useCanonicalConversation({
             setFallbackNotice(`${selectedModel.label} was unavailable. This response used ${donePayload.usedFallbackModel}.`);
           }
 
+          // Terminal presentation contract (2026-11-29): carry the
+          // server-named turn kind through to the composer on BOTH
+          // accepted exits so the landing shape never depends on which
+          // branch the send took.
+          const turnKind = typeof donePayload.turnKind === "string"
+            ? (donePayload.turnKind as TurnKind)
+            : undefined;
+
+          // D-D (2026-12-04 staging defect brief): every OTHER asset-creation
+          // flow (ImageTool, VideoTool, MusicTool, upload) calls
+          // notifyAssetsChanged() after it creates something; chat-driven
+          // generation never did, because it runs server-side inside the
+          // agent loop with no client-side creation call to hang this off
+          // of. The server already named this turn "media" (quality-loop
+          // taskScope, see messages route) by the time we reach a non-
+          // failed, non-cancelled done event, so this is the one client-
+          // side signal that reliably fires exactly when a chat turn
+          // produced a media asset — the Media panel (stay-alive, so a
+          // revisit alone never refetches) now picks it up without a
+          // manual reload.
+          if (turnKind === "media") {
+            notifyAssetsChanged();
+          }
+
           if (pendingApprovalState) {
-            return { accepted: true, persisted: true, reply: assistantMsg.content, pendingApproval: pendingApprovalState };
+            return { accepted: true, persisted: true, reply: assistantMsg.content, pendingApproval: pendingApprovalState, turnKind };
           }
 
           return {
@@ -1929,6 +1990,7 @@ export function useCanonicalConversation({
             persisted: true,
             reply: assistantMsg.content,
             awaitingInput: endsWithClarifyingQuestion(assistantMsg.content),
+            turnKind,
           };
         }
 

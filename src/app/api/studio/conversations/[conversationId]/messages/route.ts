@@ -16,7 +16,7 @@ import { buildStudioContext } from "@/lib/studio/project-resolver";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
 import { recallMemories, persistMemory, formatMemoryContext, harvestUserPreferences } from "@/lib/studio/memory-service";
 import { studioLog } from "@/lib/studio/logger";
-import type { AgentSlug, MessageStatus } from "@/lib/studio/types";
+import type { AgentSlug, MessageSource, MessageStatus } from "@/lib/studio/types";
 import { parseAgentSelection } from "@/lib/agent-selection";
 import { resolveRuntimeAgent, type RuntimeAgent } from "@/lib/agent-runtime";
 import { reserveCredits, settleRun, estimateCredits } from "@/lib/agent-billing";
@@ -32,6 +32,7 @@ import { slugToMode } from "@/lib/litt-intelligence/agent-identity";
 import { runAgentLoop } from "@/lib/litt-intelligence/agent-loop";
 import { runAgentLoopV2, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
 import { findToolCallMarkup, stripToolCallMarkupText } from "@/lib/litt-intelligence/tool-call-markup";
+import { detectProseToolIntent } from "@/lib/litt-intelligence/prose-tool-intent";
 import { withV1NoToolsDirective } from "@/lib/litt-intelligence/text-lane-guard";
 import { sanitizeTextLaneHistory } from "@/lib/litt-intelligence/toolless-lane-guard";
 import { runLaunchFlow, type LaunchFlowResult } from "@/lib/litt-intelligence/launch-flow";
@@ -46,7 +47,7 @@ import { createPausedRun, getLatestPausedRunForConversation, getPendingPausedRun
 import { getActiveExecution, registerExecution, unregisterExecution } from "@/lib/studio/execution-registry";
 import { getOwnerAwareEntitlements } from "@/lib/entitlements";
 import type { SimulatedPlan } from "@/lib/owner";
-import { resolveTurn } from "@/lib/litt-intelligence/turn-resolver";
+import { resolveAffirmationToolTarget, resolveTurn } from "@/lib/litt-intelligence/turn-resolver";
 import { isDeployOnlyInstruction } from "@/lib/litt-intelligence/deploy-intent";
 import { primaryFailureReason } from "@/lib/litt-intelligence/run-settlement";
 import {
@@ -56,7 +57,8 @@ import {
 } from "@/lib/litt-intelligence/canonical-runtime-context";
 import { classifyIntent } from "@/lib/litt-kernel";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
-import { detectAndExecuteTool } from "@/lib/litt-intelligence/tool-executor";
+import { detectAndExecuteTool, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
+import { sourcesFromToolResult } from "@/lib/litt-intelligence/search-sources";
 import { deploymentEvidenceFrom, evaluateCompletion } from "@/lib/studio/completion-evidence";
 import {
   createActionRun,
@@ -90,6 +92,10 @@ const STALE_STREAMING_MESSAGE_MS = 2 * 60 * 1000;
 // updated_at. Well under the staleness window so a live run is never
 // misjudged, even across instances or after registry pruning.
 const STREAM_LIVENESS_MS = 30_000;
+
+// Per-message image attachment cap — mirrors the client's own
+// MAX_ATTACHMENTS limit (src/app/(app)/studio/lib/attachment-types).
+const MAX_MESSAGE_IMAGES = 10;
 
 // Anaphoric follow-ups ("build it", "do that again but lime") name no target.
 // With a project in context, steer the model to ask a short, targeted
@@ -212,7 +218,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   }
 
   const runtimeContext = parseRuntimeContextHint(body.runtimeContext);
-  const message = body.message;
+  // A non-string message normalizes to "" — an attachment-only send
+  // (photo with no text) is a legal client send, validated below
+  // against the parsed images instead of being rejected outright.
+  const message = typeof body.message === "string" ? body.message : "";
   const clientRequestId = body.clientRequestId;
   const expectedRevision = body.expectedRevision;
   const requestedAgentSlug = body.requestedAgentSlug;
@@ -247,7 +256,21 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   const selectedPreviewSelector = typeof previewSelection?.selector === "string" ? previewSelection.selector.slice(0, 240) : null;
   const selectedPreviewTag = typeof previewSelection?.tagName === "string" ? previewSelection.tagName.slice(0, 32) : null;
 
-  if (typeof message !== "string" || !message.trim()) {
+  // Image attachments on this send (uploaded URLs from the client's
+  // attachment flow). The composer legally sends a photo with NO text,
+  // so images are part of the message contract: they satisfy the
+  // message requirement below and ride into the agent loop (see
+  // buildV2Config's userImages). Keep only usable URL strings, capped
+  // at the client's own attachment limit.
+  const images: string[] = Array.isArray(body.images)
+    ? body.images
+        .filter((value): value is string => typeof value === "string")
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0)
+        .slice(0, MAX_MESSAGE_IMAGES)
+    : [];
+
+  if (!message.trim() && images.length === 0) {
     return NextResponse.json({ error: "message is required" }, { status: 400 });
   }
   if (typeof clientRequestId !== "string" || !clientRequestId.trim()) {
@@ -625,12 +648,57 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // 7.6. Real-time tool execution (weather, web search, etc.)
   // Runs BEFORE the agent loop. If a tool fires, the live result is returned
   // directly and the LLM is never called — LiTT must never guess real-time data.
-  const toolResult = await detectAndExecuteTool(userId, resolvedMessage, {
+  //
+  // The fast path receives the RAW message, not resolvedMessage: tool
+  // inputs are constructed from the current turn, and the executor
+  // resolves references by extracting only the datum it needs from
+  // history (a weather location, a search referent). The resolver's
+  // annotations are conversation understanding for the agent loop —
+  // feeding them to the deterministic query builder let a prior turn's
+  // text become the head of a search query (the weather question that
+  // bled into a park phone-number search, 2026-11-29).
+  // Defect A recovery: a bare affirmation ("Yes, go ahead") after a
+  // stalled lookup narration has no paused run to resume — the stalled
+  // turn already closed as completed. When the previous assistant turn
+  // ANNOUNCED a web search and stalled, the affirmation approves THAT
+  // announced search: execute it for real against the ORIGINAL
+  // question, through the same announced-search path the completion
+  // guard below uses. This is not unprompted fast-path firing — the
+  // search was promised in the prior turn and the user just said yes.
+  // Only a successful search settles the turn here; on any failure the
+  // turn falls through to the normal fast path / agent lanes with the
+  // raw current message. Logging, memory, and billing below keep the
+  // raw current message either way.
+  const affirmationTarget = resolveAffirmationToolTarget(message, history);
+  let toolResult: Awaited<ReturnType<typeof detectAndExecuteTool>> | null = null;
+  if (affirmationTarget) {
+    try {
+      const announced = await executeAnnouncedWebSearch(userId, affirmationTarget, {
+        headers: req.headers,
+        history,
+      });
+      if (
+        announced.executed &&
+        (announced.raw as { success?: boolean } | undefined)?.success === true
+      ) {
+        toolResult = announced;
+      }
+    } catch {
+      // The announced search could not run at all — fall through.
+    }
+  }
+  toolResult ??= await detectAndExecuteTool(userId, message, {
     headers: req.headers,
     history,
   });
 
   if (toolResult.executed) {
+    // Sources channel (Round 2 diagnosis, defect 2): a web_search tool
+    // answer carries its sources from the raw results — persisted on
+    // the message and returned on the done payload below. Empty for
+    // every other tool (weather, fetch), and the insert then keeps its
+    // exact pre-sources shape.
+    const toolSources = sourcesFromToolResult(toolResult);
     // Insert assistant message with the tool result
     const { message: toolAssistantMessage } = await insertMessage({
       conversationId: conversation.id,
@@ -642,6 +710,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       content: toolResult.text,
       status: "completed",
       parentMessageId: userMessage.id,
+      ...(toolSources.length > 0 ? { sources: toolSources } : {}),
     });
 
     if (!toolAssistantMessage) {
@@ -697,9 +766,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             ...toolAssistantMessage,
             content: toolResult.text,
             status: "completed",
+            ...(toolSources.length > 0 ? { sources: toolSources } : {}),
           },
           revision: newRevision,
           toolMetadata: toolResult.metadata,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): a classifier fast-path tool answer is a
+          // conversation turn, not a build — the client lands it plain,
+          // with no completion card, regardless of credits spent.
+          turnKind: "tool_answer",
         }));
         controller.enqueue(toolEncoder.encode("data: [DONE]\n\n"));
         controller.close();
@@ -808,6 +883,19 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     && canonicalCtx.executionMode === "auto";
   const executionRequired =
     !!built.kernelResult.decision.routing.requiresExecution || detcodegenPinned;
+  // Image-carrying turn (photo-only sends included): the V1 text lane
+  // (@/lib/llm streamText) has no image channel at all, so a turn routed
+  // there silently loses its attachments and the model answers an empty
+  // prompt as a conversation opener (staging 2026-12-04 22:39 ET:
+  // upload 200, send 200, message:sent logged "v2: false", reply was a
+  // generic greeting that never saw the photo). An image turn therefore
+  // routes like an execution turn — it takes the V2 path, whose agent
+  // loop attaches the images to the current user message and requests
+  // a vision route (buildV2Config userImages). This does NOT make the
+  // turn an execution turn: effectiveRequiresExecution in runV2Execution
+  // stays kernel-driven, so no mutation/artifact completion evidence is
+  // demanded for a photo question.
+  const turnHasImages = images.length > 0;
   // Read-only workspace inspection, per the kernel's classification
   // (#905 pattern group, recorded as routing.taskKind). Such a turn
   // executes through the tool lane but must never be completed like a
@@ -852,7 +940,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
 
   const useV2 = canonicalCtx.workspaceExecutionAvailable
     && !!runProjectId
-    && executionRequired;
+    && (executionRequired || turnHasImages);
 
   let v2Result: Awaited<ReturnType<typeof runAgentLoopV2>> | null = null;
   let launchFlowResult: LaunchFlowResult | null = null;
@@ -897,7 +985,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // Execution-required turns must never fall through to the read-only V1
   // inspection + text-only stream. That path cannot execute mutations and
   // would expose model pseudo-tool markup as if it were an answer.
-  if (executionRequired && !(useV2 && v2Transport)) {
+  // Image-carrying turns get the same honest failure: V1 cannot carry
+  // the attachments, so if no V2 path exists the turn is rejected here
+  // instead of silently dropping the user's photo.
+  if ((executionRequired || turnHasImages) && !(useV2 && v2Transport)) {
     studioLog("message:tool_execution_unavailable", {
       conversationId: conversation.id,
       projectId: runProjectId,
@@ -931,6 +1022,11 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     // Conversation scope — injected into browser.start_session so the
     // agent reuses its live browser session across chat turns.
     conversationId: conversation.id,
+    // This turn's image attachments (a photo-only send included): the
+    // agent loop attaches them to the current user message and requests
+    // a vision route, so the model can actually see what the user sent.
+    // Undefined for text-only sends — the config shape is unchanged.
+    userImages: images.length > 0 ? images : undefined,
     // Quality loop: gate serious ACT/AUTO-mode builds through the
     // UNDERSTAND→VERIFY evidence stages + visual-quality judge.
     qualityLoop: shouldEnableQualityLoop(canonicalCtx.executionMode, runProjectId)
@@ -1296,7 +1392,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       (livenessTimer as { unref?: () => void }).unref?.();
 
       let assistantText = "";
-      let reasoningText = "";
       // Actual provider that produced the last model response — surfaced
       // through model_routing events from the provider-neutral router.
       let routedProvider = "auto";
@@ -1417,8 +1512,17 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               category: evt.category,
               message: evt.message,
             });
-          } else if (evt.type === "reasoning") {
-            safeEvent({ type: "reasoning", summary: evt.summary });
+          } else if (evt.type === "route_plan") {
+            // Exclusion visibility (2026-12-01): forward the route
+            // plan — routes plus every exclusion WITH its reason —
+            // intact. This event used to die here, so the only
+            // exclusion evidence the client ever saw was the
+            // truncated all-routes error text.
+            safeEvent({
+              type: "route_plan",
+              routes: evt.routes,
+              excluded: evt.excluded,
+            });
           } else if (evt.type === "status") {
             safeEvent({ type: "status", summary: evt.summary });
           } else if (evt.type === "repair_attempt") {
@@ -1509,6 +1613,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // Quality loop: the launch flow passes this to the main agent-loop
           // phase (it was silently dropped before AUTO-mode support).
           qualityLoop: cfg.qualityLoop,
+          // This turn's image attachments (photo-only sends included):
+          // forwarded to the agent loop's current user message.
+          images: cfg.userImages,
           enableDeploy: built.kernelResult.decision.routing.mode === "ship",
           requiresExecution: effectiveRequiresExecution,
           // Kernel-classified read-only turn: completion is the read's
@@ -1782,7 +1889,14 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 ? "completed"
                 : "failed";
 
-        const statusPersisted = await updateMessageStatus(assistantMessage.id, userId, finalMessageStatus, assistantText);
+        // Sources channel (Round 2 diagnosis, defect 2): the loop
+        // result's sources persist on the message through this same
+        // finalize write (fifth argument). Turns that never searched
+        // keep the exact pre-sources 4-arg call shape.
+        const v2Sources = v2Result?.sources;
+        const statusPersisted = v2Sources && v2Sources.length > 0
+          ? await updateMessageStatus(assistantMessage.id, userId, finalMessageStatus, assistantText, v2Sources)
+          : await updateMessageStatus(assistantMessage.id, userId, finalMessageStatus, assistantText);
         // PR #1114 Greptile thread 2: the primary failure reason is the
         // durable form of the item-1 live reason — record it on the
         // action run so the messages GET can re-attach it to this
@@ -1916,6 +2030,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             // `status` describes the MESSAGE STREAM only (completed/failed/cancelled/awaiting_approval).
             // Whether the WORK completed is judged from `execution` below.
             ...(v2Result ? {
+              // Sources channel: the run's web sources ride the done
+              // payload on the message itself (null when it never
+              // searched) so the client lands them with the answer.
+              sources: v2Result.sources ?? null,
               execution: {
                 mode: built.kernelResult.decision.routing.mode,
                 toolCalls: v2Result.toolCalls.map((c) => ({
@@ -1946,6 +2064,23 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           actionRunPersistence: actionRunPersistenceFailed ? "failed" : "ok",
           previewUrl: launchFlowResult?.previewUrl ?? undefined,
           productionUrl: launchFlowResult?.productionUrl ?? undefined,
+          // Terminal presentation contract (conversational lifecycle
+          // repair, 2026-11-29): name the turn's kind from the classifier
+          // flags already computed for this run. The client uses it for
+          // landing shape only — execution state (landed changes,
+          // preview/repair outcomes, terminal status) stays the authority
+          // for completion controls.
+          turnKind: rerouted
+            ? "build"
+            : mediaTurn
+              ? "media"
+              : deployTurn
+                ? "deploy"
+                : inspectionTurn
+                  ? "inspection"
+                  : execTurn
+                    ? "exec"
+                    : "build",
         });
       };
 
@@ -2014,12 +2149,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                     userId,
                     projectId: runProjectId ?? undefined,
                   },
-                },
-                undefined,
-                (reasoning) => {
-                  if (executionAbort.signal.aborted) return;
-                  reasoningText += reasoning;
-                  safeEvent({ type: "reasoning", text: reasoning });
                 },
               );
             } catch (streamErr) {
@@ -2091,6 +2220,55 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             return;
           }
 
+          // Prose tool-intent completion guard (Defect A): the markup
+          // detector above cannot see a narration — a reply that
+          // ANNOUNCES a lookup ("I'll look that up with a web search")
+          // or asks permission for one in prose ("May I proceed?")
+          // carries no markup, yet nothing was executed. Such a reply
+          // must never settle as a completed answer. When the promised
+          // tool is web_search, run the announced lookup for real —
+          // the query is rebuilt from the user's question, never from
+          // the narration — and let the turn complete with the actual
+          // result. On an affirmation turn the question is the
+          // recovered original ask (affirmationTarget), not the bare
+          // "yes". Anything else (or a failed lookup) fails the turn
+          // honestly below via v1Failed.
+          let v1ProseHit = !cancelledV1 && assistantText
+            ? detectProseToolIntent(assistantText)
+            : null;
+          // Sources channel (Round 2 diagnosis, defect 2): when the
+          // announced lookup below executes for real, its sources
+          // persist and ride the done payload like every other lane's.
+          let v1Sources: MessageSource[] | undefined;
+          if (v1ProseHit?.tool === "web_search") {
+            try {
+              const announced = await executeAnnouncedWebSearch(userId, affirmationTarget ?? message, {
+                headers: req.headers,
+                history,
+              });
+              const announcedOk =
+                announced.executed &&
+                (announced.raw as { success?: boolean } | undefined)?.success === true;
+              if (announcedOk) {
+                assistantText = announced.text;
+                const announcedSources = sourcesFromToolResult(announced);
+                if (announcedSources.length > 0) v1Sources = announcedSources;
+                safeEvent({ type: "status", summary: "Running the lookup now…" });
+                safeEvent({
+                  type: "tool_execution",
+                  toolId: announced.toolId,
+                  success: true,
+                  metadata: announced.metadata,
+                });
+                safeEvent({ type: "text", text: announced.text });
+                v1ProseHit = null;
+              }
+            } catch {
+              // Lookup execution failed — the prose hit stands and the
+              // turn fails honestly below.
+            }
+          }
+
           // Defense in depth: streamText now throws on empty provider
           // payloads, but if a run still resolves with no usable text the
           // outcome is failed — never a completed empty response.
@@ -2109,21 +2287,26 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // complete regardless of how confident or detailed the model's
           // text sounds.
           const v1MutationRequired = built.kernelResult.decision.routing.requiresExecution === true;
-          const v1Failed = !cancelledV1 && (v1Empty || v1MarkupHit !== null || v1MutationRequired);
+          const v1Failed = !cancelledV1 && (v1Empty || v1MarkupHit !== null || v1ProseHit !== null || v1MutationRequired);
           const v1MessageStatus: MessageStatus = cancelledV1 ? "cancelled" : v1Failed ? "failed" : "completed";
-          await updateMessageStatus(
-            assistantMessage.id,
-            userId,
-            v1MessageStatus,
-            v1MarkupHit
-              ? "The model produced a tool call in a format this run cannot execute, so nothing was executed."
+          const v1FinalContent = v1MarkupHit
+            ? "The model produced a tool call in a format this run cannot execute, so nothing was executed."
+            : v1ProseHit
+              ? "The assistant described a lookup instead of running it, so no search was performed and the question was not answered. Please try again."
               : v1MutationRequired
-                ? "This request needs file operations, but no executable workspace was available for this turn, so nothing was created or changed. Please try again."
-                : assistantText ||
-                    (v1Empty
-                      ? "The model returned an empty response — nothing was produced. Send the request again to retry."
-                      : undefined),
-          );
+              ? "This request needs file operations, but no executable workspace was available for this turn, so nothing was created or changed. Please try again."
+              : assistantText ||
+                  (v1Empty
+                    ? "The model returned an empty response — nothing was produced. Send the request again to retry."
+                    : undefined);
+          // Sources persist through the finalize write (fifth
+          // argument) only when the announced lookup produced them —
+          // every other V1 turn keeps the exact pre-sources call.
+          if (v1Sources) {
+            await updateMessageStatus(assistantMessage.id, userId, v1MessageStatus, v1FinalContent, v1Sources);
+          } else {
+            await updateMessageStatus(assistantMessage.id, userId, v1MessageStatus, v1FinalContent);
+          }
           if (agentRunId) {
             // ACC-01 F6: see the V2 settle site — built-in runs settle a
             // real estimated amount, not a forced 0.
@@ -2192,6 +2375,26 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               message: "The model produced a tool call in a format this run cannot execute. Nothing was executed.",
               revision: newRevision,
             });
+          } else if (v1ProseHit) {
+            // Same contract as the markup failure: the model's intended
+            // action never executed, so the turn is a classified
+            // failure, not a done card (Defect A).
+            studioLog("message:prose_tool_intent_in_text", {
+              requestId: rid,
+              conversationId: conversation.id,
+              projectId: runProjectId,
+              userId,
+              provider: r?.provider,
+              model: r?.model,
+              errorClass: `prose_tool_intent_${v1ProseHit.kind}`,
+              tool: v1ProseHit.tool,
+            });
+            safeEvent({
+              type: "error",
+              code: "PROSE_TOOL_INTENT",
+              message: "The assistant described a lookup instead of running it. Nothing was executed.",
+              revision: newRevision,
+            });
           } else if (v1Empty) {
             // Truthful terminal state for an empty provider payload: an
             // explicit classified error (with the bumped revision so the
@@ -2220,8 +2423,8 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               assistantMessage: {
                 ...assistantMessage,
                 content: assistantText,
-                reasoning: reasoningText || undefined,
                 status: v1MessageStatus,
+                ...(v1Sources ? { sources: v1Sources } : {}),
                 // V1 is the read-only fallback: it can inspect but never
                 // mutate. Report the evidence bar and the (read-only) calls so
                 // a build request answered here shows as NOT started, never
@@ -2240,6 +2443,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               provider: r?.provider,
               model: r?.model,
               latencyMs: r?.latencyMs ?? 0,
+              // Terminal presentation contract (2026-11-29): the V1 lane
+              // is the read-only text fallback — a conversation turn by
+              // construction; it can never land changes.
+              turnKind: "conversation",
             });
           }
         }

@@ -12,12 +12,22 @@
 
 import "server-only";
 
+import {
+  resolveRailwayTokenType,
+  railwayAuthHeaders,
+  type RailwayTokenType,
+} from "@/lib/railway-client";
+
 /** The deployment provider. Railway only — no fallbacks, no assumptions. */
 export type DeployProvider = "railway";
 
 export interface DeployEnvironmentConfig {
   provider: DeployProvider;
   token: string;
+  /** Account token ("Authorization: Bearer") or project token
+   *  ("Project-Access-Token") — resolved once in resolveDeployConfig,
+   *  never guessed at the call site. See src/lib/railway-client.ts. */
+  tokenType: RailwayTokenType;
   /** Railway service ID. */
   projectId: string;
   /** Railway project ID (optional, for GraphQL context). */
@@ -66,9 +76,31 @@ const DEFAULT_POLL_INTERVAL_MS = 10_000;
 const DEFAULT_MAX_POLL_ATTEMPTS = 36; // 6 minutes
 
 /**
+ * Known LiTT platform production environments (service:environment), as a
+ * second, independent guard below — never the only one, since this list
+ * cannot enumerate every LiTT-owned service going forward.
+ */
+const KNOWN_PLATFORM_PRODUCTION_TARGETS = new Set([
+  "0fbedda0-0053-481c-9e4f-a3ea8100eb16:56de816e-3904-4b35-9dde-031303a6d5cb", // litt-shell / production
+  "a8a05220-e5ed-48f6-969d-1f82957341de:41f9b3f4-c783-4288-a6d3-077b4e55858f", // terminal-server web / production
+]);
+
+/**
  * Resolve deployment configuration from environment variables.
  * Railway only. Returns a truthful error when Railway is not configured —
  * there is no fallback provider.
+ *
+ * This resolves the target for THIS app's own infra self-redeploy
+ * (deploy.execute) — never the customer-site publish path (project.deploy
+ * resolves identity server-side and takes no infra inputs at all, by
+ * design). Presence of RAILWAY_API_TOKEN/SERVICE_ID/ENVIRONMENT_ID is not
+ * treated as authorization by itself: an automated staging acceptance run
+ * had these three present and deploy:execute capability granted, and its
+ * approval-auto-grant triggered real redeploys of production litt-shell
+ * (2026-12-01 incident; the same bug class as golden runs 35056919596 and
+ * 41505296694) — so execution additionally requires a freshly, deliberately
+ * set confirmation naming the exact target, and known production targets
+ * need a second, separate opt-in on top of that.
  */
 export function resolveDeployConfig(
   env: Record<string, string | undefined> = process.env,
@@ -77,33 +109,71 @@ export function resolveDeployConfig(
   const railwayServiceId = env.RAILWAY_SERVICE_ID;
   const railwayEnvironmentId = env.RAILWAY_ENVIRONMENT_ID;
 
-  if (railwayToken && railwayServiceId) {
-    if (!railwayEnvironmentId) {
-      return {
-        ok: false,
-        error:
-          "Railway deployment is missing RAILWAY_ENVIRONMENT_ID. " +
-          "Set RAILWAY_API_TOKEN, RAILWAY_SERVICE_ID, and RAILWAY_ENVIRONMENT_ID.",
-      };
-    }
+  if (!railwayToken || !railwayServiceId) {
     return {
-      ok: true,
-      config: {
-        provider: "railway",
-        token: railwayToken,
-        projectId: railwayServiceId,
-        railwayProjectId: env.RAILWAY_PROJECT_ID,
-        environmentId: railwayEnvironmentId,
-        productionUrl: env.DEPLOY_PRODUCTION_URL,
-      },
+      ok: false,
+      error:
+        "Railway deployment is not configured. " +
+        "Set RAILWAY_API_TOKEN, RAILWAY_SERVICE_ID, and RAILWAY_ENVIRONMENT_ID.",
+    };
+  }
+  if (!railwayEnvironmentId) {
+    return {
+      ok: false,
+      error:
+        "Railway deployment is missing RAILWAY_ENVIRONMENT_ID. " +
+        "Set RAILWAY_API_TOKEN, RAILWAY_SERVICE_ID, and RAILWAY_ENVIRONMENT_ID.",
     };
   }
 
+  const target = `${railwayServiceId}:${railwayEnvironmentId}`;
+
+  const confirmedTarget = env.LITT_INFRA_DEPLOY_CONFIRMED_TARGET;
+  if (confirmedTarget !== target) {
+    return {
+      ok: false,
+      error:
+        "Railway deployment target is not explicitly confirmed. " +
+        `Set LITT_INFRA_DEPLOY_CONFIRMED_TARGET="${target}" to deliberately ` +
+        "authorize self-deploy to this exact service:environment pair — " +
+        "RAILWAY_API_TOKEN/SERVICE_ID/ENVIRONMENT_ID being present is not " +
+        "by itself treated as authorization.",
+    };
+  }
+
+  if (
+    KNOWN_PLATFORM_PRODUCTION_TARGETS.has(target) &&
+    env.LITT_INFRA_DEPLOY_ALLOW_PRODUCTION !== "1"
+  ) {
+    return {
+      ok: false,
+      error:
+        "Railway deployment target is a known LiTT platform production " +
+        "environment. Set LITT_INFRA_DEPLOY_ALLOW_PRODUCTION=1 in addition " +
+        "to LITT_INFRA_DEPLOY_CONFIRMED_TARGET to deliberately authorize " +
+        "this.",
+    };
+  }
+
+  // Fail closed on an ambiguous/unrecognized token type rather than
+  // guessing which auth header to send — a project token sent as Bearer
+  // (or vice versa) fails Railway's own validation outright, not gracefully.
+  const tokenTypeResolution = resolveRailwayTokenType(env);
+  if (!tokenTypeResolution.ok) {
+    return { ok: false, error: tokenTypeResolution.error };
+  }
+
   return {
-    ok: false,
-    error:
-      "Railway deployment is not configured. " +
-      "Set RAILWAY_API_TOKEN, RAILWAY_SERVICE_ID, and RAILWAY_ENVIRONMENT_ID.",
+    ok: true,
+    config: {
+      provider: "railway",
+      token: railwayToken,
+      tokenType: tokenTypeResolution.tokenType,
+      projectId: railwayServiceId,
+      railwayProjectId: env.RAILWAY_PROJECT_ID,
+      environmentId: railwayEnvironmentId,
+      productionUrl: env.DEPLOY_PRODUCTION_URL,
+    },
   };
 }
 
@@ -149,7 +219,7 @@ async function triggerRailwayDeployment(
   const resp = await fetchFn(RAILWAY_GRAPHQL_URL, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${config.token}`,
+      ...railwayAuthHeaders(config.token, config.tokenType),
       "Content-Type": "application/json",
     },
     body: JSON.stringify(body),
@@ -207,7 +277,7 @@ async function pollRailwayDeployment(
     const resp = await fetchFn(RAILWAY_GRAPHQL_URL, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${config.token}`,
+        ...railwayAuthHeaders(config.token, config.tokenType),
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),

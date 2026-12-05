@@ -29,8 +29,8 @@ import { TranscriptArea, layoutTranscript, computeViewport, SCROLL_INDICATOR_ROW
 import { Composer } from "./composer.js";
 import { StatusBar } from "../status-bar.js";
 import { CONTENT_MEASURE } from "../chat-transcript.js";
-import { deriveRuntimeState } from "../runtime-state.js";
-import type { ActivityEntry, ApprovalPrompt, ChatMessage, HoloState, MissionState, CanonicalMissionProjection } from "../cockpit-store.js";
+import { deriveRuntimeState, type RuntimeState } from "../runtime-state.js";
+import type { ActivityEntry, ApprovalPrompt, ChatMessage, HoloState, MissionState, CanonicalMissionProjection, TerminalFailure } from "../cockpit-store.js";
 import { ApprovalUX } from "../approval-ux.js";
 import type { ToolProgressSnapshot } from "../tool-progress-store.js";
 import type { WorkstreamSnapshot } from "../workstream-store.js";
@@ -63,6 +63,9 @@ export interface LiTTShellProps {
   isProcessing: boolean;
   busySince: number | null;
   missionState: MissionState | null;
+  /** Persisted terminal-failure record — keeps `v View` truthful after
+   *  holoState returns to IDLE and for non-mission (chat/tool) failures. */
+  lastFailure?: TerminalFailure | null;
   gitModified: number;
   gitUntracked: number;
 
@@ -101,6 +104,9 @@ export interface LiTTShellProps {
   transcriptAnchor: number | null;
   /** Sync the PgUp/PgDn page size (message count) from the live viewport. */
   onTranscriptPageChange: (page: number) => void;
+  /** Report the live viewport's top message index — the mouse-wheel
+   *  scroll base so a notch reveals history gradually. */
+  onLiveViewportStart?: (start: number) => void;
   /** Set the scroll anchor (null = live). Used for auto-return to live. */
   onTranscriptAnchorChange: (anchor: number | null) => void;
 
@@ -130,14 +136,14 @@ export interface LiTTShellProps {
 
 export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   const {
-    messages, activityLog, holoState, isProcessing, busySince, missionState,
+    messages, activityLog, holoState, isProcessing, busySince, missionState, lastFailure = null,
     gitModified, gitUntracked, toolProgress, toolDetails = false,
     expandedActivityIds,
     executionTarget, canonicalMission, workstream,
     composerValue, onComposerChange, onSubmit, onNavigateHistory,
     onOpenPalette, onClosePalette, onOpenContext, onOpenFailureView, composerDisabled,
     composerScrolled, composerFocusEpoch, onComposerReturnToLive,
-    transcriptAnchor, onTranscriptPageChange, onTranscriptAnchorChange,
+    transcriptAnchor, onTranscriptPageChange, onTranscriptAnchorChange, onLiveViewportStart,
     project, branch, localRuntime, remoteRuntime = "offline", brain, activeModel, activeProvider, mode,
     approvalPrompt, onApprovalDecision, approvalSince, approvalAccumMs,
   } = props;
@@ -170,6 +176,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   // Guard for harnesses/surfaces that don't wire scroll yet.
   const anchor = transcriptAnchor ?? null;
   const onPageChange = onTranscriptPageChange ?? (() => {});
+  const onLiveStart = onLiveViewportStart ?? (() => {});
   const onAnchorChange = onTranscriptAnchorChange ?? (() => {});
 
   const hasConversation = messages.length > 0 || isProcessing
@@ -193,6 +200,18 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     // "⚠ APPROVAL" footer in every surface that doesn't wire approvals.
     hasApproval: approvalPrompt != null,
   }), [holoState, isProcessing, missionState, approvalPrompt]);
+
+  // The persisted failure record maps onto the same runtime vocabulary so
+  // the composer `v` shortcut and the footer hint stay available after
+  // the terminal holo state decays back to IDLE.
+  const failureRuntime = useMemo<RuntimeState | null>(() => {
+    if (!lastFailure) return null;
+    switch (lastFailure.state) {
+      case "FAILED": return "failed";
+      case "CANCELLED": return "cancelled";
+      case "TIMEOUT": return "timeout";
+    }
+  }, [lastFailure]);
 
   // Content measure: readable width on wide terminals, natural on narrow.
   const contentWidth = Math.max(32, Math.min(CONTENT_MEASURE, columns - 4));
@@ -287,6 +306,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     if (messages.length === 0) return;
     const live = computeViewport(messages, layout, contentRows, null, 0);
     onPageChange(Math.max(1, live.end - live.start));
+    onLiveStart(live.start);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, layout, contentRows]);
 
@@ -407,6 +427,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           disabled={composerDisabled}
           busy={isProcessing}
           runtimeState={runtimeState}
+          failureState={failureRuntime}
           scrolled={composerScrolled}
           focusEpoch={composerFocusEpoch}
           onReturnToLive={onComposerReturnToLive}
@@ -428,6 +449,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           approvalAccumMs={approvalAccumMs}
           approvalCount={approvalPrompt ? approvalPrompt.depth : 0}
           missionState={missionState}
+          failureState={failureRuntime}
           gitModified={gitModified}
           gitUntracked={gitUntracked}
         />

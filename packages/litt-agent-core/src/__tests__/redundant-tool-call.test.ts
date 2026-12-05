@@ -126,6 +126,43 @@ describe("filterRedundantToolCalls", () => {
     const prior = [succeeded("project.log", {})];
     assert.deepEqual(filterRedundantToolCalls(calls, prior), [{ toolId: "project.branch", inputs: {} }]);
   });
+
+  // Live multi-step gap: after argv recovery made {"command":"cat f"}
+  // executable, the model re-emitted the SAME effective call through
+  // different raw shapes and raw-JSON comparison let every variant
+  // re-dispatch until maxRounds.
+  const RUN_DEF: ToolDefinition = {
+    id: "project.run",
+    name: "run",
+    description: "run",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string" },
+        args: { type: "array", items: { type: "string" } },
+      },
+      required: ["command"],
+    },
+    readOnly: true,
+  };
+
+  it("drops raw-shape variants that normalize to the same successful call", () => {
+    const prior = [succeeded("project.run", { command: "cat hello.txt" })];
+    const variants: ParsedToolCall[] = [
+      { toolId: "project.run", inputs: { command: "cat", args: ["hello.txt"] } },
+      { toolId: "project.run", inputs: { shell: "cat hello.txt" } },
+      { toolId: "project.run", inputs: { command: "cat", args: "hello.txt" } },
+    ];
+    assert.deepEqual(filterRedundantToolCalls(variants, prior, [RUN_DEF]), []);
+  });
+
+  it("keeps a normalized-different call (different argv)", () => {
+    const prior = [succeeded("project.run", { command: "cat hello.txt" })];
+    const calls: ParsedToolCall[] = [
+      { toolId: "project.run", inputs: { command: "cat other.txt" } },
+    ];
+    assert.deepEqual(filterRedundantToolCalls(calls, prior, [RUN_DEF]), calls);
+  });
 });
 
 // ─── Integration: runAgentLoop must not swallow prose ───────────────

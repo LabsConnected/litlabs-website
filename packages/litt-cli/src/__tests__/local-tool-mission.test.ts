@@ -92,6 +92,13 @@ describe("matchLocalToolMission — detection", () => {
     expect(match!.calls.some((c) => c.toolId === "project.branch")).toBe(true);
   });
 
+  it("project-info prompts route to the shared project.profile evidence path", () => {
+    const match = matchLocalToolMission("inspect the project stack and framework");
+    expect(match).not.toBeNull();
+    expect(match!.calls.some((c) => c.toolId === "project.profile")).toBe(true);
+    expect(match!.calls.some((c) => c.toolId === "project.inspect_package")).toBe(false);
+  });
+
   it("does NOT match model-reasoning prompts (fix)", () => {
     expect(matchLocalToolMission("fix the typecheck errors")).toBeNull();
   });
@@ -645,6 +652,88 @@ describe("Final summary — non-redundancy with DONE block", () => {
     // DONE block would say "typecheck clean" — the chat message says
     // "Typecheck: passed." instead, avoiding word-for-word redundancy.
     expect(summary).not.toContain("typecheck clean");
+  });
+});
+
+// ─── Request-coverage guard — the reported P0 ───────────────────────
+//
+// Real-device bug: multi-step natural-language requests were reduced to
+// the recognized inspection keywords and silently dropped everything
+// else, then reported COMPLETE. "analyze this website and recommend
+// improvements, then run the tests" executed ONLY `vitest run`.
+//
+// The guard: the deterministic lane may fire only when EVERY clause of
+// the request is covered by a recognized inspection operation, explicit
+// reporting, or filler. Anything else falls through to the model/agent
+// path which plans and executes the WHOLE request.
+
+describe("Request coverage guard — no silent partial execution", () => {
+  it("REPORTED BUG: 'analyze website + recommend + run tests' does NOT match", () => {
+    expect(
+      matchLocalToolMission("analyze this website and recommend improvements, then run the tests"),
+    ).toBeNull();
+  });
+
+  it("analysis clause alone does not match even with a tool keyword", () => {
+    expect(matchLocalToolMission("analyze the repo and run the tests")).toBeNull();
+    expect(matchLocalToolMission("review the codebase then run lint")).toBeNull();
+  });
+
+  it("recommendation/suggestion clauses are uncovered", () => {
+    expect(matchLocalToolMission("check git status and suggest improvements")).toBeNull();
+    expect(matchLocalToolMission("run tests and give me ideas for improvement")).toBeNull();
+  });
+
+  it("mutation verbs co-occurring with tool keywords are uncovered", () => {
+    expect(matchLocalToolMission("run tests and fix the failures")).toBeNull();
+    expect(matchLocalToolMission("run typecheck and update the errors")).toBeNull();
+    expect(matchLocalToolMission("check git status then commit the changes")).toBeNull();
+    expect(matchLocalToolMission("improve test coverage and run tests")).toBeNull();
+    expect(matchLocalToolMission("add tests and run the suite")).toBeNull();
+    expect(matchLocalToolMission("write a test and run tests")).toBeNull();
+  });
+
+  it("plural/gerund mutation forms cannot slip past (fixes/changes hole)", () => {
+    expect(matchLocalToolMission("run tests and fixes are needed")).toBeNull();
+    expect(matchLocalToolMission("check status and changes pending")).toBeNull();
+  });
+
+  it("arbitrary terminal commands are NOT covered by keyword inspection", () => {
+    expect(matchLocalToolMission("run tests and then deploy to production")).toBeNull();
+    expect(matchLocalToolMission("check git status and restart the server")).toBeNull();
+    expect(matchLocalToolMission("run lint and open the diff in my editor")).toBeNull();
+  });
+
+  it("fully-covered compounds STILL match (no regression)", () => {
+    expect(matchLocalToolMission("check git status and run typecheck")).not.toBeNull();
+    expect(matchLocalToolMission("inspect project, run lint, run build, run tests")).not.toBeNull();
+    expect(matchLocalToolMission("what branch am i on and is the tree dirty")).not.toBeNull();
+  });
+
+  it("reporting clauses are covered — 'explain what you checked' still works", () => {
+    expect(
+      matchLocalToolMission("run typecheck and explain what you checked without changing anything"),
+    ).not.toBeNull();
+    expect(
+      matchLocalToolMission("check git status, run tests, then tell me what you found"),
+    ).not.toBeNull();
+    expect(
+      matchLocalToolMission("run the build and report any failures"),
+    ).not.toBeNull();
+  });
+
+  it("politeness/filler clauses do not break coverage", () => {
+    expect(matchLocalToolMission("please run typecheck")).not.toBeNull();
+    expect(matchLocalToolMission("can you check git status and run tests for me")).not.toBeNull();
+    expect(matchLocalToolMission("run tests without changing anything")).not.toBeNull();
+    expect(matchLocalToolMission("check git status read only please")).not.toBeNull();
+  });
+
+  it("filesystem search does not drop trailing clauses", async () => {
+    const { matchFilesystemSearch } = await import("../lib/local-tool-mission.js");
+    expect(matchFilesystemSearch("find package.json in my project")).not.toBeNull();
+    expect(matchFilesystemSearch("find package.json and fix the bug")).toBeNull();
+    expect(matchFilesystemSearch("search for AGENTS.md then update it")).toBeNull();
   });
 });
 

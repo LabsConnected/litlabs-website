@@ -34,4 +34,16 @@ describe("public landing demo truth", () => {
     expect(source).not.toContain("✓ workspace loaded");
     expect(source).not.toContain("✓ verification passed");
   });
+
+  it("never claims a live status or an invented check count on public pages", () => {
+    // The hero pill sits next to static example content, so it must not
+    // claim LiTT "is online" (public-page truth pass, 2026-12-01).
+    expect(source).not.toContain("is online");
+    // The real project check gate has 7 checks (PROJECT_CHECK_IDS in
+    // src/lib/projects/project-checks.ts). The homepage example panel
+    // previously showed "14 / 14" — a gate that does not exist.
+    expect(homePage).not.toContain("14 / 14");
+    expect(homePage).not.toContain("14/14");
+    expect(homePage).toContain("7 / 7");
+  });
 });

@@ -126,6 +126,8 @@ describe("model registry — eligibility", () => {
       "openrouter-nemotron-3-ultra",
       "openrouter-gemma-4-31b",
       "gemini-2.5-pro",
+      "gemini-flash-lite",
+      "gemini-3.5-flash-lite",
     ]);
     expect(none).toBeNull();
   });
@@ -152,6 +154,8 @@ describe("model registry — eligibility", () => {
       "openrouter-nemotron-3-ultra",
       "openrouter-gemma-4-31b",
       "gemini-2.5-pro",
+      "gemini-flash-lite",
+      "gemini-3.5-flash-lite",
     ]);
     expect(none).toBeNull();
   });
@@ -210,6 +214,39 @@ describe("model registry — direct-provider records (groq / mistral / cloudflar
   });
 });
 
+describe("model registry — ollama litt-coder:16k (live Studio finding, 2026-12-03)", () => {
+  // litt-coder:16k is the recommended local model in the Studio picker and
+  // ollama-shared.ts's preferredLocalToolModel() names it first, citing
+  // "the ONLY local build that completed the full Studio loop end-to-end
+  // on CPU-bound hardware (3×12/12 acceptance: real HTML writes,
+  // approval-gated edits, persistence, preview, export)". But no registry
+  // entry existed for it (only litt-coder:8k) — findModelRecord returned
+  // undefined, so planBasicRoutes()'s reliableFileWriting gate dropped the
+  // user's explicit model hint and silently fell back to auto/cloud
+  // routing. A real user who picked the local model from the Studio
+  // picker and typed "continue building" never knew their choice was
+  // ignored — the response just said `provider: "auto"`.
+  it("findModelRecord resolves litt-coder:16k with its proven file-writing capability", () => {
+    const rec = findModelRecord("ollama", "litt-coder:16k");
+    expect(rec).toBeDefined();
+    expect(rec!.capabilities.toolCalling).toBe(true);
+    expect(rec!.capabilities.reliableFileWriting).toBe(true);
+    expect(rec!.capabilities.contextWindow).toBe(16_384);
+  });
+
+  // getEligibleModels({reliableFileWriting: true}) deliberately excludes
+  // ALL ollama records via HOST_CONDITIONAL_PROVIDERS (the registry can't
+  // verify a specific process's daemon) — that is correct, unrelated
+  // behavior. The explicit-pin path (planBasicRoutes, see
+  // provider-registry.test.ts) is where this fix actually applies.
+  it("stays host-conditional for auto BUILD selection (unaffected by this fix)", () => {
+    const buildIds = getEligibleModels({ tools: true, reliableFileWriting: true }).map(
+      (m) => m.canonicalId,
+    );
+    expect(buildIds).not.toContain("ollama-litt-coder-16k");
+  });
+});
+
 describe("model registry — env override validation", () => {
   it("accepts a known providerModelId", () => {
     const r = validateEnvOverride("GEMINI_PRIMARY_MODEL", "gemini-flash-latest", { tools: true });
@@ -238,6 +275,18 @@ describe("model registry — env override validation", () => {
     });
     expect(r.valid).toBe(false);
     expect(r.error).toContain("reliableFileWriting");
+  });
+
+  it("accepts the production-eligible lite models for the gemini slots", () => {
+    // 2026-12-01 prod probe: the 2.5 generation 404s on the production key
+    // ("no longer available to new users"); the lite tier serves tool calls.
+    for (const id of ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-lite"]) {
+      const r = validateEnvOverride("GEMINI_PRIMARY_MODEL", id, {
+        tools: true,
+        reliableFileWriting: true,
+      });
+      expect(r.valid, id).toBe(true);
+    }
   });
 });
 

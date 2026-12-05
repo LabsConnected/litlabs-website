@@ -27,6 +27,7 @@ import { join, basename } from "node:path";
 import {
   runAgentLoop,
   planMission,
+  ToolRegistry,
   normalizeSemanticPlan,
   resolveStepForTool,
   attachToolToStep,
@@ -51,6 +52,7 @@ import type { ApprovalBridge } from "./approval-bridge.js";
 import type { SessionEventBridge } from "./session-event-bridge.js";
 import { createEscalationHook, createEscalationTracker, createModelResolver } from "../lib/escalation-adapter.js";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
+import { isCapabilityQuestion, formatCapabilities } from "../lib/capability-answer.js";
 import {
   hasOpenRouterKey,
   hasAnyNativeProviderKey,
@@ -58,6 +60,7 @@ import {
   type ResolvedModelProvider,
 } from "../lib/model-provider.js";
 import { ModelRuntime, routingReason, routingModeLabel, type RoutedModel } from "../lib/model-runtime.js";
+import { modelSelectionResolutionIssue } from "../lib/model-default.js";
 import { TelemetryStore, loadModelPrefs, getDefaultPrefsPath } from "../lib/provider-registry.js";
 import { classifyIntent } from "../lib/intent.js";
 import {
@@ -67,6 +70,7 @@ import {
   type RoutingClass,
 } from "../lib/latency-routing.js";
 import { matchLocalFastPath } from "../lib/local-fast-lane.js";
+import { isConversationalPrompt, chatSystemPrompt } from "../lib/conversational.js";
 import {
   matchMachineLane,
   classifyMachineCommand,
@@ -82,6 +86,7 @@ import {
   resolveRequestedLocalModel,
   resolveMissionLocalModelRequest,
   resolveModelArg,
+  preferredFastLocalModel,
   remoteSelectionOf,
   type LocalRoutePolicy,
 } from "../lib/local-model-resolution.js";
@@ -100,6 +105,7 @@ import { PerfTrace } from "../lib/perf-trace.js";
 import { applyBranchRefresh } from "../lib/project-state.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
 import { porcelainPaths, computeMissionDelta } from "../lib/mission-delta.js";
+import { parsePorcelainEntries } from "../lib/git-state.js";
 import {
   MissionVerificationGate,
   createMissionEvidenceTracker,
@@ -108,6 +114,13 @@ import {
   uncoveredMissionSteps,
 } from "../lib/mission-verification.js";
 import { finalizeMissionRun } from "../lib/mission-finalize.js";
+import {
+  settleTurn,
+  settleTurnFor,
+  type SettleTurnOptions,
+  type TurnOutcome,
+  type TurnToken,
+} from "./turn-settlement.js";
 import { buildPromptWithContext } from "../lib/context-resolver.js";
 import { getGitState } from "../lib/git-state.js";
 import {
@@ -117,7 +130,16 @@ import {
   isProtectedBranch,
 } from "../lib/git-workflow.js";
 import { saveSession, summarize, markInterrupted, consumeUnlockedWrite, newSessionId, type SessionSnapshot } from "../lib/session-store.js";
+import { sessionPersistenceFailure } from "./session-persistence-status.js";
 import type { WorkspaceEntry } from "../lib/workspace-store.js";
+
+/**
+ * Zero-tool registry for conversational CHAT turns — the runtime
+ * enforcement behind "no tools are available" (same contract as
+ * `litt ask` chat/code lanes). Shared instance: registries are
+ * immutable in practice for this use.
+ */
+const EMPTY_CHAT_TOOL_REGISTRY = new ToolRegistry({}, { includeDefaults: false });
 
 /**
  * Resolve the ModelProvider for a routed model, honoring executionTarget.
@@ -207,10 +229,34 @@ function routeForTarget(
 ): RoutedModel {
   const policy = resolveRoutePolicy(store, signedIn);
   if (policy.kind === "local-required") {
+    const selectionIssue = store.state.selectedModel
+      ? modelSelectionResolutionIssue({
+          routingMode: store.state.routingMode,
+          selectedModel: store.state.selectedModel,
+          source: store.state.modelDefaultSource,
+          sourceDetail: "cockpit state",
+        }, "local")
+      : null;
+    if (selectionIssue) throw new Error(selectionIssue);
     if (!lane) {
       throw new Error(
         "LOCAL execution requires the local model daemon, but its status was not probed for this request.",
       );
+    }
+    // Casual turns (CHAT_FAST / READ_FAST synthesis) on the built-in
+    // default model route to the smallest installed fast build — the
+    // 3.5 GB builder cannot fully fit a 3 GB GPU and a cold load plus
+    // tool-schema eval measured ~33s for a bare greeting. Any explicit
+    // operator choice (prefs/account/env pin, /model, per-call override)
+    // is honoured untouched; mission/deep turns never reach this branch
+    // with profileHint "fast".
+    if (
+      !requestedOverride &&
+      profileHint === "fast" &&
+      store.state.modelDefaultSource === "built-in"
+    ) {
+      const fastTag = preferredFastLocalModel(lane);
+      if (fastTag) return modelRuntime.routeLocal(lane, fastTag);
     }
     return modelRuntime.routeLocal(
       lane,
@@ -406,9 +452,10 @@ async function runMachineLane(
     session: RuntimeSession;
     perf: PerfTrace | null;
     userMessage: string;
+    settle: (outcome: TurnOutcome, opts: SettleTurnOptions) => void;
   },
 ): Promise<void> {
-  const { store, session, perf, userMessage } = deps;
+  const { store, session, perf, userMessage, settle } = deps;
 
   // Persist the user message to the transcript.
   store.actions.addChatMessage({
@@ -532,8 +579,7 @@ async function runMachineLane(
         tag: "MACHINE",
         text: `LOCAL · ${results.length} command(s) complete — no remote contact`,
       });
-      store.actions.setHoloState("COMPLETE");
-      store.actions.scheduleIdle(1500);
+      settle("complete", { holoState: "COMPLETE", idleDelayMs: 1500 });
     } else {
       store.actions.addActivity({
         id: `act_${Date.now()}_machine_done`,
@@ -542,15 +588,29 @@ async function runMachineLane(
         tag: "MACHINE",
         text: `LOCAL · ${results.length} command(s) done — some failed (no remote contact)`,
       });
-      store.actions.setHoloState("FAILED");
-      store.actions.scheduleIdle(2000);
+      settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
     }
 
     perf?.mark("finalize");
     perf?.end("machine");
+  } catch (err) {
+    // A throw mid-lane must still settle the shell — without this the
+    // cockpit stayed RUNNING forever (holoState never left RUNNING).
+    const errText = err instanceof Error ? err.message : String(err);
+    store.actions.addActivity({
+      id: `act_${Date.now()}_machine_err`,
+      ts: Date.now(),
+      type: "error",
+      tag: "MACHINE",
+      text: `LOCAL · machine lane error: ${errText}`,
+    });
+    settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
+    perf?.end("machine");
   } finally {
-    store.actions.setIsProcessing(false);
-    store.actions.stopBusy();
+    // Turn-scoped backstop: settles only if this turn is still live and
+    // no terminal branch ran — a superseded turn's finally must never
+    // unlock the NEW turn's composer or stop its busy clock.
+    settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
   }
 }
 
@@ -634,6 +694,8 @@ async function runLocalToolMission(
   store: CockpitStore,
   projectRoot: string,
   perf: PerfTrace | null,
+  settle: (outcome: TurnOutcome, opts: SettleTurnOptions) => void,
+  isLive: () => boolean,
 ): Promise<void> {
   perf?.mark("local_tool_mission_start");
 
@@ -801,16 +863,22 @@ async function runLocalToolMission(
     if (buildResult) store.actions.setMissionBuild(buildResult.success);
 
     // ─── Terminal mission state ─────────────────────────────────────
+    // Turn-scoped: a superseded turn must not write the shared
+    // RuntimeStore mission or cockpit mission state — they may already
+    // belong to the newer turn. Transcript/activity entries above stay
+    // (honest record); settle() self-guards on liveness.
+    const live = isLive();
     const firstFailure = allOk ? null : results.find((r) => !r.success);
     const localFailureReason = firstFailure
       ? `${firstFailure.label}: failed — ${firstFailure.message.slice(0, 200)}`
       : "Some tools failed";
     if (allOk) {
-      await agentStore.completeMission("Local-tool mission complete — all tools passed");
-      store.actions.setHoloState("COMPLETE");
-      store.actions.updateMissionState("COMPLETE");
-      store.actions.setMissionRuntimeProven(true);
-      store.actions.completeToolProgressMission();
+      if (live) await agentStore.completeMission("Local-tool mission complete — all tools passed");
+      if (live) {
+        store.actions.updateMissionState("COMPLETE");
+        store.actions.setMissionRuntimeProven(true);
+        store.actions.completeToolProgressMission();
+      }
       store.actions.addActivity({
         id: `act_${Date.now()}_local_mission_done`,
         ts: Date.now(),
@@ -818,13 +886,14 @@ async function runLocalToolMission(
         tag: "MISSION",
         text: `Local-tool mission complete — ${match.summary}`,
       });
-      store.actions.scheduleIdle(1500);
+      settle("complete", { holoState: "COMPLETE", idleDelayMs: 1500 });
     } else {
-      await agentStore.failMission("Local-tool mission failed — some tools failed");
-      store.actions.setHoloState("FAILED");
-      store.actions.updateMissionState("FAILED", localFailureReason);
-      store.actions.setMissionRuntimeProven(false);
-      store.actions.failToolProgressMission();
+      if (live) await agentStore.failMission("Local-tool mission failed — some tools failed");
+      if (live) {
+        store.actions.updateMissionState("FAILED", localFailureReason);
+        store.actions.setMissionRuntimeProven(false);
+        store.actions.failToolProgressMission();
+      }
       store.actions.addActivity({
         id: `act_${Date.now()}_local_mission_done`,
         ts: Date.now(),
@@ -832,7 +901,7 @@ async function runLocalToolMission(
         tag: "MISSION",
         text: `Local-tool mission done — some tools failed`,
       });
-      store.actions.scheduleIdle(2000);
+      settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
     }
 
     perf?.mark("finalize");
@@ -847,11 +916,13 @@ async function runLocalToolMission(
       status: "complete",
       servedModel: "local-tool-mission",
     });
-    await agentStore.failMission(`Local-tool mission error: ${errText}`);
-    store.actions.setHoloState("FAILED");
-    store.actions.updateMissionState("FAILED", errText);
-    store.actions.setMissionRuntimeProven(false);
-    store.actions.failToolProgressMission();
+    const live = isLive();
+    if (live) {
+      await agentStore.failMission(`Local-tool mission error: ${errText}`);
+      store.actions.updateMissionState("FAILED", errText);
+      store.actions.setMissionRuntimeProven(false);
+      store.actions.failToolProgressMission();
+    }
     store.actions.addActivity({
       id: `act_${Date.now()}_local_mission_err`,
       ts: Date.now(),
@@ -859,10 +930,11 @@ async function runLocalToolMission(
       tag: "MISSION",
       text: `Local-tool mission error: ${errText}`,
     });
+    settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
     perf?.end("local");
   } finally {
-    store.actions.setIsProcessing(false);
-    store.actions.stopBusy();
+    // Turn-scoped backstop — see runMachineLane.
+    settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
   }
 }
 
@@ -921,6 +993,7 @@ function truncateActivity(text: string, max = 80): string {
 async function runVerify(
   session: RuntimeSession,
   store: CockpitStore,
+  settle: (outcome: TurnOutcome, opts: SettleTurnOptions) => void,
 ): Promise<void> {
   store.actions.setHoloState("VERIFYING");
   store.actions.addActivity({
@@ -948,13 +1021,10 @@ async function runVerify(
       text: result.message,
     });
 
-    if (result.proven) {
-      store.actions.setHoloState("COMPLETE");
-      store.actions.scheduleIdle(1500);
-    } else {
-      store.actions.setHoloState("FAILED");
-      store.actions.scheduleIdle(2500);
-    }
+    settle(result.proven ? "complete" : "failed", {
+      holoState: result.proven ? "COMPLETE" : "FAILED",
+      idleDelayMs: result.proven ? 1500 : 2500,
+    });
   } catch (err) {
     store.actions.addActivity({
       id: `act_${Date.now()}`,
@@ -962,8 +1032,7 @@ async function runVerify(
       type: "error",
       text: `Verification error: ${err instanceof Error ? err.message : String(err)}`,
     });
-    store.actions.setHoloState("FAILED");
-    store.actions.scheduleIdle(2000);
+    settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
   }
 }
 
@@ -1024,6 +1093,15 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
   // (the ref is still null), the UI resets, and the turn keeps running
   // invisibly (~48s observed live: cancelled mission continued to COMPLETE).
   const cancelRequestedRef = useRef(false);
+  // ─── Turn identity ──────────────────────────────────────────────
+  // Every accepted submission mints one TurnToken; activeTurnRef
+  // always names the turn that currently owns the shell. Lanes settle
+  // through settleTurnFor() which applies the terminal transition ONLY
+  // for the live, unsettled token — a superseded turn's late callbacks
+  // (aborted loop resolving after Esc + resubmit) cannot modify the
+  // completed/cancelled turn or the new one.
+  const turnSeqRef = useRef(0);
+  const activeTurnRef = useRef<TurnToken | null>(null);
   const cancelRemoteModel = useCallback(() => {
     cancelRequestedRef.current = true;
     currentRemoteModelRef.current?.cancel();
@@ -1110,7 +1188,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     } catch (err) {
       if (Date.now() - lastPersistWarnRef.current > 60_000) {
         lastPersistWarnRef.current = Date.now();
-        act(store, `Session save failed: ${err instanceof Error ? err.message : String(err)}`, "system", "failed");
+        store.actions.addActivity({
+          id: `act_${Date.now()}_save`,
+          ts: Date.now(),
+          ...sessionPersistenceFailure(err),
+        });
       }
     }
   }, [store, session, projectName]);
@@ -1169,6 +1251,21 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     opts: { force?: boolean; quiet?: boolean } = {},
   ): Promise<string | null> => {
     if (resolveRoutePolicy(store, signedIn).kind !== "local-required") return null;
+    const selectionIssue = store.state.selectedModel
+      ? modelSelectionResolutionIssue({
+          routingMode: store.state.routingMode,
+          selectedModel: store.state.selectedModel,
+          source: store.state.modelDefaultSource,
+          sourceDetail: "cockpit state",
+        }, "local")
+      : null;
+    if (selectionIssue) {
+      if (!opts.quiet) {
+        act(store, selectionIssue, "error", "decision", "MODEL");
+        store.actions.setOverlay("model-picker");
+      }
+      return null;
+    }
     if (opts.force) resetLocalLaneCache();
     const lane = await probeLocalLane();
     const outcome = resolveLocalModel(lane, requestedLocalModel(store.state.selectedModel));
@@ -1315,6 +1412,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
   }, [store]);
 
   const openFailureView = useCallback(() => {
+    // The persisted failure record is the authority — it covers chat,
+    // provider, tool, mission, timeout, and cancellation failures, not
+    // just turns that produced a MissionState.
+    if (store.state.lastFailure) {
+      store.actions.setOverlay("failure-view");
+      return;
+    }
     const mission = store.state.missionState ?? store.state.lastCompletedMission;
     const terminal = mission?.state;
     if (terminal === "FAILED" || terminal === "CANCELLED" || terminal === "TIMEOUT") {
@@ -1457,6 +1561,24 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     act(store, "New session", "info", "decision", "NEW");
   }, [store, persistSession]);
 
+  /**
+   * /clear and Ctrl+L — clear the VISIBLE conversation and transient
+   * execution state, then rotate the conversation id so the next save
+   * writes a NEW session record. The pre-clear transcript stays on disk
+   * untouched and remains resumable via /resume (owner acceptance
+   * 2026-12-04). Active operations are unreachable here — submit() and
+   * the app shortcut layer both reject/ignore clears while processing.
+   */
+  const clearConversation = useCallback(() => {
+    persistSession();
+    conversationId.current = null;
+    store.actions.setHoloState("IDLE");
+    store.actions.clearMission();
+    store.actions.clearChatTranscript();
+    store.actions.clearToolProgress();
+    store.actions.stopBusy();
+  }, [store, persistSession]);
+
   // ─── /ship ──────────────────────────────────────────────────────
   const runShipVerify = useCallback(async (): Promise<VerificationResult> => {
     const result = await session.verify();
@@ -1486,13 +1608,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     // NEVER uses `git add -A`, `git add .`, or `git add --all`.
     // Unrelated dirty/untracked files are preserved.
     const changedFiles: string[] = [];
-    for (const line of gs.files) {
-      // Porcelain v1 format: "XY path" where X/Y are status codes
+    for (const entry of parsePorcelainEntries(gs.porcelain)) {
       // Skip pure untracked files (??) — only stage tracked changes
       // unless the user explicitly includes them via the ship overlay.
-      if (line.startsWith("??")) continue;
-      const filePath = line.slice(3).trim();
-      if (filePath) changedFiles.push(filePath);
+      // Shared parser handles quoted paths and `old -> new` renames.
+      if (entry.untracked || entry.ignored) continue;
+      if (entry.path) changedFiles.push(entry.path);
     }
 
     if (changedFiles.length === 0) {
@@ -1563,25 +1684,37 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     // A cancel pending from a PREVIOUS turn dies here — it targeted the
     // turn that was running, not this new submission.
     cancelRequestedRef.current = false;
+    // Mint this submission's turn identity. Every lane below settles
+    // through `settle`, which is turn-scoped: it applies the canonical
+    // terminal transition only while THIS token is live and unsettled.
+    const turn: TurnToken = { id: ++turnSeqRef.current, settled: false };
+    activeTurnRef.current = turn;
+    const isLiveTurn = (t: TurnToken) => activeTurnRef.current === t && !t.settled;
+    const settle = (outcome: TurnOutcome, opts: SettleTurnOptions) =>
+      settleTurnFor(store.actions, isLiveTurn, turn, outcome, opts);
     // Clear the composer only AFTER this submission is accepted.
     // A rejected/re-entrant submit must never eat the user's draft.
     store.actions.setComposerValue("");
     store.actions.addCommand(input);
     // A new turn returns the transcript to LIVE mode (auto-follow).
     store.actions.resetTranscriptScroll();
+    // A new turn owns a FRESH workstream. overallStatus is sticky-terminal
+    // in WorkstreamStore (complete/failed never revert on their own), so
+    // without this reset the dock kept rendering the PREVIOUS turn's
+    // "✓ COMPLETE" card while the new turn was still running — the
+    // Android RC false-COMPLETE + hidden-work feed. workstreamClear was
+    // previously unwired; this is its canonical call site.
+    store.actions.workstreamClear();
     // Mode is authoritative on the session — /plan /act Tab all converge.
     session.setMode(store.state.mode);
 
     // Handle special commands
     if (input === "/clear") {
-      store.actions.setHoloState("IDLE");
-      store.actions.clearMission();
-      store.actions.clearChatTranscript();
-      store.actions.clearToolProgress();
+      clearConversation();
       return;
     }
     if (input === "/help") {
-      act(store, "Commands: /new /resume /inspect /plan /act /fix /verify /diff /ship /workspace /branch /files /model /status /activity /doctor /settings /run /route /providers /clear /help /exit", "help", "decision", "HELP");
+      act(store, "Commands: /new /resume /inspect /plan /act /mode /fix /verify /diff /ship /pr /build /check /test /workspace /branch /files /model /models /status /activity /route /providers /local /remote /doctor /settings /run /litt /palette /menu /clear /help /exit", "help", "decision", "HELP");
       return;
     }
     // ─── Mode commands — real Plan/Act policy ─────────────────────
@@ -1597,6 +1730,10 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       session.setMode("act");
       act(store, "Mode: ACT — full execution: edit files, run commands, manipulate git.", "mode", "decision", "MODE");
       persistSession();
+      return;
+    }
+    if (input === "/mode") {
+      act(store, `Mode: ${store.state.mode.toUpperCase()}${store.state.mode === "plan" ? " — read-only, mutations blocked" : " — full execution"}`, "mode", "decision", "MODE");
       return;
     }
     if (input.startsWith("/mode ")) {
@@ -1617,7 +1754,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       return;
     }
     if (input === "/verify") {
-      await runVerify(session, store);
+      await runVerify(session, store, settle);
       return;
     }
     // ─── Session commands ─────────────────────────────────────────
@@ -1828,6 +1965,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     }
     if (input === "/palette") {
       store.actions.setOverlay("command-palette");
+      return;
+    }
+    // "menu" and "/menu" open the command menu deterministically —
+    // zero model inference (owner acceptance 2026-12-04: typing "menu"
+    // used to fall through to the AI lane).
+    if (input === "/menu" || input.toLowerCase() === "menu") {
+      openPalette("");
       return;
     }
     if (input === "/activity") {
@@ -2050,6 +2194,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         session,
         perf: null,
         userMessage: input,
+        settle,
       });
       return;
     }
@@ -2197,17 +2342,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           if (command === "git" || cmd === "/status" || cmd === "/diff") {
             refreshBranch(session.getCwd(), store.state.branch, store.actions.setBranch);
           }
-          store.actions.setHoloState("COMPLETE");
-          store.actions.scheduleIdle(1500);
+          settle("complete", { holoState: "COMPLETE", idleDelayMs: 1500 });
         } else if (result.result.status === "cancelled") {
-          store.actions.setHoloState("CANCELLED");
-          store.actions.scheduleIdle(2000);
+          settle("cancelled", { holoState: "CANCELLED", idleDelayMs: 2000 });
         } else if (result.result.status === "timeout") {
-          store.actions.setHoloState("TIMEOUT");
-          store.actions.scheduleIdle(2000);
+          settle("failed", { holoState: "TIMEOUT", idleDelayMs: 2000 });
         } else {
-          store.actions.setHoloState("FAILED");
-          store.actions.scheduleIdle(2000);
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
         }
       } catch (err) {
         store.actions.addActivity({
@@ -2216,8 +2357,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           type: "error",
           text: `Error: ${err instanceof Error ? err.message : String(err)}`,
         });
-        store.actions.setHoloState("FAILED");
-        store.actions.scheduleIdle(2000);
+        settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
       }
       return;
     }
@@ -2349,6 +2489,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       });
       localPerf.mark("finalize");
       localPerf.end("local");
+      // Canonical settle — this early return never started busy state,
+      // but settleTurn guarantees no stale RUNNING/isProcessing from a
+      // previous turn can survive into this answer (shared lifecycle:
+      // EVERY lane ends through settleTurn).
+      settle("complete", { holoState: "IDLE" });
       persistSession();
       return;
     }
@@ -2375,6 +2520,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         session,
         perf: machinePerf,
         userMessage: input,
+        settle,
       });
       return;
     }
@@ -2437,7 +2583,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             goal: input,
           };
           const fsPerf = PerfTrace.start("local");
-          await runLocalToolMission(input, fsMissionMatch, session, store, projectRoot, fsPerf);
+          await runLocalToolMission(input, fsMissionMatch, session, store, projectRoot, fsPerf, settle, () => isLiveTurn(turn));
           persistSession();
           return;
         }
@@ -2464,13 +2610,14 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             ? "Filesystem search: clarification required (scope/target)"
             : "Filesystem search: denied location",
         });
+        settle("complete", { holoState: "IDLE" });
         persistSession();
         return;
       }
       const localToolMatch = matchLocalToolMission(input);
       if (localToolMatch) {
         const localPerf = PerfTrace.start("local");
-        await runLocalToolMission(input, localToolMatch, session, store, projectRoot, localPerf);
+        await runLocalToolMission(input, localToolMatch, session, store, projectRoot, localPerf, settle, () => isLiveTurn(turn));
         persistSession();
         return;
       }
@@ -2508,7 +2655,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         if (localToolMatch) {
           // Execute the local-tool mission and return.
           const localPerf = PerfTrace.start("local");
-          await runLocalToolMission(input, localToolMatch, session, store, projectRoot, localPerf);
+          await runLocalToolMission(input, localToolMatch, session, store, projectRoot, localPerf, settle, () => isLiveTurn(turn));
           persistSession();
           return;
         }
@@ -2537,6 +2684,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           tag: "GATE",
           text: gateReason,
         });
+        settle("complete", { holoState: "IDLE" });
         persistSession();
         return;
       } else {
@@ -2565,6 +2713,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           tag: "GATE",
           text: gateReason,
         });
+        settle("complete", { holoState: "IDLE" });
         persistSession();
         return;
       }
@@ -2590,6 +2739,33 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     // See lib/utility-lane.ts for why this exists and how it's scoped.
     let utilityDeclineContext: string | null = null;
     if (intent === "chat" && !isMission) {
+      // Capability questions ("what can you do") are fully deterministic:
+      // the CHAT lane gives the model NO tool list, so it would invent
+      // capabilities. Answer from the live registry instead — every
+      // advertised item is an actually-registered, executable tool.
+      if (isCapabilityQuestion(input.toLowerCase())) {
+        perf.mark("capability_route");
+        store.actions.addChatMessage({ role: "user", content: input, ts: Date.now(), status: "complete" });
+        store.actions.addChatMessage({
+          role: "assistant",
+          content: formatCapabilities(session.getMode()),
+          ts: Date.now(),
+          status: "complete",
+          servedModel: "capability-registry",
+        });
+        store.actions.addActivity({
+          id: `act_${Date.now()}_caps`,
+          ts: Date.now(),
+          type: "info",
+          tag: "LOCAL",
+          text: "Capability answer — generated from the registered tool list, no model call",
+        });
+        settle("complete", { holoState: "IDLE" });
+        perf.mark("finalize");
+        perf.end("chat");
+        persistSession();
+        return;
+      }
       const utilityMatch = classifyUtilityIntent(input);
       if (utilityMatch) {
         perf.mark("utility_route");
@@ -2597,16 +2773,44 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         const cwd = session.getCwd();
         perf.mark("utility_lookup_start");
         const utilityStartMs = Date.now();
-        const lookup = await executeUtilityLookup(utilityMatch, async (toolId, args) => {
-          const r = await gateway.execute({
-            toolId,
-            inputs: args,
-            cwd,
-            mode: session.getMode(),
-            identity: CLI_IDENTITY,
+        let lookup: Awaited<ReturnType<typeof executeUtilityLookup>>;
+        try {
+          lookup = await executeUtilityLookup(utilityMatch, async (toolId, args) => {
+            const r = await gateway.execute({
+              toolId,
+              inputs: args,
+              cwd,
+              mode: session.getMode(),
+              identity: CLI_IDENTITY,
+            });
+            return r.result;
           });
-          return r.result;
-        });
+        } catch (err) {
+          // A thrown lookup must still settle the turn — gateway events
+          // may already have flipped holoState RUNNING / started busy.
+          // Without this the composer stayed locked (same defect class
+          // as the satisfied-path fix above).
+          const errText = err instanceof Error ? err.message : String(err);
+          store.actions.addChatMessage({
+            role: "assistant",
+            content: `Lookup failed: ${errText}`,
+            ts: Date.now(),
+            status: "error",
+            servedModel: "utility-lane",
+          });
+          store.actions.addActivity({
+            id: `act_${Date.now()}_utility_err`,
+            ts: Date.now(),
+            type: "error",
+            tag: "UTILITY",
+            text: `Direct lookup failed — ${errText}`,
+          });
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
+          perf.mark("finalize");
+          perf.end("utility");
+          persistSession();
+          return;
+        }
         perf.mark("utility_lookup_end");
         if (lookup.satisfied) {
           recordLatency("utility-lane", routingClass, Date.now() - utilityStartMs, true);
@@ -2619,6 +2823,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             tag: "UTILITY",
             text: `Direct lookup (${utilityMatch.kind}) — no model call`,
           });
+          // Terminal truth: a tool-backed lookup (weather/search) emits
+          // gateway lifecycle events that flip holoState to RUNNING and
+          // start the busy timer. This early return skips the normal
+          // chat path's finally-block cleanup — settleTurn is the shared
+          // canonical transition every lane ends through (observed live:
+          // weather lookup PASS + UTILITY activity, stuck RUNNING spinner).
+          settle("complete", { holoState: "IDLE" });
           perf.mark("finalize");
           perf.end("utility");
           persistSession();
@@ -2740,6 +2951,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
               return r.result;
             },
           );
+          perf.addCount("tool_calls", readResults.length);
           for (const r of readResults) {
             perf.mark(`tool_end:${r.toolId}`);
             // Surface truthful tool activity.
@@ -2781,6 +2993,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             let synthesized = "";
             synthModelId = routed.id;
             synthStartMs = Date.now();
+            perf.addCount("model_calls", 1);
             const modelResult = await adapter.stream(
               [{ role: "user", content: synthesisPrompt }],
               (event) => {
@@ -2832,6 +3045,16 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             tag: "READ",
             text: `Read complete — ${readMatch.summary}`,
           });
+          // Terminal holo truth — same convention as slash commands and
+          // CHAT: a finished read must not leave the status bar pinned
+          // on RUNNING forever. settleTurn is the shared transition —
+          // it also settles the workstream dock, which this lane used
+          // to leave at overallStatus "running" forever.
+          const allOk = readResults.every((r) => r.result.success);
+          settle(allOk ? "complete" : "failed", {
+            holoState: allOk ? "COMPLETE" : "FAILED",
+            idleDelayMs: allOk ? 1500 : 2000,
+          });
         } catch (err) {
           const errText = err instanceof Error ? err.message : String(err);
           if (synthModelId) {
@@ -2851,10 +3074,16 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             tag: "READ",
             text: `Read error: ${errText}`,
           });
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
         } finally {
-          currentRemoteModelRef.current = null;
-          store.actions.setIsProcessing(false);
-          store.actions.stopBusy();
+          // Stale-turn guard: a superseded turn must not clear the
+          // newer turn's remote-model ref or flip its processing/busy
+          // flags — persistSession is safe (it snapshots current state).
+          if (isLiveTurn(turn)) {
+            currentRemoteModelRef.current = null;
+            store.actions.setIsProcessing(false);
+            store.actions.stopBusy();
+          }
           perf.end("read");
           persistSession();
         }
@@ -3020,12 +3249,30 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           const chatAbort = beginAbort();
           chatModelId = routed.id;
           chatStartMs = Date.now();
+          // Conversational turns (greetings-adjacent questions, direct
+          // answers, translations — anything isConversationalPrompt
+          // accepts) run LEAN: zero tool schemas in the prompt, the
+          // short chat system prompt, directAnswer semantics. On a
+          // partially-CPU-offloaded local model the full tool surface
+          // plus default system prompt is the dominant prompt-eval cost;
+          // stripping it is what takes a casual question from tens of
+          // seconds to ~1-3s. Anything that could need repository
+          // evidence keeps the full registry + gates untouched.
+          const conversationalChat = isConversationalPrompt(modelInput);
           const result = await runAgentLoop(modelInput, {
-            model, tools, shell: session.getShell(),
+            model, tools: conversationalChat ? EMPTY_CHAT_TOOL_REGISTRY : tools, shell: session.getShell(),
             gateway,
             cwd: projectRoot, userId: "cli-user",
             mode: session.getMode(), maxRounds: 4,
             abortSignal: chatAbort,
+            directAnswer: conversationalChat,
+            systemPrompt: conversationalChat ? chatSystemPrompt() : undefined,
+            // Whole-loop deadline — same bound the MISSION lane gets.
+            // Without it a stalled stream/tool between rounds could
+            // leave the cockpit RUNNING indefinitely (the adapter's
+            // per-stream idle watchdog only covers silence WITHIN one
+            // stream, not time burned across rounds).
+            totalTimeoutMs: missionTimeoutFromEnv(),
             projectContext: { name: projectName ?? "chat", root: projectRoot, branch: freshBranch ?? branch ?? "unknown" },
             store: agentStore,
             // Prior completed turns from THIS cockpit session — without
@@ -3070,6 +3317,8 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           });
           // Canonical latency record — the same durationMs the transcript
           // shows; model.activeModel reflects any mid-run escalation swap.
+          perf.addCount("model_rounds", result.rounds);
+          perf.addCount("tool_calls", result.toolCalls.length);
           recordLatency(
             model.activeModel ?? routed.id,
             routingClass,
@@ -3121,19 +3370,18 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // failure/cancellation, never IDLE-over-a-stale-mission. The
           // next turn's beginTurn() resets a terminal state to IDLE; no
           // idle timer is scheduled here so the outcome stays visible.
-          if (result.termination === "complete") {
-            store.actions.setHoloState("IDLE");
-          } else {
-            store.actions.setHoloState(
-              result.termination === "cancelled" ? "CANCELLED" : "FAILED",
-            );
-          }
-          // Workstream terminal truth: chat turns emit no run.completed
-          // or mission.* lifecycle events, so without this the dock's
-          // overallStatus stays "running" forever after the turn ends.
-          store.actions.workstreamPush((ws) => {
-            if (result.termination === "complete") ws.setComplete();
-            else ws.setFailed();
+          // settleTurn is the shared transition — it also settles the
+          // workstream dock (replacing the manual workstreamPush that
+          // used to live here).
+          const chatOutcome =
+            result.termination === "complete" ? "complete"
+            : result.termination === "cancelled" ? "cancelled"
+            : "failed";
+          settle(chatOutcome, {
+            holoState:
+              chatOutcome === "complete" ? "IDLE"
+              : chatOutcome === "cancelled" ? "CANCELLED"
+              : "FAILED",
           });
         } catch (err) {
           const errText = `Agent error: ${err instanceof Error ? err.message : String(err)}`;
@@ -3155,19 +3403,20 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
               status: "error",
             });
           }
-          store.actions.setHoloState("FAILED");
-          store.actions.scheduleIdle(2000);
-          // An exception mid-turn is a failed workstream, not a
-          // perpetually "running" one.
-          store.actions.workstreamPush((ws) => ws.setFailed());
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
         } finally {
-          currentRemoteModelRef.current = null;
-          // ONE canonical transition out of a run: every terminal
-          // outcome (success, failed, provider error, tool error, stall)
-          // re-enables the composer and stops the busy timer. The shell
-          // can never stay visually Working after the run settles.
-          store.actions.setIsProcessing(false);
-          store.actions.stopBusy();
+          // Stale-turn guard: a superseded turn must not clear the
+          // newer turn's remote-model ref or flip its processing/busy
+          // flags — persistSession is safe (it snapshots current state).
+          if (isLiveTurn(turn)) {
+            currentRemoteModelRef.current = null;
+            // ONE canonical transition out of a run: every terminal
+            // outcome (success, failed, provider error, tool error, stall)
+            // re-enables the composer and stops the busy timer. The shell
+            // can never stay visually Working after the run settles.
+            store.actions.setIsProcessing(false);
+            store.actions.stopBusy();
+          }
           // Persist on every terminal outcome — success, error, and cancel
           // all leave a resumable transcript for /resume.
           persistSession();
@@ -3223,6 +3472,10 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       // terminal state; the finally is the guarantee for anything that
       // escapes (e.g. a cleanup call itself throwing).
       let settled = false;
+      // The canonical RuntimeStore mission THIS turn created — captured
+      // so catch/finally can tell "our mission" apart from a newer
+      // turn's mission in the shared store (stale-callback guard).
+      let missionId: string | null = null;
       // Per-turn abort — covers planning AND the agent loop.
       const missionAbort = beginAbort();
       // Captured once the MISSION assistant message is opened below —
@@ -3261,6 +3514,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           workspaceId: null,
           metadata: { source: "nl-mission", branch: freshBranch ?? branch ?? "unknown" },
         });
+        missionId = mission.id;
         // Canonical RuntimeStore mission now exists — the durable record
         // tools/evidence attach to. Distinct from cockpit mission_initialized.
         perf.mark("mission_created");
@@ -3443,6 +3697,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           plan = planResult.plan;
           plannedSteps = planResult.steps as Array<{ id: string; title: string; allowedActionScope: string[] }>;
           perf.mark("plan_end");
+          // planMission makes 1–2 model.stream calls (one bounded retry
+          // on an unparseable plan). planAttempts is recorded on the
+          // mission metadata — count the REAL attempts, not an estimate.
+          const planAttempts = (planResult.mission?.metadata?.plan as { attempts?: number } | undefined)?.attempts;
+          perf.addCount("model_calls", typeof planAttempts === "number" ? planAttempts : 1);
 
           store.actions.addActivity({
             id: `act_${Date.now()}_plansteps`,
@@ -3513,6 +3772,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             onMutation: () => verificationEvidenceCache.invalidate(),
           },
         );
+        // Pending mutation calls, keyed by toolCallId — filesTouched is
+        // committed ONLY when the tool result reports success, so a
+        // denied approval or failed write never inflates "N files
+        // changed" (owner acceptance 2026-12-04).
+        const pendingMutations = new Map<string, { toolId: string; file: string | null }>();
         // Did the user actually ask about project health? Only then may
         // a read-only mission be gated on the full suite.
         const healthRequested = requiresProjectHealth(input);
@@ -3529,14 +3793,19 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
 
         // Cancel during planning must not roll into execution.
         if (missionAbort.aborted) {
-          await agentStore.cancelMission("Cancelled by user").catch(() => {});
-          store.actions.setHoloState("CANCELLED");
-          store.actions.updateMissionState("CANCELLED", "Cancelled by user");
-          store.actions.setMissionRuntimeProven(false);
-          store.actions.failToolProgressMission();
-          settled = true;
-          store.actions.stopBusy();
-          store.actions.scheduleIdle(2000);
+          // Stale-turn guard: only cancel OUR mission in the shared
+          // RuntimeStore — a superseded turn's abort must not kill the
+          // newer turn's mission, and its cockpit writes are skipped.
+          if (isLiveTurn(turn)) {
+            if (agentStore.getMission()?.id === missionId) {
+              await agentStore.cancelMission("Cancelled by user").catch(() => {});
+            }
+            store.actions.updateMissionState("CANCELLED", "Cancelled by user");
+            store.actions.setMissionRuntimeProven(false);
+            store.actions.failToolProgressMission();
+            settled = true;
+            settle("cancelled", { holoState: "CANCELLED", idleDelayMs: 2000 });
+          }
           return;
         }
 
@@ -3642,6 +3911,28 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
                 (event.data as { inputs?: Record<string, unknown> }).inputs ?? null,
               );
 
+              // Mutation accounting defers to the RESULT: a call that is
+              // denied or fails changed nothing. Stash the real file
+              // path (never the tool id — filesTouched is a file list)
+              // keyed by toolCallId for the paired agent_tool_result.
+              const MUTATION_TOOLS = new Set(["project.edit_file", "project.write_file", "project.run"]);
+              const EXECUTION_TOOLS = new Set(["project.build", "project.test", "project.typecheck", "project.check", "project.run"]);
+              if (MUTATION_TOOLS.has(toolId)) {
+                const inputs = (event.data as { inputs?: Record<string, unknown> }).inputs ?? {};
+                const file = typeof inputs.file === "string" ? inputs.file
+                  : typeof inputs.path === "string" ? inputs.path
+                    : null;
+                if (toolCallId) {
+                  pendingMutations.set(toolCallId, { toolId, file });
+                } else if (file) {
+                  // No correlation id — keep the legacy immediate record
+                  // rather than dropping the mutation entirely.
+                  store.actions.addMissionFile(file);
+                }
+              } else if (EXECUTION_TOOLS.has(toolId)) {
+                store.actions.addMissionCommand(toolId);
+              }
+
               // Attach this tool call to an existing semantic step.
               // resolveStepForTool picks the current working step, or
               // the first pending step whose scope matches the tool,
@@ -3666,24 +3957,6 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
                 }
               }
 
-              // Track UI artifacts — projection only, not lifecycle inference.
-              const MUTATION_TOOLS = new Set(["project.edit_file", "project.write_file", "project.run"]);
-              const EXECUTION_TOOLS = new Set(["project.build", "project.test", "project.typecheck", "project.check", "project.run"]);
-              if (MUTATION_TOOLS.has(toolId)) {
-                // Record the REAL file path (inputs.file/path), never the
-                // tool id — filesTouched is a file list, not a tool list.
-                const inputs = (event.data as { inputs?: Record<string, unknown> }).inputs ?? {};
-                const file = typeof inputs.file === "string" ? inputs.file
-                  : typeof inputs.path === "string" ? inputs.path
-                    : null;
-                if (file) {
-                  store.actions.addMissionFile(file);
-                } else {
-                  store.actions.addMissionFile(toolId);
-                }
-              } else if (EXECUTION_TOOLS.has(toolId)) {
-                store.actions.addMissionCommand(toolId);
-              }
             } else if (event.subtype === "agent_tool_result") {
               const success = (event.data as { success?: boolean }).success ?? true;
               const toolName = (event.data as { tool?: string }).tool ?? "unknown";
@@ -3691,6 +3964,22 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
               perf.mark(`tool_end:${toolId}`);
               const message = (event.data as { message?: string }).message ?? "";
               const durationMs = (event.data as { durationMs?: number }).durationMs;
+
+              // Commit deferred mutation accounting — ONLY on success.
+              // A denied approval or failed write changed no files, so
+              // it must not appear in "N files changed".
+              const resultCallId = (event as { toolCallId?: string }).toolCallId
+                ?? (event.data as { toolCallId?: string }).toolCallId
+                ?? "";
+              const pendingMutation = resultCallId ? pendingMutations.get(resultCallId) : undefined;
+              if (resultCallId) pendingMutations.delete(resultCallId);
+              if (pendingMutation) {
+                if (success && pendingMutation.file) {
+                  store.actions.addMissionFile(pendingMutation.file);
+                } else if (success && pendingMutation.toolId === "project.run") {
+                  store.actions.addMissionCommand(pendingMutation.toolId);
+                }
+              }
 
               // Record the truthful outcome for the evidence gate.
               evidenceTracker.recordToolResult(toolId, success, message, currentStepId);
@@ -3780,8 +4069,16 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             }
           },
         });
+        // Stale-turn guard: if this turn was superseded while the agent
+        // loop ran, ALL post-loop writes below (transcript finalize,
+        // latency, mission state, verification) must be skipped — the
+        // newer turn owns the cockpit. The finally still reconciles
+        // settle bookkeeping for THIS token only.
+        if (!isLiveTurn(turn)) return;
         // Canonical latency record — the same durationMs the transcript
         // shows; model.activeModel reflects any mid-run escalation swap.
+        perf.addCount("model_rounds", result.rounds);
+        perf.addCount("tool_calls", result.toolCalls.length);
         recordLatency(
           model.activeModel ?? routed.id,
           routingClass,
@@ -3957,13 +4254,14 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           verification,
           readOnly: evidenceTracker.isReadOnly(),
         });
+        // Re-check liveness after the awaited finalize — a newer turn
+        // may have superseded this one during verification.
+        if (!isLiveTurn(turn)) return;
         if (finalized.outcome === "complete") {
-          store.actions.setHoloState("COMPLETE");
           store.actions.updateMissionState("COMPLETE");
           store.actions.setMissionRuntimeProven(true);
           store.actions.completeToolProgressMission();
           settled = true;
-          store.actions.stopBusy();
           store.actions.addActivity({
             id: `act_${Date.now()}_done`,
             ts: Date.now(),
@@ -3972,14 +4270,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             text: `Mission verified · ${seconds}s${agentSeconds !== seconds ? ` (agent ${agentSeconds}s)` : ""}`,
             fullText: `Mission ${mission.id} completed with runtime verification.\n${verificationSummary}`,
           });
-          store.actions.scheduleIdle(2000);
+          settle("complete", { holoState: "COMPLETE", idleDelayMs: 2000 });
         } else if (finalized.outcome === "cancelled") {
-          store.actions.setHoloState("CANCELLED");
           store.actions.updateMissionState("CANCELLED", finalized.summary);
           store.actions.setMissionRuntimeProven(false);
           store.actions.failToolProgressMission();
           settled = true;
-          store.actions.stopBusy();
           store.actions.addActivity({
             id: `act_${Date.now()}_done`,
             ts: Date.now(),
@@ -3988,14 +4284,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             text: `Mission cancelled · ${seconds}s`,
             fullText: `Mission ${mission.id} cancelled by user.`,
           });
-          store.actions.scheduleIdle(2000);
+          settle("cancelled", { holoState: "CANCELLED", idleDelayMs: 2000 });
         } else {
-          store.actions.setHoloState("FAILED");
           store.actions.updateMissionState("FAILED", verificationSummary);
           store.actions.setMissionRuntimeProven(false);
           store.actions.failToolProgressMission();
           settled = true;
-          store.actions.stopBusy();
           store.actions.addActivity({
             id: `act_${Date.now()}_done`,
             ts: Date.now(),
@@ -4004,7 +4298,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             text: `Mission not verified · ${seconds}s${agentSeconds !== seconds ? ` (agent ${agentSeconds}s)` : ""}`,
             fullText: `Mission ${mission.id} could not be verified.\nAgent termination: ${result.termination}\n${verificationSummary}`,
           });
-          store.actions.scheduleIdle(2000);
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
         }
         persistSession();
       } catch (err) {
@@ -4016,6 +4310,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           : `Agent error: ${err instanceof Error ? err.message : String(err)}`;
         if (missionModelId && missionModelStartMs) {
           recordLatency(missionModelId, routingClass, Date.now() - missionModelStartMs, false);
+        }
+        if (!isLiveTurn(turn)) {
+          // Superseded turn — a late failure must not write cockpit
+          // state or touch the canonical mission owned by the newer turn.
+          return;
         }
         store.actions.addActivity({
           id: `act_${Date.now()}_err`,
@@ -4032,30 +4331,29 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             status: "error",
           });
         }
-        store.actions.setHoloState("FAILED");
         store.actions.updateMissionState("FAILED", errText);
         store.actions.failToolProgressMission();
         settled = true;
-        store.actions.stopBusy();
-        store.actions.scheduleIdle(2000);
-        // Fail the canonical mission if one was created
+        settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
+        // Fail the canonical mission if THIS turn created it and it is
+        // still the store's active mission — never a newer turn's mission.
         const agentStore = session.getStore();
         const m = agentStore.getMission();
-        if (m) {
+        if (m && m.id === missionId) {
           await agentStore.failMission(errText).catch(() => {});
         }
       } finally {
-        currentRemoteModelRef.current = null;
+        if (isLiveTurn(turn)) currentRemoteModelRef.current = null;
         // The canonical transition out of a run — no terminal outcome
         // (success, failed, cancelled, timeout, provider/tool/planning
         // error, transport stall) may leave the shell visually Working.
-        if (!settled) {
-          store.actions.setIsProcessing(false);
-          store.actions.stopBusy();
-          store.actions.setHoloState("FAILED");
+        // Scoped to THIS turn: a stale turn's finally must not write
+        // mission state belonging to a newer live turn.
+        if (isLiveTurn(turn) && !settled) {
           store.actions.updateMissionState("FAILED", "Mission ended without a terminal outcome");
           store.actions.failToolProgressMission();
-          store.actions.scheduleIdle(2000);
+          settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
+          settled = true;
         }
       }
       perf.end("mission");
@@ -4134,6 +4432,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     switchWorkspace,
     restoreSession,
     newSession,
+    clearConversation,
     runShipVerify,
     runShipCommit,
     cancelRemoteModel,

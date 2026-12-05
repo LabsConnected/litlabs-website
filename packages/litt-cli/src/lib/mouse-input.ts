@@ -1,0 +1,316 @@
+/**
+ * mouse-input — terminal mouse-wheel support for the Ink cockpit.
+ *
+ * Ink 7 has no mouse parsing, so wheel events arrive as raw escape
+ * sequences on stdin. This module is the ONE place that understands
+ * them:
+ *
+ *   terminal ──(1000/1002/1006 mouse reporting)──▶ process.stdin
+ *     └─ createMouseFilteredStdin() strips EVERY mouse sequence
+ *        (SGR `ESC [ < … M/m` and legacy X10 `ESC [ M …`) before the
+ *        bytes reach Ink — a wheel tick can never leak "<64;10;5M"
+ *        into the composer as typed text.
+ *     └─ wheel notches are re-emitted through onMouseWheel() so the
+ *        transcript viewport scrolls internally (never shell scrollback).
+ *
+ * Mode lifecycle: cockpit.ts writes MOUSE_ENABLE_SEQUENCES to stdout
+ * before render; terminal-teardown.ts already disables every mouse mode
+ * (1000/1002/1003/1005/1006/1015/1016) on every exit path, so the
+ * parent shell never inherits reporting it did not ask for.
+ */
+
+import { PassThrough } from "node:stream";
+
+/** Enable button-event tracking (1002) + SGR extended coordinates (1006).
+ *  1000 alone reports presses but not wheel on every terminal; 1002 is
+ *  the drag/wheel mode used by Claude Code/Codex-style TUIs. */
+export const MOUSE_ENABLE_SEQUENCES = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+
+/** Bracketed-paste mode — the terminal wraps pasted text in
+ *  `\x1b[200~ … \x1b[201~` so the app can tell paste from typing.
+ *  terminal-teardown already sends the matching `?2004l` on exit. */
+export const BRACKETED_PASTE_ENABLE = "\x1b[?2004h";
+
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+/** Private-use sentinel standing in for "\n" inside a paste. The
+ *  composer translates it back to a real newline when inserting the
+ *  draft — Ink never sees a bare "\n" byte, so a paste can never be
+ *  parsed as Enter and auto-execute. */
+export const PASTE_NEWLINE_SENTINEL = String.fromCharCode(0xE000);
+
+export type WheelDirection = "up" | "down";
+export type WheelListener = (direction: WheelDirection) => void;
+
+// SGR mouse: ESC [ < Cb ; Cx ; Cy (M = press, m = release)
+const SGR_MOUSE_RE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
+// Legacy X10/normal tracking: ESC [ M Cb Cx Cy — each byte is value+32.
+const X10_MOUSE_RE = /\x1b\[M([\s\S]{3})/g;
+// A trailing fragment that could still grow into a mouse sequence on
+// the next stdin chunk — held back so sequences split across reads are
+// still recognized (and never leak to Ink as half a sequence).
+const PARTIAL_MOUSE_RE = /\x1b\[<?[0-9;]*$/;
+
+/** Decode the SGR/X10 button byte: bit 6 (64) = wheel event,
+ *  bit 0 selects down (65) vs up (64); modifier bits (4/8/16) ignored. */
+function wheelDirectionFromButton(cb: number): WheelDirection | null {
+  if ((cb & 64) === 0) return null;
+  return (cb & 1) === 1 ? "down" : "up";
+}
+
+export interface FilteredMouseInput {
+  /** Keystrokes/paste with every mouse sequence removed. */
+  text: string;
+  /** Trailing partial escape held for the next chunk. */
+  pending: string;
+}
+
+/**
+ * Strip mouse-reporting sequences from one stdin chunk and report wheel
+ * notches. Pure — unit-testable without a TTY.
+ */
+export function filterMouseInput(
+  chunk: string,
+  pendingIn: string,
+  onWheel: WheelListener,
+): FilteredMouseInput {
+  const buffer = pendingIn + chunk;
+  let out = "";
+  let pos = 0;
+
+  while (pos < buffer.length) {
+    SGR_MOUSE_RE.lastIndex = pos;
+    const sgr = SGR_MOUSE_RE.exec(buffer);
+    X10_MOUSE_RE.lastIndex = pos;
+    const x10 = X10_MOUSE_RE.exec(buffer);
+
+    const candidates = [
+      sgr ? { m: sgr, index: sgr.index } : null,
+      x10 ? { m: x10, index: x10.index } : null,
+    ].filter((c): c is { m: RegExpExecArray; index: number } => c !== null);
+    if (candidates.length === 0) break;
+    candidates.sort((a, b) => a.index - b.index);
+    const { m, index } = candidates[0];
+
+    out += buffer.slice(pos, index);
+    if (m === sgr) {
+      // Act on press only — terminals emit a release ('m') per notch too.
+      if (m[4] === "M") {
+        const dir = wheelDirectionFromButton(parseInt(m[1], 10));
+        if (dir) onWheel(dir);
+      }
+    } else {
+      // X10 payload bytes are value+32; only the first byte is the button.
+      const dir = wheelDirectionFromButton(m[1].charCodeAt(0) - 32);
+      if (dir) onWheel(dir);
+    }
+    pos = index + m[0].length;
+  }
+  out += buffer.slice(pos);
+
+  // Hold back a trailing fragment that could still become a mouse
+  // sequence — otherwise a split `\x1b[<64;10;` would leak half-escaped.
+  const partial = PARTIAL_MOUSE_RE.exec(out);
+  let pending = "";
+  if (partial && partial.index === out.length - partial[0].length) {
+    pending = partial[0];
+    out = out.slice(0, partial.index);
+  }
+  return { text: out, pending };
+}
+
+// ─── Wheel event bus ────────────────────────────────────────────────
+// The stdin tap lives outside React (cockpit.ts); the transcript scroll
+// action lives inside the store (app.tsx). This tiny emitter is the
+// seam between them — same pattern as the other cross-layer signals.
+
+const wheelListeners = new Set<WheelListener>();
+
+export function onMouseWheel(listener: WheelListener): () => void {
+  wheelListeners.add(listener);
+  return () => {
+    wheelListeners.delete(listener);
+  };
+}
+
+export function emitMouseWheel(direction: WheelDirection): void {
+  for (const listener of wheelListeners) listener(direction);
+}
+
+export interface MouseStdinHandle {
+  /** Filtered stream — pass to Ink's render({ stdin }). */
+  stream: PassThrough;
+  dispose(): void;
+}
+
+/**
+ * Ink gates ALL input handling on `stdin.isTTY` and calls
+ * setRawMode/ref/unref on whatever stream it is given. A bare
+ * PassThrough fails every one of those checks, so the filtered stream
+ * presents the TTY surface Ink expects while the REAL raw mode lives on
+ * process.stdin (owned by this wrapper and restored by teardown).
+ */
+function asInkStdin(stream: PassThrough): PassThrough {
+  const s = stream as PassThrough & {
+    isTTY: boolean;
+    setRawMode(mode: boolean): void;
+    ref(): void;
+    unref(): void;
+  };
+  s.isTTY = true;
+  s.setRawMode = () => {};
+  s.ref = () => {};
+  s.unref = () => {};
+  return s;
+}
+
+/**
+ * Wrap the real TTY stdin so Ink receives only keystrokes: mouse
+ * sequences are consumed here and wheel notches go to onWheel.
+ *
+ * Ink is handed a PassThrough (not a TTY), so it cannot set raw mode —
+ * this function owns process.stdin's raw mode for the session.
+ * terminal-teardown restores it on every exit path.
+ */
+export function createMouseFilteredStdin(options: {
+  onWheel?: WheelListener;
+  input?: NodeJS.ReadStream;
+}): MouseStdinHandle {
+  const input = options.input ?? process.stdin;
+  const onWheel = options.onWheel ?? emitMouseWheel;
+  const stream = asInkStdin(new PassThrough());
+  let pending = "";
+
+  // ─── Bracketed-paste state machine ──────────────────────────────
+  // Markers and paste bodies may split across stdin chunks, so the
+  // scanner carries an unprocessed tail. Paste content is buffered
+  // until PASTE_END arrives, then emitted as ONE write with every
+  // line break translated to PASTE_NEWLINE_SENTINEL — Ink therefore
+  // receives paste as ordinary INSERT_TEXT (never a bare "\n" that its
+  // keypress parser would turn into Enter/SUBMIT). Paste bytes bypass
+  // the mouse filter: pasted text is data, not terminal reporting.
+  let pasteCarry = "";
+  let pasteActive = false;
+  let pasteBuf = "";
+  // A held normal-region tail is ambiguous: it may be the first bytes
+  // of a split PASTE_START marker, or a real keystroke (a lone ESC is
+  // the Escape key far more often than marker byte #1). Terminals emit
+  // marker bytes back-to-back, so an unresolved carry is flushed as
+  // ordinary input after a short grace period — Escape stays responsive
+  // (≤ grace delay) while split markers still reassemble.
+  let carryFlushTimer: NodeJS.Timeout | null = null;
+  const CARRY_FLUSH_MS = 50;
+
+  /** Longest suffix of `s` that is a proper prefix of `marker` — the
+   *  bytes that could still grow into the full marker next chunk. */
+  function markerPrefixLen(s: string, marker: string): number {
+    const max = Math.min(marker.length - 1, s.length);
+    for (let len = max; len > 0; len--) {
+      if (marker.startsWith(s.slice(s.length - len))) return len;
+    }
+    return 0;
+  }
+
+  const emitNormal = (text: string): void => {
+    if (!text) return;
+    const { text: clean, pending: next } = filterMouseInput(text, pending, onWheel);
+    pending = next;
+    if (clean.length > 0) stream.write(clean);
+  };
+
+  const emitPaste = (text: string): void => {
+    if (!text) return;
+    stream.write(text.replace(/\r\n|\r|\n/g, PASTE_NEWLINE_SENTINEL));
+  };
+
+  const flushCarryNow = (): void => {
+    const held = pasteCarry;
+    pasteCarry = "";
+    if (held) emitNormal(held);
+  };
+
+  const onData = (chunk: Buffer | string): void => {
+    if (carryFlushTimer) {
+      clearTimeout(carryFlushTimer);
+      carryFlushTimer = null;
+    }
+    const data = pasteCarry + (typeof chunk === "string" ? chunk : chunk.toString("utf8"));
+    pasteCarry = "";
+    let i = 0;
+
+    while (i < data.length) {
+      if (pasteActive) {
+        const end = data.indexOf(PASTE_END, i);
+        if (end === -1) {
+          const hold = markerPrefixLen(data.slice(i), PASTE_END);
+          pasteBuf += data.slice(i, data.length - hold);
+          pasteCarry = data.slice(data.length - hold);
+          i = data.length;
+        } else {
+          pasteBuf += data.slice(i, end);
+          emitPaste(pasteBuf);
+          pasteBuf = "";
+          pasteActive = false;
+          i = end + PASTE_END.length;
+        }
+        continue;
+      }
+
+      const start = data.indexOf(PASTE_START, i);
+      const regionEnd = start === -1 ? data.length : start;
+      // A partial START marker at the tail of the normal region must be
+      // held — it could complete on the next chunk.
+      const normalRegion = data.slice(i, regionEnd);
+      const hold = markerPrefixLen(normalRegion, PASTE_START);
+      emitNormal(normalRegion.slice(0, normalRegion.length - hold));
+      if (hold > 0) {
+        pasteCarry = normalRegion.slice(normalRegion.length - hold);
+      }
+      i = regionEnd;
+      if (start !== -1) {
+        pasteActive = true;
+        pasteBuf = "";
+        i = start + PASTE_START.length;
+      }
+    }
+
+    // Unresolved carry from a non-paste region: it is a proper prefix
+    // of PASTE_START (markerPrefixLen guarantees it), so it is either a
+    // split marker or ordinary bytes that happen to look like one. Arm
+    // the grace timer — the next chunk resolves it sooner if it is a
+    // real marker; otherwise it flushes as normal input.
+    if (!pasteActive && pasteCarry) {
+      carryFlushTimer = setTimeout(flushCarryNow, CARRY_FLUSH_MS);
+      carryFlushTimer.unref?.();
+    }
+  };
+
+  input.on("data", onData);
+  try {
+    // Same encoding Ink applies to a TTY stdin — 'data' then delivers
+    // strings, matching what the PassThrough consumers expect.
+    input.setEncoding?.("utf8");
+    input.setRawMode?.(true);
+  } catch {
+    // Non-fatal — a stdin that rejects raw mode still forwards keys.
+  }
+  input.resume();
+
+  return {
+    stream,
+    dispose() {
+      if (carryFlushTimer) {
+        clearTimeout(carryFlushTimer);
+        carryFlushTimer = null;
+      }
+      input.off("data", onData);
+      try {
+        input.setRawMode?.(false);
+      } catch {
+        // best-effort
+      }
+      input.pause();
+      stream.destroy();
+    },
+  };
+}

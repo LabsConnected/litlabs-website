@@ -25,6 +25,8 @@
  *   - LOCAL/REMOTE truth is preserved: the mission reports LOCAL locus.
  */
 
+import { parsePorcelainEntries } from "./git-state.js";
+
 /** A single tool call in a local-tool mission. */
 export interface LocalToolCall {
   toolId: string;
@@ -48,6 +50,131 @@ export interface LocalToolMissionMatch {
  * execution. If any of these appear, the mission is NOT local-tool-only.
  */
 const MODEL_REASONING_VERBS = /\b(fix|implement|refactor|create|write|edit|delete|deploy|ship|optimize|migrate|scaffold|generate|design|architect|plan|debug|repair)\b/i;
+
+// ─── Request-coverage guard ─────────────────────────────────────────
+//
+// The deterministic lane may ONLY fire when EVERY part of the request is
+// covered by a recognized inspection operation, an explicit reporting
+// request ("tell me what you checked"), or pure filler ("please",
+// "without changing anything"). Anything else — analysis, recommendations,
+// fixes, arbitrary commands, file edits — must fall through to the
+// model/agent path, which can plan and execute the WHOLE request.
+//
+// Why this exists (observed P0): "analyze my website and recommend
+// improvements, then run the tests" matched ONLY the "tests" keyword,
+// ran vitest alone, and reported COMPLETE — the analysis and
+// recommendations were silently dropped. Keyword presence is not
+// coverage; every clause must be accounted for.
+
+/** Split a request into clauses at natural boundaries. */
+const CLAUSE_SPLIT = /[,;?!\n]+|\band\s+then\b|\bthen\b|\bafter\s+that\b|\bafterwards\b|\bnext\b|\bfinally\b|\balso\b|\bplus\b|\band\s+also\b|\band\b/gi;
+
+/** Leading wrappers stripped per clause before evaluation. */
+const CLAUSE_PREFIX_STRIP = /^(?:(?:can|could|would|will)\s+you|please|kindly|help\s+me|i\s+want\s+you\s+to|i\s+need\s+you\s+to|let\s+me|let'?s|go\s+ahead\s+and|now|so|ok(?:ay)?|yes|sure|well|hey|hi|hello|litt|litt,?|bot|please\s+can\s+you|i'?d\s+like\s+you\s+to|i\s+would\s+like\s+you\s+to)\s+/i;
+
+/**
+ * Filler/policy phrases removed from a clause before evaluation.
+ * These constrain HOW the inspection runs, never WHAT is requested.
+ */
+const CLAUSE_FILLER = new RegExp(
+  "\\b(?:" +
+    "please|thank you|thanks|for me|real quick|quickly|just|only|simply|again|once more|as well|too|that'?s all|that is all|nothing else|that'?s it|that is it|and that'?s it|read.?only|non.?destructive|careful|gently|first|last|before|after|meanwhile|instead|rather|by the way|incidentally|fyi|note|nb|ps|currently|today|right now|at the moment|in this repo|in this project|in the project|in the repo|here|there" +
+    "|do not (?:change|modify|edit|write|create|delete|touch|alter|affect)[\\s\\S]*" +
+    "|don'?t (?:change|modify|edit|write|create|delete|touch|alter|affect)[\\s\\S]*" +
+    "|without (?:changing|modifying|editing|writing|creating|deleting|touching|altering|affecting|breaking|damaging)[\\s\\S]*" +
+    "|no changes?(?:\\s+(?:to|in|on|for)\\s+[\\w.-]+)?" +
+    "|don'?t (?:worry|bother|hesitate)" +
+  ")\\b",
+  "gi",
+);
+
+/** Whole-clause connective/filler — ignored entirely. */
+const CONNECTOR_ONLY = new RegExp(
+  "^(?:and|or|but|so|then|next|also|plus|as well|too|now|first|second|third|fourth|finally|lastly|after that|afterwards|meanwhile|instead|rather|please|thanks|thank you|ok|okay|sure|yes|yep|nope|no|hmm|um|uh|well|like|you know|i think|i guess|maybe|probably|actually|basically|literally|honestly|frankly|clearly|obviously|of course|that'?s all|that is all|nothing else|and that'?s it|that'?s it|go ahead|let'?s do it|let'?s go|why not|sounds good|makes sense|fair enough|got it|understood|cool|nice|great|perfect|awesome|amazing|interesting|good|bad|fine|alright)[\\s.!?,;:'\"-]*$",
+  "i",
+);
+
+/**
+ * Verbs that request model reasoning or mutation — a clause containing
+ * one is NOT covered by deterministic inspection tools, even when it
+ * also names an inspectable thing ("improve test coverage", "update the
+ * tests", "review the diff", "fix the failing tests"). Stem forms are
+ * used so plurals/gerunds cannot slip past (the "fixes"/"changes" hole
+ * in the whole-word guard above).
+ */
+const UNCOVERED_ACTION = new RegExp(
+  "\\b(?:" +
+    "fix(?:e[sd])?|fixing|implement(?:s|ed|ing)?|refactor(?:s|ed|ing)?|creat(?:e|es|ed|ing)|writ(?:e|es|ing)|edit(?:s|ed|ing)?|delet(?:e|es|ed|ing)|deploy(?:s|ed|ing)?|ship(?:s|ped|ping)?|optimi[sz](?:e|es|ed|ing)|migrat(?:e|es|ed|ing)|scaffold(?:s|ed|ing)?|generat(?:e|es|ed|ing)|design(?:s|ed|ing)?|architect(?:s|ed|ing)?|plan(?:s|ned|ning)?|debug(?:s|ged|ging)?|repair(?:s|ed|ing)?|" +
+    "analy[sz](?:e|es|ed|ing)|recommend(?:s|ed|ing|ations?)?|review(?:s|ed|ing)?|suggest(?:s|ed|ing)?|improv(?:e|es|ed|ing)|evaluat(?:e|es|ed|ing)|assess(?:es|ed|ing)?|critique(?:s|d|s)?|advis(?:e|es|ed|ing)|propos(?:e|es|ed|ing)|draft(?:s|ed|ing)?|compos(?:e|es|ed|ing)|author(?:s|ed|ing)?|rewrit(?:e|es|ing)|updat(?:e|es|ed|ing)|modif(?:y|ies|ied|ying)|apply|appl(?:y|ies|ied|ying)|chang(?:e|ing)\\b|changes\\s+(?:the|a|an|my|your|all|any|some|it|them|this|that|these|those|files?|code|work|to|in|on)\\b|renam(?:e|es|ed|ing)|mov(?:e|es|ed|ing)|cop(?:y|ies|ied|ying)|install(?:s|ed|ing)?|uninstall(?:s|ed|ing)?|commit(?:ted|ting)?\\b|commits\\s+(?:the|a|an|my|your|all|any|some|it|them|this|that|these|those|changes?|files?|work|code|to)\\b|push(?:es|ed|ing)?|pull(?:s|ed|ing)?|merg(?:e|es|ed|ing)|check\\s*out|switch(?:es|ed|ing)?|open(?:s|ed|ing)?|launch(?:es|ed|ing)?|start(?:s|ed|ing)?|stop(?:s|ped|ping)?|kill(?:s|ed|ing)?|remov(?:e|es|ed|ing)|add(?:s|ed|ing)?|mak(?:e|es|ing)" +
+  ")\\b",
+  "i",
+);
+
+/** Inspection signals — the SAME families that add tool calls below. */
+const INSPECTION_CLAUSE = [
+  /\b(dirty|clean|git status|what.*changed|what.*change|working tree|changes|uncommitted|untracked)\b/i,
+  /\b(project|repo|repository|inspect|package|structure|stack|framework)\b/i,
+  /\bbranch\b/i,
+  /\b(typecheck|type check|type-check|tsc)\b/i,
+  /\b(lint|eslint|linting)\b/i,
+  /\b(build|compile)\b/i,
+  /\b(test|tests|testing|vitest|jest)\b/i,
+];
+
+/**
+ * Reporting clauses — the deterministic summary DOES report results, so
+ * "explain what you checked" / "report any failures" are covered.
+ * Requires a reporting verb AND a result-ish noun so "describe the
+ * architecture" does not qualify.
+ */
+const REPORTING_CLAUSE = new RegExp(
+  "\\b(?:explain|report|summari[sz]e|tell|show|list|display|give|describe|recap|outline|detail|recount)\\b" +
+  "[\\s\\S]*" +
+  "\\b(?:what|which|how|the|your|results?|output|findings?|failures?|errors?|summary|details?|status|changes?|diff|commits?|branch|files?|checked|did|ran|found|tested|inspected|steps?|actions?|tools?|counts?|numbers?|issues?|problems?|warnings?|concerns?|outcome|verdict|conclusion|answer|response|reply)\\b",
+  "i",
+);
+
+/**
+ * True when a single clause is covered by the deterministic lane:
+ *   - empty after filler stripping (pure connective/policy text), or
+ *   - matches REPORTING_CLAUSE, or
+ *   - carries an inspection signal —
+ * AND contains no uncovered action verb.
+ */
+function clauseIsCovered(rawClause: string, signals: RegExp[] = INSPECTION_CLAUSE): boolean {
+  let clause = rawClause.toLowerCase().trim();
+  if (!clause) return true;
+  if (CONNECTOR_ONLY.test(clause)) return true;
+  // Strip leading wrappers repeatedly ("can you please ...").
+  let prev = "";
+  while (prev !== clause) {
+    prev = clause;
+    clause = clause.replace(CLAUSE_PREFIX_STRIP, "").trim();
+  }
+  // Remove filler/policy phrases.
+  clause = clause.replace(CLAUSE_FILLER, " ").replace(/[\s.,;:!?"'()\-–—]+/g, " ").trim();
+  if (!clause) return true;
+  if (CONNECTOR_ONLY.test(clause)) return true;
+  // A clause requesting reasoning/mutation is never covered.
+  if (UNCOVERED_ACTION.test(clause)) return false;
+  if (REPORTING_CLAUSE.test(clause)) return true;
+  return signals.some((re) => re.test(clause));
+}
+
+/**
+ * True when EVERY clause of the request is covered by deterministic
+ * inspection/reporting/filler content. Exported so sibling deterministic
+ * lanes (filesystem search, read lane) can apply the same rule.
+ *
+ * `extraInspection` lets a lane count its OWN operation signals as
+ * coverage (e.g. the filesystem-search verb for matchFilesystemSearch)
+ * without widening coverage for the other lanes.
+ */
+export function isFullyCoveredRequest(input: string, extraInspection: RegExp[] = []): boolean {
+  const clauses = input.toLowerCase().split(CLAUSE_SPLIT);
+  const signals = extraInspection.length > 0 ? [...INSPECTION_CLAUSE, ...extraInspection] : INSPECTION_CLAUSE;
+  return clauses.every((c) => clauseIsCovered(c, signals));
+}
 
 /**
  * Detect whether a prompt is a local-tool-only mission — one that can be
@@ -81,9 +208,9 @@ export function matchLocalToolMission(input: string): LocalToolMissionMatch | nu
   const wantsProjectInfo = /\b(project|repo|repository|inspect|package|structure|stack|framework)\b/i.test(lower);
   if (wantsProjectInfo) {
     calls.push({
-      toolId: "project.inspect_package",
+      toolId: "project.profile",
       args: {},
-      label: "Project metadata",
+      label: "Project profile",
       stepTitle: "Project inspection",
     });
   }
@@ -159,6 +286,16 @@ export function matchLocalToolMission(input: string): LocalToolMissionMatch | nu
   // "explain how..." needs model reasoning.
   const wantsModelExplanation = /\bexplain\s+(why|how|what is|what are|the reason|the cause)\b/i.test(lower);
   if (wantsModelExplanation) return null;
+
+  // ─── Guard: full request coverage ─────────────────────────────────
+  // Keyword presence is not coverage. Every clause of the request must
+  // map to a recognized inspection operation, an explicit reporting
+  // request, or pure filler — otherwise part of the request would be
+  // silently dropped while the lane still reports COMPLETE (observed
+  // P0: "analyze my website and recommend improvements, then run the
+  // tests" ran vitest alone). Uncovered content falls through to the
+  // model/agent path, which plans and executes the WHOLE request.
+  if (!isFullyCoveredRequest(lower)) return null;
 
   const summary = `${calls.length} local tool${calls.length > 1 ? "s" : ""}: ${calls.map((c) => c.label).join(", ")}`;
 
@@ -319,6 +456,21 @@ export function matchFilesystemSearch(input: string): FilesystemSearchMatch | nu
 
   const root = scope.kind === "explicit" ? scope.root! : ".";
   const scopeLabel = root === "." ? "the current project" : root;
+
+  // ─── Coverage guard ───────────────────────────────────────────────
+  // A compound request ("find package.json and fix the bug") must NOT
+  // execute only the search and drop the rest. The filesystem-search
+  // verb/scope/name count as coverage for THIS lane; every other clause
+  // must be reporting/filler or another covered operation. Uncovered
+  // content returns null so the model/agent path handles the whole
+  // request.
+  const fsSignals: RegExp[] = [
+    FILE_SEARCH_VERB,
+    /\b(?:files?|folders?|directories|directory|drive|disk|named|called)\b/i,
+    /\b(?:project|repo|repository|workspace|worktree|codebase|directory|folder|dir|cwd|computer|pc|machine|filesystem|file system)\b/i,
+  ];
+  if (!isFullyCoveredRequest(lower, fsSignals)) return null;
+
   return {
     action: "execute",
     call: {
@@ -373,25 +525,24 @@ export function parseGitPorcelain(
   untracked: number;
   unmerged: number;
 } {
-  const lines = porcelain.trim().split("\n").filter((l) => l.trim());
   const counts = { total: 0, modified: 0, added: 0, deleted: 0, renamed: 0, untracked: 0, unmerged: 0 };
 
-  for (const line of lines) {
-    if (line.length < 2) continue;
+  // Delegates to the ONE shared porcelain parser — the same
+  // categorization the cockpit counts, mission delta, and ship staging
+  // use, so the summary can never disagree with the header counters.
+  for (const e of parsePorcelainEntries(porcelain)) {
     counts.total++;
-    const x = line[0];
-    const y = line[1];
-
-    if (x === "?" || y === "?") {
+    if (e.untracked) {
       counts.untracked++;
       continue;
     }
-    if (x === "U" || y === "U" || (x === "D" && y === "D") || (x === "A" && y === "A")) {
+    if (e.conflicted) {
       counts.unmerged++;
       continue;
     }
-    // Check both staged (X) and unstaged (Y) status
-    const codes = x + y;
+    // Check both staged (X) and unstaged (Y) status — same priority
+    // order as before: renamed/copied > added > deleted > modified.
+    const codes = e.x + e.y;
     if (codes.includes("R") || codes.includes("C")) {
       counts.renamed++;
     } else if (codes.includes("A")) {
@@ -474,6 +625,23 @@ export function formatLocalToolSummary(
       const data = r.data as { name?: string; version?: string } | undefined;
       if (data?.name) {
         lines.push(`Project: ${data.name}${data.version ? `@${data.version}` : ""}`);
+      } else {
+        lines.push(`Project: ${r.message}`);
+      }
+    } else if (r.toolId === "project.profile") {
+      const data = r.data as
+        | { packageName?: string | null; version?: string | null; framework?: string | null; packageManager?: string | null; dirName?: string }
+        | undefined;
+      const name = data?.packageName ?? data?.dirName;
+      if (name) {
+        const bits = [
+          data?.framework ? `framework: ${data.framework}` : null,
+          data?.packageManager ? `package manager: ${data.packageManager}` : null,
+        ].filter(Boolean);
+        lines.push(
+          `Project: ${name}${data?.version ? `@${data.version}` : ""}` +
+          (bits.length ? ` — ${bits.join(", ")}` : ""),
+        );
       } else {
         lines.push(`Project: ${r.message}`);
       }

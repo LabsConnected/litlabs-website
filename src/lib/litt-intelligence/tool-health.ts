@@ -1,5 +1,7 @@
 import "server-only";
 
+import { isOwnerClerkId } from "@/lib/owner-identity";
+
 /**
  * LiTT Tool Health — Part F of the Tool Orchestrator fix.
  *
@@ -126,10 +128,41 @@ export function resolveTerminalHealth(ctx: TerminalHealthContext): ToolHealthRep
   };
 }
 
+// ─── deploy.execute health ────────────────────────────────────────
+// deploy.execute redeploys LiTT's OWN Railway/Vercel infra (never the
+// user's project — that's project.deploy), and is restricted to the
+// platform owner (handleDeployExecute, tool-handlers-v2.ts). The registry's
+// `enabled` flag is a single process-wide env var and cannot by itself
+// distinguish a customer session from an admin one — report it truthfully
+// UNAVAILABLE for non-owners here so the model never sees it as an option,
+// the same pattern already used for terminal.execute's owner gate
+// (2026-12-01 incident: a non-owner session reached this tool because
+// nothing upstream of execution-time rejection ever hid it).
+
+export interface DeployExecuteHealthContext {
+  /** Clerk user ID of the requesting user (server-verified). */
+  userId?: string | null;
+}
+
+export function resolveDeployExecuteHealth(ctx: DeployExecuteHealthContext): ToolHealthReport {
+  if (!isOwnerClerkId(ctx.userId)) {
+    return {
+      toolId: "deploy.execute",
+      health: "unavailable",
+      reason: "not_platform_owner",
+      detail:
+        "deploy.execute redeploys LiTT's own infrastructure and is restricted " +
+        "to the platform owner. Use project.deploy to publish the user's site.",
+    };
+  }
+  return { toolId: "deploy.execute", health: "approval_required", reason: "permission_engine_gated" };
+}
+
 // ─── Generic health resolution ────────────────────────────────────
 
 export interface ToolHealthContext {
   terminal?: TerminalHealthContext;
+  deploy?: DeployExecuteHealthContext;
   /**
    * Per-tool overrides for health states determined by the caller
    * (e.g. a browser tool when no browser session infra is configured).
@@ -219,6 +252,10 @@ export function resolveToolHealth(
     }
     if (toolId === "terminal.execute") {
       out.set(toolId, resolveTerminalHealth(ctx.terminal ?? {}));
+      continue;
+    }
+    if (toolId === "deploy.execute") {
+      out.set(toolId, resolveDeployExecuteHealth(ctx.deploy ?? {}));
       continue;
     }
     const previewReport = resolvePreviewDevServerHealth(toolId, ctx.terminal ?? {});

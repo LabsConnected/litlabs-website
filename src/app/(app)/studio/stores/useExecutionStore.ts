@@ -19,6 +19,8 @@ export type ExecutionPhase =
   | "idle"
   | "planning"
   | "researching" // Station Control bridge (§9): research work
+  | "reading" // Reading fetched sources (web.fetch) — distinct from searching
+  | "answering" // The model is producing its reply (a tool-free step)
   | "creating" // Station Control bridge (§9): image/video/music/audio generation
   | "inspecting"
   | "editing"
@@ -390,13 +392,27 @@ function resolveTaskIdForConversation(
   return store.getState().activeTaskId ?? undefined;
 }
 
-/** Map agent-loop phase names to user-facing execution phases */
-function mapPhase(phase: string, step: number): ExecutionPhase {
+/**
+ * Map agent-loop phase names to user-facing execution phases.
+ *
+ * Activity truth (2026-12-01): a "call_llm" phase is the model
+ * THINKING — it used to map to "editing" from step 2 onward, so a
+ * pure question-and-search turn wore the "Building" headline for
+ * almost its entire life while no construction existed. The live
+ * activity now comes from the tool actually executing (see
+ * activityPhaseForTool, applied on tool_start); phase events only
+ * set the coarse states. Unknown phase names default to "planning"
+ * (thinking) rather than "editing" — an unrecognized state must
+ * never claim construction.
+ */
+export function mapPhase(phase: string, step: number): ExecutionPhase {
   switch (phase) {
     case "inspect":
       return "inspecting";
     case "call_llm":
-      return step <= 1 ? "planning" : "editing";
+      return "planning";
+    case "answering":
+      return "answering";
     case "execute":
       return "editing";
     case "build_fix":
@@ -415,6 +431,8 @@ function mapPhase(phase: string, step: number): ExecutionPhase {
     // falling into the "editing" default and misreporting the run.
     case "researching":
       return "researching";
+    case "reading":
+      return "reading";
     case "creating":
       return "creating";
     case "browsing":
@@ -423,9 +441,98 @@ function mapPhase(phase: string, step: number): ExecutionPhase {
       return "running";
     case "deploying":
       return "deploying";
-    default:
+    case "planning":
+      return "planning";
+    case "inspecting":
+      return "inspecting";
+    case "editing":
       return "editing";
+    case "testing":
+      return "testing";
+    case "verifying":
+      return "verifying";
+    default:
+      return "planning";
   }
+}
+
+/** Tools whose execution IS workspace construction or modification. */
+const CONSTRUCTION_TOOLS: ReadonlySet<string> = new Set([
+  "files.write",
+  "files.patch",
+  "files.delete",
+  "files.rename",
+  "files.mkdir",
+  "apply_patch",
+  "create_file",
+  "site.compose",
+  "site.patch",
+  "project.insert_asset",
+  "git.commit",
+  "checkpoint.create",
+  "checkpoint.restore",
+  "memory.store",
+]);
+
+/** Tools that only read or inspect — never construction. */
+const INSPECTION_TOOLS: ReadonlySet<string> = new Set([
+  "files.read",
+  "files.list",
+  "read_file",
+  "list_files",
+  "inspect_project_files",
+  "project.read_context",
+  "project.scan",
+  "search_code",
+  "memory.search",
+  "api.search_openapi",
+  "github.inspect_workflow",
+  "github.list_pull_requests",
+  "github.read_file",
+  "github.search_code",
+  "package.info",
+  "package.inspect",
+  "git.status",
+  "git.diff",
+  "git.log",
+]);
+
+/**
+ * The live activity a tool's execution represents — the headline the
+ * turn card must show while that tool runs (2026-12-01). Returns null
+ * for tools with no honest activity mapping, leaving the current
+ * phase untouched rather than guessing. "editing" (Building) is
+ * returned ONLY for tools that actually construct or modify.
+ */
+export function activityPhaseForTool(toolId: string): ExecutionPhase | null {
+  if (!toolId) return null;
+  switch (toolId) {
+    case "web.search":
+      return "researching";
+    case "web.fetch":
+      return "reading";
+    case "image.generate":
+    case "image.stock":
+      return "creating";
+    case "project.deploy":
+    case "deploy.execute":
+      return "deploying";
+    case "deploy.verify":
+    case "project.health":
+    case "preview.status":
+    case "preview.start":
+    case "preview.open":
+      return "verifying";
+    case "build.run":
+    case "lint.run":
+      return "testing";
+    case "terminal.execute":
+      return "running";
+  }
+  if (toolId.startsWith("browser.")) return "browsing";
+  if (CONSTRUCTION_TOOLS.has(toolId)) return "editing";
+  if (INSPECTION_TOOLS.has(toolId)) return "inspecting";
+  return null;
 }
 
 /**
@@ -946,6 +1053,9 @@ export function feedSSEEventToExecutionStore(
     detail?: string | { message?: string; partialText?: string };
     error?: string;
     productionUrl?: string;
+    /** route_plan events: the planner's routes and every exclusion with its reason */
+    routes?: Array<{ provider: string; models: string[] }>;
+    excluded?: Array<{ provider: string; reason: string }>;
   },
   /**
    * Conversation whose run produced this event — stamped onto any approval
@@ -992,6 +1102,14 @@ export function feedSSEEventToExecutionStore(
           toolId: evt.toolId,
           lowLevel: evt.toolId === "read_file" || evt.toolId === "list_files" || evt.toolId === "inspect_project_files",
         });
+        // Activity truth (2026-12-01): while a tool executes, the
+        // live phase IS that tool's activity — a search turn shows
+        // Searching, a file write shows Building, and no tool can
+        // borrow another's label.
+        const activityPhase = activityPhaseForTool(evt.toolId ?? "");
+        if (activityPhase) {
+          s.setPhase(activityPhase, streamTaskId);
+        }
       } else {
         // tool_result
         addEvent({
@@ -1146,11 +1264,24 @@ export function feedSSEEventToExecutionStore(
       });
       break;
 
+    case "route_plan":
+      // Exclusion visibility (2026-12-01): the route plan's
+      // exclusions land in the run's Details with every provider's
+      // FULL reason — never sliced. Before this case existed, the
+      // event was dropped here and the only exclusion evidence in
+      // any view was the truncated all-routes error string.
+      if (evt.excluded && evt.excluded.length > 0) {
+        addEvent({
+          type: "model_routing",
+          summary: `Excluded: ${evt.excluded.map((e) => `${e.provider} (${e.reason})`).join(", ")}`,
+        });
+      }
+      break;
+
     case "reasoning":
-      addEvent({
-        type: "reasoning",
-        summary: evt.summary ?? "",
-      });
+      // Provider/internal reasoning is never user-facing Studio output.
+      // The route strips it too; ignore it here as a client-side boundary
+      // for stale servers, replayed events, and mixed-version sessions.
       break;
 
     case "status":

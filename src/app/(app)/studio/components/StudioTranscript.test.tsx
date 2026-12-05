@@ -97,6 +97,27 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
     expect(screen.getByText("I'm ready to help.")).toBeTruthy();
   });
 
+  it("does not render internal reasoning stored on a legacy assistant message", () => {
+    const reasoningSentinel = "INTERNAL_REASONING_SENTINEL_7c91";
+    render(
+      <StudioTranscript
+        messages={[{
+          role: "assistant",
+          content: "Here is the user-facing answer.",
+          reasoning: reasoningSentinel,
+          createdAt: Date.now(),
+        }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Here is the user-facing answer.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /thought process/i })).toBeNull();
+    expect(screen.queryByText(reasoningSentinel)).toBeNull();
+  });
+
   it("renders no avatar/logo image on assistant rows — the LITT text label is the only identifier (Larry, 2026-11-20)", () => {
     const messages: ChatMessage[] = [
       { role: "user", content: "Hello", createdAt: Date.now() },
@@ -1046,5 +1067,157 @@ describe("StudioTranscript — failed-run work log truthfulness (ACC-03 item 5)"
       workspaceChange: { status: "unknown" },
     });
     expect(screen.getByText(/could not verify whether files changed/)).toBeTruthy();
+  });
+});
+
+// ── Conversational lifecycle repair (2026-11-29): defense in depth ──
+// The completion card presents landed work only, and Continue is a
+// recovery action for failed/paused/incomplete runs — never a fixture
+// of a cleanly completed turn. These tests pin the transcript-side
+// guard independently of the composer's own gating.
+describe("StudioTranscript — completion card lifecycle guard (2026-11-29)", () => {
+  const changeBearingCompletion = {
+    changes: { added: 1, modified: 0, deleted: 0, renamed: 0 },
+    previewUpdated: false,
+    repaired: false,
+  };
+
+  it("does NOT render the card for a zero-change completion (plain chat turn)", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "It is 72°F and sunny.", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={{
+          changes: { added: 0, modified: 0, deleted: 0, renamed: 0 },
+          previewUpdated: false,
+          repaired: false,
+        }}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("studio-completion")).toBeNull();
+  });
+
+  it("renders the card for a change-bearing completion but offers NO Continue on a completed run", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Finished the build.", status: "completed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("studio-completion")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Keep" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("offers Continue when the run's terminal state is failed", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "The build failed at the preview step.", status: "failed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("studio-completion")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  it("offers Continue when the run is paused at an approval gate", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Waiting for your approval.", status: "awaiting_approval", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={changeBearingCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+});
+
+describe("StudioTranscript — sources channel (Round 2 diagnosis, defect 2)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("renders a compact Sources list with linked titles under a searched answer", () => {
+    render(
+      <StudioTranscript
+        messages={[{
+          role: "assistant",
+          content: "The capital of France is Paris.",
+          sources: [
+            { title: "Paris — Capital of France", url: "https://example.org/paris-capital" },
+            { title: "France country profile", url: "https://example.org/france-profile" },
+          ],
+          createdAt: Date.now(),
+        }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("The capital of France is Paris.")).toBeTruthy();
+    expect(screen.getByText("Sources")).toBeTruthy();
+    const first = screen.getByRole("link", { name: "Paris — Capital of France" });
+    expect(first.getAttribute("href")).toBe("https://example.org/paris-capital");
+    const second = screen.getByRole("link", { name: "France country profile" });
+    expect(second.getAttribute("href")).toBe("https://example.org/france-profile");
+  });
+
+  it("renders no Sources block for an answer without sources", () => {
+    render(
+      <StudioTranscript
+        messages={[{
+          role: "assistant",
+          content: "I'm ready to help.",
+          createdAt: Date.now(),
+        }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("I'm ready to help.")).toBeTruthy();
+    expect(screen.queryByText("Sources")).toBeNull();
+  });
+
+  it("renders no Sources block while the answer is still streaming", () => {
+    render(
+      <StudioTranscript
+        messages={[{
+          role: "assistant",
+          content: "The capital of France is…",
+          status: "streaming",
+          sources: [
+            { title: "Paris — Capital of France", url: "https://example.org/paris-capital" },
+          ],
+          createdAt: Date.now(),
+        }]}
+        busy={true}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText("Sources")).toBeNull();
   });
 });

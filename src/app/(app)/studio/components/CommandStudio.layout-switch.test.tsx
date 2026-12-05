@@ -515,14 +515,18 @@ describe("CommandStudio — layout choice (Regular default, Board opt-in)", () =
     execState.state.isRunning = false;
   });
 
-  it("defaults to the Regular layout, with no layout switch in the header", async () => {
+  it("defaults to the Regular layout, with the layout switch discoverable in the header", async () => {
     await renderCommandStudio();
     await settle();
     // Regular (classic) body: LiTT panel + workspace + dock, no board.
     expect(screen.queryByTestId("studio-board-shell")).toBeNull();
     expect(screen.getByTestId("studio-dock")).toBeTruthy();
-    // Board demotion: the header carries no equal layout switch.
-    expect(screen.queryByTestId("studio-layout-switch")).toBeNull();
+    // Layout switch restored in the workspace (Larry, 2026-11-26;
+    // reaffirmed 2026-12-01): the choice is visible in the header,
+    // not only in Settings. Regular remains the untouched default.
+    expect(screen.getByTestId("studio-layout-switch")).toBeTruthy();
+    expect(screen.getByTestId("studio-layout-mode-classic")).toBeTruthy();
+    expect(screen.getByTestId("studio-layout-mode-board")).toBeTruthy();
     expect(useBoardSettingsStore.getState().layoutMode).toBeNull();
   });
 
@@ -563,6 +567,19 @@ describe("CommandStudio — layout choice (Regular default, Board opt-in)", () =
     expect(screen.queryByTestId("studio-board-shell")).toBeNull();
     expect(screen.getByTestId("studio-dock")).toBeTruthy();
     expect(screen.getByTestId("studio-command-composer")).toBeTruthy();
+    expect(useBoardSettingsStore.getState().layoutMode).toBe("classic");
+
+    // The restored header switch drives the same flip with a click —
+    // this is the path Larry actually uses in the workspace.
+    await userEvent.click(screen.getByTestId("studio-layout-mode-board"));
+    await settle();
+    expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
+    expect(useBoardSettingsStore.getState().layoutMode).toBe("board");
+
+    await userEvent.click(screen.getByTestId("studio-layout-mode-classic"));
+    await settle();
+    expect(screen.queryByTestId("studio-board-shell")).toBeNull();
+    expect(screen.getByTestId("studio-dock")).toBeTruthy();
     expect(useBoardSettingsStore.getState().layoutMode).toBe("classic");
   });
 

@@ -43,6 +43,8 @@ import { useCursorBlink } from "../use-cursor-blink.js";
 import { isReducedMotion } from "../motion.js";
 import { deriveFocusState } from "../focus-state.js";
 import { composerCopy, isBusyState, isFailureState, type RuntimeState } from "../runtime-state.js";
+import { filterSlashCommands, SlashCommandPanel } from "./slash-command-panel.js";
+import { PASTE_NEWLINE_SENTINEL } from "../../lib/mouse-input.js";
 
 // ─── Debug instrumentation for first-input tracing ────────────────
 // Set LITT_INPUT_DEBUG=1 to trace the first several key events to a
@@ -92,6 +94,9 @@ export interface ComposerProps {
    * editable input the moment execution reaches a terminal state.
    */
   runtimeState?: RuntimeState;
+  /** Persisted terminal-failure runtime state — keeps the `v View`
+   *  shortcut available after holoState decays to IDLE. */
+  failureState?: RuntimeState | null;
   /** True when the transcript is scrolled into history (not live). */
   scrolled?: boolean;
   /** Focus epoch from the store — caret restarts ONCE per transition. */
@@ -102,7 +107,7 @@ export interface ComposerProps {
 
 export function Composer({
   value, onChange, onSubmit, onNavigateHistory,
-  onOpenContext, onOpenFailureView, disabled, busy, runtimeState, scrolled, focusEpoch, onReturnToLive,
+  onOpenContext, onOpenFailureView, disabled, busy, runtimeState, failureState, scrolled, focusEpoch, onReturnToLive,
 }: ComposerProps): React.ReactElement {
   // The derived runtime state is the single copy authority. The raw
   // busy/disabled flags only apply when no runtime state was provided
@@ -118,6 +123,14 @@ export function Composer({
     // past the end before the first keystroke.
     return splitGraphemes(value).length;
   });
+  const [slashSelection, setSlashSelection] = React.useState(0);
+  const slashSelectionRef = useRef(0);
+  const slashCommands = filterSlashCommands(value);
+  useEffect(() => {
+    const next = Math.min(slashSelectionRef.current, Math.max(0, slashCommands.length - 1));
+    slashSelectionRef.current = next;
+    setSlashSelection(next);
+  }, [value, slashCommands.length]);
 
   // ─── Focus ownership — ONE authority (focus-state.ts) ────────────
   // The composer renders its caret and runs its blink timer ONLY from
@@ -198,12 +211,34 @@ export function Composer({
       return;
     }
 
-    const evt = normalizeKey(input, key);
+    let evt = normalizeKey(input, key);
     debugInput(`normalized: kind=${evt.kind} raw=${JSON.stringify(evt.raw ?? "")} text=${JSON.stringify(evt.text ?? "")}`);
 
     // Handle non-editing keys first (they have side effects).
     switch (evt.kind) {
       case "SUBMIT": {
+        const commands = filterSlashCommands(valueRef.current);
+        // An EXACT no-argument command submits immediately — "/exit" +
+        // Enter must run /exit, not "accept" it into "/exit " and wait
+        // for a second Enter. Commands that take arguments keep the
+        // accept-then-type flow ("/fix" + Enter → "/fix " ready for the
+        // problem description). Arg-taking is derived from the display
+        // string: "/run <cmd>" has args, "/exit" does not.
+        const exactEntry = commands.find((e) => e.command === valueRef.current);
+        const exactIsNoArg = exactEntry != null && exactEntry.display === exactEntry.command;
+        if (commands.length > 0 && !exactIsNoArg) {
+          const selected = commands[Math.min(slashSelectionRef.current, commands.length - 1)];
+          const accepted = `${selected.command} `;
+          onChangeRef.current(accepted);
+          valueRef.current = accepted;
+          const end = splitGraphemes(accepted).length;
+          caretRef.current = end;
+          setCaret(end);
+          slashSelectionRef.current = 0;
+          setSlashSelection(0);
+          pokeRef.current();
+          return;
+        }
         const text = valueRef.current.trim();
         if (!text) return;
         onSubmitRef.current(text);
@@ -216,6 +251,17 @@ export function Composer({
           valueRef.current = "";
           caretRef.current = 0;
           pokeRef.current();
+        }
+        return;
+      }
+      case "TAB":
+      case "SHIFT_TAB": {
+        const commands = filterSlashCommands(valueRef.current);
+        if (commands.length > 0) {
+          const delta = evt.kind === "SHIFT_TAB" ? -1 : 1;
+          const next = (slashSelectionRef.current + delta + commands.length) % commands.length;
+          slashSelectionRef.current = next;
+          setSlashSelection(next);
         }
         return;
       }
@@ -242,11 +288,22 @@ export function Composer({
         return;
       }
       case "INSERT_TEXT": {
+        // Bracketed-paste plumbing (mouse-input.ts) translates pasted
+        // line breaks to a private-use sentinel so Ink never sees a
+        // bare "\n" that its keypress parser would read as Enter. Map it
+        // back to a real newline HERE so the draft keeps multiline paste
+        // with indentation — still inserted literally, never submitted.
+        if (evt.text != null && evt.text.includes(PASTE_NEWLINE_SENTINEL)) {
+          evt = { ...evt, text: evt.text.split(PASTE_NEWLINE_SENTINEL).join("\n") };
+        }
+
         // Failure-view shortcut: pressing "v" on an empty draft while the
         // mission is in a terminal failure state opens the failure details
         // overlay. This makes the status bar's `v View` hint functional
         // without swallowing "v" as typed input.
-        if (evt.text === "v" && valueRef.current === "" && isFailureState(runtime) && onOpenFailureViewRef.current) {
+        if (evt.text === "v" && valueRef.current === ""
+          && (isFailureState(runtime) || (failureState != null && isFailureState(failureState)))
+          && onOpenFailureViewRef.current) {
           onOpenFailureViewRef.current();
           return;
         }
@@ -255,27 +312,12 @@ export function Composer({
         // the composer" signal — return to live.
         if (scrolledRef.current) onReturnToLiveRef.current?.();
 
-        // A chunk whose text ENDS in a line boundary is "text + Enter"
-        // delivered as one event (fast terminals coalescing keystrokes,
-        // non-bracketed paste ending in a newline). Insert the text part
-        // as the draft, then submit — the boundary is not draft content.
-        const evtText = evt.text ?? "";
-        const trailingBreak = evtText.match(/[\r\n]+$/);
-        if (trailingBreak && trailingBreak.index !== undefined && trailingBreak.index >= 0) {
-          const head = evtText.slice(0, trailingBreak.index);
-          if (head) {
-            const state: ComposerState = { text: valueRef.current, caret: caretRef.current };
-            const next = applyKeyEvent(state, { kind: "INSERT_TEXT", text: head });
-            onChangeRef.current(next.text);
-            setCaret(next.caret);
-            valueRef.current = next.text;
-            caretRef.current = next.caret;
-            pokeRef.current();
-          }
-          const text = valueRef.current.trim();
-          if (text) onSubmitRef.current(text);
-          return;
-        }
+        // Pasted or coalesced text is inserted LITERALLY — never
+        // auto-submitted. A chunk ending in a newline used to submit the
+        // head as a command, which executed pasted shell commands without
+        // review (owner acceptance 2026-12-04). The draft now keeps the
+        // full text — newlines and indentation preserved — and the user
+        // submits explicitly with Enter.
 
         // Apply through the grapheme-safe editor.
         const state: ComposerState = { text: valueRef.current, caret: caretRef.current };
@@ -284,6 +326,8 @@ export function Composer({
         setCaret(next.caret);
         valueRef.current = next.text;
         caretRef.current = next.caret;
+        slashSelectionRef.current = 0;
+        setSlashSelection(0);
         pokeRef.current();
 
         // Slash commands are plain composer input — typing "/" does NOT
@@ -299,8 +343,6 @@ export function Composer({
         return;
       }
       case "CANCEL":
-      case "TAB":
-      case "SHIFT_TAB":
       case "PAGE_UP":
       case "PAGE_DOWN":
         // These are handled by the app-level handler, not the composer.
@@ -322,7 +364,7 @@ export function Composer({
         return;
       }
     }
-  }, [runtime]));
+  }, [runtime, failureState]));
 
   const placeholder = "Ask LiTT anything...";
   // The software caret exists ONLY when the composer is genuinely the
@@ -361,6 +403,7 @@ export function Composer({
 
   return (
     <Box flexDirection="column">
+      <SlashCommandPanel commands={slashCommands} selectedIndex={slashSelection} />
       <Box flexDirection="row">
         <Box flexGrow={1}>
           <Text bold color={copy?.gold ? COLORS.gold : value.startsWith("/") ? COLORS.info : value.startsWith("@") ? COLORS.secondaryBright : COLORS.brand}>› </Text>

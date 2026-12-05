@@ -1600,6 +1600,7 @@ type BillingData = {
     status: string;
     stripe_customer_id: string | null;
     current_period_end: string | null;
+    cancel_at_period_end?: boolean | null;
   } | null;
   balances: {
     monthly: number;
@@ -1687,6 +1688,11 @@ function BillingSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColors"
   const betaBalance = balances?.beta_promotional ?? 0;
   const subStatus = data?.subscription?.status ?? "none";
   const periodEnd = data?.subscription?.current_period_end;
+  // D-E (2026-12-04 staging defect brief): a portal cancellation keeps
+  // status "active" until the period actually ends — cancel_at_period_end
+  // is the only signal that it was cancelled. Read straight from the API
+  // response; never inferred from status/date alone.
+  const cancelAtPeriodEnd = data?.subscription?.cancel_at_period_end === true;
 
   return (
     <div className="space-y-4">
@@ -1706,7 +1712,12 @@ function BillingSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColors"
                   {formatPriceMonthly(planPrice)}
                   {data?.plan?.beta && " · Beta"}
                 </div>
-                {subStatus === "active" && periodEnd && (
+                {subStatus === "active" && periodEnd && cancelAtPeriodEnd && (
+                  <div className="mt-1 text-[10px] text-amber-600/80">
+                    Cancels {new Date(periodEnd).toLocaleDateString()}
+                  </div>
+                )}
+                {subStatus === "active" && periodEnd && !cancelAtPeriodEnd && (
                   <div className="mt-1 text-[10px] text-zinc-400">
                     Renews {new Date(periodEnd).toLocaleDateString()}
                   </div>

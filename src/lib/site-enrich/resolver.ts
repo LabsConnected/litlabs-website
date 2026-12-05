@@ -230,9 +230,41 @@ async function tryOpenverse(
   avoidUrls?: ReadonlySet<string>,
 ): Promise<ResolvedImage | null> {
   if (overall?.aborted) return null;
+  // Query variants, strictest first: the full keyword string, then the
+  // leading tokens. Stock metadata rarely carries every body-copy token
+  // the floor extracts ("coffee roast espresso beans cafe menu detail"),
+  // and Openverse AND-ranks on the whole query — the full string
+  // returned 1 result where "coffee" alone returns 10 (verified live
+  // 2026-12-01). Each variant's candidates are still relevance-scored
+  // against THAT variant's tokens, so a reduced query can only widen
+  // recall for the dominant subject, never admit off-topic images.
+  const tokens = keywords.replace(/,/g, " ").split(/\s+/).filter(Boolean);
+  const variants = [
+    keywords.replace(/,/g, " ").trim(),
+    tokens.slice(0, 3).join(" "),
+    tokens[0] ?? "",
+  ].filter((v, i, arr) => v && arr.indexOf(v) === i);
+  for (const query of variants.slice(0, 3)) {
+    const picked = await tryOpenverseQuery(query, seed, overall, avoidUrls);
+    if (overall?.aborted) return null;
+    if (picked) {
+      attempts?.push({ provider: "openverse", status: "resolved" });
+      return picked;
+    }
+  }
+  attempts?.push({ provider: "openverse", status: "failed" });
+  return null;
+}
+
+async function tryOpenverseQuery(
+  query: string,
+  seed: number,
+  overall?: AbortSignal,
+  avoidUrls?: ReadonlySet<string>,
+): Promise<ResolvedImage | null> {
   try {
     const url = new URL(OPENVERSE_API_URL);
-    url.searchParams.set("q", keywords.replace(/,/g, " "));
+    url.searchParams.set("q", query);
     url.searchParams.set("license_type", "commercial");
     url.searchParams.set("size", "large");
     url.searchParams.set("page_size", "10");
@@ -246,18 +278,12 @@ async function tryOpenverse(
       }
       if (resp !== null && !isTransientStatus(resp.status)) break;
     }
-    if (!resp?.ok) {
-      attempts?.push({ provider: "openverse", status: "failed" });
-      return null;
-    }
+    if (!resp?.ok) return null;
     const data = (await resp.json()) as { results?: OpenverseResult[] };
     const results = (data.results ?? []).filter(
       (r) => typeof r.url === "string" && r.url.startsWith("https://") && r.license,
     );
-    if (results.length === 0) {
-      attempts?.push({ provider: "openverse", status: "failed" });
-      return null;
-    }
+    if (results.length === 0) return null;
     // Rotate by seed, skipping URLs already resolved this run — and gate
     // on relevance: Openverse titles/tags are the provider's own topic
     // labels, so a candidate that doesn't match the slot topic is
@@ -270,7 +296,7 @@ async function tryOpenverse(
       const tags = (candidate.tags ?? [])
         .map((t) => (typeof t === "string" ? t : (t.name ?? "")))
         .filter(Boolean);
-      const verdict = await metadataRelevanceScorer.score(keywords, {
+      const verdict = await metadataRelevanceScorer.score(query, {
         title: candidate.title,
         tags,
         url: candidate.url,
@@ -280,12 +306,8 @@ async function tryOpenverse(
         break;
       }
     }
-    if (!picked) {
-      attempts?.push({ provider: "openverse", status: "failed" });
-      return null;
-    }
+    if (!picked) return null;
     const license = [picked.license, picked.license_version].filter(Boolean).join(" ");
-    attempts?.push({ provider: "openverse", status: "resolved" });
     return {
       url: picked.url!,
       provider: "openverse",
@@ -294,7 +316,6 @@ async function tryOpenverse(
         `${picked.creator ? ` by ${picked.creator}` : ""} (openverse.org)`,
     };
   } catch {
-    attempts?.push({ provider: "openverse", status: "failed" });
     return null;
   }
 }
@@ -360,6 +381,20 @@ export async function resolveSlotImage(
     if (overall?.aborted) return null;
     if (exclude?.has(c.provider)) continue;
     if (avoidUrls?.has(c.url)) continue;
+    if (c.provider === "pollinations") {
+      // Pollinations generates the image on ANY GET to the prompt URL and
+      // meters free-tier generations per IP (~1 per 45s). The ranged-GET
+      // probe IS a generation request, so probe→download is two billed
+      // hits back-to-back — the second reliably eats the rate limit.
+      // Skip the probe: the caller's insertAssetFromUrl download becomes
+      // the single request and already validates the payload before the
+      // bytes reach the workspace. A rate-limited download (HTTP 402)
+      // fails honestly, the provider is excluded for that slot's next
+      // round, and the floor's rotated retries get fresh seeds — the
+      // rounds themselves provide the spacing the rate limit demands.
+      attempts?.push({ provider: c.provider, status: "resolved" });
+      return { url: c.url, provider: c.provider, attribution: null };
+    }
     const ok = await probe(c.url, overall);
     attempts?.push({ provider: c.provider, status: ok ? "resolved" : "failed" });
     if (ok) {

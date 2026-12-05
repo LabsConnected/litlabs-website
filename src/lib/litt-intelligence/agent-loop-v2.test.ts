@@ -610,7 +610,7 @@ describe("runAgentLoopV2 — patch rejection recovery forcing (acceptance run #3
     expect(result.finalText).toBe("The build produced no successful file-writing operation, so it is not complete.");
   });
 
-  it("(e) repeated invalid patches still hit the two-strike cancel in a guarded run", async () => {
+  it("(e) the IDENTICAL invalid patch repeated still hits the two-strike cancel in a guarded run", async () => {
     const { transport } = diskTransport();
     vi.mocked(callLLMWithTools).mockResolvedValue({
       text: "",
@@ -630,6 +630,50 @@ describe("runAgentLoopV2 — patch rejection recovery forcing (acceptance run #3
     expect(result.toolCalls.filter((tool) => tool.toolId === "apply_patch")).toHaveLength(2);
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(2);
     expect(forcedMessages(result)).toHaveLength(0);
+  });
+
+  // D-A fix (2026-12-04 staging defect brief): new contract, not just the
+  // old one re-asserted. Root cause this covers: a chat edit hard-cancelled
+  // after two DIFFERENT invalid patches against the same file in one
+  // conversation — the model re-derived each patch from conversation
+  // history rather than the just-re-read disk bytes, so two genuinely
+  // different (both wrong) attempts cancelled the run as if one patch had
+  // bounced twice. A novel patch must get its own attempt; only repeating
+  // the IDENTICAL rejected patch burns a strike.
+  it("(e2) a DIFFERENT invalid patch at the same path does not inherit the prior patch's strike — only repeating it does", async () => {
+    const { transport } = diskTransport();
+    const patchA = { path: "index.html", patches: [{ search: "stale content A", replace: "new content A" }] };
+    const patchB = { path: "index.html", patches: [{ search: "stale content B", replace: "new content B" }] };
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{ toolCallId: "tc-a", toolId: "apply_patch", inputs: patchA }],
+        finishReason: "tool_calls",
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{ toolCallId: "tc-b1", toolId: "apply_patch", inputs: patchB }],
+        finishReason: "tool_calls",
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{ toolCallId: "tc-b2", toolId: "apply_patch", inputs: patchB }],
+        finishReason: "tool_calls",
+        model: "test-model",
+      });
+
+    const result = await runAgentLoopV2("change the footer", transport, { ...GUARDED });
+
+    // Patch A (attempt 1 for A) bounces, patch B is NOVEL so it gets its
+    // own attempt 1 (not inheriting A's strike) and bounces too — the run
+    // is still alive after two DIFFERENT bad patches. Only the third call,
+    // repeating patch B identically, burns B's second strike and cancels.
+    expect(result.cancelled).toBe(true);
+    expect(result.finalText).toContain("No mutation was executed");
+    expect(result.toolCalls.filter((tool) => tool.toolId === "apply_patch")).toHaveLength(3);
+    expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -1080,6 +1124,14 @@ describe("runAgentLoopV2 — mid-build stall recovery", () => {
     expect(announcesMoreWork("")).toBe(false);
   });
 
+  it("detects announced lookups as announced work (Defect A)", () => {
+    expect(announcesMoreWork("I'll look up the current GPU prices.")).toBe(true);
+    expect(announcesMoreWork("Let me search for the latest release notes.")).toBe(true);
+    expect(announcesMoreWork("I'm going to check online for the store hours.")).toBe(true);
+    expect(announcesMoreWork("The capital of France is Paris.")).toBe(false);
+    expect(announcesMoreWork("Let me check the file you mentioned.")).toBe(false);
+  });
+
   it("bounds the recovery nudges, then reports a stall instead of finishing", () => {
     const text = "Now, I'll create the Footer component.";
     expect(resolveZeroToolCalls(text, 0).action).toBe("nudge");
@@ -1256,6 +1308,36 @@ describe("runAgentLoopV2 — prose approval-ask stall guard", () => {
     expect(
       resolveZeroToolCalls("I'm updating the header styles now.", 0, { executionRequested: false }).action,
     ).toBe("nudge");
+  });
+
+  it("routes a prose lookup approval-ask to the search nudge path on ANY turn type (Defect A)", () => {
+    // The production incident reply: a narration + "May I proceed?" —
+    // web search needs no approval, so the ask is a stall even on a
+    // turn that was not dispatched as an execution request.
+    const incident =
+      "Sure, I'll look up the capital of France with a web search and include the sources. May I proceed?";
+    const r = resolveZeroToolCalls(incident, 0, { executionRequested: false });
+    expect(r.action).toBe("nudge");
+    if (r.action === "nudge") {
+      expect(r.nudgeMessage).toContain("web_search");
+    }
+    expect(resolveZeroToolCalls("Shall I search for the latest prices?", 0).action).toBe("nudge");
+    expect(resolveZeroToolCalls("Want me to look it up?", 0, { executionRequested: false }).action).toBe(
+      "nudge",
+    );
+    // Exhausted nudges fail honestly — never a completed narration.
+    const exhausted = resolveZeroToolCalls(incident, 2, { executionRequested: false });
+    expect(exhausted.action).toBe("fail");
+    if (exhausted.action === "fail") {
+      expect(exhausted.failureMessage).toContain("no search was performed");
+    }
+    // A bare proceed ask with NO lookup context stays a final reply on
+    // a non-execution turn (plan check-ins are legitimate conversation).
+    expect(
+      resolveZeroToolCalls("Here's the plan for the landing page. Shall I proceed?", 0, {
+        executionRequested: false,
+      }).action,
+    ).toBe("final");
   });
 
   it("routes ACT-mode deferral phrasing to the nudge path (explicit build requests)", () => {
@@ -1872,13 +1954,17 @@ describe("runAgentLoopV2 — build capability guard", () => {
     expect(result.modelFailed).toBe("NO_BUILD_CAPABLE_MODEL");
     expect(result.modelFailureText).toContain("No build-capable model is available");
     // Chain: north-mini-code → gemini-2.5-flash → gemini-flash →
-    // gemini-2.5-flash-lite → nemotron-3.5-lightning → nemotron-3-super →
+    // gemini-flash-lite → gemini-3.5-flash-lite →
+    // nemotron-3.5-lightning → nemotron-3-super →
     // gemma-4-26b → nemotron-3-ultra → gemma-4-31b → gemini-2.5-pro →
-    // exhausted.
-    // 10 windows × 3 steps = 30 calls, bounded far below maxSteps.
+    // exhausted. (gemini-2.5-flash-lite demoted 2026-12-01: its provisional
+    // build promotion failed its proof run — deploy-first on an empty
+    // workspace — so it no longer enters the build chain. The gemini lite
+    // tier joined 2026-12-01 for the production-ineligible 2.5 generation.)
+    // 11 windows × 3 steps = 33 calls, bounded far below maxSteps.
     // (qwen3.8-27b:free is tool-capable but not run-proven as a file
     // writer, so it never enters the build chain.)
-    expect(vi.mocked(callLLMWithTools).mock.calls.length).toBe(30);
+    expect(vi.mocked(callLLMWithTools).mock.calls.length).toBe(33);
   });
 
   it("resets the window when the model finally writes", async () => {
@@ -2158,7 +2244,7 @@ describe("BUILD resume completion evidence", () => {
     // More than one window was tried (the old behavior stopped at 3
     // calls), and the total stays bounded by the chain.
     expect(step).toBeGreaterThan(3);
-    expect(step).toBeLessThanOrEqual(30);
+    expect(step).toBeLessThanOrEqual(36);
   });
 });
 
@@ -3099,6 +3185,57 @@ describe("resumeAgentLoopV2 — stall-guard approval accounting", () => {
     expect(step).toBeGreaterThan(3);
     expect(step).toBeLessThanOrEqual(33);
   });
+
+  it("an approved build resume states the remaining work once before the first model step", async () => {
+    // Acceptance run 45930737200 iter 4: post-approval the model fetched
+    // four images and never wrote — the zero-write guard stopped it.
+    // The resume now injects a one-time continuation nudge when the
+    // build capability guard is armed and nothing has deployed yet.
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce({
+      text: "",
+      toolCalls: [{ toolId: "files.read", toolCallId: "tc-r1", inputs: { projectId: "p-test", path: "index.html" } }],
+      finishReason: "tool_calls",
+      model: "test",
+    }).mockResolvedValueOnce({ text: "Done.", toolCalls: [], finishReason: "stop", model: "test" });
+
+    const result = await trackedResume(approvedWriteResume(), writeTransport);
+
+    const firstCallMessages = vi.mocked(callLLMWithTools).mock.calls[0][1] as Array<{
+      role: string;
+      content: string;
+    }>;
+    const nudges = firstCallMessages.filter(
+      (m) => m.role === "user" && m.content.includes("has not deployed yet"),
+    );
+    expect(nudges).toHaveLength(1);
+    expect(result.failedHonestly).toBeUndefined();
+  });
+
+  it("a resume without the build guard gets no continuation nudge", async () => {
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce({ text: "Done.", toolCalls: [], finishReason: "stop", model: "test" });
+
+    await trackedResume(
+      approvedWriteResume({
+        config: {
+          systemPrompt: "You are LiTT.",
+          userId: "u-test",
+          executionMode: "act",
+          enableBuildFix: false,
+          isStaticWorkspace: true,
+          executionRequested: true,
+        },
+      }),
+      writeTransport,
+    );
+
+    const firstCallMessages = vi.mocked(callLLMWithTools).mock.calls[0][1] as Array<{
+      role: string;
+      content: string;
+    }>;
+    expect(
+      firstCallMessages.some((m) => m.role === "user" && m.content.includes("has not deployed yet")),
+    ).toBe(false);
+  });
 });
 
 describe("runAgentLoopV2 — bounded read-loop recovery (golden follow-up incident 2026-11-05)", () => {
@@ -3271,6 +3408,65 @@ describe("runAgentLoopV2 — bounded read-loop recovery (golden follow-up incide
 
     expect(result.cancelReason ?? "").not.toContain("Repeated tool call detected");
     expect(transport.applyPatch).toHaveBeenCalledTimes(8);
+  });
+
+  it("does not cancel a read-loop watchdog on a re-read bundled with a write attempt", async () => {
+    // Live failure (golden follow-up, staging 2026-12-01): the model
+    // re-read index.html past the nudge budget in the SAME batch as an
+    // apply_patch — the watchdog cancelled the run on the incidental
+    // read and the mutation never landed. A batch carrying a mutating
+    // sibling is write intent, not a read loop.
+    const { transport, appliedPatches, getContent } = makeEditTransport(
+      "<html><body><footer>Ember Roast</footer></body></html>",
+    );
+
+    let step = 0;
+    vi.mocked(callLLMWithTools).mockImplementation(async () => {
+      step += 1;
+      const read = { toolId: "files.read", toolCallId: `tc-read-${step}`, inputs: { projectId: "p-test", path: "index.html" } };
+      if (step <= 5) return { text: "", toolCalls: [read], finishReason: "tool_calls", model: "test-model" };
+      if (step === 6) {
+        // Mirror the live batch: a bounced write (missing patches)
+        // followed by the repeated read.
+        return {
+          text: "",
+          toolCalls: [
+            { toolId: "apply_patch", toolCallId: "tc-patch-bad", inputs: { path: "index.html" } },
+            read,
+          ],
+          finishReason: "tool_calls",
+          model: "test-model",
+        };
+      }
+      if (step === 7) {
+        return {
+          text: "",
+          toolCalls: [{
+            toolId: "apply_patch",
+            toolCallId: "tc-patch-good",
+            inputs: {
+              path: "index.html",
+              patches: [{ search: "<footer>Ember Roast</footer>", replace: "<footer>Golden Acceptance follow-up verified</footer>" }],
+            },
+          }],
+          finishReason: "tool_calls",
+          model: "test-model",
+        };
+      }
+      return { text: "Done.", toolCalls: [], finishReason: "stop", model: "test-model" };
+    });
+
+    const result = await runAgentLoopV2(
+      "update the footer to include the verification marker",
+      transport,
+      { model: "test-model", systemPrompt: "You are LiTT.", executionMode: "auto", enableBuildFix: false },
+    );
+
+    expect(result.cancelled).toBe(false);
+    expect(result.cancelReason ?? "").not.toContain("Repeated tool call detected");
+    expect(appliedPatches).toHaveLength(1);
+    expect(getContent()).toContain("Golden Acceptance follow-up verified");
+    expect(result.finalText).toBe("Done.");
   });
 });
 

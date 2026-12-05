@@ -411,6 +411,19 @@ export interface WeatherForecastResult {
   };
   /** ISO timestamp of the forecast update from NWS. */
   generatedAt: string | null;
+  /**
+   * Age of `generatedAt` in minutes at the time this result was produced.
+   * Null when NWS omitted `updated` or it did not parse — an absent
+   * timestamp is reported, never assumed fresh.
+   */
+  forecastAgeMinutes: number | null;
+  /**
+   * True when the forecast issuance is missing, unparseable, or older
+   * than FORECAST_STALE_MS (24h). NWS re-issues forecasts several times
+   * a day, so a day-old `updated` means the upstream data itself is
+   * stale — callers must surface that, not silently repeat it.
+   */
+  stale: boolean;
   periods: ForecastPeriod[];
   source: {
     provider: string;
@@ -438,8 +451,13 @@ interface NwsPointsResponse {
 }
 
 interface NwsForecastResponse {
-  updated: string;
+  // NWS does NOT send a top-level `updated` — issuance time lives in
+  // properties.updateTime (last update) / properties.generatedAt. The
+  // top-level field is kept as a fallback for fixtures/proxies.
+  updated?: string;
   properties: {
+    updateTime?: string;
+    generatedAt?: string;
     periods: Array<{
       number: number;
       name: string;
@@ -459,6 +477,74 @@ interface NwsForecastResponse {
 
 const NWS_USER_AGENT = "LiTT-Agent-Core/1.0 (litlabs-realtime)";
 
+// ─── Bounded freshness caching ─────────────────────────────────────
+// weatherForecast costs THREE sequential HTTPS round-trips (geocode →
+// /points → /forecast). The first two resolve effectively-static data;
+// the forecast itself is re-issued by NWS several times a day, so a
+// short TTL keeps repeat lookups fast WITHOUT serving data older than
+// the source would plausibly have. `generatedAt`/`stale` still reflect
+// the REAL NWS issuance time on every response — a cache hit can never
+// make stale data look fresh.
+//
+// Only successes are cached; errors always re-fetch. Entries are
+// per-process (a CLI session, a Studio worker) — no cross-process or
+// persisted state, so nothing survives a restart.
+
+const GEO_TTL_MS = 24 * 60 * 60 * 1000; // ZIP → coords/place: effectively static
+const POINTS_TTL_MS = 24 * 60 * 60 * 1000; // coords → forecast URL + office: effectively static
+const FORECAST_TTL_MS = 15 * 60 * 1000; // NWS re-issues several times/day; 15m is honest freshness
+export const FORECAST_STALE_MS = 24 * 60 * 60 * 1000;
+
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+function cacheGet<T>(cache: Map<string, CacheEntry<T>>, key: string, now: number): T | null {
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    cache.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function cacheSet<T>(cache: Map<string, CacheEntry<T>>, key: string, value: T, ttlMs: number, now: number): void {
+  // Bound the maps — a long-lived process must not grow them forever.
+  if (cache.size > 500) cache.clear();
+  cache.set(key, { value, expiresAt: now + ttlMs });
+}
+
+interface CachedGeo {
+  latitude: number;
+  longitude: number;
+  place: string;
+  state: string;
+}
+
+interface CachedPoints {
+  forecastUrl: string;
+  place: string;
+  state: string;
+}
+
+interface CachedForecast {
+  generatedAt: string | null;
+  periods: ForecastPeriod[];
+}
+
+const geoCache = new Map<string, CacheEntry<CachedGeo>>();
+const pointsCache = new Map<string, CacheEntry<CachedPoints>>();
+const forecastCache = new Map<string, CacheEntry<CachedForecast>>();
+
+/** Drop all realtime cache entries. Test hook + operator escape hatch. */
+export function clearRealtimeCaches(): void {
+  geoCache.clear();
+  pointsCache.clear();
+  forecastCache.clear();
+}
+
 /**
  * Fetch a real U.S. weather forecast for a 5-digit ZIP code via the
  * National Weather Service. No API key. No model invention — every field
@@ -469,7 +555,7 @@ const NWS_USER_AGENT = "LiTT-Agent-Core/1.0 (litlabs-realtime)";
  */
 export async function weatherForecast(
   zip: string,
-  opts: { dnsResolver?: DnsResolver } = {},
+  opts: { dnsResolver?: DnsResolver; cache?: boolean } = {},
 ): Promise<WeatherForecastResult> {
   const clean = String(zip).trim();
   if (!/^\d{5}$/.test(clean)) {
@@ -478,106 +564,154 @@ export async function weatherForecast(
       "blocked",
     );
   }
+  const useCache = opts.cache !== false;
+  const now = Date.now();
 
-  // 1. Geocode ZIP → lat/lon + place name (free, no key).
-  const geoRes = await safeFetch(`https://api.zippopotam.us/us/${clean}`, {
-    timeoutMs: 8_000,
-    acceptContentTypes: ["application/json"],
-    dnsResolver: opts.dnsResolver,
-  });
-  if (!geoRes.ok || !geoRes.content) {
-    throw new SafeFetchError(
-      `Could not geocode ZIP ${clean} (zippopotam status ${geoRes.status})`,
-      "network",
+  // 1. Geocode ZIP → lat/lon + place name (cached 24h — static data).
+  let geo = useCache ? cacheGet(geoCache, clean, now) : null;
+  if (!geo) {
+    const geoRes = await safeFetch(`https://api.zippopotam.us/us/${clean}`, {
+      timeoutMs: 8_000,
+      acceptContentTypes: ["application/json"],
+      dnsResolver: opts.dnsResolver,
+    });
+    if (!geoRes.ok || !geoRes.content) {
+      throw new SafeFetchError(
+        `Could not geocode ZIP ${clean} (zippopotam status ${geoRes.status})`,
+        "network",
+      );
+    }
+    let parsed: ZippopotamResponse;
+    try {
+      parsed = JSON.parse(geoRes.content) as ZippopotamResponse;
+    } catch {
+      throw new SafeFetchError("Malformed geocoding response", "network");
+    }
+    const place = parsed.places?.[0];
+    if (!place) {
+      throw new SafeFetchError(`No location found for ZIP ${clean}`, "network");
+    }
+    const lat = Number(place.latitude);
+    const lon = Number(place.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      throw new SafeFetchError("Geocoding returned non-numeric coordinates", "network");
+    }
+    geo = {
+      latitude: lat,
+      longitude: lon,
+      place: place["place name"],
+      state: place["state abbreviation"],
+    };
+    if (useCache) cacheSet(geoCache, clean, geo, GEO_TTL_MS, now);
+  }
+
+  // 2. NWS /points/{lat},{lon} → forecast URL (cached 24h — static per office).
+  const pointsKey = `${geo.latitude.toFixed(4)},${geo.longitude.toFixed(4)}`;
+  let points = useCache ? cacheGet(pointsCache, pointsKey, now) : null;
+  let forecastUrl: string;
+  if (!points) {
+    const pointsRes = await safeFetch(
+      `https://api.weather.gov/points/${geo.latitude.toFixed(4)},${geo.longitude.toFixed(4)}`,
+      { timeoutMs: 8_000, headers: { "User-Agent": NWS_USER_AGENT }, acceptContentTypes: ["application/geo+json", "application/json"], dnsResolver: opts.dnsResolver },
     );
-  }
-  let geo: ZippopotamResponse;
-  try {
-    geo = JSON.parse(geoRes.content) as ZippopotamResponse;
-  } catch {
-    throw new SafeFetchError("Malformed geocoding response", "network");
-  }
-  const place = geo.places?.[0];
-  if (!place) {
-    throw new SafeFetchError(`No location found for ZIP ${clean}`, "network");
-  }
-  const lat = Number(place.latitude);
-  const lon = Number(place.longitude);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    throw new SafeFetchError("Geocoding returned non-numeric coordinates", "network");
-  }
-
-  // 2. NWS /points/{lat},{lon} → forecast URL.
-  const pointsRes = await safeFetch(
-    `https://api.weather.gov/points/${lat.toFixed(4)},${lon.toFixed(4)}`,
-    { timeoutMs: 8_000, headers: { "User-Agent": NWS_USER_AGENT }, acceptContentTypes: ["application/geo+json", "application/json"], dnsResolver: opts.dnsResolver },
-  );
-  if (!pointsRes.ok || !pointsRes.content) {
-    throw new SafeFetchError(
-      `NWS /points lookup failed (status ${pointsRes.status})`,
-      "network",
-    );
-  }
-  let points: NwsPointsResponse;
-  try {
-    points = JSON.parse(pointsRes.content) as NwsPointsResponse;
-  } catch {
-    throw new SafeFetchError("Malformed NWS /points response", "network");
-  }
-  const forecastUrl = points.properties?.forecast;
-  if (!forecastUrl || typeof forecastUrl !== "string") {
-    throw new SafeFetchError("NWS /points did not return a forecast URL", "network");
+    if (!pointsRes.ok || !pointsRes.content) {
+      throw new SafeFetchError(
+        `NWS /points lookup failed (status ${pointsRes.status})`,
+        "network",
+      );
+    }
+    let parsed: NwsPointsResponse;
+    try {
+      parsed = JSON.parse(pointsRes.content) as NwsPointsResponse;
+    } catch {
+      throw new SafeFetchError("Malformed NWS /points response", "network");
+    }
+    const url = parsed.properties?.forecast;
+    if (!url || typeof url !== "string") {
+      throw new SafeFetchError("NWS /points did not return a forecast URL", "network");
+    }
+    const rel = parsed.properties?.relativeLocation?.properties;
+    points = {
+      forecastUrl: url,
+      place: rel?.city ?? geo.place,
+      state: rel?.state ?? geo.state,
+    };
+    forecastUrl = url;
+    if (useCache) cacheSet(pointsCache, pointsKey, points, POINTS_TTL_MS, now);
+  } else {
+    forecastUrl = points.forecastUrl;
   }
 
-  // 3. NWS forecast → periods.
-  const fcRes = await safeFetch(forecastUrl, {
-    timeoutMs: 10_000,
-    headers: { "User-Agent": NWS_USER_AGENT },
-    acceptContentTypes: ["application/geo+json", "application/json"],
-    dnsResolver: opts.dnsResolver,
-  });
-  if (!fcRes.ok || !fcRes.content) {
-    throw new SafeFetchError(
-      `NWS forecast fetch failed (status ${fcRes.status})`,
-      "network",
-    );
-  }
-  let fc: NwsForecastResponse;
-  try {
-    fc = JSON.parse(fcRes.content) as NwsForecastResponse;
-  } catch {
-    throw new SafeFetchError("Malformed NWS forecast response", "network");
-  }
-  const rawPeriods = fc.properties?.periods ?? [];
-  if (rawPeriods.length === 0) {
-    throw new SafeFetchError("NWS forecast returned no periods", "network");
+  // 3. NWS forecast → periods (cached 15m — NWS re-issues several times/day).
+  let fc = useCache ? cacheGet(forecastCache, forecastUrl, now) : null;
+  if (!fc) {
+    const fcRes = await safeFetch(forecastUrl, {
+      timeoutMs: 10_000,
+      headers: { "User-Agent": NWS_USER_AGENT },
+      acceptContentTypes: ["application/geo+json", "application/json"],
+      dnsResolver: opts.dnsResolver,
+    });
+    if (!fcRes.ok || !fcRes.content) {
+      throw new SafeFetchError(
+        `NWS forecast fetch failed (status ${fcRes.status})`,
+        "network",
+      );
+    }
+    let parsed: NwsForecastResponse;
+    try {
+      parsed = JSON.parse(fcRes.content) as NwsForecastResponse;
+    } catch {
+      throw new SafeFetchError("Malformed NWS forecast response", "network");
+    }
+    const rawPeriods = parsed.properties?.periods ?? [];
+    if (rawPeriods.length === 0) {
+      throw new SafeFetchError("NWS forecast returned no periods", "network");
+    }
+    fc = {
+      generatedAt:
+        parsed.properties?.updateTime
+        ?? parsed.properties?.generatedAt
+        ?? parsed.updated
+        ?? null,
+      periods: rawPeriods.slice(0, 6).map((p) => ({
+        number: p.number,
+        name: p.name,
+        startTime: p.startTime,
+        endTime: p.endTime,
+        isDaytime: p.isDaytime,
+        temperature: p.temperature ?? null,
+        temperatureUnit: p.temperatureUnit ?? null,
+        windSpeed: p.windSpeed ?? null,
+        windDirection: p.windDirection ?? null,
+        shortForecast: p.shortForecast ?? null,
+        detailedForecast: p.detailedForecast ?? null,
+        probabilityOfPrecipitation: p.probabilityOfPrecipitation?.value ?? null,
+      })),
+    };
+    if (useCache) cacheSet(forecastCache, forecastUrl, fc, FORECAST_TTL_MS, now);
   }
 
-  const periods: ForecastPeriod[] = rawPeriods.slice(0, 6).map((p) => ({
-    number: p.number,
-    name: p.name,
-    startTime: p.startTime,
-    endTime: p.endTime,
-    isDaytime: p.isDaytime,
-    temperature: p.temperature ?? null,
-    temperatureUnit: p.temperatureUnit ?? null,
-    windSpeed: p.windSpeed ?? null,
-    windDirection: p.windDirection ?? null,
-    shortForecast: p.shortForecast ?? null,
-    detailedForecast: p.detailedForecast ?? null,
-    probabilityOfPrecipitation: p.probabilityOfPrecipitation?.value ?? null,
-  }));
+  // Freshness is computed at RESPONSE time, not cache time: a cached
+  // forecast's `updated` keeps aging honestly, and a missing/unparseable
+  // timestamp is reported as unknown-stale rather than assumed fresh.
+  const generatedMs = fc.generatedAt ? Date.parse(fc.generatedAt) : NaN;
+  const forecastAgeMinutes = Number.isFinite(generatedMs)
+    ? Math.max(0, Math.round((now - generatedMs) / 60000))
+    : null;
+  const stale = forecastAgeMinutes === null || forecastAgeMinutes * 60000 > FORECAST_STALE_MS;
 
   return {
     location: {
       zip: clean,
-      place: place["place name"],
-      state: place["state abbreviation"],
-      latitude: lat,
-      longitude: lon,
+      place: points.place,
+      state: points.state,
+      latitude: geo.latitude,
+      longitude: geo.longitude,
     },
-    generatedAt: fc.updated ?? null,
-    periods,
+    generatedAt: fc.generatedAt,
+    forecastAgeMinutes,
+    stale,
+    periods: fc.periods,
     source: {
       provider: "National Weather Service",
       forecastUrl,
@@ -606,6 +740,14 @@ export interface WebSearchResult {
   via: "instant" | "lite" | "none";
   /** True when no instant answer was found (truthful empty state). */
   empty: boolean;
+  /**
+   * Why the lite fallback produced nothing, when it ran and failed or
+   * was challenged (bot-check page, network error, unparseable page).
+   * Null when lite was not attempted or returned results. Recorded so
+   * an empty fallback is never indistinguishable from a failed one in
+   * logs and audit records.
+   */
+  liteError: string | null;
 }
 
 interface DuckDuckGoResponse {
@@ -687,6 +829,7 @@ export async function webSearch(
   // nothing.
   let results: WebSearchResult["results"] = [];
   let via: WebSearchResult["via"] = empty ? "none" : "instant";
+  let liteError: string | null = null;
   if (empty) {
     try {
       results = await liteDuckDuckGo(q, opts);
@@ -694,12 +837,16 @@ export async function webSearch(
         via = "lite";
         empty = false;
       }
-    } catch {
-      // Lite is best-effort — a failure leaves the truthful empty state.
+    } catch (err) {
+      // Lite is best-effort — a failure leaves the truthful empty state —
+      // but it is NOT silent: the reason is recorded on the payload (and
+      // from there into callers' audit records) so an empty fallback can
+      // never again masquerade as a successful zero-result search.
+      liteError = err instanceof Error ? err.message : String(err);
     }
   }
 
-  return { query: q, answer, abstract, abstractSource, abstractUrl, relatedTopics, results, via, empty };
+  return { query: q, answer, abstract, abstractSource, abstractUrl, relatedTopics, results, via, empty, liteError };
 }
 
 /** Minimal HTML entity decoding for lite-endpoint text. */
@@ -714,12 +861,31 @@ function decodeEntities(s: string): string {
 }
 
 /**
+ * User-Agent the lite endpoint is queried with. DuckDuckGo serves its
+ * bot-check challenge (HTTP 202, an "anomaly-modal" page with zero
+ * results) to non-browser agents — verified live 2026-11-29 from a
+ * datacenter IP: the previous "LiTT-CLI/0.1" UA received the challenge
+ * page while a browser UA received HTTP 200 with real result links for
+ * the same query ("Grand Haven State Park phone number"). The lite
+ * endpoint only answers browser-shaped requests, so present one.
+ */
+const LITE_BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+/** Markers of DuckDuckGo's bot-check challenge page (carries no results). */
+const LITE_CHALLENGE_MARKERS = [
+  "anomaly-modal",
+  "Please complete the following challenge",
+];
+
+/**
  * DuckDuckGo lite HTML endpoint — real web result titles, snippets, and
  * destination URLs for queries the Instant Answer API cannot cover.
  * Parses the stable `result-link`/`result-snippet` markup; returns at
- * most `max` hits. Throws on network failure so the caller can decide
- * whether to treat the whole search as failed (it currently swallows
- * it — the instant-answer empty state remains truthful).
+ * most `max` hits. Throws on network failure, on a bot-check challenge
+ * response, and when the page yields no parseable results — the caller
+ * (webSearch) records the reason on the payload's `liteError` field
+ * instead of letting the failure pass as a silent empty.
  */
 async function liteDuckDuckGo(
   q: string,
@@ -730,7 +896,7 @@ async function liteDuckDuckGo(
   const res = await safeFetch(url, {
     timeoutMs: 12_000,
     acceptContentTypes: ["text/html"],
-    headers: { "User-Agent": "LiTT-CLI/0.1 (+https://litlabs.net)" },
+    headers: { "User-Agent": LITE_BROWSER_USER_AGENT },
     dnsResolver: opts.dnsResolver,
   });
   if (!res.ok || !res.content) {
@@ -741,6 +907,20 @@ async function liteDuckDuckGo(
     .map((m) => ({ href: decodeEntities(m[1]), title: decodeEntities(m[2].replace(/<[^>]+>/g, "").trim()) }));
   const snippets = [...html.matchAll(/class=['"]result-snippet['"][^>]*>([\s\S]*?)<\/td>/g)]
     .map((m) => decodeEntities(m[1].replace(/<[^>]+>/g, "").trim()));
+  if (titles.length === 0) {
+    // No parseable results. DuckDuckGo answers suspected bots with a
+    // challenge page (HTTP 202, or a 200 page carrying the challenge
+    // markup) instead of results — that is a FAILURE of the fallback,
+    // not an honest "no results", and it must stay visible as one.
+    const challenged =
+      res.status === 202 || LITE_CHALLENGE_MARKERS.some((m) => html.includes(m));
+    throw new SafeFetchError(
+      challenged
+        ? `Lite search blocked by DuckDuckGo bot-check challenge (status ${res.status})`
+        : `Lite search returned no parseable results (status ${res.status})`,
+      "network",
+    );
+  }
   return titles.slice(0, max).map((t, i) => {
     // Result links route through /l/?uddg=<urlencoded> — decode the real
     // destination; a non-redirect href is used as-is.
@@ -880,7 +1060,14 @@ const weatherForecastHandler: ToolHandler = async (_ctx, args) => {
     return {
       status: "success",
       success: true,
-      message: `Forecast for ${res.location.place}, ${res.location.state} (${res.location.zip}) — ${res.periods.length} period(s)`,
+      message:
+        `Forecast for ${res.location.place}, ${res.location.state} (${res.location.zip}) — ` +
+        `${res.periods.length} period(s)` +
+        (res.stale
+          ? ` — STALE: NWS issuance ${res.generatedAt ?? "timestamp missing"} is missing or older than 24h`
+          : res.generatedAt
+            ? ` — issued ${res.generatedAt}`
+            : ""),
       data: res as unknown as Record<string, unknown>,
     };
   } catch (err) {

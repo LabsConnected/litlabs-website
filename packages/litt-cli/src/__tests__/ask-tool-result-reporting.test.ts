@@ -109,7 +109,7 @@ afterEach(() => {
 
 async function runAsk(): Promise<void> {
   const session = createRuntimeSession({ cwd: process.cwd(), mode: "act" });
-  expect(await askCommand(["hello"], session)).toBe(0);
+  expect(await askCommand(["explain the project structure"], session)).toBe(0);
   expect(capturedOptions).not.toBeNull();
 }
 
@@ -117,7 +117,7 @@ describe("ask tool-result reporting (regression for 4becca17)", () => {
   it("emits an ordered JSONL stream and one terminal result without human formatting", async () => {
     scriptedModelDeltas = ["The model is streaming this answer in real time."];
     const session = createRuntimeSession({ cwd: process.cwd(), mode: "act" });
-    expect(await askCommand(["--jsonl", "hello"], session)).toBe(0);
+    expect(await askCommand(["--jsonl", "explain the project structure"], session)).toBe(0);
     const events = writtenChunks().trim().split("\n").map((line) => JSON.parse(line));
     expect(events.map((event) => event.sequence)).toEqual(events.map((_, i) => i + 1));
     expect(events.filter((event) => event.type === "model.delta").map((event) => event.text).join(""))
@@ -137,7 +137,7 @@ describe("ask tool-result reporting (regression for 4becca17)", () => {
 
   it("returns exit 130 with one terminal record on SIGINT during a run", async () => {
     interruptRun = true;
-    expect(await askCommand(["--jsonl", "hello"])).toBe(130);
+    expect(await askCommand(["--jsonl", "explain the project structure"])).toBe(130);
     const events = writtenChunks().trim().split("\n").map((line) => JSON.parse(line));
     expect(events.filter((event) => event.type === "run.result")).toHaveLength(1);
     expect(events.at(-1)).toMatchObject({ termination: "cancelled", exitCode: 130 });
@@ -236,5 +236,24 @@ describe("ask tool-result reporting (regression for 4becca17)", () => {
     expect(written).not.toContain("project.run");
     expect(written).not.toContain('"inputs"');
     expect(written).toContain("Done.");
+  });
+
+  it("a tool-call live step uses the TUI's plain-language label, keeping the raw toolId alongside it", async () => {
+    // Item 3 of the 2026-11-29 CLI-unification handoff: reuse the same
+    // semantic event projection the TUI's tool-progress panel uses
+    // (tool-labels.ts) instead of ask's own raw-toolId-only line.
+    await runAsk();
+    const emitter = capturedOptions!.emitter as (event: RuntimeEvent) => void;
+
+    emitter({
+      type: "litt_event",
+      subtype: "agent_tool_call",
+      ts: Date.now(),
+      data: { toolId: "project.status" },
+    } as unknown as RuntimeEvent);
+
+    const out = loggedLines();
+    expect(out).toContain("Checking git status");
+    expect(out).toContain("project.status");
   });
 });

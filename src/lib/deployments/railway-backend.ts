@@ -27,6 +27,20 @@
  * The deploy service then persists, verifies (HTTP 2xx), and displays
  * the resolved URL.
  *
+ * Publishing-target guard: DEPLOY_PRODUCTION_URL declares, by its own
+ * name and documented purpose, a PRODUCTION target. A runtime that is
+ * positively identified as a deployed non-production environment
+ * (RAILWAY_ENVIRONMENT present and not "production") must never resolve
+ * publish URLs from it — otherwise a staging service carrying a stray
+ * production override would mint, verify, and persist production URLs
+ * for staging publishes, and report them as the staging deployment's
+ * address. The guard fails closed with the same user-safe reason as a
+ * missing configuration; the machine-readable conflict is available to
+ * server-side code and tests via hostingTargetConflict(). Local and
+ * production runtimes are unaffected: production is the override's
+ * legitimate home, and a local operator's verify-after-deploy flow is
+ * their own environment file.
+ *
  * GraphQL shapes verified against the live API schema (2026-09-18):
  *   query serviceInstance(environmentId: String!, serviceId: String!)
  *   mutation serviceDomainCreate(input: { serviceId, environmentId })
@@ -34,6 +48,11 @@
  */
 
 import type { HostingBackend, HostingConfigCheck } from "./litt-hosting";
+import {
+  resolveRailwayTokenType,
+  railwayAuthHeaders,
+  type RailwayTokenType,
+} from "@/lib/railway-client";
 
 const RAILWAY_GRAPHQL_URL = "https://backboard.railway.com/graphql/v2";
 const REQUEST_TIMEOUT_MS = 20_000;
@@ -50,6 +69,13 @@ interface RailwayEnv {
   token?: string;
   serviceId?: string;
   environmentId?: string;
+  /** Resolved once in readEnv — never guessed at the call site. */
+  tokenType: RailwayTokenType;
+  /** Set when RAILWAY_TOKEN_TYPE is present but unrecognized — fail
+   *  closed before any network call, rather than guessing a header.
+   *  Not optional (no `?`) so `Required<RailwayEnv>` still allows
+   *  `undefined` here instead of forcing every caller to supply a string. */
+  tokenTypeError: string | undefined;
 }
 
 interface ServiceDomain {
@@ -58,10 +84,13 @@ interface ServiceDomain {
 }
 
 function readEnv(env: NodeJS.ProcessEnv): RailwayEnv {
+  const tokenTypeResolution = resolveRailwayTokenType(env);
   return {
     token: env.RAILWAY_API_TOKEN,
     serviceId: env.RAILWAY_SERVICE_ID,
     environmentId: env.RAILWAY_ENVIRONMENT_ID,
+    tokenType: tokenTypeResolution.ok ? tokenTypeResolution.tokenType : "account",
+    tokenTypeError: tokenTypeResolution.ok ? undefined : tokenTypeResolution.error,
   };
 }
 
@@ -101,14 +130,51 @@ function resolveEnvBaseUrl(env: NodeJS.ProcessEnv): string | null {
   return null;
 }
 
-function checkConfigured(railway: RailwayEnv, baseUrl: string | null): HostingConfigCheck {
+function checkConfigured(
+  railway: RailwayEnv,
+  baseUrl: string | null,
+  conflict: HostingTargetConflict | null = null,
+): HostingConfigCheck {
+  if (conflict) {
+    return { ok: false, reason: UNCONFIGURED_REASON };
+  }
   if (baseUrl) {
     return { ok: true };
   }
   if (!railway.token || !railway.serviceId || !railway.environmentId) {
     return { ok: false, reason: UNCONFIGURED_REASON };
   }
+  if (railway.tokenTypeError) {
+    // Internal detail only — never surfaced to the user (UNCONFIGURED_REASON
+    // names no env vars either), but logged so an operator can tell this
+    // apart from the ordinary "not set up yet" case.
+    console.error("[railway-backend] " + railway.tokenTypeError);
+    return { ok: false, reason: UNCONFIGURED_REASON };
+  }
   return { ok: true };
+}
+
+/** Machine-readable publishing-target conflicts (server-side only). */
+export type HostingTargetConflict = "production_url_in_nonproduction_runtime";
+
+/**
+ * Detect a publishing target that belongs to a different environment
+ * than the one this code is running in.
+ *
+ * The trigger is deliberately narrow and positive: RAILWAY_ENVIRONMENT
+ * is the platform-injected name of the environment ACTUALLY running
+ * this process. Only when it is present and not "production" is the
+ * runtime known to be a deployed non-production environment, and only
+ * then does a DEPLOY_PRODUCTION_URL override — a production target by
+ * declaration, whatever host it names — become a conflict. Absent the
+ * platform name (local development, tests) there is nothing to conflict
+ * with, and production runtimes are the override's legitimate home.
+ */
+export function hostingTargetConflict(env: NodeJS.ProcessEnv): HostingTargetConflict | null {
+  const runtimeEnvironment = env.RAILWAY_ENVIRONMENT?.trim().toLowerCase();
+  if (!runtimeEnvironment || runtimeEnvironment === "production") return null;
+  if (!env.DEPLOY_PRODUCTION_URL?.trim()) return null;
+  return "production_url_in_nonproduction_runtime";
 }
 
 /** Error text safe to surface: Railway's message, never our credential. */
@@ -138,7 +204,7 @@ async function railwayGraphql<T>(
       method: "POST",
       signal: controller.signal,
       headers: {
-        Authorization: `Bearer ${railway.token}`,
+        ...railwayAuthHeaders(railway.token, railway.tokenType),
         "Content-Type": "application/json",
         "User-Agent":
           "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
@@ -243,13 +309,24 @@ export function createRailwayHostingBackend(
 ): HostingBackend {
   const railway = readEnv(env);
   const envBaseUrl = resolveEnvBaseUrl(env);
+  const conflict = hostingTargetConflict(env);
   return {
     isConfigured() {
-      return checkConfigured(railway, envBaseUrl);
+      return checkConfigured(railway, envBaseUrl, conflict);
     },
     async resolveBaseUrl() {
-      const check = checkConfigured(railway, envBaseUrl);
-      if (!check.ok) throw new Error(check.reason);
+      const check = checkConfigured(railway, envBaseUrl, conflict);
+      if (!check.ok) {
+        if (conflict) {
+          // Server-side only: the user-facing reason stays generic, but
+          // operators need the real cause in the logs.
+          console.error(
+            `[litt-hosting] refusing to resolve a publish target: ${conflict} ` +
+              `(runtime environment "${env.RAILWAY_ENVIRONMENT}").`,
+          );
+        }
+        throw new Error(check.reason);
+      }
       if (envBaseUrl) return envBaseUrl;
       const domain = await resolveServiceDomain(railway as Required<RailwayEnv>, fetchImpl);
       return `https://${domain}`;
