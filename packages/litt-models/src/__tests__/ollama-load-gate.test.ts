@@ -1,7 +1,8 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile, utimes, readFile, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir, hostname } from "node:os";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
 import {
@@ -14,6 +15,13 @@ import {
 import type { EnvGetter } from "../ollama-endpoint.js";
 
 const ENDPOINT = "http://127.0.0.1:11434";
+
+/** A pid that has provably exited on this host. */
+function deadPid(): number {
+  const child = spawnSync(process.execPath, ["-e", "0"]);
+  assert.equal(typeof child.pid, "number");
+  return child.pid as number;
+}
 
 function envFromMap(map: Record<string, string | undefined>): EnvGetter {
   return (key: string) => map[key];
@@ -194,5 +202,25 @@ describe("ensureOllamaModelResident", () => {
     });
     assert.equal(res.state, "gate-disabled");
     assert.equal(daemon.generateCalls.length, 0);
+  });
+});
+
+describe("orphaned lock reclaim", () => {
+  it("reclaims a lock whose holder pid is dead instead of waiting out the TTL", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "litt-lock-dead-"));
+    const path = join(dir, "lock");
+    // Realistic orphan: a process that existed and has exited, exactly what
+    // a SIGTERM'd `litt ask` leaves behind.
+    await writeFile(
+      path,
+      JSON.stringify({ pid: deadPid(), host: hostname(), at: new Date().toISOString(), model: "m" }),
+    );
+    const started = Date.now();
+    const lock = await acquireOllamaLoadLock({ path, waitMs: 5_000, staleMs: 15 * 60_000 });
+    const elapsed = Date.now() - started;
+    assert.equal(lock.path, path);
+    assert.ok(elapsed < 2_000, `dead-holder reclaim must be immediate, took ${elapsed}ms`);
+    await lock.release();
+    await rm(dir, { recursive: true, force: true });
   });
 });

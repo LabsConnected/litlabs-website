@@ -38,6 +38,15 @@
  */
 
 export const COLORS = {
+  /** Solid near-black background for the product surfaces ("Black Label").
+   *  Painted only on LiTT's own panels — never set as the terminal's
+   *  default background, so a themed terminal keeps its own backdrop
+   *  wherever LiTT draws nothing. */
+  background: "#08070B",
+
+  /** Slightly lifted near-black for nested panels inside a surface. */
+  surface: "#0C0A12",
+
   /** LiTT purple — identity, focus, active action. */
   brand: "#A855F7",
   brandBright: "#C084FC",
@@ -64,6 +73,12 @@ export const COLORS = {
   /** Dim gray — de-emphasized (routing footers, inactive states).
    *  #78809A ≈ 5.2:1 on #090711 — informational text stays readable. */
   secondaryDim: "#78809A",
+
+  /** Circuit lime — the Tree's evergreen accent. Used for the identity
+   *  mark's nodes, live focus, and "ready" states. Distinct from the
+   *  success green so status and identity never read as the same thing. */
+  lime: "#B7F23A",
+  limeDim: "#7FA327",
 
   /** Success, pass, complete — green. */
   success: "#4ADE80",
