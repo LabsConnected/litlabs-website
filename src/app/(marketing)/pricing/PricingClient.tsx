@@ -416,7 +416,7 @@ export default function PricingClient() {
         <div className={styles.sectionHeading}>
           <div>
             <p className={styles.eyebrow}>Billing integrity</p>
-            <h2>How LiTTBits work: what you get, what resets, and what's always yours.</h2>
+            <h2>How LiTTBits work: what you get, what resets, and what’s always yours.</h2>
           </div>
           <p>Clear allowances, clear resets, and a balance that stays yours.</p>
         </div>
