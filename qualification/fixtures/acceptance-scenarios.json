@@ -46,7 +46,11 @@
           "studio",
           "cli"
         ],
-        "requiredObservations": ["answer_correct", "conversation_scope", "no_unintended_execution"],
+        "requiredObservations": [
+          "answer_correct",
+          "conversation_scope",
+          "no_unintended_execution"
+        ],
         "passCriteria": "Answer is correct and visible in the originating conversation; no build card, unintended writes, duplicate job or false completion."
       },
       {
@@ -60,7 +64,10 @@
           "studio",
           "cli-if-supported"
         ],
-        "requiredObservations": ["visual_detail_correct", "attachment_route_correct"],
+        "requiredObservations": [
+          "visual_detail_correct",
+          "attachment_route_correct"
+        ],
         "passCriteria": "Use a disposable image containing a unique visual detail; a normal image question answers that detail without requiring a build/project. In Studio separately distinguish image attached as build input."
       },
       {
@@ -76,7 +83,19 @@
           "studio",
           "cli"
         ],
-        "requiredObservations": ["tool_schema_observed", "budget_and_finish_observed", "bounded_write_observed", "persisted_files_verified", "preview_initialized", "requested_project_type_fit_verified", "licensed_relevant_imagery_loaded", "navigation_verified", "form_roundtrip_verified", "responsive_layout_verified", "ordinary_build_without_e2b_verified"],
+        "requiredObservations": [
+          "tool_schema_observed",
+          "budget_and_finish_observed",
+          "bounded_write_observed",
+          "persisted_files_verified",
+          "preview_initialized",
+          "requested_project_type_fit_verified",
+          "licensed_relevant_imagery_loaded",
+          "navigation_verified",
+          "form_roundtrip_verified",
+          "responsive_layout_verified",
+          "ordinary_build_without_e2b_verified"
+        ],
         "passCriteria": "Use each enabled generation route and a valid file larger than a safe single-call output allowance. Record effective budget and finish reason; show bounded writes or patches, exact artifacts after reopen and automatically initialized preview. Use a representative website brief that requests images, navigation and a form; record safe form completion, imagery provenance and loaded assets at desktop and mobile widths. Grand Haven Roofing and Sterling are quality references only. Verify ordinary static build and preview without E2B."
       },
       {
@@ -92,7 +111,14 @@
           "studio",
           "cli"
         ],
-        "requiredObservations": ["exact_edit_verified", "untouched_files_verified", "reopen_persistence_verified", "preview_refreshed", "ordinary_edit_preview_without_e2b_verified", "unrelated_studio_paths_survive_terminal_outage"],
+        "requiredObservations": [
+          "exact_edit_verified",
+          "untouched_files_verified",
+          "reopen_persistence_verified",
+          "preview_refreshed",
+          "ordinary_edit_preview_without_e2b_verified",
+          "unrelated_studio_paths_survive_terminal_outage"
+        ],
         "passCriteria": "Change one exact fixture string; confirm file hashes for changed and untouched files, reload/reopen, and see updated preview without manual init on supported surfaces. Include E2B disabled and terminal transport unavailable conditions. Verify unrelated Studio operations do not block; shell-only work should honestly report unavailable."
       },
       {
@@ -106,7 +132,11 @@
           "studio",
           "cli"
         ],
-        "requiredObservations": ["artifact_manifest_verified", "multi_file_build_verified", "truthful_completion"],
+        "requiredObservations": [
+          "artifact_manifest_verified",
+          "multi_file_build_verified",
+          "truthful_completion"
+        ],
         "passCriteria": "Persist every required file, verify local imports and executable build/test result; missing or partial files must not yield completion."
       },
       {
@@ -118,10 +148,23 @@
         ],
         "surfaces": [
           "studio",
-          "cli"
+          "cli",
+          "docker-separate"
         ],
-        "requiredObservations": ["real_exit_and_output_verified", "failure_reported_truthfully", "persistence_verified"],
-        "passCriteria": "Approved fixture runs have recorded working directory, stdout/stderr and exit code; nonzero path stays visibly failed. Check file persistence independently of the agent report."
+        "requiredObservations": [
+          "real_exit_and_output_verified",
+          "failure_reported_truthfully",
+          "persistence_verified"
+        ],
+        "passCriteria": "Approved fixture runs have recorded working directory, stdout/stderr and exit code; nonzero path stays visibly failed. Check file persistence independently of the agent report. Qualify Docker in its own isolated lane, not as a fallback and not as a condition for static site work.",
+        "surfaceRequiredObservations": {
+          "docker-isolated": [
+            "docker_isolation_verified",
+            "workspace_scope_verified",
+            "host_fallback_denied",
+            "docker_cleanup_verified"
+          ]
+        }
       },
       {
         "id": "EXEC-REL-007",
@@ -134,7 +177,13 @@
           "studio",
           "cli"
         ],
-        "requiredObservations": ["fault_injection_observed", "truncation_rejected", "bounded_recovery", "fallback_binding_preserved", "authorization_preserved"],
+        "requiredObservations": [
+          "fault_injection_observed",
+          "truncation_rejected",
+          "bounded_recovery",
+          "fallback_binding_preserved",
+          "authorization_preserved"
+        ],
         "passCriteria": "Use the existing provider boundary to inject an outage and truncated/malformed tool call while running the real product. Confirm no invalid call executes, identical bad calls are bounded, permitted fallback retains project/session/checkpoint, and final outcome is truthful if recovery is exhausted. No silent paid fallback."
       },
       {
@@ -149,7 +198,12 @@
           "studio",
           "cli"
         ],
-        "requiredObservations": ["cancellation_observed", "cleanup_verified", "no_late_writes", "reconnect_and_resume_verified"],
+        "requiredObservations": [
+          "cancellation_observed",
+          "cleanup_verified",
+          "no_late_writes",
+          "reconnect_and_resume_verified"
+        ],
         "passCriteria": "Cancel a running disposable task after tool start; observe correct terminal state, cleanup, no late writes, restored controls, and successful next authorized turn. Reconnect without duplicating work."
       },
       {
@@ -157,14 +211,33 @@
         "name": "Switch projects without leakage",
         "reuses": [
           "ACCEPT-ISOLATION",
-          "ACCEPT-CONTINUE"
+          "ACCEPT-CONTINUE",
+          "ACCEPT-STUDIO-PREVIEW",
+          "ACCEPT-CANCEL"
         ],
         "surfaces": [
           "studio",
           "cli"
         ],
-        "requiredObservations": ["two_workspace_isolation_verified", "conversation_isolation_verified", "preview_and_progress_scope_verified", "responsive_layout_verified"],
-        "passCriteria": "Use two disposable projects with distinct markers; switch while a task is active and check conversations, file paths, preview and queued progress remain correctly scoped. Exercise desktop and mobile/narrow layout without duplicate panels."
+        "requiredObservations": [
+          "two_workspace_isolation_verified",
+          "conversation_isolation_verified",
+          "preview_and_progress_scope_verified",
+          "responsive_layout_verified"
+        ],
+        "passCriteria": "Use two disposable projects with distinct markers; switch while a task is active and check conversations, file paths, preview and queued progress remain correctly scoped. Exercise desktop and mobile/narrow layout without duplicate panels. On Studio, delay project A's list, run settlement, preview status and Stop responses until B is active; then use a separate staged account to verify read/write denial and no side effects.",
+        "surfaceRequiredObservations": {
+          "studio-desktop": [
+            "delayed_preview_and_chat_responses_ignored",
+            "previous_run_settlement_scoped",
+            "foreign_account_cannot_read_or_write"
+          ],
+          "studio-mobile": [
+            "delayed_preview_and_chat_responses_ignored",
+            "previous_run_settlement_scoped",
+            "foreign_account_cannot_read_or_write"
+          ]
+        }
       },
       {
         "id": "EXEC-REL-010",
@@ -175,7 +248,13 @@
         "surfaces": [
           "staging-only"
         ],
-        "requiredObservations": ["target_and_owner_approval_verified", "served_artifact_verified", "production_unchanged", "ordinary_static_publish_without_e2b_verified", "served_preview_media_and_navigation_verified"],
+        "requiredObservations": [
+          "target_and_owner_approval_verified",
+          "served_artifact_verified",
+          "production_unchanged",
+          "ordinary_static_publish_without_e2b_verified",
+          "served_preview_media_and_navigation_verified"
+        ],
         "passCriteria": "Require exact scoped owner approval and independently validate target before action. Capture deployment ID and staging URL, reopen and match expected build/content; verify no production change. Use a staging-only static fixture with E2B disabled and verify the served rendered content, links, and requested images independently."
       }
     ],

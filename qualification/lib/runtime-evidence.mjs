@@ -11,6 +11,7 @@ const fixedSurfaces = {
   cli: ["cli-windows", "cli-android"],
   "cli-if-supported": [],
   "staging-only": ["staging-publish"],
+  "docker-separate": ["docker-isolated"],
 };
 const runtimeSources = {
   "studio-desktop": "browser-staging",
@@ -18,6 +19,7 @@ const runtimeSources = {
   "cli-windows": "installed-cli",
   "cli-android": "installed-cli",
   "staging-publish": "staging-deployment",
+  "docker-isolated": "docker-runtime",
 };
 const empty = (v) => typeof v !== "string" || !v.trim();
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -112,13 +114,17 @@ export async function verifyRuntimeEvidence({
         !identifier.test(record.fixtureId ?? "") || empty(record.expected) || empty(record.observed)) {
       invalid(`missing passing product-runtime proof: ${record.journey}/${record.surface}`);
     }
-    const deviceBuilds = record.surface.startsWith("cli-") ? ["cli"] : ["studio", "terminal"];
+    const deviceBuilds = record.surface.startsWith("cli-") ? ["cli"] :
+      record.surface === "docker-isolated" ? ["terminal"] : ["studio", "terminal"];
     if (deviceBuilds.some((component) => record.observedBuilds?.[component] !== freeze.candidate[component])) {
       invalid("runtime record observed the wrong build");
     }
     if (uniqueRuns.has(record.runId)) invalid("runtime run identifier was reused");
     uniqueRuns.add(record.runId);
-    const assertions = check.row.requiredObservations;
+    const assertions = [
+      ...(check.row.requiredObservations ?? []),
+      ...(check.row.surfaceRequiredObservations?.[record.surface] ?? []),
+    ];
     if (!Array.isArray(assertions) || !assertions.length ||
         assertions.some((claim) => record.assertions?.[claim] !== true)) {
       invalid("required runtime observations are absent or failed");

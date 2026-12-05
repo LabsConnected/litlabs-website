@@ -21,10 +21,11 @@ const sourceBySurface = {
   "cli-windows": "installed-cli",
   "cli-android": "installed-cli",
   "staging-publish": "staging-deployment",
+  "docker-isolated": "docker-runtime",
 };
 const surfaces = {
   studio: ["studio-desktop", "studio-mobile"], cli: ["cli-windows", "cli-android"],
-  "cli-if-supported": [], "staging-only": ["staging-publish"],
+  "cli-if-supported": [], "staging-only": ["staging-publish"], "docker-separate": ["docker-isolated"],
 };
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 
@@ -47,7 +48,7 @@ async function collect(t, verifiedAt = now) {
           evidenceType: "runtime", runId: `sample-${records.length}`, fixtureId: "scratch",
           observedAt: new Date(verifiedAt - 1_000).toISOString(), expected: "test expectation", observed: "test observation",
           artifacts: [{ path: name, sha256: digest(data) }], observedBuilds: candidate,
-          assertions: Object.fromEntries(row.requiredObservations.map((key) => [key, true])),
+          assertions: Object.fromEntries([...row.requiredObservations, ...(row.surfaceRequiredObservations?.[surface] ?? [])].map((key) => [key, true])),
           ...(surface === "staging-publish" ? { stagingPublishApprovalId: "test-approval", stagingTarget: "test/staging/scratch" } : {}),
         });
       }
@@ -83,6 +84,8 @@ test("rejects CI-only, missing, duplicate, stale, wrong-SHA and wrong-approval r
   await assert.rejects(verifyRuntimeEvidence(input({ records: changeFirst({ runId: records[1].runId }) })), /identifier was reused/);
   await assert.rejects(verifyRuntimeEvidence({ ...input(), profileBytes: Buffer.from("{}") }), /profile digest/);
   await assert.rejects(verifyRuntimeEvidence(input({ records: records.slice(1) })), /incomplete/);
+  await assert.rejects(verifyRuntimeEvidence(input({ records: records.filter(({ surface }) => surface !== "docker-isolated") })), /incomplete/);
+  await assert.rejects(verifyRuntimeEvidence(input({ records: records.map((row) => row.journey === "EXEC-REL-009" && row.surface === "studio-desktop" ? { ...row, assertions: { ...row.assertions, foreign_account_cannot_read_or_write: false } } : row) })), /observations/);
   await assert.rejects(verifyRuntimeEvidence(input({ records: [...records, records[0]] })), /duplicate/);
   await assert.rejects(verifyRuntimeEvidence(input({ records: changeFirst({ observedAt: "2026-12-04T17:30:00Z" }) })), /stale/);
   await assert.rejects(verifyRuntimeEvidence(input({ candidate: { ...candidate, cli: "f".repeat(40) } })), /SHA mismatch/);

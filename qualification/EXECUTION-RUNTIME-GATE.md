@@ -26,7 +26,7 @@ timestamps, `candidate: { studio, terminal, cli }` containing full SHAs, and
 `routesByJourney` maps each of the ten journey IDs to
 `surface: [route IDs]` entries covering the enabled route matrix. The verifier
 enforces required surfaces: browser desktop and mobile for Studio, installed
-Windows and Android for CLI, and staging-only for publish. Add CLI image
+Windows and Android for CLI, a separate isolated Docker execution lane, and staging-only for publish. Add CLI image
 understanding where supported. Use named deterministic routes for non-model
 steps. The freeze records `stagingTarget` and `stagingPublishApprovalId` only
 after exact staging approval; this mechanism grants no deployment authority.
@@ -34,7 +34,7 @@ after exact staging approval; this mechanism grants no deployment authority.
 The runtime manifest JSON uses `schemaVersion: 1`, `freezeSha256` (raw freeze
 file SHA-256), the matching `candidate`, and `records` containing one row per
 required journey/surface/route. Each row includes `journey`, `surface`, `route`,
-`source` (`browser-staging`, `installed-cli` or `staging-deployment`),
+`source` (`browser-staging`, `installed-cli`, `docker-runtime` or `staging-deployment`),
 `evidenceType: "runtime"`, `verdict`, `runId`, `fixtureId`, `observedAt`,
 `expected`, `observed`, and at least one redacted `artifacts: [{path, sha256}]`.
 Rows additionally include `observedBuilds` for the surface and
@@ -80,3 +80,10 @@ requirements. Run the ordinary static build, edit, preview and approved
 staging publish with E2B disabled. Separately verify unrelated Studio paths
 under a terminal transport outage. Interactive shell availability is its own
 capability and must not induce host access or an E2B purchase.
+
+For #1226, rerun the delayed project-switch cases in the existing Studio
+preview and conversation suites as a regression preflight. Then collect
+runtime evidence for late preview status/Stop, interrupted-run settlement
+and the separate signed-in foreign account. Unit and component test logs
+cannot replace this run. Qualify Docker only in an isolated runtime lane
+with execution gates intact; no host or E2B fallback is allowed.
