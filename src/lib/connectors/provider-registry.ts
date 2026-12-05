@@ -50,6 +50,7 @@ export type CapabilityId =
   | "weather.hourly"
   | "weather.daily"
   | "weather.geocode"
+  | "time.current"
   | "web.search"
   | "news.search"
   | "places.search"
@@ -350,6 +351,15 @@ export const CAPABILITY_DEFINITIONS: Record<CapabilityId, CapabilityDefinition> 
     description: "Convert a city name to coordinates",
     permission: "none",
     provider: "open_meteo",
+    mutation: false,
+  },
+  "time.current": {
+    id: "time.current",
+    label: "Current Time & Date",
+    description:
+      "Compute the current time/date for a place from the server clock and its IANA timezone",
+    permission: "none",
+    provider: "server_clock",
     mutation: false,
   },
   "web.search": {
