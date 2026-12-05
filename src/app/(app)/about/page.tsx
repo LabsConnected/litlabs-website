@@ -22,7 +22,7 @@ export default function AboutPage() {
               About LiTTree LabStudios
             </div>
             <h1 className="text-5xl font-black leading-[1.1] tracking-tight sm:text-6xl lg:text-7xl">
-              Building the future of <span className="text-transparent bg-clip-text bg-linear-to-r from-accent to-[#8fd14f]">collaborative building.</span>
+              LiTT turns a plain-language idea into a <span className="text-transparent bg-clip-text bg-linear-to-r from-accent to-[#8fd14f]">live website.</span>
             </h1>
             <p className="mt-8 text-xl leading-relaxed text-[#37463a]">
               LiTTree LabStudios is the home of <strong>LiTT</strong>, the AI Project Operator —
@@ -50,7 +50,7 @@ export default function AboutPage() {
                 <h2 className="text-3xl font-black tracking-tight mb-4">Who is behind it?</h2>
                 <p className="text-[#37463a] leading-relaxed">
                   LiTTree LabStudios is founded and run by <strong>Larry Bol</strong>, Founder @ LiTTree LabStudios.
-                  He builds LiTT hands-on — the product, the platform, and real customer sites like the
+                  He builds LiTT hands-on — the product, the platform, and example sites like the
                   Grand Haven Roofing build featured in the Showcase.
                 </p>
               </div>
@@ -122,7 +122,7 @@ export default function AboutPage() {
           <p className="max-w-2xl mx-auto text-[#63745f] mb-12">
             LiTTree is evolving rapidly. While core building and media tools are ready for use, 
             features like file checkpoints and publishing are currently in beta. Publishing puts your 
-            project live at its own LiTTLabs-managed URL when you approve it — nothing ships without you saying so.
+            project live at its own litlabs.net address when you approve it — nothing ships without you saying so.
           </p>
           <div className="inline-flex flex-wrap justify-center gap-3">
             {[
