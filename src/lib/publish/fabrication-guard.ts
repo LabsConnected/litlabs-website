@@ -183,6 +183,69 @@ export function validateNoFabricatedContent(input: {
         excerpt(content, FAKE_PRICING_DESCRIPTIONS.find((d) => haystack.includes(d.toLowerCase())) ?? "$29"),
       );
     }
+  
+    // 5. Placeholder contact details and filler text. A generated site
+    //    shipped with a made-up street address, a 555 phone number and
+    //    an example email presented as the business's real contact
+    //    details (Harbor City Cycles, staging 2026-12-05). These are
+    //    deterministic patterns, checked with plain regexes — no model
+    //    judgement involved.
+    //
+    //    Phone carve-out: 555 numbers in the 0100–0199 block are the
+    //    officially fictional-safe range and real content in this
+    //    codebase's own test corpus uses them as stand-ins, so they are
+    //    NOT flagged; any other 555 line number (555-1234 and friends)
+    //    is a placeholder that must not ship as a real phone number.
+    const phoneMatch = content.match(/\b\d{3}\D{0,2}555[-.\s](\d{4})\b/);
+    if (phoneMatch) {
+      const line = parseInt(phoneMatch[1], 10);
+      if (!(line >= 100 && line <= 199)) {
+        add(
+          "Contact details",
+          `Your Contact details section still shows a made-up phone number (${phoneMatch[0].trim()}). ` +
+            `Replace it with your real business phone number before publishing.`,
+          file.path,
+          excerpt(content, phoneMatch[0]),
+        );
+      }
+    }
+
+    const emailMatch = content.match(/[\w.+-]+@(?:example\.(?:com|org|net)|yourdomain\.com)\b/i);
+    if (emailMatch) {
+      add(
+        "Contact details",
+        `Your Contact details section still shows an example email address (${emailMatch[0]}). ` +
+          `Replace it with a real email address customers can reach you at before publishing.`,
+        file.path,
+        excerpt(content, emailMatch[0]),
+      );
+    }
+
+    const addressMatch = content.match(/\b1234?\s+(?:main|oak|elm|maple|anywhere|example)\b/i);
+    if (addressMatch) {
+      add(
+        "Contact details",
+        `Your Contact details section still shows a made-up street address ("${addressMatch[0]}…"). ` +
+          `Use your real business address, or remove the address before publishing.`,
+        file.path,
+        excerpt(content, addressMatch[0]),
+      );
+    }
+
+    // 6. Filler / placeholder copy left in visible text.
+    const fillerMatch =
+      content.match(/lorem ipsum/i) ??
+      content.match(/\b(?:placeholder|sample|dummy) text\b/i) ??
+      content.match(/\btext goes here\b/i);
+    if (fillerMatch) {
+      add(
+        "Placeholder text",
+        `Your site still contains filler text ("${fillerMatch[0]}"). ` +
+          `Write the real words for that spot before publishing.`,
+        file.path,
+        excerpt(content, fillerMatch[0]),
+      );
+    }
   }
 
   return { ok: violations.length === 0, violations };
