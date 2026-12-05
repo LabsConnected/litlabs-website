@@ -120,7 +120,7 @@ function planReadFile(clause: string, ctx: PlanContext): DirectOp | null {
   const m = clause.match(
     new RegExp(
       String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:read|show|display|print|cat|output|dump|view|open|tell me|give me|what(?:'s| is| are) in|whats in)\s+` +
-        String.raw`(?:me\s+)?(?:the\s+)?(?:contents?\s+(?:of|in|for)\s+|file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
+        String.raw`(?:me\s+)?(?:the\s+)?(?:contents?\s+(?:of|in|for)\s+|file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*(?:back|again)?\s*(?:,?\s*(?:and|then)\s+(?:confirm|verify|check|tell me|report|show me|print)\s+(?:that\s+)?(?:its|the|your)?\s*(?:contents?|content|text|value|file|output)?)?\s*[?.!]*\s*$`,
       "i",
     ),
   );

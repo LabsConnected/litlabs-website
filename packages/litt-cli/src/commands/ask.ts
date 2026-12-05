@@ -196,6 +196,15 @@ export function resolveAskExecMode(
   if (explicit === "chat" || explicit === "code" || explicit === "agent") {
     return explicit;
   }
+  // An explicitly-specified file action is an EXECUTION request. The
+  // zero-tool CHAT/CODE lanes cannot create or read a file, yet a run that
+  // produced only prose still reports termination "complete" — a false
+  // success. Measured live: "create w.txt containing exactly one line:
+  // installed-cli-ok ..." was classified CODE because the literal payload
+  // contains "cli"/"install"; the model answered with a Python snippet
+  // (zero tool calls) and the run exited 0 claiming completion while no
+  // file existed. The payload is not a code-generation signal.
+  if (planDirectOps(question) !== null) return "agent";
   if (isCodeGenPrompt(question)) return "code";
   if (isExactAnswerPrompt(question) || isConversationalPrompt(question)) return "chat";
   return "agent";
@@ -345,14 +354,32 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   let project = detectProject(startCwd);
 
   if (!project.hasPackageJson) {
-    if (output.structured) return problem("No package.json found. Set --cwd to the project root.");
-    // Recover via the canonical resolution pipeline instead of dying.
-    const resolved = await resolveActiveProject({ cwd: startCwd });
-    if (!resolved) {
-      fail("No package.json found. Run this command from your project root.");
-      return 1;
+    // Interactive runs recover through the canonical resolution pipeline
+    // (recent → picker → discovery → scaffold).
+    const canPrompt =
+      !output.structured && Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (canPrompt) {
+      const resolved = await resolveActiveProject({ cwd: startCwd });
+      if (!resolved) {
+        fail("No package.json found. Run this command from your project root.");
+        return 1;
+      }
+      project = resolved.project;
+    } else {
+      // Non-interactive (--yes, --json/--jsonl, ssh/bridge/cron callers)
+      // can never answer a picker, so resolveActiveProject() would only
+      // return null and kill the command. It must ALSO not fall back to
+      // "the one recent project": silently binding a task issued in
+      // /tmp/x to an unrelated repo is how a run inspects and edits the
+      // wrong files while reporting confident paths. The caller's cwd IS
+      // the workspace for a standalone task — `litt ask` in an empty or
+      // non-Node directory is a legitimate execution target, and the
+      // sandbox, approval and verification gates are all rooted here.
+      project = { ...project, rootDir: startCwd };
+      if (!output.structured) {
+        warn(`No project found — running this task in ${startCwd} as a standalone workspace.`);
+      }
     }
-    project = resolved.project;
   }
 
   if (!output.structured) header("LiTT Ask");
@@ -1257,7 +1284,22 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   const deadlineMs = Number(process.env.LITT_ASK_TIMEOUT_MS) > 0
     ? Number(process.env.LITT_ASK_TIMEOUT_MS)
     : 120000;
-  process.on("SIGINT", interrupt);
+  // Cancellation must cover the ways runs actually end: Ctrl+C (SIGINT),
+  // a timeout or terminal kill (SIGTERM), and a dropped ssh session
+  // (SIGHUP). Only SIGINT was handled, so the others terminated the
+  // process before its cleanup ran — leaving the cross-process Ollama
+  // model-load lock on disk, which then made every follow-up run wait or
+  // fail for up to 15 minutes (observed: 92s stall, then
+  // "ollama stream stalled" on a healthy daemon).
+  const CANCEL_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  const onCancelSignal = () => {
+    interrupt();
+    // If an awaited step ignores the abort, do not become unkillable: the
+    // signal handler suppressed the default terminate, so exit shortly
+    // after the interrupt has had a chance to unwind.
+    setTimeout(() => process.exit(130), 5_000).unref();
+  };
+  for (const sig of CANCEL_SIGNALS) process.on(sig, onCancelSignal);
   try {
     return await withAskDeadline(askBody(), deadlineMs, () => {
       abort.abort();
@@ -1268,7 +1310,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     if (interrupted) return cancelled();
     return problem(err instanceof Error ? err.message : String(err));
   } finally {
-    process.off("SIGINT", interrupt);
+    for (const sig of CANCEL_SIGNALS) process.off(sig, onCancelSignal);
     closeApprovalPrompt?.();
   }
 }

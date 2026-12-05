@@ -2046,6 +2046,11 @@ export async function runAgentLoop(
   // already collected; the round budget and truthful max_rounds summary
   // still bound the run — nothing is auto-completed.
   const STALE_EVIDENCE_NUDGE_AT = 3;
+  /** Hard stop on sustained stagnation — see the block after the
+   *  accounting below. The nudge is a hint a weak model can ignore while
+   *  emitting NEW failing calls (so the identical-call bound never
+   *  fires); this bound stops the run with a truthful receipt instead. */
+  const STALE_EVIDENCE_STOP_AT = 6;
   const seenSuccessKeys = new Set<string>();
   let staleEvidenceRounds = 0;
   let staleEvidenceNudged = false;
@@ -3162,6 +3167,35 @@ export async function runAgentLoop(
         }
       }
       staleEvidenceRounds = roundHadNewEvidence ? 0 : staleEvidenceRounds + 1;
+    }
+
+    // ─── Stagnation hard stop ───────────────────────────────────────
+    // The nudge above only asks the model to stop. A weak local model can
+    // ignore it and keep issuing NEW failing calls — not exact repeats, so
+    // the identical-call bound never fires — and burn every remaining
+    // round. Measured (Windows, litt-coder:16k): a successful write
+    // followed by project.diff on a non-git dir, a failing tsc, then nine
+    // invented project.run commands; 12 rounds / ~33s to report failure
+    // for a file that was already on disk. Stop here and say what really
+    // happened: a mutation that DID execute is not a failure to report as
+    // "nothing happened", and a run that proved nothing must not look like
+    // a clean finish.
+    if (staleEvidenceRounds >= STALE_EVIDENCE_STOP_AT) {
+      return {
+        content:
+          `Stopped after ${staleEvidenceRounds} consecutive rounds without new tool evidence — ` +
+          `the remaining calls either failed or repeated information already gathered. ` +
+          (mutationSucceeded
+            ? "The requested change DID execute (see the tool results above); no success is " +
+              "claimed for any further step."
+            : "The task was NOT completed."),
+        toolCalls,
+        rounds,
+        durationMs: Date.now() - startTime,
+        usage: { total_tokens: totalTokens },
+        termination: mutationSucceeded ? "verification_failed" : "failed",
+        escalations: escalationEvents.length ? escalationEvents : undefined,
+      };
     }
 
     // ─── Mid-round timeout check ────────────────────────────────────

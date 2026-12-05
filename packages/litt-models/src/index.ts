@@ -47,6 +47,7 @@ export {
   resolveOllamaChatUrl,
   resolveOllamaOpenAiChatUrl,
   ollamaEndpointSource,
+  ollamaEndpointTier,
 } from "./ollama-endpoint";
 
 // ─── Multi-endpoint Ollama route probing (local → LAN → Tailscale) ─

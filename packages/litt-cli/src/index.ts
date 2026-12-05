@@ -776,7 +776,12 @@ async function main(): Promise<number> {
     const detected = detectProject(startCwd);
     let projectRoot = detected.rootDir;
     if (!structuredAsk && (!detected.hasPackageJson || detected.isSelfInstall)) {
-      const resolved = await resolveActiveProject({ cwd: startCwd });
+      // A picker cannot be answered without a TTY (--json/--jsonl, --yes
+      // over ssh, bridge/cron callers). Running it anyway printed a wall of
+      // unrelated "available projects" and then failed the command; those
+      // runs resolve non-interactively instead.
+      const canPrompt = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+      const resolved = await resolveActiveProject({ cwd: startCwd, nonInteractive: !canPrompt });
       if (resolved) {
         projectRoot = resolved.project.rootDir;
       }

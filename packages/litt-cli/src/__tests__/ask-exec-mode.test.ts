@@ -121,6 +121,17 @@ describe("ask execution-mode classification", () => {
     expect(resolveAskExecMode("Explain the build error")).toBe("agent");
     expect(resolveAskExecMode("How do I fix the failing test?")).toBe("agent");
   });
+
+  it("treats an explicit file action as execution even when the payload looks like code", () => {
+    // The literal content is not a code-generation signal. Zero-tool lanes
+    // cannot perform the action and used to report a false COMPLETE.
+    expect(
+      resolveAskExecMode(
+        "Create a file named w.txt containing exactly one line: installed-cli-ok. Then read w.txt back and confirm its contents.",
+      ),
+    ).toBe("agent");
+    expect(resolveAskExecMode("write notes.md with 'pnpm install the cli'")).toBe("agent");
+  });
 });
 
 describe("parseAskArgs", () => {
