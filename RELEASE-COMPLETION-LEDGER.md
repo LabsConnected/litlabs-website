@@ -1,5 +1,13 @@
 # RELEASE COMPLETION LEDGER
 
+## Active integration queue (2026-12-05)
+
+**One coordinator: Toad.** Implementation and independent reviews may run in separate worktrees, but do not merge, auto-merge, deploy, or update `main` independently. Reconcile only the head of this queue after each merge. Record dispositions here; this is not a replacement for the feature register or master checklist.
+
+**Remaining order:** #1227 → #1226 → #1229 → #1215 → #1216 → #1222. #1226 must precede #1229 (project-confirmation contract); #1216 stays stacked until #1215 lands. #1223, #1228 and #1225 have landed in order on `main`; #1224 landed on the qualification ledger branch only. Current verified `main`: `a331203758be28f319e09b37fb6aee16b2d6a249`. Queue head #1227: `a6abc8361a3f7290bc718ebc09198a51f560851e`; four required jobs passed and Build and Type Check is running. Nothing in this queue is runtime-qualified yet.
+
+Use independent review, exact-head required CI and verified production deployment isolation before merging. After integration, freeze one consolidated staging-only candidate and attach real runtime evidence to the existing gates. Production stays frozen.
+
 Last reconciled: 2026-12-03 ET
 
 Working branch: `codex/release-completion-20261203`
