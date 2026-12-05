@@ -127,7 +127,7 @@ vi.mock("@/lib/studio/project-resolver", () => ({
 }));
 
 import { POST } from "./route";
-import { createBlankProject, listProjects } from "@/lib/projects/project-repository";
+import { createBlankProject, getProject, listProjects } from "@/lib/projects/project-repository";
 
 function postRequest(body: Record<string, unknown>): Request {
   return new Request("http://test.local/api/studio/conversations", {
@@ -254,4 +254,15 @@ describe("POST /api/studio/conversations — zero-project provisioning", () => {
     expect(tables.studio_conversations).toHaveLength(1);
     expect(tables.studio_conversations[0]?.project_id).toBe("proj-blank");
   });
+});
+
+it("refuses an unavailable explicitly requested project without using the recent project", async () => {
+  vi.mocked(getProject).mockResolvedValueOnce(null);
+  vi.mocked(listProjects).mockClear();
+  vi.mocked(createBlankProject).mockClear();
+  const res = await POST(postRequest({ projectId: "unavailable-project", forceNew: true }) as Parameters<typeof POST>[0]);
+  expect(res.status).toBe(404);
+  expect(listProjects).not.toHaveBeenCalled();
+  expect(createBlankProject).not.toHaveBeenCalled();
+  expect(tables.studio_conversations).toHaveLength(0);
 });
