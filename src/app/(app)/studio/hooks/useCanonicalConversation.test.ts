@@ -1886,3 +1886,43 @@ it.each(["direct reply", "persisted reconciliation", "cancel acknowledgement", "
     fetchSpy.mockRestore();
   }
 });
+
+it("does not dispatch an old-project send when auth resolves after switching projects", async () => {
+  let holdNextToken = false;
+  let finishAuth!: (token: null) => void;
+  const tokenReady = new Promise<null>((resolve) => { finishAuth = resolve; });
+  const delayed = vi.fn(() => tokenReady);
+  const authSpy = vi.spyOn(mockClerkAuth, "getToken").mockImplementation(async () => {
+    if (holdNextToken) {
+      holdNextToken = false;
+      return delayed();
+    }
+    return null;
+  });
+  const post = vi.fn();
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (init?.method === "POST") post(String(input));
+    const url = String(input);
+    if (url.includes("?projectId=project-a")) return Response.json({ conversations: [{ id: "conv-a" }] });
+    if (url.includes("?projectId=project-b")) return Response.json({ conversations: [{ id: "conv-b" }] });
+    return Response.json({ messages: [], revision: 1 });
+  });
+  try {
+    const { result, rerender } = renderHook(({ id }) => useCanonicalConversation({ serverProjectId: id }), { initialProps: { id: "project-a" } });
+    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-a"));
+    await act(async () => {});
+    holdNextToken = true;
+    let sending!: Promise<SendResult>;
+    act(() => { sending = result.current.send("Old request"); });
+    await waitFor(() => expect(delayed).toHaveBeenCalledOnce());
+    rerender({ id: "project-b" });
+    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-b"));
+    let outcome: SendResult | undefined;
+    await act(async () => { finishAuth(null); outcome = await sending; });
+    expect(outcome?.detached).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    authSpy.mockRestore();
+    fetchSpy.mockRestore();
+  }
+});

@@ -1494,11 +1494,13 @@ export function useCanonicalConversation({
         };
         resetStallWatchdog();
         const makeRequest = async (revision: number) => {
+          const headers = await authHeaders(true);
+          if (!isCurrentProject()) throw new DOMException("Workspace switched before dispatch", "AbortError");
           requestDispatched = true;
           return fetch(`/api/studio/conversations/${activeConversationId}/messages`, {
             method: "POST",
             credentials: "include",
-            headers: await authHeaders(true),
+            headers,
             body: JSON.stringify({
               message: outgoingText,
               clientRequestId,
