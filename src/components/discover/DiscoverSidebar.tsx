@@ -16,9 +16,10 @@
  *     Collections, Creators, News & Updates, Challenges, Guides) are
  *     NOT rendered: they have no backend source today.
  *
- * The "Share your build" card wires into the existing Composer via
- * the page's quick-action callback — it does not create a second
- * composer or a new posting path.
+ * Remediation Batch A (2026-12-05) removed the "Share your build"
+ * promo card and its create-a-post button: the Composer is the one
+ * primary create action on /discover, so this sidebar no longer
+ * takes a quick-action callback at all.
  */
 
 import Link from "next/link";
@@ -29,12 +30,10 @@ import {
   FolderGit2,
   LayoutGrid,
   Lock,
-  PenLine,
 } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
 import { cn } from "@/lib/utils";
 import type { FeedTab } from "@/components/feed/types";
-import type { ComposerType } from "@/components/feed/Composer";
 
 const FEED_ITEMS: { id: FeedTab; label: string; icon: typeof Sparkles }[] = [
   { id: "for-you", label: "For You", icon: Sparkles },
@@ -58,12 +57,10 @@ export default function DiscoverSidebar({
   activeTab,
   isSignedIn,
   onSelectTab,
-  onQuickAction,
 }: {
   activeTab: FeedTab;
   isSignedIn: boolean;
   onSelectTab: (tab: FeedTab) => void;
-  onQuickAction: (mode: ComposerType) => void;
 }) {
   const { tokens } = useTheme();
 
@@ -149,38 +146,11 @@ export default function DiscoverSidebar({
         </div>
       </nav>
 
-      {isSignedIn && (
-        <div
-          className="rounded-2xl border p-4"
-          style={{
-            backgroundColor: tokens.surfaceElevated,
-            borderColor: tokens.border,
-          }}
-        >
-          <p className="text-sm font-bold" style={{ color: tokens.text }}>
-            Share your build
-          </p>
-          <p
-            className="mt-1 text-xs leading-relaxed"
-            style={{ color: tokens.textMuted }}
-          >
-            Post an update on what you are making and put it in front of
-            the community.
-          </p>
-          <button
-            type="button"
-            onClick={() => onQuickAction("text")}
-            className="mt-3 inline-flex min-h-11 items-center gap-1.5 rounded-xl px-4 text-sm font-bold"
-            style={{
-              backgroundColor: tokens.primary,
-              color: tokens.textInverse,
-            }}
-          >
-            <PenLine size={15} aria-hidden />
-            Create a post
-          </button>
-        </div>
-      )}
+      {/* Remediation Batch A (2026-12-05): the "Share your build"
+          promo card that used to sit here carried a second
+          "Create a post" button duplicating the Composer — the ONE
+          primary create action on this page. Removed at the source;
+          the sidebar is navigation only now. */}
     </div>
   );
 }

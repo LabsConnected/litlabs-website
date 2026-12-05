@@ -5,6 +5,8 @@ import { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useTheme } from "@/context/ThemeContext";
+import { useWallet } from "@/context/WalletContext";
+import { getWalletDisplay } from "@/lib/wallet-display";
 import { useClerk, useUser } from "@clerk/nextjs";
 import { useClerkAuthContext } from "@/context/ClerkAuthContext";
 import { brand } from "@/lib/design/litt-tokens";
@@ -220,6 +222,14 @@ function OverviewSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColors
   const connectedProviders = capabilities.connectedProviders;
   const hasGitHub = connectedProviders.includes("repository");
   const hasTerminal = capabilities.terminalStatus === "connected";
+  // Workspace-card truth (Remediation Batch A, 2026-12-05): the
+  // "Workspace" overview card below used to read ONLY the terminal
+  // status, so a user with an active Studio project open read as
+  // "No active session" whenever no terminal was connected. The card
+  // now reads the same connection summary Studio reads: an active
+  // project (capabilities.projectId, from useConnectionSummary) is an
+  // active workspace session even without a terminal.
+  const hasActiveProject = Boolean(capabilities.projectId);
 
   const goToSection = useCallback((sectionId: string) => {
     setActiveSection(sectionId);
@@ -263,7 +273,11 @@ function OverviewSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColors
     },
     {
       label: "Workspace",
-      value: hasTerminal ? "Terminal connected" : "No active session",
+      value: hasTerminal
+        ? "Terminal connected"
+        : hasActiveProject
+          ? "Project active"
+          : "No active session",
       action: "Open workspace settings",
       section: "workspace",
       icon: <Briefcase size={14} />,
@@ -1647,6 +1661,15 @@ function useBillingSummary() {
 
 function BillingSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColors"] }) {
   const { data, loading } = useBillingSummary();
+  // FR-054: the balance (total, bucket tiles, exempt label) renders from
+  // WalletContext — the one /api/wallet feed every other surface uses.
+  // This section's own /api/billing/subscription fetch remains the source
+  // for plan and subscription state only; its balances block is no longer
+  // read for display, so Settings can never disagree with the header,
+  // Studio, or wallet page (it previously showed a confident "0 credits"
+  // whenever that second fetch's ledger read fell back to zeros).
+  const wallet = useWallet();
+  const walletDisplay = getWalletDisplay(wallet);
   const [usage, setUsage] = useState<UsageData | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
 
@@ -1679,13 +1702,12 @@ function BillingSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColors"
   const planName = data?.plan?.name ?? "Starter";
   const planPrice = data?.plan?.monthlyPriceCents ?? 0;
   const isPaid = planPrice !== null && planPrice > 0;
-  const balances = data?.balances;
-  const billingExempt = data?.billingExempt ?? false;
-  const totalBalance = balances?.total ?? 0;
-  const monthlyBalance = balances?.monthly ?? 0;
-  const starterBalance = Math.min(monthlyBalance, balances?.starter ?? 0);
-  const purchasedBalance = balances?.purchased ?? 0;
-  const betaBalance = balances?.beta_promotional ?? 0;
+  const billingExempt = wallet.billingExempt;
+  const totalBalance = wallet.balance;
+  const monthlyBalance = wallet.balances.monthly;
+  const starterBalance = Math.min(monthlyBalance, wallet.balances.starter);
+  const purchasedBalance = wallet.balances.purchased;
+  const betaBalance = wallet.balances.beta_promotional;
   const subStatus = data?.subscription?.status ?? "none";
   const periodEnd = data?.subscription?.current_period_end;
   // D-E (2026-12-04 staging defect brief): a portal cancellation keeps
@@ -1755,14 +1777,18 @@ function BillingSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColors"
 
       {/* AI Credits Balance */}
       <SettingsCard title="AI Credits" description="Platform credits for AI actions">
-        {loading ? (
+        {wallet.isLoading ? (
           <div className="flex items-center gap-2 text-xs text-zinc-500">
             <Loader2 size={12} className="animate-spin" /> Loading…
+          </div>
+        ) : wallet.isError ? (
+          <div className="flex items-center gap-2 text-xs text-zinc-500">
+            Credit balance unavailable.
           </div>
         ) : (
           <>
             <div className="rounded-xl border p-4" style={{ borderColor: `${T.accentColor}30`, backgroundColor: `${T.accentColor}08` }}>
-              <div className="text-2xl font-black" style={{ color: T.accentColor }}>{billingExempt ? "DEV ∞" : `${totalBalance.toLocaleString()} credits`}</div>
+              <div className="text-2xl font-black" style={{ color: T.accentColor }}>{walletDisplay.kind === "value" && walletDisplay.exempt ? walletDisplay.text : `${totalBalance.toLocaleString()} credits`}</div>
               <p className="mt-1 text-xs text-zinc-500">
                 {billingExempt && "Owner account — billing exempt. Usage is metered; the wallet is never debited."}
                 {!billingExempt && betaBalance > 0 && `Includes ${betaBalance.toLocaleString()} Beta credits (no cash value)`}

@@ -62,8 +62,7 @@ export const CODE_VIEW_MODES: { id: ViewMode; icon: typeof Columns2; label: stri
 ];
 
 /**
- * Code-box views (spec Amendment 4): Plan, Canvas and Design moved
- * inside the Code box. Canvas and Design are ONE inseparable surface
+ * Code-box views. Canvas and Design are ONE inseparable surface
  * (CommandStudio's canvasContent carries its own Build/Design toggle
  * over the same builder), so they are presented as a single
  * "Canvas / Design" view rather than two fake views.
@@ -74,8 +73,22 @@ export const CODE_VIEW_MODES: { id: ViewMode; icon: typeof Columns2; label: stri
  * and "run" (the run section: Plan · Checks · Approvals · Changes ·
  * Activity · Deploy). When the run section is threaded in, Plan folds
  * into it as its first section and the standalone Plan view is not
- * offered. Mounts that thread neither (the board Code panel, the
- * stage) keep exactly the original three views.
+ * offered.
+ *
+ * Tab consolidation (Larry, 2026-12-05 — supersedes Amendment 4's
+ * two-level tab design): exactly ONE stage tab set exists per layout.
+ * When the parent owns the Studio stage rail (the shell stage layout
+ * and the Regular layout both render Plan / Canvas & Design / Code as
+ * top-level stages), it threads onOpenPlanStage / onOpenCanvasStage
+ * in, and this box offers NO Plan or Canvas / Design views of its
+ * own — those stages are reached from the top-level tabs, and Plan
+ * view requests route to the parent's stage. The views that remain
+ * inside the box in those mounts (Code, Files, Run) are sections of
+ * the Code stage with no top-level equivalent. Mounts whose parent
+ * has no stage rail (the board Code panel — its standalone Plan and
+ * Canvas panels are retired, so the box is their only home) thread
+ * neither handler and keep the original three views: there, the
+ * box's tabs are the single tab set.
  */
 export type CodeBoxView = "code" | "files" | "plan" | "run" | "canvas-design";
 
@@ -217,6 +230,8 @@ export function CodeWorkspace({
   onPreviewRefreshRequest,
   onSummonPanel,
   onRollback,
+  onOpenPlanStage,
+  onOpenCanvasStage,
 }: {
   projectId: string | null;
   repositoryName: string | null;
@@ -276,6 +291,16 @@ export function CodeWorkspace({
    *  (Terminal, Activity, …). */
   onSummonPanel?: (id: string) => void;
   onRollback?: () => void;
+  /**
+   * Tab consolidation (Larry, 2026-12-05): the parent's top-level
+   * stage navigation. When threaded in, the parent owns the Plan and
+   * Canvas & Design stages, so this box drops its duplicate Plan /
+   * Canvas & Design views and routes Plan requests and the Plan
+   * surface's Open-Canvas action to these handlers instead. Mounts
+   * with no stage rail (the board Code panel) pass neither.
+   */
+  onOpenPlanStage?: () => void;
+  onOpenCanvasStage?: () => void;
 }) {
   const { getToken } = useClerkAuth();
   const [entries, setEntries] = useState<Record<string, FileEntry[]>>({});
@@ -774,12 +799,17 @@ export function CodeWorkspace({
         if (runContent) {
           setCodeBoxView("run");
           setRunSection("plan");
+        } else if (onOpenPlanStage) {
+          // Tab consolidation: Plan is a top-level stage in this
+          // mount — route the request to the stage rail instead of
+          // opening a duplicate Plan view inside the box.
+          onOpenPlanStage();
         } else {
           setCodeBoxView("plan");
         }
       }
     },
-    [filesContent, runContent],
+    [filesContent, runContent, onOpenPlanStage],
   );
 
   const appliedViewNonceRef = useRef(0);
@@ -807,14 +837,21 @@ export function CodeWorkspace({
   // Rail consolidation: the views this mount actually offers. Files
   // appears only when its content was threaded in; when the run
   // section was threaded in, the standalone Plan view folds into Run
-  // (Plan is the run section's first tab). The effective view guards
-  // against state naming a view this mount does not offer.
+  // (Plan is the run section's first tab). Tab consolidation
+  // (2026-12-05): when the parent owns the stage rail, the Plan and
+  // Canvas / Design views are not offered at all — they are top-level
+  // stages, not Code-box views. The effective view guards against
+  // state naming a view this mount does not offer.
   const visibleViews: { id: CodeBoxView; label: string }[] = [];
   for (const view of CODE_BOX_VIEWS) {
-    if (view.id === "plan" && runContent) {
-      visibleViews.push({ id: "run", label: "Run" });
-      continue;
+    if (view.id === "plan") {
+      if (runContent) {
+        visibleViews.push({ id: "run", label: "Run" });
+        continue;
+      }
+      if (onOpenPlanStage) continue;
     }
+    if (view.id === "canvas-design" && onOpenCanvasStage) continue;
     visibleViews.push(view);
     if (view.id === "code" && filesContent) {
       visibleViews.push({ id: "files", label: "Files" });
@@ -827,7 +864,11 @@ export function CodeWorkspace({
         ? "code"
         : codeBoxView === "files" && !filesContent
           ? "code"
-          : codeBoxView;
+          : codeBoxView === "plan" && onOpenPlanStage
+            ? "code"
+            : codeBoxView === "canvas-design" && onOpenCanvasStage
+              ? "code"
+              : codeBoxView;
 
   // The Plan surface element — shared by the standalone Plan view and
   // the run section's Plan tab. Only one Code-box view renders at a
@@ -837,7 +878,13 @@ export function CodeWorkspace({
       capabilities={planCapabilities}
       modelLabel={planModelLabel ?? ""}
       onOpenCode={() => setCodeBoxView("code")}
-      onOpenCanvas={() => setCodeBoxView("canvas-design")}
+      onOpenCanvas={() => {
+        // Tab consolidation: in stage-owned mounts the Canvas &
+        // Design stage lives on the top-level rail; only mounts with
+        // no stage rail keep it as a view inside this box.
+        if (onOpenCanvasStage) onOpenCanvasStage();
+        else setCodeBoxView("canvas-design");
+      }}
       onOpenPreview={() => setCodeBoxView("code")}
       onOpenTerminal={() => onSummonPanel?.("terminal")}
       onOpenActivity={() => onSummonPanel?.("activity")}
@@ -872,8 +919,13 @@ export function CodeWorkspace({
             <span className="text-[10px] font-medium" style={{ color: "var(--text-muted)" }}>{branch}</span>
           </>
         )}
-        {/* Code-box views (Amendment 4): Code / Plan / Canvas / Design
-            all live inside this one box. */}
+        {/* Code-box views: the sections of the Code stage that live
+            only inside this box (Code / Files / Run in stage-owned
+            mounts; the original Plan / Canvas & Design views survive
+            only on mounts with no top-level stage rail — see the
+            CODE_BOX_VIEWS note). With a single view there is nothing
+            to switch between, so no second tab bar renders at all. */}
+        {visibleViews.length > 1 && (
         <div
           className="flex items-center gap-0.5 rounded-md p-0.5"
           style={{ backgroundColor: "rgba(0,0,0,0.04)" }}
@@ -903,6 +955,7 @@ export function CodeWorkspace({
             );
           })}
         </div>
+        )}
         <div className="flex-1" />
         {/* Editor-region toggle — only meaningful in the Code view */}
         {effectiveCodeBoxView === "code" && (
@@ -1269,7 +1322,17 @@ export function CodeWorkspace({
           <div
             className="flex min-w-0 flex-1 flex-col"
             data-testid="code-preview-region"
-            style={{ borderLeft: "1px solid var(--studio-border)" }}
+            // Remediation Batch A (2026-12-05): this region previously
+            // took an equal flex-1 share alongside the editor and the
+            // file preview, so in Split mode the live preview was
+            // squeezed to roughly a third of the box (~390px) and
+            // rendered sites wrapped like a phone inside a desktop
+            // workspace. The preview is the widest consumer in the
+            // row, so it now takes a double share (1/2 of the center
+            // in Split mode, 2/3 in Code mode) while the editor and
+            // file preview keep their full shares relative to each
+            // other.
+            style={{ borderLeft: "1px solid var(--studio-border)", flexGrow: 2 }}
           >
             {previewContent ?? previewPlaceholder ?? (
               <div
@@ -1287,12 +1350,14 @@ export function CodeWorkspace({
         </div>
       )}
 
-      {/* Plan view — StudioPlanSurface inside the Code box
-          (Amendment 4). Its Open-* actions are rewired: targets that
-          now live in Code switch this box's view; the rest summon
-          their board panels. When the run section is threaded in,
-          this standalone view folds into Run (Plan is its first
-          section) and effectiveCodeBoxView never lands here. */}
+      {/* Plan view — StudioPlanSurface inside the Code box. This
+          standalone view survives only on mounts with no top-level
+          stage rail (the board Code panel): in stage-owned mounts
+          Plan is a top-level stage and effectiveCodeBoxView never
+          lands here, and when the run section is threaded in, Plan
+          folds into Run as its first section. Its Open-* actions are
+          rewired: targets that now live in Code switch this box's
+          view; the rest summon their board panels. */}
       {projectId && effectiveCodeBoxView === "plan" && (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="code-box-plan-view">
           {planElement}
@@ -1387,7 +1452,10 @@ export function CodeWorkspace({
 
       {/* Canvas / Design view — the single inseparable Canvas &
           Design surface (its own Build/Design toggle), threaded in
-          from CommandStudio like the preview element. */}
+          from CommandStudio like the preview element. Like the
+          standalone Plan view above, it renders only on mounts with
+          no top-level stage rail; stage-owned mounts reach Canvas &
+          Design from the stage rail instead. */}
       {projectId && effectiveCodeBoxView === "canvas-design" && (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="code-box-canvas-design-view">
           {canvasContent ?? (

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 import { shouldDeferConversationUrlSync, useConversationStore, type ChatMessage, type ChatMessage as StoreChatMessage } from "../stores/useConversationStore";
 import { useExecutionStore } from "../stores/useExecutionStore";
 import type { Conversation, ConversationMessage } from "@/lib/studio/types";
@@ -1320,9 +1320,27 @@ describe("send() project guard — stop-and-ask prompt + confirmed resubmit", ()
     expect(result.current.projectDecisionPrompt).toBeNull();
     expect(postBodies).toHaveLength(2);
     expect(postBodies[1].projectContextDecision).toBe("switch");
+    expect(postBodies[1].confirmedProjectId).toBe("proj-old");
     expect(postBodies[1].clientRequestId).toBe(firstRequestId);
     // The resubmit uses the revision refreshed by the refusal reload.
     expect(postBodies[1].expectedRevision).toBe(2);
+  });
+
+  it("Rebind pins the project shown in the prompt", async () => {
+    const { result } = await renderAndSend();
+    await act(async () => { await result.current.confirmProjectDecision("rebind"); });
+    expect(postBodies).toHaveLength(2);
+    expect(postBodies[1]).toMatchObject({
+      clientRequestId: postBodies[0].clientRequestId,
+      projectContextDecision: "rebind", confirmedProjectId: "proj-new", projectId: "proj-new",
+    });
+  });
+
+  it("does not reuse a stopped send in a different conversation", async () => {
+    const { result } = await renderAndSend();
+    act(() => useConversationStore.getState().selectConversation("another-conversation"));
+    await act(async () => { await result.current.confirmProjectDecision("rebind"); });
+    expect(postBodies).toHaveLength(1);
   });
 });
 
@@ -1768,4 +1786,161 @@ describe("send() short-circuited intents suppress completion (2026-11-29)", () =
     expect(sendResult?.accepted).toBe(true);
     expect(sendResult?.suppressCompletion).toBe(true);
   });
+});
+
+it("does not apply a previous project's conversation list after project switch", async () => {
+  useConversationStore.getState().resetForProject();
+  let resolveA!: (value: unknown) => void;
+  const aBody = new Promise<unknown>((resolve) => { resolveA = resolve; });
+  const aJson = vi.fn(() => aBody);
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url === "/api/studio/conversations?projectId=project-a") {
+      return { ok: true, json: aJson } as unknown as Response;
+    }
+    if (url === "/api/studio/conversations?projectId=project-b") {
+      return Response.json({ conversations: [{ id: "conv-b", projectId: "project-b", title: "B" }] });
+    }
+    return Response.json({ messages: [], revision: 1 });
+  });
+  try {
+    const { rerender } = renderHook(({ id }) => useCanonicalConversation({ serverProjectId: id }), {
+      initialProps: { id: "project-a" },
+    });
+    await waitFor(() => expect(aJson).toHaveBeenCalled());
+    rerender({ id: "project-b" });
+    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-b"));
+    await act(async () => resolveA({ conversations: [{ id: "conv-a", projectId: "project-a", title: "A" }] }));
+    expect(useConversationStore.getState().conversations.map(({ id }) => id)).toEqual(["conv-b"]);
+    expect(useConversationStore.getState().selectedConversationId).toBe("conv-b");
+  } finally {
+    fetchSpy.mockRestore();
+    useConversationStore.getState().resetForProject();
+  }
+});
+
+it.each(["direct reply", "persisted reconciliation", "cancel acknowledgement", "regeneration"])("ignores previous-project %s while the next project run is active", async (mode) => {
+  act(() => {
+    useConversationStore.getState().resetForProject();
+    useExecutionStore.getState().reset();
+  });
+  let resolveOld!: (value: Response) => void;
+  let resolveNew!: (value: Response) => void;
+  const oldResponse = new Promise<Response>((resolve) => { resolveOld = resolve; });
+  const newResponse = new Promise<Response>((resolve) => { resolveNew = resolve; });
+  let oldRequestId: string | undefined;
+  let resolveSnapshot!: (value: Response) => void;
+  const snapshot = new Promise<Response>((resolve) => { resolveSnapshot = resolve; });
+  const getOldSnapshot = vi.fn(() => snapshot);
+  let resolveCancel!: (value: Response) => void;
+  const cancelResponse = new Promise<Response>((resolve) => { resolveCancel = resolve; });
+  const postCancel = vi.fn(() => cancelResponse);
+  const postRegenerate = vi.fn(() => oldResponse);
+  let newSignal: AbortSignal | null | undefined;
+  const postOld = vi.fn((init: RequestInit) => {
+    oldRequestId = JSON.parse(String(init.body)).clientRequestId as string;
+    return mode !== "persisted reconciliation" ? oldResponse : Promise.reject(new TypeError("transport lost"));
+  });
+  const postNew = vi.fn(() => newResponse);
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (init?.method === "POST" && url.includes("/conv-a/messages")) return postOld(init);
+    if (oldRequestId && mode === "persisted reconciliation" && url.includes("/conv-a/messages")) return getOldSnapshot();
+    if (init?.method === "POST" && url.includes("/conv-a/cancel")) return postCancel();
+    if (init?.method === "POST" && url.includes("/conv-a/regenerate")) return postRegenerate();
+    if (init?.method === "POST" && url.includes("/conv-b/messages")) {
+      newSignal = init.signal;
+      return postNew();
+    }
+    if (url.includes("?projectId=project-a")) return Response.json({ conversations: [{ id: "conv-a" }] });
+    if (url.includes("?projectId=project-b")) return Response.json({ conversations: [{ id: "conv-b" }] });
+    return Response.json({ messages: [], revision: 1 });
+  });
+  try {
+    const { result, rerender } = renderHook(({ id }) => useCanonicalConversation({ serverProjectId: id }), { initialProps: { id: "project-a" } });
+    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-a"));
+    let oldSend!: Promise<SendResult | void>;
+    if (mode === "regeneration") {
+      act(() => useConversationStore.getState().setMessages("conv-a", [
+        { id: "assistant-a", role: "assistant", status: "completed", content: "Old answer" } as StoreChatMessage,
+      ]));
+      act(() => { oldSend = result.current.regenerate(); });
+      await waitFor(() => expect(postRegenerate).toHaveBeenCalledOnce());
+    } else {
+      act(() => { oldSend = result.current.send("Old request"); });
+      await waitFor(() => expect(postOld).toHaveBeenCalledOnce());
+    }
+    if (mode === "cancel acknowledgement") {
+      act(() => { result.current.cancel(); });
+      await waitFor(() => expect(postCancel).toHaveBeenCalledOnce());
+    }
+    if (mode === "persisted reconciliation") await waitFor(() => expect(getOldSnapshot).toHaveBeenCalledOnce());
+    rerender({ id: "project-b" });
+    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-b"));
+    expect(useExecutionStore.getState().isRunning).toBe(false);
+    let newSend!: Promise<SendResult>;
+    act(() => { newSend = result.current.send("New request"); });
+    await waitFor(() => expect(postNew).toHaveBeenCalledOnce());
+    await act(async () => {
+      if (mode === "cancel acknowledgement") {
+        resolveCancel(Response.json({ cancelled: true }));
+        await Promise.resolve();
+      }
+      if (mode !== "persisted reconciliation") resolveOld(Response.json({ error: "Old project timed out" }, { status: 500 }));
+      else resolveSnapshot(Response.json({ revision: 99, messages: [
+        { id: "user-a", role: "user", clientRequestId: oldRequestId },
+        { id: "asst-a", parentMessageId: "user-a", role: "assistant", status: "failed", content: "A's failure" },
+      ] }));
+      await oldSend;
+    });
+    expect(newSignal?.aborted).toBe(false);
+    expect(useConversationStore.getState().revision).toBe(1);
+    expect(useExecutionStore.getState().isRunning).toBe(true);
+    expect(useConversationStore.getState().streaming).toBe(true);
+    expect(useConversationStore.getState().selectedConversationId).toBe("conv-b");
+    await act(async () => { resolveNew(Response.json({ error: "Fixture finished" }, { status: 500 })); await newSend; });
+    expect(useExecutionStore.getState().isRunning).toBe(false);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it("does not dispatch an old-project send when auth resolves after switching projects", async () => {
+  let holdNextToken = false;
+  let finishAuth!: (token: null) => void;
+  const tokenReady = new Promise<null>((resolve) => { finishAuth = resolve; });
+  const delayed = vi.fn(() => tokenReady);
+  const authSpy = vi.spyOn(mockClerkAuth, "getToken").mockImplementation(async () => {
+    if (holdNextToken) {
+      holdNextToken = false;
+      return delayed();
+    }
+    return null;
+  });
+  const post = vi.fn();
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (init?.method === "POST") post(String(input));
+    const url = String(input);
+    if (url.includes("?projectId=project-a")) return Response.json({ conversations: [{ id: "conv-a" }] });
+    if (url.includes("?projectId=project-b")) return Response.json({ conversations: [{ id: "conv-b" }] });
+    return Response.json({ messages: [], revision: 1 });
+  });
+  try {
+    const { result, rerender } = renderHook(({ id }) => useCanonicalConversation({ serverProjectId: id }), { initialProps: { id: "project-a" } });
+    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-a"));
+    await act(async () => {});
+    holdNextToken = true;
+    let sending!: Promise<SendResult>;
+    act(() => { sending = result.current.send("Old request"); });
+    await waitFor(() => expect(delayed).toHaveBeenCalledOnce());
+    rerender({ id: "project-b" });
+    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-b"));
+    let outcome: SendResult | undefined;
+    await act(async () => { finishAuth(null); outcome = await sending; });
+    expect(outcome?.detached).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    authSpy.mockRestore();
+    fetchSpy.mockRestore();
+  }
 });

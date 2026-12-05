@@ -17,6 +17,7 @@
 import {
   runAgentLoop,
   decomposeSequentialRequest,
+  detectExecRequest,
   ToolRegistry,
   buildDateContext,
   type AgentLoopResult,
@@ -30,7 +31,14 @@ import {
 } from "@litt/agent-core";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
 import { isConversationalPrompt, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
-import { planDirectOps, type DirectOp } from "../lib/direct-ops.js";
+import { isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
+import {
+  firstAvailableRuntime,
+  isPronounRunClause,
+  lastWrittenPath,
+  resolveRunnableFile,
+  runtimeCandidatesForPath,
+} from "../lib/run-file.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
@@ -70,6 +78,7 @@ import {
 import { toolLabel } from "../lib/tool-labels.js";
 import * as readline from "node:readline/promises";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import {
   createSession,
   listSessions,
@@ -196,6 +205,19 @@ export function resolveAskExecMode(
   if (explicit === "chat" || explicit === "code" || explicit === "agent") {
     return explicit;
   }
+  // An explicitly-specified file action is an EXECUTION request. The
+  // zero-tool CHAT/CODE lanes cannot create or read a file, yet a run that
+  // produced only prose still reports termination "complete" — a false
+  // success. Measured live: "create w.txt containing exactly one line:
+  // installed-cli-ok ..." was classified CODE because the literal payload
+  // contains "cli"/"install"; the model answered with a Python snippet
+  // (zero tool calls) and the run exited 0 claiming completion while no
+  // file existed. The payload is not a code-generation signal.
+  if (planDirectOps(question) !== null) return "agent";
+  // An explicit execution request is execution too ("run node --version",
+  // "execute `pnpm test`"). The zero-tool lanes cannot run anything, and a
+  // run that answered from memory still reported termination "complete".
+  if (detectExecRequest(question)) return "agent";
   if (isCodeGenPrompt(question)) return "code";
   if (isExactAnswerPrompt(question) || isConversationalPrompt(question)) return "chat";
   return "agent";
@@ -345,14 +367,32 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   let project = detectProject(startCwd);
 
   if (!project.hasPackageJson) {
-    if (output.structured) return problem("No package.json found. Set --cwd to the project root.");
-    // Recover via the canonical resolution pipeline instead of dying.
-    const resolved = await resolveActiveProject({ cwd: startCwd });
-    if (!resolved) {
-      fail("No package.json found. Run this command from your project root.");
-      return 1;
+    // Interactive runs recover through the canonical resolution pipeline
+    // (recent → picker → discovery → scaffold).
+    const canPrompt =
+      !output.structured && Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    if (canPrompt) {
+      const resolved = await resolveActiveProject({ cwd: startCwd });
+      if (!resolved) {
+        fail("No package.json found. Run this command from your project root.");
+        return 1;
+      }
+      project = resolved.project;
+    } else {
+      // Non-interactive (--yes, --json/--jsonl, ssh/bridge/cron callers)
+      // can never answer a picker, so resolveActiveProject() would only
+      // return null and kill the command. It must ALSO not fall back to
+      // "the one recent project": silently binding a task issued in
+      // /tmp/x to an unrelated repo is how a run inspects and edits the
+      // wrong files while reporting confident paths. The caller's cwd IS
+      // the workspace for a standalone task — `litt ask` in an empty or
+      // non-Node directory is a legitimate execution target, and the
+      // sandbox, approval and verification gates are all rooted here.
+      project = { ...project, rootDir: startCwd };
+      if (!output.structured) {
+        warn(`No project found — running this task in ${startCwd} as a standalone workspace.`);
+      }
     }
-    project = resolved.project;
   }
 
   if (!output.structured) header("LiTT Ask");
@@ -362,12 +402,43 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // registry itself at runtime, not by prompt wording alone.
   const execMode = resolveAskExecMode(question, parsed.execMode ?? execModeFromEnv());
 
+  // ─── Bounded project detection before verification ──────────────────
+  // A request to run tests/build/typecheck in a directory with no
+  // package.json can never succeed, no matter how many rounds the model
+  // spends on it. Measured on the installed build: "Do the tests pass in
+  // this project?" burned 42,612 tokens and 18 s in an empty directory
+  // before failing. Report the missing configuration immediately instead.
+  const asksForProjectVerification =
+    /^(?:do|did|are|is|can)\b[^?]*\b(?:tests?|test\s+suite|build|suite)\b[^?]*\?/i.test(question) ||
+    /\b(?:run|execute)\s+(?:the\s+)?(?:tests?|test\s+suite|build|typecheck|type[- ]check|lint)\b/i.test(question);
+  if (asksForProjectVerification) {
+    const verifyRoot = project.rootDir ?? startCwd;
+    if (!fs.existsSync(path.join(verifyRoot, "package.json"))) {
+      return problem(
+        `No supported test/build configuration in ${verifyRoot} — there is no package.json, ` +
+          `so no test, build or typecheck command can run. The task was NOT completed; ` +
+          `nothing was executed and no result is being claimed.`,
+      );
+    }
+  }
+
   // A credential-less Ollama daemon is a real provider lane. Only drop to
   // heuristic analysis when neither hosted/BYOK credentials nor a proven
   // local model are available.
   const strictRouting = process.env.OLLAMA_ROUTE_STRICT === "1";
+  const executionTarget = resolveExecutionTarget();
+  const identityOnly = isIdentityQuestion(question);
+  const directAnswerOnly = execMode !== "agent" || isExactAnswerPrompt(question);
+  // The CLI entrypoint's auth gate remains authoritative. After admission,
+  // a fully bound LOCAL plan needs only the existing ExecutionGateway, not
+  // a model/catalog/context window. Strict endpoint and REMOTE modes keep
+  // their current behavior, as do ambiguous and conversational requests.
+  const localDirectOpsPlan =
+    executionTarget === "local" && !strictRouting && !identityOnly && !directAnswerOnly
+      ? planDirectOps(question)
+      : null;
   const providerConfigured = !strictRouting && hasAnyProviderKey();
-  const localLane = providerConfigured ? null : await probeLocalLane();
+  const localLane = localDirectOpsPlan || providerConfigured ? null : await probeLocalLane();
   const resolvedDefault = resolveModelDefault();
   const persistedPrefs = loadModelPrefs(getDefaultPrefsPath());
   // Per-mode model pin: LITT_MODEL_CHAT / LITT_MODEL_CODE / LITT_MODEL_AGENT
@@ -377,17 +448,16 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   const modeModelEnv = modelEnvForMode(execMode);
   const modeModelOverride = process.env[modeModelEnv]?.trim() || null;
   const selectedModel = modeModelOverride || resolvedDefault.selectedModel;
-  const executionTarget = resolveExecutionTarget();
   // A per-mode env pin is an explicit operator choice (same class as
   // resolvedDefault.source === "environment"): the strict router validates
   // it and fails without substitution, so the stored-selection block
   // below only applies when no explicit override is in effect.
-  if (!modeModelOverride) {
+  if (!localDirectOpsPlan && !modeModelOverride) {
     const selectionIssue = modelSelectionResolutionIssue(resolvedDefault, executionTarget);
     if (selectionIssue) return problem(selectionIssue);
   }
 
-  if (!providerConfigured && !localLane?.available) {
+  if (!localDirectOpsPlan && !providerConfigured && !localLane?.available) {
     if (strictRouting) {
       fail(`PC inference unavailable: ${localLane?.reason ?? "No permitted endpoint reachable"}`);
       return 1;
@@ -418,7 +488,19 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       askSession.model = selectedModel;
     }
   }
-  const sess = session ?? createRuntimeSession({ cwd: projectRoot, mode: "act" });
+  // index.ts binds session commands to resolveActiveProject()'s result,
+  // whose non-interactive path falls back to the most recent project.
+  // This command's standalone-workspace policy (above) says the caller's
+  // cwd IS the workspace — a session rooted elsewhere writes files into
+  // an unrelated repo while this function reports the cwd. Rebind a
+  // fresh session when they disagree; a matching session is reused so
+  // cancellation, mission persistence and the event bus stay shared.
+  const sessionCwd =
+    session && typeof session.getCwd === "function" ? session.getCwd() : null;
+  const sess =
+    sessionCwd !== null && path.resolve(sessionCwd) !== path.resolve(projectRoot)
+      ? createRuntimeSession({ cwd: projectRoot, mode: session!.getMode() })
+      : (session ?? createRuntimeSession({ cwd: projectRoot, mode: "act" }));
 
   // The effective mode comes from the session, which carries the --mode
   // flag (index.ts builds it from dispatch). It is never hardcoded here:
@@ -471,7 +553,6 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // call (policy, approval, path safety). Exact-answer prompts need no
   // repository evidence either way (observed: `Reply with exactly...` ->
   // project.check), so they get the zero-tool registry in every lane.
-  const directAnswerOnly = execMode !== "agent" || isExactAnswerPrompt(question);
   const tools = new ToolRegistry(
     directAnswerOnly ? {} : BROWSER_TOOL_ENTRIES,
     { includeDefaults: !directAnswerOnly },
@@ -556,7 +637,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
             content: lookup.text,
             rounds: 0,
             durationMs,
-            usage: { total_tokens: 0 },
+            usage: { total_tokens: 0, available: true },
             provider: "utility-lane",
             model: "utility-lane",
             toolCalls: utilityToolCalls.map(({ toolId, toolCallId, durationMs: d, result }) => ({
@@ -607,7 +688,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         content: greetingReply,
         rounds: 0,
         durationMs: 0,
-        usage: { total_tokens: 0 },
+        usage: { total_tokens: 0, available: true },
         provider: "local",
         model: "local",
         toolCalls: [],
@@ -660,7 +741,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       process.env.MISTRAL_API_KEY
     );
     const localOnly = resolveLocalOnly();
-    const modelRuntime = new ModelRuntime(authState.signedIn && !hasLocalKey);
+    const modelRuntime = localDirectOpsPlan ? null : new ModelRuntime(authState.signedIn && !hasLocalKey);
 
     // Determine whether the local daemon must serve this request.
     // When executionTarget=local (LITT_LOCAL_MODE=1, --local, or default),
@@ -683,19 +764,16 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // /api/tags (already fetched by probeLocalLane) — refresh() would just
     // re-fetch /api/tags and POST /api/show for every unknown model,
     // adding hundreds of ms of pure latency to every local ask.
-    if (policy.kind !== "local-required") {
+    if (modelRuntime && policy.kind !== "local-required") {
       await modelRuntime.refresh();
     }
     abort.signal.throwIfAborted();
 
-    let routed;
-    let routingMode: ResolvedModelDefault["routingMode"];
-    // Context-routing evidence for @@STATS@@: the effective window of the
-    // model that actually serves, and any proven-necessary reroute away
-    // from a model whose num_ctx cannot hold this request.
+    let routed: ReturnType<ModelRuntime["route"]> | undefined;
+    let routingMode: ResolvedModelDefault["routingMode"] | undefined;
     let servedContextWindow: number | null = null;
     let contextReroute: string | null = null;
-    if (policy.kind === "local-required") {
+    if (modelRuntime && policy.kind === "local-required") {
       // LOCAL mode: route through the local daemon.
       const lane = await probeLocalLane();
       // Per-model /api/show facts (effective num_ctx + capabilities),
@@ -755,7 +833,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       }
       routed = modelRuntime.routeLocal(lane, effectiveRequested, modelInfo);
       routingMode = "fixed";
-    } else {
+    } else if (modelRuntime) {
       // REMOTE/BYOK mode: route through the cloud catalog.
       const selectedId = selectedModel && (
         modelRuntime.registry.getById(selectedModel)?.canonicalId ??
@@ -767,17 +845,21 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       routed = modelRuntime.route(routingMode, selectedId, question);
     }
     abort.signal.throwIfAborted();
-    const model = resolveProviderAdapter(routed, {
+    const model = routed === undefined ? undefined : resolveProviderAdapter(routed, {
       tools: tools.list(),
       routingMode: routingMode === "fixed" ? "fixed" : "auto",
       idleStallMs: resolveIdleStallMs(),
     });
-    inFlightModel = model as { cancel?: () => void };
+    inFlightModel = model ? model as { cancel?: () => void } : null;
 
-    output.event("run.started", { provider: model.providerId, model: model.configuredModel });
+    output.event("run.started", { provider: model?.providerId ?? "local", model: model?.configuredModel ?? null });
     if (!output.structured) {
-      console.log(`${c.dim}Default: ${modelDefaultDisplayLabel(resolvedDefault)}${c.reset}`);
-      console.log(`${c.dim}Provider: ${providerLabel(model.providerId)} | Model: ${model.configuredModel}${c.reset}`);
+      if (model) {
+        console.log(`${c.dim}Default: ${modelDefaultDisplayLabel(resolvedDefault)}${c.reset}`);
+        console.log(`${c.dim}Provider: ${providerLabel(model.providerId)} | Model: ${model.configuredModel}${c.reset}`);
+      } else {
+        console.log(`${c.dim}Local deterministic execution — no model call${c.reset}`);
+      }
       console.log(`${c.cyan}▶${c.reset} Asking: ${c.bold}${question}${c.reset}\n`);
     }
 
@@ -803,13 +885,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       ? null
       : captureFilesystemMissionBaseline(projectRoot);
 
-    // Identity questions bypass the model entirely: the runtime already
-    // knows the truthful answer (LiTT + the resolved serving
-    // provider/model), and small local builds cannot be trusted to
-    // self-report it. rounds=0/toolCalls=[] keep the receipt honest.
-    const identityOnly = isIdentityQuestion(question);
     const loopOptions: AgentLoopOptions = {
-      model,
+      get model() {
+        if (!model) throw new Error("Model adapter unavailable for a model-backed request");
+        return model;
+      },
       tools,
       shell,
       gateway,
@@ -908,69 +988,6 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // per step. Prior step prompts+answers are replayed as priorMessages
     // so later steps see real context. Stops at the first step that does
     // not reach "complete" — never builds on unverified state.
-    const runSequentialSteps = async (steps: string[]): Promise<AgentLoopResult> => {
-      const sessionPriors = askSession ? sessionPriorMessages(askSession) : [];
-      const stepPriors: ChatMessage[] = [...sessionPriors];
-      const allToolCalls: AgentLoopResult["toolCalls"] = [];
-      let rounds = 0;
-      let durationMs = 0;
-      let totalTokens = 0;
-      let last: AgentLoopResult | null = null;
-      let completed = 0;
-      // Prior-step context is injected into each step's user prompt —
-      // NOT into the assistant transcript — so the model reads it as
-      // task context rather than its own prior wording to parrot.
-      const stepContext: string[] = [];
-      for (let i = 0; i < steps.length; i++) {
-        const prior = stepContext.length
-          ? `\n\nCompleted earlier steps:\n${stepContext.join("\n")}`
-          : "";
-        const stepResult = await runAgentLoop(`${steps[i]}${prior}`, {
-          ...loopOptions,
-          priorMessages: i === 0 ? (stepPriors.length ? stepPriors : undefined) : stepPriors,
-        });
-        allToolCalls.push(...stepResult.toolCalls);
-        rounds += stepResult.rounds;
-        durationMs += stepResult.durationMs;
-        totalTokens += stepResult.usage?.total_tokens ?? 0;
-        const evidence = stepResult.toolCalls
-          .slice(-4)
-          .map((tc) => `- ${steps[i]}: ${tc.toolId} ${tc.result.success ? "ok" : "failed"} — ${tc.result.message.slice(0, 120)}`)
-          .join("\n");
-        stepContext.push(evidence || `- ${steps[i]}: ${stepResult.content.slice(0, 200)}`);
-        stepPriors.push(
-          { role: "user", content: steps[i] },
-          { role: "assistant", content: stepResult.content },
-        );
-        last = stepResult;
-        if (stepResult.termination !== "complete") break;
-        completed++;
-      }
-      const finalStep = last!;
-      const allDone = completed === steps.length;
-      // The terminal receipt only prints result.content for "error"
-      // terminations — surface partial progress explicitly so a stopped
-      // sequence never looks like a silent single-step failure.
-      if (!allDone && !output.structured) {
-        console.log(
-          `\n${c.yellow}◐${c.reset} ${c.bold}Completed ${completed} of ${steps.length} steps${c.reset} ${c.dim}— stopped at: "${steps[completed]}"${c.reset}`,
-        );
-      }
-      const content = allDone
-        ? finalStep.content
-        : `Completed ${completed} of ${steps.length} step${steps.length === 1 ? "" : "s"}. ` +
-          `Stopped at step ${completed + 1}: "${steps[completed]}" — it did not verify.\n\n${finalStep.content}`;
-      return {
-        ...finalStep,
-        content,
-        toolCalls: allToolCalls,
-        rounds,
-        durationMs,
-        usage: { ...finalStep.usage, total_tokens: totalTokens },
-        termination: allDone ? "complete" : finalStep.termination,
-      };
-    };
-
     // Deterministic direct-ops path: when EVERY clause of the request
     // maps to a fully-parameterized operation (create/read/list file,
     // literal command, git status/diff, text replace, trailing report),
@@ -1048,6 +1065,49 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       for (const op of ops) {
         abort.signal.throwIfAborted();
         if (op.kind === "report") continue;
+        // "then run it": the target is the file this request just wrote.
+        // Verify it exists on disk before executing, pick the first
+        // runtime actually on PATH, and dispatch project.run through the
+        // same gateway — a missing file or missing interpreter is an
+        // honest failure, never a fabricated run.
+        if (op.kind === "run_file") {
+          const target = resolveRunnableFile(projectRoot, op.path);
+          if (!target.ok) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: ${target.reason}`);
+            if (!output.structured) console.log(`\n${c.red}✗${c.reset} ${op.label}: ${target.reason}`);
+            continue;
+          }
+          const runtime = firstAvailableRuntime(op.runtimes);
+          if (!runtime) {
+            allOk = false;
+            const tried = op.runtimes.map((r) => r[0]).join(", ");
+            lines.push(`✗ ${op.label}: no runtime found for ${op.path} (tried ${tried})`);
+            if (!output.structured) console.log(`\n${c.red}✗${c.reset} ${op.label}: no runtime found for ${op.path} (tried ${tried})`);
+            continue;
+          }
+          const r = await execOne(
+            "project.run",
+            { command: runtime[0], args: [...runtime.slice(1), op.path] },
+            `${op.label} (${runtime[0]})`,
+          );
+          // The program's real output is the point of "run it" — surface
+          // it in text mode too, not only inside the structured result.
+          if (!output.structured) {
+            const out = typeof r.data?.stdout === "string" ? r.data.stdout.trim() : "";
+            const errOut = typeof r.data?.stderr === "string" ? r.data.stderr.trim() : "";
+            const cap = (s: string) => (s.length > 4000 ? `${s.slice(0, 4000)}\n… (truncated)` : s);
+            if (out) console.log(cap(out));
+            if (errOut) console.log(`${c.dim}${cap(errOut)}${c.reset}`);
+          }
+          if (!r.success) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: ${r.message}`);
+          } else {
+            lines.push(`✓ ${op.label}: ${r.message}`);
+          }
+          continue;
+        }
         if (op.kind === "file_replace") {
           const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
           if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
@@ -1065,9 +1125,18 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           continue;
         }
         const r = await execOne(op.toolId, op.args, op.label);
+        // A write that reports success must leave a real file behind —
+        // verify before letting a later "run it" trust the path.
+        const wroteMissing =
+          op.toolId === "project.write_file" && r.success
+            ? resolveRunnableFile(projectRoot, String(op.args.path ?? ""))
+            : null;
         if (!r.success) {
           allOk = false;
           lines.push(`✗ ${op.label}: ${r.message}`);
+        } else if (wroteMissing && !wroteMissing.ok) {
+          allOk = false;
+          lines.push(`✗ ${op.label}: written file failed verification — ${wroteMissing.reason}`);
         } else {
           lines.push(`✓ ${op.label}: ${r.message}`);
         }
@@ -1093,12 +1162,138 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         toolCalls,
         rounds: toolCalls.length,
         durationMs: Date.now() - startedAt,
-        usage: { total_tokens: 0 },
+        usage: { total_tokens: 0, available: true },
         termination: allOk ? "complete" : "failed",
       };
     };
 
-    const directOpsPlan = !identityOnly && !directAnswerOnly ? planDirectOps(question) : null;
+    const runSequentialSteps = async (steps: string[]): Promise<AgentLoopResult> => {
+      const sessionPriors = askSession ? sessionPriorMessages(askSession) : [];
+      const stepPriors: ChatMessage[] = [...sessionPriors];
+      const allToolCalls: AgentLoopResult["toolCalls"] = [];
+      let rounds = 0;
+      let durationMs = 0;
+      let totalTokens = 0;
+      let last: AgentLoopResult | null = null;
+      let completed = 0;
+      // Prior-step context is injected into each step's user prompt —
+      // NOT into the assistant transcript — so the model reads it as
+      // task context rather than its own prior wording to parrot.
+      const stepContext: string[] = [];
+      // A pronoun execution step ("then run it") resolves to the file the
+      // earlier steps actually wrote — verified on disk, run through the
+      // same gateway. When nothing runnable was produced the step fails
+      // honestly instead of sending the literal word "it" to the model
+      // (measured: approval-gate denial loop, ~65k tokens, no file run).
+      const runPronounStep = async (step: string): Promise<AgentLoopResult> => {
+        const target = lastWrittenPath(allToolCalls);
+        const runtimes = target ? runtimeCandidatesForPath(target) : null;
+        if (target && runtimes) {
+          return runDirectOps([
+            { kind: "run_file", path: target, runtimes, label: `Running ${target}` },
+          ]);
+        }
+        const content =
+          `Cannot execute "${step.trim()}" — ` +
+          (target
+            ? `no known runtime for ${target}`
+            : "the earlier steps did not create or edit a file");
+        if (!output.structured) console.log(`\n${c.red}✗${c.reset} ${c.dim}${content}${c.reset}`);
+        return {
+          content,
+          toolCalls: [],
+          rounds: 0,
+          durationMs: 0,
+          usage: { total_tokens: 0, available: true },
+          termination: "failed",
+        };
+      };
+      for (let i = 0; i < steps.length; i++) {
+        const prior = stepContext.length
+          ? `\n\nCompleted earlier steps:\n${stepContext.join("\n")}`
+          : "";
+        // A step that is fully specified ("run `node calc.js`") executes
+        // deterministically — measured: litt-coder:16k answered step 2 of
+        // "create calc.js, then run it" with JSON reasoning instead of a
+        // tool call, so the sequence stopped after a correct write. The
+        // gateway applies the same policy either way.
+        const stepOps = planDirectOps(steps[i]);
+        // A pure report clause is answered from what actually ran — the
+        // model once restated a command's output as "4" when it printed 5.
+        const lastExec = [...allToolCalls].reverse().find(
+          (tc) => typeof tc.result.data?.stdout === "string" && String(tc.result.data.stdout).trim(),
+        );
+        const reportOnly = !stepOps && isReportClause(steps[i]) && allToolCalls.length > 0;
+        const stepResult = isPronounRunClause(steps[i])
+          ? await runPronounStep(steps[i])
+          : reportOnly
+          ? {
+              content: lastExec
+                ? `It printed:\n${String(lastExec.result.data.stdout).trim()}`
+                : "The executed steps produced no command output.",
+              toolCalls: [],
+              rounds: 0,
+              durationMs: 0,
+              usage: { total_tokens: 0, available: true },
+              termination: "complete" as const,
+            }
+          : stepOps
+          ? await runDirectOps(stepOps)
+          : await runAgentLoop(`${steps[i]}${prior}`, {
+              ...loopOptions,
+              // The injected prior-step history must not re-trigger the
+              // completion gates (a later "tell me what it printed" step was
+              // classified as a mutation because step 1 said "create …").
+              gatePrompt: steps[i],
+              priorMessages: i === 0 ? (stepPriors.length ? stepPriors : undefined) : stepPriors,
+            });
+        allToolCalls.push(...stepResult.toolCalls);
+        rounds += stepResult.rounds;
+        durationMs += stepResult.durationMs;
+        totalTokens += stepResult.usage?.total_tokens ?? 0;
+        const evidence = stepResult.toolCalls
+          .slice(-4)
+          .map((tc) => `- ${steps[i]}: ${tc.toolId} ${tc.result.success ? "ok" : "failed"} — ${tc.result.message.slice(0, 120)}`)
+          .join("\n");
+        stepContext.push(evidence || `- ${steps[i]}: ${stepResult.content.slice(0, 200)}`);
+        stepPriors.push(
+          { role: "user", content: steps[i] },
+          { role: "assistant", content: stepResult.content },
+        );
+        last = stepResult;
+        if (stepResult.termination !== "complete") break;
+        completed++;
+      }
+      const finalStep = last!;
+      const allDone = completed === steps.length;
+      // The terminal receipt only prints result.content for "error"
+      // terminations — surface partial progress explicitly so a stopped
+      // sequence never looks like a silent single-step failure.
+      if (!allDone && !output.structured) {
+        console.log(
+          `\n${c.yellow}◐${c.reset} ${c.bold}Completed ${completed} of ${steps.length} steps${c.reset} ${c.dim}— stopped at: "${steps[completed]}"${c.reset}`,
+        );
+      }
+      const content = allDone
+        ? finalStep.content
+        : `Completed ${completed} of ${steps.length} step${steps.length === 1 ? "" : "s"}. ` +
+          `Stopped at step ${completed + 1}: "${steps[completed]}" — it did not verify.\n\n${finalStep.content}`;
+      return {
+        ...finalStep,
+        content,
+        toolCalls: allToolCalls,
+        rounds,
+        durationMs,
+        usage: { ...finalStep.usage, total_tokens: totalTokens },
+        termination: allDone ? "complete" : finalStep.termination,
+      };
+    };
+
+    const directOpsPlan = localDirectOpsPlan ??
+      (!identityOnly && !directAnswerOnly ? planDirectOps(question) : null);
+    // Pronoun follow-ups ("then run it") no longer suppress decomposition:
+    // the sequential runner resolves them to the file the earlier steps
+    // wrote instead of letting the model execute a literal "it".
     const sequentialSteps = !identityOnly && !directAnswerOnly && !directOpsPlan
       ? decomposeSequentialRequest(question)
       : null;
@@ -1106,12 +1301,12 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       ? {
           content:
             `I'm LiTT, a coding assistant built by LiTTree Lab Studios. ` +
-            `This request is served by ${providerLabel(model.providerId)} ` +
-            `running the ${model.activeModel ?? model.configuredModel ?? "configured"} model.`,
+            `This request is served by ${model ? providerLabel(model.providerId) : "LiTT"} ` +
+            `running the ${model?.activeModel ?? model?.configuredModel ?? "configured"} model.`,
           toolCalls: [],
           rounds: 0,
           durationMs: Date.now() - askStartedAt,
-          usage: { total_tokens: 0 },
+          usage: { total_tokens: 0, available: true },
           termination: "complete",
         }
       : directOpsPlan
@@ -1142,15 +1337,47 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           captureFilesystemMissionBaseline(projectRoot),
         );
 
+    // Machine-readable run stats for the POCKETOS bridge (latency, tps,
+    // mode, tools). Written only when the caller asks for it.
+    const statsFile = process.env.LITT_ASK_STATS_FILE;
+    if (statsFile) {
+      try {
+        fs.writeFileSync(statsFile, JSON.stringify({
+          termination: result.termination,
+          rounds: result.rounds,
+          toolCalls: result.toolCalls.length,
+          toolIds: result.toolCalls.map((tc) => tc.toolId),
+          durationMs: result.durationMs,
+          ttftMs: firstDeltaAt ? firstDeltaAt - askStartedAt : null,
+          totalTokens: result.usage && result.usage.total_tokens > 0 ? result.usage.total_tokens : null,
+          execMode,
+          provider: model?.providerId ?? "local",
+          model: model ? model.activeModel ?? model.configuredModel ?? selectedModel : null,
+          contextWindow: servedContextWindow,
+          contextReroute,
+          session: askSession?.id ?? null,
+          workspace: project.rootDir,
+          cwd: startCwd,
+          requestedCwd: process.env.LITT_REQUEST_CWD ?? null,
+          gitBranch: project.gitBranch,
+          gitSha: project.gitSha,
+        }));
+      } catch { /* stats are best-effort */ }
+    }
+
     const exitCode = interrupted || result.termination === "cancelled" ? 130 : result.termination === "complete" ? 0 : 1;
     if (output.structured) {
       return output.finish(exitCode, interrupted ? "cancelled" : result.termination, {
         content: result.content,
         rounds: result.rounds,
         durationMs: result.durationMs,
-        usage: result.usage,
-        provider: model.providerId,
-        model: model.activeModel || model.configuredModel,
+        // A provider that reports no counts yields 0 from the adapter —
+        // say "unavailable" rather than presenting that as a real zero.
+        usage: result.usage?.available === true || (result.usage?.total_tokens ?? 0) > 0
+          ? result.usage
+          : { total_tokens: null, available: false },
+        provider: model?.providerId ?? "local",
+        model: model?.activeModel || model?.configuredModel || null,
         toolCalls: result.toolCalls.map(({ toolId, toolCallId, result: tool, durationMs }) => ({
           toolId, toolCallId, durationMs, status: tool.status, success: tool.success, message: tool.message,
           exitCode: typeof tool.data?.exitCode === "number" ? tool.data.exitCode : undefined,
@@ -1171,7 +1398,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
               ? `${c.yellow}■${c.reset} Agent stopped (max rounds)`
               : `${c.red}■${c.reset} Agent stopped (error)`;
     console.log(`\n\n${completionLabel} (${result.rounds} rounds, ${result.toolCalls.length} tool calls, ${result.durationMs}ms)`);
-    if (model.activeModel) {
+    if (model?.activeModel) {
       console.log(`${c.dim}Served by: ${providerLabel(model.providerId)} | Model: ${model.activeModel}${c.reset}`);
     }
     console.log(
@@ -1215,33 +1442,6 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       } catch { /* session save must not fail the ask */ }
     }
 
-    // Machine-readable run stats for the POCKETOS bridge (latency, tps,
-    // mode, tools). Written only when the caller asks for it.
-    const statsFile = process.env.LITT_ASK_STATS_FILE;
-    if (statsFile) {
-      try {
-        fs.writeFileSync(statsFile, JSON.stringify({
-          termination: result.termination,
-          rounds: result.rounds,
-          toolCalls: result.toolCalls.length,
-          toolIds: result.toolCalls.map((tc) => tc.toolId),
-          durationMs: result.durationMs,
-          ttftMs: firstDeltaAt ? firstDeltaAt - askStartedAt : null,
-          totalTokens: result.usage?.total_tokens ?? 0,
-          execMode,
-          provider: model.providerId,
-          model: model.activeModel ?? model.configuredModel ?? selectedModel,
-          contextWindow: servedContextWindow,
-          contextReroute,
-          session: askSession?.id ?? null,
-          workspace: project.rootDir,
-          cwd: startCwd,
-          requestedCwd: process.env.LITT_REQUEST_CWD ?? null,
-          gitBranch: project.gitBranch,
-          gitSha: project.gitSha,
-        }));
-      } catch { /* stats are best-effort */ }
-    }
 
     return exitCode;
   } catch (err) {
@@ -1257,7 +1457,22 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   const deadlineMs = Number(process.env.LITT_ASK_TIMEOUT_MS) > 0
     ? Number(process.env.LITT_ASK_TIMEOUT_MS)
     : 120000;
-  process.on("SIGINT", interrupt);
+  // Cancellation must cover the ways runs actually end: Ctrl+C (SIGINT),
+  // a timeout or terminal kill (SIGTERM), and a dropped ssh session
+  // (SIGHUP). Only SIGINT was handled, so the others terminated the
+  // process before its cleanup ran — leaving the cross-process Ollama
+  // model-load lock on disk, which then made every follow-up run wait or
+  // fail for up to 15 minutes (observed: 92s stall, then
+  // "ollama stream stalled" on a healthy daemon).
+  const CANCEL_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  const onCancelSignal = () => {
+    interrupt();
+    // If an awaited step ignores the abort, do not become unkillable: the
+    // signal handler suppressed the default terminate, so exit shortly
+    // after the interrupt has had a chance to unwind.
+    setTimeout(() => process.exit(130), 5_000).unref();
+  };
+  for (const sig of CANCEL_SIGNALS) process.on(sig, onCancelSignal);
   try {
     return await withAskDeadline(askBody(), deadlineMs, () => {
       abort.abort();
@@ -1268,7 +1483,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     if (interrupted) return cancelled();
     return problem(err instanceof Error ? err.message : String(err));
   } finally {
-    process.off("SIGINT", interrupt);
+    for (const sig of CANCEL_SIGNALS) process.off(sig, onCancelSignal);
     closeApprovalPrompt?.();
   }
 }

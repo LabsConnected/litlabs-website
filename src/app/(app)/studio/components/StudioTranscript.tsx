@@ -12,6 +12,8 @@ import {
   type ExecutionDetailRecord,
 } from "./ExecutionBlock";
 import { useVoiceSession } from "@/app/(app)/studio/context/VoiceSessionContext";
+import { useStudioContextOptional } from "@/app/(app)/studio/context/StudioContext";
+import { resolveChatImageSrc } from "@/lib/assets/display-url";
 import {
   AGENT_META,
   type ChatMessage,
@@ -638,6 +640,9 @@ export default function StudioTranscript({
     [rawMessages],
   );
   const { speakText } = useVoiceSession();
+  // Active project for chat image resolution (optional: the transcript
+  // can render outside the Studio provider in tests/previews).
+  const chatProjectId = useStudioContextOptional()?.projectId ?? null;
   // ptyUsable comes from the canonical runtime truth via props (the parent
   // passes runtime.terminal.usable). The "Run in terminal" button genuinely
   // needs the PTY drawer — this is NOT the conflated executionAvailable.
@@ -977,7 +982,14 @@ export default function StudioTranscript({
                             // No lazy: unsized lazy images inside the scroll
                             // container stay 0×0, never intersect, and never
                             // fetch — chat images must render directly.
-                            <img src={src} alt={alt} className="h-auto max-w-full rounded-lg object-contain" decoding="async" />
+                            // The src is resolved through the same display-URL
+                            // pass the Media grid uses (display-url.ts):
+                            // message content carries the raw stored value
+                            // (site-relative workspace path / dead r2.dev
+                            // base), which cannot load from the Studio
+                            // origin — the same image rendered in Media but
+                            // failed to decode here (staging 2026-12-05).
+                            <img src={typeof src === "string" && src ? resolveChatImageSrc(chatProjectId, src) : src} alt={alt} className="h-auto max-w-full rounded-lg object-contain" decoding="async" />
                           ),
                           pre: ({ children }) => {
                             // Extract raw text from the code element for copying

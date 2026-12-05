@@ -62,6 +62,7 @@ import {
 } from "./sandbox/workspace-executor";
 import { checkExpectedSha256 } from "./workspace/cas";
 import { evaluateWorkspaceRoot } from "./workspace/durability";
+import { probeFileServiceHealth } from "./workspace/file-service-health";
 import {
   startPreviewAccepted,
   stopPreview,
@@ -851,7 +852,10 @@ app.get("/health/ready", async (_req, res) => {
   const internalServiceConfigured = (process.env.TERMINAL_INTERNAL_SERVICE_KEY?.length ?? 0) >= 32;
   const workspaceRoot = process.env.TERMINAL_WORKSPACE_ROOT ?? "";
   const workspaceReady = workspaceRoot.length > 0;
-  const dockerProbe = await probeDockerAvailability();
+  const [dockerProbe, fileService] = await Promise.all([
+    probeDockerAvailability(),
+    probeFileServiceHealth({ workspaceRoot, authConfigured, internalServiceConfigured }),
+  ]);
 
   const checks = {
     authConfigured,
@@ -875,6 +879,7 @@ app.get("/health/ready", async (_req, res) => {
 
   res.status(allReady ? 200 : 503).json({
     service: "terminal-server",
+    fileService,
     terminal: {
       execution: isolation.terminalExecution,
       isolation: isolation.status,
@@ -907,12 +912,16 @@ app.get("/health", async (_req, res) => {
   const internalServiceConfigured = (process.env.TERMINAL_INTERNAL_SERVICE_KEY?.length ?? 0) >= 32;
   const workspaceRoot = process.env.TERMINAL_WORKSPACE_ROOT ?? "";
   const workspaceReady = workspaceRoot.length > 0;
-  const dockerProbe = await probeDockerAvailability();
+  const [dockerProbe, fileService] = await Promise.all([
+    probeDockerAvailability(),
+    probeFileServiceHealth({ workspaceRoot, authConfigured, internalServiceConfigured }),
+  ]);
   const allReady = authConfigured && internalServiceConfigured && workspaceReady;
   const isolation = await getTerminalIsolationVerdict();
 
   res.status(allReady ? 200 : 503).json({
     service: "terminal-server",
+    fileService,
     terminal: {
       execution: isolation.terminalExecution,
       isolation: isolation.status,

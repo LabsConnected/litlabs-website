@@ -215,6 +215,10 @@ function DeploymentStatusSection({ projectId }: { projectId: string | null }) {
         updatedAt: projectState.updatedAt,
         workspaceError: projectState.workspaceError,
         runtimeError: projectState.runtimeError,
+        // Same preview-URL truth /projects reads (Batch A, 2026-12-05):
+        // without it this inspector called a working static preview
+        // "Saved / not started" while the preview rendered beside it.
+        previewUrl: projectState.previewUrl,
       })
     : null;
   const previewTone = !preview
@@ -231,7 +235,7 @@ function DeploymentStatusSection({ projectId }: { projectId: string | null }) {
       {preview ? (
         <InspectorRow label="Preview" value={preview.label} tone={previewTone} />
       ) : null}
-      {projectState?.previewUrl && projectState.runtimeStatus === "ready" ? (
+      {projectState?.previewUrl && preview?.label === "Preview ready" ? (
         <div className="flex items-start justify-between gap-3 border-b py-2 last:border-0" style={{ borderColor: "var(--studio-border)" }}>
           <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>Preview URL</span>
           <a

@@ -590,16 +590,13 @@ function CommandStudioContent() {
   const [canvasDesignMode, setCanvasDesignMode] = useState<CanvasDesignMode>(
     () => toolParamToCanvasDesignMode(searchParams.get("tool")) ?? "build",
   );
-  // The dockable live Preview panel (Larry's Phase 2 decision: Preview
-  // is BOTH a stage AND a right-side panel). Mounted lazily on first
-  // open, then kept mounted (hidden) so its iframe/session survives
-  // toggling — same stay-alive rule as the stage surfaces.
-  const [previewDockOpen, setPreviewDockOpen] = useState(false);
-  const [previewDockMounted, setPreviewDockMounted] = useState(false);
-  const handleTogglePreviewDock = useCallback(() => {
-    setPreviewDockMounted(true);
-    setPreviewDockOpen((v) => !v);
-  }, []);
+  // Remediation Batch A (2026-12-05): the dockable live Preview
+  // panel's state and toggle handler that used to live here were
+  // dead code — the board-only Studio retired the dock, nothing
+  // calls the handler, and its second StudioPreviewPanel instance
+  // (previewDockPanel, removed below) was never rendered. The ONE
+  // shared preview element (previewContent) is the only preview
+  // instance; see CommandStudio.preview-singleton.test.tsx.
   // Board-only Studio (rebuild 2026-11-14, BOARD-BLUEPRINT.md): the
   // board is not a mode anymore — it is what Studio opens on, every
   // time. The per-user board toggle and the stage layout are retired:
@@ -3620,6 +3617,7 @@ function CommandStudioContent() {
         active={conversation.busy}
       />
       <CommandComposer
+        key={activeProjectId ?? "studio-unbound-composer"}
         value={composerValue}
         onChange={setComposerValue}
         onSend={handleComposerSend}
@@ -3938,28 +3936,6 @@ function CommandStudioContent() {
     />
   );
 
-  // The dockable live Preview panel (Phase 2): the SAME
-  // StudioPreviewPanel component + props as the Preview stage — no
-  // second preview implementation — rendering the same active
-  // project's files. Mounted only after first open (latch), then kept
-  // mounted hidden by the shell slot so its session survives toggles.
-  const previewDockPanel = previewDockMounted ? (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden" data-testid="studio-preview-dock-panel">
-      <StudioPreviewPanel
-        projectId={capabilities.projectId}
-        projectName={capabilities.projectName}
-        repositoryName={capabilities.repositoryName}
-        branch={capabilities.activeBranch}
-        sourceKind={capabilities.sourceKind}
-        sourceStatus={capabilities.sourceStatus}
-        versionControl={capabilities.versionControl}
-        workspaceStatus={capabilities.workspaceStatus ?? null}
-        lastRunFailureNote={lastRunFailureNote}
-        onSelectionChange={setPreviewSelection}
-      />
-    </div>
-  ) : null;
-
   // The Inspector's data bag — ONE definition feeding both the shell
   // ContextInspector's default content and the board Inspector panel
   // (B3), so the two homes can never drift apart.
@@ -4164,6 +4140,8 @@ function CommandStudioContent() {
             canvasContent={renderCanvasDesignStage()}
             planCapabilities={capabilities}
             planModelLabel={modelLabel}
+            onOpenPlanStage={() => openStageSurface("plan")}
+            onOpenCanvasStage={() => openStageSurface("design")}
             onPreviewRefreshRequest={handlePreviewRefreshRequest}
             onSummonPanel={(panelId) => {
               if (panelId === "terminal") openStageSurface("terminal");
@@ -4836,6 +4814,16 @@ function CommandStudioContent() {
                       }}
                       planCapabilities={capabilities}
                       planModelLabel={modelLabel}
+                      onOpenPlanStage={() => {
+                        setDestination("studio");
+                        setStudioMode("work");
+                        // Any explicit stage selection exits the Builder surface.
+                        setWorkSurface("conversation");
+                      }}
+                      onOpenCanvasStage={() => {
+                        setDestination("studio");
+                        setStudioMode("files");
+                      }}
                       onPreviewRefreshRequest={handlePreviewRefreshRequest}
                       onSummonPanel={(panelId) => {
                         if (panelId === "terminal") handleOpenTerminal();
