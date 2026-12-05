@@ -48,6 +48,7 @@ import { checkTextContrast, textContrastFailureMessage, textContrastRepairPrompt
 import { checkHeaderNav, checkRenderedLayout, headerNavFailureMessage, renderedLayoutFailureMessage, renderedLayoutRepairPrompt } from "./rendered-layout";
 import { checkSiteQuality, siteQualityFailureMessage } from "./site-quality";
 import { checkDesignContract, designContractFailureMessage } from "./design-contract";
+import { checkImageTopics, imageTopicFailureMessage } from "./image-topic-check";
 import { checkSiteCompleteness, siteCompletenessNote } from "./site-completeness";
 import { designSpecPromptForRun, loadProjectDesignSpec } from "./design-spec-flow";
 import { studioLog } from "@/lib/studio/logger";
@@ -6097,6 +6098,37 @@ async function runAgentLoopV2Inner(
       }
     }
   }
+
+  // FR-007 (2026-12-05) — the image topic judge, beside the other
+  // read-back judges: the final written page's image descriptors
+  // (slot keywords + img alts) are judged against the topic pack the
+  // project's design spec recorded, so a wrong-topic photo that
+  // bypassed plan validation still settles the run honestly failed.
+  if (!cancelled && !failedHonestly) {
+    const specForTopics = await loadProjectDesignSpec(cfg.qualityLoop?.projectId, cfg.qualityLoop?.userId);
+    const topicPack = specForTopics?.businessCategory
+      ? (await import("./topic-packs")).getPack(specForTopics.businessCategory) ?? null
+      : null;
+    if (topicPack) {
+      const topicCheck = await checkImageTopics({
+        candidatePaths: successfulMutationPaths(toolCallLog),
+        readFile: (path) => transport.readFile(path),
+        pack: topicPack,
+      });
+      if (topicCheck.applies) {
+        localProgress.emit({
+          type: "build_result",
+          check: "Image topics",
+          passed: topicCheck.violations.length === 0,
+          ...(topicCheck.violations.length > 0 ? { errorCount: topicCheck.violations.length } : {}),
+        });
+        if (topicCheck.violations.length > 0) {
+          failedHonestly = imageTopicFailureMessage(topicCheck.violations);
+          finalText = failedHonestly;
+        }
+      }
+    }
+  }
   if (!cancelled && !failedHonestly) {
     const completenessCheck = await checkSiteCompleteness({
       candidatePaths: successfulMutationPaths(toolCallLog),
@@ -9890,6 +9922,37 @@ async function resumeAgentLoopV2Inner(
       }
     }
   }
+
+  // FR-007 (2026-12-05) — the image topic judge, beside the other
+  // read-back judges: the final written page's image descriptors
+  // (slot keywords + img alts) are judged against the topic pack the
+  // project's design spec recorded, so a wrong-topic photo that
+  // bypassed plan validation still settles the run honestly failed.
+  if (!cancelled && !failedHonestly) {
+    const specForTopics = await loadProjectDesignSpec(cfg.qualityLoop?.projectId, cfg.qualityLoop?.userId);
+    const topicPack = specForTopics?.businessCategory
+      ? (await import("./topic-packs")).getPack(specForTopics.businessCategory) ?? null
+      : null;
+    if (topicPack) {
+      const topicCheck = await checkImageTopics({
+        candidatePaths: successfulMutationPaths(toolCallLog),
+        readFile: (path) => transport.readFile(path),
+        pack: topicPack,
+      });
+      if (topicCheck.applies) {
+        localProgress.emit({
+          type: "build_result",
+          check: "Image topics",
+          passed: topicCheck.violations.length === 0,
+          ...(topicCheck.violations.length > 0 ? { errorCount: topicCheck.violations.length } : {}),
+        });
+        if (topicCheck.violations.length > 0) {
+          failedHonestly = imageTopicFailureMessage(topicCheck.violations);
+          finalText = failedHonestly;
+        }
+      }
+    }
+  }
   if (!cancelled && !failedHonestly) {
     const completenessCheck = await checkSiteCompleteness({
       candidatePaths: successfulMutationPaths(toolCallLog),
@@ -10386,3 +10449,4 @@ export function createAutonomousRepairCallback(
     }
   };
 }
+
