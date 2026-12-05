@@ -71,6 +71,7 @@ import {
 import { toolLabel } from "../lib/tool-labels.js";
 import * as readline from "node:readline/promises";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import {
   createSession,
   listSessions,
@@ -393,6 +394,26 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // CODE get a zero-tool registry — tool restriction is enforced by the
   // registry itself at runtime, not by prompt wording alone.
   const execMode = resolveAskExecMode(question, parsed.execMode ?? execModeFromEnv());
+
+  // ─── Bounded project detection before verification ──────────────────
+  // A request to run tests/build/typecheck in a directory with no
+  // package.json can never succeed, no matter how many rounds the model
+  // spends on it. Measured on the installed build: "Do the tests pass in
+  // this project?" burned 42,612 tokens and 18 s in an empty directory
+  // before failing. Report the missing configuration immediately instead.
+  const asksForProjectVerification =
+    /^(?:do|did|are|is|can)\b[^?]*\b(?:tests?|test\s+suite|build|suite)\b[^?]*\?/i.test(question) ||
+    /\b(?:run|execute)\s+(?:the\s+)?(?:tests?|test\s+suite|build|typecheck|type[- ]check|lint)\b/i.test(question);
+  if (asksForProjectVerification) {
+    const verifyRoot = project.rootDir ?? startCwd;
+    if (!fs.existsSync(path.join(verifyRoot, "package.json"))) {
+      return problem(
+        `No supported test/build configuration in ${verifyRoot} — there is no package.json, ` +
+          `so no test, build or typecheck command can run. The task was NOT completed; ` +
+          `nothing was executed and no result is being claimed.`,
+      );
+    }
+  }
 
   // A credential-less Ollama daemon is a real provider lane. Only drop to
   // heuristic analysis when neither hosted/BYOK credentials nor a proven

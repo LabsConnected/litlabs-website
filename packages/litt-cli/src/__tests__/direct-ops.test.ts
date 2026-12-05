@@ -127,3 +127,15 @@ describe("parseCommandArgv", () => {
     expect(parseCommandArgv("   ")).toBeNull();
   });
 });
+
+describe("pronoun follow-ups stay on the model path", () => {
+  it("does not plan a project.run of the literal command \"it\"", () => {
+    // Measured: this prompt planned `project.run` with command "it",
+    // created no file, and reported a bogus exit -1.
+    expect(planDirectOps("Create calc.js that adds 2 + 3 and prints the result, then run it.")).toBeNull();
+  });
+  it("still plans an explicitly delimited command", () => {
+    const ops = planDirectOps("Run `node --version` and report the output.");
+    expect(ops?.[0]).toMatchObject({ kind: "tool", toolId: "project.run", args: { command: "node" } });
+  });
+});

@@ -208,6 +208,10 @@ function planRunCommand(clause: string): DirectOp | null {
   // to the model path rather than inventing argv for "a command ...".
   if (/^(?:a|an|the|some|this|that)\s+(?:command|cmd|script|program|thing|tool)\b/i.test(raw)) return null;
   if (raw.includes(" that ")) return null;
+  // "then run it" refers to the work done in the previous step, not a
+  // program named "it". Measured: "Create calc.js … then run it" planned
+  // a project.run of the literal command "it" and created no file.
+  if (/^(?:it|this|that|them|it\s+again|the\s+(?:file|script|program|command))\b/i.test(raw)) return null;
 
   // An explicitly delimited command (`node --version`, "pnpm test") is
   // unambiguous: use the delimited text verbatim, treating the remainder
