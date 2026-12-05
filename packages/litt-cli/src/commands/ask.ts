@@ -17,6 +17,7 @@
 import {
   runAgentLoop,
   decomposeSequentialRequest,
+  detectExecRequest,
   ToolRegistry,
   buildDateContext,
   type AgentLoopResult,
@@ -205,6 +206,10 @@ export function resolveAskExecMode(
   // (zero tool calls) and the run exited 0 claiming completion while no
   // file existed. The payload is not a code-generation signal.
   if (planDirectOps(question) !== null) return "agent";
+  // An explicit execution request is execution too ("run node --version",
+  // "execute `pnpm test`"). The zero-tool lanes cannot run anything, and a
+  // run that answered from memory still reported termination "complete".
+  if (detectExecRequest(question)) return "agent";
   if (isCodeGenPrompt(question)) return "code";
   if (isExactAnswerPrompt(question) || isConversationalPrompt(question)) return "chat";
   return "agent";

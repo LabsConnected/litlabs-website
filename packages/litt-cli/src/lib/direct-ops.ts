@@ -79,6 +79,15 @@ export function parseCommandArgv(input: string): string[] | null {
 /** Shell metacharacters that project.run cannot express — reject. */
 const SHELL_META_RE = /&&|\|\||[;|><`$(){}]|\$\(|`/;
 
+/**
+ * Words that appear only in prose instructions, never as a literal argv
+ * word. "node --version in the project and report the exact version"
+ * executed `node` with the instruction as arguments and exited 0, which
+ * read as success; any prose token rejects the plan instead.
+ */
+const PROSE_ARG_RE =
+  /^(?:and|then|so|please|to|for|from|with|that|which|tell|report|show|give|me|it|its|the|a|an|of|on|at|by|is|are|was|were|will|should|must|could|would|let|now|just|also|again|back|confirm|verify|explain|describe|summari[sz]e|outputs?|results?)$/i;
+
 function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
   const m = clause.match(
     new RegExp(
@@ -183,9 +192,26 @@ function planRunCommand(clause: string): DirectOp | null {
   // to the model path rather than inventing argv for "a command ...".
   if (/^(?:a|an|the|some|this|that)\s+(?:command|cmd|script|program|thing|tool)\b/i.test(raw)) return null;
   if (raw.includes(" that ")) return null;
-  if (SHELL_META_RE.test(raw)) return null;
-  const argv = parseCommandArgv(raw);
+
+  // An explicitly delimited command (`node --version`, "pnpm test") is
+  // unambiguous: use the delimited text verbatim, treating the remainder
+  // as the report request. This is what makes "Run `node --version` and
+  // report the output." deterministic instead of model-guessed.
+  let commandText = raw;
+  const delimited = raw.match(/^`([^`]+)`/)
+    ?? raw.match(/^"([^"]+)"/)
+    ?? raw.match(/^'([^']+)'/);
+  if (delimited?.[1] !== undefined) {
+    commandText = delimited[1];
+    const rest = raw.slice(delimited[0].length).trim();
+    // Only a report tail may follow a delimited command.
+    if (rest && !/^(?:and\b|then\b|,|\.|;|-)/i.test(rest)) return null;
+  }
+
+  if (SHELL_META_RE.test(commandText)) return null;
+  const argv = parseCommandArgv(commandText);
   if (!argv || argv.length === 0) return null;
+  if (argv.slice(1).some((tok) => PROSE_ARG_RE.test(tok))) return null;
   const command = argv[0];
   // Bare interpreter/shell invocations stay on the model path — the
   // gateway's risk policy decides, but we never construct them here.

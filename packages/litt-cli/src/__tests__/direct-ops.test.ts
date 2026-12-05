@@ -71,6 +71,17 @@ describe("planDirectOps", () => {
     expect(planDirectOps("run echo hi && rm -rf /")).toBeNull();
     expect(planDirectOps("run cat a.txt | grep foo")).toBeNull();
     expect(planDirectOps("run bash script.sh")).toBeNull();
+  });
+
+  it("executes an explicitly delimited command and refuses prose-derived argv", () => {
+    // W2e/W2c live regressions: a delimited command is literal; an
+    // undelimited sentence must never become argv.
+    expect(planDirectOps("Run `node --version` and report the output.")).toEqual([
+      { kind: "tool", toolId: "project.run", args: { command: "node", args: ["--version"] }, label: "Running node" },
+    ]);
+    expect(planDirectOps("Run node --version in the project and report the exact version string.")).toBeNull();
+    expect(planDirectOps("Execute the existing script runme.js with node and report exactly what it prints.")).toBeNull();
+    expect(planDirectOps("run cat hello.txt")).toMatchObject([{ toolId: "project.run" }]);
     expect(planDirectOps("run powershell -c Get-ChildItem")).toBeNull();
   });
 

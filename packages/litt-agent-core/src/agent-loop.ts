@@ -1354,10 +1354,39 @@ const EXEC_ADVISORY_RES: readonly RegExp[] = [
   /\b(?:recommend(?:s|ed|ing|ation)?|suggest(?:s|ed|ing|ion)?|advise[sd]?|whether\s+to|should\s+(?:i|we|you|they|he|she|it|one)|best\s+(?:way|practice|approach|method)|pros\s+and\s+cons|explain\s+how|tell\s+me\s+how)\b/i,
 ];
 
+/**
+ * Executables whose name alone makes "run <x>" an execution request.
+ * Deliberately a closed list: a bare "run the parser" is prose, a bare
+ * "run node" is a process.
+ */
+const EXEC_PROGRAM_RE =
+  /^(?:node|nodejs|npm|npx|pnpm|yarn|bun|deno|tsx|ts-node|python3?|pip3?|poetry|uv|go|cargo|rustc|java|javac|mvn|gradle|dotnet|ruby|gem|php|composer|perl|make|cmake|ninja|docker|podman|kubectl|helm|terraform|git|rg|grep|egrep|fgrep|find|fd|ls|dir|cat|type|head|tail|wc|sort|uniq|sed|awk|jq|curl|wget|ping|ssh|scp|tar|zip|unzip|7z|tsc|eslint|prettier|vitest|jest|pytest|mocha|playwright|cypress|bash|sh|zsh|pwsh|powershell|cmd|where|which|tasklist|ipconfig|adb)$/i;
+
+/**
+ * "run node --version", "execute `pnpm test`", "run \"git status\"" — a
+ * directly-named program is an execution request even without the word
+ * "command". Observed live: "Run `node --version` and report the
+ * output." matched neither this nor EXEC_REQUEST_RE, so the run returned
+ * COMPLETE with an invented version ("v14.23.0" on a v22 runtime).
+ */
+const EXEC_DIRECT_RE =
+  /\b(?:run|execute|exec)\s+(?:the\s+)?(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\w.@/-]+))/gi;
+
 /** Did the prompt ask for a command/test/build to actually execute? */
 export function detectExecRequest(prompt: string): boolean {
-  return hasUnnegatedMatch(prompt, EXEC_REQUEST_RE)
-    && !EXEC_ADVISORY_RES.some((re) => re.test(prompt));
+  if (EXEC_ADVISORY_RES.some((re) => re.test(prompt))) return false;
+  if (hasUnnegatedMatch(prompt, EXEC_REQUEST_RE)) return true;
+  for (const m of prompt.matchAll(EXEC_DIRECT_RE)) {
+    const idx = m.index ?? 0;
+    // Same clause-scoped negation rule as hasUnnegatedMatch.
+    const clause = prompt.slice(0, idx).split(CLAUSE_DELIMITER_RE).pop() ?? "";
+    const words = clause.trim().split(/\s+/).filter(Boolean).slice(-3).join(" ");
+    if (NEGATION_RE.test(words)) continue;
+    const inner = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? "").trim();
+    const program = inner.split(/\s+/)[0] ?? "";
+    if (EXEC_PROGRAM_RE.test(program)) return true;
+  }
+  return false;
 }
 
 /**
@@ -1379,6 +1408,26 @@ function hasExecEvidence(toolCalls: AgentToolCallRecord[]): boolean {
     const data = tc.result.data as Record<string, unknown> | undefined;
     return typeof data?.exitCode === "number";
   });
+}
+
+/**
+ * Statements that assert an OBSERVED execution result — an exit code, a
+ * stdout/stderr payload, a runtime version, "tests pass". Matching one of
+ * these without execution evidence means the answer is describing a run
+ * that never happened.
+ */
+const EXEC_CLAIM_RES: readonly RegExp[] = [
+  /\bexit(?:ed)?\s*(?:code|status)?\s*[:=]?\s*\d+\b/i,
+  /\b(?:stdout|stderr)\b\s*[:=]/i,
+  /\bnode\s+v\d+(?:\.\d+){1,2}\b/i,
+  /\b(?:tests?|suite|build|typecheck|type-check|lint|tsc|eslint|vitest|jest|pytest)\b[^.\n]{0,40}\b(?:pass(?:ed|es|ing)?|green|succeed(?:ed|s)?|clean)\b/i,
+  /\b(?:ran|executed|running)\s+(?:the\s+|a\s+|an\s+)?(?:command|script|tests?|build|suite)\b/i,
+  /\boutputs?\s*(?:[:=]|\bwas\b|\bwere\b)/i,
+];
+
+/** Does the final answer claim an execution result it must have observed? */
+export function claimsExecutionResult(content: string): boolean {
+  return EXEC_CLAIM_RES.some((re) => re.test(content));
 }
 
 // ─── Sequential request decomposition ──────────────────────────────
@@ -2045,6 +2094,16 @@ export async function runAgentLoop(
   // rounds we inject a one-time instruction to answer from the evidence
   // already collected; the round budget and truthful max_rounds summary
   // still bound the run — nothing is auto-completed.
+  const VERIFICATION_TARGET_RE =
+    /\b(?:tests?|suite|build|typecheck|type[- ]check|lint|tsc|eslint|vitest|jest|pytest)\b/i;
+  const VERIFICATION_OUTCOME_RE =
+    /\b(?:pass(?:es|ed|ing)?|fail(?:s|ed|ing)?|green|clean|succeed(?:s|ed)?|broken|works?|working)\b/i;
+  /** Interrogative/imperative framing — "do the tests pass", "check the
+   *  build" — as opposed to "fix the failing test", which asks for a fix,
+   *  not for a run. */
+  const VERIFICATION_ASK_RE =
+    /\b(?:do|does|did|is|are|were|was|has|have|whether|check|verify|confirm)\b/i;
+
   const STALE_EVIDENCE_NUDGE_AT = 3;
   /** Hard stop on sustained stagnation — see the block after the
    *  accounting below. The nudge is a hint a weak model can ignore while
@@ -2091,6 +2150,13 @@ export async function runAgentLoop(
   const creationRequested = !options.directAnswer && detectCreationRequest(prompt);
   const mutationRequested = !options.directAnswer && detectMutationRequest(prompt);
   const execRequested = !options.directAnswer && detectExecRequest(prompt);
+  // "do the tests pass?" / "is the build green?" ask ABOUT an observable
+  // result — answering requires running it, so a claim in the answer needs
+  // the same exit-code evidence as an imperative request.
+  const verificationRequested = !options.directAnswer
+    && VERIFICATION_ASK_RE.test(prompt)
+    && VERIFICATION_TARGET_RE.test(prompt)
+    && VERIFICATION_OUTCOME_RE.test(prompt);
   let mutationSucceeded = false;
   let mutationFailed = false;
 
@@ -2692,6 +2758,72 @@ export async function runAgentLoop(
             `Actually run it now via project.run (command + args array), project.test, ` +
             `project.build, or project.check, then report the real exit code and output. ` +
             `If it cannot be run, state plainly that execution failed.`,
+        });
+        continue;
+      }
+
+      // ─── Verification-question gate ────────────────────────────────
+      // "Do the tests pass?" asks for an observable fact. Without an exit
+      // code there is no fact to report, and an honest "I didn't run
+      // them" is still not an answer — the run must not call that
+      // complete. (Imperative requests are handled by the gate above.)
+      // A configured verification gate proves the result itself (it runs
+      // the real check), so these answer-level gates defer to it.
+      if (!options.verificationGate && verificationRequested && !hasExecEvidence(toolCalls)) {
+        if (round >= maxRounds - 1) {
+          return {
+            content:
+              `The requested verification result could not be established — no execution ` +
+              `tool produced evidence (no exit code was observed). The task was NOT ` +
+              `completed and no success is being claimed.\n\n${cleanContent}`,
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "failed",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+        messages.push({ role: "assistant", content: modelContent });
+        messages.push({
+          role: "user",
+          content:
+            `You were asked to verify a result (tests/build/typecheck), but nothing was ` +
+            `executed. Run it now with project.test, project.build or project.check and ` +
+            `report the real exit code and output. Do not state an outcome you did not observe.`,
+        });
+        continue;
+      }
+
+      // ─── Fabricated execution claim ─────────────────────────────────
+      // The gates above key on the REQUEST; this keys on the ANSWER. A
+      // model that states a version, exit code, stdout, or "tests pass"
+      // it never observed is claiming evidence it does not have — true
+      // even when the prompt merely implied one ("which node am I on?").
+      if (!options.verificationGate && !hasExecEvidence(toolCalls) && claimsExecutionResult(cleanContent)) {
+        if (round >= maxRounds - 1) {
+          return {
+            content:
+              `The answer reported an execution result that no tool produced — no ` +
+              `execution evidence exists (no exit code was observed). The task was ` +
+              `NOT completed and no success is being claimed.\n\n${cleanContent}`,
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "failed",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+        messages.push({ role: "assistant", content: modelContent });
+        messages.push({
+          role: "user",
+          content:
+            `Your answer reported a concrete execution result, but no execution tool ` +
+            `ran anything — there is no exit code or captured output behind that claim. ` +
+            `Actually run it now via project.run (command + args array), project.test, ` +
+            `project.build or project.check, then report only what the tool returned. ` +
+            `If you cannot run it, say so plainly and do not state a result.`,
         });
         continue;
       }

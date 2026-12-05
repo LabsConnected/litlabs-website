@@ -91,6 +91,23 @@ describe("detectExecRequest", () => {
     assert.equal(detectExecRequest("then run a terminal command to check"), true);
   });
 
+  it("fires when the program is named directly, not just 'a command'", () => {
+    // Live regression: "Run `node --version` and report the output."
+    // matched nothing, so the loop returned complete with a made-up
+    // version string.
+    assert.equal(detectExecRequest("Run `node --version` and report the output."), true);
+    assert.equal(detectExecRequest("run node --version"), true);
+    assert.equal(detectExecRequest("execute `pnpm test`"), true);
+    assert.equal(detectExecRequest("run \"git status\" and show me the result"), true);
+    assert.equal(detectExecRequest("Run python3 script.py and tell me what it printed."), true);
+  });
+
+  it("does not fire on negated or merely-mentioned direct programs", () => {
+    assert.equal(detectExecRequest("do not run node --version"), false);
+    assert.equal(detectExecRequest("never execute git status here"), false);
+    assert.equal(detectExecRequest("How do I run node --version?"), false);
+  });
+
   it("does not fire on advisory or interrogative framings", () => {
     assert.equal(detectExecRequest("How do I run the tests?"), false);
     assert.equal(detectExecRequest("what command runs the test suite"), false);
@@ -161,6 +178,98 @@ describe("runAgentLoop — execution completion gate", () => {
     });
     assert.equal(result.termination, "complete");
     assert.match(result.content, /exit|fail/i);
+  });
+
+  it("rejects an invented runtime version with no execution evidence", async () => {
+    // The exact live failure: one round, zero tool calls, "v14.23.0" on a
+    // v22 runtime, termination complete.
+    const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
+    const model = mockModelMultiRound([
+      '`node --version` outputs: v14.23.0',
+      'You are right to check — I have not run it. Running it now.',
+    ]);
+    const result = await runAgentLoop("Run `node --version` and report the output.", {
+      model, tools: registry, shell: null as unknown as any,
+      cwd: mkdtempSync(join(tmpdir(), "litt-exec-claim-")), maxRounds: 2,
+    });
+    assert.equal(result.termination, "failed");
+    assert.equal(result.toolCalls.length, 0, "no tool ran, so no success may be claimed");
+    assert.match(result.content, /no tool produced|NOT completed/i);
+  });
+
+  it("rejects claimed test success when the suite never ran", async () => {
+    const registry = makeRegistry([makeTool("project.test", RUN_OK)]);
+    const model = mockModelMultiRound([
+      "All 151 tests passed and the build is green.",
+      "I did not actually run them.",
+    ]);
+    const result = await runAgentLoop("Do the tests pass in this repo?", {
+      model, tools: registry, shell: null as unknown as any,
+      cwd: mkdtempSync(join(tmpdir(), "litt-exec-claim-")), maxRounds: 2,
+    });
+    assert.equal(result.termination, "failed");
+    assert.equal(result.toolCalls.length, 0);
+    assert.match(result.content, /could not be established|NOT completed/i);
+  });
+
+  it("accepts a claim once the command actually ran", async () => {
+    const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
+    const model = mockModelMultiRound([
+      '```tool_call\n{ "tool": "project.run", "inputs": { "command": "node", "args": ["--version"] } }\n```',
+      "node --version printed `hi` and exited 0.",
+    ]);
+    const result = await runAgentLoop("Run `node --version` and report the output.", {
+      model, tools: registry, shell: null as unknown as any,
+      cwd: mkdtempSync(join(tmpdir(), "litt-exec-claim-")), maxRounds: 4,
+    });
+    assert.equal(result.termination, "complete");
+    assert.equal(result.toolCalls.filter((tc) => tc.toolId === "project.run").length, 1);
+  });
+
+  it("reports partial completion honestly when the write landed but the run never did", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "litt-exec-partial-"));
+    writeFileSync(join(cwd, "notes.txt"), "ok");
+    const registry = makeRegistry([makeTool("project.write_file", WRITE_OK)]);
+    const model = mockModelMultiRound([
+      '```tool_call\n{ "tool": "project.write_file", "inputs": { "path": "notes.txt", "content": "ok" } }\n```',
+      "Created notes.txt and ran the script — exit 0.",
+    ]);
+    const result = await runAgentLoop("Create notes.txt containing ok, then run `node check.js` and report the exit code.", {
+      model, tools: registry, shell: null as unknown as any, cwd, maxRounds: 3,
+    });
+    // Either gate may be the one that stops it (execution evidence, or the
+    // deterministic file-evidence path with no shell configured); both are
+    // truthful failures rather than a fabricated success.
+    assert.match(result.termination, /failed|verification_failed/);
+    assert.equal(
+      result.toolCalls.filter((tc) => tc.toolId === "project.run").length,
+      0,
+      "the run never happened, so no run evidence may exist",
+    );
+    assert.match(result.content, /NOT completed|no tool produced|could not obtain/i);
+  });
+
+  it("cancellation terminates instead of leaving the run RUNNING", async () => {
+    const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
+    const controller = new AbortController();
+    controller.abort();
+    const result = await runAgentLoop("Run `node --version`.", {
+      model: mockModelMultiRound(["v14.23.0"]), tools: registry,
+      shell: null as unknown as any, cwd: process.cwd(), maxRounds: 3,
+      abortSignal: controller.signal,
+    });
+    assert.equal(result.termination, "cancelled");
+  });
+
+  it("timeout terminates with an error, never a success", async () => {
+    const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
+    const result = await runAgentLoop("Run `node --version`. ", {
+      model: mockModelMultiRound(["v14.23.0"]), tools: registry,
+      shell: null as unknown as any, cwd: process.cwd(), maxRounds: 3,
+      totalTimeoutMs: 1,
+    });
+    assert.equal(result.termination, "error");
+    assert.match(result.content, /timed out/i);
   });
 
   it("advisory prompts complete without any execution", async () => {

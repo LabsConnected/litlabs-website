@@ -132,6 +132,17 @@ describe("ask execution-mode classification", () => {
     ).toBe("agent");
     expect(resolveAskExecMode("write notes.md with 'pnpm install the cli'")).toBe("agent");
   });
+
+  it("routes explicit execution to the agent lane", () => {
+    // Live failure: this request was classified CHAT (zero tools), the model
+    // answered with a fabricated version, and the run reported complete.
+    expect(resolveAskExecMode("Run `node --version` and report the output.")).toBe("agent");
+    expect(resolveAskExecMode("Run node --version in the project and report the exact version string.")).toBe("agent");
+    expect(resolveAskExecMode("Execute `pnpm test` in this repo")).toBe("agent");
+    // Advisory phrasing never triggers the execution route (covered in
+    // @litt/agent-core's detectExecRequest tests).
+    expect(resolveAskExecMode("Hello, how are you?")).toBe("chat");
+  });
 });
 
 describe("parseAskArgs", () => {
