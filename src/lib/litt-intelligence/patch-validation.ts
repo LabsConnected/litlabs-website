@@ -342,6 +342,7 @@ export async function buildFilesWriteRecoveryMessage(
       `Do not repeat the rejected write. Either use apply_patch with search text copied exactly from ` +
       `CURRENT FILE CONTENT below, or use files.write with the complete corrected contents ` +
       `(declare "allowOverwrite": true only if replacing the whole page is the intent). ` +
+      `For large files, patch one small section at a time rather than rewriting the entire file. ` +
       `Use a SHORT search string (5-15 words or one tag) that appears exactly once — long search strings ` +
       `are easy to mistype.\n\n` +
       `CURRENT FILE CONTENT (${path}):\n${bounded}`

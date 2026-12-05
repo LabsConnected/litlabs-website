@@ -4534,6 +4534,7 @@ async function runAgentLoopV2Inner(
           model: requestedModel,
           temperature: 0.15,
           maxTokens: 4096,
+          fileGenerationBudget: cfg.buildCapabilityGuard != null,
           toolChoice: (cfg.buildCapabilityGuard && !hasLandedBuildWrite(toolCallLog) && !shellMutationVerified) ||
             (cfg.requireToolCallOnFirstStep && !emittedToolCalls) ? "required" : "auto",
           evalMetadata: cfg.evalMetadata,
@@ -8610,6 +8611,7 @@ async function resumeAgentLoopV2Inner(
           model: requestedModel,
           temperature: 0.15,
           maxTokens: 4096,
+          fileGenerationBudget: cfg.buildCapabilityGuard != null,
           toolChoice: (cfg.buildCapabilityGuard && !hasLandedBuildWrite(toolCallLog) && !shellMutationVerified) ||
             (cfg.requireToolCallOnFirstStep && !emittedToolCalls) ? "required" : "auto",
           evalMetadata: cfg.evalMetadata,

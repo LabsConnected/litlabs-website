@@ -775,6 +775,7 @@ interface AttemptRequest {
   toolIdMap: Map<string, string>;
   temperature?: number;
   maxTokens?: number;
+  maxOutputTokensCeiling?: number;
   toolChoice?: "auto" | "required" | "none";
 }
 
@@ -814,6 +815,12 @@ function routeModelSkipReason(
     return "request_exceeds_model_context_window";
   }
   return null;
+}
+
+const OUTPUT_LIMIT_FINISH_REASONS = new Set(["LENGTH", "MAX_TOKENS", "MAX_OUTPUT_TOKENS"]);
+
+function hitOutputLimit(finishReason: unknown): boolean {
+  return typeof finishReason === "string" && OUTPUT_LIMIT_FINISH_REASONS.has(finishReason.toUpperCase());
 }
 
 function toGeminiResponse(
@@ -917,7 +924,7 @@ function escalateGeminiBody(
   req: AttemptRequest,
 ): Record<string, unknown> | null {
   const current = geminiGenerationConfig(req).maxOutputTokens;
-  const escalated = Math.min(current * 2, GEMINI_MAX_OUTPUT_TOKENS_CAP);
+  const escalated = Math.min(current * 2, req.maxOutputTokensCeiling ?? GEMINI_MAX_OUTPUT_TOKENS_CAP);
   if (escalated <= current) return null;
   return {
     ...body,
@@ -1071,7 +1078,7 @@ async function attemptGemini(
       }
     }
   }
-  if (!parsed.text.trim() && parsed.toolCalls.length === 0) {
+  if (hitOutputLimit(result.candidates?.[0]?.finishReason)) {
     // MAX_TOKENS with zero visible parts: the model's thinking spent the
     // output budget before any reply token was emitted. The thinking
     // partition in geminiGenerationConfig bounds this, but a step whose
@@ -1083,15 +1090,20 @@ async function attemptGemini(
     // the MALFORMED_FUNCTION_CALL retry above is the precedent, and the
     // escalation goes entirely to visible output because the thinking
     // cap is recomputed, not scaled. A still-empty escalated reply maps
-    // to bad_response and fails over exactly as before.
-    if (result.candidates?.[0]?.finishReason === "MAX_TOKENS") {
-      const retryBody = escalateGeminiBody(body, req);
-      if (retryBody) {
-        result = await sendOnce(retryBody);
-        if (result.candidates?.length) {
-          parsed = toGeminiResponse(result, model, req.toolIdMap);
-        }
+    // to a non-retryable protocol failure for this model attempt.
+    const retryBody = escalateGeminiBody(body, req);
+    if (retryBody) {
+      result = await sendOnce(retryBody);
+      if (result.candidates?.length) {
+        parsed = toGeminiResponse(result, model, req.toolIdMap);
       }
+    }
+    if (!result.candidates?.length || hitOutputLimit(result.candidates[0]?.finishReason)) {
+      throw new ProviderAttemptError("gemini", model, {
+        class: "tool_call_parse_failed",
+        scope: "model",
+        message: "Gemini completion hit its output limit after bounded recovery; no tool calls dispatched",
+      });
     }
   }
   // Candidates present but empty (no text, no function calls) — same
@@ -1418,11 +1430,27 @@ function parseOpenAiCompatibleResponse(
   const message = choice.message as Record<string, unknown> | undefined;
   const rawContent = message?.content;
   const text: string = typeof rawContent === "string" ? rawContent : "";
+  const finishReason: string = (choice.finish_reason as string) ?? "stop";
+  // A JSON object may already be syntactically valid when reasoning or
+  // generation is cut off. Never dispatch any calls from that response.
+  if (tools.length > 0 && hitOutputLimit(finishReason)) {
+    throw new ProviderAttemptError(route.provider, model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Structured completion hit its output limit; no tool calls dispatched",
+    });
+  }
+  if (message?.tool_calls != null && !Array.isArray(message.tool_calls)) {
+    throw new ProviderAttemptError(route.provider, model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Malformed tool calls envelope; no tool calls dispatched",
+    });
+  }
   const rawToolCalls = (message?.tool_calls as Array<{
     id?: string;
     function?: { name?: string; arguments?: string };
   }>) ?? [];
-  const finishReason: string = (choice.finish_reason as string) ?? "stop";
 
   const responseShape: ProviderResponseShape = {
     contentType: Array.isArray(rawContent) ? "array" : typeof rawContent,
@@ -1450,6 +1478,13 @@ function parseOpenAiCompatibleResponse(
     }),
   };
 
+  if (responseShape.toolCalls.some((call) => !call.name || !call.argumentsJsonValid)) {
+    throw new ProviderAttemptError(route.provider, model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Malformed or incomplete tool call arguments; no tool calls dispatched",
+    });
+  }
   const toolCalls: ToolCallRequest[] = rawToolCalls.map((raw) => {
     const rawName = typeof raw?.function?.name === "string" ? raw.function.name : "";
     const rawArguments = typeof raw?.function?.arguments === "string" ? raw.function.arguments : "";
@@ -2135,6 +2170,8 @@ export async function callLLMWithTools(
     model?: string;
     temperature?: number;
     maxTokens?: number;
+    /** File-generation steps may use a larger output budget on qualified routes. */
+    fileGenerationBudget?: boolean;
     toolChoice?: "auto" | "required" | "none";
     evalMetadata?: LLMCallMetadata;
     /** Absolute timestamp after which this call must not run (agent runtime budget). */
@@ -2250,7 +2287,9 @@ export async function callLLMWithTools(
   const retriedInPlace429 = new Set<string>();
   const toolIdMap = buildToolIdReverseMap(tools);
   const req: AttemptRequest = {
-    systemPrompt,
+    systemPrompt: options?.fileGenerationBudget
+      ? systemPrompt + "\n\nFor large generated files, write a coherent base file, then expand it through small exact patches against the current file. Do not emit a giant one-shot rewrite or repeat a rejected write. Read back and verify the finished files."
+      : systemPrompt,
     messages,
     tools,
     toolIdMap,
@@ -2275,8 +2314,11 @@ export async function callLLMWithTools(
   const declaredMaxTokens = options?.maxTokens ?? 4_096;
   const estimatedRequestTokens =
     Math.ceil(
-      (systemPrompt.length +
-        messages.reduce((n, m) => n + (m.content?.length ?? 0), 0) +
+      (req.systemPrompt.length +
+        messages.reduce((n, m) => n + (m.content?.length ?? 0) +
+          (options?.fileGenerationBudget
+            ? Math.max(JSON.stringify(m.tool_calls ?? []).length, JSON.stringify(m.parts ?? []).length)
+            : 0), 0) +
         JSON.stringify(toOpenRouterTools(tools)).length) /
         4,
     ) + declaredMaxTokens;
@@ -2450,12 +2492,28 @@ export async function callLLMWithTools(
       const wasDeadlineConstrained =
         options?.deadlineMs !== undefined && attemptTimeoutMs < route.timeoutMs;
 
+      // Keep the original request and fallback eligibility immutable. Only the
+      // selected attempt's output allowance changes, not messages, tools,
+      // credentials, entitlement, or route choice.
+      const fileOutputRoute = route.adapter === "gemini" ||
+        (route.provider === "openrouter" && model === "nvidia/nemotron-3.5-lightning:free");
+      const routeHeadroom = route.requestTokenCeiling === undefined
+        ? Infinity : route.requestTokenCeiling - estimatedInputTokens;
+      const contextHeadroom = route.contextWindows?.[model] === undefined ? Infinity
+        : route.contextWindows[model]! - Math.ceil(estimatedInputTokens * CONTEXT_ESTIMATE_SAFETY_FACTOR);
+      const outputCeiling = Math.min(routeHeadroom, contextHeadroom,
+        route.adapter === "gemini" ? GEMINI_MAX_OUTPUT_TOKENS_CAP : 8_192);
+      const attemptReq = options?.fileGenerationBudget && fileOutputRoute
+        ? { ...req, maxTokens: Math.min(8_192, outputCeiling), maxOutputTokensCeiling: outputCeiling }
+        : req;
+
       ctx.timeoutMs = attemptTimeoutMs;
       const t0 = Date.now();
       logRoute("attempt_start", {
         provider: route.provider,
         model,
         costClass: route.costClass,
+        maxOutputTokens: attemptReq.maxTokens,
         timeoutMs: attemptTimeoutMs,
         remainingBudgetMs: options?.deadlineMs
           ? Math.max(0, options.deadlineMs - t0)
@@ -2465,17 +2523,31 @@ export async function callLLMWithTools(
       try {
         const result =
           route.adapter === "gemini"
-            ? await attemptGemini(model, req, ctx)
+            ? await attemptGemini(model, attemptReq, ctx)
             : route.adapter === "ollama"
-              ? await attemptOllama(model, req, ctx)
+              ? await attemptOllama(model, attemptReq, ctx)
               : await attemptOpenAiCompatible(
                   route,
                   model,
-                  req,
+                  attemptReq,
                   ctx,
                   compatEndpointFor(route, ctx.secrets),
                 );
 
+        // Some compatible providers report "tool_calls" even when the output
+        // cap leaves a valid JSON object without the body of a write. Keep the
+        // existing workspace-aware validation for ordinary misses; classify
+        // cap-saturated empty writes here so the same model is not retried.
+        if (options?.fileGenerationBudget && attemptReq.maxTokens !== undefined &&
+          (result.usage?.completionTokens ?? 0) >= attemptReq.maxTokens &&
+          result.toolCalls.some((call) => call.toolId === "files.write" &&
+            (typeof call.inputs.content !== "string" || call.inputs.content.trim().length === 0))) {
+          throw new ProviderAttemptError(route.provider, model, {
+            class: "tool_call_parse_failed",
+            scope: "model",
+            message: "Output budget exhausted without file contents; no tool calls dispatched",
+          });
+        }
         const normalized = stripInTextToolCallMarkup(result);
 
         // A completion whose text was ONLY in-text tool-call markup is a
