@@ -3376,6 +3376,141 @@ describe("POST /api/studio/conversations/[conversationId]/messages — sources c
   });
 });
 
+// ── FR-040: plain-question stalls in "find out" wording (2026-12-05) ──
+//
+// The staging failure: "What is the capital of France?" drew "I'll
+// find out for you. May I proceed?" — a stall shape the prose detector
+// did not cover, so it settled as a completed answer; the follow-up
+// "Yes, go ahead" then had no detected stall to resume from and the
+// question was never answered. These tests pin the repaired chain:
+// the find-out stall is executed as the announced search on turn 1,
+// and an affirmation after such a stall executes the announced search
+// against the ORIGINAL question.
+describe("POST /api/studio/conversations/[conversationId]/messages — FR-040 find-out stall", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: "proj-123",
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: false,
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: "proj-123",
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+    vi.mocked(detectAndExecuteTool).mockResolvedValue({ executed: false } as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+  });
+
+  it("turn 1: a find-out stall is executed as the announced search, not settled as an answer", async () => {
+    vi.mocked(buildPrompt).mockReturnValueOnce({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: false, mode: "think" } } },
+    } as any);
+    vi.mocked(streamText).mockImplementation(async (_p: unknown, onChunk: any) => {
+      onChunk("I'll find out for you. May I proceed?");
+      return { provider: "groq", model: "m", latencyMs: 5, failover: [], finishReason: "stop" } as any;
+    });
+    const { executeAnnouncedWebSearch } = await import("@/lib/litt-intelligence/tool-executor");
+    vi.mocked(executeAnnouncedWebSearch).mockResolvedValue({
+      executed: true,
+      toolId: "web_search",
+      text: "The capital of France is Paris.",
+      metadata: { provider: "brave" },
+      raw: { success: true },
+    } as any);
+
+    const res = await POST(makeRequest({ message: "What is the capital of France?" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    expect(doneEvents[0].assistantMessage.content).toBe("The capital of France is Paris.");
+    // No approval/permission event of any kind for an ordinary question.
+    expect(events.some((e) => e.type === "pending_approval" || e.type === "approval_required")).toBe(false);
+    expect(vi.mocked(executeAnnouncedWebSearch)).toHaveBeenCalledWith(
+      "user_123",
+      "What is the capital of France?",
+      expect.anything(),
+    );
+  });
+
+  it("turn 2: 'Yes, go ahead' after a find-out stall resumes the ORIGINAL question", async () => {
+    // This file stubs resolveAffirmationToolTarget to null for its
+    // lifecycle tests (pre-Defect-A semantics); restore the REAL
+    // resolver here — the recovery chain is the behaviour under test.
+    const { resolveAffirmationToolTarget } = await import("@/lib/litt-intelligence/turn-resolver");
+    const actualResolver = await vi.importActual<typeof import("@/lib/litt-intelligence/turn-resolver")>(
+      "@/lib/litt-intelligence/turn-resolver",
+    );
+    vi.mocked(resolveAffirmationToolTarget).mockImplementation(actualResolver.resolveAffirmationToolTarget);
+    vi.mocked(listMessages).mockResolvedValue([
+      { id: "m1", role: "user", content: "What is the capital of France?", status: "completed" },
+      { id: "m2", role: "assistant", content: "I'll find out for you. May I proceed?", status: "completed" },
+      { id: "msg-user", role: "user", content: "Yes, go ahead", status: "completed" },
+    ] as any);
+    const { executeAnnouncedWebSearch } = await import("@/lib/litt-intelligence/tool-executor");
+    vi.mocked(executeAnnouncedWebSearch).mockResolvedValue({
+      executed: true,
+      toolId: "web_search",
+      text: "The capital of France is Paris.",
+      metadata: { provider: "brave" },
+      raw: { success: true },
+    } as any);
+
+    const res = await POST(makeRequest({ message: "Yes, go ahead" }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.content).toBe("The capital of France is Paris.");
+    expect(doneEvents[0].turnKind).toBe("tool_answer");
+    // The search ran against the recovered original question — never
+    // against the bare affirmation — and the LLM lanes never ran.
+    expect(vi.mocked(executeAnnouncedWebSearch)).toHaveBeenCalledWith(
+      "user_123",
+      "What is the capital of France?",
+      expect.anything(),
+    );
+    expect(vi.mocked(streamText)).not.toHaveBeenCalled();
+    expect(events.some((e) => e.type === "pending_approval" || e.type === "approval_required")).toBe(false);
+  });
+});
+
 // ── Photo-only sends (2026-12-04 live defect) ──
 //
 // The studio composer legally sends a photo with NO text: the client

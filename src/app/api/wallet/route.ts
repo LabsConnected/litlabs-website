@@ -8,7 +8,7 @@ import { isOwnerClerkId, isBillingExempt, getActiveSimulation, OWNER_SPEND_CEILI
 
 const EMPTY_WALLET = {
   balance: 0,
-  balances: { monthly: 0, purchased: 0, beta_promotional: 0 },
+  balances: { monthly: 0, purchased: 0, beta_promotional: 0, starter: 0 },
   last_claim_date: null,
 } as const;
 
@@ -42,11 +42,15 @@ async function getHandler(req: NextRequest) {
     return NextResponse.json({
       balance: simulatedZeroBalance ? 0 : wallet.total,
       balances: simulatedZeroBalance
-        ? { monthly: 0, purchased: 0, beta_promotional: 0 }
+        ? { monthly: 0, purchased: 0, beta_promotional: 0, starter: 0 }
         : {
             monthly: wallet.monthly,
             purchased: wallet.purchased,
             beta_promotional: wallet.betaPromotional,
+            // One-time Starter remainder inside the monthly bucket
+            // (ACC-01 F6) — carried here so every display surface,
+            // Settings included, renders from this one feed (FR-054).
+            starter: wallet.starter ?? 0,
           },
       last_claim_date: wallet.lastDailyClaim,
       configured: true,
