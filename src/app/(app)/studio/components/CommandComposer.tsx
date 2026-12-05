@@ -339,6 +339,7 @@ export default function CommandComposer({
     clearAll();
     try {
       const result = await onSend(textToSend, attachments.length ? attachments : undefined);
+      if (result?.detached) return;
       if (!result?.accepted) {
         // Controller rejected — restore text and snapshots
         onChange(textToSend);
