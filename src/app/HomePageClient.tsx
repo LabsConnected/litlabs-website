@@ -261,17 +261,17 @@ function CaseStudySection() {
         <div className="grid gap-8 lg:grid-cols-[.9fr_1.1fr]">
           <div>
             <MpPill>
-              <Building2 size={13} /> Real customer build
+              <Building2 size={13} /> Example build
             </MpPill>
             <h2 className="mt-4 text-[clamp(2rem,5vw,3.5rem)] font-black leading-none">
               Grand Haven Roofing
               <br />
-              <span className="text-[var(--hm-green)]">— a real site, live today.</span>
+              <span className="text-[var(--hm-green)]">— an example build, live today.</span>
             </h2>
             <p className="mt-4 leading-relaxed text-zinc-400">
-              No concept, no simulation — a working roofing company in Grand Haven, Michigan. LiTT built the
-              site: services up front, one clear free-estimate call to action, and a headline that says it
-              plainly — “Your Roof, Our Priority.”
+              Example build: a roofing site LiTT designed, wrote and published from one brief — services
+              up front, one clear free-estimate call to action, and a headline that says it plainly — “Your
+              Roof, Our Priority.” Open it, it’s live.
             </p>
             <a
               href="https://www.litlabs.net/sites/e15fb697-03a1-43c5-a4d4-71f163ef2d79/"
@@ -284,7 +284,7 @@ function CaseStudySection() {
           </div>
           <div className="space-y-3">
             {[
-              ["01", "The brief", "A local roofing company needed a website that turns visitors into estimate requests."],
+              ["01", "The brief", "One brief: a roofing website that turns visitors into estimate requests."],
               ["02", "The direction", "Trust first: services up front, plain language, and one clear call to action — get a free estimate."],
               ["03", "The build", "Pages, copy, and launch checks shaped together in LiTT — then published, not screenshotted."],
               ["04", "The result", "Live today at its own address. Open it — what you see is exactly what LiTT shipped."],
@@ -484,7 +484,9 @@ function FinalCtaSection() {
             Start Building — it’s free
           </Link>
           <Link
-            href="/showcase/artist-launch-site"
+            href="https://www.litlabs.net/sites/e15fb697-03a1-43c5-a4d4-71f163ef2d79/"
+            target="_blank"
+            rel="noreferrer"
             className="hm-btn-ghost rounded-full border border-white/25 px-7 py-3.5 font-bold"
           >
             Explore examples
@@ -521,7 +523,7 @@ function LandingPage() {
 const CAPABILITIES = [
   {
     title: "Build digital products",
-    copy: "Turn a plain-language brief into working sites, apps, dashboards, automations, and internal tools—with organized code and a live preview.",
+    copy: "Websites today — live and proven, built from a plain-language brief with organized code and a live preview. Apps, dashboards, automations and internal tools in beta.",
     eyebrow: "Design + engineering",
     icon: Braces,
     accent: "green",

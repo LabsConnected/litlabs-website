@@ -6,6 +6,7 @@ import { ArrowRight, ChevronRight, Menu, X } from "lucide-react";
 import { track, type FunnelEvent } from "@/lib/analytics";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { BrandLogo } from "@/components/branding/BrandLogo";
+import { NavAuth, UsageBadge } from "@/components/ClerkAuth";
 
 type MarketingNavItem = {
   label: string;
@@ -35,6 +36,19 @@ export default function MarketingHeader() {
   // until Clerk reports it loaded, renders a neutral placeholder
   // instead of asserting a signed-out state it does not know yet
   // (the same pattern AppShell's IdentityDock uses).
+  //
+  // Signed-in identity (FR-061, staging acceptance 2026-12-05): the
+  // Batch A fix stopped the header from asserting a signed-out state,
+  // but its signed-in branch still rendered ONLY the "Open Studio"
+  // CTA — no avatar, no name, no balance — so a signed-in user on a
+  // public page saw nothing that identified them, while the in-app
+  // header showed avatar/name/balance for the same session. The
+  // signed-in branch now renders the SAME controls the in-app header
+  // uses — NavAuth (avatar + name + account menu) and UsageBadge
+  // (LiTTBits balance) from ClerkAuth.tsx — alongside the existing
+  // Open Studio CTA. Both marketing and (app) layouts already mount
+  // the Profile/Wallet providers those controls read. Signed-out and
+  // loading rendering are unchanged.
   const signedIn = isLoaded && isSignedIn;
 
   useEffect(() => {
@@ -82,9 +96,13 @@ export default function MarketingHeader() {
               Start free
             </span>
           ) : signedIn ? (
-            <Link href="/studio" className="litt-primary-button !min-h-10 !px-4 !py-2 text-sm" onClick={() => track("hero_cta_click", { source: "header" })}>
-              Open Studio <ArrowRight size={14} />
-            </Link>
+            <>
+              <UsageBadge accentColor="#B6FF4A" />
+              <NavAuth linkColor="#B6FF4A" />
+              <Link href="/studio" className="litt-primary-button !min-h-10 !px-4 !py-2 text-sm" onClick={() => track("hero_cta_click", { source: "header" })}>
+                Open Studio <ArrowRight size={14} />
+              </Link>
+            </>
           ) : (
             <>
               <Link href="/sign-in" className="hidden px-3 py-2 text-sm font-bold text-white/55 transition hover:text-white sm:block">
