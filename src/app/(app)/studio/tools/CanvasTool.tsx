@@ -8,6 +8,7 @@ import {
   formatBits,
   getPlanCreditAllowance,
 } from "@/config/plan-entitlements";
+import { PLANS, formatPrice } from "@/config/plans";
 import {
   useCanvasPersistence,
   type CanvasFile,
@@ -87,13 +88,15 @@ const QUALITY_LEVELS = [
 
 const PERSIST_MSG_KEY = "litlabs:canvas:messages";
 
-/** Real LiTTree pricing — injected into AI prompt so generated pricing pages use real data. */
+/** Real LiTTree pricing — injected into AI prompt so generated pricing pages use real data.
+ * Prices, credits and project limits are derived from src/config/plans.ts +
+ * plan-entitlements.ts (the single pricing source) — never hardcode them here. */
 const LITTREE_PRICING_CONTEXT = `
 LiTTree REAL pricing (use these exact values, not placeholders):
-- Starter: FREE, ${formatBits(getPlanCreditAllowance("starter"))} AI credits (one-time), 1 active project, LiTT agent, code/image generation, public previews, community support
-- Creator Lite: $9.99/mo, LiTTBits allocation TBD, 3 active projects, private projects, project downloads, image generation
-- Creator: $19.99/mo, ${formatBits(getPlanCreditAllowance("creator_beta"))} AI credits/mo, 5 active projects, research/writing/marketing skills, private projects, GitHub connection, voice mode, preview deployments
-- Pro Builder: $39.99/mo, ${formatBits(getPlanCreditAllowance("pro_builder_beta"))} AI credits/mo, 25 active projects, coding & analytics skills, terminal runtime, advanced coding models, diff review, Vercel deployment, Supabase integration, priority generation
+- Starter: FREE, ${formatBits(getPlanCreditAllowance("starter"))} AI credits (one-time), ${PLANS.starter.activeProjectLimit} active project, LiTT agent, code/image generation, public previews, community support
+- Creator Lite: ${formatPrice(PLANS.creator_lite.default_price)}/mo, ${formatBits(getPlanCreditAllowance("creator_lite"))} AI credits/mo, ${PLANS.creator_lite.activeProjectLimit} active projects, private projects, project downloads, image generation
+- Creator: ${formatPrice(PLANS.creator_beta.default_price)}/mo, ${formatBits(getPlanCreditAllowance("creator_beta"))} AI credits/mo, ${PLANS.creator_beta.activeProjectLimit} active projects, research/writing/marketing skills, private projects, GitHub connection, voice mode, preview deployments
+- Pro Builder: ${formatPrice(PLANS.pro_builder_beta.default_price)}/mo, ${formatBits(getPlanCreditAllowance("pro_builder_beta"))} AI credits/mo, ${PLANS.pro_builder_beta.activeProjectLimit} active projects, coding & analytics skills, terminal runtime, advanced coding models, diff review, Vercel deployment, Supabase integration, priority generation
 
 Design system: dark theme, purple primary (#9B4DFF), green accent (#4DFF62), cyan (#65F4FF), bg #08060F, surface #0D0916.
 Use Tailwind CSS classes. Use Inter font. Cards should have rounded-2xl borders with subtle purple glow.
