@@ -1203,6 +1203,34 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           captureFilesystemMissionBaseline(projectRoot),
         );
 
+    // Machine-readable run stats for the POCKETOS bridge (latency, tps,
+    // mode, tools). Written only when the caller asks for it.
+    const statsFile = process.env.LITT_ASK_STATS_FILE;
+    if (statsFile) {
+      try {
+        fs.writeFileSync(statsFile, JSON.stringify({
+          termination: result.termination,
+          rounds: result.rounds,
+          toolCalls: result.toolCalls.length,
+          toolIds: result.toolCalls.map((tc) => tc.toolId),
+          durationMs: result.durationMs,
+          ttftMs: firstDeltaAt ? firstDeltaAt - askStartedAt : null,
+          totalTokens: result.usage && result.usage.total_tokens > 0 ? result.usage.total_tokens : null,
+          execMode,
+          provider: model.providerId,
+          model: model.activeModel ?? model.configuredModel ?? selectedModel,
+          contextWindow: servedContextWindow,
+          contextReroute,
+          session: askSession?.id ?? null,
+          workspace: project.rootDir,
+          cwd: startCwd,
+          requestedCwd: process.env.LITT_REQUEST_CWD ?? null,
+          gitBranch: project.gitBranch,
+          gitSha: project.gitSha,
+        }));
+      } catch { /* stats are best-effort */ }
+    }
+
     const exitCode = interrupted || result.termination === "cancelled" ? 130 : result.termination === "complete" ? 0 : 1;
     if (output.structured) {
       return output.finish(exitCode, interrupted ? "cancelled" : result.termination, {
@@ -1280,33 +1308,6 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       } catch { /* session save must not fail the ask */ }
     }
 
-    // Machine-readable run stats for the POCKETOS bridge (latency, tps,
-    // mode, tools). Written only when the caller asks for it.
-    const statsFile = process.env.LITT_ASK_STATS_FILE;
-    if (statsFile) {
-      try {
-        fs.writeFileSync(statsFile, JSON.stringify({
-          termination: result.termination,
-          rounds: result.rounds,
-          toolCalls: result.toolCalls.length,
-          toolIds: result.toolCalls.map((tc) => tc.toolId),
-          durationMs: result.durationMs,
-          ttftMs: firstDeltaAt ? firstDeltaAt - askStartedAt : null,
-          totalTokens: result.usage && result.usage.total_tokens > 0 ? result.usage.total_tokens : null,
-          execMode,
-          provider: model.providerId,
-          model: model.activeModel ?? model.configuredModel ?? selectedModel,
-          contextWindow: servedContextWindow,
-          contextReroute,
-          session: askSession?.id ?? null,
-          workspace: project.rootDir,
-          cwd: startCwd,
-          requestedCwd: process.env.LITT_REQUEST_CWD ?? null,
-          gitBranch: project.gitBranch,
-          gitSha: project.gitSha,
-        }));
-      } catch { /* stats are best-effort */ }
-    }
 
     return exitCode;
   } catch (err) {
