@@ -231,7 +231,6 @@ export default function DiscoverPage() {
           activeTab={activeTab}
           isSignedIn={isSignedIn}
           onSelectTab={(tab) => feedRef.current?.switchTab(tab)}
-          onQuickAction={handleQuickAction}
         />
       }
       header={
@@ -245,10 +244,16 @@ export default function DiscoverPage() {
           <Composer onPosted={handlePosted} focusRequest={focusRequest} />
         </div>
 
+        {/* The sidebar above is the ONE feed-tab nav instance in the
+            signed-in shell (Remediation Batch A, 2026-12-05) — the
+            Feed's own tab bar is suppressed here so For You /
+            Following / Trending never render twice. The signed-out
+            layout has no sidebar, so its Feed keeps the bar. */}
         <Feed
           ref={feedRef}
           initialTab="for-you"
           onTabChange={setActiveTab}
+          showTabBar={false}
         />
       </div>
     </LiTTAppShell>
