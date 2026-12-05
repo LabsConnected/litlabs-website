@@ -989,7 +989,7 @@ export default function StudioTranscript({
                             // base), which cannot load from the Studio
                             // origin — the same image rendered in Media but
                             // failed to decode here (staging 2026-12-05).
-                            <img src={src ? resolveChatImageSrc(chatProjectId, src) : src} alt={alt} className="h-auto max-w-full rounded-lg object-contain" decoding="async" />
+                            <img src={typeof src === "string" && src ? resolveChatImageSrc(chatProjectId, src) : src} alt={alt} className="h-auto max-w-full rounded-lg object-contain" decoding="async" />
                           ),
                           pre: ({ children }) => {
                             // Extract raw text from the code element for copying
