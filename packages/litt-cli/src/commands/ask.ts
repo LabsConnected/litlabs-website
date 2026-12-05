@@ -1181,9 +1181,17 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     };
 
     const directOpsPlan = !identityOnly && !directAnswerOnly ? planDirectOps(question) : null;
-    const sequentialSteps = !identityOnly && !directAnswerOnly && !directOpsPlan
+    // A pronoun step ("then run it") is not a task of its own: splitting it
+    // out makes the model run the literal command "it", which the approval
+    // gate denies after ~10 calls and ~65k tokens (measured). Keep the
+    // whole request as one step so the file just created is the target.
+    const decomposed = !identityOnly && !directAnswerOnly && !directOpsPlan
       ? decomposeSequentialRequest(question)
       : null;
+    const hasPronounStep = decomposed?.some((s) =>
+      /^(?:then\s+|and\s+)?(?:run|execute|test)\s+(?:it|this|that)\b/i.test(s.trim()),
+    );
+    const sequentialSteps = hasPronounStep ? null : decomposed;
     const result: AgentLoopResult = identityOnly
       ? {
           content:
