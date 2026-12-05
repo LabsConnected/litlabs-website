@@ -92,4 +92,31 @@ describe("askCommand workspace resolution", () => {
       fs.rmSync(workspace, { recursive: true, force: true });
     }
   });
+
+  it("rebinds an injected session rooted elsewhere so writes land in the resolved workspace", async () => {
+    // index.ts resolves session commands through resolveActiveProject(),
+    // which falls back to the most recent project when cwd has no
+    // package.json. askCommand's standalone-workspace policy says the
+    // caller's cwd IS the workspace — reusing that session wrote files
+    // into the unrelated recent project (observed on Android Termux:
+    // calc.js landed in ~/litt-canonical while the task ran in ~/litt-qual).
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "litt-ask-ws-"));
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "litt-ask-elsewhere-"));
+    fs.writeFileSync(path.join(workspace, "package.json"), JSON.stringify({ name: "workspace-resolution-test" }));
+    const targetName = `probe-${Date.now()}.txt`;
+    const previous = process.env.LITT_CWD;
+    process.env.LITT_CWD = workspace;
+    try {
+      const session = createRuntimeSession({ cwd: elsewhere, mode: "act" });
+      const code = await askCommand(["--yes", `create ${targetName} containing hello`], session);
+      expect(code).toBe(0);
+      expect(fs.existsSync(path.join(workspace, targetName))).toBe(true);
+      expect(fs.existsSync(path.join(elsewhere, targetName))).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.LITT_CWD;
+      else process.env.LITT_CWD = previous;
+      fs.rmSync(workspace, { recursive: true, force: true });
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
 });

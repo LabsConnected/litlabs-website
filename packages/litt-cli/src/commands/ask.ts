@@ -478,7 +478,19 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       askSession.model = selectedModel;
     }
   }
-  const sess = session ?? createRuntimeSession({ cwd: projectRoot, mode: "act" });
+  // index.ts binds session commands to resolveActiveProject()'s result,
+  // whose non-interactive path falls back to the most recent project.
+  // This command's standalone-workspace policy (above) says the caller's
+  // cwd IS the workspace — a session rooted elsewhere writes files into
+  // an unrelated repo while this function reports the cwd. Rebind a
+  // fresh session when they disagree; a matching session is reused so
+  // cancellation, mission persistence and the event bus stay shared.
+  const sessionCwd =
+    session && typeof session.getCwd === "function" ? session.getCwd() : null;
+  const sess =
+    sessionCwd !== null && path.resolve(sessionCwd) !== path.resolve(projectRoot)
+      ? createRuntimeSession({ cwd: projectRoot, mode: session!.getMode() })
+      : (session ?? createRuntimeSession({ cwd: projectRoot, mode: "act" }));
 
   // The effective mode comes from the session, which carries the --mode
   // flag (index.ts builds it from dispatch). It is never hardcoded here:
