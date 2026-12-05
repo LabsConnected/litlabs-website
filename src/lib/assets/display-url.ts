@@ -113,6 +113,34 @@ export function workspaceRawFileUrl(
  *     route for the owning project;
  *   - anything else is returned unchanged (never fabricated).
  */
+/**
+ * Resolve an image src embedded in Studio CHAT message content.
+ *
+ * Assistant messages reference build assets by the URL the build
+ * stored — the site-relative workspace path ("/assets/images/x.png"
+ * or "assets/images/x.png") or a presumed-public r2.dev URL. The
+ * Media grid never shows those raw values: its adapters resolve them
+ * at read time via resolveProjectAssetDisplayUrl. Chat rendered the
+ * raw stored value verbatim, so the same image that renders in Media
+ * failed to decode in the transcript (staging 2026-12-05). Route chat
+ * images through the same resolution: workspace paths become the
+ * authenticated raw-file URL for the active project, r2.dev bases get
+ * the configured-base rescue, and everything else (durable public
+ * URLs, data:/blob:) passes through unchanged. Without an active
+ * project there is no truthful rewrite for a relative path, so it is
+ * returned unchanged.
+ */
+export function resolveChatImageSrc(
+  projectId: string | null,
+  src: string,
+): string {
+  if (!src) return src;
+  if (isAbsoluteHttpUrl(src)) return rescueR2DevUrl(src);
+  if (src.startsWith("data:") || src.startsWith("blob:")) return src;
+  if (!projectId) return src;
+  return workspaceRawFileUrl(projectId, src) ?? src;
+}
+
 export function resolveProjectAssetDisplayUrl(
   projectId: string,
   storedUrl: string,

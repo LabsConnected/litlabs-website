@@ -7,6 +7,7 @@ import {
 } from "@/lib/supabase-admin";
 import { newRequestId, jsonError } from "@/lib/api-route-helpers";
 import { withRateLimit } from "@/lib/rate-limiter";
+import { createHash } from "node:crypto";
 
 // ── Route configuration ──────────────────────────────────────────
 export const runtime = "nodejs";
@@ -239,6 +240,27 @@ function classifyByExtension(ext: string): { mime: string; category: "image" | "
  * Registration must never fail the upload itself: any problem (user row
  * not found, insert error) is logged and reported as `false`.
  */
+/**
+ * Storage object path for an upload — content-addressed.
+ *
+ * The path used to embed Date.now(), so a client retry of the SAME
+ * file (the attachment hook's retry button, a timed-out request the
+ * server actually completed) minted a second storage object and,
+ * through registerUploadInMedia, a second user_media row — the Media
+ * grid then showed the same file twice (staging 2026-12-05:
+ * test-upload.png twice, both blank). Keying the path on the file's
+ * SHA-256 makes a retry land on the SAME object: the second upload
+ * reports "already exists", the handler reuses the existing public
+ * URL, and registration dedupes on that URL. The upload's identity is
+ * (user, content hash, file name) — the same identity the Media read
+ * path dedupes on.
+ */
+export function uploadObjectPath(userId: string, fileName: string, buffer: Buffer): string {
+  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, "-").slice(-120) || "upload";
+  const hash = createHash("sha256").update(buffer).digest("hex").slice(0, 16);
+  return `${userId}/${hash}_${safeName}`;
+}
+
 async function registerUploadInMedia(
   sb: ReturnType<typeof getAdminSupabase>,
   clerkId: string,
@@ -261,6 +283,16 @@ async function registerUploadInMedia(
       .eq("clerk_id", clerkId)
       .maybeSingle();
     if (!user?.id) return false;
+    // Idempotent replay: this exact upload (same user, same durable
+    // URL) is already registered — a retry must not create a second
+    // Media entry for the same file.
+    const { data: existing } = await sb
+      .from("user_media")
+      .select("id")
+      .eq("user_id", user.id)
+      .eq("url", input.url)
+      .maybeSingle();
+    if (existing) return true;
     const { error } = await sb.from("user_media").insert({
       user_id: user.id,
       url: input.url,
@@ -408,22 +440,32 @@ async function handler(req: NextRequest) {
     // If Supabase configured, upload to Storage
     if (isAdminSupabaseConfigured()) {
       const sb = getAdminSupabase();
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "-").slice(-120) || "upload";
-      const path = `${userId}/${Date.now()}_${safeName}`;
+      const path = uploadObjectPath(userId, file.name, buffer);
       const { data, error } = await sb.storage
         .from("media")
         .upload(path, buffer, { contentType, upsert: false });
-      if (error) throw error;
+      // A retry of an already-stored upload reports "already exists":
+      // that is success, not failure — reuse the existing object so
+      // the client gets the same durable URL and registration dedupes.
+      let storedPath = data?.path ?? null;
+      if (error) {
+        if (/already exists/i.test(error.message ?? "")) {
+          storedPath = path;
+        } else {
+          throw error;
+        }
+      }
+      if (!storedPath) throw new Error("Storage upload returned no path");
       const { data: publicUrl } = sb.storage
         .from("media")
-        .getPublicUrl(data.path);
+        .getPublicUrl(storedPath);
       const mediaRegistered = await registerUploadInMedia(sb, userId, {
         url: publicUrl.publicUrl,
         contentType,
         fileName: file.name,
         purpose,
       });
-      return NextResponse.json({ url: publicUrl.publicUrl, path: data.path, mediaRegistered });
+      return NextResponse.json({ url: publicUrl.publicUrl, path: storedPath, mediaRegistered });
     }
 
     // Fallback: return base64 data URL for local preview
