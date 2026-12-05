@@ -21,7 +21,8 @@ by itself.
 
 The trusted freeze JSON uses `schemaVersion: 1`, `frozenAt` and `expiresAt` UTC
 timestamps, `candidate: { studio, terminal, cli }` containing full SHAs, and
-`collectorKeySha256` (SHA-256 of the Ed25519 public key's SPKI DER).
+`collectorKeySha256` (SHA-256 of the Ed25519 public key's SPKI DER), and
+`profileSha256` (SHA-256 of the reviewed acceptance fixture bytes).
 `routesByJourney` maps each of the ten journey IDs to
 `surface: [route IDs]` entries covering the enabled route matrix. The verifier
 enforces required surfaces: browser desktop and mobile for Studio, installed
@@ -36,7 +37,11 @@ required journey/surface/route. Each row includes `journey`, `surface`, `route`,
 `source` (`browser-staging`, `installed-cli` or `staging-deployment`),
 `evidenceType: "runtime"`, `verdict`, `runId`, `fixtureId`, `observedAt`,
 `expected`, `observed`, and at least one redacted `artifacts: [{path, sha256}]`.
-The staging row must also match the frozen target and approval ID. The
+Rows additionally include `observedBuilds` for the surface and
+`assertions` recording every required observation named by the reviewed profile.
+Run identifiers and tracked artifacts must be unique to each record. Keep
+artifacts immutable while verifying; review the collector and evidence before
+accepting results. The staging row must also match the frozen target and approval ID. The
 detached signature is the raw 64-byte Ed25519 signature over the exact manifest
 bytes. Keep credentials and customer data out of records and artifacts.
 
@@ -51,3 +56,12 @@ or expired freeze, missing signature/artifact, stale or wrong-candidate row,
 CI-only entry, or incomplete matrix blocks. The command is read-only and does
 not grant a release, merge or deploy. All other release requirements remain
 independently mandatory. The legacy workflow is not used or modified.
+
+For the overall release decision, use the same command with `RELEASE-001`
+in place of `EXEC-GATE-001`. It runs the runtime verifier in the same
+invocation and separately checks the canonical ledger’s other P0/P1
+requirements. The protected freeze can map each ledger requirement to its
+applicable frozen component in `releaseRequirementBuilds`; absent mapping,
+missing or stale PASS, or wrong SHA is a blocker. Treat this output as a
+qualification result, never as authorization to merge or deploy. Production’s
+existing monitoring workflow intentionally remains unchanged.

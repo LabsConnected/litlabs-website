@@ -46,6 +46,7 @@
           "studio",
           "cli"
         ],
+        "requiredObservations": ["answer_correct", "conversation_scope", "no_unintended_execution"],
         "passCriteria": "Answer is correct and visible in the originating conversation; no build card, unintended writes, duplicate job or false completion."
       },
       {
@@ -59,6 +60,7 @@
           "studio",
           "cli-if-supported"
         ],
+        "requiredObservations": ["visual_detail_correct", "attachment_route_correct"],
         "passCriteria": "Use a disposable image containing a unique visual detail; a normal image question answers that detail without requiring a build/project. In Studio separately distinguish image attached as build input."
       },
       {
@@ -74,6 +76,7 @@
           "studio",
           "cli"
         ],
+        "requiredObservations": ["tool_schema_observed", "budget_and_finish_observed", "bounded_write_observed", "persisted_files_verified", "preview_initialized"],
         "passCriteria": "Use each enabled generation route and a valid file larger than a safe single-call output allowance. Record effective budget and finish reason; show bounded writes or patches, exact artifacts after reopen and automatically initialized preview."
       },
       {
@@ -89,6 +92,7 @@
           "studio",
           "cli"
         ],
+        "requiredObservations": ["exact_edit_verified", "untouched_files_verified", "reopen_persistence_verified", "preview_refreshed"],
         "passCriteria": "Change one exact fixture string; confirm file hashes for changed and untouched files, reload/reopen, and see updated preview without manual init on supported surfaces."
       },
       {
@@ -102,6 +106,7 @@
           "studio",
           "cli"
         ],
+        "requiredObservations": ["artifact_manifest_verified", "multi_file_build_verified", "truthful_completion"],
         "passCriteria": "Persist every required file, verify local imports and executable build/test result; missing or partial files must not yield completion."
       },
       {
@@ -115,6 +120,7 @@
           "studio",
           "cli"
         ],
+        "requiredObservations": ["real_exit_and_output_verified", "failure_reported_truthfully", "persistence_verified"],
         "passCriteria": "Approved fixture runs have recorded working directory, stdout/stderr and exit code; nonzero path stays visibly failed. Check file persistence independently of the agent report."
       },
       {
@@ -128,6 +134,7 @@
           "studio",
           "cli"
         ],
+        "requiredObservations": ["fault_injection_observed", "truncation_rejected", "bounded_recovery", "fallback_binding_preserved", "authorization_preserved"],
         "passCriteria": "Use the existing provider boundary to inject an outage and truncated/malformed tool call while running the real product. Confirm no invalid call executes, identical bad calls are bounded, permitted fallback retains project/session/checkpoint, and final outcome is truthful if recovery is exhausted. No silent paid fallback."
       },
       {
@@ -142,6 +149,7 @@
           "studio",
           "cli"
         ],
+        "requiredObservations": ["cancellation_observed", "cleanup_verified", "no_late_writes", "reconnect_and_resume_verified"],
         "passCriteria": "Cancel a running disposable task after tool start; observe correct terminal state, cleanup, no late writes, restored controls, and successful next authorized turn. Reconnect without duplicating work."
       },
       {
@@ -155,6 +163,7 @@
           "studio",
           "cli"
         ],
+        "requiredObservations": ["two_workspace_isolation_verified", "conversation_isolation_verified", "preview_and_progress_scope_verified", "responsive_layout_verified"],
         "passCriteria": "Use two disposable projects with distinct markers; switch while a task is active and check conversations, file paths, preview and queued progress remain correctly scoped. Exercise desktop and mobile/narrow layout without duplicate panels."
       },
       {
@@ -166,6 +175,7 @@
         "surfaces": [
           "staging-only"
         ],
+        "requiredObservations": ["target_and_owner_approval_verified", "served_artifact_verified", "production_unchanged"],
         "passCriteria": "Require exact scoped owner approval and independently validate target before action. Capture deployment ID and staging URL, reopen and match expected build/content; verify no production change."
       }
     ],

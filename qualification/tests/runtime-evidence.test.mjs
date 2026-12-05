@@ -4,10 +4,11 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { verifyRuntimeEvidence } from "../lib/runtime-evidence.mjs";
-import { validateRegistry } from "../lib/registry.mjs";
+import { verifyReleaseReadiness, verifyRuntimeEvidence } from "../lib/runtime-evidence.mjs";
+import { loadRegistry, validateRegistry } from "../lib/registry.mjs";
 
-const fixture = JSON.parse(await readFile(new URL("../fixtures/acceptance-scenarios.json", import.meta.url)));
+const profileBytes = await readFile(new URL("../fixtures/acceptance-scenarios.json", import.meta.url));
+const fixture = JSON.parse(profileBytes);
 const profile = fixture.executionReliability;
 const candidate = { studio: "1".repeat(40), terminal: "2".repeat(40), cli: "3".repeat(40) };
 const digest = (x) => createHash("sha256").update(x).digest("hex");
@@ -43,7 +44,8 @@ async function collect(t) {
           journey: row.id, surface, route, source: sourceBySurface[surface], verdict: "PASS",
           evidenceType: "runtime", runId: `sample-${records.length}`, fixtureId: "scratch",
           observedAt: "2026-12-05T17:30:00Z", expected: "test expectation", observed: "test observation",
-          artifacts: [{ path: name, sha256: digest(data) }],
+          artifacts: [{ path: name, sha256: digest(data) }], observedBuilds: candidate,
+          assertions: Object.fromEntries(row.requiredObservations.map((key) => [key, true])),
           ...(surface === "staging-publish" ? { stagingPublishApprovalId: "test-approval", stagingTarget: "test/staging/scratch" } : {}),
         });
       }
@@ -51,13 +53,13 @@ async function collect(t) {
   }
   const freezeBytes = Buffer.from(JSON.stringify({
     schemaVersion: 1, frozenAt: "2026-12-05T17:00:00Z", expiresAt: "2026-12-05T19:00:00Z", candidate,
-    collectorKeySha256: digest(publicKey.export({ type: "spki", format: "der" })), routesByJourney,
+    collectorKeySha256: digest(publicKey.export({ type: "spki", format: "der" })), routesByJourney, profileSha256: digest(profileBytes),
     stagingTarget: "test/staging/scratch", stagingPublishApprovalId: "test-approval",
   }));
   const input = (changes = {}) => {
     const manifestBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, freezeSha256: digest(freezeBytes), candidate, records, ...changes }));
     return {
-      profile, freezeBytes, manifestBytes, signatureBytes: sign(null, manifestBytes, privateKey),
+      profileBytes, freezeBytes, manifestBytes, signatureBytes: sign(null, manifestBytes, privateKey),
       trustedCollectorPublicKey: publicKey.export({ type: "spki", format: "pem" }), artifactsDirectory, now,
     };
   };
@@ -73,6 +75,11 @@ test("rejects CI-only, missing, duplicate, stale, wrong-SHA and wrong-approval r
   const { input, records } = await collect(t);
   const changeFirst = (change) => [{ ...records[0], ...change }, ...records.slice(1)];
   await assert.rejects(verifyRuntimeEvidence(input({ records: changeFirst({ source: "ci" }) })), /runtime proof/);
+  await assert.rejects(verifyRuntimeEvidence(input({ records: changeFirst({ observedBuilds: {} }) })), /wrong build/);
+  await assert.rejects(verifyRuntimeEvidence(input({ records: changeFirst({ assertions: {} }) })), /observations/);
+  await assert.rejects(verifyRuntimeEvidence(input({ records: changeFirst({ artifacts: [{ path: "C:foreign", sha256: records[0].artifacts[0].sha256 }] }) })), /artifact path/);
+  await assert.rejects(verifyRuntimeEvidence(input({ records: changeFirst({ runId: records[1].runId }) })), /identifier was reused/);
+  await assert.rejects(verifyRuntimeEvidence({ ...input(), profileBytes: Buffer.from("{}") }), /profile digest/);
   await assert.rejects(verifyRuntimeEvidence(input({ records: records.slice(1) })), /incomplete/);
   await assert.rejects(verifyRuntimeEvidence(input({ records: [...records, records[0]] })), /duplicate/);
   await assert.rejects(verifyRuntimeEvidence(input({ records: changeFirst({ observedAt: "2026-12-04T17:30:00Z" }) })), /stale/);
@@ -97,4 +104,14 @@ test("cannot turn release or runtime qualification green editing the static regi
     raw.requirements.find((row) => row.id === id).status = "PASS";
     assert.throws(() => validateRegistry(raw), /cannot declare a static PASS/);
   }
+});
+
+test("RELEASE-001 directly consumes runtime evidence and cannot turn green with only the runtime matrix", async (t) => {
+  const { input } = await collect(t);
+  const registry = await loadRegistry(new URL("../requirements.json", import.meta.url));
+  const result = await verifyReleaseReadiness(input(), registry);
+  assert.equal(result.status, "BLOCKED");
+  assert.equal(result.runtime.status, "PASS");
+  assert.ok(result.outstanding.includes("RELEASE-004"));
+  await assert.rejects(verifyReleaseReadiness(input({ records: [] }), registry), /incomplete/);
 });
