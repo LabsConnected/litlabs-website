@@ -2124,6 +2124,12 @@ export async function runAgentLoop(
   const seenSuccessKeys = new Set<string>();
   let staleEvidenceRounds = 0;
   let staleEvidenceNudged = false;
+  // Consecutive repeats of one successful call — a weak local model can
+  // loop on project.check even when every call succeeds. Measured: five
+  // identical checks after a successful write+run, ~29k tokens. Repeating
+  // an identical successful call cannot produce new evidence.
+  let lastSuccessKey: string | null = null;
+  let sameSuccessStreak = 0;
 
   // ─── Mutation completion tracking ────────────────────────────────
   // When the user explicitly requests an edit/mutation, the run cannot
@@ -3384,6 +3390,32 @@ export async function runAgentLoop(
         }
       }
       staleEvidenceRounds = roundHadNewEvidence ? 0 : staleEvidenceRounds + 1;
+
+      for (let i = 0; i < execResults.length; i++) {
+        if (!execResults[i].result.success) continue;
+        const { call } = callsToExecute[i];
+        const key = `${call.toolId}::${JSON.stringify(call.inputs)}`;
+        if (key === lastSuccessKey) sameSuccessStreak++;
+        else { lastSuccessKey = key; sameSuccessStreak = 1; }
+      }
+      if (sameSuccessStreak >= 3) {
+        return {
+          content:
+            `Stopped after repeating the same ${lastSuccessKey?.split("::")[0]} call ` +
+            `${sameSuccessStreak} times with identical inputs — it cannot produce new ` +
+            `evidence. ` +
+            (mutationSucceeded
+              ? "The requested change DID execute (see the tool results above); no success is " +
+                "claimed for any further step."
+              : "The task was NOT completed."),
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: mutationSucceeded ? "verification_failed" : "failed",
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
+      }
     }
 
     // ─── Stagnation hard stop ───────────────────────────────────────
