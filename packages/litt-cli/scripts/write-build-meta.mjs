@@ -34,9 +34,15 @@ try {
 } catch { /* not a git repo or git missing */ }
 
 // Detect a dirty tree: HEAD SHA alone can't describe uncommitted builds.
+//
+// Scoped to THIS package (`-- .`), because the flag exists to answer "was
+// this package built from uncommitted sources?" — not "is the whole
+// checkout clean?". Unscoped, an unrelated lane's note file or config edit
+// marked every package build dirty even though the package matched HEAD,
+// which makes the flag useless for spotting stale or hand-patched builds.
 let dirty = false;
 try {
-  dirty = execSync("git status --porcelain", {
+  dirty = execSync("git status --porcelain -- .", {
     cwd: pkgRoot,
     encoding: "utf8",
     timeout: 5000,

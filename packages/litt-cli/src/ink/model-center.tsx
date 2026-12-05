@@ -347,7 +347,14 @@ export function ModelCenter({
                       const statusLabel = isOnline ? "READY" : isOffline ? "OFFLINE" : "UNVERIFIED";
                       const statusColor = isOnline ? COLORS.success : isOffline ? COLORS.error : COLORS.warning;
                       const isSelected = model.canonicalId === selectedModelId;
-                      const isActive = activeModel && model.displayName === activeModel;
+                      // ACTIVE means "this is the model that served the last
+                      // request". It used to compare the display label to the
+                      // served id, which never matched ("LiTT Coder 8k" ≠
+                      // "litt-coder:8k"), so the one model actually in use was
+                      // never marked. Match the canonical id first, then the
+                      // label for providers that report human names.
+                      const isActive = !!activeModel
+                        && (model.canonicalId === activeModel || model.displayName === activeModel);
                       const isSelectable = isOnline || (!isOffline && modelRuntime.isRoutable(model.canonicalId));
                       // Cursor position in the flat selectable list
                       const flatIdx = selectableModels.findIndex((m) => m.canonicalId === model.canonicalId);

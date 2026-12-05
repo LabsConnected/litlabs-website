@@ -1,14 +1,14 @@
 {
   "config": {
     "argv": [
-      "/usr/bin/node",
-      "/root/litt-canonical/node_modules/.pnpm/@playwright+test@1.62.0/node_modules/@playwright/test/cli.js",
+      "C:\\nvm4w\\nodejs\\node.exe",
+      "C:\\LiTT\\Canonical-2026\\node_modules\\.pnpm\\@playwright+test@1.62.0\\node_modules\\@playwright\\test\\cli.js",
       "test",
-      "-c",
-      "e2e-live/playwright.live.config.ts"
+      "--config=e2e-live/playwright.live.config.ts",
+      "--project=desktop"
     ],
-    "configFile": "/root/litt-canonical/e2e-live/playwright.live.config.ts",
-    "rootDir": "/root/litt-canonical/e2e-live",
+    "configFile": "C:\\LiTT\\Canonical-2026\\e2e-live\\playwright.live.config.ts",
+    "rootDir": "C:/LiTT/Canonical-2026/e2e-live",
     "failOnFlakyTests": false,
     "forbidOnly": false,
     "fullyParallel": false,
@@ -24,7 +24,7 @@
     "preserveOutput": "always",
     "projects": [
       {
-        "outputDir": "/root/litt-canonical/e2e-live/test-results",
+        "outputDir": "C:/LiTT/Canonical-2026/e2e-live/test-results",
         "repeatEach": 1,
         "retries": 0,
         "metadata": {
@@ -32,10 +32,10 @@
         },
         "id": "desktop",
         "name": "desktop",
-        "testDir": "/root/litt-canonical/e2e-live",
+        "testDir": "C:/LiTT/Canonical-2026/e2e-live",
         "testIgnore": [],
         "testMatch": [
-          "/studio-live\\.spec\\.ts/"
+          "/(studio-live|cancel-repro|image-approval-repro|image-repro-verify|gate-inspect|gate-approve-once|preview-probe|preview-visual)\\.spec\\.ts/"
         ],
         "timeout": 1800000
       }
@@ -67,6 +67,596 @@
   },
   "suites": [
     {
+      "title": "cancel-repro.spec.ts",
+      "file": "cancel-repro.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "API-only run — ghost cancel repro + latency probe",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 900000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 0,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 13224,
+                  "error": {
+                    "message": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev",
+                    "stack": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev\n    at Object.ae (C:\\LiTT\\Canonical-2026\\node_modules\\.pnpm\\@clerk+testing@2.2.15_@play_eaa59ddf29db4212f88177c510998df4\\node_modules\\@clerk\\testing\\src\\playwright\\helpers.ts:153:13)\n    at bearer (C:\\LiTT\\Canonical-2026\\e2e-live\\cancel-repro.spec.ts:26:3)\n    at C:\\LiTT\\Canonical-2026\\e2e-live\\cancel-repro.spec.ts:50:16",
+                    "location": {
+                      "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\cancel-repro.spec.ts",
+                      "column": 3,
+                      "line": 26
+                    },
+                    "snippet": "\u001b[0m \u001b[90m 24 |\u001b[39m   \u001b[36mconst\u001b[39m email \u001b[33m=\u001b[39m process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mCLERK_TEST_USER_A_EMAIL\u001b[39m\u001b[33m;\u001b[39m\n \u001b[90m 25 |\u001b[39m   expect(email\u001b[33m,\u001b[39m \u001b[32m\"CLERK_TEST_USER_A_EMAIL must be set\"\u001b[39m)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 26 |\u001b[39m   \u001b[36mawait\u001b[39m clerk\u001b[33m.\u001b[39msignIn({ page\u001b[33m,\u001b[39m emailAddress\u001b[33m:\u001b[39m email\u001b[33m!\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 27 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mwaitForFunction(\n \u001b[90m 28 |\u001b[39m     () \u001b[33m=>\u001b[39m {\n \u001b[90m 29 |\u001b[39m       \u001b[36mconst\u001b[39m c \u001b[33m=\u001b[39m (window \u001b[36mas\u001b[39m \u001b[33mWindow\u001b[39m \u001b[33m&\u001b[39m { \u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { loaded\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m boolean\u001b[33m;\u001b[39m session\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m unknown } })\u001b[33m.\u001b[39m\u001b[33mClerk\u001b[39m\u001b[33m;\u001b[39m\u001b[0m"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\cancel-repro.spec.ts",
+                        "column": 3,
+                        "line": 26
+                      },
+                      "message": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev\n\n\u001b[0m \u001b[90m 24 |\u001b[39m   \u001b[36mconst\u001b[39m email \u001b[33m=\u001b[39m process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mCLERK_TEST_USER_A_EMAIL\u001b[39m\u001b[33m;\u001b[39m\n \u001b[90m 25 |\u001b[39m   expect(email\u001b[33m,\u001b[39m \u001b[32m\"CLERK_TEST_USER_A_EMAIL must be set\"\u001b[39m)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 26 |\u001b[39m   \u001b[36mawait\u001b[39m clerk\u001b[33m.\u001b[39msignIn({ page\u001b[33m,\u001b[39m emailAddress\u001b[33m:\u001b[39m email\u001b[33m!\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 27 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mwaitForFunction(\n \u001b[90m 28 |\u001b[39m     () \u001b[33m=>\u001b[39m {\n \u001b[90m 29 |\u001b[39m       \u001b[36mconst\u001b[39m c \u001b[33m=\u001b[39m (window \u001b[36mas\u001b[39m \u001b[33mWindow\u001b[39m \u001b[33m&\u001b[39m { \u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { loaded\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m boolean\u001b[33m;\u001b[39m session\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m unknown } })\u001b[33m.\u001b[39m\u001b[33mClerk\u001b[39m\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at Object.ae (C:\\LiTT\\Canonical-2026\\node_modules\\.pnpm\\@clerk+testing@2.2.15_@play_eaa59ddf29db4212f88177c510998df4\\node_modules\\@clerk\\testing\\src\\playwright\\helpers.ts:153:13)\u001b[22m\n\u001b[2m    at bearer (C:\\LiTT\\Canonical-2026\\e2e-live\\cancel-repro.spec.ts:26:3)\u001b[22m\n\u001b[2m    at C:\\LiTT\\Canonical-2026\\e2e-live\\cancel-repro.spec.ts:50:16\u001b[22m"
+                    }
+                  ],
+                  "stdout": [
+                    {
+                      "text": "[dotenv@17.2.2] injecting env (2) from .env.local,.env -- tip: 🔐 prevent committing .env to code: https://dotenvx.com/precommit\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T20:18:00.279Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\cancel-repro-API-only-run-—-ghost-cancel-repro-latency-probe-desktop\\test-failed-1.png"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\cancel-repro-API-only-run-—-ghost-cancel-repro-latency-probe-desktop\\error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\cancel-repro-API-only-run-—-ghost-cancel-repro-latency-probe-desktop\\trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\cancel-repro.spec.ts",
+                    "column": 3,
+                    "line": 26
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "6d1f18d8a276ccd8823e-c46ac4c2bac26eb881dc",
+          "file": "cancel-repro.spec.ts",
+          "line": 45,
+          "column": 5
+        }
+      ]
+    },
+    {
+      "title": "gate-approve-once.spec.ts",
+      "file": "gate-approve-once.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "approve one gate and observe outcome",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 900000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 1,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 532,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeTruthy\u001b[2m()\u001b[22m\n\nReceived: \u001b[31mundefined\u001b[39m",
+                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeTruthy\u001b[2m()\u001b[22m\n\nReceived: \u001b[31mundefined\u001b[39m\n    at C:\\LiTT\\Canonical-2026\\e2e-live\\gate-approve-once.spec.ts:11:44",
+                    "location": {
+                      "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\gate-approve-once.spec.ts",
+                      "column": 44,
+                      "line": 11
+                    },
+                    "snippet": "\u001b[0m \u001b[90m  9 |\u001b[39m test(\u001b[32m\"approve one gate and observe outcome\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({ page\u001b[33m,\u001b[39m request }) \u001b[33m=>\u001b[39m {\n \u001b[90m 10 |\u001b[39m   test\u001b[33m.\u001b[39msetTimeout(\u001b[35m15\u001b[39m \u001b[33m*\u001b[39m \u001b[35m60\u001b[39m_000)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 11 |\u001b[39m   expect(\u001b[33mCONVERSATION_ID\u001b[39m \u001b[33m&&\u001b[39m \u001b[33mPAUSED_RUN_ID\u001b[39m)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 12 |\u001b[39m   \u001b[36mawait\u001b[39m clerkSetup()\u001b[33m;\u001b[39m\n \u001b[90m 13 |\u001b[39m   \u001b[36mawait\u001b[39m setupClerkTestingToken({ page })\u001b[33m;\u001b[39m\n \u001b[90m 14 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mgoto(\u001b[33mBASE\u001b[39m\u001b[33m,\u001b[39m { waitUntil\u001b[33m:\u001b[39m \u001b[32m\"domcontentloaded\"\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\gate-approve-once.spec.ts",
+                        "column": 44,
+                        "line": 11
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeTruthy\u001b[2m()\u001b[22m\n\nReceived: \u001b[31mundefined\u001b[39m\n\n\u001b[0m \u001b[90m  9 |\u001b[39m test(\u001b[32m\"approve one gate and observe outcome\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({ page\u001b[33m,\u001b[39m request }) \u001b[33m=>\u001b[39m {\n \u001b[90m 10 |\u001b[39m   test\u001b[33m.\u001b[39msetTimeout(\u001b[35m15\u001b[39m \u001b[33m*\u001b[39m \u001b[35m60\u001b[39m_000)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 11 |\u001b[39m   expect(\u001b[33mCONVERSATION_ID\u001b[39m \u001b[33m&&\u001b[39m \u001b[33mPAUSED_RUN_ID\u001b[39m)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 12 |\u001b[39m   \u001b[36mawait\u001b[39m clerkSetup()\u001b[33m;\u001b[39m\n \u001b[90m 13 |\u001b[39m   \u001b[36mawait\u001b[39m setupClerkTestingToken({ page })\u001b[33m;\u001b[39m\n \u001b[90m 14 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mgoto(\u001b[33mBASE\u001b[39m\u001b[33m,\u001b[39m { waitUntil\u001b[33m:\u001b[39m \u001b[32m\"domcontentloaded\"\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at C:\\LiTT\\Canonical-2026\\e2e-live\\gate-approve-once.spec.ts:11:44\u001b[22m"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T20:18:20.626Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\gate-approve-once-approve-one-gate-and-observe-outcome-desktop\\test-failed-1.png"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\gate-approve-once-approve-one-gate-and-observe-outcome-desktop\\error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\gate-approve-once-approve-one-gate-and-observe-outcome-desktop\\trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\gate-approve-once.spec.ts",
+                    "column": 44,
+                    "line": 11
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "6b690aa760c49f15fa9e-2c1acf2c874eb97b1aec",
+          "file": "gate-approve-once.spec.ts",
+          "line": 9,
+          "column": 5
+        }
+      ]
+    },
+    {
+      "title": "gate-inspect.spec.ts",
+      "file": "gate-inspect.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "dump pending approval gate state",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 180000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 2,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 494,
+                  "error": {
+                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeTruthy\u001b[2m()\u001b[22m\n\nReceived: \u001b[31mundefined\u001b[39m",
+                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeTruthy\u001b[2m()\u001b[22m\n\nReceived: \u001b[31mundefined\u001b[39m\n    at C:\\LiTT\\Canonical-2026\\e2e-live\\gate-inspect.spec.ts:10:27",
+                    "location": {
+                      "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\gate-inspect.spec.ts",
+                      "column": 27,
+                      "line": 10
+                    },
+                    "snippet": "\u001b[0m \u001b[90m  8 |\u001b[39m test(\u001b[32m\"dump pending approval gate state\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({ page\u001b[33m,\u001b[39m request }) \u001b[33m=>\u001b[39m {\n \u001b[90m  9 |\u001b[39m   test\u001b[33m.\u001b[39msetTimeout(\u001b[35m3\u001b[39m \u001b[33m*\u001b[39m \u001b[35m60\u001b[39m_000)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 10 |\u001b[39m   expect(\u001b[33mCONVERSATION_ID\u001b[39m)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 11 |\u001b[39m   \u001b[36mawait\u001b[39m clerkSetup()\u001b[33m;\u001b[39m\n \u001b[90m 12 |\u001b[39m   \u001b[36mawait\u001b[39m setupClerkTestingToken({ page })\u001b[33m;\u001b[39m\n \u001b[90m 13 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mgoto(\u001b[33mBASE\u001b[39m\u001b[33m,\u001b[39m { waitUntil\u001b[33m:\u001b[39m \u001b[32m\"domcontentloaded\"\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\gate-inspect.spec.ts",
+                        "column": 27,
+                        "line": 10
+                      },
+                      "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeTruthy\u001b[2m()\u001b[22m\n\nReceived: \u001b[31mundefined\u001b[39m\n\n\u001b[0m \u001b[90m  8 |\u001b[39m test(\u001b[32m\"dump pending approval gate state\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({ page\u001b[33m,\u001b[39m request }) \u001b[33m=>\u001b[39m {\n \u001b[90m  9 |\u001b[39m   test\u001b[33m.\u001b[39msetTimeout(\u001b[35m3\u001b[39m \u001b[33m*\u001b[39m \u001b[35m60\u001b[39m_000)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 10 |\u001b[39m   expect(\u001b[33mCONVERSATION_ID\u001b[39m)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                           \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 11 |\u001b[39m   \u001b[36mawait\u001b[39m clerkSetup()\u001b[33m;\u001b[39m\n \u001b[90m 12 |\u001b[39m   \u001b[36mawait\u001b[39m setupClerkTestingToken({ page })\u001b[33m;\u001b[39m\n \u001b[90m 13 |\u001b[39m   \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mgoto(\u001b[33mBASE\u001b[39m\u001b[33m,\u001b[39m { waitUntil\u001b[33m:\u001b[39m \u001b[32m\"domcontentloaded\"\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at C:\\LiTT\\Canonical-2026\\e2e-live\\gate-inspect.spec.ts:10:27\u001b[22m"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T20:18:24.520Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\gate-inspect-dump-pending-approval-gate-state-desktop\\test-failed-1.png"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\gate-inspect-dump-pending-approval-gate-state-desktop\\error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\gate-inspect-dump-pending-approval-gate-state-desktop\\trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\gate-inspect.spec.ts",
+                    "column": 27,
+                    "line": 10
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "bcad70dcd8dfa65d1f77-752cb76a90b9d7cba219",
+          "file": "gate-inspect.spec.ts",
+          "line": 8,
+          "column": 5
+        }
+      ]
+    },
+    {
+      "title": "image-approval-repro.spec.ts",
+      "file": "image-approval-repro.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "image.generate approval — one gate, one image, saved asset",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 900000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 3,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 7795,
+                  "error": {
+                    "message": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev",
+                    "stack": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev\n    at Object.ae (C:\\LiTT\\Canonical-2026\\node_modules\\.pnpm\\@clerk+testing@2.2.15_@play_eaa59ddf29db4212f88177c510998df4\\node_modules\\@clerk\\testing\\src\\playwright\\helpers.ts:153:13)\n    at C:\\LiTT\\Canonical-2026\\e2e-live\\image-approval-repro.spec.ts:75:3",
+                    "location": {
+                      "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\image-approval-repro.spec.ts",
+                      "column": 3,
+                      "line": 75
+                    },
+                    "snippet": "\u001b[0m \u001b[90m 73 |\u001b[39m   \u001b[36mconst\u001b[39m email \u001b[33m=\u001b[39m process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mCLERK_TEST_USER_A_EMAIL\u001b[39m\u001b[33m;\u001b[39m\n \u001b[90m 74 |\u001b[39m   expect(email)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 75 |\u001b[39m   \u001b[36mawait\u001b[39m clerk\u001b[33m.\u001b[39msignIn({ page\u001b[33m,\u001b[39m emailAddress\u001b[33m:\u001b[39m email\u001b[33m!\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 76 |\u001b[39m   evidence\u001b[33m.\u001b[39muserId \u001b[33m=\u001b[39m \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mevaluate(\n \u001b[90m 77 |\u001b[39m     () \u001b[33m=>\u001b[39m (window \u001b[36mas\u001b[39m \u001b[33mWindow\u001b[39m \u001b[33m&\u001b[39m { \u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { user\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { id\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m string } \u001b[33m|\u001b[39m \u001b[36mnull\u001b[39m } })\u001b[33m.\u001b[39m\u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m.\u001b[39muser\u001b[33m?\u001b[39m\u001b[33m.\u001b[39mid\u001b[33m,\u001b[39m\n \u001b[90m 78 |\u001b[39m   )\u001b[33m;\u001b[39m\u001b[0m"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\image-approval-repro.spec.ts",
+                        "column": 3,
+                        "line": 75
+                      },
+                      "message": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev\n\n\u001b[0m \u001b[90m 73 |\u001b[39m   \u001b[36mconst\u001b[39m email \u001b[33m=\u001b[39m process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mCLERK_TEST_USER_A_EMAIL\u001b[39m\u001b[33m;\u001b[39m\n \u001b[90m 74 |\u001b[39m   expect(email)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 75 |\u001b[39m   \u001b[36mawait\u001b[39m clerk\u001b[33m.\u001b[39msignIn({ page\u001b[33m,\u001b[39m emailAddress\u001b[33m:\u001b[39m email\u001b[33m!\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 76 |\u001b[39m   evidence\u001b[33m.\u001b[39muserId \u001b[33m=\u001b[39m \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mevaluate(\n \u001b[90m 77 |\u001b[39m     () \u001b[33m=>\u001b[39m (window \u001b[36mas\u001b[39m \u001b[33mWindow\u001b[39m \u001b[33m&\u001b[39m { \u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { user\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { id\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m string } \u001b[33m|\u001b[39m \u001b[36mnull\u001b[39m } })\u001b[33m.\u001b[39m\u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m.\u001b[39muser\u001b[33m?\u001b[39m\u001b[33m.\u001b[39mid\u001b[33m,\u001b[39m\n \u001b[90m 78 |\u001b[39m   )\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at Object.ae (C:\\LiTT\\Canonical-2026\\node_modules\\.pnpm\\@clerk+testing@2.2.15_@play_eaa59ddf29db4212f88177c510998df4\\node_modules\\@clerk\\testing\\src\\playwright\\helpers.ts:153:13)\u001b[22m\n\u001b[2m    at C:\\LiTT\\Canonical-2026\\e2e-live\\image-approval-repro.spec.ts:75:3\u001b[22m"
+                    }
+                  ],
+                  "stdout": [
+                    {
+                      "text": "[dotenv@17.2.2] injecting env (2) from .env.local,.env -- tip: ⚙️  override existing env vars with { override: true }\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T20:18:28.104Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\image-approval-repro-image-44565--gate-one-image-saved-asset-desktop\\test-failed-1.png"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\image-approval-repro-image-44565--gate-one-image-saved-asset-desktop\\error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\image-approval-repro-image-44565--gate-one-image-saved-asset-desktop\\trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\image-approval-repro.spec.ts",
+                    "column": 3,
+                    "line": 75
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "cd54a0ab9ddcbe1a6026-cd47af6df490b4dfb975",
+          "file": "image-approval-repro.spec.ts",
+          "line": 57,
+          "column": 5
+        }
+      ]
+    },
+    {
+      "title": "image-repro-verify.spec.ts",
+      "file": "image-repro-verify.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "verify image asset persisted + preview for repro project",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 300000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 4,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 566,
+                  "error": {
+                    "message": "Error: IMAGE_REPRO_PROJECT_ID must be set\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeTruthy\u001b[2m()\u001b[22m\n\nReceived: \u001b[31mundefined\u001b[39m",
+                    "stack": "Error: IMAGE_REPRO_PROJECT_ID must be set\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeTruthy\u001b[2m()\u001b[22m\n\nReceived: \u001b[31mundefined\u001b[39m\n    at C:\\LiTT\\Canonical-2026\\e2e-live\\image-repro-verify.spec.ts:15:60",
+                    "location": {
+                      "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\image-repro-verify.spec.ts",
+                      "column": 60,
+                      "line": 15
+                    },
+                    "snippet": "\u001b[0m \u001b[90m 13 |\u001b[39m test(\u001b[32m\"verify image asset persisted + preview for repro project\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({ page\u001b[33m,\u001b[39m request }) \u001b[33m=>\u001b[39m {\n \u001b[90m 14 |\u001b[39m   test\u001b[33m.\u001b[39msetTimeout(\u001b[35m5\u001b[39m \u001b[33m*\u001b[39m \u001b[35m60\u001b[39m_000)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 15 |\u001b[39m   expect(\u001b[33mPROJECT_ID\u001b[39m\u001b[33m,\u001b[39m \u001b[32m\"IMAGE_REPRO_PROJECT_ID must be set\"\u001b[39m)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 16 |\u001b[39m\n \u001b[90m 17 |\u001b[39m   \u001b[36mawait\u001b[39m clerkSetup()\u001b[33m;\u001b[39m\n \u001b[90m 18 |\u001b[39m   \u001b[36mawait\u001b[39m setupClerkTestingToken({ page })\u001b[33m;\u001b[39m\u001b[0m"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\image-repro-verify.spec.ts",
+                        "column": 60,
+                        "line": 15
+                      },
+                      "message": "Error: IMAGE_REPRO_PROJECT_ID must be set\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeTruthy\u001b[2m()\u001b[22m\n\nReceived: \u001b[31mundefined\u001b[39m\n\n\u001b[0m \u001b[90m 13 |\u001b[39m test(\u001b[32m\"verify image asset persisted + preview for repro project\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({ page\u001b[33m,\u001b[39m request }) \u001b[33m=>\u001b[39m {\n \u001b[90m 14 |\u001b[39m   test\u001b[33m.\u001b[39msetTimeout(\u001b[35m5\u001b[39m \u001b[33m*\u001b[39m \u001b[35m60\u001b[39m_000)\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 15 |\u001b[39m   expect(\u001b[33mPROJECT_ID\u001b[39m\u001b[33m,\u001b[39m \u001b[32m\"IMAGE_REPRO_PROJECT_ID must be set\"\u001b[39m)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                                                            \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 16 |\u001b[39m\n \u001b[90m 17 |\u001b[39m   \u001b[36mawait\u001b[39m clerkSetup()\u001b[33m;\u001b[39m\n \u001b[90m 18 |\u001b[39m   \u001b[36mawait\u001b[39m setupClerkTestingToken({ page })\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at C:\\LiTT\\Canonical-2026\\e2e-live\\image-repro-verify.spec.ts:15:60\u001b[22m"
+                    }
+                  ],
+                  "stdout": [],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T20:18:39.230Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\image-repro-verify-verify--214e0-d-preview-for-repro-project-desktop\\test-failed-1.png"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\image-repro-verify-verify--214e0-d-preview-for-repro-project-desktop\\error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\image-repro-verify-verify--214e0-d-preview-for-repro-project-desktop\\trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\image-repro-verify.spec.ts",
+                    "column": 60,
+                    "line": 15
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "808d2c3dc6b6929f100c-57a62fa17b0fc614697a",
+          "file": "image-repro-verify.spec.ts",
+          "line": 13,
+          "column": 5
+        }
+      ]
+    },
+    {
+      "title": "preview-probe.spec.ts",
+      "file": "preview-probe.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "static preview URL contract",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 300000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 5,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 8180,
+                  "error": {
+                    "message": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev",
+                    "stack": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev\n    at Object.ae (C:\\LiTT\\Canonical-2026\\node_modules\\.pnpm\\@clerk+testing@2.2.15_@play_eaa59ddf29db4212f88177c510998df4\\node_modules\\@clerk\\testing\\src\\playwright\\helpers.ts:153:13)\n    at C:\\LiTT\\Canonical-2026\\e2e-live\\preview-probe.spec.ts:25:3",
+                    "location": {
+                      "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\preview-probe.spec.ts",
+                      "column": 3,
+                      "line": 25
+                    },
+                    "snippet": "\u001b[0m \u001b[90m 23 |\u001b[39m     { timeout\u001b[33m:\u001b[39m \u001b[35m60\u001b[39m_000 }\u001b[33m,\u001b[39m\n \u001b[90m 24 |\u001b[39m   )\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 25 |\u001b[39m   \u001b[36mawait\u001b[39m clerk\u001b[33m.\u001b[39msignIn({ page\u001b[33m,\u001b[39m emailAddress\u001b[33m:\u001b[39m process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mCLERK_TEST_USER_A_EMAIL\u001b[39m\u001b[33m!\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 26 |\u001b[39m   \u001b[36mconst\u001b[39m token \u001b[33m=\u001b[39m \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mevaluate(\u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m 27 |\u001b[39m     \u001b[36mconst\u001b[39m c \u001b[33m=\u001b[39m (window \u001b[36mas\u001b[39m \u001b[33mWindow\u001b[39m \u001b[33m&\u001b[39m {\n \u001b[90m 28 |\u001b[39m       \u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { session\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { getToken\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m (o\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { skipCache\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m boolean }) \u001b[33m=>\u001b[39m \u001b[33mPromise\u001b[39m\u001b[33m<\u001b[39m\u001b[33mstring\u001b[39m \u001b[33m|\u001b[39m \u001b[36mnull\u001b[39m\u001b[33m>\u001b[39m } }\u001b[33m;\u001b[39m\u001b[0m"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\preview-probe.spec.ts",
+                        "column": 3,
+                        "line": 25
+                      },
+                      "message": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev\n\n\u001b[0m \u001b[90m 23 |\u001b[39m     { timeout\u001b[33m:\u001b[39m \u001b[35m60\u001b[39m_000 }\u001b[33m,\u001b[39m\n \u001b[90m 24 |\u001b[39m   )\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 25 |\u001b[39m   \u001b[36mawait\u001b[39m clerk\u001b[33m.\u001b[39msignIn({ page\u001b[33m,\u001b[39m emailAddress\u001b[33m:\u001b[39m process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mCLERK_TEST_USER_A_EMAIL\u001b[39m\u001b[33m!\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 26 |\u001b[39m   \u001b[36mconst\u001b[39m token \u001b[33m=\u001b[39m \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mevaluate(\u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m 27 |\u001b[39m     \u001b[36mconst\u001b[39m c \u001b[33m=\u001b[39m (window \u001b[36mas\u001b[39m \u001b[33mWindow\u001b[39m \u001b[33m&\u001b[39m {\n \u001b[90m 28 |\u001b[39m       \u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { session\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { getToken\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m (o\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { skipCache\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m boolean }) \u001b[33m=>\u001b[39m \u001b[33mPromise\u001b[39m\u001b[33m<\u001b[39m\u001b[33mstring\u001b[39m \u001b[33m|\u001b[39m \u001b[36mnull\u001b[39m\u001b[33m>\u001b[39m } }\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at Object.ae (C:\\LiTT\\Canonical-2026\\node_modules\\.pnpm\\@clerk+testing@2.2.15_@play_eaa59ddf29db4212f88177c510998df4\\node_modules\\@clerk\\testing\\src\\playwright\\helpers.ts:153:13)\u001b[22m\n\u001b[2m    at C:\\LiTT\\Canonical-2026\\e2e-live\\preview-probe.spec.ts:25:3\u001b[22m"
+                    }
+                  ],
+                  "stdout": [
+                    {
+                      "text": "[dotenv@17.2.2] injecting env (2) from .env.local,.env -- tip: ⚙️  specify custom .env file path with { path: '/custom/path/.env' }\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T20:18:43.191Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\preview-probe-static-preview-URL-contract-desktop\\test-failed-1.png"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\preview-probe-static-preview-URL-contract-desktop\\error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\preview-probe-static-preview-URL-contract-desktop\\trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\preview-probe.spec.ts",
+                    "column": 3,
+                    "line": 25
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "dab26ac047286085db90-648fc660245c3c0a2852",
+          "file": "preview-probe.spec.ts",
+          "line": 15,
+          "column": 5
+        }
+      ]
+    },
+    {
+      "title": "preview-visual.spec.ts",
+      "file": "preview-visual.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [
+        {
+          "title": "generated site renders in browser with zero failed subresources",
+          "ok": false,
+          "tags": [],
+          "tests": [
+            {
+              "timeout": 300000,
+              "annotations": [],
+              "expectedStatus": "passed",
+              "projectId": "desktop",
+              "projectName": "desktop",
+              "results": [
+                {
+                  "workerIndex": 6,
+                  "parallelIndex": 0,
+                  "status": "failed",
+                  "duration": 8514,
+                  "error": {
+                    "message": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev",
+                    "stack": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev\n    at Object.ae (C:\\LiTT\\Canonical-2026\\node_modules\\.pnpm\\@clerk+testing@2.2.15_@play_eaa59ddf29db4212f88177c510998df4\\node_modules\\@clerk\\testing\\src\\playwright\\helpers.ts:153:13)\n    at C:\\LiTT\\Canonical-2026\\e2e-live\\preview-visual.spec.ts:29:3",
+                    "location": {
+                      "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\preview-visual.spec.ts",
+                      "column": 3,
+                      "line": 29
+                    },
+                    "snippet": "\u001b[0m \u001b[90m 27 |\u001b[39m     { timeout\u001b[33m:\u001b[39m \u001b[35m60\u001b[39m_000 }\u001b[33m,\u001b[39m\n \u001b[90m 28 |\u001b[39m   )\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 29 |\u001b[39m   \u001b[36mawait\u001b[39m clerk\u001b[33m.\u001b[39msignIn({ page\u001b[33m,\u001b[39m emailAddress\u001b[33m:\u001b[39m process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mCLERK_TEST_USER_A_EMAIL\u001b[39m\u001b[33m!\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 30 |\u001b[39m   \u001b[36mconst\u001b[39m token \u001b[33m=\u001b[39m \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mevaluate(\u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m 31 |\u001b[39m     \u001b[36mconst\u001b[39m c \u001b[33m=\u001b[39m (window \u001b[36mas\u001b[39m \u001b[33mWindow\u001b[39m \u001b[33m&\u001b[39m {\n \u001b[90m 32 |\u001b[39m       \u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { session\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { getToken\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m (o\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { skipCache\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m boolean }) \u001b[33m=>\u001b[39m \u001b[33mPromise\u001b[39m\u001b[33m<\u001b[39m\u001b[33mstring\u001b[39m \u001b[33m|\u001b[39m \u001b[36mnull\u001b[39m\u001b[33m>\u001b[39m } }\u001b[33m;\u001b[39m\u001b[0m"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\preview-visual.spec.ts",
+                        "column": 3,
+                        "line": 29
+                      },
+                      "message": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev\n\n\u001b[0m \u001b[90m 27 |\u001b[39m     { timeout\u001b[33m:\u001b[39m \u001b[35m60\u001b[39m_000 }\u001b[33m,\u001b[39m\n \u001b[90m 28 |\u001b[39m   )\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 29 |\u001b[39m   \u001b[36mawait\u001b[39m clerk\u001b[33m.\u001b[39msignIn({ page\u001b[33m,\u001b[39m emailAddress\u001b[33m:\u001b[39m process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mCLERK_TEST_USER_A_EMAIL\u001b[39m\u001b[33m!\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 30 |\u001b[39m   \u001b[36mconst\u001b[39m token \u001b[33m=\u001b[39m \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mevaluate(\u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m 31 |\u001b[39m     \u001b[36mconst\u001b[39m c \u001b[33m=\u001b[39m (window \u001b[36mas\u001b[39m \u001b[33mWindow\u001b[39m \u001b[33m&\u001b[39m {\n \u001b[90m 32 |\u001b[39m       \u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { session\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { getToken\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m (o\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { skipCache\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m boolean }) \u001b[33m=>\u001b[39m \u001b[33mPromise\u001b[39m\u001b[33m<\u001b[39m\u001b[33mstring\u001b[39m \u001b[33m|\u001b[39m \u001b[36mnull\u001b[39m\u001b[33m>\u001b[39m } }\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at Object.ae (C:\\LiTT\\Canonical-2026\\node_modules\\.pnpm\\@clerk+testing@2.2.15_@play_eaa59ddf29db4212f88177c510998df4\\node_modules\\@clerk\\testing\\src\\playwright\\helpers.ts:153:13)\u001b[22m\n\u001b[2m    at C:\\LiTT\\Canonical-2026\\e2e-live\\preview-visual.spec.ts:29:3\u001b[22m"
+                    }
+                  ],
+                  "stdout": [
+                    {
+                      "text": "[dotenv@17.2.2] injecting env (2) from .env.local,.env -- tip: 🔐 prevent committing .env to code: https://dotenvx.com/precommit\n"
+                    }
+                  ],
+                  "stderr": [],
+                  "retry": 0,
+                  "startTime": "2026-12-04T20:18:55.268Z",
+                  "annotations": [],
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\preview-visual-generated-s-65134-th-zero-failed-subresources-desktop\\test-failed-1.png"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\preview-visual-generated-s-65134-th-zero-failed-subresources-desktop\\error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\preview-visual-generated-s-65134-th-zero-failed-subresources-desktop\\trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\preview-visual.spec.ts",
+                    "column": 3,
+                    "line": 29
+                  }
+                }
+              ],
+              "status": "unexpected"
+            }
+          ],
+          "id": "377617b322d73ef47088-853cbf34adcaf43456ad",
+          "file": "preview-visual.spec.ts",
+          "line": 16,
+          "column": 5
+        }
+      ]
+    },
+    {
       "title": "studio-live.spec.ts",
       "file": "studio-live.spec.ts",
       "column": 0,
@@ -74,7 +664,7 @@
       "specs": [
         {
           "title": "Studio live acceptance — full generate/modify/persist flow",
-          "ok": true,
+          "ok": false,
           "tags": [],
           "tests": [
             {
@@ -85,167 +675,69 @@
               "projectName": "desktop",
               "results": [
                 {
-                  "workerIndex": 0,
+                  "workerIndex": 7,
                   "parallelIndex": 0,
-                  "status": "passed",
-                  "duration": 1037707,
-                  "errors": [],
+                  "status": "failed",
+                  "duration": 9130,
+                  "error": {
+                    "message": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev",
+                    "stack": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev\n    at Object.ae (C:\\LiTT\\Canonical-2026\\node_modules\\.pnpm\\@clerk+testing@2.2.15_@play_eaa59ddf29db4212f88177c510998df4\\node_modules\\@clerk\\testing\\src\\playwright\\helpers.ts:153:13)\n    at C:\\LiTT\\Canonical-2026\\e2e-live\\studio-live.spec.ts:327:3",
+                    "location": {
+                      "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\studio-live.spec.ts",
+                      "column": 3,
+                      "line": 327
+                    },
+                    "snippet": "\u001b[0m \u001b[90m 325 |\u001b[39m   \u001b[36mconst\u001b[39m email \u001b[33m=\u001b[39m process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mCLERK_TEST_USER_A_EMAIL\u001b[39m\u001b[33m;\u001b[39m\n \u001b[90m 326 |\u001b[39m   expect(email\u001b[33m,\u001b[39m \u001b[32m\"CLERK_TEST_USER_A_EMAIL must be set\"\u001b[39m)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 327 |\u001b[39m   \u001b[36mawait\u001b[39m clerk\u001b[33m.\u001b[39msignIn({ page\u001b[33m,\u001b[39m emailAddress\u001b[33m:\u001b[39m email\u001b[33m!\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m     |\u001b[39m   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 328 |\u001b[39m   \u001b[36mconst\u001b[39m clerkUserId \u001b[33m=\u001b[39m \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mevaluate(\n \u001b[90m 329 |\u001b[39m     () \u001b[33m=>\u001b[39m (window \u001b[36mas\u001b[39m \u001b[33mWindow\u001b[39m \u001b[33m&\u001b[39m { \u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { user\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { id\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m string } \u001b[33m|\u001b[39m \u001b[36mnull\u001b[39m } })\u001b[33m.\u001b[39m\u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m.\u001b[39muser\u001b[33m?\u001b[39m\u001b[33m.\u001b[39mid\u001b[33m,\u001b[39m\n \u001b[90m 330 |\u001b[39m   )\u001b[33m;\u001b[39m\u001b[0m"
+                  },
+                  "errors": [
+                    {
+                      "location": {
+                        "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\studio-live.spec.ts",
+                        "column": 3,
+                        "line": 327
+                      },
+                      "message": "Error: Failed to sign in with email test-user-a-e2e@littree.dev: No user found with email: test-user-a-e2e@littree.dev\n\n\u001b[0m \u001b[90m 325 |\u001b[39m   \u001b[36mconst\u001b[39m email \u001b[33m=\u001b[39m process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mCLERK_TEST_USER_A_EMAIL\u001b[39m\u001b[33m;\u001b[39m\n \u001b[90m 326 |\u001b[39m   expect(email\u001b[33m,\u001b[39m \u001b[32m\"CLERK_TEST_USER_A_EMAIL must be set\"\u001b[39m)\u001b[33m.\u001b[39mtoBeTruthy()\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 327 |\u001b[39m   \u001b[36mawait\u001b[39m clerk\u001b[33m.\u001b[39msignIn({ page\u001b[33m,\u001b[39m emailAddress\u001b[33m:\u001b[39m email\u001b[33m!\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m     |\u001b[39m   \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 328 |\u001b[39m   \u001b[36mconst\u001b[39m clerkUserId \u001b[33m=\u001b[39m \u001b[36mawait\u001b[39m page\u001b[33m.\u001b[39mevaluate(\n \u001b[90m 329 |\u001b[39m     () \u001b[33m=>\u001b[39m (window \u001b[36mas\u001b[39m \u001b[33mWindow\u001b[39m \u001b[33m&\u001b[39m { \u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { user\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m { id\u001b[33m?\u001b[39m\u001b[33m:\u001b[39m string } \u001b[33m|\u001b[39m \u001b[36mnull\u001b[39m } })\u001b[33m.\u001b[39m\u001b[33mClerk\u001b[39m\u001b[33m?\u001b[39m\u001b[33m.\u001b[39muser\u001b[33m?\u001b[39m\u001b[33m.\u001b[39mid\u001b[33m,\u001b[39m\n \u001b[90m 330 |\u001b[39m   )\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at Object.ae (C:\\LiTT\\Canonical-2026\\node_modules\\.pnpm\\@clerk+testing@2.2.15_@play_eaa59ddf29db4212f88177c510998df4\\node_modules\\@clerk\\testing\\src\\playwright\\helpers.ts:153:13)\u001b[22m\n\u001b[2m    at C:\\LiTT\\Canonical-2026\\e2e-live\\studio-live.spec.ts:327:3\u001b[22m"
+                    }
+                  ],
                   "stdout": [
                     {
-                      "text": "[dotenv@17.2.2] injecting env (0) from .env.local,.env -- tip: ⚙️  specify custom .env file path with { path: '/custom/path/.env' }\n"
-                    },
-                    {
-                      "text": "[auth] signed in as test-user-a-e2e@littree.dev (user_3HEuA6XZJH8GKz9TLpELpnKnbom)\n"
-                    },
-                    {
-                      "text": "[shot] 01-studio-loaded.png\n"
-                    },
-                    {
-                      "text": "[project] created af46985c-3dc0-4e49-86a6-237192811f8f\n"
-                    },
-                    {
-                      "text": "[shot] 02-project-open.png\n"
-                    },
-                    {
-                      "text": "[send-btn] aria-label=\"Send message\"\n"
-                    },
-                    {
-                      "text": "[send] Build a modern responsive website.…\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 403 (Forbidden)\n"
-                    },
-                    {
-                      "text": "[run] status=cancelled activity=Task cancelled by user\n"
-                    },
-                    {
-                      "text": "[run.tools] started=0 failed=[]\n"
-                    },
-                    {
-                      "text": "[verify] files=[\"index.html\"] blocks=0\n"
-                    },
-                    {
-                      "text": "[shot] 03-after-build.png\n"
-                    },
-                    {
-                      "text": "[preview] 200 runtime=ready url=/api/preview/af46985c-3dc0-4e49-86a6-237192811f8f/index.html\n"
-                    },
-                    {
-                      "text": "[preview] GET /api/preview/af46985c-3dc0-4e49-86a6-237192811f8f/index.html → 200\n"
-                    },
-                    {
-                      "text": "[send-btn] aria-label=\"Cancel response\"\n"
-                    },
-                    {
-                      "text": "[send-btn] busy/stale UI — reloading to clear instead of clicking Stop\n"
-                    },
-                    {
-                      "text": "[send] Change the main heading to \"LiTT STUDIO VERIFIED\" and update…\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[run] status=working activity=LiTT is working on the task\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[run] status= activity=\n"
-                    },
-                    {
-                      "text": "[run] status=working activity=LiTT is working on the task\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 401 (Unauthorized)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[console.error] Failed to load resource: the server responded with a status of 404 (Not Found)\n"
-                    },
-                    {
-                      "text": "[verify] blocks 0 → 0\n"
-                    },
-                    {
-                      "text": "[verify] on-disk heading=false purple=false\n"
-                    },
-                    {
-                      "text": "[shot] 05-after-modify.png\n"
-                    },
-                    {
-                      "text": "[shot] 06-reloaded.png\n"
-                    },
-                    {
-                      "text": "[terminal] capability → 200\n"
-                    },
-                    {
-                      "text": "[voice] health → 200\n"
-                    },
-                    {
-                      "text": "[shot] 07-mobile-studio.png\n"
-                    },
-                    {
-                      "text": "[export] 1 files → 9194B zip (index.html=true)\n"
-                    },
-                    {
-                      "text": "=== EVIDENCE ===\n"
-                    },
-                    {
-                      "text": "{\n  \"auth\": {\n    \"userId\": \"user_3HEuA6XZJH8GKz9TLpELpnKnbom\",\n    \"email\": \"test-user-a-e2e@littree.dev\"\n  },\n  \"entry\": \"composer\",\n  \"projectId\": \"af46985c-3dc0-4e49-86a6-237192811f8f\",\n  \"build\": {\n    \"status\": \"cancelled\",\n    \"approvals\": 0,\n    \"failure\": null\n  },\n  \"afterBuild\": {\n    \"files\": [\n      \"index.html\"\n    ],\n    \"canvasId\": null,\n    \"blockCount\": 0\n  },\n  \"preview\": {\n    \"status\": 200,\n    \"runtimeStatus\": \"ready\",\n    \"url\": \"/api/preview/af46985c-3dc0-4e49-86a6-237192811f8f/index.html\",\n    \"http\": 200\n  },\n  \"modify\": {\n    \"status\": \"timeout\",\n    \"approvals\": 0\n  },\n  \"afterModify\": {\n    \"files\": [\n      \"index.html\"\n    ],\n    \"blockCount\": 0,\n    \"onDisk\": {\n      \"heading\": false,\n      \"purple\": false\n    }\n  },\n  \"afterReload\": {\n    \"files\": [\n      \"index.html\"\n    ],\n    \"blockCount\": 0\n  },\n  \"terminal\": {\n    \"http\": 200,\n    \"body\": \"{\\\"id\\\":\\\"project-terminal\\\",\\\"status\\\":\\\"unavailable\\\",\\\"terminalStatus\\\":\\\"disconnected\\\",\\\"sessionId\\\":null,\\\"projectId\\\":null,\\\"workspaceId\\\":null,\\\"lastVerifiedAt\\\":\\\"2026-10-31T04:36:37.860Z\\\",\\\"error\\\":null,\\\"serverReachable\\\":true}\",\n    \"uiBadge\": false\n  },\n  \"voice\": {\n    \"http\": 200,\n    \"body\": \"{\\\"provider\\\":\\\"inworld\\\",\\\"configured\\\":false,\\\"tokenService\\\":\\\"error\\\",\\\"transport\\\":\\\"disconnected\\\",\\\"available\\\":false,\\\"errorCode\\\":\\\"VOICE_NOT_CONFIGURED\\\",\\\"message\\\":\\\"Voice is not configured. Missing: INWORLD_API_KEY, INWORLD_LITT_VOICE, VOICE_AUTH_SECRET.\\\",\\\"details\\\":{\\\"apiKey\\\":false,\\\"littVoice\\\":false,\\\"sparkVoic\"\n  },\n  \"export\": {\n    \"fileCount\": 1,\n    \"zipBytes\": 9194,\n    \"zipPath\": \"/root/litt-canonical/e2e-live/shots/project-export-af46985c-3dc0-4e49-86a6-237192811f8f.zip\",\n    \"hasIndexHtml\": true,\n    \"indexContainsModifiedHeading\": false,\n    \"indexContainsPurpleTheme\": false\n  }\n}\n"
+                      "text": "[dotenv@17.2.2] injecting env (2) from .env.local,.env -- tip: ⚙️  write to custom object with { processEnv: myObject }\n"
                     }
                   ],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-10-31T04:19:32.797Z",
+                  "startTime": "2026-12-04T20:19:07.430Z",
                   "annotations": [],
-                  "attachments": []
+                  "attachments": [
+                    {
+                      "name": "screenshot",
+                      "contentType": "image/png",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\studio-live-Studio-live-ac-ec75d-enerate-modify-persist-flow-desktop\\test-failed-1.png"
+                    },
+                    {
+                      "name": "error-context",
+                      "contentType": "text/markdown",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\studio-live-Studio-live-ac-ec75d-enerate-modify-persist-flow-desktop\\error-context.md"
+                    },
+                    {
+                      "name": "trace",
+                      "contentType": "application/zip",
+                      "path": "C:\\LiTT\\Canonical-2026\\e2e-live\\test-results\\studio-live-Studio-live-ac-ec75d-enerate-modify-persist-flow-desktop\\trace.zip"
+                    }
+                  ],
+                  "errorLocation": {
+                    "file": "C:\\LiTT\\Canonical-2026\\e2e-live\\studio-live.spec.ts",
+                    "column": 3,
+                    "line": 327
+                  }
                 }
               ],
-              "status": "expected"
+              "status": "unexpected"
             }
           ],
           "id": "07fccb5c90444c5f1761-5308a5327504c9081445",
           "file": "studio-live.spec.ts",
-          "line": 326,
+          "line": 299,
           "column": 5
         }
       ]
@@ -253,11 +745,11 @@
   ],
   "errors": [],
   "stats": {
-    "startTime": "2026-10-31T04:19:29.868Z",
-    "duration": 1054133.2349999999,
-    "expected": 1,
+    "startTime": "2026-12-04T20:17:56.607Z",
+    "duration": 81755.27699999999,
+    "expected": 0,
     "skipped": 0,
-    "unexpected": 0,
+    "unexpected": 8,
     "flaky": 0
   }
 }

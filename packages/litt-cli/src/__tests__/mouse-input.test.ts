@@ -197,3 +197,67 @@ describe("createMouseFilteredStdin — bracketed paste", () => {
     t.dispose();
   });
 });
+
+// ─── Mouse buttons → paste ─────────────────────────────────────────
+// With mouse reporting enabled the terminal stops turning right-click into
+// its own paste keystroke. These presses must therefore be recognized as
+// paste gestures (and never leak "<2;10;5M" into the draft).
+
+describe("filterMouseInput — paste buttons", () => {
+  const collectButtons = (chunk: string) => {
+    const buttons: string[] = [];
+    const out = filterMouseInput(chunk, "", () => {}, (b) => buttons.push(b));
+    return { ...out, buttons };
+  };
+
+  it("reports a right-click press as a paste gesture", () => {
+    const r = collectButtons("\x1b[<2;10;5M");
+    expect(r.text).toBe("");
+    expect(r.buttons).toEqual(["right"]);
+  });
+
+  it("reports a middle-click press as a paste gesture", () => {
+    const r = collectButtons("\x1b[<1;10;5M");
+    expect(r.buttons).toEqual(["middle"]);
+  });
+
+  it("ignores the right-click release ('m') — one press = one paste", () => {
+    const r = collectButtons("\x1b[<2;10;5M\x1b[<2;10;5m");
+    expect(r.buttons).toEqual(["right"]);
+  });
+
+  it("does not treat a left click or a drag as paste", () => {
+    expect(collectButtons("\x1b[<0;10;5M").buttons).toEqual([]);
+    expect(collectButtons("\x1b[<34;10;5M").buttons).toEqual([]);
+  });
+
+  it("does not treat a wheel notch as a button", () => {
+    const r = collectButtons("\x1b[<64;1;1M");
+    expect(r.buttons).toEqual([]);
+  });
+
+  it("reports a legacy X10 right-click press", () => {
+    // X10 encodes the button as value+32: right button = 2 + 32 = '\"' (34).
+    const r = collectButtons(`\x1b[M${String.fromCharCode(34)}${String.fromCharCode(42)}${String.fromCharCode(42)}`);
+    expect(r.buttons).toEqual(["right"]);
+  });
+});
+
+describe("injectPaste", () => {
+  it("injects clipboard text as one paste, keeping multiline content", () => {
+    const input = new PassThrough();
+    const handle = createMouseFilteredStdin({ input: input as unknown as NodeJS.ReadStream });
+    handle.injectPaste("line1\r\nline2\nline3");
+    const written = handle.stream.read()?.toString() ?? "";
+    expect(written).toBe(`line1${PASTE_NEWLINE_SENTINEL}line2${PASTE_NEWLINE_SENTINEL}line3`);
+    handle.dispose();
+  });
+
+  it("an empty clipboard injects nothing", () => {
+    const input = new PassThrough();
+    const handle = createMouseFilteredStdin({ input: input as unknown as NodeJS.ReadStream });
+    handle.injectPaste("");
+    expect(handle.stream.read()).toBeNull();
+    handle.dispose();
+  });
+});
