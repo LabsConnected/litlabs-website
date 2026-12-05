@@ -75,6 +75,11 @@ export function shortModelName(model: string | null | undefined): string {
   const compressed = model.replace(/\s*\((\w+)\)\s*$/i, " $1").trim().toUpperCase();
   // If compression changed something, return the compressed form
   if (compressed !== model.toUpperCase()) return compressed;
+  // Local model tags ("litt-coder:8k", "qwen3:8b", "litt-hermes-fast:4k")
+  // are IDENTIFIERS. Title-casing one invents a model name the daemon never
+  // reported — the header read "Litt Coder:8k" while Ollama was serving
+  // "litt-coder:8k". Show the tag exactly as reported.
+  if (model.includes(":")) return model;
   // Already a display label (contains a space) → pass through.
   if (model.includes(" ")) return model;
   const withoutProvider = model.includes("/") ? model.split("/").slice(1).join("/") : model;
