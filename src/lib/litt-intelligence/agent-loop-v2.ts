@@ -45,8 +45,11 @@ import {
 } from "./destructive-action";
 import { extractLocalAssetRefs } from "@/lib/deployments/user-deployment";
 import { checkTextContrast, textContrastFailureMessage, textContrastRepairPrompt, textContrastUnverifiableNote } from "./text-contrast";
-import { checkRenderedLayout, renderedLayoutFailureMessage, renderedLayoutRepairPrompt } from "./rendered-layout";
+import { checkHeaderNav, checkRenderedLayout, headerNavFailureMessage, renderedLayoutFailureMessage, renderedLayoutRepairPrompt } from "./rendered-layout";
 import { checkSiteQuality, siteQualityFailureMessage } from "./site-quality";
+import { checkDesignContract, designContractFailureMessage } from "./design-contract";
+import { checkSiteCompleteness, siteCompletenessNote } from "./site-completeness";
+import { designSpecPromptForRun, loadProjectDesignSpec } from "./design-spec-flow";
 import { studioLog } from "@/lib/studio/logger";
 import { DEPLOY_ONLY_PROMPT_NOTE, DEPLOY_TOOL_IDS, NO_DEPLOY_PROMPT_NOTE, deployOnlyRefusalError, instructionRequestsDeploy, isBlockedInDeployOnlyRun, isDeployOnlyInstruction, isDeployTool, noDeployRefusalError } from "./deploy-intent";
 import { settleRunOutcome, type RunFailureContributor } from "./run-settlement";
@@ -3197,12 +3200,17 @@ async function maybeInspectBeforeFinal(
     ) {
       qualitySession.inspectionRan = false;
     }
-    // The static lane has no browser-inspection path (see
-    // requiredStagesFor): the judge can only ever report "unavailable"
-    // here, so we do not attempt the capture — inspect/critique are
-    // recorded as not-applicable stages, verified by read-back instead.
-    const inspection: InspectionResult = qualitySession.state.isStaticWorkspace === true
-      ? { ran: false, needsRedesign: false, fixes: [], reason: qualitySession.inspectionNote ?? "Static workspace: no visual-inspection path." }
+    // Design Intelligence Tranche 1: the static lane now attempts the
+    // visual inspection whenever a preview URL exists — the served
+    // static preview is a real URL and the multi-viewport capturer
+    // works on it, so static builds (the default shape) get the same
+    // eyes as every other build. requiredStagesFor still does not
+    // REQUIRE inspect/critique for static workspaces: when capture is
+    // unavailable the inspection settles honestly as not-run and the
+    // read-back judges remain the gate, exactly as before. Only a
+    // static run with no preview URL at all keeps the old skip.
+    const inspection: InspectionResult = qualitySession.state.isStaticWorkspace === true && !qualitySession.previewUrl
+      ? { ran: false, needsRedesign: false, fixes: [], reason: qualitySession.inspectionNote ?? "Static workspace: no preview URL was available, so the visual inspection could not run." }
       : await runQualityInspection(qualitySession);
     if (inspection.needsRedesign && stepsUsed < maxSteps) {
       localProgress.emit({ type: "phase", phase: "quality_redesign", step: stepsUsed });
@@ -4144,6 +4152,18 @@ async function runAgentLoopV2Inner(
       taskScope: cfg.qualityLoop.taskScope,
     });
     cfg.systemPrompt += buildQualityLoopPrompt(qualitySession.taskScope);
+    // Design Intelligence Tranche 1: the persisted project design
+    // spec (derived + saved on a first full build) and the shared
+    // design contract ride the system prompt, so this run — build or
+    // follow-up edit — works from the project's recorded design
+    // decisions instead of re-inferring them. Degrades to "" when no
+    // spec applies; never breaks the run.
+    cfg.systemPrompt += await designSpecPromptForRun({
+      projectId: cfg.qualityLoop.projectId,
+      userId: cfg.qualityLoop.userId,
+      taskScope: qualitySession.taskScope,
+      userRequest: qualitySession.userRequest,
+    });
   }
 
   // ── LiTT Tool Orchestrator: goal → capability planning (Parts A, B, H) ──
@@ -6025,6 +6045,70 @@ async function runAgentLoopV2Inner(
     }
   }
 
+  // Design Intelligence Tranche 1 — the header/nav judge (recovered
+  // from branch 5c40d376, wired here for the first time), the shared
+  // design-contract judge, and the completeness checks, beside the
+  // other read-back judges. Header and contract violations settle
+  // honestly failed, exactly like a contrast violation; completeness
+  // gaps ride the closing text as a loud note (the build still
+  // counts — Larry's checks ruling) via completenessNote below.
+  let completenessNote: string | undefined;
+  if (!cancelled && !failedHonestly) {
+    const specForChecks = await loadProjectDesignSpec(cfg.qualityLoop?.projectId, cfg.qualityLoop?.userId);
+    const headerCheck = await checkHeaderNav({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+      navPattern: specForChecks?.navPattern,
+    });
+    if (headerCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Header/nav",
+        passed: headerCheck.violations.length === 0,
+        ...(headerCheck.violations.length > 0 ? { errorCount: headerCheck.violations.length } : {}),
+      });
+      if (headerCheck.violations.length > 0) {
+        failedHonestly = headerNavFailureMessage(headerCheck.violations);
+        finalText = failedHonestly;
+      }
+    }
+  }
+  if (!cancelled && !failedHonestly) {
+    const contractCheck = await checkDesignContract({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+    });
+    if (contractCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Design contract",
+        passed: contractCheck.violations.length === 0,
+        ...(contractCheck.violations.length > 0 ? { errorCount: contractCheck.violations.length } : {}),
+      });
+      if (contractCheck.violations.length > 0) {
+        failedHonestly = designContractFailureMessage(contractCheck.violations);
+        finalText = failedHonestly;
+      }
+    }
+  }
+  if (!cancelled && !failedHonestly) {
+    const completenessCheck = await checkSiteCompleteness({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+    });
+    if (completenessCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Completeness",
+        passed: completenessCheck.violations.length === 0,
+        ...(completenessCheck.violations.length > 0 ? { errorCount: completenessCheck.violations.length } : {}),
+      });
+      if (completenessCheck.violations.length > 0) {
+        completenessNote = siteCompletenessNote(completenessCheck.violations);
+      }
+    }
+  }
+
   // ACC-07 Item 2 — automatic checks: a build that landed mutations
   // runs all seven project checks before it may settle (see
   // runCompletionChecks). A failed check settles the run honestly
@@ -6046,6 +6130,9 @@ async function runAgentLoopV2Inner(
     if (completionChecks.note) {
       checksNote = completionChecks.note;
     }
+  }
+  if (completenessNote) {
+    checksNote = checksNote ? `${checksNote}\n\n${completenessNote}` : completenessNote;
   }
 
   // Run build-fix loop if mutations were made and enabled
@@ -7703,6 +7790,15 @@ async function resumeAgentLoopV2Inner(
       taskScope: cfg.qualityLoop.taskScope,
     });
     cfg.systemPrompt += buildQualityLoopPrompt(qualitySession.taskScope);
+    // Design Intelligence Tranche 1: same design-spec + contract
+    // prompt as the initial loop — a resumed run keeps the project's
+    // recorded design decisions.
+    cfg.systemPrompt += await designSpecPromptForRun({
+      projectId: cfg.qualityLoop.projectId,
+      userId: cfg.qualityLoop.userId,
+      taskScope: qualitySession.taskScope,
+      userRequest: qualitySession.userRequest,
+    });
   }
 
   // ── LiTT Tool Orchestrator on resume (Parts A, B, H, D) ──
@@ -9744,6 +9840,65 @@ async function resumeAgentLoopV2Inner(
     }
   }
 
+  // Design Intelligence Tranche 1 — header/nav, design-contract and
+  // completeness judges, identical to the initial loop.
+  let completenessNote: string | undefined;
+  if (!cancelled && !failedHonestly) {
+    const specForChecks = await loadProjectDesignSpec(cfg.qualityLoop?.projectId, cfg.qualityLoop?.userId);
+    const headerCheck = await checkHeaderNav({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+      navPattern: specForChecks?.navPattern,
+    });
+    if (headerCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Header/nav",
+        passed: headerCheck.violations.length === 0,
+        ...(headerCheck.violations.length > 0 ? { errorCount: headerCheck.violations.length } : {}),
+      });
+      if (headerCheck.violations.length > 0) {
+        failedHonestly = headerNavFailureMessage(headerCheck.violations);
+        finalText = failedHonestly;
+      }
+    }
+  }
+  if (!cancelled && !failedHonestly) {
+    const contractCheck = await checkDesignContract({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+    });
+    if (contractCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Design contract",
+        passed: contractCheck.violations.length === 0,
+        ...(contractCheck.violations.length > 0 ? { errorCount: contractCheck.violations.length } : {}),
+      });
+      if (contractCheck.violations.length > 0) {
+        failedHonestly = designContractFailureMessage(contractCheck.violations);
+        finalText = failedHonestly;
+      }
+    }
+  }
+  if (!cancelled && !failedHonestly) {
+    const completenessCheck = await checkSiteCompleteness({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+    });
+    if (completenessCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Completeness",
+        passed: completenessCheck.violations.length === 0,
+        ...(completenessCheck.violations.length > 0 ? { errorCount: completenessCheck.violations.length } : {}),
+      });
+      if (completenessCheck.violations.length > 0) {
+        completenessNote = siteCompletenessNote(completenessCheck.violations);
+      }
+    }
+  }
+
   // ACC-07 Item 2 — automatic checks, identical to the initial loop:
   // a resumed build that landed mutations runs all seven project
   // checks before it may settle; a failed check settles it honestly
@@ -9764,6 +9919,9 @@ async function resumeAgentLoopV2Inner(
     if (completionChecks.note) {
       checksNote = completionChecks.note;
     }
+  }
+  if (completenessNote) {
+    checksNote = checksNote ? `${checksNote}\n\n${completenessNote}` : completenessNote;
   }
 
   // Run build-fix loop with autonomous repair
