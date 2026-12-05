@@ -1280,7 +1280,10 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
       // build is reported VISUALLY UNVERIFIED by the gate below and is
       // not qualified, exactly as an unverified non-static build is
       // refused above. Only an inspection that actually ran can leave
-      // a static build qualified.
+      // a static build qualified — and one that ran, failed, and still
+      // demands a redesign after the bounded repair loop is a quality
+      // failure on this lane too (the second gate below), matching the
+      // non-static refusal instead of falling through to preview_ready.
       const isStaticLane = qualitySession.state.isStaticWorkspace === true;
       const maxVisualRepairAttempts = 2;
       let visualRepairAttempts = 0;
@@ -1353,6 +1356,30 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
             "The site was built and the preview started, but visual inspection did not run, " +
             "so this build is not qualified as finished and no completion claim was made.",
           error: "VISUALLY_UNVERIFIED",
+          repairAttempts: agentResult.buildFixResult?.repairAttempts ?? 0,
+          runtimeRepairAttempts,
+        });
+      }
+
+      if (isStaticLane && inspection.needsRedesign) {
+        // Mandatory visual qualification, exhaustion case: the static
+        // inspection RAN and still demands a redesign after the bounded
+        // repair loop above gave it every attempt — the same state the
+        // non-static lane refuses with VISUAL_VERIFICATION_INCOMPLETE.
+        // A static build that failed visual verification is a quality
+        // failure: it is not qualified, must not proceed to the
+        // deploy-approval phase as one, and is never reported
+        // preview_ready. The generated files and the already-started
+        // preview are left exactly as they are — this return discards
+        // nothing (no file is deleted, the preview is not stopped, and
+        // the result carries the quality-loop state), so the user can
+        // preview the build, edit it, and retry.
+        const verificationMessage = inspection.reason ||
+          "Verification failed: the preview still does not meet the visual quality bar after the bounded repair attempts.";
+        return baseResult({
+          status: "failed",
+          finalText: `${verificationMessage} The preview is not verified; no completion claim was made.`,
+          error: "VISUAL_VERIFICATION_INCOMPLETE",
           repairAttempts: agentResult.buildFixResult?.repairAttempts ?? 0,
           runtimeRepairAttempts,
         });

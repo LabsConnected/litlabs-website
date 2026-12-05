@@ -7,7 +7,12 @@
  * launch must be reported VISUALLY UNVERIFIED and must NOT be
  * qualified (no preview_ready success, no deploy-approval phase).
  * When the inspection actually runs and passes, the static lane's
- * outcome is unchanged.
+ * outcome is unchanged. And when the inspection runs, fails, and
+ * still demands a redesign after the bounded repair loop exhausts
+ * its attempts, the static lane is a quality failure too — the same
+ * VISUAL_VERIFICATION_INCOMPLETE refusal the non-static lane makes —
+ * with the generated files and the live preview left in place so the
+ * user can preview, edit, and retry.
  *
  * The judge is mocked at the visual-judge module seam — the same seam
  * quality-loop-flow's injectable capturers use — so each inspection
@@ -143,6 +148,44 @@ function staticQualitySnapshot(): QualityLoopSnapshot {
   return snapshotQualityLoopSession(session);
 }
 
+/** A persisted quality session for a non-static workspace. */
+function nonStaticQualitySnapshot(): QualityLoopSnapshot {
+  const session = startQualityLoopSession({
+    runId: "run-vq-ns",
+    projectId: "proj-test",
+    userId: "user-test",
+    userRequest: "Build a simple site",
+    isStaticWorkspace: false,
+  });
+  return snapshotQualityLoopSession(session);
+}
+
+/** A scored inspection whose verdict fails the quality threshold. */
+function failingJudgeOutcome(): JudgeOutcome {
+  const card: VisualScorecard = {
+    dimensions: JUDGE_DIMENSIONS.map((dimension) => ({ dimension, score: 3.4, note: "weak" })),
+    overall: 3.4,
+    summary: "Cramped, incoherent page.",
+    prioritizedFixes: ["Rebuild the layout hierarchy and spacing."],
+    at: new Date().toISOString(),
+    model: "judge-test",
+  };
+  return {
+    status: "scored",
+    browserInspected: true,
+    styleHealthy: true,
+    consoleClean: true,
+    scorecard: card,
+    verdict: { passed: false, scorecard: card, reason: "Visual quality is below the threshold." },
+    viewports: [
+      { viewport: "desktop", width: 1440, horizontalOverflow: false },
+      { viewport: "tablet", width: 768, horizontalOverflow: false },
+      { viewport: "mobile", width: 390, horizontalOverflow: false },
+    ],
+    viewportOverflow: [],
+  };
+}
+
 function passingJudgeOutcome(): JudgeOutcome {
   const card: VisualScorecard = {
     dimensions: JUDGE_DIMENSIONS.map((dimension) => ({ dimension, score: 8.6, note: "solid" })),
@@ -226,6 +269,48 @@ describe("Launch Flow: mandatory visual qualification (static lane)", () => {
     expect(runAgentLoop).toHaveBeenCalledTimes(1);
   });
 
+  it("fails the build when the static inspection still demands a redesign after the bounded repair attempts", async () => {
+    // Every inspection scores below threshold: the bounded repair
+    // loop (2 attempts) runs, and the verdict still demands a
+    // redesign afterwards. The static lane must refuse the build as
+    // a quality failure — the same outcome the non-static lane makes
+    // — instead of falling through to a preview_ready success.
+    vi.mocked(runVisualJudge).mockResolvedValue(failingJudgeOutcome());
+    const runAgentLoop = vi.fn().mockResolvedValue(
+      successAgentResult({ qualityLoopState: staticQualitySnapshot() }),
+    );
+    const transport = createMockTransport();
+    // enableDeploy on: an unqualified build must never reach the
+    // deploy-approval phase as a qualified build.
+    const options = makeOptions({
+      runAgentLoop,
+      transport,
+      isStaticWorkspace: true,
+      enableDeploy: true,
+    });
+
+    const result = await runLaunchFlow(options);
+
+    expect(result.success).toBe(false);
+    expect(result.status).toBe("failed");
+    expect(result.error).toBe("VISUAL_VERIFICATION_INCOMPLETE");
+    expect(result.finalText).toContain("Visual quality is below the threshold.");
+    expect(result.finalText).toContain("The preview is not verified; no completion claim was made.");
+    expect(result.finalText).not.toContain("preview is ready");
+    expect(result.pendingApproval).toBeUndefined();
+    // The bounded loop really ran: initial build + 2 repair passes,
+    // each followed by a fresh inspection (3 judge calls in total).
+    expect(runAgentLoop).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(runVisualJudge)).toHaveBeenCalledTimes(3);
+    // Preservation: a failed qualification discards nothing. No file
+    // was deleted, the started preview was not stopped, and the
+    // result still carries the quality-loop state, so the user can
+    // preview the build, edit it, and retry.
+    expect(transport.deleteFile).not.toHaveBeenCalled();
+    expect(transport.stopPreview).not.toHaveBeenCalled();
+    expect(result.agentLoopResult?.qualityLoopState).toBeDefined();
+  });
+
   it("keeps the unchanged pass path when the inspection runs and passes", async () => {
     vi.mocked(runVisualJudge).mockResolvedValue(passingJudgeOutcome());
     const runAgentLoop = vi.fn().mockResolvedValue(
@@ -241,5 +326,35 @@ describe("Launch Flow: mandatory visual qualification (static lane)", () => {
     expect(result.error).toBeUndefined();
     expect(result.finalText).toContain("preview is ready");
     expect(runAgentLoop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Launch Flow: visual qualification parity (non-static lane)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    toolRegistry.clear();
+    registerInternalTools();
+  });
+
+  it("fails the non-static build on the same exhaustion state, with the same error", async () => {
+    // Parity lock: the exhaustion outcome the static lane now makes
+    // is the non-static lane's long-standing one — same status, same
+    // error code, same no-completion-claim wording.
+    vi.mocked(runVisualJudge).mockResolvedValue(failingJudgeOutcome());
+    const runAgentLoop = vi.fn().mockResolvedValue(
+      successAgentResult({ qualityLoopState: nonStaticQualitySnapshot() }),
+    );
+    const options = makeOptions({ runAgentLoop, enableDeploy: true });
+
+    const result = await runLaunchFlow(options);
+
+    expect(result.success).toBe(false);
+    expect(result.status).toBe("failed");
+    expect(result.error).toBe("VISUAL_VERIFICATION_INCOMPLETE");
+    expect(result.finalText).toContain("Visual quality is below the threshold.");
+    expect(result.finalText).toContain("The preview is not verified; no completion claim was made.");
+    expect(result.pendingApproval).toBeUndefined();
+    expect(runAgentLoop).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(runVisualJudge)).toHaveBeenCalledTimes(3);
   });
 });
