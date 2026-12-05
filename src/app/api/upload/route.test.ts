@@ -176,7 +176,7 @@ describe("POST /api/upload — duplicate registration (Batch C)", () => {
   it("uploadObjectPath differs when the content differs", () => {
     const a = uploadObjectPath("clerk-1", "test-upload.png", Buffer.from(PNG_BYTES));
     const other = Buffer.from(PNG_BYTES);
-    other[20] = 99;
+    other[19] = 42;
     const b = uploadObjectPath("clerk-1", "test-upload.png", other);
     expect(a).not.toBe(b);
   });
