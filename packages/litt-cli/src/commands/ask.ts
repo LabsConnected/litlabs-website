@@ -32,6 +32,13 @@ import {
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
 import { isConversationalPrompt, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
 import { isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
+import {
+  firstAvailableRuntime,
+  isPronounRunClause,
+  lastWrittenPath,
+  resolveRunnableFile,
+  runtimeCandidatesForPath,
+} from "../lib/run-file.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
@@ -1038,6 +1045,49 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       for (const op of ops) {
         abort.signal.throwIfAborted();
         if (op.kind === "report") continue;
+        // "then run it": the target is the file this request just wrote.
+        // Verify it exists on disk before executing, pick the first
+        // runtime actually on PATH, and dispatch project.run through the
+        // same gateway — a missing file or missing interpreter is an
+        // honest failure, never a fabricated run.
+        if (op.kind === "run_file") {
+          const target = resolveRunnableFile(projectRoot, op.path);
+          if (!target.ok) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: ${target.reason}`);
+            if (!output.structured) console.log(`\n${c.red}✗${c.reset} ${op.label}: ${target.reason}`);
+            continue;
+          }
+          const runtime = firstAvailableRuntime(op.runtimes);
+          if (!runtime) {
+            allOk = false;
+            const tried = op.runtimes.map((r) => r[0]).join(", ");
+            lines.push(`✗ ${op.label}: no runtime found for ${op.path} (tried ${tried})`);
+            if (!output.structured) console.log(`\n${c.red}✗${c.reset} ${op.label}: no runtime found for ${op.path} (tried ${tried})`);
+            continue;
+          }
+          const r = await execOne(
+            "project.run",
+            { command: runtime[0], args: [...runtime.slice(1), op.path] },
+            `${op.label} (${runtime[0]})`,
+          );
+          // The program's real output is the point of "run it" — surface
+          // it in text mode too, not only inside the structured result.
+          if (!output.structured) {
+            const out = typeof r.data?.stdout === "string" ? r.data.stdout.trim() : "";
+            const errOut = typeof r.data?.stderr === "string" ? r.data.stderr.trim() : "";
+            const cap = (s: string) => (s.length > 4000 ? `${s.slice(0, 4000)}\n… (truncated)` : s);
+            if (out) console.log(cap(out));
+            if (errOut) console.log(`${c.dim}${cap(errOut)}${c.reset}`);
+          }
+          if (!r.success) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: ${r.message}`);
+          } else {
+            lines.push(`✓ ${op.label}: ${r.message}`);
+          }
+          continue;
+        }
         if (op.kind === "file_replace") {
           const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
           if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
@@ -1055,9 +1105,18 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           continue;
         }
         const r = await execOne(op.toolId, op.args, op.label);
+        // A write that reports success must leave a real file behind —
+        // verify before letting a later "run it" trust the path.
+        const wroteMissing =
+          op.toolId === "project.write_file" && r.success
+            ? resolveRunnableFile(projectRoot, String(op.args.path ?? ""))
+            : null;
         if (!r.success) {
           allOk = false;
           lines.push(`✗ ${op.label}: ${r.message}`);
+        } else if (wroteMissing && !wroteMissing.ok) {
+          allOk = false;
+          lines.push(`✗ ${op.label}: written file failed verification — ${wroteMissing.reason}`);
         } else {
           lines.push(`✓ ${op.label}: ${r.message}`);
         }
@@ -1101,6 +1160,34 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       // NOT into the assistant transcript — so the model reads it as
       // task context rather than its own prior wording to parrot.
       const stepContext: string[] = [];
+      // A pronoun execution step ("then run it") resolves to the file the
+      // earlier steps actually wrote — verified on disk, run through the
+      // same gateway. When nothing runnable was produced the step fails
+      // honestly instead of sending the literal word "it" to the model
+      // (measured: approval-gate denial loop, ~65k tokens, no file run).
+      const runPronounStep = async (step: string): Promise<AgentLoopResult> => {
+        const target = lastWrittenPath(allToolCalls);
+        const runtimes = target ? runtimeCandidatesForPath(target) : null;
+        if (target && runtimes) {
+          return runDirectOps([
+            { kind: "run_file", path: target, runtimes, label: `Running ${target}` },
+          ]);
+        }
+        const content =
+          `Cannot execute "${step.trim()}" — ` +
+          (target
+            ? `no known runtime for ${target}`
+            : "the earlier steps did not create or edit a file");
+        if (!output.structured) console.log(`\n${c.red}✗${c.reset} ${c.dim}${content}${c.reset}`);
+        return {
+          content,
+          toolCalls: [],
+          rounds: 0,
+          durationMs: 0,
+          usage: { total_tokens: 0, available: true },
+          termination: "failed",
+        };
+      };
       for (let i = 0; i < steps.length; i++) {
         const prior = stepContext.length
           ? `\n\nCompleted earlier steps:\n${stepContext.join("\n")}`
@@ -1117,7 +1204,9 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           (tc) => typeof tc.result.data?.stdout === "string" && String(tc.result.data.stdout).trim(),
         );
         const reportOnly = !stepOps && isReportClause(steps[i]) && allToolCalls.length > 0;
-        const stepResult = reportOnly
+        const stepResult = isPronounRunClause(steps[i])
+          ? await runPronounStep(steps[i])
+          : reportOnly
           ? {
               content: lastExec
                 ? `It printed:\n${String(lastExec.result.data.stdout).trim()}`
@@ -1181,17 +1270,12 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     };
 
     const directOpsPlan = !identityOnly && !directAnswerOnly ? planDirectOps(question) : null;
-    // A pronoun step ("then run it") is not a task of its own: splitting it
-    // out makes the model run the literal command "it", which the approval
-    // gate denies after ~10 calls and ~65k tokens (measured). Keep the
-    // whole request as one step so the file just created is the target.
-    const decomposed = !identityOnly && !directAnswerOnly && !directOpsPlan
+    // Pronoun follow-ups ("then run it") no longer suppress decomposition:
+    // the sequential runner resolves them to the file the earlier steps
+    // wrote instead of letting the model execute a literal "it".
+    const sequentialSteps = !identityOnly && !directAnswerOnly && !directOpsPlan
       ? decomposeSequentialRequest(question)
       : null;
-    const hasPronounStep = decomposed?.some((s) =>
-      /^(?:then\s+|and\s+)?(?:run|execute|test)\s+(?:it|this|that)\b/i.test(s.trim()),
-    );
-    const sequentialSteps = hasPronounStep ? null : decomposed;
     const result: AgentLoopResult = identityOnly
       ? {
           content:

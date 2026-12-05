@@ -18,10 +18,12 @@
  */
 
 import { decomposeSequentialRequest } from "@litt/agent-core";
+import { isPronounRunClause, runtimeCandidatesForPath } from "./run-file.js";
 
 export type DirectOp =
   | { kind: "tool"; toolId: string; args: Record<string, unknown>; label: string }
   | { kind: "file_replace"; path: string; find: string; replace: string; label: string }
+  | { kind: "run_file"; path: string; runtimes: string[][]; label: string }
   | { kind: "report"; label: string };
 
 interface PlanContext {
@@ -211,7 +213,7 @@ function planRunCommand(clause: string): DirectOp | null {
   // "then run it" refers to the work done in the previous step, not a
   // program named "it". Measured: "Create calc.js … then run it" planned
   // a project.run of the literal command "it" and created no file.
-  if (/^(?:it|this|that|them|it\s+again|the\s+(?:file|script|program|command))\b/i.test(raw)) return null;
+  if (/^(?:it|this|that|them|it\s+again|the\s+(?:file|script|program|command|code|module))\b/i.test(raw)) return null;
 
   // An explicitly delimited command (`node --version`, "pnpm test") is
   // unambiguous: use the delimited text verbatim, treating the remainder
@@ -244,6 +246,26 @@ function planRunCommand(clause: string): DirectOp | null {
   };
 }
 
+/**
+ * "then run it" / "execute the script" resolves to the file this same
+ * request just wrote, with the runtime chosen from its extension. The
+ * executor verifies the file exists before running and still dispatches
+ * project.run through the gateway — deterministic target, identical
+ * guards. No prior write or no known runtime returns null so the clause
+ * stays off the direct path rather than inventing a command.
+ */
+function planRunAnaphora(clause: string, ctx: PlanContext): DirectOp | null {
+  if (!isPronounRunClause(clause) || !ctx.lastWritePath) return null;
+  const runtimes = runtimeCandidatesForPath(ctx.lastWritePath);
+  if (!runtimes) return null;
+  return {
+    kind: "run_file",
+    path: ctx.lastWritePath,
+    runtimes,
+    label: `Running ${ctx.lastWritePath}`,
+  };
+}
+
 function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
   // "replace X with Y in file F" / "in file F replace X with Y" /
   // "edit file F replacing X with Y"
@@ -273,6 +295,7 @@ function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
     if (m) {
       const [, path, find, replace] = m;
       if (!find || !replace) return null;
+      ctx.lastWritePath = path.trim();
       return {
         kind: "file_replace",
         path: path.trim(),
@@ -285,6 +308,7 @@ function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
   }
   const [, find, replace, path] = m;
   if (!find || !replace || !path) return null;
+  ctx.lastWritePath = path.trim();
   return {
     kind: "file_replace",
     path: path.trim(),
@@ -328,6 +352,7 @@ function planSingleOp(clause: string, ctx: PlanContext): DirectOp | null {
     planListFiles(clause) ??
     planGit(clause) ??
     planScript(clause) ??
+    planRunAnaphora(clause, ctx) ??
     planRunCommand(clause) ??
     planReport(clause)
   );

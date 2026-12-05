@@ -120,6 +120,47 @@ describe("litt ask — sequential decomposition", () => {
     expect(seenPrompts[0]).toContain("project.write_file");
   });
 
+  it("runs the file a previous step wrote when the next step says 'then run it'", async () => {
+    // Step 1 stays on the model path (descriptive content), but the
+    // pronoun step must NOT: it resolves to the written file and runs
+    // `node calc.js` deterministically through the gateway — no second
+    // model call, no literal "it" command.
+    vi.mocked(runAgentLoop).mockImplementationOnce(async (prompt: string) => {
+      writeFileSync(join(repoDir, "calc.js"), "console.log(6 * 7)");
+      return {
+        termination: "complete", rounds: 1, durationMs: 1,
+        usage: { total_tokens: 1 }, content: "wrote calc.js",
+        toolCalls: [{
+          toolCallId: "tc1", toolId: "project.write_file", toolName: "write",
+          inputs: { path: "calc.js", content: "console.log(6 * 7)" },
+          result: { status: "success", success: true, message: "Wrote 18 bytes", data: {} },
+          durationMs: 1,
+        }],
+      };
+    });
+    const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
+    const code = await askCommand(["--yes", "create calc.js that prints forty-two then run it"], session);
+    expect(code).toBe(0);
+    expect(runAgentLoop).toHaveBeenCalledTimes(1);
+    const printed = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(printed).toContain("42");
+  });
+
+  it("fails honestly when 'then run it' has no written file to run", async () => {
+    vi.mocked(runAgentLoop).mockImplementation(async (prompt: string) => ({
+      termination: "complete", rounds: 1, durationMs: 1,
+      usage: { total_tokens: 1 }, content: "analyzed", toolCalls: [],
+    }));
+    const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
+    const code = await askCommand(["--yes", "analyze the findings then run it"], session);
+    expect(code).not.toBe(0);
+    // The pronoun step never reaches the model — it reports the missing
+    // target directly instead of executing a literal "it".
+    expect(runAgentLoop).toHaveBeenCalledTimes(1);
+    const printed = logSpy.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(printed).toContain("did not create or edit a file");
+  });
+
   it("keeps the single-loop path for non-compound prompts", async () => {
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
     await askCommand(["--yes", "explain how the build pipeline works"], session);

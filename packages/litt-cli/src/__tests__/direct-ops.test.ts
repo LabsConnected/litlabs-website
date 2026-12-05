@@ -128,14 +128,39 @@ describe("parseCommandArgv", () => {
   });
 });
 
-describe("pronoun follow-ups stay on the model path", () => {
+describe("pronoun follow-ups", () => {
   it("does not plan a project.run of the literal command \"it\"", () => {
     // Measured: this prompt planned `project.run` with command "it",
-    // created no file, and reported a bogus exit -1.
+    // created no file, and reported a bogus exit -1. The write clause is
+    // descriptive (no literal content), so the whole request still stays
+    // off the direct path — the sequential runner resolves "run it".
     expect(planDirectOps("Create calc.js that adds 2 + 3 and prints the result, then run it.")).toBeNull();
   });
   it("still plans an explicitly delimited command", () => {
     const ops = planDirectOps("Run `node --version` and report the output.");
     expect(ops?.[0]).toMatchObject({ kind: "tool", toolId: "project.run", args: { command: "node" } });
+  });
+  it("plans create-then-run for a literal file with a known runtime", () => {
+    expect(planDirectOps("create hello.js containing console.log(40 + 2) then run it")).toEqual([
+      { kind: "tool", toolId: "project.write_file", args: { path: "hello.js", content: "console.log(40 + 2)" }, label: "Writing file hello.js" },
+      { kind: "run_file", path: "hello.js", runtimes: [["node"]], label: "Running hello.js" },
+    ]);
+  });
+  it("plans python and shell runtimes by extension", () => {
+    const py = planDirectOps("create calc.py containing print(6 * 7) then execute it");
+    expect(py?.[1]).toMatchObject({ kind: "run_file", path: "calc.py" });
+    const sh = planDirectOps("create run.sh containing echo hi then run it");
+    if (process.platform === "win32") {
+      expect(sh).toBeNull();
+    } else {
+      expect(sh?.[1]).toMatchObject({ kind: "run_file", path: "run.sh", runtimes: [["sh"]] });
+    }
+  });
+  it("returns null when the written file has no known runtime", () => {
+    expect(planDirectOps("create notes.txt containing hi then run it")).toBeNull();
+  });
+  it("returns null for a pronoun run with no prior write in the request", () => {
+    expect(planDirectOps("run it")).toBeNull();
+    expect(planDirectOps("create a.txt then run it then run it")).toBeNull();
   });
 });
