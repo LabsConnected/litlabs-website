@@ -274,6 +274,16 @@ function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
   };
 }
 
+/**
+ * True when the clause is a pure report of work already done ("tell me what
+ * it printed"). Exported so the sequential orchestrator can answer it from the
+ * real captured output instead of asking the model to restate — measured:
+ * the model reported "4" for a command that printed 5.
+ */
+export function isReportClause(clause: string): boolean {
+  return planReport(clause) !== null;
+}
+
 function planReport(clause: string): DirectOp | null {
   // Trailing report clauses ("tell me what it printed", "summarize what
   // happened") carry no executable op — the direct executor's final

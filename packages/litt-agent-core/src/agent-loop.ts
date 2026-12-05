@@ -3306,6 +3306,30 @@ export async function runAgentLoop(
         result.message === "Approval denied or not available"),
     );
     if (explicitApprovalDenial) {
+      // Denial is terminal for the operation that was refused — but a run
+      // whose requested work is already proven must not be discarded because
+      // the model wandered into an unrequested tool. Measured live: a
+      // create+run task wrote and executed calc.js (exit 0), then called
+      // browser.close, which was denied in headless mode, and the whole
+      // task reported failure.
+      const denialArtifactsPresent = !creationRequested || mentionedArtifactFiles.length === 0
+        || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f)));
+      const requestedWorkProven = mutationSucceeded && denialArtifactsPresent
+        && (!execRequested || hasExecEvidence(toolCalls)) && !verificationRequested;
+      if (requestedWorkProven) {
+        return {
+          content:
+            `The requested work was completed before an unrelated tool call was refused. ` +
+            `A call the request did not ask for (${callsToExecute[execResults.indexOf(explicitApprovalDenial)]?.call.toolId ?? "unknown"}) ` +
+            `was denied and skipped; it did not affect the completed change.`,
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: "complete",
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
+      }
       return {
         content:
           "LiTT stopped because approval was denied. The requested action was not retried, " +
@@ -3519,6 +3543,8 @@ Rules:
 - Discover a path with project.list_files or project.search before project.read_file unless that exact path was already returned earlier in this run.
 - Never invent paths or claim an edit/test/build succeeded without tool evidence.
 - To create or overwrite a file, use project.write_file. For other edits, project.run (${editHint}) — it has no shell, so redirection will not work.
+- Create files at exactly the path the user named. A bare filename (calc.js) means the project root — never invent a src/ or lib/ directory for it.
+- Run project.check, project.build or project.test only when the user asked for a check, build or test. After a requested edit, stop instead of running extra verification.
 - If you intend to take a next step, call the tool in the same reply — never end a reply by announcing what you will do.
 - After edits, use project.diff and project.check or project.build.
 - If a tool fails, report the real failure.

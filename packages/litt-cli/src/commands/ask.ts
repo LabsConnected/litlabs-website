@@ -31,7 +31,7 @@ import {
 } from "@litt/agent-core";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
 import { isConversationalPrompt, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
-import { planDirectOps, type DirectOp } from "../lib/direct-ops.js";
+import { isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
@@ -1090,7 +1090,24 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         // tool call, so the sequence stopped after a correct write. The
         // gateway applies the same policy either way.
         const stepOps = planDirectOps(steps[i]);
-        const stepResult = stepOps
+        // A pure report clause is answered from what actually ran — the
+        // model once restated a command's output as "4" when it printed 5.
+        const lastExec = [...allToolCalls].reverse().find(
+          (tc) => typeof tc.result.data?.stdout === "string" && String(tc.result.data.stdout).trim(),
+        );
+        const reportOnly = !stepOps && isReportClause(steps[i]) && allToolCalls.length > 0;
+        const stepResult = reportOnly
+          ? {
+              content: lastExec
+                ? `It printed:\n${String(lastExec.result.data.stdout).trim()}`
+                : "The executed steps produced no command output.",
+              toolCalls: [],
+              rounds: 0,
+              durationMs: 0,
+              usage: { total_tokens: 0 },
+              termination: "complete" as const,
+            }
+          : stepOps
           ? await runDirectOps(stepOps)
           : await runAgentLoop(`${steps[i]}${prior}`, {
               ...loopOptions,
@@ -1192,7 +1209,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         content: result.content,
         rounds: result.rounds,
         durationMs: result.durationMs,
-        usage: result.usage,
+        // A provider that reports no counts yields 0 from the adapter —
+        // say "unavailable" rather than presenting that as a real zero.
+        usage: result.usage && result.usage.total_tokens > 0
+          ? result.usage
+          : { total_tokens: null, available: false },
         provider: model.providerId,
         model: model.activeModel || model.configuredModel,
         toolCalls: result.toolCalls.map(({ toolId, toolCallId, result: tool, durationMs }) => ({
@@ -1271,7 +1292,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           toolIds: result.toolCalls.map((tc) => tc.toolId),
           durationMs: result.durationMs,
           ttftMs: firstDeltaAt ? firstDeltaAt - askStartedAt : null,
-          totalTokens: result.usage?.total_tokens ?? 0,
+          totalTokens: result.usage && result.usage.total_tokens > 0 ? result.usage.total_tokens : null,
           execMode,
           provider: model.providerId,
           model: model.activeModel ?? model.configuredModel ?? selectedModel,

@@ -291,6 +291,31 @@ describe("runAgentLoop — execution completion gate", () => {
     assert.equal(result.termination, "failed");
   });
 
+  it("keeps the proven work when an unrequested call is denied", async () => {
+    // Live: create+run calc.js succeeded, then browser.close was denied in
+    // headless mode and the run reported the whole task as failed.
+    const cwd = mkdtempSync(join(tmpdir(), "litt-denial-"));
+    writeFileSync(join(cwd, "calc.js"), "console.log(2 + 3)");
+    const registry = makeRegistry([
+      makeTool("project.write_file", WRITE_OK),
+      makeTool("project.run", RUN_OK),
+      makeTool("browser.close", {
+        status: "failed", success: false, message: "Approval denied or not available",
+        data: { denied: true, reason: "Approval denied or not available" },
+      }),
+    ]);
+    const model = mockModelMultiRound([
+      '```tool_call\n{ "tool": "project.write_file", "inputs": { "path": "calc.js", "content": "console.log(2 + 3)" } }\n```',
+      '```tool_call\n{ "tool": "project.run", "inputs": { "command": "node", "args": ["calc.js"] } }\n```',
+      '```tool_call\n{ "tool": "browser.close", "inputs": {} }\n```',
+    ]);
+    const result = await runAgentLoop("Create calc.js, then run `node calc.js`", {
+      model, tools: registry, shell: null as unknown as any, cwd, maxRounds: 6,
+    });
+    assert.equal(result.termination, "complete");
+    assert.match(result.content, /completed before an unrelated tool call/i);
+  });
+
   it("cancellation terminates instead of leaving the run RUNNING", async () => {
     const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
     const controller = new AbortController();

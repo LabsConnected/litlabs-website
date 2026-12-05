@@ -104,11 +104,11 @@ describe("litt ask — sequential decomposition", () => {
     );
     expect(code).toBe(0);
     // The fully-specified write step runs deterministically through the
-    // gateway (no model call); the two prose steps still use the loop.
+    // gateway (no model call), and the trailing report is answered from the
+    // real captured output; only the analysis step needs the loop.
     expect(existsSync(join(repoDir, "a.txt"))).toBe(true);
-    expect(runAgentLoop).toHaveBeenCalledTimes(2);
+    expect(runAgentLoop).toHaveBeenCalledTimes(1);
     expect(seenPrompts[0]).toMatch(/^analyze the findings/);
-    expect(seenPrompts[1]).toMatch(/^tell me what it printed/);
   });
 
   it("injects prior-step tool evidence into later step prompts", async () => {
