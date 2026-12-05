@@ -221,6 +221,14 @@ export interface AgentLoopOptions {
    */
   directAnswer?: boolean;
   /**
+   * The instruction the completion gates classify, when it differs from
+   * the text sent to the model. Sequential decomposition appends prior
+   * step evidence to the prompt, and that history re-matched "create …"
+   * for a later "tell me what it printed" step, which then failed the
+   * mutation gate. Gates read this; the model still sees the whole prompt.
+   */
+  gatePrompt?: string;
+  /**
    * Approximate INPUT budget (not output budget) used by compact mode.
    * The Ollama default is intentionally conservative so a 4096-token
    * runtime still has room to generate a tool call/final response.
@@ -247,7 +255,10 @@ export interface AgentLoopResult {
   /** Total duration in milliseconds */
   durationMs: number;
   /** Model usage info */
-  usage: { total_tokens: number };
+  /** `available: true` with 0 tokens means "genuinely none" (deterministic
+   *  direct execution); absent/0 from a model run means the provider
+   *  reported no counts, which callers must present as unavailable. */
+  usage: { total_tokens: number; available?: boolean };
   /**
    * Why the loop terminated.
    *   complete:             model gave a final answer AND (no gate configured OR gate proven)
@@ -1354,10 +1365,39 @@ const EXEC_ADVISORY_RES: readonly RegExp[] = [
   /\b(?:recommend(?:s|ed|ing|ation)?|suggest(?:s|ed|ing|ion)?|advise[sd]?|whether\s+to|should\s+(?:i|we|you|they|he|she|it|one)|best\s+(?:way|practice|approach|method)|pros\s+and\s+cons|explain\s+how|tell\s+me\s+how)\b/i,
 ];
 
+/**
+ * Executables whose name alone makes "run <x>" an execution request.
+ * Deliberately a closed list: a bare "run the parser" is prose, a bare
+ * "run node" is a process.
+ */
+const EXEC_PROGRAM_RE =
+  /^(?:node|nodejs|npm|npx|pnpm|yarn|bun|deno|tsx|ts-node|python3?|pip3?|poetry|uv|go|cargo|rustc|java|javac|mvn|gradle|dotnet|ruby|gem|php|composer|perl|make|cmake|ninja|docker|podman|kubectl|helm|terraform|git|rg|grep|egrep|fgrep|find|fd|ls|dir|cat|type|head|tail|wc|sort|uniq|sed|awk|jq|curl|wget|ping|ssh|scp|tar|zip|unzip|7z|tsc|eslint|prettier|vitest|jest|pytest|mocha|playwright|cypress|bash|sh|zsh|pwsh|powershell|cmd|where|which|tasklist|ipconfig|adb)$/i;
+
+/**
+ * "run node --version", "execute `pnpm test`", "run \"git status\"" — a
+ * directly-named program is an execution request even without the word
+ * "command". Observed live: "Run `node --version` and report the
+ * output." matched neither this nor EXEC_REQUEST_RE, so the run returned
+ * COMPLETE with an invented version ("v14.23.0" on a v22 runtime).
+ */
+const EXEC_DIRECT_RE =
+  /\b(?:run|execute|exec)\s+(?:the\s+)?(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\w.@/-]+))/gi;
+
 /** Did the prompt ask for a command/test/build to actually execute? */
 export function detectExecRequest(prompt: string): boolean {
-  return hasUnnegatedMatch(prompt, EXEC_REQUEST_RE)
-    && !EXEC_ADVISORY_RES.some((re) => re.test(prompt));
+  if (EXEC_ADVISORY_RES.some((re) => re.test(prompt))) return false;
+  if (hasUnnegatedMatch(prompt, EXEC_REQUEST_RE)) return true;
+  for (const m of prompt.matchAll(EXEC_DIRECT_RE)) {
+    const idx = m.index ?? 0;
+    // Same clause-scoped negation rule as hasUnnegatedMatch.
+    const clause = prompt.slice(0, idx).split(CLAUSE_DELIMITER_RE).pop() ?? "";
+    const words = clause.trim().split(/\s+/).filter(Boolean).slice(-3).join(" ");
+    if (NEGATION_RE.test(words)) continue;
+    const inner = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? "").trim();
+    const program = inner.split(/\s+/)[0] ?? "";
+    if (EXEC_PROGRAM_RE.test(program)) return true;
+  }
+  return false;
 }
 
 /**
@@ -1379,6 +1419,26 @@ function hasExecEvidence(toolCalls: AgentToolCallRecord[]): boolean {
     const data = tc.result.data as Record<string, unknown> | undefined;
     return typeof data?.exitCode === "number";
   });
+}
+
+/**
+ * Statements that assert an OBSERVED execution result — an exit code, a
+ * stdout/stderr payload, a runtime version, "tests pass". Matching one of
+ * these without execution evidence means the answer is describing a run
+ * that never happened.
+ */
+const EXEC_CLAIM_RES: readonly RegExp[] = [
+  /\bexit(?:ed)?\s*(?:code|status)?\s*[:=]?\s*\d+\b/i,
+  /\b(?:stdout|stderr)\b\s*[:=]/i,
+  /\bnode\s+v\d+(?:\.\d+){1,2}\b/i,
+  /\b(?:tests?|suite|build|typecheck|type-check|lint|tsc|eslint|vitest|jest|pytest)\b[^.\n]{0,40}\b(?:pass(?:ed|es|ing)?|green|succeed(?:ed|s)?|clean)\b/i,
+  /\b(?:ran|executed|running)\s+(?:the\s+|a\s+|an\s+)?(?:command|script|tests?|build|suite)\b/i,
+  /\boutputs?\s*(?:[:=]|\bwas\b|\bwere\b)/i,
+];
+
+/** Does the final answer claim an execution result it must have observed? */
+export function claimsExecutionResult(content: string): boolean {
+  return EXEC_CLAIM_RES.some((re) => re.test(content));
 }
 
 // ─── Sequential request decomposition ──────────────────────────────
@@ -2045,10 +2105,31 @@ export async function runAgentLoop(
   // rounds we inject a one-time instruction to answer from the evidence
   // already collected; the round budget and truthful max_rounds summary
   // still bound the run — nothing is auto-completed.
+  const VERIFICATION_TARGET_RE =
+    /\b(?:tests?|suite|build|typecheck|type[- ]check|lint|tsc|eslint|vitest|jest|pytest)\b/i;
+  const VERIFICATION_OUTCOME_RE =
+    /\b(?:pass(?:es|ed|ing)?|fail(?:s|ed|ing)?|green|clean|succeed(?:s|ed)?|broken|works?|working)\b/i;
+  /** Interrogative/imperative framing — "do the tests pass", "check the
+   *  build" — as opposed to "fix the failing test", which asks for a fix,
+   *  not for a run. */
+  const VERIFICATION_ASK_RE =
+    /\b(?:do|does|did|is|are|were|was|has|have|whether|check|verify|confirm)\b/i;
+
   const STALE_EVIDENCE_NUDGE_AT = 3;
+  /** Hard stop on sustained stagnation — see the block after the
+   *  accounting below. The nudge is a hint a weak model can ignore while
+   *  emitting NEW failing calls (so the identical-call bound never
+   *  fires); this bound stops the run with a truthful receipt instead. */
+  const STALE_EVIDENCE_STOP_AT = 6;
   const seenSuccessKeys = new Set<string>();
   let staleEvidenceRounds = 0;
   let staleEvidenceNudged = false;
+  // Consecutive repeats of one successful call — a weak local model can
+  // loop on project.check even when every call succeeds. Measured: five
+  // identical checks after a successful write+run, ~29k tokens. Repeating
+  // an identical successful call cannot produce new evidence.
+  let lastSuccessKey: string | null = null;
+  let sameSuccessStreak = 0;
 
   // ─── Mutation completion tracking ────────────────────────────────
   // When the user explicitly requests an edit/mutation, the run cannot
@@ -2071,8 +2152,10 @@ export async function runAgentLoop(
   // "complete". `creationRequested` (below) closes that gap, scoped
   // deliberately narrower than general mutation detection — see there
   // for why.
+  // Gate classification reads the instruction, not injected history.
+  const gatePrompt = options.gatePrompt ?? prompt;
   const mentionedArtifactFiles = Array.from(
-    new Set(Array.from(prompt.matchAll(new RegExp(ARTIFACT_FILENAME_RE.source, "gi")), (m) => m[0])),
+    new Set(Array.from(gatePrompt.matchAll(new RegExp(ARTIFACT_FILENAME_RE.source, "gi")), (m) => m[0])),
   );
   // Verbs that imply a NEW artifact should come into existence, as
   // opposed to edit/change/modify/update/... which imply a file that
@@ -2083,9 +2166,16 @@ export async function runAgentLoop(
   // there, and in a mocked/remote tool environment checking THIS
   // process's disk for it is meaningless — only whether the mutation
   // ran matters, which mutationSucceeded/mutationFailed already track).
-  const creationRequested = !options.directAnswer && detectCreationRequest(prompt);
-  const mutationRequested = !options.directAnswer && detectMutationRequest(prompt);
-  const execRequested = !options.directAnswer && detectExecRequest(prompt);
+  const creationRequested = !options.directAnswer && detectCreationRequest(gatePrompt);
+  const mutationRequested = !options.directAnswer && detectMutationRequest(gatePrompt);
+  const execRequested = !options.directAnswer && detectExecRequest(gatePrompt);
+  // "do the tests pass?" / "is the build green?" ask ABOUT an observable
+  // result — answering requires running it, so a claim in the answer needs
+  // the same exit-code evidence as an imperative request.
+  const verificationRequested = !options.directAnswer
+    && VERIFICATION_ASK_RE.test(gatePrompt)
+    && VERIFICATION_TARGET_RE.test(gatePrompt)
+    && VERIFICATION_OUTCOME_RE.test(gatePrompt);
   let mutationSucceeded = false;
   let mutationFailed = false;
 
@@ -2691,6 +2781,72 @@ export async function runAgentLoop(
         continue;
       }
 
+      // ─── Verification-question gate ────────────────────────────────
+      // "Do the tests pass?" asks for an observable fact. Without an exit
+      // code there is no fact to report, and an honest "I didn't run
+      // them" is still not an answer — the run must not call that
+      // complete. (Imperative requests are handled by the gate above.)
+      // A configured verification gate proves the result itself (it runs
+      // the real check), so these answer-level gates defer to it.
+      if (!options.verificationGate && verificationRequested && !hasExecEvidence(toolCalls)) {
+        if (round >= maxRounds - 1) {
+          return {
+            content:
+              `The requested verification result could not be established — no execution ` +
+              `tool produced evidence (no exit code was observed). The task was NOT ` +
+              `completed and no success is being claimed.\n\n${cleanContent}`,
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "failed",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+        messages.push({ role: "assistant", content: modelContent });
+        messages.push({
+          role: "user",
+          content:
+            `You were asked to verify a result (tests/build/typecheck), but nothing was ` +
+            `executed. Run it now with project.test, project.build or project.check and ` +
+            `report the real exit code and output. Do not state an outcome you did not observe.`,
+        });
+        continue;
+      }
+
+      // ─── Fabricated execution claim ─────────────────────────────────
+      // The gates above key on the REQUEST; this keys on the ANSWER. A
+      // model that states a version, exit code, stdout, or "tests pass"
+      // it never observed is claiming evidence it does not have — true
+      // even when the prompt merely implied one ("which node am I on?").
+      if (!options.verificationGate && !hasExecEvidence(toolCalls) && claimsExecutionResult(cleanContent)) {
+        if (round >= maxRounds - 1) {
+          return {
+            content:
+              `The answer reported an execution result that no tool produced — no ` +
+              `execution evidence exists (no exit code was observed). The task was ` +
+              `NOT completed and no success is being claimed.\n\n${cleanContent}`,
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "failed",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+        messages.push({ role: "assistant", content: modelContent });
+        messages.push({
+          role: "user",
+          content:
+            `Your answer reported a concrete execution result, but no execution tool ` +
+            `ran anything — there is no exit code or captured output behind that claim. ` +
+            `Actually run it now via project.run (command + args array), project.test, ` +
+            `project.build or project.check, then report only what the tool returned. ` +
+            `If you cannot run it, say so plainly and do not state a result.`,
+        });
+        continue;
+      }
+
       // ─── Required output artifact verification ───────────────────────
       // A mutation tool reporting success (exit 0) is not proof the
       // requested artifact exists — "echo hello > index.html" can exit 0
@@ -2728,8 +2884,10 @@ export async function runAgentLoop(
             content:
               `A tool call reported success, but the requested file(s) still do not exist: ` +
               `${missingArtifacts.join(", ")}. A successful exit code is not proof the file was ` +
-              `written. Use project.write_file to actually create it, then verify with ` +
-              `project.read_file. Do not claim success until the file exists.`,
+              `written. Write it to exactly the path the user named — ` +
+              `${missingArtifacts.map((f) => `"${f}" (project root)`).join(", ")} — not to an ` +
+              `invented subdirectory such as src/, then verify with project.read_file. ` +
+              `Do not claim success until the file exists.`,
           });
           continue;
         }
@@ -3100,6 +3258,24 @@ export async function runAgentLoop(
       }
     }
 
+    // ─── Fatal configuration failure ───────────────────────────────
+    // A missing package.json/script cannot be fixed by another round.
+    // Stop on the FIRST occurrence with the tool's own message instead of
+    // letting the identical-failure bound spend two more calls on it.
+    const fatalConfig = execResults.find(({ result }) => result.data?.fatalConfig === true);
+    if (fatalConfig && !options.escalation) {
+      return {
+        content:
+          `${fatalConfig.result.message}. No test/build/typecheck command could run, ` +
+          `so the task was NOT completed and no result is being claimed.`,
+        toolCalls,
+        rounds,
+        durationMs: Date.now() - startTime,
+        usage: { total_tokens: totalTokens },
+        termination: "failed",
+      };
+    }
+
     // ─── Repeated-invalid-call hard stop ───────────────────────────
     // A model that emits the same invalid signature past the bound is
     // in a retry loop it cannot escape — terminate truthfully now
@@ -3107,6 +3283,34 @@ export async function runAgentLoop(
     // the dispatchToolCall closure, which CFA cannot see.)
     const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" } | null;
     if (invalidStop) {
+      // A zero-evidence loop is a failure, but the same loop AFTER the
+      // requested work landed is not: the model detoured into unrelated
+      // commands (project.check/project.log in a bare directory) and kept
+      // retrying one of them. Measured live: "create calc.js, then run it"
+      // wrote the correct file, then died on repeated project.log failures
+      // and reported the step as not completed. Report what is proven
+      // instead, and still refuse when the prompt also required execution
+      // or verification that never happened.
+      const artifactsPresent = !creationRequested || mentionedArtifactFiles.length === 0
+        || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f)));
+      const workProven = mutationSucceeded && artifactsPresent
+        && !execRequested && !verificationRequested;
+      if (workProven) {
+        return {
+          content:
+            `The requested change was completed and is on disk` +
+            `${mentionedArtifactFiles.length ? ` (${mentionedArtifactFiles.join(", ")})` : ""}. ` +
+            `The run was stopped early because the model kept retrying a failing ` +
+            `${invalidStop.toolId} call that the request did not ask for; that failure ` +
+            `does not affect the completed change.`,
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: "complete",
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
+      }
       return {
         content:
           `Stopped: the model repeated the same ${invalidStop.kind === "invalid" ? "invalid" : "failing"} ` +
@@ -3131,6 +3335,30 @@ export async function runAgentLoop(
         result.message === "Approval denied or not available"),
     );
     if (explicitApprovalDenial) {
+      // Denial is terminal for the operation that was refused — but a run
+      // whose requested work is already proven must not be discarded because
+      // the model wandered into an unrequested tool. Measured live: a
+      // create+run task wrote and executed calc.js (exit 0), then called
+      // browser.close, which was denied in headless mode, and the whole
+      // task reported failure.
+      const denialArtifactsPresent = !creationRequested || mentionedArtifactFiles.length === 0
+        || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f)));
+      const requestedWorkProven = mutationSucceeded && denialArtifactsPresent
+        && (!execRequested || hasExecEvidence(toolCalls)) && !verificationRequested;
+      if (requestedWorkProven) {
+        return {
+          content:
+            `The requested work was completed before an unrelated tool call was refused. ` +
+            `A call the request did not ask for (${callsToExecute[execResults.indexOf(explicitApprovalDenial)]?.call.toolId ?? "unknown"}) ` +
+            `was denied and skipped; it did not affect the completed change.`,
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: "complete",
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
+      }
       return {
         content:
           "LiTT stopped because approval was denied. The requested action was not retried, " +
@@ -3162,6 +3390,64 @@ export async function runAgentLoop(
         }
       }
       staleEvidenceRounds = roundHadNewEvidence ? 0 : staleEvidenceRounds + 1;
+
+      for (let i = 0; i < execResults.length; i++) {
+        if (!execResults[i].result.success) continue;
+        const { call } = callsToExecute[i];
+        const key = `${call.toolId}::${JSON.stringify(call.inputs)}`;
+        if (key === lastSuccessKey) sameSuccessStreak++;
+        else { lastSuccessKey = key; sameSuccessStreak = 1; }
+      }
+      if (sameSuccessStreak >= 3 && mutationSucceeded) {
+        // Narrow on purpose: this is the measured loop after a successful
+        // change (five identical project.check calls). Pure read loops are
+        // left to the stagnation guard, which owns the round-budget case.
+        return {
+          content:
+            `Stopped after repeating the same ${lastSuccessKey?.split("::")[0]} call ` +
+            `${sameSuccessStreak} times with identical inputs — it cannot produce new ` +
+            `evidence. ` +
+            (mutationSucceeded
+              ? "The requested change DID execute (see the tool results above); no success is " +
+                "claimed for any further step."
+              : "The task was NOT completed."),
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: mutationSucceeded ? "verification_failed" : "failed",
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
+      }
+    }
+
+    // ─── Stagnation hard stop ───────────────────────────────────────
+    // The nudge above only asks the model to stop. A weak local model can
+    // ignore it and keep issuing NEW failing calls — not exact repeats, so
+    // the identical-call bound never fires — and burn every remaining
+    // round. Measured (Windows, litt-coder:16k): a successful write
+    // followed by project.diff on a non-git dir, a failing tsc, then nine
+    // invented project.run commands; 12 rounds / ~33s to report failure
+    // for a file that was already on disk. Stop here and say what really
+    // happened: a mutation that DID execute is not a failure to report as
+    // "nothing happened", and a run that proved nothing must not look like
+    // a clean finish.
+    if (staleEvidenceRounds >= STALE_EVIDENCE_STOP_AT) {
+      return {
+        content:
+          `Stopped after ${staleEvidenceRounds} consecutive rounds without new tool evidence — ` +
+          `the remaining calls either failed or repeated information already gathered. ` +
+          (mutationSucceeded
+            ? "The requested change DID execute (see the tool results above); no success is " +
+              "claimed for any further step."
+            : "The task was NOT completed."),
+        toolCalls,
+        rounds,
+        durationMs: Date.now() - startTime,
+        usage: { total_tokens: totalTokens },
+        termination: mutationSucceeded ? "verification_failed" : "failed",
+        escalations: escalationEvents.length ? escalationEvents : undefined,
+      };
     }
 
     // ─── Mid-round timeout check ────────────────────────────────────
@@ -3315,6 +3601,8 @@ Rules:
 - Discover a path with project.list_files or project.search before project.read_file unless that exact path was already returned earlier in this run.
 - Never invent paths or claim an edit/test/build succeeded without tool evidence.
 - To create or overwrite a file, use project.write_file. For other edits, project.run (${editHint}) — it has no shell, so redirection will not work.
+- Create files at exactly the path the user named. A bare filename (calc.js) means the project root — never invent a src/ or lib/ directory for it.
+- Run project.check, project.build or project.test only when the user asked for a check, build or test. After a requested edit, stop instead of running extra verification.
 - If you intend to take a next step, call the tool in the same reply — never end a reply by announcing what you will do.
 - After edits, use project.diff and project.check or project.build.
 - If a tool fails, report the real failure.

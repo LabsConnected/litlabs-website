@@ -436,9 +436,13 @@ describe("CLI-PC welcome header", () => {
   // is asserted directly via formatHeaderLaneText rather than through a
   // full Ink render — see header-badge.test.ts for the same rationale
   // (a full render harness proved unreliable under headless CI).
-  it("renders Builder:8k in the framed local header without a source suffix", () => {
+  it("renders the served tag verbatim in the framed local header", () => {
+    // A local tag is an identifier, not prose: the header used to title-case
+    // it to "Litt Builder:8k" while Ollama served "litt-builder:8k"
+    // (shortModelName, ink/text-wrap.ts). header-badge.test.ts asserts the
+    // same contract for formatHeaderModel.
     const text = formatHeaderLaneText("litt-builder:8k", null, "Ollama", true, null, "local", false);
-    expect(text).toBe("Litt Builder:8k · Ollama · local");
+    expect(text).toBe("litt-builder:8k · Ollama · local");
     expect(text).not.toContain("[account]");
   });
 });

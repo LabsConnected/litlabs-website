@@ -38,6 +38,8 @@ import type { ExecutionTarget } from "../../lib/execution-target.js";
 import { WorkstreamDock, estimateWorkstreamDockRows } from "../workstream-dock.js";
 import { ActivityStream, fitActivityFeed } from "../activity-stream.js";
 import { SectionDivider } from "../ui-primitives.js";
+import { COLORS } from "../colors.js";
+import { surfaceBackground } from "../terminal-capability.js";
 import { useTerminalSize } from "../use-terminal-size.js";
 
 /** Rows consumed by fixed chrome below the content region:
@@ -45,8 +47,8 @@ import { useTerminalSize } from "../use-terminal-size.js";
  *  row for the conditional COMMAND/CONTEXT hint under the composer. */
 const CHROME_ROWS = 5;
 /** Rows consumed by the identity bar above the content region:
- *  mark + lane(1) + project/branch(1) + divider(1). */
-const HEADER_ROWS = 3;
+ *  tree mark + wordmark/tagline (2) + project/branch (1) + divider (1). */
+const HEADER_ROWS = 4;
 /** Activity groups the WorkstreamDock shows — the estimator and the
  *  renderer MUST use the same cap or the height budget drifts. */
 const DOCK_MAX_ACTIVITY_ROWS = 7;
@@ -214,8 +216,13 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   }, [lastFailure]);
 
   // Content measure: readable width on wide terminals, natural on narrow.
-  const contentWidth = Math.max(32, Math.min(CONTENT_MEASURE, columns - 4));
-  const contentRows = Math.max(8, rows - HEADER_ROWS - CHROME_ROWS);
+  // The floor is 20 (not 32) so a 40-column phone terminal cannot be
+  // forced into a column wider than the screen — that overflow is what
+  // wrapped every panel edge and shifted the composer.
+  const narrow = columns < 60;
+  const gutter = narrow ? 2 : 4;
+  const contentWidth = Math.max(20, Math.min(CONTENT_MEASURE, columns - gutter));
+  const contentRows = Math.max(6, rows - HEADER_ROWS - CHROME_ROWS);
 
   // ── Workstream region budget: dock rows + live activity feed must fit
   //    the fixed content region or Ink collides lines. The feed takes
@@ -344,7 +351,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
 
   // ── Workstream dock is the primary center when active (declared above).
   return (
-    <Box flexDirection="column" paddingX={2}>
+    <Box flexDirection="column" paddingX={narrow ? 1 : 2} backgroundColor={surfaceBackground(COLORS)}>
       {/* The swap-in-place region: Welcome until the first message, then transcript.
           When workstream is active, the dock + live activity feed take the
           primary slot; the fixed height follows whichever content is shown. */}

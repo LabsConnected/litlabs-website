@@ -91,6 +91,23 @@ describe("detectExecRequest", () => {
     assert.equal(detectExecRequest("then run a terminal command to check"), true);
   });
 
+  it("fires when the program is named directly, not just 'a command'", () => {
+    // Live regression: "Run `node --version` and report the output."
+    // matched nothing, so the loop returned complete with a made-up
+    // version string.
+    assert.equal(detectExecRequest("Run `node --version` and report the output."), true);
+    assert.equal(detectExecRequest("run node --version"), true);
+    assert.equal(detectExecRequest("execute `pnpm test`"), true);
+    assert.equal(detectExecRequest("run \"git status\" and show me the result"), true);
+    assert.equal(detectExecRequest("Run python3 script.py and tell me what it printed."), true);
+  });
+
+  it("does not fire on negated or merely-mentioned direct programs", () => {
+    assert.equal(detectExecRequest("do not run node --version"), false);
+    assert.equal(detectExecRequest("never execute git status here"), false);
+    assert.equal(detectExecRequest("How do I run node --version?"), false);
+  });
+
   it("does not fire on advisory or interrogative framings", () => {
     assert.equal(detectExecRequest("How do I run the tests?"), false);
     assert.equal(detectExecRequest("what command runs the test suite"), false);
@@ -161,6 +178,195 @@ describe("runAgentLoop — execution completion gate", () => {
     });
     assert.equal(result.termination, "complete");
     assert.match(result.content, /exit|fail/i);
+  });
+
+  it("rejects an invented runtime version with no execution evidence", async () => {
+    // The exact live failure: one round, zero tool calls, "v14.23.0" on a
+    // v22 runtime, termination complete.
+    const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
+    const model = mockModelMultiRound([
+      '`node --version` outputs: v14.23.0',
+      'You are right to check — I have not run it. Running it now.',
+    ]);
+    const result = await runAgentLoop("Run `node --version` and report the output.", {
+      model, tools: registry, shell: null as unknown as any,
+      cwd: mkdtempSync(join(tmpdir(), "litt-exec-claim-")), maxRounds: 2,
+    });
+    assert.equal(result.termination, "failed");
+    assert.equal(result.toolCalls.length, 0, "no tool ran, so no success may be claimed");
+    assert.match(result.content, /no tool produced|NOT completed/i);
+  });
+
+  it("rejects claimed test success when the suite never ran", async () => {
+    const registry = makeRegistry([makeTool("project.test", RUN_OK)]);
+    const model = mockModelMultiRound([
+      "All 151 tests passed and the build is green.",
+      "I did not actually run them.",
+    ]);
+    const result = await runAgentLoop("Do the tests pass in this repo?", {
+      model, tools: registry, shell: null as unknown as any,
+      cwd: mkdtempSync(join(tmpdir(), "litt-exec-claim-")), maxRounds: 2,
+    });
+    assert.equal(result.termination, "failed");
+    assert.equal(result.toolCalls.length, 0);
+    assert.match(result.content, /could not be established|NOT completed/i);
+  });
+
+  it("accepts a claim once the command actually ran", async () => {
+    const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
+    const model = mockModelMultiRound([
+      '```tool_call\n{ "tool": "project.run", "inputs": { "command": "node", "args": ["--version"] } }\n```',
+      "node --version printed `hi` and exited 0.",
+    ]);
+    const result = await runAgentLoop("Run `node --version` and report the output.", {
+      model, tools: registry, shell: null as unknown as any,
+      cwd: mkdtempSync(join(tmpdir(), "litt-exec-claim-")), maxRounds: 4,
+    });
+    assert.equal(result.termination, "complete");
+    assert.equal(result.toolCalls.filter((tc) => tc.toolId === "project.run").length, 1);
+  });
+
+  it("reports partial completion honestly when the write landed but the run never did", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "litt-exec-partial-"));
+    writeFileSync(join(cwd, "notes.txt"), "ok");
+    const registry = makeRegistry([makeTool("project.write_file", WRITE_OK)]);
+    const model = mockModelMultiRound([
+      '```tool_call\n{ "tool": "project.write_file", "inputs": { "path": "notes.txt", "content": "ok" } }\n```',
+      "Created notes.txt and ran the script — exit 0.",
+    ]);
+    const result = await runAgentLoop("Create notes.txt containing ok, then run `node check.js` and report the exit code.", {
+      model, tools: registry, shell: null as unknown as any, cwd, maxRounds: 3,
+    });
+    // Either gate may be the one that stops it (execution evidence, or the
+    // deterministic file-evidence path with no shell configured); both are
+    // truthful failures rather than a fabricated success.
+    assert.match(result.termination, /failed|verification_failed/);
+    assert.equal(
+      result.toolCalls.filter((tc) => tc.toolId === "project.run").length,
+      0,
+      "the run never happened, so no run evidence may exist",
+    );
+    assert.match(result.content, /NOT completed|no tool produced|could not obtain/i);
+  });
+
+  it("does not fail a completed write because an unrelated call keeps failing", async () => {
+    // Live: "create calc.js, then run it" wrote the correct file, then the
+    // model retried project.log (not a git repo) three times and the run
+    // reported the step as not completed.
+    const cwd = mkdtempSync(join(tmpdir(), "litt-exec-spiral-"));
+    const registry = makeRegistry([
+      makeTool("project.write_file", WRITE_OK),
+      makeTool("project.log", { status: "failed", success: false, message: "git log failed: Exit code 128", data: {} }),
+    ]);
+    const model = mockModelMultiRound([
+      '```tool_call\n{ "tool": "project.write_file", "inputs": { "path": "calc.js", "content": "console.log(2 + 3)" } }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+    ]);
+    writeFileSync(join(cwd, "calc.js"), "console.log(2 + 3)");
+    const result = await runAgentLoop("Create calc.js that prints the sum of 2 and 3", {
+      model, tools: registry, shell: null as unknown as any, cwd, maxRounds: 8,
+    });
+    assert.equal(result.termination, "complete");
+    assert.match(result.content, /completed and is on disk/i);
+  });
+
+  it("still fails that spiral when execution was also required but never happened", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "litt-exec-spiral-"));
+    writeFileSync(join(cwd, "calc.js"), "console.log(2 + 3)");
+    const registry = makeRegistry([
+      makeTool("project.write_file", WRITE_OK),
+      makeTool("project.log", { status: "failed", success: false, message: "git log failed: Exit code 128", data: {} }),
+    ]);
+    const model = mockModelMultiRound([
+      '```tool_call\n{ "tool": "project.write_file", "inputs": { "path": "calc.js", "content": "console.log(2 + 3)" } }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+      '```tool_call\n{ "tool": "project.log", "inputs": {} }\n```',
+    ]);
+    const result = await runAgentLoop("Create calc.js, then run `node calc.js`", {
+      model, tools: registry, shell: null as unknown as any, cwd, maxRounds: 8,
+    });
+    assert.equal(result.termination, "failed");
+  });
+
+  it("keeps the proven work when an unrequested call is denied", async () => {
+    // Live: create+run calc.js succeeded, then browser.close was denied in
+    // headless mode and the run reported the whole task as failed.
+    const cwd = mkdtempSync(join(tmpdir(), "litt-denial-"));
+    writeFileSync(join(cwd, "calc.js"), "console.log(2 + 3)");
+    const registry = makeRegistry([
+      makeTool("project.write_file", WRITE_OK),
+      makeTool("project.run", RUN_OK),
+      makeTool("browser.close", {
+        status: "failed", success: false, message: "Approval denied or not available",
+        data: { denied: true, reason: "Approval denied or not available" },
+      }),
+    ]);
+    const model = mockModelMultiRound([
+      '```tool_call\n{ "tool": "project.write_file", "inputs": { "path": "calc.js", "content": "console.log(2 + 3)" } }\n```',
+      '```tool_call\n{ "tool": "project.run", "inputs": { "command": "node", "args": ["calc.js"] } }\n```',
+      '```tool_call\n{ "tool": "browser.close", "inputs": {} }\n```',
+    ]);
+    const result = await runAgentLoop("Create calc.js, then run `node calc.js`", {
+      model, tools: registry, shell: null as unknown as any, cwd, maxRounds: 6,
+    });
+    assert.equal(result.termination, "complete");
+    assert.match(result.content, /completed before an unrelated tool call/i);
+  });
+
+  it("stops on the first missing-configuration result instead of retrying", async () => {
+    // Measured before the fix: an empty project cost 11 tool calls and
+    // ~44k tokens because the model retried project.test/project.build.
+    const registry = makeRegistry([
+      makeTool("project.test", {
+        status: "failed", success: false,
+        message: "No package.json found — this project has no supported test/build configuration",
+        data: { fatalConfig: true },
+      }),
+    ]);
+    let calls = 0;
+    const model: ModelProvider = {
+      async stream(_m, emit) {
+        calls++;
+        const text = '```tool_call\n{ "tool": "project.test", "inputs": {} }\n```';
+        emit({ type: "delta", text });
+        return { content: text, model: "mock", provider: "mock", usage: { total_tokens: 5 }, timing: { ttftMs: 1, generationMs: 1, totalMs: 1 }, profile: "fast" };
+      },
+      async health() { return 1; },
+    };
+    const result = await runAgentLoop("Do the tests pass in this project?", {
+      model, tools: registry, shell: null as unknown as any,
+      cwd: mkdtempSync(join(tmpdir(), "litt-noconf-")), maxRounds: 10,
+    });
+    assert.equal(result.termination, "failed");
+    assert.equal(result.toolCalls.length, 1, "one call is enough to learn there is no configuration");
+    assert.equal(calls, 1, "no second model round");
+    assert.match(result.content, /no supported test\/build configuration|no package\.json/i);
+  });
+
+  it("cancellation terminates instead of leaving the run RUNNING", async () => {
+    const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
+    const controller = new AbortController();
+    controller.abort();
+    const result = await runAgentLoop("Run `node --version`.", {
+      model: mockModelMultiRound(["v14.23.0"]), tools: registry,
+      shell: null as unknown as any, cwd: process.cwd(), maxRounds: 3,
+      abortSignal: controller.signal,
+    });
+    assert.equal(result.termination, "cancelled");
+  });
+
+  it("timeout terminates with an error, never a success", async () => {
+    const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
+    const result = await runAgentLoop("Run `node --version`. ", {
+      model: mockModelMultiRound(["v14.23.0"]), tools: registry,
+      shell: null as unknown as any, cwd: process.cwd(), maxRounds: 3,
+      totalTimeoutMs: 1,
+    });
+    assert.equal(result.termination, "error");
+    assert.match(result.content, /timed out/i);
   });
 
   it("advisory prompts complete without any execution", async () => {

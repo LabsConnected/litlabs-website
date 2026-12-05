@@ -6,17 +6,26 @@
 
 ## Quick start (for Gemini)
 
-1. **Read the manifest** — `architecture.manifest.json` has the full stack,
-   subsystem map, agent registry analysis, route inventory, component tree,
-   and known follow-ups. This is the single machine-readable source of truth.
-2. **Read the dependency graph** — `dependency-graph.json` has 137 import
-   edges (lib→lib, route→lib, component→lib, component→component) plus
-   critical execution paths.
-3. **Read product truth** — `docs/PRODUCT_TRUTH.md` for the canonical agent
-   model and product vision.
-4. **Read LiTT docs** — `docs/litt/` for identity, voice, principles,
-   classification, and current architecture.
-5. **Read rules** — `.devin/rules/canonical-architecture.md` and
+> **Token budget — read this before bulk-reading anything.**
+> This file, the tool schemas and the entire conversation are re-sent on
+> *every* request, and the Gemini account has a 250,000 input-tokens/minute
+> cap. Bulk-reading reference files at session start makes every later
+> request more expensive and triggers HTTP 429.
+> So: read only what the current task needs, prefer `grep_search` plus a
+> targeted `read_file` window over reading whole files, never re-read a file
+> you already read this session, and batch independent tool calls into one
+> turn.
+
+1. **Read the manifest only when the task needs structural context** —
+   `architecture.manifest.json` is ~35 KB (~9k tokens) and
+   `dependency-graph.json` is ~20 KB (~5k tokens). Loading both up front
+   costs ~14k tokens on every subsequent request. Grep for the specific
+   symbol, route or subsystem you need instead.
+2. **Read product truth** — `docs/PRODUCT_TRUTH.md` for the canonical agent
+   model and product vision (when the task concerns agent behaviour).
+3. **Read LiTT docs** — `docs/litt/` for identity, voice, principles,
+   classification, and current architecture (when the task concerns them).
+4. **Read rules** — `.devin/rules/canonical-architecture.md` and
    `.devin/rules/product-vision.md` for architectural guardrails.
 
 ## Stack

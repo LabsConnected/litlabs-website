@@ -30,6 +30,7 @@ import {
   ollamaShowContextWindow,
   ollamaShowCapabilities,
   OLLAMA_ROUTE_LABELS,
+  ollamaEndpointTier,
   type OllamaRouteTier,
   type OllamaRouteCandidate,
 } from "@litt/models";
@@ -175,8 +176,14 @@ export async function probeLocalLane(
     return cache.status;
   }
 
+  // A forced endpoint is still SOMEWHERE: label it by its address. A
+  // phone pointed at its PC reported "LOCAL OLLAMA http://100.x", which
+  // reads as on-device inference on every surface that prints the lane.
+  const forcedTier: OllamaRouteTier = forcedEndpoint
+    ? ollamaEndpointTier(forcedEndpoint)
+    : "local";
   const candidates: OllamaRouteCandidate[] | undefined = forcedEndpoint
-    ? [{ tier: "local", label: OLLAMA_ROUTE_LABELS.local, endpoint: forcedEndpoint }]
+    ? [{ tier: forcedTier, label: OLLAMA_ROUTE_LABELS[forcedTier], endpoint: forcedEndpoint }]
     : undefined;
 
   let result = await probeOllamaRoute({

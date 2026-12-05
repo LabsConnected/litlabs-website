@@ -63,7 +63,7 @@ import type { ApprovalBridge } from "./approval-bridge.js";
 import type { SessionEventBridge } from "./session-event-bridge.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
 import type { RuntimeClient } from "../lib/runtime-client.js";
-import { onMouseWheel } from "../lib/mouse-input.js";
+import { onMouseWheel, requestClipboardPaste } from "../lib/mouse-input.js";
 
 export interface CockpitAppProps {
   session: RuntimeSession;
@@ -341,6 +341,15 @@ export function CockpitApp({
       cancelActiveWork();
       return;
     }
+    // Ctrl+Shift+V — paste the OS clipboard. With mouse reporting on, and
+    // in Termux, the terminal's own paste gesture is unreliable inside a
+    // full-screen TUI; this is the explicit path. The clipboard text is
+    // injected as one bracketed paste, so multi-line content fills the
+    // draft instead of submitting every line.
+    if (key.ctrl && key.shift && (input === "v" || input === "V")) {
+      requestClipboardPaste("keyboard");
+      return;
+    }
     if (isCtrl(input, key, "c")) {
       if (store.state.holoState === "APPROVAL") {
         approvalBridge.cancel();
@@ -408,6 +417,12 @@ export function CockpitApp({
     // to ~/.litt/model-prefs.json via updateSelectedModel.
     store.actions.updateSelectedModel(selected.id);
     store.actions.updateRoutingMode("fixed");
+    // The served model from the previous turn is no longer what the next
+    // turn will use. Clearing it keeps the header and model center honest
+    // — a stale "litt-coder:16k" beside a freshly picked model is exactly
+    // the wrong-model identification this fixes.
+    store.actions.setActiveModel(null);
+    store.actions.setActiveProvider(null);
     store.actions.setOverlay("none");
     store.actions.setOverlayQuery("");
     store.actions.addActivity({

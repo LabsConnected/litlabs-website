@@ -121,6 +121,28 @@ describe("ask execution-mode classification", () => {
     expect(resolveAskExecMode("Explain the build error")).toBe("agent");
     expect(resolveAskExecMode("How do I fix the failing test?")).toBe("agent");
   });
+
+  it("treats an explicit file action as execution even when the payload looks like code", () => {
+    // The literal content is not a code-generation signal. Zero-tool lanes
+    // cannot perform the action and used to report a false COMPLETE.
+    expect(
+      resolveAskExecMode(
+        "Create a file named w.txt containing exactly one line: installed-cli-ok. Then read w.txt back and confirm its contents.",
+      ),
+    ).toBe("agent");
+    expect(resolveAskExecMode("write notes.md with 'pnpm install the cli'")).toBe("agent");
+  });
+
+  it("routes explicit execution to the agent lane", () => {
+    // Live failure: this request was classified CHAT (zero tools), the model
+    // answered with a fabricated version, and the run reported complete.
+    expect(resolveAskExecMode("Run `node --version` and report the output.")).toBe("agent");
+    expect(resolveAskExecMode("Run node --version in the project and report the exact version string.")).toBe("agent");
+    expect(resolveAskExecMode("Execute `pnpm test` in this repo")).toBe("agent");
+    // Advisory phrasing never triggers the execution route (covered in
+    // @litt/agent-core's detectExecRequest tests).
+    expect(resolveAskExecMode("Hello, how are you?")).toBe("chat");
+  });
 });
 
 describe("parseAskArgs", () => {

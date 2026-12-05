@@ -153,6 +153,20 @@ function applyOllamaRoutingFile(dir: string): void {
   if (process.env.LITT_OLLAMA_URL === undefined) process.env.LITT_OLLAMA_URL = selected;
   if (process.env.OLLAMA_HOST === undefined) process.env.OLLAMA_HOST = selected;
   if (process.env.OLLAMA_ROUTE_ORDER === undefined) process.env.OLLAMA_ROUTE_ORDER = routeOrder;
+  // The model pin lives in the same script, one per mode branch. Without
+  // it a non-shell run (ssh, bridge, cron) silently fell back to the
+  // built-in default while an interactive shell used the operator's pin —
+  // observed: the same phone asked the PC for litt-builder:8k over ssh
+  // (wrong arithmetic) and litt-coder:8k from a shell (right). Apply the
+  // pin for the branch that this mode actually selects.
+  if (process.env.LITT_MODEL === undefined) {
+    const elseAt = src.search(/^\s*else\s*$/m);
+    const branch = elseAt > 0
+      ? (mode === "standalone" ? src.slice(0, elseAt) : src.slice(elseAt))
+      : src;
+    const modelPin = branch.match(/export\s+LITT_MODEL=["']?([^"'\s]+)["']?/)?.[1];
+    if (modelPin) process.env.LITT_MODEL = modelPin;
+  }
 }
 
 /**
@@ -776,7 +790,12 @@ async function main(): Promise<number> {
     const detected = detectProject(startCwd);
     let projectRoot = detected.rootDir;
     if (!structuredAsk && (!detected.hasPackageJson || detected.isSelfInstall)) {
-      const resolved = await resolveActiveProject({ cwd: startCwd });
+      // A picker cannot be answered without a TTY (--json/--jsonl, --yes
+      // over ssh, bridge/cron callers). Running it anyway printed a wall of
+      // unrelated "available projects" and then failed the command; those
+      // runs resolve non-interactively instead.
+      const canPrompt = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+      const resolved = await resolveActiveProject({ cwd: startCwd, nonInteractive: !canPrompt });
       if (resolved) {
         projectRoot = resolved.project.rootDir;
       }

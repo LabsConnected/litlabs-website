@@ -455,6 +455,33 @@ export async function listFiles(
     };
   }
 
+  // A model told to "read X back" / "confirm the contents" routinely calls
+  // list_files with the FILE path. scandir() on a file raised ENOTDIR, which
+  // the verification layer correctly read as "no evidence" — so a run that
+  // had genuinely written the file still reported verification_failed. A
+  // file path here is a request for that file: return its contents and
+  // describe the listing as its single entry, rather than inventing a
+  // directory error that was never true.
+  try {
+    if (fs.statSync(root).isFile()) {
+      const read = await readFile(shell, normalizedDirPath);
+      if (!read.success) return read;
+      return {
+        status: "success",
+        success: true,
+        message: `${dirPath} is a file (${String(read.data.size ?? 0)} bytes) — returning its contents`,
+        data: {
+          ...read.data,
+          path: normalizedDirPath,
+          files: [{ name: path.basename(root), type: "file" }],
+        },
+      };
+    }
+  } catch {
+    // stat raced with a delete — fall through to the directory path so the
+    // caller still gets the real readdir error.
+  }
+
   try {
     const entries = fs.readdirSync(root, { withFileTypes: true });
     const files = entries.map((e) => ({
@@ -819,7 +846,15 @@ export async function runScript(
   const pkgPath = path.join(root, "package.json");
 
   if (!fs.existsSync(pkgPath)) {
-    return { status: "failed", success: false, message: "No package.json found", data: {} };
+    // fatalConfig: no amount of retrying can create a project configuration,
+    // so the loop stops instead of spending rounds on it (measured: an empty
+    // project cost 11 tool calls / ~44k tokens before failing).
+    return {
+      status: "failed",
+      success: false,
+      message: "No package.json found — this project has no supported test/build configuration",
+      data: { fatalConfig: true },
+    };
   }
 
   let pkg: { scripts?: Record<string, string> };
@@ -835,7 +870,7 @@ export async function runScript(
       status: "failed",
       success: false,
       message: `No "${scriptName}" script in package.json. Available: ${available.join(", ") || "none"}`,
-      data: { availableScripts: available },
+      data: { availableScripts: available, fatalConfig: true },
     };
   }
 
