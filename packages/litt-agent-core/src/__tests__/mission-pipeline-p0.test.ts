@@ -146,6 +146,17 @@ test("detectMutationRequest honors negation guards", () => {
   assert.equal(detectMutationRequest(
     "Inspect my current project and recommend fixes. Read-only investigation. Do not modify files.",
   ), false);
+  // Coordinated prohibitions distribute the negation over the list:
+  // "do not modify any files or execute commands" negates BOTH verbs
+  // even though "do not" sits several words before the second one.
+  assert.equal(
+    detectMutationRequest("Explain what a REST API is. Do not modify any files or execute commands."),
+    false,
+  );
+  assert.equal(detectMutationRequest("never edit or delete project files"), false);
+  // A negation with no coordinator does not reach a later verb in the
+  // same clause — "but" starts a new request.
+  assert.equal(detectMutationRequest("do not touch tests, but edit src/a.ts"), true);
   assert.equal(detectCreationRequest("build me a website"), true);
   assert.equal(detectCreationRequest("don't build me a website"), false);
 });

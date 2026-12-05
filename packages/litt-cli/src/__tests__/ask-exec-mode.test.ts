@@ -143,6 +143,27 @@ describe("ask execution-mode classification", () => {
     // @litt/agent-core's detectExecRequest tests).
     expect(resolveAskExecMode("Hello, how are you?")).toBe("chat");
   });
+
+  it("routes a conversational question with a prohibition clause to chat", () => {
+    // Release-blocking defect (2026-12-05): "Explain what a REST API is in
+    // three sentences. Do not modify any files or execute commands." was
+    // classified AGENT because "execute commands" matched detectExecRequest
+    // and the prohibition clause tripped the conversational evidence screen.
+    // The run entered project execution, attempted project.run twice without
+    // a command argument, and never answered.
+    expect(
+      resolveAskExecMode(
+        "Explain what a REST API is in three sentences. Do not modify any files or execute commands.",
+      ),
+    ).toBe("chat");
+    expect(
+      resolveAskExecMode("What is a REST API? Do not run any commands or modify files."),
+    ).toBe("chat");
+    // A prohibition that distributes over a list negates every member:
+    // "run the tests" is still execution when NOT coordinated under a
+    // negation.
+    expect(resolveAskExecMode("Explain X, but run the tests.")).toBe("agent");
+  });
 });
 
 describe("parseAskArgs", () => {

@@ -108,6 +108,22 @@ describe("detectExecRequest", () => {
     assert.equal(detectExecRequest("How do I run node --version?"), false);
   });
 
+  it("honors coordinated prohibitions across a verb list", () => {
+    // Release-blocking defect (2026-12-05): "Do not modify any files or
+    // execute commands" still fired the gate because the ~3-word negation
+    // window never reached "execute". A coordinator distributes the
+    // negation over the whole list.
+    assert.equal(
+      detectExecRequest("Explain what a REST API is in three sentences. Do not modify any files or execute commands."),
+      false,
+    );
+    assert.equal(detectExecRequest("Answer briefly; never run commands or modify files."), false);
+    assert.equal(detectExecRequest("do not run tests and do not execute builds"), false);
+    // A comma/"but" breaks the scope — the second clause is a real request.
+    assert.equal(detectExecRequest("Do not modify files, but run the tests."), true);
+    assert.equal(detectExecRequest("don't touch the repo; run pnpm test"), true);
+  });
+
   it("does not fire on advisory or interrogative framings", () => {
     assert.equal(detectExecRequest("How do I run the tests?"), false);
     assert.equal(detectExecRequest("what command runs the test suite"), false);
