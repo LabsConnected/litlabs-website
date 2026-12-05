@@ -50,7 +50,7 @@ import {
   type ProviderFailure,
   type RouteRequirements,
 } from "./provider-registry";
-import { recordModelAttemptOutcome } from "./model-registry";
+import { findModelRecord, recordModelAttemptOutcome } from "./model-registry";
 import { ollamaContextTokens, estimateOllamaPromptTokens, preferredLocalToolModel } from "./ollama-shared";
 
 // ─── Types ────────────────────────────────────────────────────────
@@ -775,6 +775,7 @@ interface AttemptRequest {
   toolIdMap: Map<string, string>;
   temperature?: number;
   maxTokens?: number;
+  maxOutputTokensCeiling?: number;
   toolChoice?: "auto" | "required" | "none";
 }
 
@@ -801,6 +802,7 @@ function routeModelSkipReason(
   model: string,
   estimatedRequestTokens: number,
   contextAdjustedRequestTokens: number,
+  contextWindow = route.contextWindows?.[model],
 ): RouteModelSkipReason {
   if (isModelCoolingDown(route.provider, model)) return "model_cooldown";
   if (
@@ -809,11 +811,16 @@ function routeModelSkipReason(
   ) {
     return "request_exceeds_route_token_ceiling";
   }
-  const contextWindow = route.contextWindows?.[model];
   if (contextWindow !== undefined && contextAdjustedRequestTokens > contextWindow) {
     return "request_exceeds_model_context_window";
   }
   return null;
+}
+
+const OUTPUT_LIMIT_FINISH_REASONS = new Set(["LENGTH", "MAX_TOKENS", "MAX_OUTPUT_TOKENS"]);
+
+function hitOutputLimit(finishReason: unknown): boolean {
+  return typeof finishReason === "string" && OUTPUT_LIMIT_FINISH_REASONS.has(finishReason.toUpperCase());
 }
 
 function toGeminiResponse(
@@ -882,9 +889,17 @@ function toGeminiResponse(
  * 512–24576), and the quarter share keeps the partition proportional
  * for smaller caller budgets.
  */
+const MIN_VISIBLE_BUILD_OUTPUT_TOKENS = 256;
+
+function geminiMinimumThinkingTokens(model?: string): number {
+  // Flash-Lite rejects positive thinking budgets below 512.
+  return model?.toLowerCase().includes("flash-lite") ? 512 : 0;
+}
+
 export function geminiGenerationConfig(req: {
   temperature?: number;
   maxTokens?: number;
+  model?: string;
 }): {
   temperature: number;
   maxOutputTokens: number;
@@ -895,7 +910,7 @@ export function geminiGenerationConfig(req: {
     temperature: req.temperature ?? 0.15,
     maxOutputTokens,
     thinkingConfig: {
-      thinkingBudget: Math.min(1024, Math.floor(maxOutputTokens / 4)),
+      thinkingBudget: Math.max(geminiMinimumThinkingTokens(req.model), Math.min(1024, Math.floor(maxOutputTokens / 4))),
     },
   };
 }
@@ -915,15 +930,17 @@ const GEMINI_MAX_OUTPUT_TOKENS_CAP = 32_768;
 function escalateGeminiBody(
   body: Record<string, unknown>,
   req: AttemptRequest,
+  model: string,
 ): Record<string, unknown> | null {
   const current = geminiGenerationConfig(req).maxOutputTokens;
-  const escalated = Math.min(current * 2, GEMINI_MAX_OUTPUT_TOKENS_CAP);
+  const escalated = Math.min(current * 2, req.maxOutputTokensCeiling ?? Infinity, GEMINI_MAX_OUTPUT_TOKENS_CAP);
   if (escalated <= current) return null;
   return {
     ...body,
     generationConfig: geminiGenerationConfig({
       temperature: req.temperature,
       maxTokens: escalated,
+      model,
     }),
   };
 }
@@ -936,6 +953,15 @@ async function attemptGemini(
   req: AttemptRequest,
   ctx: AttemptContext,
 ): Promise<LLMToolCallResponse> {
+  const minimumThinking = geminiMinimumThinkingTokens(model);
+  if (minimumThinking > 0 && req.maxTokens !== undefined &&
+    req.maxTokens < minimumThinking + MIN_VISIBLE_BUILD_OUTPUT_TOKENS) {
+    throw new ProviderAttemptError("gemini", model, {
+      class: "model_unavailable",
+      scope: "model",
+      message: "Gemini Flash-Lite output budget is too small for legal thinking and visible tool output",
+    });
+  }
   const key = getGeminiKey();
   if (!key && !_geminiModelFactoryOverride) {
     throw new ProviderAttemptError("gemini", model, {
@@ -951,7 +977,7 @@ async function attemptGemini(
   const body: Record<string, unknown> = {
     contents,
     systemInstruction: { role: "user", parts: [{ text: req.systemPrompt }] },
-    generationConfig: geminiGenerationConfig(req),
+    generationConfig: geminiGenerationConfig({ ...req, model }),
   };
   if (functionDeclarations.length > 0) {
     body.tools = [{ functionDeclarations }];
@@ -1071,7 +1097,7 @@ async function attemptGemini(
       }
     }
   }
-  if (!parsed.text.trim() && parsed.toolCalls.length === 0) {
+  if (hitOutputLimit(result.candidates?.[0]?.finishReason)) {
     // MAX_TOKENS with zero visible parts: the model's thinking spent the
     // output budget before any reply token was emitted. The thinking
     // partition in geminiGenerationConfig bounds this, but a step whose
@@ -1083,16 +1109,30 @@ async function attemptGemini(
     // the MALFORMED_FUNCTION_CALL retry above is the precedent, and the
     // escalation goes entirely to visible output because the thinking
     // cap is recomputed, not scaled. A still-empty escalated reply maps
-    // to bad_response and fails over exactly as before.
-    if (result.candidates?.[0]?.finishReason === "MAX_TOKENS") {
-      const retryBody = escalateGeminiBody(body, req);
-      if (retryBody) {
-        result = await sendOnce(retryBody);
-        if (result.candidates?.length) {
-          parsed = toGeminiResponse(result, model, req.toolIdMap);
-        }
+    // to a non-retryable protocol failure for this model attempt.
+    const retryBody = escalateGeminiBody(body, req, model);
+    if (retryBody) {
+      result = await sendOnce(retryBody);
+      if (result.candidates?.length) {
+        parsed = toGeminiResponse(result, model, req.toolIdMap);
       }
     }
+    if (!result.candidates?.length || hitOutputLimit(result.candidates[0]?.finishReason)) {
+      throw new ProviderAttemptError("gemini", model, {
+        class: "tool_call_parse_failed",
+        scope: "model",
+        message: "Gemini completion hit its output limit after bounded recovery; no tool calls dispatched",
+      });
+    }
+  }
+  // Do not trust parseable content when Gemini classified the entire
+  // candidate as malformed, including after either adjusted retry.
+  if (result.candidates?.[0]?.finishReason === "MALFORMED_FUNCTION_CALL") {
+    throw new ProviderAttemptError("gemini", model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Gemini reported MALFORMED_FUNCTION_CALL; no tool calls dispatched",
+    });
   }
   // Candidates present but empty (no text, no function calls) — same
   // empty-payload failure class as the OpenAI-compatible parser; fail over
@@ -1418,11 +1458,27 @@ function parseOpenAiCompatibleResponse(
   const message = choice.message as Record<string, unknown> | undefined;
   const rawContent = message?.content;
   const text: string = typeof rawContent === "string" ? rawContent : "";
+  const finishReason: string = (choice.finish_reason as string) ?? "stop";
+  // A JSON object may already be syntactically valid when reasoning or
+  // generation is cut off. Never dispatch any calls from that response.
+  if (tools.length > 0 && hitOutputLimit(finishReason)) {
+    throw new ProviderAttemptError(route.provider, model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Structured completion hit its output limit; no tool calls dispatched",
+    });
+  }
+  if (message?.tool_calls != null && !Array.isArray(message.tool_calls)) {
+    throw new ProviderAttemptError(route.provider, model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Malformed tool calls envelope; no tool calls dispatched",
+    });
+  }
   const rawToolCalls = (message?.tool_calls as Array<{
     id?: string;
     function?: { name?: string; arguments?: string };
   }>) ?? [];
-  const finishReason: string = (choice.finish_reason as string) ?? "stop";
 
   const responseShape: ProviderResponseShape = {
     contentType: Array.isArray(rawContent) ? "array" : typeof rawContent,
@@ -1450,6 +1506,13 @@ function parseOpenAiCompatibleResponse(
     }),
   };
 
+  if (responseShape.toolCalls.some((call) => !call.name || !call.argumentsJsonValid)) {
+    throw new ProviderAttemptError(route.provider, model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Malformed or incomplete tool call arguments; no tool calls dispatched",
+    });
+  }
   const toolCalls: ToolCallRequest[] = rawToolCalls.map((raw) => {
     const rawName = typeof raw?.function?.name === "string" ? raw.function.name : "";
     const rawArguments = typeof raw?.function?.arguments === "string" ? raw.function.arguments : "";
@@ -2135,6 +2198,8 @@ export async function callLLMWithTools(
     model?: string;
     temperature?: number;
     maxTokens?: number;
+    /** File-generation steps may use a larger output budget on qualified routes. */
+    fileGenerationBudget?: boolean;
     toolChoice?: "auto" | "required" | "none";
     evalMetadata?: LLMCallMetadata;
     /** Absolute timestamp after which this call must not run (agent runtime budget). */
@@ -2250,7 +2315,9 @@ export async function callLLMWithTools(
   const retriedInPlace429 = new Set<string>();
   const toolIdMap = buildToolIdReverseMap(tools);
   const req: AttemptRequest = {
-    systemPrompt,
+    systemPrompt: options?.fileGenerationBudget
+      ? systemPrompt + "\n\nFor large generated files, write a coherent base file, then expand it through small exact patches against the current file. Do not emit a giant one-shot rewrite or repeat a rejected write. Read back and verify the finished files."
+      : systemPrompt,
     messages,
     tools,
     toolIdMap,
@@ -2275,8 +2342,11 @@ export async function callLLMWithTools(
   const declaredMaxTokens = options?.maxTokens ?? 4_096;
   const estimatedRequestTokens =
     Math.ceil(
-      (systemPrompt.length +
-        messages.reduce((n, m) => n + (m.content?.length ?? 0), 0) +
+      (req.systemPrompt.length +
+        messages.reduce((n, m) => n + (m.content?.length ?? 0) +
+          (options?.fileGenerationBudget
+            ? Math.max(JSON.stringify(m.tool_calls ?? []).length, JSON.stringify(m.parts ?? []).length)
+            : 0), 0) +
         JSON.stringify(toOpenRouterTools(tools)).length) /
         4,
     ) + declaredMaxTokens;
@@ -2284,21 +2354,38 @@ export async function callLLMWithTools(
   // code/JSON-heavy transcripts, so the input portion gets headroom before
   // it is compared against a model's total window (input + output).
   const estimatedInputTokens = Math.max(0, estimatedRequestTokens - declaredMaxTokens);
-  const contextAdjustedRequestTokens =
-    Math.ceil(estimatedInputTokens * CONTEXT_ESTIMATE_SAFETY_FACTOR) + declaredMaxTokens;
+  const contextAdjustedInputTokens = Math.ceil(estimatedInputTokens * CONTEXT_ESTIMATE_SAFETY_FACTOR);
+  const budgetFor = (route: PlannedProvider, model: string) => {
+    // Unprofiled models retain the conservative caller budget. The cap is a
+    // policy, not a runtime claim; no route is upgraded by adapter name alone.
+    const capabilities = options?.fileGenerationBudget
+      ? findModelRecord(route.provider, model)?.capabilities : undefined;
+    const profile = capabilities?.fileGenerationOutput;
+    const contextWindow = route.contextWindows?.[model] ?? capabilities?.contextWindow;
+    const ceiling = Math.min(profile?.retryCeilingTokens ?? declaredMaxTokens,
+      (route.requestTokenCeiling ?? Infinity) - estimatedInputTokens,
+      (contextWindow ?? Infinity) - contextAdjustedInputTokens);
+    // Use the existing request/context exclusion when the window cannot
+    // hold both a legal thinking allocation and a visible build response.
+    const minimumTokens = MIN_VISIBLE_BUILD_OUTPUT_TOKENS +
+      (route.adapter === "gemini" ? geminiMinimumThinkingTokens(model) : 0);
+    const tokens = options?.fileGenerationBudget
+      ? Math.max(minimumTokens, Math.min(profile?.initialTokens ?? declaredMaxTokens, ceiling))
+      : declaredMaxTokens;
+    return { tokens, ceiling, contextWindow, estimated: estimatedInputTokens + tokens,
+      adjusted: contextAdjustedInputTokens + tokens };
+  };
+  const skipFor = (route: PlannedProvider, model: string) => {
+    const budget = budgetFor(route, model);
+    return routeModelSkipReason(route, model, budget.estimated, budget.adjusted, budget.contextWindow);
+  };
 
   const countAttemptableModels = (p: typeof plan): number =>
     p.providers.reduce(
       (n, route) =>
         n +
         route.models.filter(
-          (m) =>
-            routeModelSkipReason(
-              route,
-              m,
-              estimatedRequestTokens,
-              contextAdjustedRequestTokens,
-            ) === null,
+          (m) => skipFor(route, m) === null,
         ).length,
       0,
     );
@@ -2329,12 +2416,7 @@ export async function callLLMWithTools(
   const planModelExclusions: Array<{ provider: string; reason: string }> = [];
   for (const route of plan.providers) {
     for (const model of route.models) {
-      const reason = routeModelSkipReason(
-        route,
-        model,
-        estimatedRequestTokens,
-        contextAdjustedRequestTokens,
-      );
+      const reason = skipFor(route, model);
       if (reason !== null) {
         planModelExclusions.push({ provider: route.provider, reason: `${reason}:${model}` });
       }
@@ -2385,11 +2467,9 @@ export async function callLLMWithTools(
 
     for (let mi = 0; mi < route.models.length; mi++) {
       const model = route.models[mi];
+      const budget = budgetFor(route, model);
       const skipReason = routeModelSkipReason(
-        route,
-        model,
-        estimatedRequestTokens,
-        contextAdjustedRequestTokens,
+        route, model, budget.estimated, budget.adjusted, budget.contextWindow,
       );
       if (skipReason === "model_cooldown") {
         callExcluded.push({ provider: route.provider, reason: `model_cooldown:${model}` });
@@ -2417,14 +2497,14 @@ export async function callLLMWithTools(
         const limit =
           skipReason === "request_exceeds_route_token_ceiling"
             ? route.requestTokenCeiling
-            : route.contextWindows?.[model];
+            : budget.contextWindow;
         callExcluded.push({ provider: route.provider, reason: `${skipReason}:${model}` });
         logRoute("attempt_skipped", {
           provider: route.provider,
           model,
           reason: skipReason,
-          estimatedRequestTokens,
-          contextAdjustedRequestTokens,
+          estimatedRequestTokens: budget.estimated,
+          contextAdjustedRequestTokens: budget.adjusted,
           limit,
         });
         continue;
@@ -2450,12 +2530,20 @@ export async function callLLMWithTools(
       const wasDeadlineConstrained =
         options?.deadlineMs !== undefined && attemptTimeoutMs < route.timeoutMs;
 
+      // Keep the original request and fallback eligibility immutable. Only the
+      // selected attempt's output allowance changes, not messages, tools,
+      // credentials, entitlement, or route choice.
+      const attemptReq = options?.fileGenerationBudget
+        ? { ...req, maxTokens: budget.tokens, maxOutputTokensCeiling: budget.ceiling }
+        : req;
+
       ctx.timeoutMs = attemptTimeoutMs;
       const t0 = Date.now();
       logRoute("attempt_start", {
         provider: route.provider,
         model,
         costClass: route.costClass,
+        maxOutputTokens: attemptReq.maxTokens,
         timeoutMs: attemptTimeoutMs,
         remainingBudgetMs: options?.deadlineMs
           ? Math.max(0, options.deadlineMs - t0)
@@ -2465,17 +2553,31 @@ export async function callLLMWithTools(
       try {
         const result =
           route.adapter === "gemini"
-            ? await attemptGemini(model, req, ctx)
+            ? await attemptGemini(model, attemptReq, ctx)
             : route.adapter === "ollama"
-              ? await attemptOllama(model, req, ctx)
+              ? await attemptOllama(model, attemptReq, ctx)
               : await attemptOpenAiCompatible(
                   route,
                   model,
-                  req,
+                  attemptReq,
                   ctx,
                   compatEndpointFor(route, ctx.secrets),
                 );
 
+        // Some compatible providers report "tool_calls" even when the output
+        // cap leaves a valid JSON object without the body of a write. Keep the
+        // existing workspace-aware validation for ordinary misses; classify
+        // cap-saturated empty writes here so the same model is not retried.
+        if (options?.fileGenerationBudget && attemptReq.maxTokens !== undefined &&
+          (result.usage?.completionTokens ?? 0) >= attemptReq.maxTokens &&
+          result.toolCalls.some((call) => call.toolId === "files.write" &&
+            (typeof call.inputs.content !== "string" || call.inputs.content.trim().length === 0))) {
+          throw new ProviderAttemptError(route.provider, model, {
+            class: "tool_call_parse_failed",
+            scope: "model",
+            message: "Output budget exhausted without file contents; no tool calls dispatched",
+          });
+        }
         const normalized = stripInTextToolCallMarkup(result);
 
         // A completion whose text was ONLY in-text tool-call markup is a
