@@ -119,4 +119,46 @@ describe("askCommand workspace resolution", () => {
       fs.rmSync(elsewhere, { recursive: true, force: true });
     }
   });
+
+  it("executes fully deterministic local work without a reachable model or a write in the recent workspace", async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "litt-ask-direct-ws-"));
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "litt-ask-direct-elsewhere-"));
+    vi.stubEnv("LITT_CWD", workspace);
+    vi.stubEnv("LITT_TARGET_OVERRIDE", "local");
+    vi.stubEnv("OLLAMA_ROUTE_STRICT", "");
+    fetchMock.mockRejectedValue(new Error("no model service in this fixture"));
+    try {
+      const session = createRuntimeSession({ cwd: elsewhere, mode: "act" });
+      const targetName = "deterministic-probe.js";
+      const code = await askCommand(["--yes", "create deterministic-probe.js containing " +
+        "\x60console.log(42)\x60 then run it"], session);
+
+      expect(code).toBe(0);
+      expect(fs.readFileSync(path.join(workspace, targetName), "utf8").trim()).toBe("console.log(42)");
+      expect(fs.existsSync(path.join(elsewhere, targetName))).toBe(false);
+      expect(console.log).toHaveBeenCalledWith("42");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(capturedOptions).toBeNull();
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+      fs.rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves the execution gateway's PLAN-mode write denial without a model", async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "litt-ask-direct-plan-"));
+    vi.stubEnv("LITT_CWD", workspace);
+    vi.stubEnv("LITT_TARGET_OVERRIDE", "local");
+    vi.stubEnv("OLLAMA_ROUTE_STRICT", "");
+    fetchMock.mockRejectedValue(new Error("no model service in this fixture"));
+    try {
+      const session = createRuntimeSession({ cwd: workspace, mode: "plan" });
+      expect(await askCommand(["--yes", "create blocked.txt containing hello"], session)).toBe(1);
+      expect(fs.existsSync(path.join(workspace, "blocked.txt"))).toBe(false);
+      expect(console.log).toHaveBeenCalledWith(expect.stringMatching(/project\.write_file:.*plan/i));
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
 });
