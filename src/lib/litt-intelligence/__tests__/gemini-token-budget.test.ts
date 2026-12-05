@@ -25,8 +25,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
  *   - an empty MAX_TOKENS completion is retried ONCE inside the
  *     adapter with a doubled output budget (thinking cap held, so the
  *     escalation lands entirely on visible output) and can recover
- *   - a persistently empty MAX_TOKENS completion still maps to
- *     bad_response and fails over — no unbounded internal retry
+ *   - a persistently empty MAX_TOKENS completion is a protocol failure;
+ *     each eligible model receives one adjusted retry and never an
+ *     identical bad_response replay
  */
 
 // Mock braintrust logging
@@ -232,7 +233,7 @@ describe("callLLMWithTools — Gemini token budget (incident regression)", () =>
     });
   });
 
-  it("a persistently empty MAX_TOKENS completion still fails as bad_response — no unbounded internal retry", async () => {
+  it("fails closed after one budget-adjusted MAX_TOKENS retry per model, with no identical replay", async () => {
     vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
     mockFetch.mockImplementation(async () => maxTokensEmptyResponse());
 
@@ -250,17 +251,24 @@ describe("callLLMWithTools — Gemini token budget (incident regression)", () =>
       expect(err).toBeInstanceOf(AllRoutesFailedError);
       const e = err as AllRoutesFailedError;
       expect(e.failures.length).toBeGreaterThan(0);
-      expect(e.failures.every((f) => f.class === "bad_response")).toBe(true);
-      expect(e.failures[0].message).toContain("MAX_TOKENS");
+      expect(e.failures.every((f) => f.class === "tool_call_parse_failed")).toBe(true);
+      expect(e.failures.every((f) => f.message.includes("no tool calls dispatched"))).toBe(true);
     }
 
     // Every attempt body carried the partition — the failure is the
     // model's, not a missing-budget configuration.
     const calls = geminiFetchCalls();
     expect(calls.length).toBeGreaterThan(0);
+    const budgetsByModelUrl = new Map<string, number[]>();
     for (const call of calls) {
-      const cfg = call.body.generationConfig as { thinkingConfig?: unknown };
+      const cfg = call.body.generationConfig as { maxOutputTokens: number; thinkingConfig?: unknown };
       expect(cfg.thinkingConfig).toEqual({ thinkingBudget: 1024 });
+      const budgets = budgetsByModelUrl.get(call.url) ?? [];
+      budgets.push(cfg.maxOutputTokens);
+      budgetsByModelUrl.set(call.url, budgets);
+    }
+    for (const budgets of budgetsByModelUrl.values()) {
+      expect(budgets).toEqual([4096, 8192]);
     }
   });
 });
