@@ -3398,7 +3398,10 @@ export async function runAgentLoop(
         if (key === lastSuccessKey) sameSuccessStreak++;
         else { lastSuccessKey = key; sameSuccessStreak = 1; }
       }
-      if (sameSuccessStreak >= 3) {
+      if (sameSuccessStreak >= 3 && mutationSucceeded) {
+        // Narrow on purpose: this is the measured loop after a successful
+        // change (five identical project.check calls). Pure read loops are
+        // left to the stagnation guard, which owns the round-budget case.
         return {
           content:
             `Stopped after repeating the same ${lastSuccessKey?.split("::")[0]} call ` +
