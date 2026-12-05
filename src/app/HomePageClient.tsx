@@ -1,7 +1,6 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { track } from "@/lib/analytics";
 import {
@@ -27,7 +26,6 @@ import {
   Wand2,
   Workflow,
 } from "lucide-react";
-import { useClerkAuth } from "@/hooks/useClerkAuth";
 import "@/app/homepage-tlc.css";
 import "@/app/homepage-mockup.css";
 
@@ -669,20 +667,17 @@ export function CapabilityGrid() {
 }
 
 export default function HomePageClient() {
-  const { isSignedIn: clerkSignedIn, isLoaded: clerkLoaded } = useClerkAuth();
-  const router = useRouter();
-
+  // Remediation Batch A (2026-12-05): the public home no longer
+  // auto-redirects signed-in visitors into Studio. The old effect
+  // fired router.replace("/studio") the moment Clerk loaded with a
+  // session, so an authenticated user could never stay on a public
+  // page (it also interrupted FAQ interaction mid-read). Studio stays
+  // one click away via the header's "Open Studio" CTA and SmartLink's
+  // per-click signed-in routing — both intentional, user-initiated
+  // paths. Nothing here forces navigation anymore.
   useEffect(() => {
     track("homepage_view");
   }, []);
-
-  useEffect(() => {
-    if (!clerkLoaded) return;
-    if (clerkSignedIn) {
-      track("returning_user");
-      router.replace("/studio");
-    }
-  }, [clerkSignedIn, clerkLoaded, router]);
 
   return <LandingPage />;
 }
