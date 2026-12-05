@@ -1,9 +1,22 @@
 import { render, screen, within, fireEvent } from "@testing-library/react";
 import "@testing-library/jest-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// Controllable Clerk session state. Defaults match the original fixed
+// mock (loaded, signed out) so the nav-order tests below run against
+// exactly the session they were written for.
+const authState = vi.hoisted(() => ({ isLoaded: true, isSignedIn: false }));
 
 vi.mock("@/hooks/useClerkAuth", () => ({
-  useClerkAuth: () => ({ isLoaded: true, isSignedIn: false }),
+  useClerkAuth: () => authState,
+}));
+
+// The signed-in identity controls (avatar/name menu + balance badge)
+// are ClerkAuth.tsx's — stub them so this suite pins the header's own
+// contract (WHEN they render), not their internals.
+vi.mock("@/components/ClerkAuth", () => ({
+  NavAuth: () => <div data-testid="nav-auth" />,
+  UsageBadge: () => <div data-testid="usage-badge" />,
 }));
 
 vi.mock("@/lib/analytics", () => ({
@@ -50,5 +63,50 @@ describe("MarketingHeader nav order (audit round 2)", () => {
       within(mobileNav).getByRole("link", { name: /Docs/ }),
       "Docs must appear in the mobile nav",
     ).toHaveAttribute("href", "/docs");
+  });
+});
+
+// FR-061 (staging acceptance, 2026-12-05): a signed-in user on a public
+// page saw only nav links + the "Open Studio" CTA — no avatar, name or
+// balance — while the in-app header showed all three for the same
+// session. The public header's signed-in branch must render the same
+// identity controls the in-app header uses (NavAuth + UsageBadge).
+describe("MarketingHeader auth state (FR-061)", () => {
+  afterEach(() => {
+    authState.isLoaded = true;
+    authState.isSignedIn = false;
+  });
+
+  it("signed-in: renders the identity control, balance badge and Open Studio — not the signed-out CTAs", () => {
+    authState.isLoaded = true;
+    authState.isSignedIn = true;
+    render(<MarketingHeader />);
+    expect(screen.getByTestId("nav-auth")).toBeTruthy();
+    expect(screen.getByTestId("usage-badge")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Open Studio/ })).toHaveAttribute("href", "/studio");
+    expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Start free/ })).toBeNull();
+  });
+
+  it("signed-out: renders Sign in / Start free and no identity controls", () => {
+    authState.isLoaded = true;
+    authState.isSignedIn = false;
+    render(<MarketingHeader />);
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/sign-in");
+    expect(screen.getByRole("link", { name: /Start free/ })).toHaveAttribute("href", "/sign-up");
+    expect(screen.queryByTestId("nav-auth")).toBeNull();
+    expect(screen.queryByTestId("usage-badge")).toBeNull();
+    expect(screen.queryByRole("link", { name: /Open Studio/ })).toBeNull();
+  });
+
+  it("loading: asserts neither state — no identity controls and no signed-out CTAs", () => {
+    authState.isLoaded = false;
+    authState.isSignedIn = false;
+    render(<MarketingHeader />);
+    expect(screen.queryByTestId("nav-auth")).toBeNull();
+    expect(screen.queryByTestId("usage-badge")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Start free/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Open Studio/ })).toBeNull();
   });
 });
