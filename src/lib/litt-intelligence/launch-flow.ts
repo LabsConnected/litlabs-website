@@ -1269,11 +1269,18 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
       // same inspection — a preview URL was just recorded, and the
       // multi-viewport capturer works on any served URL. The required
       // stage set is unchanged (requiredStagesFor still drops
-      // inspect/critique for static workspaces, so an unavailable
-      // capture can never fail a static launch — see the isStaticLane
-      // guard on the failure branch below); when the capture DOES run,
+      // inspect/critique for static workspaces); when the capture runs,
       // its verdict and overflow evidence drive the same bounded
       // repair loop as any other lane.
+      //
+      // Mandatory visual qualification (2026-12-05 follow-up): an
+      // ATTEMPT is not a pass. When the static lane's inspection could
+      // not run at all — capture unavailable or the judge errored, both
+      // of which settle as ran:false with the reason recorded — the
+      // build is reported VISUALLY UNVERIFIED by the gate below and is
+      // not qualified, exactly as an unverified non-static build is
+      // refused above. Only an inspection that actually ran can leave
+      // a static build qualified.
       const isStaticLane = qualitySession.state.isStaticWorkspace === true;
       const maxVisualRepairAttempts = 2;
       let visualRepairAttempts = 0;
@@ -1324,6 +1331,28 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
           status: "failed",
           finalText: `${verificationMessage} The preview is not verified; no completion claim was made.`,
           error: "VISUAL_VERIFICATION_INCOMPLETE",
+          repairAttempts: agentResult.buildFixResult?.repairAttempts ?? 0,
+          runtimeRepairAttempts,
+        });
+      }
+
+      if (isStaticLane && !inspection.ran) {
+        // Mandatory visual qualification: the static inspection was
+        // attempted but never ran (capture unavailable or judge error —
+        // runQualityInspection settles both as ran:false with the
+        // reason recorded, never a fabricated score). A static build
+        // with no visual inspection is VISUALLY UNVERIFIED: it must not
+        // be reported as a qualified, finished build and must not
+        // proceed to the deploy-approval phase as one.
+        const unverifiedReason = inspection.reason ||
+          "Verification unavailable: visual inspection could not run.";
+        return baseResult({
+          status: "failed",
+          finalText:
+            `Visually unverified: ${unverifiedReason} ` +
+            "The site was built and the preview started, but visual inspection did not run, " +
+            "so this build is not qualified as finished and no completion claim was made.",
+          error: "VISUALLY_UNVERIFIED",
           repairAttempts: agentResult.buildFixResult?.repairAttempts ?? 0,
           runtimeRepairAttempts,
         });
