@@ -426,8 +426,19 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // heuristic analysis when neither hosted/BYOK credentials nor a proven
   // local model are available.
   const strictRouting = process.env.OLLAMA_ROUTE_STRICT === "1";
+  const executionTarget = resolveExecutionTarget();
+  const identityOnly = isIdentityQuestion(question);
+  const directAnswerOnly = execMode !== "agent" || isExactAnswerPrompt(question);
+  // The CLI entrypoint's auth gate remains authoritative. After admission,
+  // a fully bound LOCAL plan needs only the existing ExecutionGateway, not
+  // a model/catalog/context window. Strict endpoint and REMOTE modes keep
+  // their current behavior, as do ambiguous and conversational requests.
+  const localDirectOpsPlan =
+    executionTarget === "local" && !strictRouting && !identityOnly && !directAnswerOnly
+      ? planDirectOps(question)
+      : null;
   const providerConfigured = !strictRouting && hasAnyProviderKey();
-  const localLane = providerConfigured ? null : await probeLocalLane();
+  const localLane = localDirectOpsPlan || providerConfigured ? null : await probeLocalLane();
   const resolvedDefault = resolveModelDefault();
   const persistedPrefs = loadModelPrefs(getDefaultPrefsPath());
   // Per-mode model pin: LITT_MODEL_CHAT / LITT_MODEL_CODE / LITT_MODEL_AGENT
@@ -437,17 +448,16 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   const modeModelEnv = modelEnvForMode(execMode);
   const modeModelOverride = process.env[modeModelEnv]?.trim() || null;
   const selectedModel = modeModelOverride || resolvedDefault.selectedModel;
-  const executionTarget = resolveExecutionTarget();
   // A per-mode env pin is an explicit operator choice (same class as
   // resolvedDefault.source === "environment"): the strict router validates
   // it and fails without substitution, so the stored-selection block
   // below only applies when no explicit override is in effect.
-  if (!modeModelOverride) {
+  if (!localDirectOpsPlan && !modeModelOverride) {
     const selectionIssue = modelSelectionResolutionIssue(resolvedDefault, executionTarget);
     if (selectionIssue) return problem(selectionIssue);
   }
 
-  if (!providerConfigured && !localLane?.available) {
+  if (!localDirectOpsPlan && !providerConfigured && !localLane?.available) {
     if (strictRouting) {
       fail(`PC inference unavailable: ${localLane?.reason ?? "No permitted endpoint reachable"}`);
       return 1;
@@ -478,7 +488,19 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       askSession.model = selectedModel;
     }
   }
-  const sess = session ?? createRuntimeSession({ cwd: projectRoot, mode: "act" });
+  // index.ts binds session commands to resolveActiveProject()'s result,
+  // whose non-interactive path falls back to the most recent project.
+  // This command's standalone-workspace policy (above) says the caller's
+  // cwd IS the workspace — a session rooted elsewhere writes files into
+  // an unrelated repo while this function reports the cwd. Rebind a
+  // fresh session when they disagree; a matching session is reused so
+  // cancellation, mission persistence and the event bus stay shared.
+  const sessionCwd =
+    session && typeof session.getCwd === "function" ? session.getCwd() : null;
+  const sess =
+    sessionCwd !== null && path.resolve(sessionCwd) !== path.resolve(projectRoot)
+      ? createRuntimeSession({ cwd: projectRoot, mode: session!.getMode() })
+      : (session ?? createRuntimeSession({ cwd: projectRoot, mode: "act" }));
 
   // The effective mode comes from the session, which carries the --mode
   // flag (index.ts builds it from dispatch). It is never hardcoded here:
@@ -531,7 +553,6 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // call (policy, approval, path safety). Exact-answer prompts need no
   // repository evidence either way (observed: `Reply with exactly...` ->
   // project.check), so they get the zero-tool registry in every lane.
-  const directAnswerOnly = execMode !== "agent" || isExactAnswerPrompt(question);
   const tools = new ToolRegistry(
     directAnswerOnly ? {} : BROWSER_TOOL_ENTRIES,
     { includeDefaults: !directAnswerOnly },
@@ -720,7 +741,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       process.env.MISTRAL_API_KEY
     );
     const localOnly = resolveLocalOnly();
-    const modelRuntime = new ModelRuntime(authState.signedIn && !hasLocalKey);
+    const modelRuntime = localDirectOpsPlan ? null : new ModelRuntime(authState.signedIn && !hasLocalKey);
 
     // Determine whether the local daemon must serve this request.
     // When executionTarget=local (LITT_LOCAL_MODE=1, --local, or default),
@@ -743,19 +764,16 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // /api/tags (already fetched by probeLocalLane) — refresh() would just
     // re-fetch /api/tags and POST /api/show for every unknown model,
     // adding hundreds of ms of pure latency to every local ask.
-    if (policy.kind !== "local-required") {
+    if (modelRuntime && policy.kind !== "local-required") {
       await modelRuntime.refresh();
     }
     abort.signal.throwIfAborted();
 
-    let routed;
-    let routingMode: ResolvedModelDefault["routingMode"];
-    // Context-routing evidence for @@STATS@@: the effective window of the
-    // model that actually serves, and any proven-necessary reroute away
-    // from a model whose num_ctx cannot hold this request.
+    let routed: ReturnType<ModelRuntime["route"]> | undefined;
+    let routingMode: ResolvedModelDefault["routingMode"] | undefined;
     let servedContextWindow: number | null = null;
     let contextReroute: string | null = null;
-    if (policy.kind === "local-required") {
+    if (modelRuntime && policy.kind === "local-required") {
       // LOCAL mode: route through the local daemon.
       const lane = await probeLocalLane();
       // Per-model /api/show facts (effective num_ctx + capabilities),
@@ -815,7 +833,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       }
       routed = modelRuntime.routeLocal(lane, effectiveRequested, modelInfo);
       routingMode = "fixed";
-    } else {
+    } else if (modelRuntime) {
       // REMOTE/BYOK mode: route through the cloud catalog.
       const selectedId = selectedModel && (
         modelRuntime.registry.getById(selectedModel)?.canonicalId ??
@@ -827,17 +845,21 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       routed = modelRuntime.route(routingMode, selectedId, question);
     }
     abort.signal.throwIfAborted();
-    const model = resolveProviderAdapter(routed, {
+    const model = routed === undefined ? undefined : resolveProviderAdapter(routed, {
       tools: tools.list(),
       routingMode: routingMode === "fixed" ? "fixed" : "auto",
       idleStallMs: resolveIdleStallMs(),
     });
-    inFlightModel = model as { cancel?: () => void };
+    inFlightModel = model ? model as { cancel?: () => void } : null;
 
-    output.event("run.started", { provider: model.providerId, model: model.configuredModel });
+    output.event("run.started", { provider: model?.providerId ?? "local", model: model?.configuredModel ?? null });
     if (!output.structured) {
-      console.log(`${c.dim}Default: ${modelDefaultDisplayLabel(resolvedDefault)}${c.reset}`);
-      console.log(`${c.dim}Provider: ${providerLabel(model.providerId)} | Model: ${model.configuredModel}${c.reset}`);
+      if (model) {
+        console.log(`${c.dim}Default: ${modelDefaultDisplayLabel(resolvedDefault)}${c.reset}`);
+        console.log(`${c.dim}Provider: ${providerLabel(model.providerId)} | Model: ${model.configuredModel}${c.reset}`);
+      } else {
+        console.log(`${c.dim}Local deterministic execution — no model call${c.reset}`);
+      }
       console.log(`${c.cyan}▶${c.reset} Asking: ${c.bold}${question}${c.reset}\n`);
     }
 
@@ -863,13 +885,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       ? null
       : captureFilesystemMissionBaseline(projectRoot);
 
-    // Identity questions bypass the model entirely: the runtime already
-    // knows the truthful answer (LiTT + the resolved serving
-    // provider/model), and small local builds cannot be trusted to
-    // self-report it. rounds=0/toolCalls=[] keep the receipt honest.
-    const identityOnly = isIdentityQuestion(question);
     const loopOptions: AgentLoopOptions = {
-      model,
+      get model() {
+        if (!model) throw new Error("Model adapter unavailable for a model-backed request");
+        return model;
+      },
       tools,
       shell,
       gateway,
@@ -1269,7 +1289,8 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       };
     };
 
-    const directOpsPlan = !identityOnly && !directAnswerOnly ? planDirectOps(question) : null;
+    const directOpsPlan = localDirectOpsPlan ??
+      (!identityOnly && !directAnswerOnly ? planDirectOps(question) : null);
     // Pronoun follow-ups ("then run it") no longer suppress decomposition:
     // the sequential runner resolves them to the file the earlier steps
     // wrote instead of letting the model execute a literal "it".
@@ -1280,8 +1301,8 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       ? {
           content:
             `I'm LiTT, a coding assistant built by LiTTree Lab Studios. ` +
-            `This request is served by ${providerLabel(model.providerId)} ` +
-            `running the ${model.activeModel ?? model.configuredModel ?? "configured"} model.`,
+            `This request is served by ${model ? providerLabel(model.providerId) : "LiTT"} ` +
+            `running the ${model?.activeModel ?? model?.configuredModel ?? "configured"} model.`,
           toolCalls: [],
           rounds: 0,
           durationMs: Date.now() - askStartedAt,
@@ -1330,8 +1351,8 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           ttftMs: firstDeltaAt ? firstDeltaAt - askStartedAt : null,
           totalTokens: result.usage && result.usage.total_tokens > 0 ? result.usage.total_tokens : null,
           execMode,
-          provider: model.providerId,
-          model: model.activeModel ?? model.configuredModel ?? selectedModel,
+          provider: model?.providerId ?? "local",
+          model: model ? model.activeModel ?? model.configuredModel ?? selectedModel : null,
           contextWindow: servedContextWindow,
           contextReroute,
           session: askSession?.id ?? null,
@@ -1355,8 +1376,8 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         usage: result.usage?.available === true || (result.usage?.total_tokens ?? 0) > 0
           ? result.usage
           : { total_tokens: null, available: false },
-        provider: model.providerId,
-        model: model.activeModel || model.configuredModel,
+        provider: model?.providerId ?? "local",
+        model: model?.activeModel || model?.configuredModel || null,
         toolCalls: result.toolCalls.map(({ toolId, toolCallId, result: tool, durationMs }) => ({
           toolId, toolCallId, durationMs, status: tool.status, success: tool.success, message: tool.message,
           exitCode: typeof tool.data?.exitCode === "number" ? tool.data.exitCode : undefined,
@@ -1377,7 +1398,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
               ? `${c.yellow}■${c.reset} Agent stopped (max rounds)`
               : `${c.red}■${c.reset} Agent stopped (error)`;
     console.log(`\n\n${completionLabel} (${result.rounds} rounds, ${result.toolCalls.length} tool calls, ${result.durationMs}ms)`);
-    if (model.activeModel) {
+    if (model?.activeModel) {
       console.log(`${c.dim}Served by: ${providerLabel(model.providerId)} | Model: ${model.activeModel}${c.reset}`);
     }
     console.log(
