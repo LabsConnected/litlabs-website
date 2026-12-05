@@ -28,6 +28,7 @@ import {
 import { OwnerTestModeIndicator } from "@/components/OwnerTestModeIndicator";
 import { useTheme, resolveEffectiveMode } from "@/context/ThemeContext";
 import { useWallet } from "@/context/WalletContext";
+import { getWalletDisplay } from "@/lib/wallet-display";
 import { useClerkAuth, useAppUser } from "@/hooks/useClerkAuth";
 import { useLittHealth } from "@/hooks/useLittHealth";
 import { planDisplayLabel } from "@/lib/plan-label";
@@ -388,7 +389,7 @@ function TopBar() {
   const searchParams = useSearchParams();
   const { resolvedColors, theme } = useTheme();
   const { isSignedIn } = useClerkAuth();
-  const { balance, displayBalance, isLoading: walletLoading, isError: walletError } = useWallet();
+  const walletDisplay = getWalletDisplay(useWallet());
   const littHealth = useLittHealth();
   const systemPrefersDark = useSystemPrefersDark();
 
@@ -489,16 +490,16 @@ function TopBar() {
             style={{ color: T.textMuted }}
             title="Your LiTTBits balance"
           >
-            {walletLoading ? (
+            {walletDisplay.kind === "loading" ? (
               <span
                 className="inline-block h-3 w-14 animate-pulse rounded align-middle"
                 style={{ background: isStudio ? "rgba(14,60,26,0.08)" : "rgba(255,255,255,0.08)" }}
                 aria-hidden="true"
               />
-            ) : walletError ? (
+            ) : walletDisplay.kind === "error" ? (
               <>-- <span style={{ color: T.accentColor }}>LiTTBits</span></>
             ) : (
-              <>{displayBalance ?? balance.toLocaleString()} <span style={{ color: T.accentColor }}>LiTTBits</span></>
+              <>{walletDisplay.text} <span style={{ color: T.accentColor }}>LiTTBits</span></>
             )}
           </span>
         )}
