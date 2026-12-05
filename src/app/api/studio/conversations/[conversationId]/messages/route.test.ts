@@ -2333,10 +2333,10 @@ describe("POST /api/studio/conversations/[conversationId]/messages — run proje
     expect(runLaunchFlow).not.toHaveBeenCalled();
   });
 
-  it("Larry's case, confirmed: with projectContextDecision 'rebind', the resolved current project drives the transport and the run", async () => {
-    vi.mocked(resolveCurrentProject).mockResolvedValue({ projectId: "proj-active" } as any);
+  it("confirmed recent suggestion stays bound to its exact target when a different project becomes most recent", async () => {
+    vi.mocked(resolveCurrentProject).mockResolvedValue({ projectId: "proj-later" } as any);
 
-    const req = makeRequest({ projectContextDecision: "rebind" });
+    const req = makeRequest({ projectContextDecision: "rebind", confirmedProjectId: "proj-active" });
     const res = await POST(req, routeParams);
     expect(res.status).toBe(200);
     await readSSE(res);
@@ -2347,6 +2347,8 @@ describe("POST /api/studio/conversations/[conversationId]/messages — run proje
     const launchOptions = vi.mocked(runLaunchFlow).mock.calls[0][0] as any;
     expect(launchOptions.projectId).toBe("proj-active");
     expect(launchOptions.transport.projectId).toBe("proj-active");
+    expect(resolveCurrentProject).not.toHaveBeenCalled();
+    expect(createWorkspaceTransport).not.toHaveBeenCalledWith("proj-later", "user_123");
     // The binding is persisted — now with the user's explicit consent.
     expect(bindUpdates).toContainEqual({ project_id: "proj-active" });
   });
@@ -2374,7 +2376,7 @@ describe("POST /api/studio/conversations/[conversationId]/messages — run proje
     // Decoy: most-recent resolution would pick a different project.
     vi.mocked(resolveCurrentProject).mockResolvedValue({ projectId: "proj-active" } as any);
 
-    const req = makeRequest({ projectId: "proj-viewed", projectContextDecision: "rebind" });
+    const req = makeRequest({ projectId: "proj-viewed", projectContextDecision: "rebind", confirmedProjectId: "proj-viewed" });
     const res = await POST(req, routeParams);
     expect(res.status).toBe(200);
     await readSSE(res);
@@ -2520,9 +2522,25 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project-c
     expect(runLaunchFlow).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a rebind with no confirmation", { projectId: "proj-new", projectContextDecision: "rebind" }],
+    ["a rebind after the viewed target changes", { projectId: "proj-new", projectContextDecision: "rebind", confirmedProjectId: "proj-different" }],
+    ["switch after the stored target changes", { projectId: "proj-new", projectContextDecision: "switch", confirmedProjectId: "proj-different" }],
+  ])("rejects %s before revision mutation, workspace selection or execution", async (_label, body) => {
+    const response = await POST(makeRequest(body), routeParams);
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({ code: "PROJECT_CONFIRMATION_MISMATCH" });
+    const admin = vi.mocked(getSupabaseAdmin).mock.results[0]?.value;
+    expect(admin?.rpc).not.toHaveBeenCalledWith("try_increment_conversation_revision", expect.anything());
+    expect(insertMessage).not.toHaveBeenCalled();
+    expect(resolveCurrentProject).not.toHaveBeenCalled();
+    expect(createWorkspaceTransport).not.toHaveBeenCalled();
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+  });
+
   it("confirmed 'switch': runs in the chat's own project and persists no rebind", async () => {
     const res = await POST(
-      makeRequest({ projectId: "proj-new", projectContextDecision: "switch" }),
+      makeRequest({ projectId: "proj-new", projectContextDecision: "switch", confirmedProjectId: "proj-old" }),
       routeParams,
     );
     expect(res.status).toBe(200);
@@ -2535,7 +2553,7 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project-c
 
   it("confirmed 'rebind': runs in the viewed project and persists the new binding", async () => {
     const res = await POST(
-      makeRequest({ projectId: "proj-new", projectContextDecision: "rebind" }),
+      makeRequest({ projectId: "proj-new", projectContextDecision: "rebind", confirmedProjectId: "proj-new" }),
       routeParams,
     );
     expect(res.status).toBe(200);
@@ -2574,6 +2592,7 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project-c
         expectedRevision: 2,
         projectId: "proj-new",
         projectContextDecision: "switch",
+        confirmedProjectId: "proj-old",
       }),
       routeParams,
     );
@@ -2597,7 +2616,7 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project-c
     expect(createWorkspaceTransport).not.toHaveBeenCalled();
 
     const confirmed = await POST(
-      makeRequest({ projectId: "proj-viewed", projectContextDecision: "rebind" }),
+      makeRequest({ projectId: "proj-viewed", projectContextDecision: "rebind", confirmedProjectId: "proj-viewed" }),
       routeParams,
     );
     expect(confirmed.status).toBe(200);
@@ -3755,7 +3774,7 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project-f
   it("does not retarget an explicit unavailable viewed project when the saved binding is stale", async () => {
     vi.mocked(buildStudioContext).mockResolvedValue(null);
     vi.mocked(resolveCurrentProject).mockResolvedValue({ projectId: "do-not-select" } as any);
-    const res = await POST(makeRequest({ projectId: "missing-project", projectContextDecision: "rebind" }), {
+    const res = await POST(makeRequest({ projectId: "missing-project", projectContextDecision: "rebind", confirmedProjectId: "missing-project" }), {
       params: Promise.resolve({ conversationId: "conv-123" }),
     });
     expect(res.status).toBe(409);

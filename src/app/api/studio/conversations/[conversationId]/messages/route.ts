@@ -231,7 +231,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // a chat viewed inside a different project must never silently mutate
   // the conversation's project. Older clients omit this; they keep the
   // previous behavior.
-  const clientProjectId =
+  const explicitViewedProjectId =
     typeof body.projectId === "string" && body.projectId.trim()
       ? body.projectId.trim()
       : undefined;
@@ -245,6 +245,12 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     body.projectContextDecision === "switch" || body.projectContextDecision === "rebind"
       ? (body.projectContextDecision as "switch" | "rebind")
       : undefined;
+  const confirmedProjectId = typeof body.confirmedProjectId === "string" &&
+    body.confirmedProjectId.trim().length <= 128 ? body.confirmedProjectId.trim() || undefined : undefined;
+  // An implicit rebind uses the exact project named in the confirmation,
+  // never a fresh lookup of whichever project became most recent.
+  const clientProjectId = projectContextDecision === "rebind"
+    ? confirmedProjectId : explicitViewedProjectId;
   const executionMode = typeof body.executionMode === "string" && ["plan", "act", "auto"].includes(body.executionMode)
     ? (body.executionMode as "plan" | "act" | "auto")
     : undefined;
@@ -285,6 +291,17 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   const conversation = await getConversation(convId, userId);
   if (!conversation) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+
+  if (projectContextDecision && (!confirmedProjectId ||
+    (projectContextDecision === "rebind" && explicitViewedProjectId &&
+      confirmedProjectId !== explicitViewedProjectId) ||
+    (projectContextDecision === "switch" && confirmedProjectId !== conversation.projectId))) {
+    return NextResponse.json({
+      error: "Project confirmation no longer matches",
+      code: "PROJECT_CONFIRMATION_MISMATCH",
+      detail: "No work was started. Confirm the exact project again before continuing.",
+    }, { status: 409 });
   }
 
   // 2. Atomic revision check-and-increment via RPC (prevents concurrent writes)
@@ -442,6 +459,13 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     ? await buildStudioContext(userId, conversation.id, boundProjectId, agentSlug)
     : null;
   let effectiveProjectId: string | null = ctx ? boundProjectId : null;
+  if (projectContextDecision === "switch" && !ctx) {
+    return NextResponse.json({
+      error: "Project not available",
+      code: "PROJECT_NOT_AVAILABLE",
+      detail: "The conversation's confirmed project is no longer available. No work was started.",
+    }, { status: 409 });
+  }
 
   // The viewed project resolves independently so a stop-and-ask refusal
   // can name BOTH projects, and a confirmed "rebind" has a verified
@@ -533,25 +557,19 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     if (activeProject && activeProject.projectId !== boundProjectId) {
       const activeCtx = await buildStudioContext(userId, conversation.id, activeProject.projectId, agentSlug);
       if (activeCtx) {
-        if (projectContextDecision === "rebind") {
-          // Confirmed: bind the chat to the current project and run.
-          ctx = activeCtx;
-          effectiveProjectId = activeProject.projectId;
-        } else {
-          return NextResponse.json(
-            {
-              error: "Project confirmation needed",
-              code: "PROJECT_CONTEXT_CONFIRM",
-              detail:
-                `This chat isn't tied to "${activeCtx.projectName}" yet, so nothing ran. ` +
-                `Tie it to "${activeCtx.projectName}" — your most recent project — and continue?`,
-              conversationProject: projectRef(boundProjectId, null),
-              viewedProject: projectRef(clientProjectId ?? null, viewedCtx?.projectName ?? null),
-              targetProject: projectRef(activeProject.projectId, activeCtx.projectName),
-            },
-            { status: 409 },
-          );
-        }
+        return NextResponse.json(
+          {
+            error: "Project confirmation needed",
+            code: "PROJECT_CONTEXT_CONFIRM",
+            detail:
+              `This chat isn't tied to "${activeCtx.projectName}" yet, so nothing ran. ` +
+              `Tie it to "${activeCtx.projectName}" — your most recent project — and continue?`,
+            conversationProject: projectRef(boundProjectId, null),
+            viewedProject: projectRef(clientProjectId ?? null, viewedCtx?.projectName ?? null),
+            targetProject: projectRef(activeProject.projectId, activeCtx.projectName),
+          },
+          { status: 409 },
+        );
       }
     }
   }
