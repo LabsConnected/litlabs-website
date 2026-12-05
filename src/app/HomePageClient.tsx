@@ -191,7 +191,7 @@ function HeroSection() {
             </Link>
             <a
               href="#business-services"
-              onClick={() => track("done_for_you_cta_click", { source: "homepage_hero" })}
+              onClick={() => track("hero_cta_click", { source: "homepage_hero_business_services" })}
               className="hm-btn-ghost flex items-center gap-2 rounded-full border border-white/20 px-6 py-3.5 font-bold"
             >
               Get a Website Built for You <ArrowRight size={18} />
@@ -345,7 +345,7 @@ function BusinessServicesSection() {
               href={p.href}
               target="_blank"
               rel="noreferrer"
-              onClick={() => track("done_for_you_cta_click", { source: `homepage_services_${p.name}` })}
+              onClick={() => track("hero_cta_click", { source: `homepage_services_${p.name}` })}
               className="hm-btn-ghost mt-6 inline-flex items-center justify-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
             >
               {p.cta} <ArrowUpRight size={16} />
