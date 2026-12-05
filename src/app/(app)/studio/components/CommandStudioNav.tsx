@@ -18,6 +18,7 @@ import {
   Plug,
 } from "lucide-react";
 import { useWallet } from "@/context/WalletContext";
+import { getWalletDisplay } from "@/lib/wallet-display";
 import type {
   StudioDestination,
   MoreMode,
@@ -60,7 +61,10 @@ export default function CommandStudioNav({
   onSelectMoreMode?: (mode: MoreMode) => void;
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
-  const { balance } = useWallet();
+  // FR-054: render through the one shared wallet formatter — the raw
+  // numeric balance alone flashed "0" before /api/wallet resolved and
+  // never showed the billing-exempt "DEV ∞" the other surfaces show.
+  const walletDisplay = getWalletDisplay(useWallet());
 
   return (
     <>
@@ -141,7 +145,13 @@ export default function CommandStudioNav({
           href="/wallet"
           className="group relative flex h-9 w-9 items-center justify-center rounded-xl transition-all hover:bg-black/5 lg:h-8 lg:w-8"
           style={{ color: "var(--text-muted)" }}
-          title={`LiTTBits: ${balance.toLocaleString()}`}
+          title={
+            walletDisplay.kind === "value"
+              ? `LiTTBits: ${walletDisplay.text}`
+              : walletDisplay.kind === "error"
+                ? "LiTTBits: unavailable"
+                : "LiTTBits"
+          }
           aria-label="View wallet"
         >
           <div className="flex flex-col items-center pointer-events-none">
@@ -149,7 +159,11 @@ export default function CommandStudioNav({
               className="text-[11px] font-black leading-none"
               style={{ color: "var(--litt-primary)" }}
             >
-              {balance >= 1000 ? `${(balance / 1000).toFixed(1)}k` : balance}
+              {walletDisplay.kind === "value"
+                ? walletDisplay.compact
+                : walletDisplay.kind === "error"
+                  ? "--"
+                  : "…"}
             </span>
             <span
               className="text-[7px] font-bold leading-none mt-0.5 uppercase tracking-wider"
@@ -166,7 +180,11 @@ export default function CommandStudioNav({
               color: "var(--text-primary)",
             }}
           >
-            {balance.toLocaleString()} LiTTBits
+            {walletDisplay.kind === "value"
+              ? `${walletDisplay.text} LiTTBits`
+              : walletDisplay.kind === "error"
+                ? "Credit balance unavailable"
+                : "Loading…"}
           </span>
         </Link>
       </nav>
