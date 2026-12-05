@@ -238,6 +238,19 @@ describe("validateNoFabricatedContent", () => {
     expect(filler.ok).toBe(false);
   });
 
+  it("does not flag example emails inside placeholder attributes (form hints, not contact details)", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<form><input type="email" name="email" placeholder="you@example.com"></form>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
   it("does not flag a real address, phone, and email", () => {
     const result = validateNoFabricatedContent({
       files: [
