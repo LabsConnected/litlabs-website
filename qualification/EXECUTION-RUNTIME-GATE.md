@@ -65,3 +65,18 @@ applicable frozen component in `releaseRequirementBuilds`; absent mapping,
 missing or stale PASS, or wrong SHA is a blocker. Treat this output as a
 qualification result, never as authorization to merge or deploy. Production’s
 existing monitoring workflow intentionally remains unchanged.
+
+## Website quality, within the same ten journeys
+
+Use Grand Haven Roofing and Sterling as reference points for finish and
+usability, not as templates or sources of reusable assets. Do not mutate them.
+Judge the generated output against the requested project type. For the
+representative website, request licensed, relevant images, meaningful links,
+a form, and responsive layouts. Retain redacted license/provenance,
+network/render proof that images loaded, form response and local/staging
+sink proof (no outbound messages), mobile and desktop viewport evidence,
+and file readback after reopening. Non-site journeys do not inherit website
+requirements. Run the ordinary static build, edit, preview and approved
+staging publish with E2B disabled. Separately verify unrelated Studio paths
+under a terminal transport outage. Interactive shell availability is its own
+capability and must not induce host access or an E2B purchase.

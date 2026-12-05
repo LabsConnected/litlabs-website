@@ -76,8 +76,8 @@
           "studio",
           "cli"
         ],
-        "requiredObservations": ["tool_schema_observed", "budget_and_finish_observed", "bounded_write_observed", "persisted_files_verified", "preview_initialized"],
-        "passCriteria": "Use each enabled generation route and a valid file larger than a safe single-call output allowance. Record effective budget and finish reason; show bounded writes or patches, exact artifacts after reopen and automatically initialized preview."
+        "requiredObservations": ["tool_schema_observed", "budget_and_finish_observed", "bounded_write_observed", "persisted_files_verified", "preview_initialized", "requested_project_type_fit_verified", "licensed_relevant_imagery_loaded", "navigation_verified", "form_roundtrip_verified", "responsive_layout_verified", "ordinary_build_without_e2b_verified"],
+        "passCriteria": "Use each enabled generation route and a valid file larger than a safe single-call output allowance. Record effective budget and finish reason; show bounded writes or patches, exact artifacts after reopen and automatically initialized preview. Use a representative website brief that requests images, navigation and a form; record safe form completion, imagery provenance and loaded assets at desktop and mobile widths. Grand Haven Roofing and Sterling are quality references only. Verify ordinary static build and preview without E2B."
       },
       {
         "id": "EXEC-REL-004",
@@ -92,8 +92,8 @@
           "studio",
           "cli"
         ],
-        "requiredObservations": ["exact_edit_verified", "untouched_files_verified", "reopen_persistence_verified", "preview_refreshed"],
-        "passCriteria": "Change one exact fixture string; confirm file hashes for changed and untouched files, reload/reopen, and see updated preview without manual init on supported surfaces."
+        "requiredObservations": ["exact_edit_verified", "untouched_files_verified", "reopen_persistence_verified", "preview_refreshed", "ordinary_edit_preview_without_e2b_verified", "unrelated_studio_paths_survive_terminal_outage"],
+        "passCriteria": "Change one exact fixture string; confirm file hashes for changed and untouched files, reload/reopen, and see updated preview without manual init on supported surfaces. Include E2B disabled and terminal transport unavailable conditions. Verify unrelated Studio operations do not block; shell-only work should honestly report unavailable."
       },
       {
         "id": "EXEC-REL-005",
@@ -175,8 +175,8 @@
         "surfaces": [
           "staging-only"
         ],
-        "requiredObservations": ["target_and_owner_approval_verified", "served_artifact_verified", "production_unchanged"],
-        "passCriteria": "Require exact scoped owner approval and independently validate target before action. Capture deployment ID and staging URL, reopen and match expected build/content; verify no production change."
+        "requiredObservations": ["target_and_owner_approval_verified", "served_artifact_verified", "production_unchanged", "ordinary_static_publish_without_e2b_verified", "served_preview_media_and_navigation_verified"],
+        "passCriteria": "Require exact scoped owner approval and independently validate target before action. Capture deployment ID and staging URL, reopen and match expected build/content; verify no production change. Use a staging-only static fixture with E2B disabled and verify the served rendered content, links, and requested images independently."
       }
     ],
     "evidenceFields": [
