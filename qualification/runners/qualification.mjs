@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { verifyReleaseReadiness, verifyRuntimeEvidence } from "../lib/runtime-evidence.mjs";
-
 import { loadRegistry } from "../lib/registry.mjs";
 
 const [verb, gate, freeze, collectorKey, manifest, signature, artifacts, ...extra] = process.argv.slice(2);
@@ -12,10 +11,12 @@ try {
     readFile(new URL("../fixtures/acceptance-scenarios.json", import.meta.url)),
     readFile(freeze), readFile(collectorKey), readFile(manifest), readFile(signature),
   ]);
-  console.log(JSON.stringify(await verifyRuntimeEvidence({
-    profileBytes,
-    freezeBytes, trustedCollectorPublicKey, manifestBytes, signatureBytes, artifactsDirectory: artifacts,
-  })));
+  const options = { profileBytes, freezeBytes, trustedCollectorPublicKey, manifestBytes, signatureBytes, artifactsDirectory: artifacts };
+  const result = gate === "RELEASE-001"
+    ? await verifyReleaseReadiness(options, await loadRegistry(new URL("../requirements.json", import.meta.url)))
+    : await verifyRuntimeEvidence(options);
+  console.log(JSON.stringify(result));
+  if (result.status !== "PASS") process.exitCode = 1;
 } catch (error) {
   console.error(JSON.stringify({ gate: gate === "RELEASE-001" ? gate : "EXEC-GATE-001", status: "BLOCKED", reason: error.message }));
   process.exitCode = 1;

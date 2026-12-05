@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -26,7 +28,7 @@ const surfaces = {
 };
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 
-async function collect(t) {
+async function collect(t, verifiedAt = now) {
   const artifactsDirectory = await mkdtemp(path.join(os.tmpdir(), "litt-evidence-test-"));
   t.after(() => rm(artifactsDirectory, { recursive: true, force: true }));
   const routesByJourney = {};
@@ -43,7 +45,7 @@ async function collect(t) {
         records.push({
           journey: row.id, surface, route, source: sourceBySurface[surface], verdict: "PASS",
           evidenceType: "runtime", runId: `sample-${records.length}`, fixtureId: "scratch",
-          observedAt: "2026-12-05T17:30:00Z", expected: "test expectation", observed: "test observation",
+          observedAt: new Date(verifiedAt - 1_000).toISOString(), expected: "test expectation", observed: "test observation",
           artifacts: [{ path: name, sha256: digest(data) }], observedBuilds: candidate,
           assertions: Object.fromEntries(row.requiredObservations.map((key) => [key, true])),
           ...(surface === "staging-publish" ? { stagingPublishApprovalId: "test-approval", stagingTarget: "test/staging/scratch" } : {}),
@@ -52,7 +54,7 @@ async function collect(t) {
     }
   }
   const freezeBytes = Buffer.from(JSON.stringify({
-    schemaVersion: 1, frozenAt: "2026-12-05T17:00:00Z", expiresAt: "2026-12-05T19:00:00Z", candidate,
+    schemaVersion: 1, frozenAt: new Date(verifiedAt - 3_600_000).toISOString(), expiresAt: new Date(verifiedAt + 3_600_000).toISOString(), candidate,
     collectorKeySha256: digest(publicKey.export({ type: "spki", format: "der" })), routesByJourney, profileSha256: digest(profileBytes),
     stagingTarget: "test/staging/scratch", stagingPublishApprovalId: "test-approval",
   }));
@@ -60,7 +62,7 @@ async function collect(t) {
     const manifestBytes = Buffer.from(JSON.stringify({ schemaVersion: 1, freezeSha256: digest(freezeBytes), candidate, records, ...changes }));
     return {
       profileBytes, freezeBytes, manifestBytes, signatureBytes: sign(null, manifestBytes, privateKey),
-      trustedCollectorPublicKey: publicKey.export({ type: "spki", format: "pem" }), artifactsDirectory, now,
+      trustedCollectorPublicKey: publicKey.export({ type: "spki", format: "pem" }), artifactsDirectory, now: verifiedAt,
     };
   };
   return { input, records, artifactsDirectory };
@@ -114,4 +116,31 @@ test("RELEASE-001 directly consumes runtime evidence and cannot turn green with 
   assert.equal(result.runtime.status, "PASS");
   assert.ok(result.outstanding.includes("RELEASE-004"));
   await assert.rejects(verifyReleaseReadiness(input({ records: [] }), registry), /incomplete/);
+});
+
+test("CLI RELEASE-001 cannot exit green when runtime evidence passes but the mandatory ledger is blocked", async (t) => {
+  const { input, artifactsDirectory } = await collect(t, Date.now());
+  const good = input();
+  const entries = [
+    ["freeze.json", good.freezeBytes], ["collector.pem", good.trustedCollectorPublicKey],
+    ["runtime.json", good.manifestBytes], ["runtime.sig", good.signatureBytes],
+  ];
+  const args = [];
+  for (const [name, bytes] of entries) {
+    const filename = path.join(artifactsDirectory, name);
+    await writeFile(filename, bytes);
+    args.push(filename);
+  }
+  const runner = fileURLToPath(new URL("../runners/qualification.mjs", import.meta.url));
+  const run = (gate) => spawnSync(process.execPath, [runner, "verify", gate, ...args, artifactsDirectory], { encoding: "utf8" });
+  const execution = run("EXEC-GATE-001");
+  assert.equal(execution.status, 0, execution.stderr);
+  assert.equal(JSON.parse(execution.stdout).status, "PASS");
+  const release = run("RELEASE-001");
+  assert.equal(release.status, 1, release.stderr);
+  const result = JSON.parse(release.stdout);
+  assert.equal(result.gate, "RELEASE-001");
+  assert.equal(result.status, "BLOCKED");
+  assert.equal(result.runtime.status, "PASS");
+  assert.ok(result.outstanding.includes("RELEASE-004"));
 });
