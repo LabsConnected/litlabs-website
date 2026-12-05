@@ -105,6 +105,25 @@ describe("StudioPreviewPanel", () => {
     expect(screen.getByTitle("Project B preview").getAttribute("src")).toContain(bUrl);
   });
 
+  it("does not clear the next project when a delayed Stop finishes", async () => {
+    const stop = deferred<Response>();
+    const stopRequest = vi.fn(() => stop.promise);
+    mockFetch((input, init) => {
+      const url = String(input);
+      if (init?.method === "DELETE") return stopRequest();
+      return jsonResponse({ runtimeStatus: "ready", previewUrl: url.includes("project-a") ? "/fixture/a" : "/fixture/b" });
+    });
+    const view = (id: string, name: string) => <StudioPreviewPanel projectId={id} projectName={name} repositoryName={null} branch="main" workspaceStatus="ready" />;
+    const { rerender } = render(view("project-a", "Project A"));
+    await waitFor(() => expect(screen.getByTitle("Project A preview")).toBeTruthy());
+    fireEvent.click(screen.getByTitle("Stop preview runtime"));
+    await waitFor(() => expect(stopRequest).toHaveBeenCalledOnce());
+    rerender(view("project-b", "Project B"));
+    await waitFor(() => expect(screen.getByTitle("Project B preview").getAttribute("src")).toContain("/fixture/b"));
+    await act(async () => { stop.resolve(jsonResponse({ runtimeStatus: "not_started" })); });
+    expect(screen.getByTitle("Project B preview").getAttribute("src")).toContain("/fixture/b");
+  });
+
   it("auto-starts preview when status is not_started (no manual button click required)", async () => {
     let postCalled = false;
     mockFetch((_input, init) => {

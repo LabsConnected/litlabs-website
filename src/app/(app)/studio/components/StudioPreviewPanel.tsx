@@ -1277,6 +1277,8 @@ export default function StudioPreviewPanel({
 
   const stopPreview = async () => {
     if (!projectId) return;
+    const token = startTokenRef.current;
+    const isCurrent = () => startTokenRef.current === token && activeProjectRef.current === projectId;
     setState("loading");
     setError(null);
     try {
@@ -1286,6 +1288,7 @@ export default function StudioPreviewPanel({
         headers: await authHeaders(),
         signal: AbortSignal.timeout(15000),
       });
+      if (!isCurrent()) return;
       if (!response.ok) {
         const payload = await response.json().catch(() => null) as PreviewPayload | null;
         throw new Error(typeof payload?.runtimeError === "string" ? payload.runtimeError : `Preview stop failed (${response.status})`);
@@ -1295,6 +1298,7 @@ export default function StudioPreviewPanel({
       setError(null);
       setLogs([]);
     } catch (stopError) {
+      if (!isCurrent()) return;
       setState("failed");
       setError(stopError instanceof Error ? stopError.message : "Preview stop failed");
     }
