@@ -439,6 +439,88 @@ describe("callLLMWithTools — Gemini tool-choice mapping", () => {
   });
 });
 
+describe("V2 structured execution output limits", () => {
+  const oneCall = { id: "finish-call", type: "function",
+    function: { name: "write_file", arguments: '{"path":"index.html","content":"saved"}' } };
+
+  it("rejects a native call even if its JSON parsed when the provider hit its output limit", async () => {
+    vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
+    const clipped = {
+      ...makeSuccessResponse("clipped", ""),
+      json: async () => ({ choices: [{ finish_reason: "length",
+        message: { content: "", tool_calls: [oneCall] } }] }),
+    };
+    mockFetch.mockResolvedValueOnce(clipped)
+      .mockResolvedValueOnce(makeSuccessResponse("fallback", "", [{ ...oneCall, id: "good-call" }]));
+    const observed: Array<{ class: string }> = [];
+    const transcript = [
+      { role: "user" as const, content: "task for alpha" },
+      buildAssistantToolCallMessage([{ toolCallId: "prior-read", toolId: "read_file", inputs: { path: "index.html" } }], ""),
+      { role: "tool" as const, tool_call_id: "prior-read", content: "existing alpha file" },
+    ];
+    const result = await callLLMWithTools("binding alpha", transcript, [WRITE_TOOL],
+      { onRouteAttempts: (attempts) => observed.push(...attempts) });
+    expect(result.toolCalls.map((call) => call.toolCallId)).toEqual(["good-call"]);
+    expect(observed.map((attempt) => attempt.class)).toEqual(["tool_call_parse_failed"]);
+    const hits = callsTo("openrouter");
+    expect(hits).toHaveLength(2);
+    const firstBody = JSON.parse((hits[0][1] as { body: string }).body);
+    expect(lastBodyFor("openrouter").messages).toEqual(firstBody.messages);
+    expect(JSON.stringify(firstBody.messages)).toContain("existing alpha file");
+  });
+
+  it("fails over when a capped native write has JSON but no file contents", async () => {
+    vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
+    const filesWrite = { ...WRITE_TOOL, id: "files.write" };
+    mockFetch.mockResolvedValueOnce({
+      ...makeSuccessResponse("clipped", ""),
+      json: async () => ({ usage: { completion_tokens: 8192 }, choices: [
+        { finish_reason: "tool_calls", message: { content: "", tool_calls: [
+          { ...oneCall, function: { name: "files_write", arguments: '{"path":"index.html"}' } },
+        ] } },
+      ] }),
+    }).mockResolvedValueOnce(makeSuccessResponse("fallback", "", [
+      { ...oneCall, id: "good-call", function: { ...oneCall.function, name: "files_write" } },
+    ]));
+    const result = await callLLMWithTools("sys", [{ role: "user", content: "build" }],
+      [filesWrite], { maxTokens: 4096, fileGenerationBudget: true });
+    expect(result.toolCalls).toMatchObject([{ toolCallId: "good-call", inputs: { content: "saved" } }]);
+    const bodies = callsTo("openrouter").map((hit) => JSON.parse((hit[1] as { body: string }).body));
+    expect(bodies.map((body) => body.max_tokens)).toEqual([8192, 4096]);
+  });
+
+  it("rejects an entire native batch when one call has malformed JSON", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-groq-key");
+    mockFetch.mockResolvedValue(makeSuccessResponse("invalid", "", [
+      oneCall, { ...oneCall, id: "broken-call", function: { name: "write_file", arguments: '{"path":' } },
+    ]));
+    const error = await callLLMWithTools("sys", [{ role: "user", content: "build" }], [WRITE_TOOL])
+      .catch((err) => err);
+    expect(error).toBeInstanceOf(AllRoutesFailedError);
+    expect(error.failures.length).toBeGreaterThan(0);
+    expect(error.failures.every((attempt: { class: string }) => attempt.class === "tool_call_parse_failed")).toBe(true);
+  });
+
+  it("gives Gemini generation steps a larger budget, then retries a partial reply once with changed parameters", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    mockFetch.mockResolvedValueOnce({
+      ...makeGeminiRawResponse([]),
+      json: async () => ({ candidates: [{ finishReason: "MAX_TOKENS",
+        content: { parts: [{ functionCall: { name: "write_file", args: { path: "incomplete.html" } } }] } }] }),
+    }).mockResolvedValueOnce(makeGeminiSuccessResponse("", [
+      { name: "write_file", args: { path: "index.html", content: "complete" } },
+    ]));
+    const result = await callLLMWithTools("sys", [{ role: "user", content: "build" }], [WRITE_TOOL],
+      { maxTokens: 4096, fileGenerationBudget: true });
+    expect(result.toolCalls).toMatchObject([{ inputs: { path: "index.html", content: "complete" } }]);
+    const bodies = callsTo("generativelanguage").map((hit) =>
+      JSON.parse((hit[1] as { body: string }).body));
+    expect(bodies.map((b) => b.generationConfig.maxOutputTokens)).toEqual([8192, 16384]);
+    expect(bodies.map((b) => b.generationConfig.thinkingConfig.thinkingBudget)).toEqual([1024, 1024]);
+    expect(JSON.stringify(bodies[0].systemInstruction)).toContain("small exact patches");
+  });
+});
+
 describe("callLLMWithTools — pseudo-tool text is never executable", () => {
   it("keeps inline function-looking text as text and produces no tool call", async () => {
     vi.stubEnv("GROQ_API_KEY", "test-groq-key");
