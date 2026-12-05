@@ -2878,8 +2878,10 @@ export async function runAgentLoop(
             content:
               `A tool call reported success, but the requested file(s) still do not exist: ` +
               `${missingArtifacts.join(", ")}. A successful exit code is not proof the file was ` +
-              `written. Use project.write_file to actually create it, then verify with ` +
-              `project.read_file. Do not claim success until the file exists.`,
+              `written. Write it to exactly the path the user named — ` +
+              `${missingArtifacts.map((f) => `"${f}" (project root)`).join(", ")} — not to an ` +
+              `invented subdirectory such as src/, then verify with project.read_file. ` +
+              `Do not claim success until the file exists.`,
           });
           continue;
         }
@@ -3248,6 +3250,24 @@ export async function runAgentLoop(
           repeatedInvalidCall = { toolId: entry!.definition.id, count: fseen, kind: "failing" };
         }
       }
+    }
+
+    // ─── Fatal configuration failure ───────────────────────────────
+    // A missing package.json/script cannot be fixed by another round.
+    // Stop on the FIRST occurrence with the tool's own message instead of
+    // letting the identical-failure bound spend two more calls on it.
+    const fatalConfig = execResults.find(({ result }) => result.data?.fatalConfig === true);
+    if (fatalConfig && !options.escalation) {
+      return {
+        content:
+          `${fatalConfig.result.message}. No test/build/typecheck command could run, ` +
+          `so the task was NOT completed and no result is being claimed.`,
+        toolCalls,
+        rounds,
+        durationMs: Date.now() - startTime,
+        usage: { total_tokens: totalTokens },
+        termination: "failed",
+      };
     }
 
     // ─── Repeated-invalid-call hard stop ───────────────────────────

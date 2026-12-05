@@ -846,7 +846,15 @@ export async function runScript(
   const pkgPath = path.join(root, "package.json");
 
   if (!fs.existsSync(pkgPath)) {
-    return { status: "failed", success: false, message: "No package.json found", data: {} };
+    // fatalConfig: no amount of retrying can create a project configuration,
+    // so the loop stops instead of spending rounds on it (measured: an empty
+    // project cost 11 tool calls / ~44k tokens before failing).
+    return {
+      status: "failed",
+      success: false,
+      message: "No package.json found — this project has no supported test/build configuration",
+      data: { fatalConfig: true },
+    };
   }
 
   let pkg: { scripts?: Record<string, string> };
@@ -862,7 +870,7 @@ export async function runScript(
       status: "failed",
       success: false,
       message: `No "${scriptName}" script in package.json. Available: ${available.join(", ") || "none"}`,
-      data: { availableScripts: available },
+      data: { availableScripts: available, fatalConfig: true },
     };
   }
 

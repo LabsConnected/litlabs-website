@@ -316,6 +316,36 @@ describe("runAgentLoop — execution completion gate", () => {
     assert.match(result.content, /completed before an unrelated tool call/i);
   });
 
+  it("stops on the first missing-configuration result instead of retrying", async () => {
+    // Measured before the fix: an empty project cost 11 tool calls and
+    // ~44k tokens because the model retried project.test/project.build.
+    const registry = makeRegistry([
+      makeTool("project.test", {
+        status: "failed", success: false,
+        message: "No package.json found — this project has no supported test/build configuration",
+        data: { fatalConfig: true },
+      }),
+    ]);
+    let calls = 0;
+    const model: ModelProvider = {
+      async stream(_m, emit) {
+        calls++;
+        const text = '```tool_call\n{ "tool": "project.test", "inputs": {} }\n```';
+        emit({ type: "delta", text });
+        return { content: text, model: "mock", provider: "mock", usage: { total_tokens: 5 }, timing: { ttftMs: 1, generationMs: 1, totalMs: 1 }, profile: "fast" };
+      },
+      async health() { return 1; },
+    };
+    const result = await runAgentLoop("Do the tests pass in this project?", {
+      model, tools: registry, shell: null as unknown as any,
+      cwd: mkdtempSync(join(tmpdir(), "litt-noconf-")), maxRounds: 10,
+    });
+    assert.equal(result.termination, "failed");
+    assert.equal(result.toolCalls.length, 1, "one call is enough to learn there is no configuration");
+    assert.equal(calls, 1, "no second model round");
+    assert.match(result.content, /no supported test\/build configuration|no package\.json/i);
+  });
+
   it("cancellation terminates instead of leaving the run RUNNING", async () => {
     const registry = makeRegistry([makeTool("project.run", RUN_OK)]);
     const controller = new AbortController();
