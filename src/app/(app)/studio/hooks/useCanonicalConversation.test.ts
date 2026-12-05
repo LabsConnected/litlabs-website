@@ -1801,7 +1801,7 @@ it("does not apply a previous project's conversation list after project switch",
   }
 });
 
-it.each(["direct reply", "persisted reconciliation"])("ignores previous-project %s while the next project run is active", async (mode) => {
+it.each(["direct reply", "persisted reconciliation", "cancel acknowledgement", "regeneration"])("ignores previous-project %s while the next project run is active", async (mode) => {
   act(() => {
     useConversationStore.getState().resetForProject();
     useExecutionStore.getState().reset();
@@ -1814,16 +1814,26 @@ it.each(["direct reply", "persisted reconciliation"])("ignores previous-project 
   let resolveSnapshot!: (value: Response) => void;
   const snapshot = new Promise<Response>((resolve) => { resolveSnapshot = resolve; });
   const getOldSnapshot = vi.fn(() => snapshot);
+  let resolveCancel!: (value: Response) => void;
+  const cancelResponse = new Promise<Response>((resolve) => { resolveCancel = resolve; });
+  const postCancel = vi.fn(() => cancelResponse);
+  const postRegenerate = vi.fn(() => oldResponse);
+  let newSignal: AbortSignal | null | undefined;
   const postOld = vi.fn((init: RequestInit) => {
     oldRequestId = JSON.parse(String(init.body)).clientRequestId as string;
-    return mode === "direct reply" ? oldResponse : Promise.reject(new TypeError("transport lost"));
+    return mode !== "persisted reconciliation" ? oldResponse : Promise.reject(new TypeError("transport lost"));
   });
   const postNew = vi.fn(() => newResponse);
   const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     if (init?.method === "POST" && url.includes("/conv-a/messages")) return postOld(init);
     if (oldRequestId && mode === "persisted reconciliation" && url.includes("/conv-a/messages")) return getOldSnapshot();
-    if (init?.method === "POST" && url.includes("/conv-b/messages")) return postNew();
+    if (init?.method === "POST" && url.includes("/conv-a/cancel")) return postCancel();
+    if (init?.method === "POST" && url.includes("/conv-a/regenerate")) return postRegenerate();
+    if (init?.method === "POST" && url.includes("/conv-b/messages")) {
+      newSignal = init.signal;
+      return postNew();
+    }
     if (url.includes("?projectId=project-a")) return Response.json({ conversations: [{ id: "conv-a" }] });
     if (url.includes("?projectId=project-b")) return Response.json({ conversations: [{ id: "conv-b" }] });
     return Response.json({ messages: [], revision: 1 });
@@ -1831,23 +1841,41 @@ it.each(["direct reply", "persisted reconciliation"])("ignores previous-project 
   try {
     const { result, rerender } = renderHook(({ id }) => useCanonicalConversation({ serverProjectId: id }), { initialProps: { id: "project-a" } });
     await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-a"));
-    let oldSend!: Promise<SendResult>;
-    act(() => { oldSend = result.current.send("Old request"); });
-    await waitFor(() => expect(postOld).toHaveBeenCalledOnce());
+    let oldSend!: Promise<SendResult | void>;
+    if (mode === "regeneration") {
+      act(() => useConversationStore.getState().setMessages("conv-a", [
+        { id: "assistant-a", role: "assistant", status: "completed", content: "Old answer" } as StoreChatMessage,
+      ]));
+      act(() => { oldSend = result.current.regenerate(); });
+      await waitFor(() => expect(postRegenerate).toHaveBeenCalledOnce());
+    } else {
+      act(() => { oldSend = result.current.send("Old request"); });
+      await waitFor(() => expect(postOld).toHaveBeenCalledOnce());
+    }
+    if (mode === "cancel acknowledgement") {
+      act(() => { result.current.cancel(); });
+      await waitFor(() => expect(postCancel).toHaveBeenCalledOnce());
+    }
     if (mode === "persisted reconciliation") await waitFor(() => expect(getOldSnapshot).toHaveBeenCalledOnce());
     rerender({ id: "project-b" });
     await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-b"));
+    expect(useExecutionStore.getState().isRunning).toBe(false);
     let newSend!: Promise<SendResult>;
     act(() => { newSend = result.current.send("New request"); });
     await waitFor(() => expect(postNew).toHaveBeenCalledOnce());
     await act(async () => {
-      if (mode === "direct reply") resolveOld(Response.json({ error: "Old project timed out" }, { status: 500 }));
+      if (mode === "cancel acknowledgement") {
+        resolveCancel(Response.json({ cancelled: true }));
+        await Promise.resolve();
+      }
+      if (mode !== "persisted reconciliation") resolveOld(Response.json({ error: "Old project timed out" }, { status: 500 }));
       else resolveSnapshot(Response.json({ revision: 99, messages: [
         { id: "user-a", role: "user", clientRequestId: oldRequestId },
         { id: "asst-a", parentMessageId: "user-a", role: "assistant", status: "failed", content: "A's failure" },
       ] }));
       await oldSend;
     });
+    expect(newSignal?.aborted).toBe(false);
     expect(useConversationStore.getState().revision).toBe(1);
     expect(useExecutionStore.getState().isRunning).toBe(true);
     expect(useConversationStore.getState().streaming).toBe(true);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 
 // Mock the voice session context before importing the composer.
@@ -138,6 +138,21 @@ describe("CommandComposer — Phase 1.1 functional tests", () => {
     await waitFor(() => expect(onSend).toHaveBeenCalled());
     // Text should be restored after rejection
     expect(onChange).toHaveBeenCalledWith("My message");
+  });
+
+  it("does not restore a detached request into a different project's draft", async () => {
+    let finish!: (result: { accepted: boolean; persisted: boolean; detached: boolean }) => void;
+    const onChange = vi.fn();
+    const onSend = vi.fn(() => new Promise<{ accepted: boolean; persisted: boolean; detached: boolean }>((resolve) => { finish = resolve; }));
+    const view = (value: string) => <CommandComposer value={value} onChange={onChange} onSend={onSend} busy={false} />;
+    const { rerender } = render(view("Project A draft"));
+    fireEvent.click(screen.getByRole("button", { name: /send message/i }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    rerender(view("Project B draft"));
+    await act(async () => finish({ accepted: false, persisted: false, detached: true }));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalledWith("Project A draft");
+    expect(screen.getByRole("textbox")).toHaveValue("Project B draft");
   });
 
   // 2026-12-03 Studio reliability audit: a rejected send previously

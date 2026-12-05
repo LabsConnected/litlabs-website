@@ -90,6 +90,8 @@ interface ActiveRun {
 export interface SendResult {
   accepted: boolean;
   persisted: boolean;
+  /** The workspace changed; the prior send must not reappear in the new composer. */
+  detached?: boolean;
   reply?: string;
   errorKind?: SendErrorKind;
   pendingApproval?: PendingApproval | null;
@@ -534,7 +536,7 @@ export function useCanonicalConversation({
     },
   ): Promise<{ sendResult: SendResult; state: ReconcileResult["state"] }> => {
     const isCurrentProject = () => projectGenerationRef.current === run.projectGeneration;
-    const leftProject = () => ({ sendResult: { accepted: false, persisted: false }, state: "unknown" as const });
+    const leftProject = () => ({ sendResult: { accepted: false, persisted: false, detached: true }, state: "unknown" as const });
     if (!isCurrentProject()) return leftProject();
     mobileDiag("streaming", "reconciliation_started");
     const result = await reconcileRunState({
@@ -784,6 +786,14 @@ export function useCanonicalConversation({
     conversationsHydratedRef.current = false;
     const s = getStore();
     if (loadedProjectIdRef.current !== projectId) {
+      if (loadedProjectIdRef.current !== null) {
+        // This resets the browser view only. Do not stop the former
+        // project's canonical run; reopening it can recover its state.
+        useExecutionStore.getState().reset();
+        setSendError(null);
+        setFallbackNotice(null);
+        setProjectDecisionPrompt(null);
+      }
       s.resetForProject();
       loadedProjectIdRef.current = projectId;
       projectGenerationRef.current += 1;
@@ -856,7 +866,7 @@ export function useCanonicalConversation({
     } finally {
       if (isCurrent()) getStore().setLoading(false);
     }
-  }, [getStore, setActiveAgentId, loadMessages, recoverInterruptedRuns, serverProjectId, userId, authHeaders, clearRunRepoll, setBusy]);
+  }, [getStore, setActiveAgentId, loadMessages, recoverInterruptedRuns, serverProjectId, userId, authHeaders, clearRunRepoll, setBusy, setSendError, setFallbackNotice]);
 
   // Create a new conversation
   const createConversation = useCallback(async (
@@ -1041,7 +1051,7 @@ export function useCanonicalConversation({
       // project's conversation.
       const sendGeneration = projectGenerationRef.current;
       const isCurrentProject = () => projectGenerationRef.current === sendGeneration;
-      const detachedSend: SendResult = { accepted: false, persisted: false };
+      const detachedSend: SendResult = { accepted: false, persisted: false, detached: true };
 
       // 1. Slash commands — local, no server call
       const localCommand = parseBuilderLocalCommand(text);
@@ -2108,6 +2118,9 @@ export function useCanonicalConversation({
     // Optimistic "pending_*" ids have no server row — nothing to
     // regenerate against until the canonical conversation exists.
     if (!conversationId || isOptimisticConversationId(conversationId)) return;
+    const generation = projectGenerationRef.current;
+    const isCurrentProject = () => projectGenerationRef.current === generation;
+    const canUpdateView = () => isCurrentProject() && getStore().selectedConversationId === conversationId;
     if (busy) {
       // ACC-03 item 5: a Retry press while a run is still settling used
       // to die here silently — the button looked dead (the first press
@@ -2144,7 +2157,7 @@ export function useCanonicalConversation({
     // cause and sent the user waiting on a run that did not exist
     // (Greptile PR #1109). Both re-send paths below share this rule.
     const noteResendRejected = (sent: SendResult) => {
-      if (!sent.accepted && !sent.errorKind) {
+      if (canUpdateView() && !sent.accepted && !sent.errorKind) {
         setSendError("Couldn't re-run that turn — LiTT is busy with the current run. Try Retry again once it settles.");
       }
     };
@@ -2170,6 +2183,7 @@ export function useCanonicalConversation({
     let regenerateTargetId = targetRef.id;
     if (assistantMessageId) {
       await loadMessages(conversationId);
+      if (!canUpdateView()) return;
       const freshMessages = getStore().getMessages();
       const canonicalTarget = resolveCanonicalRetryTarget(targetRef, freshMessages);
       if (canonicalTarget?.status === "failed") {
@@ -2222,9 +2236,11 @@ export function useCanonicalConversation({
       });
 
       const data = await response.json();
+      if (!canUpdateView()) return;
 
       if (response.status === 409) {
         await loadMessages(conversationId);
+        if (!canUpdateView()) return;
         setSendError("This conversation changed in another session. It was refreshed; please try again.");
         return;
       }
@@ -2244,6 +2260,7 @@ export function useCanonicalConversation({
       s2.addMessage(conversationId, toCanonicalChatMessage(newMsg));
       s2.setRevision(data.revision ?? s2.revision + 1);
     } catch (error) {
+      if (!canUpdateView()) return;
       if (error instanceof DOMException && error.name === "AbortError") {
         setSendError("Regeneration stopped.");
       } else {
@@ -2251,10 +2268,14 @@ export function useCanonicalConversation({
       }
     } finally {
       clearTimeout(timeoutId);
-      if (requestAbortRef.current === regenController) requestAbortRef.current = null;
-      getStore().setStreaming(false);
-      useExecutionStore.getState().endRun();
-      setBusy(false);
+      if (requestAbortRef.current === regenController) {
+        requestAbortRef.current = null;
+        if (isCurrentProject()) {
+          getStore().setStreaming(false);
+          useExecutionStore.getState().endRun(undefined, conversationId);
+          setBusy(false);
+        }
+      }
     }
   }, [busy, getStore, loadMessages, authHeaders, runtimeContext, setSendError, send]);
 
@@ -2270,6 +2291,7 @@ export function useCanonicalConversation({
   // while the server still reports the run active the UI shows "Stopping…".
   const cancel = useCallback(() => {
     const run = activeRunRef.current;
+    const controller = requestAbortRef.current;
     // Diagnose the ghost mid-run cancel (Local AI Optimization): capture the
     // caller stack + the run identity so a non-Stop invocation is provable.
     // A legitimate user Stop produces the same log — it is not suppressed.
@@ -2282,7 +2304,7 @@ export function useCanonicalConversation({
     if (!run) {
       // No tracked server-side run — just release the local reader if one
       // is somehow still open.
-      requestAbortRef.current?.abort();
+      controller?.abort();
       return;
     }
     void (async () => {
@@ -2296,23 +2318,16 @@ export function useCanonicalConversation({
       } catch {
         // Best-effort — reconciliation below surfaces the canonical state.
       }
-      const hadLiveRequest = requestAbortRef.current != null;
-      requestAbortRef.current?.abort();
-      if (!hadLiveRequest) {
-        const { state } = await reconcileAndApply(run, { preferCancelled: true });
-        if (state !== "running") {
-          if (activeRunRef.current?.clientRequestId === run.clientRequestId) {
-            activeRunRef.current = null;
-          }
-          getStore().setStreaming(false);
-          setBusy(false);
-          useExecutionStore.getState().endRun(state === "cancelled" ? "cancelled" : undefined, run.conversationId);
-        }
-        // "running": the server hasn't confirmed the stop yet — keep the
-        // run tracked and the composer in Stop mode ("Stopping…").
+      // Stop the transport captured with this run, never a later project's.
+      controller?.abort();
+      if (!controller && projectGenerationRef.current === run.projectGeneration &&
+          activeRunRef.current?.clientRequestId === run.clientRequestId) {
+        // Canonical reconciliation owns cleanup. An unknown outcome is not
+        // a confirmation that the server stopped.
+        await reconcileAndApply(run, { preferCancelled: true });
       }
     })();
-  }, [authHeaders, getStore, reconcileAndApply]);
+  }, [authHeaders, reconcileAndApply]);
 
   // Clear — clears visible transcript
   const clear = useCallback(() => {
@@ -2327,6 +2342,7 @@ export function useCanonicalConversation({
   // Delete the active server-side conversation.
   const deleteConversation = useCallback(async (): Promise<boolean> => {
     const s = getStore();
+    const generation = projectGenerationRef.current;
     const conversationId = s.selectedConversationId;
     const conversation = s.getSelectedConversation();
     // An optimistic "pending_*" selection has no server row to delete —
@@ -2345,19 +2361,21 @@ export function useCanonicalConversation({
         credentials: "include",
         headers: await authHeaders(),
       });
+      if (projectGenerationRef.current !== generation) return response.ok;
       if (!response.ok) {
         setSendError("Failed to delete this conversation.");
         return false;
       }
-      const remaining = s.conversations.filter((item) => item.id !== conversationId);
-      s.setConversations(remaining);
-      s.selectConversation(remaining[0]?.id ?? null);
-      if (remaining[0]) {
+      const current = getStore();
+      const remaining = current.conversations.filter((item) => item.id !== conversationId);
+      current.setConversations(remaining);
+      if (current.selectedConversationId === conversationId) current.selectConversation(remaining[0]?.id ?? null);
+      if (remaining[0] && current.selectedConversationId === conversationId) {
         await loadMessages(remaining[0].id);
       }
       return true;
     } catch {
-      setSendError("Network error while deleting this conversation.");
+      if (projectGenerationRef.current === generation) setSendError("Network error while deleting this conversation.");
       return false;
     }
   }, [getStore, authHeaders, loadMessages, setSendError]);
@@ -2365,6 +2383,7 @@ export function useCanonicalConversation({
   // Rename the active conversation (server-side PATCH).
   const renameConversation = useCallback(async (title: string): Promise<boolean> => {
     const s = getStore();
+    const generation = projectGenerationRef.current;
     const conversationId = s.selectedConversationId;
     // Optimistic "pending_*" ids have no server row to PATCH — the rename
     // lands once the canonical conversation exists and retitles itself.
@@ -2376,14 +2395,15 @@ export function useCanonicalConversation({
         headers: await authHeaders(true),
         body: JSON.stringify({ expectedRevision: s.revision, patch: { title: title.trim() } }),
       });
+      if (projectGenerationRef.current !== generation) return response.ok;
       if (!response.ok) {
         setSendError("Failed to rename this conversation.");
         return false;
       }
-      s.setConversations(s.conversations.map((c) => c.id === conversationId ? { ...c, title: title.trim() } : c));
+      getStore().setConversations(getStore().conversations.map((c) => c.id === conversationId ? { ...c, title: title.trim() } : c));
       return true;
     } catch {
-      setSendError("Network error while renaming this conversation.");
+      if (projectGenerationRef.current === generation) setSendError("Network error while renaming this conversation.");
       return false;
     }
   }, [getStore, authHeaders, setSendError]);
