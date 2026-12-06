@@ -22,6 +22,7 @@
  */
 
 import { detectMarkdownLeaks, detectStyling } from "@/lib/site-enrich/audit";
+import type { StructuredDiagnostic } from "./diagnostic-parser";
 
 export interface SiteQualityViolation {
   /** Workspace-relative path of the HTML file. */
@@ -137,11 +138,29 @@ export function siteQualityFailureMessage(violations: SiteQualityViolation[]): s
     );
   }
   if (parts.length === 0) {
-    return "I wrote the page, but it did not meet the basic quality floor for a finished site, so I can't confirm this build landed as intended. Please try again.";
+    // FR-072: the write landed (this judge only runs over written
+    // files) — say so, never "can't confirm it landed" / "try again".
+    return (
+      "The page was written with your change in it, but it didn't meet the basic quality floor for a finished site. " +
+      "The page stays in your project exactly as written — ask me to restyle it and I'll put it right."
+    );
   }
   return (
     `I wrote the page, but it is not a finished site: ${parts.join("; and ")}. ` +
     `A page like that is not what you asked for, so I can't confirm this build landed as intended. ` +
     `Ask me to restyle it and I will rebuild the page with proper styling.`
   );
+}
+
+/** The judge's raw output for the run record (FR-072) — see
+ *  `designContractDiagnostics` for the channel this rides. */
+export function siteQualityDiagnostics(
+  violations: SiteQualityViolation[],
+): StructuredDiagnostic[] {
+  return violations.map((v) => ({
+    file: v.path,
+    severity: "error",
+    message: v.detail ? `${v.kind}: ${v.detail}` : v.kind,
+    source: "site-quality",
+  }));
 }

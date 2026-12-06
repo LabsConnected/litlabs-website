@@ -316,12 +316,24 @@ describe("header-nav messages", () => {
     },
   ];
 
+  // FR-072 (supersedes the pin that required the raw hex in the
+  // customer message): the message pins the PLAIN-LANGUAGE contract —
+  // the problem as what it means for the page, the write acknowledged
+  // as landed, and zero measured internals (no hex colours, no
+  // "can't confirm it landed", no "try again"). The raw detail is
+  // pinned separately, in the diagnostics channel
+  // (judge-failure-copy.test.ts).
   it("the failure message names the header failure in plain language", () => {
     const message = headerNavFailureMessage(violations);
-    expect(message).toContain("header does not meet the standard");
+    expect(message).toContain("didn't pass the header check");
     expect(message).toContain("index.html");
-    expect(message).toContain("#2563eb");
-    expect(message).toContain("can't confirm this build landed as intended");
+    expect(message).toContain("different colours");
+    expect(message).toContain("share one green");
+    expect(message).toContain("written with your change in it");
+    expect(message).toContain("stays in your project exactly as written");
+    expect(message).not.toContain("#2563eb");
+    expect(message).not.toContain("can't confirm");
+    expect(message).not.toContain("try again");
   });
 
   it("the repair prompt teaches the one-row, one-green fix", () => {

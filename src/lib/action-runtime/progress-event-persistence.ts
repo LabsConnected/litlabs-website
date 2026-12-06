@@ -31,6 +31,7 @@ export interface MappedLoopEvent {
 
 const MAX_DIFF_CHARS = 6000;
 const MAX_FILES_LISTED = 20;
+const MAX_DIAGNOSTICS_PER_EVENT = 20;
 
 function truncate(value: string | undefined, max: number): string | undefined {
   if (value === undefined) return undefined;
@@ -110,6 +111,14 @@ export function mapProgressEventToActionEvent(
           check: event.check,
           passed: event.passed,
           errorCount: event.errorCount,
+          // FR-072: the judges' raw diagnostics are run-record data —
+          // they persist here, in the durable action-events record,
+          // while the customer-facing failure message (and the label
+          // below) speaks plainly. Bounded so one event cannot bloat
+          // the record.
+          ...(event.diagnostics && event.diagnostics.length > 0
+            ? { diagnostics: event.diagnostics.slice(0, MAX_DIAGNOSTICS_PER_EVENT) }
+            : {}),
           label: event.passed ? `Check passed: ${event.check}` : `Check failed: ${event.check}`,
         },
       };
