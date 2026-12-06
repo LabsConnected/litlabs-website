@@ -673,12 +673,14 @@ export default function CommandComposer({
             triggerRef={attachTriggerRef}
           />
         )}
-        {/* Hidden file input for fallback / project file */}
+        {/* File input for fallback / project file — sr-only, not
+            display:none, so Android WebView will open the chooser on
+            the programmatic click (see AttachmentMenu). */}
         <input
           ref={fileInputRef}
           type="file"
           multiple
-          className="hidden"
+          className="sr-only"
           title="Upload files"
           aria-label="Upload files attachment"
           onChange={(e) => {
