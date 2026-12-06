@@ -10,7 +10,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { validateToolCallArgs } from "../agent-loop.js";
+import { validateToolCallArgs, normalizeToolCallArgs } from "../agent-loop.js";
 import type { ToolDefinition } from "../types.js";
 
 const toolDefs = [
@@ -118,3 +118,46 @@ test("placeholder rejection is unchanged", () => {
     /placeholder/i,
   );
 });
+
+// ─── P0 — positional recovery must not invent an executable ─────────
+// A provider that returns a bare array has its first element promoted onto
+// `command` by positional recovery. {"args": ["--version"]} therefore
+// arrived as command="--version", passed validation, and reached the
+// gateway as a request to execute a FLAG as a program. Measured live: the
+// run parked on an approval card for "--version".
+
+test("a flag is never accepted as an executable name", () => {
+  assert.match(
+    validateToolCallArgs("project.run", { command: "--version" }, runToolDefs) ?? "",
+    /must be an executable name, not a flag/,
+  );
+});
+
+test("positional array recovery still surfaces as a malformed call", () => {
+  const normalized = normalizeToolCallArgs("project.run", { args: ["--version"] }, runToolDefs);
+  // Recovery may promote the element — the validation gate must still
+  // refuse it, so nothing reaches the shell.
+  assert.match(
+    validateToolCallArgs("project.run", normalized.inputs, runToolDefs) ?? "",
+    /must be an executable name, not a flag/,
+  );
+});
+
+test("a real executable name still passes", () => {
+  assert.equal(validateToolCallArgs("project.run", { command: "node", args: ["--version"] }, runToolDefs), null);
+});
+
+const runToolDefs: ToolDefinition[] = [
+  {
+    id: "project.run",
+    name: "run",
+    description: "Run a command",
+    inputSchema: {
+      type: "object",
+      properties: { command: { type: "string" }, args: { type: "array" } },
+      required: ["command"],
+    },
+    risk: "elevated",
+    capability: "arbitrary_code",
+  } as unknown as ToolDefinition,
+];

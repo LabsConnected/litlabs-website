@@ -1003,6 +1003,18 @@ export function validateToolCallArgs(
     }
   }
 
+  // ─── An executable name is never a flag ──────────────────────────
+  // A provider that returns a bare positional array (["--version"])
+  // has its first element promoted onto `command` by positional
+  // recovery. Dispatching that runs "--version" as a PROGRAM NAME —
+  // an unintended executable derived from a malformed argument. A
+  // leading dash can only ever be a flag, so reject it as malformed
+  // instead of handing it to the shell.
+  const commandArg = inputs.command;
+  if (typeof commandArg === "string" && commandArg.trim().startsWith("-")) {
+    return `Argument "command" must be an executable name, not a flag ("${commandArg.trim()}")`;
+  }
+
   // Check string arguments are not placeholders. Search-pattern args are
   // exempt: "TODO"/"FIXME"/"XXX" are placeholder VOCABULARY but also the
   // most common real search queries a coding agent runs — rejecting them
