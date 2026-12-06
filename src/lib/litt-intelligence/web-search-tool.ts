@@ -28,7 +28,7 @@ import {
   isWebSearchAvailable,
   type WebSearchResponse,
 } from "./web-search-provider";
-import { cleanSearchText, trimToAnswerLead } from "./search-text";
+import { cleanSearchText, trimToAnswerLead, searchProvenanceLine } from "./search-text";
 
 export type WebSearchToolResponse =
   | {
@@ -101,7 +101,10 @@ interface CoreSafeFetchResult {
  * source URLs so the answer cites where it came from. All provider
  * text is cleaned — no raw HTML tag may survive into chat.
  */
-export function formatCoreSearchResults(result: CoreWebSearchResult): string {
+export function formatCoreSearchResults(
+  result: CoreWebSearchResult,
+  fetchedAt: number = Date.now(),
+): string {
   const lines: string[] = [];
 
   const answer = result.answer ? cleanSearchText(result.answer) : "";
@@ -167,6 +170,8 @@ export function formatCoreSearchResults(result: CoreWebSearchResult): string {
         s.url ? `• ${s.title}${snippet} (${s.url})` : `• ${s.title}${snippet}`,
       );
     }
+    lines.push("");
+    lines.push(searchProvenanceLine(fetchedAt));
   }
 
   if (lines.length === 0) {
@@ -243,7 +248,8 @@ async function executeCoreWebSearch(
     }
 
     const core = unwrapRegistryPayload(res.result) as CoreWebSearchResult;
-    const formatted = formatCoreSearchResults(core);
+    const fetchedAt = Date.now();
+    const formatted = formatCoreSearchResults(core, fetchedAt);
 
     await recordToolCall(ctx.userId, {
       capabilityId: "web.search",
@@ -271,7 +277,7 @@ async function executeCoreWebSearch(
     // Adapt to the Brave-shaped data contract existing callers read.
     const data: WebSearchResponse = {
       query,
-      fetchedAt: Date.now(),
+      fetchedAt,
       results: [
         ...(core.abstract
           ? [

@@ -235,6 +235,20 @@ describe("LiTTMobileSheet (real component)", () => {
       expect(screen.getByTestId("litt-mobile-project-name").textContent).toContain("LiTT");
     });
   });
+
+  // Work peek slot (two-stage pop-out repair, 2026-12-05): the mobile
+  // stage one renders above the chat only when the parent passes it.
+  it("renders no peek slot by default", () => {
+    renderSheet();
+    expect(screen.queryByTestId("litt-mobile-peek-slot")).toBeNull();
+  });
+
+  it("renders the peek slot above the chat content when provided", () => {
+    renderSheet({ peekSlot: <div data-testid="peek-slot-content" /> });
+    expect(screen.getByTestId("litt-mobile-peek-slot")).toBeTruthy();
+    expect(screen.getByTestId("peek-slot-content")).toBeTruthy();
+    expect(screen.getByTestId("chat-slot")).toBeTruthy();
+  });
 });
 
 describe("LiTTMobileSheet — dismiss (Phase 1 #3)", () => {
