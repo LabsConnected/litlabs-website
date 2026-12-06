@@ -511,7 +511,47 @@ const SHOWCASE_BUILDS: ShowcaseBuild[] = [
     blurb:
       "A preview build for a Spring Lake roofing company: services, the towns it serves, click-to-call, and a quote form — a simple, professional one-visit read.",
     url: "https://litt-preview-aaa-roofing.netlify.app/",
-    screenshot: "/showcase/hero-aaa-roofing.jpg",
+    screenshot: "/showcase/aaa-roofing.png",
+  },
+  {
+    name: "Dyer & Deweerd Heating & Cooling",
+    trade: "Heating & cooling (HVAC)",
+    location: "Grand Haven, Michigan",
+    label: "Preview build",
+    blurb:
+      "A preview build for a Grand Haven heating and cooling company: a photo-led hero, heating and cooling services, service area, and a working quote form.",
+    url: "https://litt-preview-dyer-deweerd.netlify.app/",
+    screenshot: "/showcase/dyer-deweerd-hvac.png",
+  },
+  {
+    name: "Affordable Plumbing & Drain Cleaning",
+    trade: "Plumbing & drain cleaning",
+    location: "Grand Haven, Michigan",
+    label: "Preview build",
+    blurb:
+      "A preview build for a Grand Haven plumbing and drain-cleaning company: services laid out plainly, service area, and a working quote form.",
+    url: "https://litt-preview-affordable-plumbing.netlify.app/",
+    screenshot: "/showcase/affordable-plumbing.png",
+  },
+  {
+    name: "C & C Roofing",
+    trade: "Roofing",
+    location: "Grand Haven, Michigan",
+    label: "Preview build",
+    blurb:
+      "A preview build for a Grand Haven roofing company: a photo-led hero, roofing services, service area, and a working quote form.",
+    url: "https://litt-preview-cc-roofing.netlify.app/",
+    screenshot: "/showcase/cc-roofing.png",
+  },
+  {
+    name: "Murphy Construction",
+    trade: "Construction",
+    location: "Grand Haven, Michigan",
+    label: "Preview build",
+    blurb:
+      "A preview build for a Grand Haven construction company: services up front, service area, and a working quote form.",
+    url: "https://litt-preview-murphy-construction.netlify.app/",
+    screenshot: "/showcase/murphy-construction.png",
   },
 ];
 
