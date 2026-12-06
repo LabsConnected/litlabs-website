@@ -474,6 +474,19 @@ async function runMachineLane(
   store.actions.setIsProcessing(true);
   store.actions.startBusy();
 
+  // Open the assistant message BEFORE the first command so each result can
+  // stream into the transcript as it happens. A multi-command run used to
+  // stay blank until every command finished — on a slow command the cockpit
+  // looked stalled even though earlier results were already known.
+  const laneStartedAt = Date.now();
+  const streamMsgId = store.actions.addChatMessage({
+    role: "assistant",
+    content: "",
+    ts: Date.now(),
+    status: "streaming",
+    servedModel: "local-machine-lane",
+  });
+
   const results: MachineCommandResult[] = [];
   let allOk = true;
 
@@ -561,6 +574,10 @@ async function runMachineLane(
 
       // ─── Surface the result with locus ───────────────────────────
       const formatted = formatMachineResult(res);
+      store.actions.appendAssistantDelta(
+        streamMsgId,
+        results.length > 1 ? `\n\n${formatted}` : formatted,
+      );
       act(
         store,
         truncateActivity(formatted, 120),
@@ -571,16 +588,17 @@ async function runMachineLane(
       if (!result.success) allOk = false;
     }
 
-    // ─── Deterministic final assistant message (no model synthesis) ──
+    // ─── Deterministic final message (no model synthesis) ───────────
     // The machine lane never calls the model. The output is pure
     // formatting of the real tool results, each tagged with its locus.
+    // The streamed deltas already contain every result; finalizing with
+    // the same canonical text guarantees the persisted turn is complete.
     const output = results.map(formatMachineResult).join("\n\n");
-    store.actions.addChatMessage({
-      role: "assistant",
+    store.actions.finalizeAssistantMessage(streamMsgId, {
       content: output,
-      ts: Date.now(),
       status: "complete",
       servedModel: "local-machine-lane",
+      durationMs: Date.now() - laneStartedAt,
     });
 
     if (allOk) {
@@ -609,6 +627,15 @@ async function runMachineLane(
     // A throw mid-lane must still settle the shell — without this the
     // cockpit stayed RUNNING forever (holoState never left RUNNING).
     const errText = err instanceof Error ? err.message : String(err);
+    // Never leave the streamed assistant message stuck in "streaming".
+    store.actions.finalizeAssistantMessage(streamMsgId, {
+      content: results.length > 0
+        ? `${results.map(formatMachineResult).join("\n\n")}\n\nMachine lane error: ${errText}`
+        : `Machine lane error: ${errText}`,
+      status: "error",
+      servedModel: "local-machine-lane",
+      durationMs: Date.now() - laneStartedAt,
+    });
     store.actions.addActivity({
       id: `act_${Date.now()}_machine_err`,
       ts: Date.now(),
