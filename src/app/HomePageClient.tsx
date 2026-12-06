@@ -330,6 +330,37 @@ function BusinessServicesSection() {
         ))}
       </div>
 
+      <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {SERVICE_PACKAGES.map((p) => (
+          <article
+            key={p.name}
+            className="hm-card-hover flex flex-col rounded-3xl border border-white/10 bg-[var(--hm-surface)] p-6"
+          >
+            <p className="hm-mono text-[11px] font-bold uppercase tracking-[0.22em] text-zinc-400">{p.name}</p>
+            <p className="mt-3 text-4xl font-black">
+              {p.price} <span className="text-sm font-bold text-zinc-400">{p.suffix}</span>
+            </p>
+            <p className="mt-3 flex-1 text-sm leading-relaxed text-zinc-400">{p.d}</p>
+            <a
+              href={p.href}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => track("hero_cta_click", { source: `homepage_services_${p.name}` })}
+              className="hm-btn-ghost mt-6 inline-flex items-center justify-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold"
+            >
+              {p.cta} <ArrowUpRight size={16} />
+            </a>
+            <p className="mt-3 text-center text-[11px] leading-5 text-zinc-400">
+              By paying, you agree to{" "}
+              <Link href="/agreement" className="hm-terms-link">
+                these terms
+              </Link>
+              .
+            </p>
+          </article>
+        ))}
+      </div>
+
       <p className="mt-8 text-center text-sm font-semibold text-zinc-300">
         Full refund any time before you approve your preview. If we can’t deliver what we promised, full
         refund — no fine print.
@@ -719,7 +750,13 @@ function LandingPage() {
   return (
     <main id="main-content" className="litt-home-mockup min-h-dvh overflow-x-clip text-white">
       <HeroSection />
+      <PlatformPreviewSection />
       <BusinessServicesSection />
+      <CapabilitiesSection />
+      <ShowcaseSection />
+      <CliSection />
+      <PricingSection />
+      <FaqAndCtaSection />
     </main>
   );
 }

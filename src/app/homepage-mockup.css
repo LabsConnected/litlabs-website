@@ -81,6 +81,11 @@
 
 .litt-home-mockup .hm-btn-primary {
   transition: all 0.2s ease;
+  /* The legacy global `a` rule in globals.css is unlayered, so it beats
+     Tailwind's layered text-color utilities on anchors. Restate the
+     intended near-black label color here (unlayered, higher specificity)
+     so primary CTAs keep black-on-lime contrast. */
+  color: #03130b;
 }
 
 .litt-home-mockup .hm-btn-primary:hover {
@@ -91,6 +96,25 @@
 
 .litt-home-mockup .hm-btn-ghost {
   transition: all 0.2s ease;
+  /* Same unlayered-global-`a` override as .hm-btn-primary: without this,
+     ghost CTA anchors inherit the legacy dark-green link color and fail
+     WCAG AA contrast on the dark surface. */
+  color: var(--hm-text);
+}
+
+/* Inline terms link inside the service-package cards. The global `a` rule
+   strips underlines (text-decoration: none) and wins over Tailwind's
+   layered `underline` utility, which left this link distinguishable from
+   surrounding text by color alone (axe link-in-text-block, serious).
+   Restate underline + a compliant color at higher specificity. */
+.litt-home-mockup .hm-terms-link {
+  color: var(--hm-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.litt-home-mockup .hm-terms-link:hover {
+  color: var(--hm-text);
 }
 
 .litt-home-mockup .hm-btn-ghost:hover {
