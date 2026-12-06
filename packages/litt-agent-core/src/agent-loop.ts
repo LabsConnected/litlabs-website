@@ -1307,6 +1307,18 @@ export function filterRedundantToolCalls(
 // ─── Mutation-intent detection ─────────────────────────────────────
 
 const ARTIFACT_FILENAME_RE = /\b[\w.-]+\.(?:ts|tsx|js|jsx|json|md|css|html?|py|rs|go|java|rb|php|sh|yaml|yml|toml)\b/gi;
+/**
+ * Path-aware variant for artifact existence checks: captures the FULL
+ * relative path the user named (`.litt/scratch/x.js`, `src/foo.ts`),
+ * not just the basename. Checking only the basename resolved every
+ * artifact at the project root — a correctly-written
+ * `.litt/scratch/litt-test.js` was reported "still does not exist" and
+ * the repair nudge demanded the file at the WRONG path (observed live
+ * on real Ollama, 2026-12-06).
+ */
+const ARTIFACT_PATH_TOKEN_RE =
+  /(?:[\w.@-]+[\/\\])+[\w.@-]+\.(?:ts|tsx|js|jsx|json|md|css|html?|py|rs|go|java|rb|php|sh|yaml|yml|toml)\b|[\w.-]+\.(?:ts|tsx|js|jsx|json|md|css|html?|py|rs|go|java|rb|php|sh|yaml|yml|toml)\b/g;
+const ARTIFACT_DELETE_RE = /\b(?:delete|remove|erase|unlink|discard|clean\s?up)\b/i;
 const CREATION_VERB_RE = /\b(?:create|write|build|scaffold|generate|construct|set\s*up|make)\b/i;
 const CREATION_TARGET_RE = /\b(?:build|scaffold|generate|set\s*up|create|make)\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|this\s+|an\s+)?(?:\w+\s+){0,3}(?:website|web\s*site|web\s*app|webpage|web\s*page|homepage|home\s*page|landing\s*page|app|application|project|server|api)\b/i;
 const MUTATION_REQUEST_RES: readonly RegExp[] = [
@@ -2224,8 +2236,21 @@ export async function runAgentLoop(
   // Gate classification reads the instruction, not injected history.
   const gatePrompt = options.gatePrompt ?? prompt;
   const mentionedArtifactFiles = Array.from(
-    new Set(Array.from(gatePrompt.matchAll(new RegExp(ARTIFACT_FILENAME_RE.source, "gi")), (m) => m[0])),
+    new Set(
+      Array.from(gatePrompt.matchAll(ARTIFACT_PATH_TOKEN_RE), (m) => {
+        // Skip URL/drive-letter fragments ("…/x.js" inside a URL, "C:\…").
+        const prev = m.index && m.index > 0 ? gatePrompt[m.index - 1] : "";
+        if (prev === "/" || prev === ":") return null;
+        const p = m[0].replace(/\\/g, "/").replace(/^\.\//, "");
+        return p.length > 0 ? p : null;
+      }).filter((f): f is string => typeof f === "string"),
+    ),
   );
+  // Create→run→verify→delete workflows END with the artifact gone —
+  // on-disk existence is the opposite of success there, so the
+  // existence check is exempt whenever the request also asks for a
+  // delete/remove (the goal-contract layer verifies the delete itself).
+  const artifactPresenceMatters = !ARTIFACT_DELETE_RE.test(gatePrompt);
   // Verbs that imply a NEW artifact should come into existence, as
   // opposed to edit/change/modify/update/... which imply a file that
   // already exists. This distinction matters only for the artifact
@@ -2928,7 +2953,7 @@ export async function runAgentLoop(
       // "edit file.ts" request doesn't need (or get, in a mocked/remote
       // tool environment) a real-disk existence proof — only whether
       // the edit tool itself succeeded, which is tracked separately.
-      if (creationRequested && mutationSucceeded && mentionedArtifactFiles.length > 0) {
+      if (creationRequested && mutationSucceeded && artifactPresenceMatters && mentionedArtifactFiles.length > 0) {
         const missingArtifacts = mentionedArtifactFiles.filter(
           (f) => !fs.existsSync(path.resolve(options.cwd, f)),
         );
@@ -2954,8 +2979,8 @@ export async function runAgentLoop(
               `A tool call reported success, but the requested file(s) still do not exist: ` +
               `${missingArtifacts.join(", ")}. A successful exit code is not proof the file was ` +
               `written. Write it to exactly the path the user named — ` +
-              `${missingArtifacts.map((f) => `"${f}" (project root)`).join(", ")} — not to an ` +
-              `invented subdirectory such as src/, then verify with project.read_file. ` +
+              `${missingArtifacts.map((f) => `"${f}"`).join(", ")} — not to an ` +
+              `invented location, then verify with project.read_file. ` +
               `Do not claim success until the file exists.`,
           });
           continue;
@@ -3361,6 +3386,7 @@ export async function runAgentLoop(
       // instead, and still refuse when the prompt also required execution
       // or verification that never happened.
       const artifactsPresent = !creationRequested || mentionedArtifactFiles.length === 0
+        || !artifactPresenceMatters
         || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f)));
       const workProven = mutationSucceeded && artifactsPresent
         && !execRequested && !verificationRequested;
@@ -3411,6 +3437,7 @@ export async function runAgentLoop(
       // browser.close, which was denied in headless mode, and the whole
       // task reported failure.
       const denialArtifactsPresent = !creationRequested || mentionedArtifactFiles.length === 0
+        || !artifactPresenceMatters
         || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f)));
       const requestedWorkProven = mutationSucceeded && denialArtifactsPresent
         && (!execRequested || hasExecEvidence(toolCalls)) && !verificationRequested;
@@ -3673,6 +3700,7 @@ Rules:
 - Create files at exactly the path the user named. A bare filename (calc.js) means the project root — never invent a src/ or lib/ directory for it.
 - Throwaway files (temp scripts, scratch output to be deleted) go under .litt/scratch/ — LiTT's gitignored workspace. For "outside the repository" requests, .litt/scratch/ is the authorized location.
 - Run project.check, project.build or project.test only when the user asked for a check, build or test. After a requested edit, stop instead of running extra verification.
+- To delete or remove a file, use project.run with the platform delete command (Windows: del; POSIX: rm) and the exact path as an argument — there is no dedicated delete tool.
 - If you intend to take a next step, call the tool in the same reply — never end a reply by announcing what you will do.
 - After edits, use project.diff and project.check or project.build.
 - If a tool fails, report the real failure.
@@ -3699,6 +3727,7 @@ HOW TO MAKE EDITS (CRITICAL):
 - To create or overwrite a file, use project.write_file.
 - Throwaway files (temp scripts, scratch output to be deleted) go under .litt/scratch/ — LiTT's gitignored workspace inside the project sandbox. For requests to create files "outside the repository", .litt/scratch/ is the authorized location outside the tracked tree — project.write_file cannot write absolute paths outside the project.
 - For other edits, use project.run with a command that modifies the file. project.run executes one program with arguments — it has NO shell, so redirection and pipes do not write files.
+- To delete or remove a file, use project.run with the platform delete command (Windows: del; POSIX: rm) and the exact path as an argument — there is no dedicated delete tool.
 ${platform === "windows" ? `- You are on WINDOWS. Do NOT use sed, grep, or other Unix-only commands. Use node -e, powershell -Command, or cmd /c for file edits.
   Example: project.run with command "node" and args ["-e", "const fs=require('fs');const f='path/to/file';const c=fs.readFileSync(f,'utf8');fs.writeFileSync(f,'// comment\\n'+c)"]` : `- You are on ${platform ?? "linux"}. Use sed, node -e, or other available commands for file edits.`}
 - NEVER describe an edit in prose without actually running the command. A diff shown in prose is NOT a real edit.

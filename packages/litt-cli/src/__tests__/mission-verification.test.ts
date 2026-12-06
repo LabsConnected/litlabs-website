@@ -23,6 +23,7 @@ import {
   isHealthCheckTool,
   isMutatingToolCall,
   deriveGoalEvidenceContracts,
+  goalConfinedToScratch,
 } from "../lib/mission-verification.js";
 
 function makeFullGate(result?: Partial<VerificationResult>): VerificationGateLike & { called: () => number } {
@@ -1099,5 +1100,50 @@ describe("MissionVerificationGate goal contracts", () => {
     const result = await gate.verify();
     expect(result.proven).toBe(true);
     expect(result.message).toBe("full gate ran");
+  });
+});
+
+describe("goalConfinedToScratch", () => {
+  it("true when every mentioned path is under .litt/", () => {
+    expect(goalConfinedToScratch(
+      "Create .litt/scratch/litt-test.js that prints 42, run it, verify the output is 42, then delete the file"
+    )).toBe(true);
+  });
+
+  it("false when a project path is also mentioned", () => {
+    expect(goalConfinedToScratch(
+      "Write src/app.ts and save a copy to .litt/scratch/app.ts"
+    )).toBe(false);
+  });
+
+  it("false for goals with no .litt path or no paths at all", () => {
+    expect(goalConfinedToScratch("run the tests")).toBe(false);
+    expect(goalConfinedToScratch("fix the bug in foo.ts")).toBe(false);
+    expect(goalConfinedToScratch(null)).toBe(false);
+  });
+});
+
+describe("scratchScoped gate", () => {
+  it("scratch-scoped mutating mission uses evidence path, not the full gate", async () => {
+    const full = makeFullGate({ proven: true, message: "full gate ran" });
+    const tracker = createMissionEvidenceTracker(new Set(["project.run"]), { cwd: process.cwd() });
+    // Inline `node -e` is conservatively mutating but the goal is scratch-scoped.
+    tracker.recordToolCall("project.run", { command: "node", args: ["-e", "console.log(42)"] });
+    tracker.recordToolResult("project.run", true, "42");
+    const store = new RuntimeStore();
+    await store.createMission({ goal: "scratch", mode: "act" } as never);
+    const gate = new MissionVerificationGate({
+      fullGate: full,
+      store,
+      isReadOnly: tracker.isReadOnly,
+      hasSuccessfulEvidence: tracker.hasSuccessfulEvidence,
+      hasFailedEvidence: tracker.hasFailedEvidence,
+      evidenceSummary: tracker.summary,
+      failedSummary: tracker.failedSummary,
+      scratchScoped: () => true,
+    });
+    const result = await gate.verify();
+    expect(full.called()).toBe(0);
+    expect(result.proven).toBe(true);
   });
 });

@@ -113,6 +113,7 @@ import {
   isShipCommitAllowed,
   uncoveredMissionSteps,
   deriveGoalEvidenceContracts,
+  goalConfinedToScratch,
 } from "../lib/mission-verification.js";
 import { finalizeMissionRun } from "../lib/mission-finalize.js";
 import {
@@ -3645,7 +3646,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         let plan: { source: string; fallbackDomain?: string };
         let plannedSteps: Array<{ id: string; title: string; allowedActionScope: string[] }>;
 
-        const checksRequired = requiresProjectHealth(input) || detectMutationRequest(input);
+        // Scratch-confined goals (every mentioned path under .litt/) mutate
+        // only LiTT's gitignored workspace — repo health checks are not
+        // proportional and must not be planned or auto-acquired.
+        const scratchGoal = goalConfinedToScratch(input);
+        const checksRequired =
+          !scratchGoal &&
+          (requiresProjectHealth(input) || detectMutationRequest(input));
 
         if (shouldSkipPlanning(input)) {
           // Simple mission — skip planning, create a default step.
@@ -3902,6 +3909,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             hasFailedHealthCheck: evidenceTracker.hasFailedHealthCheck,
             healthSummary: evidenceTracker.healthSummary,
             goalContracts: () => evidenceTracker.goalContractStates(goalContracts),
+            scratchScoped: () => scratchGoal,
           }),
           // ─── Wire the EscalationHook into the agent loop ───
           // The mission id + model id + resolver let the loop track

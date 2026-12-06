@@ -262,6 +262,27 @@ export function isScratchConfinedCall(
   return false;
 }
 
+/**
+ * True when every explicit path the goal mentions lives under `.litt/`
+ * (LiTT's gitignored scratch workspace). Such goals mutate only scratch
+ * state — project-health checks (typecheck/test/build) are not
+ * proportional and must not be planned or acquired.
+ *
+ * Conservative: requires at least one `.litt/` path AND no other
+ * path-like token outside `.litt/`. Goals with no paths at all return
+ * false — an unscoped mutation may touch project source.
+ */
+const GOAL_PATH_TOKEN_RE =
+  /(?:\.{1,2}\/|\/|\\)?[\w.@-]+(?:[\/\\][\w.@-]+)+\.[A-Za-z0-9]{1,12}\b|\.litt[\/\\][\w./\\-]+/g;
+
+export function goalConfinedToScratch(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const tokens = text.match(GOAL_PATH_TOKEN_RE) ?? [];
+  const littPaths = tokens.filter((t) => /(^|[\/\\])\.litt([\/\\]|$)/.test(t) || t.startsWith(".litt/"));
+  if (littPaths.length === 0) return false;
+  return tokens.every((t) => /(^|[\/\\])\.litt([\/\\]|$)/.test(t) || t.startsWith(".litt/"));
+}
+
 export interface MissionVerificationGateOptions {
   /** The full gate — used when the mission mutated the project. */
   fullGate: VerificationGateLike;
@@ -328,6 +349,14 @@ export interface MissionVerificationGateOptions {
    * burning a full repo check or passing on unrelated evidence.
    */
   goalContracts?: () => GoalContractState[];
+  /**
+   * True when the goal's mutations are confined to LiTT's scratch
+   * workspace (.litt/). Such missions verify proportionally — goal
+   * contracts plus tool evidence — even when a run call (e.g. inline
+   * `node -e`) is conservatively classified as mutating. Repo-wide
+   * health checks are not the requested objective.
+   */
+  scratchScoped?: () => boolean;
 }
 
 export class MissionVerificationGate implements VerificationGateLike {
@@ -353,6 +382,7 @@ export class MissionVerificationGate implements VerificationGateLike {
   private readonly _hasFailedHealthCheck: () => boolean;
   private readonly _healthSummary: () => string;
   private readonly _goalContracts: (() => GoalContractState[]) | null;
+  private readonly _scratchScoped: (() => boolean) | null;
 
   constructor(options: MissionVerificationGateOptions) {
     this._fullGate = options.fullGate;
@@ -373,6 +403,7 @@ export class MissionVerificationGate implements VerificationGateLike {
     this._hasFailedHealthCheck = options.hasFailedHealthCheck ?? (() => false);
     this._healthSummary = options.healthSummary ?? (() => "");
     this._goalContracts = options.goalContracts ?? null;
+    this._scratchScoped = options.scratchScoped ?? null;
   }
 
   async verify(): Promise<VerificationResult> {
@@ -432,8 +463,11 @@ export class MissionVerificationGate implements VerificationGateLike {
       return result;
     }
 
-    // Mutating missions keep the full runtime gate — nothing changes.
-    if (!this._isReadOnly()) {
+    // Mutating missions keep the full runtime gate — nothing changes —
+    // EXCEPT scratch-scoped goals: their mutations live in .litt/ and
+    // repo health checks were never the requested objective, so they
+    // verify proportionally through the evidence path below.
+    if (!this._isReadOnly() && !(this._scratchScoped?.() ?? false)) {
       return this._fullGate.verify();
     }
 
