@@ -5,7 +5,10 @@ import { SignUp } from "@clerk/nextjs";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Suspense } from "react";
-import { getSafeRedirectUrl } from "@/lib/safe-redirect-url";
+import {
+  getSafeRedirectUrl,
+  redirectPreservingAuthUrl,
+} from "@/lib/safe-redirect-url";
 import { SignupTracker } from "../SignupTracker";
 import {
   formatBits,
@@ -55,7 +58,9 @@ function SignUpContent() {
           <SignUp
             forceRedirectUrl={redirectUrl}
             fallbackRedirectUrl="/studio"
-            signInUrl="/sign-in"
+            // Symmetric hop: a visitor who arrived here carrying a return
+            // path and clicks "Sign in" instead keeps it (FR-073).
+            signInUrl={redirectPreservingAuthUrl("/sign-in", redirectUrl)}
             appearance={{
               elements: {
                 header: { display: "none" },
