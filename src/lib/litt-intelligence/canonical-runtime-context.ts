@@ -263,6 +263,7 @@ export function buildRuntimeContextBlock(ctx: CanonicalRuntimeContext): string {
     `- Live URL: ${ctx.deploymentUrl ?? "none"}`,
     `- Available tools: ${ctx.availableTools.length > 0 ? ctx.availableTools.join(", ") : "none"}`,
     `- Execution mode: ${ctx.executionMode}`,
+    "- Live data: state the current time, weather, news or prices ONLY from a tool result in this conversation. Web-search snippets are page text as published — never present a snippet, or a value from memory, as the current time or as a live reading.",
   ];
 
   if (ctx.projectId) {
