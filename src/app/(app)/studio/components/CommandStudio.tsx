@@ -22,6 +22,7 @@ import { resolveSelectedModelHealth } from "../lib/model-health";
 import { useCanonicalConversation } from "../hooks/useCanonicalConversation";
 import { downloadProjectExport } from "../lib/export-project";
 import { isOptimisticConversationId } from "../lib/optimistic-conversation";
+import { useMediaAttachToChat } from "../hooks/useMediaAttachToChat";
 import { latestRunOutcome, latestRunActivity, projectLastRun } from "../lib/last-run-outcome";
 import { approvalAwaitingDecision } from "../lib/approval-awaiting";
 import { useConversationStore } from "../stores/useConversationStore";
@@ -4030,6 +4031,10 @@ function CommandStudioContent() {
         );
       }}
       chatContent={boardChatContent}
+      conversationId={conversation.selectedConversationId}
+      onAttachedToChat={(id) => {
+        void conversation.loadMessages(id);
+      }}
       canvasContent={renderCanvasDesignStage()}
       summonPanel={summonBoardPanel}
       activityRunId={activityRunId}
@@ -4871,6 +4876,10 @@ function CommandStudioContent() {
                     <MediaWorkspacePanel
                       projectId={capabilities.projectId}
                       onOpenCreate={() => handleOpenDockTab("media")}
+                      conversationId={conversation.selectedConversationId}
+                      onAttachedToChat={(id) => {
+                        void conversation.loadMessages(id);
+                      }}
                     />
                   </div>
                 ) : WorkspaceComponent ? (
@@ -5487,11 +5496,24 @@ export { describeSourceRows };
 export function MediaWorkspacePanel({
   projectId,
   onOpenCreate,
+  conversationId,
+  onAttachedToChat,
 }: {
   projectId: string | null;
   onOpenCreate: () => void;
+  /**
+   * The current conversation of the current project (CommandStudio's
+   * selected conversation), for the detail view's "Add to chat"
+   * action. Null/absent — or an optimistic, not-yet-persisted id —
+   * means there is no server-known conversation to attach into, and
+   * the action guides the user instead of posting.
+   */
+  conversationId?: string | null;
+  /** Called after a successful attach so the chat reloads its messages. */
+  onAttachedToChat?: (conversationId: string) => void;
 }) {
   const refreshTrigger = useAssetsRefreshTrigger();
+  const { attaching, addToChat } = useMediaAttachToChat({ conversationId, onAttachedToChat });
   const [assets, setAssets] = useState<StudioAsset[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -5545,6 +5567,14 @@ export function MediaWorkspacePanel({
     setConfirmDelete(false);
     setActionNote(null);
   }, [selectedId]);
+
+  // "Add to chat" — the shared attach hook posts through the
+  // server-verified media-attach route and resolves to the note to
+  // show (success, or plain-words guidance/failure).
+  const addSelectedToChat = async () => {
+    if (!selected || attaching) return;
+    setActionNote(await addToChat(selected));
+  };
 
   const deleteSelected = async () => {
     if (!selected || deleting) return;
@@ -5739,6 +5769,23 @@ export function MediaWorkspacePanel({
               )}
 
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                {selected.kind === "image" && (
+                  <button
+                    type="button"
+                    data-testid="classic-media-action-add-to-chat"
+                    disabled={attaching}
+                    className="flex items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition hover:opacity-80 disabled:opacity-50"
+                    style={{ borderColor: "var(--studio-border)", color: "var(--text-primary)" }}
+                    onClick={() => void addSelectedToChat()}
+                  >
+                    {attaching ? (
+                      <LoaderCircle size={11} className="animate-spin" aria-hidden />
+                    ) : (
+                      <MessageSquare size={11} aria-hidden />
+                    )}{" "}
+                    Add to chat
+                  </button>
+                )}
                 {!confirmDelete ? (
                   <button
                     type="button"
