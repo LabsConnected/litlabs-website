@@ -1472,8 +1472,42 @@ const EXEC_CLAIM_RES: readonly RegExp[] = [
 ];
 
 /** Does the final answer claim an execution result it must have observed? */
+
+/**
+ * Epistemic scope guard. Result vocabulary inside a sentence whose prefix
+ * establishes capability, permission, or future/conditional action
+ * ("I can …", "help you with …", "such as …", "how to …", "would …")
+ * describes what LiTT CAN do — it does not assert an observed result.
+ * Without this, a plain "what can you do?" answer listing capabilities
+ * ("… type checking, running tests, building …") trips this gate and a
+ * conversational turn fails (live P0, owner cockpit 2026-12-06).
+ */
+const NON_ASSERTIVE_PREFIX_RE =
+  /\b(?:can|could|may|might|shall|should|will|would|unable to|not able to|helps?|helping|assist(?:s|ing)?|capabilit(?:y|ies)|such as|e\.g\b|for example|how to)\b/i;
+
+function sentenceStartBefore(text: string, index: number): number {
+  for (let i = index - 1; i >= 0; i--) {
+    const ch = text[i];
+    if (ch === "." || ch === "!" || ch === "?" || ch === "\n") return i + 1;
+  }
+  return 0;
+}
+
+const EXEC_CLAIM_RES_GLOBAL = EXEC_CLAIM_RES.map(
+  (re) => new RegExp(re.source, `${re.flags}g`),
+);
+
 export function claimsExecutionResult(content: string): boolean {
-  return EXEC_CLAIM_RES.some((re) => re.test(content));
+  for (const re of EXEC_CLAIM_RES_GLOBAL) {
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(content)) !== null) {
+      const prefix = content.slice(sentenceStartBefore(content, m.index), m.index);
+      if (!NON_ASSERTIVE_PREFIX_RE.test(prefix)) return true;
+      if (m[0].length === 0) re.lastIndex++;
+    }
+  }
+  return false;
 }
 
 // ─── Sequential request decomposition ──────────────────────────────

@@ -3375,12 +3375,20 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // Single concise terminal event — not raw response body. DONE is
           // claimed ONLY when the loop actually completed; every other
           // termination reports its real outcome (never DONE-on-failure).
+          // For a failed termination, carry the loop's own reason (first
+          // paragraph — e.g. the execution-evidence gate message) as
+          // fullText so the `v View` failure report shows WHY it failed,
+          // not just "did not complete".
+          const chatFailureReason = result.termination === "failed" && result.content.trim()
+            ? result.content.trim().split(/\n\s*\n/, 1)[0].slice(0, 500)
+            : null;
           store.actions.addActivity({
             id: `act_${Date.now()}_done`,
             ts: Date.now(),
             type: chatCompleted ? "agent.complete" : "agent.stopped",
             tag: chatCompleted ? "DONE" : "FAIL",
             text: `${chatCompleted ? "LiTT responded" : `LiTT ${result.termination === "cancelled" ? "cancelled" : "did not complete"}`} · ${seconds}s${chatToolCallCount > 0 ? ` · ${chatToolCallCount} tools` : ""}`,
+            ...(chatFailureReason ? { fullText: chatFailureReason } : {}),
           });
           // CHAT terminal truth: a non-complete termination is a real
           // failure/cancellation, never IDLE-over-a-stale-mission. The
