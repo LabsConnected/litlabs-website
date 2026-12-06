@@ -71,6 +71,7 @@ import {
   type RoutingClass,
 } from "../lib/latency-routing.js";
 import { matchLocalFastPath } from "../lib/local-fast-lane.js";
+import { formatPriorConversationContext } from "../lib/conversation-continuity.js";
 import { isConversationalPrompt, chatSystemPrompt } from "../lib/conversational.js";
 import {
   matchMachineLane,
@@ -3035,9 +3036,14 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             // /inspect uses the comprehensive inspection synthesis prompt;
             // regular READ queries use the standard read-results format.
             const inspectFocus = opts?.forceRead === true ? undefined : undefined;
-            const synthesisPrompt = opts?.forceRead === true
-              ? formatInspectionForSynthesis(readResults, inspectFocus)
-              : formatReadResultsForSynthesis(input, readResults);
+            // Continuity: the read synthesis sees the settled conversation
+            // that preceded this query, so a follow-up ("and the other
+            // one?") is resolvable instead of context-free.
+            const synthesisPrompt =
+              formatPriorConversationContext(priorMessages) +
+              (opts?.forceRead === true
+                ? formatInspectionForSynthesis(readResults, inspectFocus)
+                : formatReadResultsForSynthesis(input, readResults));
             const routed = routeForTarget(store, modelRuntime, signedIn, localLane, synthesisPrompt, undefined, profileHint);
             store.actions.setActiveModel(routed.label);
             await awaitRemoteReady(store, client, store.state.executionTarget);
