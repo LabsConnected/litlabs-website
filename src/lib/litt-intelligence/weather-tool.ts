@@ -126,6 +126,20 @@ export async function fetchWeatherForUser(
   }
 }
 
+/**
+ * Provenance line for every weather answer: the provider, the
+ * observation instant it reports, and when this server retrieved it.
+ * A live-data answer must carry its source and timestamp — values
+ * presented without them are indistinguishable from a guess or a
+ * stale snippet (the 2026-12-05 live-data accuracy defect).
+ */
+function weatherSourceLine(result: WeatherResult, observedLocal?: string): string {
+  const retrieved = `${new Date(result.fetchedAt).toISOString().slice(11, 16)} UTC`;
+  return observedLocal
+    ? `\nSource: Open-Meteo — observed ${observedLocal} local · retrieved ${retrieved}`
+    : `\nSource: Open-Meteo · retrieved ${retrieved}`;
+}
+
 function formatDayLabel(dateStr: string): string {
   // Open-Meteo daily dates are YYYY-MM-DD in the location's timezone;
   // anchor at noon so the label never shifts a day in US timezones.
@@ -159,6 +173,7 @@ function formatDailyForecast(
     text += `\nFor reference, today: ${describeWeatherCode(today.weatherCode)}, ${formatTemperature(ctx, today.tempMax)} / ${formatTemperature(ctx, today.tempMin)}`;
   }
 
+  text += weatherSourceLine(result);
   return text;
 }
 
@@ -186,6 +201,7 @@ function formatHourlyForecast(
     text += `\nRain likely around ${rainTime} (${nextRain.precipitationProbability}% chance).`;
   }
 
+  text += weatherSourceLine(result);
   return text;
 }
 
@@ -215,6 +231,7 @@ function formatWeatherResult(
   let text = `Weather for ${locationName}:\n`;
   text += `${desc}, ${temp} (feels like ${feels})\n`;
   text += `Humidity: ${c.humidity}%, Wind: ${c.windSpeed} km/h`;
+  text += weatherSourceLine(result, c.time.replace("T", " "));
 
   return text;
 }
