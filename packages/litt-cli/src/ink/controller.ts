@@ -510,13 +510,15 @@ async function runMachineLane(
       const refusal = refusalReason(cmd, { readOnly });
       if (refusal) {
         const risk = classifyMachineCommand(cmd);
-        act(
-          store,
-          `LOCAL · ${cmd.raw} — REFUSED (${refusal}). Use the mission path instead.`,
-          "error",
-          "failed",
-          "MACHINE",
-        );
+        store.actions.addActivity({
+          id: `act_${Date.now()}_refused_${Math.random().toString(36).slice(2, 6)}`,
+          ts: Date.now(),
+          type: "error",
+          tag: "MACHINE",
+          semantic: "failed",
+          text: `LOCAL · ${cmd.raw} — REFUSED (${refusal}). Use the mission path instead.`,
+          fullText: `Command: ${cmd.raw}\nReason: ${refusal}\nRisk class: ${risk.level}/${risk.capability}`,
+        });
         results.push({
           command: cmd,
           result: {
@@ -583,13 +585,18 @@ async function runMachineLane(
         streamMsgId,
         results.length > 1 ? `\n\n${formatted}` : formatted,
       );
-      act(
-        store,
-        truncateActivity(formatted, 120),
-        result.success ? "info" : "error",
-        result.success ? "success" : "failed",
-        "MACHINE",
-      );
+      // fullText carries the COMPLETE command output (stdout/stderr), so
+      // the activity entry's expand action shows the real diagnostic
+      // instead of a truncated one-liner.
+      store.actions.addActivity({
+        id: `act_${Date.now()}_mres_${Math.random().toString(36).slice(2, 6)}`,
+        ts: Date.now(),
+        type: result.success ? "info" : "error",
+        tag: "MACHINE",
+        semantic: result.success ? "success" : "failed",
+        text: truncateActivity(formatted, 120),
+        fullText: formatted,
+      });
       if (!result.success) allOk = false;
     }
 
@@ -614,6 +621,7 @@ async function runMachineLane(
         type: "agent.complete",
         tag: "MACHINE",
         text: `LOCAL · ${results.length} command(s) complete · ${elapsedTotal}s — no remote contact`,
+        fullText: output,
       });
       settle("complete", { holoState: "COMPLETE", idleDelayMs: 1500 });
     } else {
@@ -623,6 +631,7 @@ async function runMachineLane(
         type: "agent.complete",
         tag: "MACHINE",
         text: `LOCAL · ${results.length} command(s) done · ${elapsedTotal}s — some failed (no remote contact)`,
+        fullText: output,
       });
       settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
     }
@@ -3007,14 +3016,17 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           perf.addCount("tool_calls", readResults.length);
           for (const r of readResults) {
             perf.mark(`tool_end:${r.toolId}`);
-            // Surface truthful tool activity.
-            act(
-              store,
-              `${r.label}: ${r.result.success ? r.result.message : r.result.message}`,
-              r.result.success ? "info" : "error",
-              r.result.success ? "success" : "failed",
-              "READ",
-            );
+            // Surface truthful tool activity. fullText keeps the complete
+            // tool message so the expand action shows the real diagnostic.
+            store.actions.addActivity({
+              id: `act_${Date.now()}_rtool_${Math.random().toString(36).slice(2, 6)}`,
+              ts: Date.now(),
+              type: r.result.success ? "info" : "error",
+              tag: "READ",
+              semantic: r.result.success ? "success" : "failed",
+              text: truncateActivity(`${r.label}: ${r.result.message}`, 120),
+              fullText: `${r.label} (${r.toolId})\n${r.result.message}`,
+            });
           }
 
           // ─── Optional synthesis ───
