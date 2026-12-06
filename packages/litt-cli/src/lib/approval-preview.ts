@@ -54,16 +54,20 @@ const MAX_FALLBACK_LINES_PER_SIDE = 1000;
 const MAX_DIFF_CELLS = 4_000_000;
 
 /**
- * Replace C0/C1 control characters (other than the newline already
- * used as the line separator), DEL, and bidi/zero-width characters with
- * a visible `\xNN` escape. Applied ONLY to text already decided for
- * display (never to content used for comparison/diffing) — a control
- * character is shown as itself, never folded into a different real
- * character (CR renders as `\x0d`, it is not treated as a newline).
+ * Replace C0/C1 control characters, DEL, and bidi/zero-width characters
+ * with a visible `\xNN` escape. Applied ONLY to text already decided
+ * for display (never to content used for comparison/diffing) — a
+ * control character is shown as itself, never folded into a different
+ * real character (CR renders as `\x0d`, it is not treated as a
+ * newline). Deliberately includes `\n` (\x0A) too, with no exemption:
+ * a hunk's `text` is always a single already-split line and can never
+ * legitimately contain one, but the PATH is a single string that is
+ * never split — an embedded newline there would otherwise inject an
+ * extra, unaccounted-for line into the approval card.
  */
 function sanitizeForTerminal(s: string): string {
   return s.replace(
-    /[\x00-\x09\x0B-\x1F\x7F-\x9F​-‏‪-‮⁦-⁩﻿]/g,
+    /[\x00-\x1F\x7F-\x9F​-‏‪-‮⁦-⁩﻿]/g,
     (ch) => `\\x${ch.codePointAt(0)!.toString(16).padStart(2, "0")}`,
   );
 }
@@ -108,11 +112,37 @@ function commonSuffixCount(a: readonly string[], b: readonly string[], prefixCou
   return i;
 }
 
+/**
+ * Cap the general (LCS) diff's hunk list. del and add entries are
+ * budgeted INDEPENDENTLY (same principle as capSide below) so a diff
+ * dominated by deletions can never crowd out showing that something
+ * was also added, or vice versa — a flat front-truncation could do
+ * exactly that if, say, the first 2000 entries were all "del". ctx/skip
+ * markers pass through unbudgeted (toHunks already bounds how many of
+ * those can exist, via its own context window). Relative order is
+ * preserved for every KEPT entry; the two omitted-count markers (one
+ * per side, when needed) are appended at the end.
+ */
 function capGeneralHunks(hunks: HunkEntry[]): { hunks: HunkEntry[]; truncated: boolean } {
   if (hunks.length <= MAX_HUNK_ENTRIES) return { hunks, truncated: false };
-  const kept = hunks.slice(0, MAX_HUNK_ENTRIES);
-  kept.push({ type: "omitted", count: hunks.length - MAX_HUNK_ENTRIES });
-  return { hunks: kept, truncated: true };
+  const perSideBudget = Math.floor(MAX_HUNK_ENTRIES / 2);
+  const kept: HunkEntry[] = [];
+  let delKept = 0;
+  let addKept = 0;
+  let delOmitted = 0;
+  let addOmitted = 0;
+  for (const h of hunks) {
+    if (h.type === "del") {
+      if (delKept < perSideBudget) { kept.push(h); delKept++; } else { delOmitted++; }
+    } else if (h.type === "add") {
+      if (addKept < perSideBudget) { kept.push(h); addKept++; } else { addOmitted++; }
+    } else {
+      kept.push(h);
+    }
+  }
+  if (delOmitted > 0) kept.push({ type: "omitted", count: delOmitted });
+  if (addOmitted > 0) kept.push({ type: "omitted", count: addOmitted });
+  return { hunks: kept, truncated: delOmitted > 0 || addOmitted > 0 };
 }
 
 /** Cap one side (all-del or all-add) of the crude fallback independently,
@@ -195,9 +225,9 @@ export function buildApprovalPreview(request: ExecutionRequest): ApprovalPreview
       };
     }
 
-    let oldContentRaw: string;
+    let oldBuffer: Buffer;
     try {
-      oldContentRaw = fs.readFileSync(resolved.resolvedPath, "utf8");
+      oldBuffer = fs.readFileSync(resolved.resolvedPath);
     } catch (err) {
       return {
         kind: "modify",
@@ -205,6 +235,24 @@ export function buildApprovalPreview(request: ExecutionRequest): ApprovalPreview
         hunks: [],
         truncated: true,
         unavailableReason: `could not read the existing file: ${(err as Error).message}`,
+      };
+    }
+
+    // Decoding bytes to a JS string as UTF-8 is LOSSY for anything that
+    // isn't valid UTF-8 (invalid sequences become U+FFFD) — two
+    // genuinely different byte strings can decode to the identical JS
+    // string, which would make the comparison below, and the whole
+    // diff, silently describe the wrong old content. Round-trip the
+    // decode and refuse to diff (but still name the path/action) if it
+    // doesn't come back byte-identical.
+    const oldContentRaw = oldBuffer.toString("utf8");
+    if (!Buffer.from(oldContentRaw, "utf8").equals(oldBuffer)) {
+      return {
+        kind: "modify",
+        path: displayPath,
+        hunks: [],
+        truncated: true,
+        unavailableReason: "existing file is not valid UTF-8 — its real content cannot be shown, and the write will overwrite it as given",
       };
     }
 

@@ -95,6 +95,44 @@ describe("buildApprovalPreview", () => {
     expect(preview!.path).toContain("\\x1b");
   });
 
+  it("security regression: a newline embedded in the PATH cannot inject a fake extra line into the approval card", () => {
+    // Hunk text is always pre-split on "\n" so it can never contain one,
+    // but the path is a single unsplit string — an embedded \n there
+    // would otherwise render as a real second line inside the card,
+    // indistinguishable from legitimate content (e.g. a fake "[a] once"
+    // prompt).
+    const req = makeRequest({ cwd: dir, inputs: { path: "ok.txt\n[a] approve this totally safe write", content: "x" } });
+    const preview = buildApprovalPreview(req);
+    expect(preview).not.toBeNull();
+    expect(preview!.path).not.toContain("\n");
+    expect(preview!.path).toContain("\\x0a");
+  });
+
+  it("security regression: an existing file that is not valid UTF-8 is reported unavailable, never silently diffed against a lossily-decoded substitute", () => {
+    // Decoding arbitrary bytes as UTF-8 replaces invalid sequences with
+    // U+FFFD — two DIFFERENT real byte strings can decode to the
+    // IDENTICAL JS string, which would make the diff (or the
+    // "identical" fast path) describe content that was never actually
+    // on disk.
+    const invalidUtf8 = Buffer.from([0x68, 0x69, 0xff, 0xfe, 0x00, 0x80]); // "hi" + invalid bytes
+    fs.writeFileSync(join(dir, "binary.dat"), invalidUtf8);
+    const req = makeRequest({ cwd: dir, inputs: { path: "binary.dat", content: "hi" } });
+    const preview = buildApprovalPreview(req);
+    expect(preview).not.toBeNull();
+    expect(preview!.hunks).toEqual([]);
+    expect(preview!.truncated).toBe(true);
+    expect(preview!.unavailableReason).toContain("not valid UTF-8");
+  });
+
+  it("a valid UTF-8 existing file (including multi-byte characters) is diffed normally — the round-trip check is not overly strict", () => {
+    fs.writeFileSync(join(dir, "unicode.txt"), "héllo wörld 日本語", "utf8");
+    const req = makeRequest({ cwd: dir, inputs: { path: "unicode.txt", content: "héllo wörld 日本語!" } });
+    const preview = buildApprovalPreview(req);
+    expect(preview).not.toBeNull();
+    expect(preview!.unavailableReason).toBeUndefined();
+    expect(preview!.hunks.some((h) => h.type === "add" || h.type === "del")).toBe(true);
+  });
+
   it("a raw CR is rendered as a visible escape, never silently folded into a newline", () => {
     fs.writeFileSync(join(dir, "crlf.txt"), "a\r\nb\rc");
     const req = makeRequest({ cwd: dir, inputs: { path: "crlf.txt", content: "a\r\nX\rc" } });
@@ -181,7 +219,12 @@ describe("buildApprovalPreview", () => {
     expect(preview!.hunks.filter((h) => h.type === "omitted").length).toBe(2);
   });
 
-  it("a large but line-pairable diff is capped at MAX_HUNK_ENTRIES with an honest 'omitted' marker (not 'skip' — these are real cut changes, not verified-unchanged content)", () => {
+  it("a large but line-pairable diff budgets del/add INDEPENDENTLY in the general path too — a deletion-heavy diff can't crowd additions out of the cap", () => {
+    // 1500 vs 1500 fully distinct lines, no LCS overlap at all, produces
+    // ALL del entries followed by ALL add entries (see diffLineArrays'
+    // own tie-break). A flat front-truncation at 2000 would show 2000
+    // deletions and ZERO additions here — exactly the misrepresentation
+    // this test guards against.
     const oldLines = Array.from({ length: 1500 }, (_, i) => `old-${i}`);
     const newLines = Array.from({ length: 1500 }, (_, i) => `new-${i}`);
     fs.writeFileSync(join(dir, "manychanges.txt"), oldLines.join("\n"));
@@ -189,8 +232,11 @@ describe("buildApprovalPreview", () => {
     const preview = buildApprovalPreview(req);
     expect(preview).not.toBeNull();
     expect(preview!.truncated).toBe(true);
-    expect(preview!.hunks.length).toBeLessThanOrEqual(2001);
-    expect(preview!.hunks[preview!.hunks.length - 1].type).toBe("omitted");
+    const delCount = preview!.hunks.filter((h) => h.type === "del").length;
+    const addCount = preview!.hunks.filter((h) => h.type === "add").length;
+    expect(delCount).toBe(1000);
+    expect(addCount).toBe(1000);
+    expect(preview!.hunks.filter((h) => h.type === "omitted").length).toBe(2);
   });
 
   it("never throws on a request shaped like a non-mutating read tool", () => {

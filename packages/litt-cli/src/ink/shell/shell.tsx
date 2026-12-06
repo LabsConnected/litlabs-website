@@ -134,6 +134,16 @@ export interface LiTTShellProps {
   /** Approval-wait clock (see cockpit-store pause/resumeBusyForApproval). */
   approvalSince: number | null;
   approvalAccumMs: number;
+  /** Esc/Ctrl+C while an approval owns the keyboard — deny AND cancel
+   *  the active mission. Matches app.tsx's own ApprovalUX instance;
+   *  both must carry the same wiring since OverlayKeyboardProvider's
+   *  registration map keys on the "approval" id, so whichever of the
+   *  two mounted instances registers last decides which handler is
+   *  actually live — they must behave identically either way. */
+  onApprovalCancelMission?: () => void;
+  /** Ctrl+O while an approval owns the keyboard — expand/collapse the
+   *  content/diff preview. Same rationale as onApprovalCancelMission. */
+  onApprovalToggleDetails?: () => void;
 }
 
 export function LiTTShell(props: LiTTShellProps): React.ReactElement {
@@ -148,6 +158,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     transcriptAnchor, onTranscriptPageChange, onTranscriptAnchorChange, onLiveViewportStart,
     project, branch, localRuntime, remoteRuntime = "offline", brain, activeModel, activeProvider, mode,
     approvalPrompt, onApprovalDecision, approvalSince, approvalAccumMs,
+    onApprovalCancelMission, onApprovalToggleDetails,
   } = props;
 
   const { stdout } = useStdout();
@@ -415,6 +426,9 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
         <ApprovalUX
           prompt={approvalPrompt}
           onDecision={onApprovalDecision}
+          onCancelMission={onApprovalCancelMission}
+          expanded={toolDetails}
+          onToggleDetails={onApprovalToggleDetails}
         />
       )}
 
