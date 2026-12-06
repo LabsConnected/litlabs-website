@@ -55,6 +55,11 @@ import type { VerificationResult } from "./verification-gate.js";
 import type { EvidenceType } from "./missions/mission-types.js";
 import { EVIDENCE_PRODUCER_TOOLS } from "./mission-planner.js";
 import { buildDateContext } from "./date-context.js";
+import {
+  loadProjectMemory,
+  formatProjectMemory,
+  type ProjectMemory,
+} from "./project-memory.js";
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -112,6 +117,11 @@ export interface AgentLoopOptions {
   priorMessages?: ChatMessage[];
   /** System prompt (prepended to the conversation) */
   systemPrompt?: string;
+  /**
+   * Project memory (AGENTS.md / LITT.md) to append to the system prompt.
+   * Omit to load it from `cwd`; pass null to disable it for this run.
+   */
+  projectMemory?: ProjectMemory | null;
   /** Project context to embed in the default system prompt (prevents model hallucination) */
   projectContext?: ProjectContext | null;
   /** Working directory for tool execution */
@@ -1789,12 +1799,18 @@ export async function runAgentLoop(
   const providerId = (options.model as { providerId?: string }).providerId;
   const compact = options.compact ?? providerId === "ollama";
   const contextBudget = options.contextBudget ?? (compact ? 2400 : 0);
-  const systemPrompt = options.systemPrompt ?? buildDefaultSystemPrompt(
+  // Repository conventions ride along with whichever base prompt is in
+  // use (default, chat or code) — a project's own rules apply in all of
+  // them. Bounded and optional: no file, no block.
+  const projectMemory = options.projectMemory === null
+    ? null
+    : loadProjectMemory(options.cwd);
+  const systemPrompt = (options.systemPrompt ?? buildDefaultSystemPrompt(
     toolDefs,
     options.projectContext ?? null,
     platform,
     compact,
-  );
+  )) + formatProjectMemory(projectMemory);
 
   // Build the conversation: system prompt, prior turns (context), then
   // the current prompt. See AgentLoopOptions.priorMessages.
