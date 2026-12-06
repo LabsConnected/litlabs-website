@@ -27,6 +27,14 @@ export type RemoteUnavailableReason =
   | "auth_expired"
   /** Session is invalid/revoked server-side. */
   | "auth_revoked"
+  /**
+   * Credentials exist but the token endpoint could not be reached to
+   * verify/refresh them (network failure, timeout, 5xx, rate limit).
+   * This is TRANSIENT — the stored credential may still be valid and
+   * must NOT be cleared. Distinct from auth_expired, which means the
+   * refresh token was definitively rejected.
+   */
+  | "auth_unavailable"
   /** terminal-server unreachable or unhealthy. */
   | "service_unavailable"
   /** Reached the service, but establishing the remote session failed. */
@@ -76,6 +84,7 @@ const SUBJECT: Record<RemoteUnavailableReason, string> = {
   not_authenticated: "Not authenticated.",
   auth_expired: "Authentication expired.",
   auth_revoked: "Authentication is no longer valid.",
+  auth_unavailable: "Authentication could not be verified.",
   service_unavailable: "Remote service unavailable.",
   session_failed: "Remote session could not be established.",
   endpoint_missing: "The terminal service does not provide this endpoint.",
@@ -96,6 +105,10 @@ const REMEDY: Record<RemoteUnavailableReason, string> = {
   not_authenticated: "Run 'litt login' to sign in, then retry with --remote.",
   auth_expired: "Your session expired and could not be refreshed. Run 'litt login' to sign in again.",
   auth_revoked: "Your session is no longer valid. Run 'litt login' to sign in again.",
+  // NOTE: deliberately does NOT suggest 'litt login' — the credential is
+  // retained and may still be valid; re-login is only needed if a later
+  // refresh is definitively rejected.
+  auth_unavailable: "LiTT could not reach the sign-in service to verify your session. Check your connection and retry — your saved login was kept.",
   service_unavailable: "The LiTT terminal service is unreachable. Check your connection or LITT_TERMINAL_URL.",
   session_failed: "Could not establish a remote session. Retry, or check the terminal service status.",
   // NOT "retry" — a missing route does not appear on the next attempt.
