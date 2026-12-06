@@ -29,7 +29,8 @@ export function ResumePicker({ sessions, onSelect, onCancel }: ResumePickerProps
     } else if (isDownArrow(key)) {
       setSelectedIdx((prev) => Math.min(sessions.length - 1, prev + 1));
     } else if (isEnter(key, input)) {
-      if (sessions[selectedIdx]) onSelect(sessions[selectedIdx]);
+      const idx = sessions.length === 0 ? -1 : Math.min(selectedIdx, sessions.length - 1);
+      if (idx >= 0 && sessions[idx]) onSelect(sessions[idx]);
     } else if (isEscape(key, input)) {
       onCancel();
     }
@@ -44,16 +45,26 @@ export function ResumePicker({ sessions, onSelect, onCancel }: ResumePickerProps
       {sessions.length === 0 ? (
         <Text dimColor>No saved sessions yet. Run a conversation and it will be saved here.</Text>
       ) : (
-        sessions.slice(0, 10).map((s, idx) => {
-          const isSelected = idx === selectedIdx;
-          return (
-            <Box key={s.id}>
-              <Text color={isSelected ? COLORS.brand : undefined}>{isSelected ? ">" : " "}</Text>
-              <Text color={COLORS.success} bold={isSelected}>{timeAgo(s.updatedAt).padEnd(4)}</Text>
-              <Text color={isSelected ? COLORS.brand : COLORS.text} bold={isSelected}>  {s.summary}</Text>
-            </Box>
-          );
-        })
+        // Scroll window — selection must stay visible. Previously only
+        // the first 10 rendered while the cursor could roam the whole
+        // list, hiding the highlight and allowing Enter on invisible rows.
+        (() => {
+          const VISIBLE = 10;
+          const clamped = Math.min(selectedIdx, sessions.length - 1);
+          const maxStart = Math.max(0, sessions.length - VISIBLE);
+          const start = Math.min(Math.max(0, clamped - Math.floor(VISIBLE / 2)), maxStart);
+          return sessions.slice(start, start + VISIBLE).map((s, offset) => {
+            const idx = start + offset;
+            const isSelected = idx === clamped;
+            return (
+              <Box key={s.id}>
+                <Text color={isSelected ? COLORS.brand : undefined}>{isSelected ? ">" : " "}</Text>
+                <Text color={COLORS.success} bold={isSelected}>{timeAgo(s.updatedAt).padEnd(4)}</Text>
+                <Text color={isSelected ? COLORS.brand : COLORS.text} bold={isSelected}>  {s.summary}</Text>
+              </Box>
+            );
+          });
+        })()
       )}
 
       <Box marginTop={1}>

@@ -265,19 +265,20 @@ export function Composer({
         }
         return;
       }
-      case "UP": {
-        const prev = onNavigateHistoryRef.current("up");
-        if (prev !== null) {
-          onChangeRef.current(prev);
-          setCaret(prev.length);
-          valueRef.current = prev;
-          caretRef.current = prev.length;
-          pokeRef.current();
-        }
-        return;
-      }
+      case "UP":
       case "DOWN": {
-        const prev = onNavigateHistoryRef.current("down");
+        // An open slash-command panel owns Up/Down — move the highlight
+        // (wrapping, same as Tab) instead of recalling input history.
+        // History recall only happens when no menu is open.
+        const commands = filterSlashCommands(valueRef.current);
+        if (commands.length > 0) {
+          const delta = evt.kind === "UP" ? -1 : 1;
+          const next = (slashSelectionRef.current + delta + commands.length) % commands.length;
+          slashSelectionRef.current = next;
+          setSlashSelection(next);
+          return;
+        }
+        const prev = onNavigateHistoryRef.current(evt.kind === "UP" ? "up" : "down");
         if (prev !== null) {
           onChangeRef.current(prev);
           setCaret(prev.length);
