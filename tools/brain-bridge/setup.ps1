@@ -22,11 +22,11 @@ param(
   [string]$Aud,
   [string]$Hostname = "brain.litlabs.net",
   [string]$RepoRoot = "C:\LiTT\Canonical-2026",
-  [string]$Home = "C:\ProgramData\LiTT\brain-bridge"
+  [string]$BridgeHome = "C:\ProgramData\LiTT\brain-bridge"
 )
 
 $ErrorActionPreference = "Stop"
-$env:BRAIN_BRIDGE_HOME = $Home
+$env:BRAIN_BRIDGE_HOME = $BridgeHome
 $doctor = Join-Path $RepoRoot "tools\brain-bridge\doctor.mjs"
 $provision = Join-Path $RepoRoot "tools\brain-bridge\cloudflare\provision.mjs"
 $install = Join-Path $RepoRoot "tools\brain-bridge\install-brain-bridge.ps1"
@@ -62,13 +62,13 @@ if ($provisionExit -eq 2) {
 if ($provisionExit -ne 0) { throw "provisioning failed (exit $provisionExit)" }
 
 Write-Host "`n=== 3/4 Install proxy task ===" -ForegroundColor Cyan
-$audFile = Join-Path $Home "cloudflare\access.json"
+$audFile = Join-Path $BridgeHome "cloudflare\access.json"
 if (-not $Aud -and (Test-Path $audFile)) {
   $Aud = (Get-Content $audFile -Raw | ConvertFrom-Json).aud
 }
 if (-not $Aud) { throw "Access AUD not found. Pass -Aud <tag> or let the provisioner create the Access app." }
 
-& $install -TeamDomain $TeamDomain -Aud $Aud -RepoRoot $RepoRoot -Home $Home
+& $install -TeamDomain $TeamDomain -Aud $Aud -RepoRoot $RepoRoot -BridgeHome $BridgeHome
 
 Write-Host "`n=== 4/4 Post-install verification ===" -ForegroundColor Cyan
 & node $doctor

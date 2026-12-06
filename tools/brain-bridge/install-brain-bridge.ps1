@@ -19,7 +19,7 @@ param(
   [Parameter(Mandatory = $true)][string]$TeamDomain,   # e.g. master-lit.cloudflareaccess.com
   [Parameter(Mandatory = $true)][string]$Aud,          # Access application AUD tag
   [string]$RepoRoot = "C:\LiTT\Canonical-2026",
-  [string]$Home = "C:\ProgramData\LiTT\brain-bridge",
+  [string]$BridgeHome = "C:\ProgramData\LiTT\brain-bridge",
   [string[]]$AllowedModels = @("litt-builder:8k")
 )
 
@@ -30,12 +30,12 @@ if (-not (Test-Path $serverScript)) {
   throw "server.mjs not found at $serverScript"
 }
 
-New-Item -ItemType Directory -Path $Home -Force | Out-Null
+New-Item -ItemType Directory -Path $BridgeHome -Force | Out-Null
 
 # Lock the directory down to SYSTEM and Administrators only.
-icacls $Home /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" | Out-Null
+icacls $BridgeHome /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" | Out-Null
 
-$secretFile = Join-Path $Home "bridge.secret"
+$secretFile = Join-Path $BridgeHome "bridge.secret"
 if (-not (Test-Path $secretFile)) {
   $bytes = New-Object byte[] 48
   [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
@@ -54,12 +54,12 @@ $config = [ordered]@{
   upstream    = "http://127.0.0.1:11434"
   port        = 11435
 }
-$configFile = Join-Path $Home "config.json"
+$configFile = Join-Path $BridgeHome "config.json"
 $config | ConvertTo-Json | Set-Content -Path $configFile -Encoding UTF8
 icacls $configFile /inheritance:r /grant:r "SYSTEM:F" "BUILTIN\Administrators:F" | Out-Null
 
 # Wrapper keeps secrets out of the task definition and out of process listings.
-$runScript = Join-Path $Home "run.ps1"
+$runScript = Join-Path $BridgeHome "run.ps1"
 @'
 $ErrorActionPreference = "Stop"
 $cfg = Get-Content (Join-Path $PSScriptRoot "config.json") -Raw | ConvertFrom-Json
