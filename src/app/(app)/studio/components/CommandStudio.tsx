@@ -446,7 +446,7 @@ function CommandStudioContent() {
   // panel and the Design canvas gestures share file cache + undo history
   // through ElementEditsContext (provided below).
   const elementEdits = useElementEdits(capabilities.projectId ?? null);
-  const [completion, setCompletion] = useState<{ changes: MutationSummary; previewUpdated: boolean; repaired: boolean } | null>(null);
+  const [completion, setCompletion] = useState<{ changes: MutationSummary; previewUpdated: boolean; repaired: boolean; siteName?: string | null; awaitingPublishApproval?: boolean } | null>(null);
 
   // Safety: clear any stuck body styles from resize handles that didn't
   // clean up properly. This is the #1 cause of "can't type in text fields"
@@ -2223,6 +2223,27 @@ function CommandStudioContent() {
           // approve-in-chat directive, 2026-11-11 — never send the user
           // hunting for Approve in the Activity/Live tab while the run
           // waits). Still no false "Done · No files changed" card.
+          // FR-077 exception — the PUBLISH gate only: when the gate is
+          // project.deploy and the build itself landed with a ready
+          // preview, the work the customer asked for IS built; only
+          // the deploy awaits their approval. The ready moment renders
+          // in the transcript above the pinned approval card, so the
+          // bare approval ask is never the first thing the customer
+          // meets after a build. Every other gate keeps the no-card
+          // behaviour: that run is paused mid-work, not finished.
+          if (
+            result.pendingApproval.toolId === "project.deploy" &&
+            previewReady &&
+            (filesChanged > 0 || repaired)
+          ) {
+            setCompletion({
+              changes,
+              previewUpdated: true,
+              repaired,
+              siteName: capabilities.projectName ?? null,
+              awaitingPublishApproval: true,
+            });
+          }
           setLittActiveTab("chat");
           if (isMobileLitt) {
             setMobileLittOpen(true);
@@ -2256,7 +2277,7 @@ function CommandStudioContent() {
           // from the failed run's own terminal state.
           const changeBearing = filesChanged > 0 || previewReady || repaired;
           if (changeBearing) {
-            setCompletion({ changes, previewUpdated: previewReady, repaired });
+            setCompletion({ changes, previewUpdated: previewReady, repaired, siteName: capabilities.projectName ?? null });
             setContextDrawerOpen(false);
             // The golden path ends with the user looking at the result,
             // not just a "Done" card — when the run finished with a live
@@ -2291,7 +2312,7 @@ function CommandStudioContent() {
       }
       return { accepted: false, persisted: false, errorKind: "network" as const };
     }
-  }, [conversation, capabilities.projectId, refreshCapabilities, isMobileLitt, studioShellActive, openStageSurface, studioTasks]);
+  }, [conversation, capabilities.projectId, capabilities.projectName, refreshCapabilities, isMobileLitt, studioShellActive, openStageSurface, studioTasks]);
 
   // ACC-05 item 4: keep the ask-litt listener's send ref current.
   useEffect(() => {
@@ -3605,6 +3626,7 @@ function CommandStudioContent() {
           setCompletion(null);
         }}
         onOpenPreview={() => summonBoardPanel("preview")}
+        onPublishCompletion={handleDeployRequest}
       />
       {chatErrorBanner}
       {/* Stop-and-ask project guard — pinned with the other decision
@@ -5866,6 +5888,7 @@ function StudioWorkSurface({
   onUndoCompletion,
   onContinueCompletion,
   onOpenPreview,
+  onPublishCompletion,
   ptyUsable = false,
   suppressEmptyState = false,
 }: {
@@ -5879,11 +5902,15 @@ function StudioWorkSurface({
   onRegenerateAction: (assistantMessageId?: string) => void;
   launchpadState: FirstMissionLaunchpadState;
   onFirstMissionAction: (action: FirstMissionActionId) => void;
-  completion?: { changes: MutationSummary; previewUpdated: boolean; repaired: boolean } | null;
+  completion?: { changes: MutationSummary; previewUpdated: boolean; repaired: boolean; siteName?: string | null; awaitingPublishApproval?: boolean } | null;
   onDismissCompletion?: () => void;
   onUndoCompletion?: () => void;
   onContinueCompletion?: () => void;
   onOpenPreview?: () => void;
+  /** FR-077 ready moment "Publish": the existing deploy-request path
+   *  (handleDeployRequest) — the deploy still pauses at the
+   *  ApprovalCard gate. */
+  onPublishCompletion?: () => void;
   /** Canonical runtime truth: is the interactive PTY usable right now. */
   ptyUsable?: boolean;
   suppressEmptyState?: boolean;
@@ -5945,6 +5972,7 @@ function StudioWorkSurface({
           onUndoCompletion={onUndoCompletion}
           onContinueCompletion={onContinueCompletion}
           onOpenPreview={onOpenPreview}
+          onPublishCompletion={onPublishCompletion}
           // Canonical runtime truth — the ONLY consumer path for PTY
           // usability outside useProjectRuntime itself.
           ptyUsable={ptyUsable}
