@@ -68,6 +68,13 @@ export interface MachineMatch {
   summary: string;
   /** The execution locus for every command in this match (always "local"). */
   locus: ExecutionLocus;
+  /**
+   * The request declared read-only intent ("read only", "do not modify
+   * anything", or a system diagnostic). The lane then enforces the strict
+   * read-only allowlist — any command with a write side effect is refused
+   * before the gateway sees it.
+   */
+  readOnly?: boolean;
 }
 
 /** Result of a single machine command execution. */
@@ -114,6 +121,90 @@ const TRAILING_POLICY_PATTERNS = [
 function hasLocalIntent(input: string): boolean {
   const lower = input.toLowerCase();
   return LOCAL_INTENT_PHRASES.some((p) => lower.includes(p));
+}
+
+/**
+ * True when the request itself declares a read-only posture. Such a
+ * request opts into the STRICT read-only allowlist: only commands with no
+ * side effects may run, even though the gateway would otherwise permit a
+ * mutating command in ACT mode.
+ */
+export function declaresReadOnly(input: string): boolean {
+  return TRAILING_POLICY_PATTERNS.some((p) => p.test(input));
+}
+
+// ─── Natural-language system diagnostics ───────────────────────────
+
+/**
+ * Hardware/machine nouns. A request naming one of these is about the
+ * COMPUTER, not the repository — the fallback planner already classifies
+ * such goals as "system" and refuses to plan repository steps for them.
+ * The machine lane answers them with real local inspection commands.
+ */
+const SYSTEM_NOUN_RE =
+  /\b(?:pc|computer|laptop|desktop|workstation|machine|system|windows|macos|linux|ubuntu|cpu|processor|memory|ram|hard drive|hdd|ssd|disk|drive space|startup|startup programs|processes|process list|performance|resource monitor|task manager)\b/i;
+
+/**
+ * Diagnostic/performance intent. Only these phrasings name inspection —
+ * "use my machine to run the tests" names a machine but is not a system
+ * diagnostic.
+ */
+const SYSTEM_DIAGNOSTIC_INTENT_RE =
+  /\b(?:diagnos\w*|check\w*|inspect\w*|analy[sz]\w*|assess\w*|benchmark\w*|why\s+(?:is|are|does)|what'?s\s+(?:slowing|making|eating)|slow(?:ing|ness|ed)?\s+down|slow|performance|health|bottleneck|high\s+(?:cpu|memory|disk)|memory\s+usage|disk\s+usage|overheat\w*|freezing|lag(?:ging)?|taking\s+forever)\b/i;
+
+/**
+ * Definitional questions about a machine concept ("what is a CPU",
+ * "explain what RAM is", "how does a hard drive work") are CHAT, not
+ * local execution. They qualify as diagnostics only when they also carry
+ * a self-reference ("what is slow on my PC").
+ */
+const SYSTEM_SELF_REFERENCE_RE =
+  /\b(?:my|this|our|the)\s+(?:pc|computer|laptop|desktop|workstation|machine|system|windows|macos|linux|cpu|processor|memory|ram|disk|drive)\b/i;
+const DEFINITIONAL_RE =
+  /^\s*(?:explain|define|what\s+(?:is|are)|how\s+(?:does|do)|why\s+(?:is|are|does|do))\b/i;
+
+/** Leading mutation verbs — "fix my slow PC" needs the mission path. */
+const SYSTEM_MUTATION_LEAD_RE =
+  /^\s*(?:fix|repair|clean|cleanup|delete|remove|uninstall|install|update|upgrade|replace|reset|optimize|boost|free)\b/i;
+
+/**
+ * True when the natural-language request asks for a LOCAL system
+ * diagnostic ("why is my PC slow", "check my computer performance",
+ * "diagnose this machine"). These are answerable with real read-only
+ * local commands, so they route through the machine lane instead of a
+ * model that has no access to the machine and can only guess.
+ */
+export function isSystemDiagnosticRequest(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed) return false;
+  if (SYSTEM_MUTATION_LEAD_RE.test(trimmed)) return false;
+  if (!SYSTEM_NOUN_RE.test(trimmed)) return false;
+  if (!SYSTEM_DIAGNOSTIC_INTENT_RE.test(trimmed)) return false;
+  if (DEFINITIONAL_RE.test(trimmed) && !SYSTEM_SELF_REFERENCE_RE.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Read-only diagnostic commands for the current platform. Every command
+ * here only READS machine state — no service changes, no cleanup, no
+ * registry writes. Platform is injectable for tests.
+ */
+export function systemDiagnosticCommands(
+  platform: NodeJS.Platform = process.platform,
+): MachineCommand[] {
+  if (platform === "win32") {
+    return [
+      { command: "systeminfo", args: [], raw: "systeminfo" },
+      { command: "tasklist", args: [], raw: "tasklist" },
+    ];
+  }
+  return [
+    { command: "uname", args: ["-a"], raw: "uname -a" },
+    { command: "ps", args: ["aux"], raw: "ps aux" },
+    { command: "df", args: ["-h"], raw: "df -h" },
+  ];
 }
 
 // ─── Command parsing ───────────────────────────────────────────────
@@ -304,6 +395,21 @@ export function matchMachineLane(input: string): MachineMatch | null {
     };
   }
 
+  // ─── Natural-language system diagnostic ─────────────────────────
+  // "Why is my PC slow" / "check my computer performance" / "diagnose
+  // this machine" are answerable with real local inspection — a model has
+  // no access to the machine and can only invent numbers. Route them
+  // through this lane with read-only commands.
+  if (isSystemDiagnosticRequest(input)) {
+    const commands = systemDiagnosticCommands();
+    return {
+      commands,
+      summary: `LOCAL · system diagnostic (${commands.length} read-only commands)`,
+      locus: "local",
+      readOnly: true,
+    };
+  }
+
   // ─── Natural language with explicit local intent ────────────────
   if (!hasLocalIntent(input)) return null;
   const commands = extractCommands(input);
@@ -315,6 +421,7 @@ export function matchMachineLane(input: string): MachineMatch | null {
       ? `LOCAL · ${commands[0].raw}`
       : `LOCAL · ${commands.length} commands`,
     locus: "local",
+    readOnly: declaresReadOnly(input) || undefined,
   };
 }
 
