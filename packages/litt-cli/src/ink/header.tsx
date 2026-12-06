@@ -2,8 +2,11 @@
  * Header — the compact LiTT identity bar.
  *
  * ```
- *    █o█  LiTT                                       litt-coder:8k · Ollama · local
- *   █████ AI DEVELOPMENT OS
+ *   ▄   ▪ ▄▄▄▄▄ ▄▄▄▄▄                              litt-coder:8k · Ollama · local
+ *   █   █   █     █
+ *   █▄▄▄▄ █   █     █
+ *   ╰───────────────────╼ ◆
+ *      T H I N K . B U I L D .
  *   litlabs-website / fix/studio-mission-20261030
  *   ──────────────────────────────────────────────────────────────
  * ```
@@ -26,7 +29,7 @@ import { Box, Text, useStdout } from "ink";
 import { COLORS } from "./colors.js";
 import type { ExecutionTarget } from "../lib/execution-target.js";
 import { SectionDivider, classifyWidth, formatGitDirty, truncateMid } from "./ui-primitives.js";
-import { TreeLockup } from "./litt-tree.js";
+import { FusionLockup, type FusionActivity } from "./fusion-brand.js";
 import { CONTENT_MEASURE, shortModelName } from "./text-wrap.js";
 import type { ModelDefaultSource } from "../lib/model-default.js";
 
@@ -103,6 +106,9 @@ export interface HeaderProps {
   signedIn?: boolean;
   /** Compact flag retained for call-site compat. */
   compact?: boolean;
+  /** Agent activity state — drives the ◆ signature diamond in the
+   *  Fusion wordmark. Defaults to idle. */
+  activity?: FusionActivity;
 }
 
 export function Header({
@@ -116,6 +122,7 @@ export function Header({
   executionTarget,
   gitModified = 0,
   gitUntracked = 0,
+  activity = "idle",
 }: HeaderProps): React.ReactElement {
   const { stdout } = useStdout();
   const width = stdout?.columns ?? 80;
@@ -139,14 +146,14 @@ export function Header({
   return (
     <Box flexDirection="column" paddingX={w === "narrow" ? 1 : 2}>
       <Box flexDirection="column" width={contentWidth}>
-        {/* Two rows of identity: the Tree mark + wordmark/tagline on the
-            left, the lane the next turn will actually use on the right.
-            The lane keeps its top alignment so a 2-row mark never pushes
-            it off the first line. */}
+        {/* Two rows of identity: the Fusion wordmark on the left, the
+            lane the next turn will actually use on the right. The lane
+            keeps its top alignment so the 5-row mark never pushes it
+            off the first line. */}
         <Box justifyContent="space-between" alignItems="flex-start">
-          <TreeLockup
-            variant={w === "narrow" ? "nano" : "mark"}
-            showTagline={w !== "narrow"}
+          <FusionLockup
+            variant={w === "narrow" ? "compact" : "full"}
+            activity={activity}
           />
           <Text color={laneColor}>{laneText}</Text>
         </Box>

@@ -2,7 +2,7 @@
  * Welcome — the idle LiTT shell face.
  *
  * Minimal by design: the Header directly above already carries the
- * brand (tree mark + "LiTT" + tagline) and the project/branch line —
+ * brand (Fusion wordmark + THINK. BUILD. tagline) and the project/branch line —
  * repeating either here was the defect this file exists to fix (two
  * different tree sizes, two copies of the same project/branch text,
  * a large bordered panel around what amounts to a single prompt line).
