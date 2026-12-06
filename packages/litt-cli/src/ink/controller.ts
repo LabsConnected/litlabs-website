@@ -78,6 +78,8 @@ import {
   classifyMachineCommand,
   refusalReason,
   formatMachineResult,
+  commandFromInputs,
+  isProvablyReadOnly,
   type MachineCommandResult,
 } from "../lib/machine-lane.js";
 import { shouldBlockModelPath, CAPABILITY_GATE_MESSAGE, LOCAL_ONLY_GATE_MESSAGE } from "../lib/capability-gate.js";
@@ -497,9 +499,33 @@ async function runMachineLane(
   let allOk = true;
 
   try {
-    const gateway = session.getGateway();
     const cwd = session.getCwd();
     const mode = session.getMode();
+
+    // ─── Read-only diagnostics execute without a human round-trip ────
+    // A request that declared read-only intent only reaches this point
+    // after the lane refused every command that is not provably
+    // side-effect free, so "check my PC health" parked on a five-minute
+    // approval card for `systeminfo` — a diagnostic the lane had already
+    // proven cannot modify anything. For THAT narrow class the lane may
+    // answer its own approval; every other command (any mutation, an
+    // unknown executable, `sc`, `npm install`, `git checkout`) delegates
+    // to the human surface unchanged, and delegates to a DENY when the
+    // session has no interactive surface at all.
+    //
+    // Nothing in the gateway is bypassed: classification, PLAN/ACT
+    // enforcement and the execution capsule all still run. Only the
+    // consent prompt for work that provably changes nothing is elided.
+    const humanApproval = session.getApprovalHandler();
+    const gateway = readOnly
+      ? session.createGateway(session.getDefaultTools(), async (request, risk) => {
+          if (request.toolId === "project.run") {
+            const requested = commandFromInputs(request.inputs);
+            if (requested && isProvablyReadOnly(requested)) return true;
+          }
+          return humanApproval ? humanApproval(request, risk) : false;
+        })
+      : session.getGateway();
 
     for (const cmd of commands) {
       // ─── Up-front refusal ────────────────────────────────────────

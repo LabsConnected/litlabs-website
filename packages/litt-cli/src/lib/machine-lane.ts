@@ -623,6 +623,45 @@ export function shouldRefuseUpFront(
   return refusalReason(command, opts) !== null;
 }
 
+/**
+ * Rebuild a MachineCommand from `project.run` inputs.
+ *
+ * The gateway hands the approval callback the raw request inputs; the lane
+ * needs the same { command, args } shape the refusal checks use so it can
+ * judge the EXACT command being approved instead of the whole request.
+ * Returns null when no executable was supplied — never a partial command.
+ */
+export function commandFromInputs(
+  inputs: Record<string, unknown> | null | undefined,
+): MachineCommand | null {
+  const command = inputs?.command;
+  if (typeof command !== "string" || command.trim() === "") return null;
+  const rawArgs = inputs?.args;
+  const args = Array.isArray(rawArgs) ? rawArgs.map((a) => String(a)) : [];
+  return {
+    command: command.trim(),
+    args,
+    raw: [command.trim(), ...args].join(" "),
+  };
+}
+
+/**
+ * True when the command is PROVABLY side-effect free: it passes the same
+ * strict read-only allowlist the lane refuses on, and is not in the
+ * always-destructive set.
+ *
+ * This is the only class of command the machine lane may execute without
+ * a human approval round-trip. The check is deliberately identical to
+ * the refusal path — one allowlist, no second opinion — so a command can
+ * never be "read-only enough to auto-run" yet "too dangerous to allow".
+ * Anything else (mutations, unknown executables, `npm install`, `sc`, a
+ * `git checkout`) is NOT provably read-only and still requires a human.
+ */
+export function isProvablyReadOnly(command: MachineCommand): boolean {
+  if (refusalReason(command, { readOnly: true }) !== null) return false;
+  return isReadOnlyCommand(command);
+}
+
 // ─── Result formatting ─────────────────────────────────────────────
 
 /**
