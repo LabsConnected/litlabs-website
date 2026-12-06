@@ -374,23 +374,56 @@ function looksLikeCommand(line: string): boolean {
  * Returns null otherwise (the controller falls through to the normal
  * READ/MISSION/CHAT path, which may contact the remote model server).
  */
+/**
+ * Collapse byte-identical commands into their first occurrence.
+ *
+ * A request that lists the same command twice would otherwise EXECUTE it
+ * twice through the gateway — two real process runs, two approval prompts
+ * for a mutating call, and duplicate output in the transcript. The lane
+ * has no new evidence to gain from a repeat, so the repeat is dropped
+ * before dispatch (the same rule the agent loop applies to repeated tool
+ * calls). Comparison is on the normalized executable + structured argv,
+ * never the raw line, so `git status` and `git   status` are one command.
+ */
+export function dedupeCommands(commands: MachineCommand[]): {
+  commands: MachineCommand[];
+  dropped: number;
+} {
+  const seen = new Set<string>();
+  const kept: MachineCommand[] = [];
+  for (const command of commands) {
+    const key = `${normalizeCommand(command.command)}::${JSON.stringify(command.args)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(command);
+  }
+  return { commands: kept, dropped: commands.length - kept.length };
+}
+
+/** Build the standard machine-lane summary for a deduplicated command list. */
+function summarizeCommands(commandList: MachineCommand[], dropped: number): string {
+  const base = commandList.length === 1
+    ? `LOCAL · ${commandList[0].raw}`
+    : `LOCAL · ${commandList.length} commands`;
+  return dropped > 0 ? `${base} · ${dropped} duplicate(s) skipped` : base;
+}
+
 export function matchMachineLane(input: string): MachineMatch | null {
   // ─── /local slash command ───────────────────────────────────────
   if (input.startsWith("/local ") || input === "/local") {
     const body = input.slice("/local".length).trim();
     if (body === "") return null;
     // /local supports multi-line: each line is a separate command.
-    const commands: MachineCommand[] = [];
+    const parsed: MachineCommand[] = [];
     for (const line of body.split(/\r?\n/)) {
-      const parsed = parseCommandLine(line);
-      if (parsed) commands.push(parsed);
+      const command = parseCommandLine(line);
+      if (command) parsed.push(command);
     }
-    if (commands.length === 0) return null;
+    if (parsed.length === 0) return null;
+    const { commands, dropped } = dedupeCommands(parsed);
     return {
       commands,
-      summary: commands.length === 1
-        ? `LOCAL · ${commands[0].raw}`
-        : `LOCAL · ${commands.length} commands`,
+      summary: summarizeCommands(commands, dropped),
       locus: "local",
     };
   }
@@ -412,14 +445,13 @@ export function matchMachineLane(input: string): MachineMatch | null {
 
   // ─── Natural language with explicit local intent ────────────────
   if (!hasLocalIntent(input)) return null;
-  const commands = extractCommands(input);
-  if (!commands || commands.length === 0) return null;
+  const extracted = extractCommands(input);
+  if (!extracted || extracted.length === 0) return null;
+  const { commands, dropped } = dedupeCommands(extracted);
 
   return {
     commands,
-    summary: commands.length === 1
-      ? `LOCAL · ${commands[0].raw}`
-      : `LOCAL · ${commands.length} commands`,
+    summary: summarizeCommands(commands, dropped),
     locus: "local",
     readOnly: declaresReadOnly(input) || undefined,
   };
