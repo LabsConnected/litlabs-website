@@ -32,6 +32,7 @@ import { resolveEffectiveProvider } from "../lib/startup-status.js";
 import { probeLocalLane } from "../lib/local-lane.js";
 import { REMOTE_LITT_LABEL } from "@litt/models";
 import { collectPathIntegrity } from "../lib/path-integrity.js";
+import { collectRuntimeCapabilities } from "../lib/runtime-capabilities.js";
 
 export async function doctorCommand(args: string[]): Promise<number> {
   // Subcommand: litt doctor input — interactive input diagnostic
@@ -194,14 +195,26 @@ export async function doctorCommand(args: string[]): Promise<number> {
     // package.json read may fail in some setups
   }
   console.log(`${label("ExecutionGateway:")} ${value("available", c.green)}`);
-  const providerStatus = process.env.OPENAI_API_KEY
-    ? value("OpenAI (key set)", c.green)
-    : process.env.GROQ_API_KEY
-      ? value("Groq (key set)", c.green)
-      : process.env.OPENROUTER_API_KEY
-        ? value("OpenRouter (key set)", c.green)
-        : value("not configured", c.yellow);
-  console.log(`${label("Model Provider:")} ${providerStatus}`);
+  // "Configured" and "active" are different questions and used to be
+  // answered by one misleading line: a remote key sitting in the environment
+  // made this print "Model Provider: OpenAI (key set)" while LOCAL Ollama was
+  // actually serving the request, and it said "not configured" in yellow when
+  // a local model was working perfectly. This line now reports key presence
+  // only, and the ACTIVE provider is resolved once, below, from the same
+  // resolver the startup banner uses.
+  const configuredProviderKeys = [
+    ["OPENAI_API_KEY", "OpenAI"],
+    ["GROQ_API_KEY", "Groq"],
+    ["OPENROUTER_API_KEY", "OpenRouter"],
+    ["ANTHROPIC_API_KEY", "Anthropic"],
+    ["DEEPSEEK_API_KEY", "DeepSeek"],
+    ["MISTRAL_API_KEY", "Mistral"],
+  ]
+    .filter(([key]) => !!process.env[key])
+    .map(([, name]) => name as string);
+  console.log(
+    `${label("Provider keys:")} ${configuredProviderKeys.length ? value(configuredProviderKeys.join(", "), c.green) : value("none configured", c.dim)} ${c.dim}(active provider reported below)${c.reset}`,
+  );
   console.log(`${label("Mode:")} ${value(process.env.LITT_MODE ?? "act", c.dim)}`);
 
   // ─── P0-8: Hardened doctor checks ───────────────────────────────
@@ -335,6 +348,54 @@ export async function doctorCommand(args: string[]): Promise<number> {
   }
   ok("ShellExecutor: available");
   ok("ExecutionGateway: available");
+
+  // ─── Runtime capabilities — verified, not assumed ──────────────────
+  // Everything below is checked here and now. Anything that cannot be
+  // verified is reported as such instead of being advertised as ready.
+  header("Runtime Capabilities");
+  const capabilities = await collectRuntimeCapabilities({ workspace: project.rootDir });
+
+  console.log(
+    `${label("Execution:")} ${value(capabilities.execution, capabilities.execution === "LOCAL" ? c.green : c.cyan)}${capabilities.localOnly ? value(" (local-only mode ON)", c.yellow) : ""}`,
+  );
+
+  const ws = capabilities.workspace;
+  if (ws.readable && ws.writable) {
+    ok(`Workspace access: read + write (${ws.path})`);
+  } else {
+    fail(
+      `Workspace access: ${ws.readable ? "read" : "NOT readable"}, ${ws.writable ? "write" : "NOT writable"} (${ws.path})`,
+    );
+    if (ws.error) console.log(`${c.dim}  ${ws.error}${c.reset}`);
+  }
+
+  if (capabilities.mcp.configured) {
+    ok(`MCP servers configured: ${capabilities.mcp.servers.join(", ")}`);
+    console.log(`${c.dim}  Discovery/invocation: litt mcp list | litt mcp call <server> <tool> <json>${c.reset}`);
+  } else {
+    console.log(`${label("MCP:")} ${value("no servers configured", c.dim)} ${c.dim}(litt mcp status)${c.reset}`);
+  }
+  for (const error of capabilities.mcp.errors) warn(`MCP config: ${error}`);
+
+  if (capabilities.n8n.configured) {
+    ok("n8n Brain Bridge: configured (web app owns the router; not probed here)");
+  } else {
+    const missing = [
+      capabilities.n8n.bridgeUrlConfigured ? null : "N8N_WEBHOOK_URL",
+      capabilities.n8n.bridgeSecretConfigured ? null : "LITT_N8N_BRIDGE_SECRET",
+    ].filter((v): v is string => v !== null);
+    console.log(`${label("n8n bridge:")} ${value("not configured", c.dim)} ${c.dim}(missing ${missing.join(", ")})${c.reset}`);
+  }
+
+  console.log(
+    `${label("Auth:")} ${
+      capabilities.auth.signedIn === null
+        ? value("unknown", c.yellow)
+        : capabilities.auth.signedIn
+          ? value("signed in", c.green)
+          : value("signed out", c.dim)
+    }`,
+  );
 
   // Summary
   header("Summary");

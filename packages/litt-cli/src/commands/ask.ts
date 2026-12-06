@@ -55,6 +55,7 @@ import {
 } from "../lib/run-file.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
+import { registerMcpTools } from "../lib/mcp/register.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
 import { createAskOutput } from "../lib/ask-output.js";
 import { hasAnyProviderKey, resolveProviderAdapter, providerLabel, resolveIdleStallMs } from "../lib/model-provider.js";
@@ -576,6 +577,27 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // createGateway still shares the session's shell/executor/store rather
   // than forking a second host for them.
   const gateway = sess.createGateway(tools, onApprovalRequired);
+
+  // ─── MCP tools ────────────────────────────────────────────────────
+  // Configured MCP servers (see lib/mcp) register into THIS registry, so
+  // their tools go through the same gateway/approval/policy path as every
+  // built-in tool. No config means one ENOENT read and no child processes.
+  // A broken server is reported, never fatal; it simply contributes no
+  // tools, and the run continues with real capabilities only.
+  const mcpReport = directAnswerOnly ? null : await registerMcpTools(tools);
+  if (mcpReport && mcpReport.degraded) {
+    for (const server of mcpReport.servers.filter((s) => !s.connected)) {
+      console.error(`${c.yellow}!${c.reset} MCP server ${server.name} unavailable: ${server.error ?? "unknown error"}`);
+    }
+    for (const error of mcpReport.configErrors) {
+      console.error(`${c.yellow}!${c.reset} MCP config: ${error}`);
+    }
+  }
+  if (mcpReport) {
+    process.once("exit", () => {
+      void mcpReport.dispose();
+    });
+  }
 
   // ─── MACHINE lane — parity with the cockpit ────────────────────────
   // The identical request used to behave differently by entry point:
