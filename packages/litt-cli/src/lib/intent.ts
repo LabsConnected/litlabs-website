@@ -114,6 +114,31 @@ const SPEECH_ACT_PREFIXES = [
 ];
 
 /**
+ * Standalone code-generation requests — "write a function that
+ * validates an email", "write a regex for phone numbers". These ask
+ * the model to PRODUCE CODE AS THE REPLY, not to mutate the project:
+ * "write" is a MISSION_TRIGGERS word (needed for real requests like
+ * "write unit tests for auth.ts" or "write these changes to the
+ * project"), but a bare "write a <code noun> that/for/to ..." with no
+ * file path and no project self-reference needs no tools at all.
+ * Without this carve-out it was observed live: a standalone
+ * email-validation question entered the full mission lifecycle and
+ * triggered unnecessary repository inspection.
+ */
+const CODE_SNIPPET_RE = /^write\s+(?:me\s+|us\s+)?(?:an?\s+)?(?:[a-z]+\s+)?(?:function|script|program|method|regex|regular expression|snippet|class|component|query|one[- ]liner|(?:some|a bit of)\s+code)\b/;
+
+/** True when a "write a <code noun> ..." request names no real project
+ *  target: no file path (an extension), no this/my/our-project
+ *  self-reference, and no explicit save/add-to-project phrasing. */
+function isStandaloneCodeSnippet(core: string): boolean {
+  if (!CODE_SNIPPET_RE.test(core)) return false;
+  if (/\b(?:this|my|our)\s+(?:project|repo|repository|codebase|code base|workspace|app|application)\b/.test(core)) return false;
+  if (/\.[a-z0-9]{1,10}\b/i.test(core)) return false; // names an actual file
+  if (/\b(?:save|add)\s+(?:it|this|that)?\s*(?:to|in)\b/.test(core)) return false;
+  return true;
+}
+
+/**
  * Informational starters. The user wants an explanation, not execution.
  * "Explain what npm run build does" and "What does pnpm test do?" are
  * CHAT even though they contain "build"/"test".
@@ -292,6 +317,15 @@ export function classifyIntent(input: string): Intent {
     !lower.includes("find") && !lower.includes("search") &&
     !lower.includes("locate")
   ) {
+    return "chat";
+  }
+
+  // Standalone code-generation — "write a function that validates an
+  // email address" asks for code AS THE REPLY, not a project mutation.
+  // Checked AFTER the read-intent/question carve-outs above so a real
+  // project-mutating "write" request (names a file, or says "to my
+  // project") still falls through to the mission check below.
+  if (isStandaloneCodeSnippet(core)) {
     return "chat";
   }
 

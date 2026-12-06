@@ -38,6 +38,10 @@ export interface MarkdownLineResult {
    *  for a bare ``` fence — that case keeps the original flat-dim render,
    *  since there is nothing to tokenize against. */
   lang?: string;
+  /** True when this line IS a fence delimiter (```). The renderer draws
+   *  a labeled container edge for it — never a blank row between
+   *  paragraphs, which is what a bare skipped fence line produced. */
+  isFence?: boolean;
 }
 
 const HEADER_RE = /^#{1,6}[ \t]+(.*)$/;
@@ -172,7 +176,7 @@ export function markdownLine(line: string, inCode: boolean, lang?: string): Mark
   const fence = line.match(FENCE_RE);
   if (fence) {
     const opening = !inCode;
-    return { segments: [], inCode: !inCode, lang: opening ? (fence[1] || undefined) : undefined };
+    return { segments: [], inCode: !inCode, lang: opening ? (fence[1] || undefined) : undefined, isFence: true };
   }
   if (inCode) {
     const segments = lang ? highlightCodeLine(line, lang) : [{ text: line, dim: true }];

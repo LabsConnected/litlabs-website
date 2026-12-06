@@ -33,12 +33,14 @@
  *     bodies are bounded by the agent loop's max_tokens.
  */
 
-import React, { useMemo } from "react";
+import React, { useMemo, useState, useEffect } from "react";
 import { Box, Text } from "ink";
 import { COLORS } from "./colors.js";
 import { wrapText, shortModelName, singleLine, CONTENT_MEASURE } from "./text-wrap.js";
 import { markdownLine, type MarkdownSegment } from "../lib/markdown.js";
 import type { ChatMessage } from "./cockpit-store.js";
+import { Spinner } from "./spinner.js";
+import { clockIntervalMs } from "./motion.js";
 
 export { CONTENT_MEASURE };
 
@@ -83,6 +85,41 @@ export function estimateMessageHeight(msg: ChatMessage, width: number): number {
  * The marker sits inline before the first body line; wrapped lines
  * align under the text, not the marker.
  */
+/** One-row fence boundary: a labeled rule on open, a bare rule on close.
+ *  Reuses the SAME row the raw ``` line already occupied in the wrapped
+ *  line count, so no blank row appears and no height estimate changes. */
+function fenceRuleText(width: number, lang?: string): string {
+  const w = Math.max(8, width);
+  if (!lang) return "─".repeat(w);
+  const tag = ` ${lang} `;
+  const left = 2;
+  const right = Math.max(2, w - left - tag.length);
+  return "─".repeat(left) + tag + "─".repeat(right);
+}
+
+/**
+ * Thinking — the ONE polished live indicator shown before the first
+ * token arrives: an animated spinner, a plain-words label, and a
+ * ticking elapsed clock. Once real content streams in, this is
+ * replaced naturally by the streamed text itself (AssistantMessage
+ * stops rendering it the instant lines.length > 0) — never a second,
+ * competing indicator once generation is visibly underway.
+ */
+function ThinkingIndicator({ startedAt }: { startedAt: number }): React.ReactElement {
+  const [elapsedMs, setElapsedMs] = useState(() => Math.max(0, Date.now() - startedAt));
+  useEffect(() => {
+    const timer = setInterval(() => setElapsedMs(Math.max(0, Date.now() - startedAt)), clockIntervalMs(200));
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  return (
+    <Text color={COLORS.brand}>
+      <Spinner type="dots" color={COLORS.brand} />
+      {" Thinking · "}
+      {(elapsedMs / 1000).toFixed(1)}s
+    </Text>
+  );
+}
+
 function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): React.ReactElement {
   const isStreaming = msg.status === "streaming";
   const isError = msg.status === "error";
@@ -104,6 +141,18 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
       const res = markdownLine(line, inCode, lang);
       inCode = res.inCode;
       lang = res.lang;
+      const rowWidth = i === 0 ? bodyWidth : bodyWidth - 2;
+      if (res.isFence) {
+        // The fence delimiter becomes the code block's top/bottom edge —
+        // a distinct, readable container boundary with the language
+        // named on open — never a blank interruption between paragraphs.
+        return (
+          <Text key={i} color={COLORS.deep}>
+            {i === 0 ? null : "  "}
+            {fenceRuleText(rowWidth, res.lang)}
+          </Text>
+        );
+      }
       return (
         <Text key={i} color={bodyColor}>
           {i === 0 ? null : "  "}
@@ -124,7 +173,9 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
         <Text bold color={COLORS.brand}>◈ </Text>
         <Box flexDirection="column" flexGrow={1}>
           {lines.length === 0 ? (
-            <Text color={bodyColor} dimColor={!isError}>…{isStreaming ? "▋" : ""}</Text>
+            isStreaming
+              ? <ThinkingIndicator startedAt={msg.ts} />
+              : <Text color={bodyColor} dimColor={!isError}>…</Text>
           ) : plainBody ? (
             lines.map((line, i) => (
               <Text key={i} color={bodyColor}>

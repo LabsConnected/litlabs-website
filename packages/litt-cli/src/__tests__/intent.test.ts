@@ -245,6 +245,40 @@ describe("classifyIntent", () => {
     });
   });
 
+  describe("standalone code-generation requests are chat, not mission", () => {
+    it("'write a function to validate an email address' is chat", () => {
+      expect(classifyIntent("write a function to validate an email address")).toBe("chat");
+    });
+
+    it("'write a regex for phone numbers' is chat", () => {
+      expect(classifyIntent("write a regex for phone numbers")).toBe("chat");
+    });
+
+    it("'write me a script that reverses a string' is chat", () => {
+      expect(classifyIntent("write me a script that reverses a string")).toBe("chat");
+    });
+
+    it("'write a python class for a linked list' is chat", () => {
+      expect(classifyIntent("write a python class for a linked list")).toBe("chat");
+    });
+
+    it("naming a real file still routes to mission", () => {
+      expect(classifyIntent("write a function to validate emails in utils.ts")).toBe("mission");
+    });
+
+    it("an explicit project self-reference still routes to mission", () => {
+      expect(classifyIntent("write a function to validate emails in my project")).toBe("mission");
+    });
+
+    it("'write unit tests for auth.ts' still routes to mission (names a file)", () => {
+      expect(classifyIntent("write unit tests for auth.ts")).toBe("mission");
+    });
+
+    it("explicit save/add-to-project phrasing still routes to mission", () => {
+      expect(classifyIntent("write a function to validate emails and add it to the project")).toBe("mission");
+    });
+  });
+
   // ─── READ intent — bounded read-only project inspection ───────────
   describe("read intent — bounded project inspection queries", () => {
     it("'what framework is this' is read", () => {

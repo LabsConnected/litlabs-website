@@ -78,6 +78,21 @@ describe("markdownLine", () => {
     expect(inside.segments).toEqual([{ text: "const x = 1;", dim: true }]);
   });
 
+  it("fence delimiter lines are flagged as boundaries, never rendered as a blank row", () => {
+    const open = markdownLine("```ts", false);
+    expect(open.segments).toEqual([]);
+    expect(open.isFence).toBe(true);
+    expect(open.lang).toBe("ts");
+
+    const inside = markdownLine("const x = 1;", open.inCode, open.lang);
+    expect(inside.isFence).toBeUndefined();
+
+    const close = markdownLine("```", inside.inCode, inside.lang);
+    expect(close.segments).toEqual([]);
+    expect(close.isFence).toBe(true);
+    expect(close.lang).toBeUndefined();
+  });
+
   it("a fence with a known language carries it, and the closing fence clears it", () => {
     const open = markdownLine("```ts", false);
     expect(open.lang).toBe("ts");

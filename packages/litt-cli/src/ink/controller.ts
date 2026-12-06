@@ -3734,6 +3734,18 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // the first tool call. Execution begins; tools attach to steps.
         let currentStepId: string | null = null;
 
+        // The model that actually served the LAST escalated step, if any.
+        // `model.activeModel` only reflects the ORIGINAL provider client
+        // resolved above — escalation hands subsequent calls to a brand
+        // new provider instance (see createModelResolver in
+        // escalation-adapter.ts) that controller.ts never holds a
+        // reference to. Without this, the post-loop code below re-reads
+        // the stale original client's activeModel and snaps the header
+        // (and the final message's servedModel) back to the PRE-escalation
+        // model even though the activity log already recorded — and the
+        // run actually used — the escalated one.
+        let escalatedModelId: string | null = null;
+
         // ─── Escalation wiring ───
         // Repeated model failures (tool/reasoning) automatically escalate
         // to a stronger verified model and the loop continues. This is the
@@ -4058,6 +4070,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
                 text: `${fromModelId} → ${toModelId}`,
               });
               store.actions.setActiveModel(toModelId);
+              escalatedModelId = toModelId;
               // Log the full reason for audit.
               store.actions.addActivity({
                 id: `act_${Date.now()}_escalate_reason`,
@@ -4076,11 +4089,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // settle bookkeeping for THIS token only.
         if (!isLiveTurn(turn)) return;
         // Canonical latency record — the same durationMs the transcript
-        // shows; model.activeModel reflects any mid-run escalation swap.
+        // shows. Prefer escalatedModelId: model.activeModel only reflects
+        // the original (pre-escalation) provider client's own last call.
+        const lastServedModelId = escalatedModelId ?? model.activeModel;
         perf.addCount("model_rounds", result.rounds);
         perf.addCount("tool_calls", result.toolCalls.length);
         recordLatency(
-          model.activeModel ?? routed.id,
+          lastServedModelId ?? routed.id,
           routingClass,
           result.durationMs,
           result.termination === "complete",
@@ -4093,7 +4108,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // The loop finishing must NEVER pass a step — only real tool
         // evidence (progressMissionStepAfterTool) or the proven
         // verification path may advance a step.
-        if (model.activeModel) store.actions.setActiveModel(model.activeModel);
+        if (lastServedModelId) store.actions.setActiveModel(lastServedModelId);
         // Re-affirm the served provider post-completion (idempotent —
         // already set pre-stream from model.providerId execution truth).
         store.actions.setActiveProvider(model.providerId);
@@ -4114,7 +4129,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             store.actions.finalizeAssistantMessage(missionAssistantMsgId, {
               content: finalContent,
               status: finalStatus,
-              servedModel: model.activeModel,
+              servedModel: lastServedModelId,
               durationMs: result.durationMs,
             });
           }
