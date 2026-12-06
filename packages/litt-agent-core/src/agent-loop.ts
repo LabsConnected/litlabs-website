@@ -1189,7 +1189,29 @@ function coercePositionalArgs(
   inputs: Record<string, unknown>,
   orderedProps: string[],
 ): { inputs: Record<string, unknown>; positional: boolean } {
-  if (!Array.isArray(inputs) || inputs.length === 0) {
+  // `inputs: [{...}]` — one already-named argument object wrapped in an
+  // array — is the other shape local models emit. It carries the named
+  // args intact, so unwrap rather than reject.
+  if (
+    Array.isArray(inputs) &&
+    inputs.length === 1 &&
+    typeof inputs[0] === "object" &&
+    inputs[0] !== null &&
+    !Array.isArray(inputs[0])
+  ) {
+    return { inputs: inputs[0] as Record<string, unknown>, positional: true };
+  }
+
+  // `inputs: []` is how several local models spell "this tool takes no
+  // arguments". Left alone it fails validation as "received an array" and
+  // the model retries the identical call until the stagnation guard stops
+  // the run — observed live on project.status during a plain repo
+  // inspection. An empty array carries no positional information, so it
+  // maps to the empty object the schema actually expects.
+  if (Array.isArray(inputs) && inputs.length === 0) {
+    return { inputs: {}, positional: true };
+  }
+  if (!Array.isArray(inputs)) {
     return { inputs, positional: false };
   }
   if (orderedProps.length === 0 || inputs.length > orderedProps.length) {
@@ -1223,7 +1245,7 @@ export function normalizeToolCallArgs(
   const changed = base !== inputs || coerced.positional;
   const out: Record<string, unknown> = { ...base };
   const renames: Array<[string, string]> = [];
-  if (coerced.positional) {
+  if (coerced.positional && (unwrapped as unknown as unknown[]).length > 0) {
     renames.push(["<positional-array>", Object.keys(props).slice(0, (unwrapped as unknown as unknown[]).length).join(",")]);
   }
   for (const field of required) {
@@ -1786,7 +1808,7 @@ export async function runAgentLoop(
   /** Set when one repeated-bad-call signature reaches the hard-stop
    *  bound — the loop terminates "failed" instead of burning every
    *  remaining round on a call the model cannot fix. */
-  let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" } | null = null;
+  let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" } | null = null;
   let rounds = 0;
   let totalTokens = 0;
   // Last verification result from the gate (if configured). Returned in
@@ -2020,7 +2042,7 @@ export async function runAgentLoop(
       const seen = (invalidCallCounts.get(sig) ?? 0) + 1;
       invalidCallCounts.set(sig, seen);
       if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {
-        repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "invalid" };
+        repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "duplicate" };
       }
       res = {
         status: "failed",
@@ -3515,7 +3537,7 @@ export async function runAgentLoop(
     // in a retry loop it cannot escape — terminate truthfully now
     // rather than burning the round limit. (Cast: the flag is set inside
     // the dispatchToolCall closure, which CFA cannot see.)
-    const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" } | null;
+    const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" } | null;
     if (invalidStop) {
       // A zero-evidence loop is a failure, but the same loop AFTER the
       // requested work landed is not: the model detoured into unrelated
@@ -3546,11 +3568,21 @@ export async function runAgentLoop(
           escalations: escalationEvents.length ? escalationEvents : undefined,
         };
       }
-      return {
-        content:
-          `Stopped: the model repeated the same ${invalidStop.kind === "invalid" ? "invalid" : "failing"} ` +
+      // A duplicate refusal is NOT an invalid call: the earlier call
+      // succeeded, the evidence exists in the transcript, and nothing was
+      // re-executed. Saying "invalid call" here (as the first version did)
+      // reported a falsehood about a perfectly valid invocation, and the
+      // user was told the task failed for the wrong reason.
+      const stopReason = invalidStop.kind === "duplicate"
+        ? `Stopped: the model kept re-requesting a ${invalidStop.toolId} call that had already ` +
+          `succeeded ${invalidStop.count} times, after being told nothing had changed. Nothing was ` +
+          `re-executed; the earlier result stands, but the model never produced a final answer, so ` +
+          `the task was NOT completed.`
+        : `Stopped: the model repeated the same ${invalidStop.kind === "invalid" ? "invalid" : "failing"} ` +
           `${invalidStop.toolId} call ${invalidStop.count} times without producing a ` +
-          `valid invocation. The task was NOT completed.`,
+          `valid invocation. The task was NOT completed.`;
+      return {
+        content: stopReason,
         toolCalls,
         rounds,
         durationMs: Date.now() - startTime,
