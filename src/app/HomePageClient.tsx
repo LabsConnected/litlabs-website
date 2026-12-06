@@ -352,7 +352,7 @@ function BusinessServicesSection() {
             </a>
             <p className="mt-3 text-center text-[11px] leading-5 text-zinc-500">
               By paying, you agree to{" "}
-              <Link href="/agreement" className="underline underline-offset-2 hover:text-zinc-300">
+              <Link href="/terms" className="underline underline-offset-2 hover:text-zinc-300">
                 these terms
               </Link>
               .
