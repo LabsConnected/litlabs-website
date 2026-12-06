@@ -58,6 +58,7 @@ function previewLineColor(type: HunkEntry["type"]): string {
     case "add": return COLORS.success;
     case "del": return COLORS.error;
     case "skip": return COLORS.secondaryDim;
+    case "omitted": return COLORS.warning;
     default: return COLORS.secondary;
   }
 }
@@ -66,12 +67,19 @@ function previewLinePrefix(type: HunkEntry["type"]): string {
   switch (type) {
     case "add": return "+ ";
     case "del": return "- ";
+    case "omitted": return "⚠ ";
     default: return "  ";
   }
 }
 
 function previewLineText(h: HunkEntry): string {
-  return h.type === "skip" ? `... ${h.count} unchanged line${h.count === 1 ? "" : "s"} ...` : h.text;
+  if (h.type === "skip") return `... ${h.count} unchanged line${h.count === 1 ? "" : "s"} ...`;
+  // "omitted" is NOT a claim that this content is unchanged — it is
+  // real, possibly-changed content this preview could not show. Kept
+  // visually distinct (warning color, its own prefix) from "skip" so
+  // the two can never be mistaken for each other.
+  if (h.type === "omitted") return `${h.count} more changed line${h.count === 1 ? "" : "s"} NOT SHOWN`;
+  return h.text;
 }
 
 /**

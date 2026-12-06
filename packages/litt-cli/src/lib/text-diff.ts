@@ -14,22 +14,37 @@ export interface DiffLine {
   text: string;
 }
 
-/** A run of unchanged context lines longer than the kept window, collapsed. */
+/** A run of unchanged context lines longer than the kept window, collapsed.
+ *  These lines are VERIFIED byte-identical between old and new — safe to
+ *  drop from display because nothing here is actually changing. */
 export interface SkippedRun {
   type: "skip";
   count: number;
 }
 
-export type HunkEntry = DiffLine | SkippedRun;
+/** Real, possibly-changed content that was cut from display for size —
+ *  distinct from SkippedRun: this is NOT a claim that these lines are
+ *  unchanged, only that this preview could not show all of them. */
+export interface OmittedRun {
+  type: "omitted";
+  count: number;
+}
+
+export type HunkEntry = DiffLine | SkippedRun | OmittedRun;
 
 /**
- * Line-level diff via classic LCS dynamic programming. Fine for the
- * CLI-generated file sizes this previews; callers must bound input size
- * themselves (see buildApprovalPreview's truncation) since this is O(n*m).
+ * Line-level diff via classic LCS dynamic programming, on already-split
+ * line arrays. Exported separately from diffLines (below) so a caller
+ * that already has line arrays — e.g. approval-preview.ts, which splits
+ * once for its own prefix/suffix trim — never has to round-trip through
+ * join()+split() to use it. That round-trip is not just wasteful: an
+ * array holding exactly one empty-string element (`[""]`, a real blank
+ * line) joins to `""`, which is indistinguishable from "zero lines" —
+ * silently losing a real line. Fine for the CLI-generated file sizes
+ * this previews; callers must bound input size themselves since this
+ * is O(n*m).
  */
-export function diffLines(oldText: string, newText: string): DiffLine[] {
-  const a = oldText.length ? oldText.split("\n") : [];
-  const b = newText.length ? newText.split("\n") : [];
+export function diffLineArrays(a: readonly string[], b: readonly string[]): DiffLine[] {
   const n = a.length;
   const m = b.length;
 
@@ -59,6 +74,19 @@ export function diffLines(oldText: string, newText: string): DiffLine[] {
   while (i < n) { result.push({ type: "del", text: a[i] }); i++; }
   while (j < m) { result.push({ type: "add", text: b[j] }); j++; }
   return result;
+}
+
+/**
+ * String-based convenience wrapper over diffLineArrays. An empty string
+ * is treated as zero lines (not one blank line) — the natural reading
+ * for "no content at all", e.g. a brand-new file. A caller that already
+ * has line arrays where that distinction matters (a real blank line
+ * vs. no line) should call diffLineArrays directly instead of joining.
+ */
+export function diffLines(oldText: string, newText: string): DiffLine[] {
+  const a = oldText.length ? oldText.split("\n") : [];
+  const b = newText.length ? newText.split("\n") : [];
+  return diffLineArrays(a, b);
 }
 
 /**

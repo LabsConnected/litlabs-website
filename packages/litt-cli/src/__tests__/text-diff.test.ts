@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { diffLines, toHunks } from "../lib/text-diff.js";
+import { diffLines, diffLineArrays, toHunks } from "../lib/text-diff.js";
 
 describe("diffLines", () => {
   it("identical text is all context", () => {
@@ -36,6 +36,22 @@ describe("diffLines", () => {
       { type: "ctx", text: "b" },
       { type: "add", text: "c" },
     ]);
+  });
+});
+
+describe("diffLineArrays vs. diffLines — the blank-line/no-line distinction", () => {
+  it("diffLines treats an empty STRING as zero lines (no content at all)", () => {
+    expect(diffLines("", "x")).toEqual([{ type: "add", text: "x" }]);
+  });
+
+  it("diffLineArrays treats [\"\"] as ONE real blank line, never collapsing it away", () => {
+    // This is exactly why approval-preview.ts uses diffLineArrays
+    // directly instead of joining its already-split line arrays back
+    // into a string: join([""]) === "", which diffLines would then
+    // read as zero lines, silently losing a real blank line from the
+    // diff.
+    expect(diffLineArrays([""], ["x"])).toEqual([{ type: "del", text: "" }, { type: "add", text: "x" }]);
+    expect(diffLineArrays([""], [""])).toEqual([{ type: "ctx", text: "" }]);
   });
 });
 

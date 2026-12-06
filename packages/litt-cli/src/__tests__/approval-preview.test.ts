@@ -95,13 +95,40 @@ describe("buildApprovalPreview", () => {
     expect(preview!.path).toContain("\\x1b");
   });
 
-  it("existing content with a CR/CRLF is normalized, not left as a raw carriage return", () => {
+  it("a raw CR is rendered as a visible escape, never silently folded into a newline", () => {
     fs.writeFileSync(join(dir, "crlf.txt"), "a\r\nb\rc");
     const req = makeRequest({ cwd: dir, inputs: { path: "crlf.txt", content: "a\r\nX\rc" } });
     const preview = buildApprovalPreview(req);
     expect(preview).not.toBeNull();
-    const joined = preview!.hunks.map((h) => (h.type === "skip" ? "" : h.text)).join("\n");
+    const joined = preview!.hunks.map((h) => ("text" in h ? h.text : "")).join("\n");
     expect(joined).not.toContain("\r");
+    expect(joined).toContain("\\x0d");
+  });
+
+  it("security regression: a CRLF-vs-LF byte difference is DETECTED, never hidden by normalizing both to look the same before comparing", () => {
+    // Before the fix, both old and new content were normalized (CR/CRLF
+    // folded to LF) BEFORE the diff ran — so a file whose only real
+    // difference is its line-ending style would diff as "no changes"
+    // while the actual write replaces CRLF with LF throughout. The
+    // comparison must run on the RAW bytes the real write will use.
+    fs.writeFileSync(join(dir, "endings.txt"), "line1\r\nline2");
+    const req = makeRequest({ cwd: dir, inputs: { path: "endings.txt", content: "line1\nline2" } });
+    const preview = buildApprovalPreview(req);
+    expect(preview).not.toBeNull();
+    expect(preview!.hunks.length).toBeGreaterThan(0);
+    expect(preview!.hunks.some((h) => h.type === "del")).toBe(true);
+    expect(preview!.hunks.some((h) => h.type === "add")).toBe(true);
+  });
+
+  it("a leading line that exists in old but not new is never mistaken for a common prefix (whole-line comparison, not character offsets)", () => {
+    fs.writeFileSync(join(dir, "lead.txt"), "\nFOO\nBAR");
+    const req = makeRequest({ cwd: dir, inputs: { path: "lead.txt", content: "FOO\nBAR" } });
+    const preview = buildApprovalPreview(req);
+    expect(preview).not.toBeNull();
+    // The leading blank line in old has NO counterpart in new at all —
+    // it must show as a real deletion, never be silently trimmed as if
+    // "FOO"/"BAR" were already aligned from line 0.
+    expect(preview!.hunks[0]).toEqual({ type: "del", text: "" });
   });
 
   it("a change near the END of a file beyond a naive head-truncation is still shown", () => {
@@ -140,14 +167,21 @@ describe("buildApprovalPreview", () => {
     expect(preview).not.toBeNull();
     expect(preview!.truncated).toBe(true);
     // Still accurate: every surviving entry really is a del of an old
-    // line or an add of a new line — never fabricated, never dropped
-    // silently as if unchanged.
+    // line, an add of a new line, a verified-unchanged skip, or an
+    // honest "omitted" marker — never fabricated, never dropped
+    // silently AS IF unchanged (that's exactly what "omitted" vs "skip"
+    // distinguishes).
     for (const h of preview!.hunks) {
-      expect(["del", "add", "skip"]).toContain(h.type);
+      expect(["del", "add", "skip", "omitted"]).toContain(h.type);
     }
+    // Both sides must be represented — the fallback budgets del/add
+    // independently, so capping one side can never crowd out the other.
+    expect(preview!.hunks.some((h) => h.type === "del")).toBe(true);
+    expect(preview!.hunks.some((h) => h.type === "add")).toBe(true);
+    expect(preview!.hunks.filter((h) => h.type === "omitted").length).toBe(2);
   });
 
-  it("a large but line-pairable diff is capped at MAX_HUNK_ENTRIES with an honest skip marker", () => {
+  it("a large but line-pairable diff is capped at MAX_HUNK_ENTRIES with an honest 'omitted' marker (not 'skip' — these are real cut changes, not verified-unchanged content)", () => {
     const oldLines = Array.from({ length: 1500 }, (_, i) => `old-${i}`);
     const newLines = Array.from({ length: 1500 }, (_, i) => `new-${i}`);
     fs.writeFileSync(join(dir, "manychanges.txt"), oldLines.join("\n"));
@@ -156,7 +190,7 @@ describe("buildApprovalPreview", () => {
     expect(preview).not.toBeNull();
     expect(preview!.truncated).toBe(true);
     expect(preview!.hunks.length).toBeLessThanOrEqual(2001);
-    expect(preview!.hunks[preview!.hunks.length - 1].type).toBe("skip");
+    expect(preview!.hunks[preview!.hunks.length - 1].type).toBe("omitted");
   });
 
   it("never throws on a request shaped like a non-mutating read tool", () => {
