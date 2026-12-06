@@ -144,6 +144,10 @@ export interface LiTTShellProps {
   /** Ctrl+O while an approval owns the keyboard — expand/collapse the
    *  content/diff preview. Same rationale as onApprovalCancelMission. */
   onApprovalToggleDetails?: () => void;
+  /** Signed-in identity, when known — passed through to Welcome for its
+   *  personalized greeting only; the Header is the single source of
+   *  truth for project/branch/account display elsewhere in the shell. */
+  authEmail?: string | null;
 }
 
 export function LiTTShell(props: LiTTShellProps): React.ReactElement {
@@ -158,7 +162,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     transcriptAnchor, onTranscriptPageChange, onTranscriptAnchorChange, onLiveViewportStart,
     project, branch, localRuntime, remoteRuntime = "offline", brain, activeModel, activeProvider, mode,
     approvalPrompt, onApprovalDecision, approvalSince, approvalAccumMs,
-    onApprovalCancelMission, onApprovalToggleDetails,
+    onApprovalCancelMission, onApprovalToggleDetails, authEmail,
   } = props;
 
   const { stdout } = useStdout();
@@ -408,13 +412,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
             workstream={workstream}
           />
         ) : (
-          <Welcome
-            project={project}
-            branch={branch}
-            gitModified={gitModified}
-            gitUntracked={gitUntracked}
-            executionTarget={executionTarget}
-          />
+          <Welcome authEmail={authEmail} />
         )}
       </Box>
 

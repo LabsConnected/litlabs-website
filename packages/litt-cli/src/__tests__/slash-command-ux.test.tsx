@@ -420,7 +420,10 @@ describe("slash-command UX: Welcome stays visible while typing", () => {
       expect(frame).toContain("What do you want to build?");
       // …AND the composer shows the slash draft in the same frame.
       expect(frame).toContain("/doctor");
-      for (const word of ["MENU", "STATUS", "SYNC", "SERVICES", "HELP"]) {
+      // Nav strip (2026-12-06 redesign): real slash commands, not the
+      // old "SYNC"/"SERVICES" labels that didn't correspond to any
+      // actual command.
+      for (const word of ["/menu", "/status", "/model", "/diff", "/help"]) {
         expect(frame).toContain(word);
       }
       expect(frame).toContain("┌");

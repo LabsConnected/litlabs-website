@@ -696,6 +696,7 @@ export function CockpitApp({
             approvalAccumMs={store.state.approvalAccumMs}
             onApprovalCancelMission={cancelActiveWork}
             onApprovalToggleDetails={store.actions.toggleToolDetails}
+            authEmail={authEmail}
           />
         </>
       )}
