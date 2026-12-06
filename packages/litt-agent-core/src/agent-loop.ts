@@ -1283,9 +1283,25 @@ export function filterRedundantToolCalls(
       .filter((tc) => tc.result.success)
       .map((tc) => keyOf(tc.toolId, tc.inputs)),
   );
-  return calls.filter(
-    (c) => !succeededKeys.has(keyOf(c.toolId, c.inputs)),
-  );
+  // Within-batch dedup: a single model turn can emit the SAME tool call
+  // more than once (observed live: a weak local model repeating an
+  // identical project.write_file proposal in one response). Each one
+  // would otherwise reach the gateway/approval flow separately — for a
+  // mutating call that means redundant approval prompts (or, if all
+  // approved, redundant writes/executions) for a call that carries no
+  // new evidence over its own earlier occurrence IN THIS SAME BATCH.
+  // Unconditional on success/failure (unlike the cross-round filter
+  // above): there is no legitimate reason for one turn to contain two
+  // byte-identical calls, so only the first occurrence survives; later
+  // ones are dropped regardless of whether the first has run yet.
+  const seenInBatch = new Set<string>();
+  return calls.filter((c) => {
+    if (succeededKeys.has(keyOf(c.toolId, c.inputs))) return false;
+    const batchKey = keyOf(c.toolId, c.inputs);
+    if (seenInBatch.has(batchKey)) return false;
+    seenInBatch.add(batchKey);
+    return true;
+  });
 }
 
 // ─── Mutation-intent detection ─────────────────────────────────────

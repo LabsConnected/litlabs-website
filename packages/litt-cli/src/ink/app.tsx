@@ -623,6 +623,7 @@ export function CockpitApp({
               prompt={store.state.approvalPrompt}
               onDecision={handleApproval}
               onCancelMission={cancelActiveWork}
+              expanded={store.state.toolDetails}
             />
           )}
 

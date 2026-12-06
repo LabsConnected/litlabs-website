@@ -21,6 +21,7 @@
 
 import type { ExecutionRequest, RiskAssessment } from "@litt/agent-core";
 import { normalizeCommand } from "@litt/agent-core";
+import { buildApprovalPreview, type ApprovalPreview } from "../lib/approval-preview.js";
 
 export interface PendingApproval {
   runId: string;
@@ -33,6 +34,8 @@ export interface PendingApproval {
   createdAt: number;
   /** Total approvals pending (this one + queued behind it). */
   depth: number;
+  /** New-file content, or a diff against disk, for a write approval. */
+  preview?: ApprovalPreview;
 }
 
 /** How far a decision applies: just this call, or the command class for the session. */
@@ -98,6 +101,7 @@ export class ApprovalBridge {
       scope: "project",
       createdAt,
       depth: 0, // filled below
+      preview: buildApprovalPreview(request) ?? undefined,
     };
 
     return new Promise<boolean>((resolve) => {
