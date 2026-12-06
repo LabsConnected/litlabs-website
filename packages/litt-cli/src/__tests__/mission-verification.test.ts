@@ -22,6 +22,7 @@ import {
   requiresProjectHealth,
   isHealthCheckTool,
   isMutatingToolCall,
+  deriveGoalEvidenceContracts,
 } from "../lib/mission-verification.js";
 
 function makeFullGate(result?: Partial<VerificationResult>): VerificationGateLike & { called: () => number } {
@@ -956,5 +957,147 @@ describe("inspection completion evidence isolation", () => {
     // a later test contract.
     expect(steps[2].status).toBe("pending");
     expect(steps[2].requiredEvidence).toEqual(["test_result"]);
+  });
+});
+
+// ─── Goal-scoped evidence contracts ─────────────────────────────────
+// Explicitly requested write/execute/verify/delete operations must each
+// be independently proven — a passed step on unrelated evidence must
+// not let a skipped operation through (live residual 2026-12-06: file
+// written, run/verify/delete silently dropped, mission reported done).
+
+describe("deriveGoalEvidenceContracts", () => {
+  it("detects the full write→run→verify→delete chain", () => {
+    const kinds = deriveGoalEvidenceContracts(
+      "Create .litt/scratch/litt-test.js that prints 42, run it, verify the output is 42, then delete the file",
+    ).map((c) => c.kind);
+    expect(kinds).toEqual(["write", "execute", "verify", "delete"]);
+  });
+
+  it("detects write + execute without verify/delete", () => {
+    const kinds = deriveGoalEvidenceContracts(
+      "Write a script hello.js then run it",
+    ).map((c) => c.kind);
+    expect(kinds).toEqual(["write", "execute"]);
+  });
+
+  it("produces no contracts for conversational requests", () => {
+    expect(deriveGoalEvidenceContracts("what's the weather today")).toEqual([]);
+    expect(deriveGoalEvidenceContracts("explain how closures work")).toEqual([]);
+    expect(deriveGoalEvidenceContracts("")).toEqual([]);
+    expect(deriveGoalEvidenceContracts(null)).toEqual([]);
+  });
+});
+
+describe("goalContractStates", () => {
+  const MUTATION = new Set(["project.edit_file", "project.write_file", "project.run"]);
+
+  it("write-only goal: satisfied by a successful write_file", () => {
+    const t = createMissionEvidenceTracker(MUTATION);
+    t.recordToolCall("project.status");
+    t.recordToolResult("project.status", true, "clean");
+    const contracts = deriveGoalEvidenceContracts("create a file called notes.txt");
+    // status success alone must NOT satisfy the write contract
+    let states = t.goalContractStates(contracts);
+    expect(states.find((s) => s.kind === "write")?.satisfied).toBe(false);
+    t.recordToolCall("project.write_file", { path: ".litt/scratch/notes.txt", content: "hi" });
+    t.recordToolResult("project.write_file", true, "wrote 2 bytes");
+    states = t.goalContractStates(contracts);
+    expect(states.every((s) => s.satisfied)).toBe(true);
+  });
+
+  it("compound goal: skipped run/verify/delete stays unsatisfied", () => {
+    const t = createMissionEvidenceTracker(MUTATION);
+    const contracts = deriveGoalEvidenceContracts(
+      "Create .litt/scratch/x.js that prints 42, run it, verify the output is 42, then delete the file",
+    );
+    // Only the write happened — the exact live failure mode.
+    t.recordToolCall("project.write_file", { path: ".litt/scratch/x.js", content: "console.log(42)" });
+    t.recordToolResult("project.write_file", true, "wrote");
+    const states = t.goalContractStates(contracts);
+    const byKind = Object.fromEntries(states.map((s) => [s.kind, s.satisfied]));
+    expect(byKind.write).toBe(true);
+    expect(byKind.execute).toBe(false);
+    expect(byKind.verify).toBe(false);
+    expect(byKind.delete).toBe(false);
+  });
+
+  it("compound goal: full chain satisfies every contract", () => {
+    const t = createMissionEvidenceTracker(MUTATION, { cwd: process.cwd() });
+    const contracts = deriveGoalEvidenceContracts(
+      "Create .litt/scratch/x.js that prints 42, run it, verify the output is 42, then delete the file",
+    );
+    t.recordToolCall("project.write_file", { path: ".litt/scratch/x.js", content: "console.log(42)" });
+    t.recordToolResult("project.write_file", true, "wrote");
+    t.recordToolCall("project.run", { command: "node", args: [".litt/scratch/x.js"] });
+    t.recordToolResult("project.run", true, "42");
+    t.recordToolCall("project.read_file", { path: ".litt/scratch/x.js" });
+    t.recordToolResult("project.read_file", true, "console.log(42)");
+    t.recordToolCall("project.run", { command: "rm", args: [".litt/scratch/x.js"] });
+    t.recordToolResult("project.run", true, "removed");
+    const states = t.goalContractStates(contracts);
+    expect(states.every((s) => s.satisfied)).toBe(true);
+  });
+
+  it("delete verification read is not counted as a failure", () => {
+    const t = createMissionEvidenceTracker(MUTATION, { cwd: process.cwd() });
+    t.recordToolCall("project.run", { command: "rm", args: [".litt/scratch/x.js"] });
+    t.recordToolResult("project.run", true, "removed");
+    // The verify step reads the deleted file — "not found" is the PROOF.
+    t.recordToolCall("project.read_file", { path: ".litt/scratch/x.js" });
+    t.recordToolResult("project.read_file", false, "File not found: .litt/scratch/x.js");
+    expect(t.hasFailedEvidence()).toBe(false);
+    expect(t.failedSummary()).toBe("");
+  });
+
+  it("a not-found read WITHOUT a prior delete still counts as failure", () => {
+    const t = createMissionEvidenceTracker(MUTATION);
+    t.recordToolCall("project.read_file", { path: "missing.txt" });
+    t.recordToolResult("project.read_file", false, "File not found: missing.txt");
+    expect(t.hasFailedEvidence()).toBe(true);
+  });
+});
+
+describe("MissionVerificationGate goal contracts", () => {
+  const MUTATION = new Set(["project.edit_file", "project.write_file", "project.run"]);
+
+  function gateOptions(tracker: ReturnType<typeof createMissionEvidenceTracker>, contracts = deriveGoalEvidenceContracts("create a file called x.txt then run it")) {
+    return {
+      fullGate: makeFullGate(),
+      isReadOnly: tracker.isReadOnly,
+      hasSuccessfulEvidence: tracker.hasSuccessfulEvidence,
+      hasSuccessfulEvidenceType: tracker.hasSuccessfulEvidenceType,
+      hasFailedEvidence: tracker.hasFailedEvidence,
+      evidenceTypeState: tracker.evidenceTypeState,
+      uncoveredStepTitles: () => [],
+      evidenceSummary: tracker.summary,
+      failedSummary: tracker.failedSummary,
+      goalContracts: () => tracker.goalContractStates(contracts),
+    };
+  }
+
+  it("unmet goal contract fails before the full gate runs", async () => {
+    const tracker = createMissionEvidenceTracker(MUTATION);
+    tracker.recordToolCall("project.status");
+    tracker.recordToolResult("project.status", true, "clean");
+    const gate = new MissionVerificationGate(gateOptions(tracker));
+    const result = await gate.verify();
+    expect(result.proven).toBe(false);
+    expect(result.message).toContain("Unmet goal requirements");
+    expect(result.message).toContain("write");
+  });
+
+  it("satisfied contracts proceed to the normal gate path", async () => {
+    const tracker = createMissionEvidenceTracker(MUTATION, { cwd: process.cwd() });
+    tracker.recordToolCall("project.write_file", { path: "x.txt", content: "hi" });
+    tracker.recordToolResult("project.write_file", true, "wrote");
+    tracker.recordToolCall("project.run", { command: "type", args: ["x.txt"] });
+    tracker.recordToolResult("project.run", true, "hi");
+    const gate = new MissionVerificationGate(gateOptions(tracker));
+    // Scratch-free write+run mutated the project → full gate path; the
+    // stub proves it was reached (goal contracts did not block it).
+    const result = await gate.verify();
+    expect(result.proven).toBe(true);
+    expect(result.message).toBe("full gate ran");
   });
 });

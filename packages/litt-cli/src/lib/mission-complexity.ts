@@ -16,6 +16,8 @@
  * whether to plan, not whether to mission.
  */
 
+import { decomposeSequentialRequest } from "@litt/agent-core";
+
 export type MissionComplexity = "simple" | "complex";
 
 /**
@@ -34,6 +36,16 @@ export type MissionComplexity = "simple" | "complex";
  */
 export function classifyMissionComplexity(input: string): MissionComplexity {
   const lower = input.toLowerCase().trim();
+
+  // ─── Compound requests are NEVER simple ───
+  // A request the sequential decomposer can split into ordered steps
+  // ("create X, then run Y, then delete Z") is compound by definition.
+  // The single-step shortcut would collapse it into one mission step
+  // and let the model silently skip required operations — observed
+  // live: file written, run/verify/delete dropped, mission reported
+  // complete. Such requests always take the planning path so every
+  // operation gets its own step and evidence contract.
+  if (decomposeSequentialRequest(input) !== null) return "complex";
 
   // ─── Complex signals — multi-step, architecture, open-ended ───
   const complexSignals = [

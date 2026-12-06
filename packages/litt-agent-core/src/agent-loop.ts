@@ -1620,7 +1620,7 @@ const FILE_EVIDENCE_TOOL_IDS = new Set([
 const FILE_MENTION_RE = /\b[\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z0-9]{1,12}\b/;
 const FILE_EVIDENCE_REQUEST_RE =
   /\b(?:read|inspect|check|verify|confirm|open|show|does|do|is|are|exists?|present|missing|find|search|list|look)\b/i;
-const FILE_ABSENCE_MESSAGE_RE =
+export const FILE_ABSENCE_MESSAGE_RE =
   /not found|does not exist|no such file|no .*found|is a directory|cannot find/i;
 
 function promptRequiresFileEvidence(prompt: string): boolean {

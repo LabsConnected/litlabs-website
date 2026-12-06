@@ -112,6 +112,7 @@ import {
   requiresProjectHealth,
   isShipCommitAllowed,
   uncoveredMissionSteps,
+  deriveGoalEvidenceContracts,
 } from "../lib/mission-verification.js";
 import { finalizeMissionRun } from "../lib/mission-finalize.js";
 import {
@@ -3816,6 +3817,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // Did the user actually ask about project health? Only then may
         // a read-only mission be gated on the full suite.
         const healthRequested = requiresProjectHealth(input);
+        // Goal-scoped evidence contracts: write/execute/verify/delete
+        // operations the user explicitly asked for must each be proven
+        // by their own tool evidence before the mission can report
+        // success — a passed step on unrelated evidence is not enough.
+        const goalContracts = deriveGoalEvidenceContracts(input);
         // Stateful fence-aware filter: raw tool_call protocol must never
         // leak into the live chat preview, even split across deltas.
         const toolCallFilter = createToolCallStreamFilter();
@@ -3895,6 +3901,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             healthRequested: () => healthRequested,
             hasFailedHealthCheck: evidenceTracker.hasFailedHealthCheck,
             healthSummary: evidenceTracker.healthSummary,
+            goalContracts: () => evidenceTracker.goalContractStates(goalContracts),
           }),
           // ─── Wire the EscalationHook into the agent loop ───
           // The mission id + model id + resolver let the loop track
