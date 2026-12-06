@@ -58,6 +58,13 @@ import {
 import { classifyIntent } from "@/lib/litt-kernel";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
 import { detectAndExecuteTool, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
+import {
+  appendMediaShowToFinalText,
+  mediaShowMarkdown,
+  mediaShowPromptHint,
+  resolveMediaShowRequest,
+  type MediaShowHit,
+} from "@/lib/litt-intelligence/media-show";
 import { sourcesFromToolResult } from "@/lib/litt-intelligence/search-sources";
 import { deploymentEvidenceFrom, evaluateCompletion } from "@/lib/studio/completion-evidence";
 import {
@@ -875,7 +882,38 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     agentInstanceId: runtimeAgent?.agentInstanceId ?? undefined,
   }, runtimeAgent);
 
-  const prompt = built.fullPrompt + "\n\n" + runtimeContextBlock;
+  // Media-show resolution (FR-056 follow-on, 2026-12-05): a plain
+  // "show me <file>" request for an image that already exists in this
+  // project's Media library is resolved HERE, deterministically,
+  // before either lane runs. Neither lane could do it alone — the
+  // registry has no media-retrieval tool, and the request shape
+  // routes to the V1 text-only lane, which attaches no tools by
+  // design (the live failure: LiTT truthfully replied it had "no
+  // direct file viewer tool available on this turn"). Showing a
+  // picture in chat must not require a build session or terminal, so
+  // the route resolves the asset through the Asset Lake repository
+  // (server-side ownership enforced there), tells the model the image
+  // is being attached, and appends the render markdown to the settled
+  // final text at each lane's finalize site below — the same
+  // platform-append pattern as appendChatImagesToFinalText, so the
+  // image lands in the persisted message record and survives refresh.
+  // A miss (no such asset in the caller's scope, ambiguous name, no
+  // display intent) leaves the turn completely unchanged.
+  let mediaShowHit: MediaShowHit | null = null;
+  if (!visionConversation) {
+    try {
+      mediaShowHit = await resolveMediaShowRequest({
+        clerkId: clerkId ?? "",
+        projectId: runProjectId || null,
+        message: resolvedMessage,
+      });
+    } catch {
+      mediaShowHit = null;
+    }
+  }
+
+  const prompt = built.fullPrompt + "\n\n" + runtimeContextBlock +
+    (mediaShowHit ? "\n\n" + mediaShowPromptHint(mediaShowHit) : "");
   const agentDisplayName = built.agentDisplayName;
 
   // 10.5. Agent Loop — V2 when workspace execution is available, V1 fallback otherwise.
@@ -1889,6 +1927,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 ? "completed"
                 : "failed";
 
+        // Media-show: on a completed turn that resolved a library
+        // image, the platform appends the render markdown itself so
+        // the image is part of the persisted message (see the
+        // resolution above buildPrompt). Failed/cancelled turns stay
+        // failure-honest — no success imagery pasted onto them.
+        if (mediaShowHit && finalMessageStatus === "completed") {
+          assistantText = appendMediaShowToFinalText(assistantText, mediaShowHit);
+        }
+
         // Sources channel (Round 2 diagnosis, defect 2): the loop
         // result's sources persist on the message through this same
         // finalize write (fifth argument). Turns that never searched
@@ -2296,7 +2343,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           const v1MutationRequired = executionRequired;
           const v1Failed = !cancelledV1 && (v1Empty || v1MarkupHit !== null || v1ProseHit !== null || v1MutationRequired);
           const v1MessageStatus: MessageStatus = cancelledV1 ? "cancelled" : v1Failed ? "failed" : "completed";
-          const v1FinalContent = v1MarkupHit
+          let v1FinalContent = v1MarkupHit
             ? "The model produced a tool call in a format this run cannot execute, so nothing was executed."
             : v1ProseHit
               ? "The assistant described a lookup instead of running it, so no search was performed and the question was not answered. Please try again."
@@ -2306,6 +2353,24 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                   (v1Empty
                     ? "The model returned an empty response — nothing was produced. Send the request again to retry."
                     : undefined);
+          // Media-show: a completed text-lane turn that resolved a
+          // library image gets the render markdown appended by the
+          // platform (see the resolution above buildPrompt) — this is
+          // the exact lane the 2026-12-05 live failure travelled. The
+          // appended block is also streamed as a final text event so
+          // the live transcript renders the image immediately, not
+          // only after a reload from the persisted record.
+          if (mediaShowHit && v1MessageStatus === "completed" && v1FinalContent) {
+            const extended = appendMediaShowToFinalText(v1FinalContent, mediaShowHit);
+            if (extended !== v1FinalContent) {
+              v1FinalContent = extended;
+              // The terminal done event carries assistantText — keep
+              // it identical to the persisted record so the client's
+              // settled message includes the image without a reload.
+              assistantText = extended;
+              safeEvent({ type: "text", text: `\n\n${mediaShowMarkdown(mediaShowHit)}` });
+            }
+          }
           // Sources persist through the finalize write (fifth
           // argument) only when the announced lookup produced them —
           // every other V1 turn keeps the exact pre-sources call.
