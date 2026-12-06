@@ -125,6 +125,36 @@ describe("createMissionEvidenceTracker", () => {
     expect(tracker.isReadOnly()).toBe(true);
   });
 
+  it("a sandbox-BLOCKED write stays read-only (pre-execution refusal, not a mutation)", () => {
+    // Regression: "Blocked: ... outside the project sandbox" proves
+    // nothing was written — it must not escalate to the full repo gate.
+    const tracker = createMissionEvidenceTracker(MUTATION);
+    tracker.recordToolCall("project.write_file", { path: "litt-test.js", content: "x" });
+    tracker.recordToolResult(
+      "project.write_file",
+      false,
+      "Blocked: litt-test.js is outside the project sandbox or matches a sensitive file pattern",
+    );
+    expect(tracker.isReadOnly()).toBe(true);
+  });
+
+  it("writes confined to .litt/ scratch do not count as project mutations", () => {
+    const tracker = createMissionEvidenceTracker(MUTATION);
+    tracker.recordToolCall("project.write_file", { path: ".litt/scratch/litt-test.js", content: "console.log(42)" });
+    tracker.recordToolResult("project.write_file", true, "Wrote 15 bytes to .litt/scratch/litt-test.js");
+    tracker.recordToolCall("project.run", { command: "node", args: [".litt/scratch/litt-test.js"] });
+    tracker.recordToolResult("project.run", true, "42");
+    expect(tracker.isReadOnly()).toBe(true);
+    expect(tracker.hasSuccessfulEvidence()).toBe(true);
+  });
+
+  it("a write outside .litt/ still counts as a project mutation", () => {
+    const tracker = createMissionEvidenceTracker(MUTATION);
+    tracker.recordToolCall("project.write_file", { path: "src/app.js", content: "x" });
+    tracker.recordToolResult("project.write_file", true, "Wrote 1 bytes to src/app.js");
+    expect(tracker.isReadOnly()).toBe(false);
+  });
+
   it("a failed tool never counts as evidence", () => {
     const tracker = createMissionEvidenceTracker(MUTATION);
     tracker.recordToolResult("project.status", false, "git status failed");

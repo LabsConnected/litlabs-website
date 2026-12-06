@@ -146,6 +146,52 @@ export function isMutatingToolCall(
   return mutationTools.has(toolId);
 }
 
+/**
+ * File-writing tools whose target path is visible in `inputs`.
+ * `.litt/` is LiTT's own gitignored workspace — writes confined there
+ * (scratch scripts, mission state) never mutate PROJECT source, so they
+ * must not escalate verification to the full repo check gate.
+ */
+const SCRATCH_FILE_TOOLS: ReadonlySet<string> = new Set([
+  "project.write_file",
+  "project.edit_file",
+]);
+const SCRATCH_PATH_RE = /^(?:\.\/)?\.litt(\/|\\)/;
+
+/** Interpreters whose script operand can be path-checked for scratch confinement. */
+const SCRIPT_INTERPRETERS: ReadonlySet<string> = new Set([
+  "node", "nodejs", "python", "python3", "deno", "bun", "ruby", "perl",
+]);
+
+export function isScratchConfinedCall(
+  toolId: string,
+  inputs?: Record<string, unknown> | null,
+): boolean {
+  if (!inputs) return false;
+  if (SCRATCH_FILE_TOOLS.has(toolId)) {
+    const p =
+      typeof inputs.path === "string" ? inputs.path
+      : typeof inputs.file === "string" ? inputs.file
+      : null;
+    return p !== null && SCRATCH_PATH_RE.test(p);
+  }
+  // project.run <interpreter> <script-under-.litt/> — the script itself
+  // was written into LiTT's gitignored workspace; running it cannot be
+  // proven to touch project source, but it is the authorized scratch
+  // execution path and must not trigger repo-wide verification.
+  // Inline code (`node -e ...`) and unknown commands stay mutating.
+  if (toolId === "project.run") {
+    const command = typeof inputs.command === "string" ? inputs.command.toLowerCase() : "";
+    if (!SCRIPT_INTERPRETERS.has(command)) return false;
+    const args = Array.isArray(inputs.args)
+      ? inputs.args.filter((a): a is string => typeof a === "string")
+      : [];
+    const script = args.find((a) => !a.startsWith("-"));
+    return script !== undefined && SCRATCH_PATH_RE.test(script);
+  }
+  return false;
+}
+
 export interface MissionVerificationGateOptions {
   /** The full gate — used when the mission mutated the project. */
   fullGate: VerificationGateLike;
@@ -637,15 +683,21 @@ export function createMissionEvidenceTracker(
    * classifies with inputs (project.run needs the actual command);
    * recordToolResult consumes one entry per result so a DENIED or
    * cancelled mutation attempt never counts as an executed mutation.
+   * `scratch` marks calls confined to `.litt/` — LiTT's own gitignored
+   * workspace — which never counts as a PROJECT mutation.
    */
-  const pendingMutationCalls: string[] = [];
+  const pendingMutationCalls: { toolId: string; scratch: boolean }[] = [];
   let executedMutations = 0;
   /**
-   * Failures that prove the command NEVER ran — approval denied or
-   * cancelled before spawn. Anything else (exit codes, timeouts,
-   * partial output) may have changed the project and stays conservative.
+   * Failures that prove the command NEVER ran — approval denied,
+   * cancelled before spawn, or refused by a pre-execution gate
+   * ("Blocked: ... outside the project sandbox"). Anything else
+   * (exit codes, timeouts, partial output) may have changed the
+   * project and stays conservative. A sandbox-blocked write_file
+   * provably wrote nothing — counting it as a mutation sent a
+   * trivial temp-file mission into the full repo check gate.
    */
-  const NON_EXECUTION_RE = /approval denied|cancelled by user|not available/i;
+  const NON_EXECUTION_RE = /approval denied|cancelled by user|not available|blocked:/i;
   const results: {
     toolId: string;
     evidenceType: EvidenceType;
@@ -659,8 +711,9 @@ export function createMissionEvidenceTracker(
     recordToolCall(toolId: string, inputs?: Record<string, unknown> | null): void {
       if (isHealthCheckTool(toolId, inputs)) healthTools.add(toolId);
       if (isMutatingToolCall(toolId, mutationTools, inputs, cwd)) {
-        pendingMutationCalls.push(toolId);
-        if (!mutated) {
+        const scratch = isScratchConfinedCall(toolId, inputs);
+        pendingMutationCalls.push({ toolId, scratch });
+        if (!mutated && !scratch) {
           mutated = true;
           onMutation?.();
         }
@@ -672,9 +725,11 @@ export function createMissionEvidenceTracker(
       message: string,
       stepId?: string | null,
     ): void {
-      const idx = pendingMutationCalls.indexOf(toolId);
-      const wasMutatingAttempt = idx !== -1;
-      if (wasMutatingAttempt) pendingMutationCalls.splice(idx, 1);
+      const idx = pendingMutationCalls.findIndex((e) => e.toolId === toolId);
+      const pending = idx !== -1 ? pendingMutationCalls[idx] : undefined;
+      if (pending) pendingMutationCalls.splice(idx, 1);
+      const wasScratchAttempt = pending?.scratch === true;
+      const wasMutatingAttempt = pending !== undefined && !wasScratchAttempt;
 
       // The mission counts as MUTATING only when a mutation could have
       // actually changed the project: a success, or a failure that is
@@ -688,7 +743,7 @@ export function createMissionEvidenceTracker(
       // on any non-denied result.
       const mutatingResult =
         wasMutatingAttempt ||
-        (toolId !== "project.run" && mutationTools.has(toolId));
+        (toolId !== "project.run" && mutationTools.has(toolId) && !wasScratchAttempt);
       if (mutatingResult && (success || !NON_EXECUTION_RE.test(message))) {
         executedMutations++;
       }

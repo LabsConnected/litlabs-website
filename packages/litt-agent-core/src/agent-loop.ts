@@ -3671,6 +3671,7 @@ Rules:
 - Never invent paths or claim an edit/test/build succeeded without tool evidence.
 - To create or overwrite a file, use project.write_file. For other edits, project.run (${editHint}) — it has no shell, so redirection will not work.
 - Create files at exactly the path the user named. A bare filename (calc.js) means the project root — never invent a src/ or lib/ directory for it.
+- Throwaway files (temp scripts, scratch output to be deleted) go under .litt/scratch/ — LiTT's gitignored workspace. For "outside the repository" requests, .litt/scratch/ is the authorized location.
 - Run project.check, project.build or project.test only when the user asked for a check, build or test. After a requested edit, stop instead of running extra verification.
 - If you intend to take a next step, call the tool in the same reply — never end a reply by announcing what you will do.
 - After edits, use project.diff and project.check or project.build.
@@ -3696,6 +3697,7 @@ CRITICAL OPERATOR RULES:
 
 HOW TO MAKE EDITS (CRITICAL):
 - To create or overwrite a file, use project.write_file.
+- Throwaway files (temp scripts, scratch output to be deleted) go under .litt/scratch/ — LiTT's gitignored workspace inside the project sandbox. For requests to create files "outside the repository", .litt/scratch/ is the authorized location outside the tracked tree — project.write_file cannot write absolute paths outside the project.
 - For other edits, use project.run with a command that modifies the file. project.run executes one program with arguments — it has NO shell, so redirection and pipes do not write files.
 ${platform === "windows" ? `- You are on WINDOWS. Do NOT use sed, grep, or other Unix-only commands. Use node -e, powershell -Command, or cmd /c for file edits.
   Example: project.run with command "node" and args ["-e", "const fs=require('fs');const f='path/to/file';const c=fs.readFileSync(f,'utf8');fs.writeFileSync(f,'// comment\\n'+c)"]` : `- You are on ${platform ?? "linux"}. Use sed, node -e, or other available commands for file edits.`}

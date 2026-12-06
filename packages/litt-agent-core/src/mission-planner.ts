@@ -138,6 +138,18 @@ Rules:
   inspection (CPU, memory, disk, processes) — never repository steps.
   For an informational goal, plan research/summary steps. Never copy
   repository steps into a plan for a goal that is not about a repository.
+- TEMP/SCRATCH FILES: throwaway files (temp scripts, scratch output that
+  will be deleted) belong under \`.litt/scratch/\` — LiTT's gitignored
+  workspace, inside the project sandbox. Never place throwaway files in
+  source directories. For requests to create files "outside the
+  repository", \`.litt/scratch/\` IS the authorized location outside the
+  tracked tree.
+- PROPORTIONALITY: plan only the work the goal needs. A temp-script
+  task is create → run → verify output → delete. Do NOT add
+  typecheck/test/build steps unless the goal changes project code.
+- TRUTHFUL VERIFICATION: when a step runs a program, the plan must
+  verify its ACTUAL stdout/exit code; a cleanup step must confirm the
+  file is gone. Never mark a step done on intent alone.
 ${mutationRequested ? "" : `- READ-ONLY MISSION: the user did NOT ask for any changes.
   Plan ONLY inspection, checks, diagnosis, and reporting steps. Do NOT
   include repair/fix/apply/edit/write/deploy steps — there is nothing
@@ -1085,7 +1097,21 @@ export async function progressMissionStepAfterTool(
   //     the model moved to a new phase)
   if (!evidenceSatisfied) {
     if (!step.requiredEvidence || step.requiredEvidence.length === 0) {
-      // No evidence contract — a successful tool is enough to advance
+      // No evidence contract — a successful tool is enough to advance,
+      // UNLESS the step already recorded a failed action. An unrelated
+      // success must never launder a failed step into "passed" (observed:
+      // a blocked write_file followed by a successful project.status
+      // marked "Create temporary file" as PASSED). Only a retry of a
+      // tool that already failed inside this step — or declared
+      // requiredEvidence — can complete it.
+      const failedTools = new Set(
+        (step.actionHistory ?? [])
+          .filter((a) => a.status === "failed")
+          .map((a) => a.tool),
+      );
+      if (failedTools.size > 0 && !failedTools.has(options.toolId)) {
+        return null;
+      }
       // (but only if there's a next step — checked below)
     } else {
       // Has requiredEvidence — check if the tool's scope differs
