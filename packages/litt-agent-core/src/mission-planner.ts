@@ -940,7 +940,7 @@ function toolToScope(toolId: string): string | null {
     return "check";
   }
   // Mutation tools → repair/implement/act
-  if (toolId === "project.edit_file" || toolId === "project.write_file") {
+  if (toolId === "project.write_file") {
     return "repair";
   }
   // Arbitrary run → act

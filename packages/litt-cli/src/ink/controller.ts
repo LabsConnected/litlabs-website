@@ -3929,7 +3929,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // mission's check results.
         verificationEvidenceCache.invalidate();
         const evidenceTracker = createMissionEvidenceTracker(
-          new Set(["project.edit_file", "project.write_file", "project.run"]),
+          new Set(["project.write_file", "project.run"]),
           {
             cwd: projectRoot,
             onMutation: () => verificationEvidenceCache.invalidate(),
@@ -4085,7 +4085,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
               // denied or fails changed nothing. Stash the real file
               // path (never the tool id — filesTouched is a file list)
               // keyed by toolCallId for the paired agent_tool_result.
-              const MUTATION_TOOLS = new Set(["project.edit_file", "project.write_file", "project.run"]);
+              const MUTATION_TOOLS = new Set(["project.write_file", "project.run"]);
               const EXECUTION_TOOLS = new Set(["project.build", "project.test", "project.typecheck", "project.check", "project.run"]);
               if (MUTATION_TOOLS.has(toolId)) {
                 const inputs = (event.data as { inputs?: Record<string, unknown> }).inputs ?? {};
