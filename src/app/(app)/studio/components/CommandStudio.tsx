@@ -183,6 +183,7 @@ const MissionForge = dynamic(() => import("../tools/MissionForge"), { ssr: false
 const CLIBridgeTool = dynamic(() => import("../tools/CLIBridgeTool"), { ssr: false });
 const SpaceTool = dynamic(() => import("../tools/SpaceTool"), { ssr: false });
 const PluginsTool = dynamic(() => import("../tools/PluginsTool"), { ssr: false });
+const LeadsTool = dynamic(() => import("../tools/LeadsTool"), { ssr: false });
 const CameraTool = dynamic(() => import("../tools/CameraTool"), { ssr: false });
 const ScreenTool = dynamic(() => import("../tools/ScreenTool"), { ssr: false });
 const LiveVoiceOverlay = dynamic(() => import("./LiveVoiceOverlay"), { ssr: false });
@@ -226,6 +227,7 @@ const TOOL_COMPONENTS: Partial<Record<StudioTool, React.ComponentType<Record<str
   // the map only ever passes it the documented props.
   assets: GalleryTool as React.ComponentType<Record<string, unknown>>,
   plugins: PluginsTool,
+  leads: LeadsTool,
   camera: CameraTool,
   screen: ScreenTool,
   workflows: MissionForge,
@@ -5318,6 +5320,7 @@ function CommandStudioContent() {
               onOpenVideo={openMobileTool(() => { setCreateMode("video"); setDestination("create"); })}
               onOpenAudio={openMobileTool(() => { setCreateMode("audio"); setDestination("create"); })}
               onOpenMusic={openMobileTool(() => { setCreateMode("music"); setDestination("create"); })}
+              onOpenLeads={openMobileTool(() => { setDestination("more"); setMoreMode("leads"); })}
               tasks={studioTasks.tasks}
               activeTaskId={studioTasks.activeTaskId}
               onSelectTask={(task) => { void activateStudioTask(task); setMobileToolsOpen(false); }}
@@ -6057,9 +6060,19 @@ function DockFrame({
     "top-2 left-2";
   return (
     <div
-      className={`fixed z-[10010] flex w-64 flex-col overflow-hidden rounded-xl border shadow-2xl ${posClass}`}
+      // z-[10050]: the docks must sit ABOVE every other Studio overlay
+      // — the mobile full-screen dock overlay is z-[10040], the diag
+      // overlay z-[10030], the live-voice overlay z-[10020]. At
+      // z-[10010] the camera dock opened UNDER the mobile dock overlay
+      // on phones: present in the tree, Start camera unreachable
+      // (live evidence 2026-12-05).
+      // No fixed height: the old 180px frame clipped CameraSession's
+      // live view (a 256px-wide 16:9 video ≈144px + its toolbar ≈45px
+      // never fit the ~147px content box under overflow-hidden), so
+      // the Snapshot/Stop controls were cut off even on desktop. The
+      // frame now sizes to its content, bounded by the viewport.
+      className={`fixed z-[10050] flex max-h-[78dvh] w-64 flex-col overflow-hidden rounded-xl border shadow-2xl ${posClass}`}
       style={{
-        height: 180,
         backgroundColor: "var(--studio-elevated)",
         borderColor: "var(--studio-border-strong)",
       }}
