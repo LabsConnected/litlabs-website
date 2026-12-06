@@ -540,6 +540,50 @@ const SC_READ_SUBCOMMANDS = new Set([
  */
 const TAILSCALE_READ_SUBCOMMANDS = new Set(["status", "ip", "version", "netcheck"]);
 
+/**
+ * PowerShell cmdlet verbs that only READ state. Everything else — Set-,
+ * New-, Remove-, Start-, Stop-, Restart-, Invoke-, Register-, … — changes
+ * the machine and is never read-only.
+ */
+const PS_READ_ONLY_VERBS = new Set([
+  "get", "test", "select", "measure", "where", "resolve", "split", "join",
+  "compare", "convertto", "convertfrom", "format", "sort", "group", "find",
+  "show", "out",
+]);
+
+/**
+ * Characters that turn a single cmdlet into a script. A semicolon, pipe,
+ * call operator, subexpression or brace can chain an arbitrary mutation
+ * onto an apparently harmless `Get-`, so any of them disqualifies the
+ * invocation from the read-only allowlist.
+ */
+const PS_SCRIPT_UNSAFE_RE = /[;|&<>`{}]|\$\(/;
+
+/**
+ * True when a PowerShell invocation runs exactly ONE read-only cmdlet.
+ *
+ * The machine lane cannot prove an arbitrary script safe, but it CAN
+ * prove `powershell -NoProfile -Command "Get-Service sshd"` safe: one
+ * cmdlet, a read verb, no chaining. This keeps the idiomatic Windows
+ * diagnostics usable without opening a hole where
+ * `Get-Service x; Remove-Item y` passes as read-only.
+ */
+export function isReadOnlyPowerShellInvocation(args: string[]): boolean {
+  const flagIdx = args.findIndex((a) => /^-(?:command|c)$/i.test(a));
+  if (flagIdx < 0) return false;
+  const rest = args.slice(flagIdx + 1);
+  if (rest.length === 0) return false;
+  const script = rest.join(" ").trim().replace(/^["']|["']$/g, "").trim();
+  if (!script || PS_SCRIPT_UNSAFE_RE.test(script)) return false;
+  // The FIRST token must be a bare `Verb-Noun` cmdlet; its parameters are
+  // arguments, not new statements (chaining characters were already
+  // rejected above). A path- or module-qualified cmdlet is out of scope.
+  const firstToken = script.split(/\s+/)[0] ?? "";
+  const match = /^([A-Za-z]+)-[A-Za-z][\w-]*$/.exec(firstToken);
+  if (!match) return false;
+  return PS_READ_ONLY_VERBS.has(match[1].toLowerCase());
+}
+
 /** `git <sub>` subcommands that never modify the repository. */
 const GIT_READ_SUBCOMMANDS = new Set([
   "status", "log", "diff", "show", "rev-parse", "branch", "remote", "tag",
@@ -596,6 +640,9 @@ export function isReadOnlyCommand(command: MachineCommand): boolean {
   if (cmd === "fastboot") return FASTBOOT_READ_SUBCOMMANDS.has(sub);
   if (cmd === "sc") return SC_READ_SUBCOMMANDS.has(sub);
   if (cmd === "tailscale") return TAILSCALE_READ_SUBCOMMANDS.has(sub);
+  if (cmd === "powershell" || cmd === "powershell.exe" || cmd === "pwsh" || cmd === "pwsh.exe") {
+    return isReadOnlyPowerShellInvocation(args);
+  }
 
   if (PKG_MANAGERS.has(cmd)) {
     // `node --version` / `python --version` are version probes.

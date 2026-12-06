@@ -88,6 +88,23 @@ describe("isProvablyReadOnly — the auto-approval boundary", () => {
     expect(isProvablyReadOnly(cmd("tailscale", "ip"))).toBe(true);
   });
 
+  it("auto-approves a single read-only PowerShell cmdlet", () => {
+    expect(isProvablyReadOnly(cmd("powershell", "-NoProfile", "-Command", "Get-Service sshd"))).toBe(true);
+    expect(isProvablyReadOnly(cmd("pwsh", "-Command", "Get-ScheduledTask"))).toBe(true);
+    expect(isProvablyReadOnly(cmd("powershell", "-Command", "Test-Path C:\\Windows"))).toBe(true);
+  });
+
+  it("never auto-approves a PowerShell script that can mutate", () => {
+    // Chaining a harmless Get- with a mutation is the exact hole that
+    // would make a cmdlet allowlist unsafe.
+    expect(isProvablyReadOnly(cmd("powershell", "-Command", "Get-Service sshd; Remove-Item C:\\x"))).toBe(false);
+    expect(isProvablyReadOnly(cmd("powershell", "-Command", "Get-Service sshd | Stop-Service"))).toBe(false);
+    expect(isProvablyReadOnly(cmd("powershell", "-Command", "Remove-Item C:\\x"))).toBe(false);
+    expect(isProvablyReadOnly(cmd("powershell", "-Command", "Set-Service sshd -StartupType Manual"))).toBe(false);
+    expect(isProvablyReadOnly(cmd("powershell", "-Command", "$(Get-Process)"))).toBe(false);
+    expect(isProvablyReadOnly(cmd("powershell", "-EncodedCommand", "RwBlAHQALQ=="))).toBe(false);
+  });
+
   it("keeps service and Tailscale MUTATIONS behind a human", () => {
     expect(isReadOnlyCommand(cmd("sc", "stop", "sshd"))).toBe(false);
     expect(isReadOnlyCommand(cmd("sc", "start", "sshd"))).toBe(false);
