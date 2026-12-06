@@ -259,6 +259,12 @@ const WRITE_FILE_DEF: ToolDefinition = {
     properties: {
       path: { type: "string", description: "File path relative to the project root, e.g. \"index.html\" or \"src/app.js\"" },
       content: { type: "string", description: "The exact file content to write" },
+      allowTruncate: {
+        type: "boolean",
+        description:
+          "Set only when the user asked to replace a substantial file with a much shorter one. " +
+          "Without it, writing a few bytes over a file of several hundred bytes is refused.",
+      },
     },
     required: ["path", "content"],
   },
@@ -447,6 +453,42 @@ const writeFileHandler: ToolHandler = async (ctx, args) => {
     return { status: "failed", success: false, message: "Missing required arg: path", data: {} };
   }
   const content = typeof args.content === "string" ? args.content : "";
+
+  // Catastrophic-truncation guard. A live run asked to edit a scratch file
+  // replied with write_file {path: "package.json", content: "beta"} and the
+  // tool dutifully replaced a 6,329-byte root manifest with 4 bytes. A model
+  // confusing the target is a model error; destroying the file is ours.
+  // Writing a stub over a real file is refused unless the caller says so.
+  if (args.allowTruncate !== true) {
+    try {
+      const abs = path.resolve(ctx.cwd, filePath);
+      const stat = await fs.promises.stat(abs);
+      if (
+        stat.isFile() &&
+        stat.size >= 256 &&
+        content.length <= 64 &&
+        content.length <= Math.floor(stat.size / 4)
+      ) {
+        return {
+          status: "failed",
+          success: false,
+          message:
+            `Refusing to write ${content.length} bytes over ${filePath}, which holds ${stat.size} bytes. ` +
+            `Nothing was written. Re-read the file and send the intended full content, or pass ` +
+            `allowTruncate: true if replacing it with a short stub is really what was asked.`,
+          data: {
+            code: "TRUNCATION_REFUSED",
+            path: filePath,
+            existingBytes: stat.size,
+            newBytes: content.length,
+          },
+        };
+      }
+    } catch {
+      // File does not exist yet — nothing to protect.
+    }
+  }
+
   return writeFile(ctx.shell, filePath, content);
 };
 
