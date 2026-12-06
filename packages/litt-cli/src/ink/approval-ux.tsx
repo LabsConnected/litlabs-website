@@ -39,9 +39,15 @@ export interface ApprovalUXProps {
   onDecision: (approved: boolean, scope: ApprovalDecisionScope) => void;
   /** Esc — deny the approval AND cancel the active mission. */
   onCancelMission?: () => void;
-  /** Same Ctrl+O "execution details" toggle the rest of the shell uses —
-   *  the content/diff preview reuses it instead of its own control. */
+  /** Whether the preview is currently expanded — this is the SAME
+   *  `toolDetails` flag the rest of the shell's Ctrl+O toggles. */
   expanded?: boolean;
+  /** Ctrl+O while THIS component owns the keyboard — see onDecision's
+   *  sibling keys below. The shell's global Ctrl+O handler never runs
+   *  while an approval is pending (overlay-manager dispatches
+   *  exclusively to the top keyboard owner), so expanding the preview
+   *  must be handled here, not assumed to fall through. */
+  onToggleDetails?: () => void;
 }
 
 /** How many hunk entries a collapsed (default) preview shows before cutting off. */
@@ -70,13 +76,27 @@ function previewLineText(h: HunkEntry): string {
 
 /**
  * The content/diff preview for a project.write_file approval. Collapsed
- * by default — shows only the first few hunk entries — and reuses the
- * SAME Ctrl+O "execution details" flag the rest of the shell already
- * uses to expand to the full diff, rather than a one-off control.
+ * by default — shows only the first few hunk entries — and expands via
+ * Ctrl+O, handled directly by THIS component (see the keyboard handler
+ * below) since approval owns the keyboard exclusively while pending and
+ * the shell's global Ctrl+O handler never runs during that time.
  */
 function ApprovalPreviewBox({ prompt, expanded }: { prompt: ApprovalPrompt; expanded: boolean }): React.ReactElement | null {
   const preview = prompt.preview;
   if (!preview) return null;
+
+  if (preview.unavailableReason) {
+    return (
+      <Box flexDirection="column">
+        <Box>
+          <Text color={COLORS.gold} bold>[MODIFY]</Text>
+          <Text color={COLORS.secondaryBright}> {preview.path}</Text>
+        </Box>
+        <Text color={COLORS.warning} bold>⚠ Content preview not available — {preview.unavailableReason}.</Text>
+        <Text color={COLORS.warning}>  Approving still writes the FULL proposed content; this card cannot show it.</Text>
+      </Box>
+    );
+  }
 
   const visible = expanded ? preview.hunks : preview.hunks.slice(0, COLLAPSED_PREVIEW_LINES);
   const hiddenCount = preview.hunks.length - visible.length;
@@ -86,8 +106,10 @@ function ApprovalPreviewBox({ prompt, expanded }: { prompt: ApprovalPrompt; expa
       <Box>
         <Text color={COLORS.gold} bold>[{preview.kind === "create" ? "NEW FILE" : "MODIFY"}]</Text>
         <Text color={COLORS.secondaryBright}> {preview.path}</Text>
-        {preview.truncated && <Text color={COLORS.secondaryDim}> (truncated for size)</Text>}
       </Box>
+      {preview.truncated && (
+        <Text color={COLORS.warning} bold>⚠ Part of the proposed change is not shown below (too large to preview in full).</Text>
+      )}
       {visible.map((h, i) => (
         <Text key={i} color={previewLineColor(h.type)}>
           {previewLinePrefix(h.type)}{previewLineText(h)}
@@ -110,7 +132,7 @@ function badgeColor(label: string): string {
   }
 }
 
-export function ApprovalUX({ prompt, onDecision, onCancelMission, expanded = false }: ApprovalUXProps): React.ReactElement {
+export function ApprovalUX({ prompt, onDecision, onCancelMission, expanded = false, onToggleDetails }: ApprovalUXProps): React.ReactElement {
   // Approval wait timer — paused, per-second, ONLY while pending.
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -135,8 +157,17 @@ export function ApprovalUX({ prompt, onDecision, onCancelMission, expanded = fal
     } else if (key.ctrl && (input === "\x03" || input === "c" || input === "C")) {
       // Ctrl+C while an approval owns the keyboard — same full cancel.
       onCancelMission?.();
+    } else if (key.ctrl && (input === "o" || input === "O")) {
+      // Ctrl+O — expand/collapse the preview. Handled here, not just at
+      // the app level: overlay-manager dispatches EXCLUSIVELY to the top
+      // keyboard owner while one is registered, so the shell's global
+      // Ctrl+O handler (app.tsx) never sees this keypress while approval
+      // is pending. Without this, a long diff's "Ctrl+O to expand" hint
+      // would be a dead end — exactly the hidden-content risk this
+      // preview exists to prevent.
+      onToggleDetails?.();
     }
-  }, [onDecision, onCancelMission]));
+  }, [onDecision, onCancelMission, onToggleDetails]));
 
   const badge = riskBadge(prompt.risk);
   const badgeCol = badgeColor(badge);

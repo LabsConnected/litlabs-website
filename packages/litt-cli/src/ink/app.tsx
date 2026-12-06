@@ -624,6 +624,7 @@ export function CockpitApp({
               onDecision={handleApproval}
               onCancelMission={cancelActiveWork}
               expanded={store.state.toolDetails}
+              onToggleDetails={store.actions.toggleToolDetails}
             />
           )}
 
