@@ -118,3 +118,61 @@ describe("POST /api/studio/generate metering", () => {
     expect(emitUsageEventMock).not.toHaveBeenCalled();
   });
 });
+
+
+describe("POST /api/studio/generate — pollinations URLs request nologo (FR-007)", () => {
+  // Without nologo=true, pollinations burns a visible "pollinations"
+  // watermark into the returned image (a watermarked hero shipped in the
+  // 2026-12-05 staging build proof). The site-enrich resolver and the
+  // generation image-service already request nologo=true; every URL this
+  // route builds must stay consistent with them.
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("adds nologo=true on the direct pollinations branch", async () => {
+    const { POST } = await import("./route");
+    const res = await POST(
+      postRequest({ prompt: "a red barn", provider: "pollinations" }),
+    );
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.images.length).toBeGreaterThan(0);
+    for (const img of data.images) {
+      expect(img.url).toContain("image.pollinations.ai/prompt/");
+      expect(img.url).toContain("nologo=true");
+    }
+  });
+
+  it("adds nologo=true to every image in a batch", async () => {
+    const { POST } = await import("./route");
+    const res = await POST(
+      postRequest({ prompt: "a red barn", provider: "pollinations", batchSize: 3 }),
+    );
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.images).toHaveLength(3);
+    for (const img of data.images) {
+      expect(img.url).toContain("nologo=true");
+    }
+  });
+
+  it("adds nologo=true on the default fallback branch (no provider key configured)", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "");
+    const { POST } = await import("./route");
+    // provider "gemini" with an empty key never enters the Gemini branch and
+    // lands on the pollinations fallback at the bottom of the handler.
+    const res = await POST(postRequest({ prompt: "a red barn", provider: "gemini" }));
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.provider).toBe("pollinations");
+    expect(data.images.length).toBeGreaterThan(0);
+    for (const img of data.images) {
+      expect(img.url).toContain("nologo=true");
+    }
+  });
+});

@@ -9,6 +9,7 @@
 
 export type PlatformProvider =
   | "open_meteo"
+  | "server_clock"
   | "brave_search"
   | "firecrawl"
   | "nango"
@@ -50,6 +51,7 @@ export type CapabilityId =
   | "weather.hourly"
   | "weather.daily"
   | "weather.geocode"
+  | "time.current"
   | "web.search"
   | "news.search"
   | "places.search"
@@ -110,6 +112,14 @@ export const PLATFORM_PROVIDERS: Record<PlatformProvider, ProviderDefinition> = 
     capabilities: ["weather.current", "weather.hourly", "weather.daily", "weather.geocode"],
     envVars: ["WEATHER_PROVIDER", "OPEN_METEO_BASE_URL", "OPEN_METEO_API_KEY", "OPEN_METEO_COMMERCIAL"],
     description: "Weather data provider with current conditions and forecasts",
+  },
+  server_clock: {
+    id: "server_clock",
+    label: "Server Clock",
+    category: "platform",
+    capabilities: ["time.current"],
+    envVars: [],
+    description: "Deterministic current time/date computed from the server clock and IANA timezones — no external API",
   },
   brave_search: {
     id: "brave_search",
@@ -350,6 +360,15 @@ export const CAPABILITY_DEFINITIONS: Record<CapabilityId, CapabilityDefinition> 
     description: "Convert a city name to coordinates",
     permission: "none",
     provider: "open_meteo",
+    mutation: false,
+  },
+  "time.current": {
+    id: "time.current",
+    label: "Current Time & Date",
+    description:
+      "Compute the current time/date for a place from the server clock and its IANA timezone",
+    permission: "none",
+    provider: "server_clock",
     mutation: false,
   },
   "web.search": {
