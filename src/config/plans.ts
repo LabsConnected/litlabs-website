@@ -82,7 +82,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
   },
   creator_beta: {
     id: "creator_beta",
-    name: "Creator",
+    name: "Creator Beta",
     description: "Research, write, and market with AI agents",
     billingType: "subscription",
     monthlyPriceCents: 1999,
@@ -121,7 +121,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
     features: [
       "LiTT agent",
       "Coding & analytics skills",
-      "Everything in Creator",
+      "Everything in Creator Beta",
       "25 active projects",
       "18,000 LiTTBits per billing cycle",
       "Terminal runtime",
