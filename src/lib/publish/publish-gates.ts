@@ -11,6 +11,7 @@
  */
 
 import { validateNoFabricatedContent } from "./fabrication-guard";
+import { validateFormDelivery } from "./form-delivery-guard";
 
 /** What the publish pipeline hands to every gate. */
 export interface PublishGateInput {
@@ -112,6 +113,21 @@ registerPublishGate({
     return {
       ok: false,
       failedGates: ["no-fabricated-content"],
+      message: check.violations.map((v) => v.message).join("\n\n"),
+    };
+  },
+});
+
+registerPublishGate({
+  name: "form-delivery",
+  run: (input) => {
+    const check = validateFormDelivery({ files: input.files });
+    if (check.ok) {
+      return { ok: true, failedGates: [], message: "" };
+    }
+    return {
+      ok: false,
+      failedGates: ["form-delivery"],
       message: check.violations.map((v) => v.message).join("\n\n"),
     };
   },
