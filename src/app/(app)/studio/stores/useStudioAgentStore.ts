@@ -80,6 +80,15 @@ export interface MessageExecution {
    * that recorded no failure detail.
    */
   failureReason?: string | null;
+  /**
+   * FR-079: the run's ACTUAL settled LiTTBits charge, attached by the
+   * messages route only when billing settlement confirmed a figure —
+   * the closing summary renders it as the run's cost. Absent/null when
+   * there was no billing run or settlement is unconfirmed (the surface
+   * then shows no cost line, never a guessed number). A fully
+   * released (failed/cancelled) run carries 0.
+   */
+  billing?: { creditsCharged: number } | null;
 }
 
 export interface AgentMeta {
