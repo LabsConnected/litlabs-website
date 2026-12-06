@@ -473,6 +473,11 @@ async function runMachineLane(
   store.actions.setHoloState("RUNNING");
   store.actions.setIsProcessing(true);
   store.actions.startBusy();
+  // ACTIVE MODEL TRUTH: this lane is deterministic local execution — no
+  // model is involved. Without this the header/footer kept displaying the
+  // previously active cloud model while a local command ran.
+  store.actions.setActiveModel("local-machine-lane");
+  store.actions.setActiveProvider("local");
 
   // Open the assistant message BEFORE the first command so each result can
   // stream into the transcript as it happens. A multi-command run used to
@@ -2514,6 +2519,8 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       });
       // Assistant answer — finalized immediately as complete. servedModel
       // is "local" so the routing footer truthfully shows no provider.
+      store.actions.setActiveModel("local");
+      store.actions.setActiveProvider("local");
       store.actions.addChatMessage({
         role: "assistant",
         content: local.text,
@@ -2856,6 +2863,9 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         perf.mark("utility_lookup_end");
         if (lookup.satisfied) {
           recordLatency("utility-lane", routingClass, Date.now() - utilityStartMs, true);
+          // Deterministic lookup — no model served this answer.
+          store.actions.setActiveModel("utility-lane");
+          store.actions.setActiveProvider("local");
           store.actions.addChatMessage({ role: "user", content: input, ts: Date.now(), status: "complete" });
           store.actions.addChatMessage({ role: "assistant", content: lookup.text, ts: Date.now(), status: "complete", servedModel: "utility-lane" });
           store.actions.addActivity({
@@ -3048,10 +3058,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             );
             perf.mark("finalize");
             recordLatency(routed.id, routingClass, Date.now() - synthStartMs, true);
+            // The ACTIVE model is whatever the adapter actually served —
+            // routed.label is only the routing decision.
+            store.actions.setActiveModel(adapter.activeModel ?? routed.label);
             store.actions.finalizeAssistantMessage(readAssistantMsgId!, {
               content: synthesized || modelResult.content || "No synthesis produced.",
               status: "complete",
-              servedModel: routed.label,
+              servedModel: adapter.activeModel ?? routed.label,
             });
           } else {
             // No model synthesis — prefer a precise deterministic formatter.
@@ -3071,6 +3084,10 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
               return lines.join("\n");
             }).join("\n\n");
             perf.mark("finalize");
+            // Tool-only read — no model produced this answer. Without
+            // this the footer kept naming the previous cloud model.
+            store.actions.setActiveModel("read-tools");
+            store.actions.setActiveProvider("local");
             store.actions.addChatMessage({
               role: "assistant",
               content: fallbackAnswer,
