@@ -751,7 +751,6 @@ function LandingPage() {
     <main id="main-content" className="litt-home-mockup min-h-dvh overflow-x-clip text-white">
       <HeroSection />
       <BusinessServicesSection />
-      <CapabilitiesSection />
     </main>
   );
 }
