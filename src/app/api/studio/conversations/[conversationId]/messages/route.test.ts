@@ -66,6 +66,10 @@ vi.mock("@/lib/studio/project-resolver", () => ({
 vi.mock("@/lib/projects/resolve-current-project", () => ({
   resolveCurrentProject: vi.fn(),
 }));
+vi.mock("@/lib/projects/project-repository", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/projects/project-repository")>();
+  return { ...actual, createBlankProject: vi.fn() };
+});
 
 vi.mock("@/lib/studio/memory-service", () => ({
   recallMemories: vi.fn(() => []),
@@ -210,6 +214,7 @@ import { detectAndExecuteTool } from "@/lib/litt-intelligence/tool-executor";
 import { buildCanonicalRuntimeContext } from "@/lib/litt-intelligence/canonical-runtime-context";
 import { buildStudioContext } from "@/lib/studio/project-resolver";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
+import { createBlankProject } from "@/lib/projects/project-repository";
 import { getConversation, insertMessage, listMessages, updateMessageStatus } from "@/lib/studio/conversation-service";
 import { createPausedRun, getPendingPausedRunForConversation, getLatestPausedRunForConversation } from "@/lib/litt-intelligence/paused-run-store";
 import { persistMemory, recallMemories } from "@/lib/studio/memory-service";
@@ -3782,5 +3787,161 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project-f
     expect(resolveCurrentProject).not.toHaveBeenCalled();
     expect(createWorkspaceTransport).not.toHaveBeenCalled();
     expect(streamText).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/studio/conversations/[conversationId]/messages — new-project guard (incident 2026-12-05)", () => {
+  // Live incident (staging candidate 52f96fc0, Android, 2026-12-05
+  // ~18:19 and ~18:23 ET): inside the "Benchmark Roofing Test Dec 5"
+  // chat, the tester asked LiTT to create a NEW project for a
+  // disposable build. LiTT instead requested build approvals inside
+  // Benchmark — twice — and only the human's denials prevented writes
+  // in the wrong project. The guard (step 5.1) classifies the request
+  // deterministically: a NAMED create request creates and targets the
+  // new project; an UNNAMED one stops with a 409 naming the project
+  // the chat is tied to; anything else is untouched.
+  const routeParams = { params: Promise.resolve({ conversationId: "conv-123" }) };
+  const OWNED = new Set(["proj-benchmark", "proj-created"]);
+  const NAMES: Record<string, string> = {
+    "proj-benchmark": "Benchmark Roofing Test Dec 5",
+    "proj-created": "QA Disposable Roofing Dec 5",
+  };
+  let bindUpdates: Array<Record<string, unknown>>;
+  const projectBinds = () => bindUpdates.filter((u) => "project_id" in u);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+    bindUpdates = [];
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockImplementation(async () => ({
+      id: "conv-123",
+      projectId: "proj-benchmark",
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    }) as any);
+    vi.mocked(buildStudioContext).mockImplementation(
+      async (_uid: string, _cid: string, pid: string) =>
+        (pid && OWNED.has(pid) ? { projectId: pid, projectName: NAMES[pid] } : null) as any,
+    );
+    vi.mocked(resolveCurrentProject).mockResolvedValue({ projectId: "proj-benchmark" } as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-123",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(listMessages).mockResolvedValue([] as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    vi.mocked(createWorkspaceTransport).mockImplementation(
+      async (pid: string) =>
+        ({ projectId: pid, userId: "user_123", workspaceId: "ws-123", fileOpsReachable: true }) as any,
+    );
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: true,
+      status: "preview_ready",
+      previewUrl: "https://preview.example.com",
+      productionUrl: null,
+      finalText: "Done.",
+      agentLoopResult: {
+        stepsUsed: 1,
+        toolCalls: [
+          { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+        ],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+      },
+      cancelled: false,
+      totalDurationMs: 10,
+    } as any);
+    vi.mocked(createBlankProject).mockResolvedValue({
+      id: "proj-created",
+      name: "QA Disposable Roofing Dec 5",
+    } as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: "proj-benchmark",
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+    vi.mocked(getSupabaseAdmin).mockReturnValue({
+      rpc: vi.fn().mockResolvedValue({ data: 2, error: null }),
+      from: vi.fn(() => ({
+        update: vi.fn((values: Record<string, unknown>) => {
+          bindUpdates.push(values);
+          return { eq: vi.fn(() => ({ eq: vi.fn(() => ({})) })) };
+        }),
+      })),
+    } as any);
+  });
+
+  it("named create request: creates the NEW project, moves the chat to it, and runs there — never in the open project", async () => {
+    const res = await POST(
+      makeRequest({
+        message: 'Create a new project called "QA Disposable Roofing Dec 5" and build a roofing website in it',
+      }),
+      routeParams,
+    );
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    expect(createBlankProject).toHaveBeenCalledTimes(1);
+    expect(createBlankProject).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: "user_123",
+        name: "QA Disposable Roofing Dec 5",
+        templateId: "blank-static",
+        accessMode: "private",
+        idempotencyKey: expect.stringContaining("chat-create:"),
+      }),
+    );
+    expect(createWorkspaceTransport).toHaveBeenCalledWith("proj-created", "user_123");
+    expect(createWorkspaceTransport).not.toHaveBeenCalledWith("proj-benchmark", "user_123");
+    expect(projectBinds()).toContainEqual({ project_id: "proj-created" });
+    expect(runLaunchFlow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-created",
+        projectName: "QA Disposable Roofing Dec 5",
+      }),
+    );
+  });
+
+  it("unnamed create request: 409 PROJECT_CREATE_NEEDS_NAME naming the bound project — creates nothing, runs nothing, binds nothing", async () => {
+    const res = await POST(
+      makeRequest({ message: "Create a new project and build a disposable roofing site in it" }),
+      routeParams,
+    );
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body.code).toBe("PROJECT_CREATE_NEEDS_NAME");
+    expect(body.detail).toContain("Benchmark Roofing Test Dec 5");
+    expect(body.conversationProject).toEqual({ id: "proj-benchmark", name: "Benchmark Roofing Test Dec 5" });
+    expect(createBlankProject).not.toHaveBeenCalled();
+    expect(createWorkspaceTransport).not.toHaveBeenCalled();
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(projectBinds()).toEqual([]);
+  });
+
+  it("discussion about creating a project: untouched — runs in the bound project, creates nothing", async () => {
+    const res = await POST(makeRequest({ message: "How do I create a new project?" }), routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    expect(createBlankProject).not.toHaveBeenCalled();
+    expect(createWorkspaceTransport).toHaveBeenCalledWith("proj-benchmark", "user_123");
+    expect(projectBinds()).toEqual([]);
   });
 });
