@@ -58,6 +58,7 @@ vi.mock("@/components/chat/MessageAvatar", () => ({
 }));
 
 import StudioTranscript, { parseQualityChecklist } from "./StudioTranscript";
+import { formatRunTimestamp } from "../lib/last-run-outcome";
 import type { ChatMessage, AgentId } from "../stores/useStudioAgentStore";
 import { useExecutionStore } from "../stores/useExecutionStore";
 
@@ -720,6 +721,34 @@ describe("StudioTranscript — conversation/execution separation", () => {
     const lane = screen.getByTestId("studio-execution-block");
     expect(lane.textContent).not.toMatch(/done!/i);
     expect(lane.textContent).not.toMatch(/completed successfully/i);
+  });
+
+  it("FR-076: a past failed run's work log is dated — framed as that run's record, not a live failure", () => {
+    const failedAt = new Date(2026, 11, 5, 14, 41).getTime();
+    renderTranscript([
+      runMessage({
+        content: "The build broke.",
+        status: "failed",
+        createdAt: failedAt,
+        execution: {
+          mode: "build",
+          toolCalls: [{ toolId: "edit_file", success: false, mutating: true }],
+          workspaceChange: { status: "unchanged" },
+        },
+        toolActivity: [{ toolId: "edit_file", success: false, summary: "Editing index.html" }],
+      }),
+    ]);
+    // The verdict itself is unchanged (FR-072 owns message/verdict text)…
+    expect(screen.getByTestId("studio-work-log").textContent).toMatch(/0 of 1 steps complete — failed/);
+    // …and the line now carries the run's own date/time beside it.
+    const time = screen.getByTestId("studio-work-log-time");
+    expect(time.textContent).toContain(formatRunTimestamp(failedAt));
+  });
+
+  it("FR-076: a completed run's work log carries no failure dating", () => {
+    renderTranscript([successfulBuild()]);
+    expect(screen.getByTestId("studio-work-log")).toBeTruthy();
+    expect(screen.queryByTestId("studio-work-log-time")).toBeNull();
   });
 
   it("verdict line reports partial when the deployment never happened", () => {

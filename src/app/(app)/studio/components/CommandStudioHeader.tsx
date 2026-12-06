@@ -35,6 +35,7 @@ import {
   Eraser,
 } from "lucide-react";
 import { copyToClipboard } from "@/lib/studio/message-copy";
+import { formatRunTimestamp } from "../lib/last-run-outcome";
 import {
   runtimePhaseLabel,
   HOST_EXECUTION_UNAVAILABLE_LABEL,
@@ -104,6 +105,7 @@ export default function CommandStudioHeader({
   busy = false,
   approvalPending = false,
   lastRunFailed = false,
+  lastRunFailedAt = null,
   executionMode = "auto",
   onExecutionModeChange,
   onReconnectWorkspaceAction,
@@ -148,6 +150,13 @@ export default function CommandStudioHeader({
    * pill must not read green "Ready" over a failed run.
    */
   lastRunFailed?: boolean;
+  /**
+   * FR-076 — when the failed run finished (ms epoch), when known. The
+   * failed outcome is persisted history, not live status: the pill
+   * dates it so a past failure on open reads as that run's record
+   * instead of a bare red "Failed" about the present.
+   */
+  lastRunFailedAt?: number | null;
   /** Execution mode — shown as a segmented PLAN/ACT/AUTO control. */
   executionMode?: StudioTopBarMode;
   onExecutionModeChange?: (mode: StudioTopBarMode) => void;
@@ -254,6 +263,15 @@ export default function CommandStudioHeader({
   // A settled failed run outranks the ambient label too: "Runtime
   // verified / Ready" describes the runtime, not the last run, and
   // showing it green over a failed run reads as a contradiction.
+  // FR-076: the failed-run pill is the persisted record of a finished
+  // run. When its finish time is known and the pill is actually the
+  // one being shown (approval / busy states outrank it and are live),
+  // the pill carries the date so it cannot be mistaken for a live
+  // availability statement.
+  const failedPillTime =
+    !approvalPending && !busy && lastRunFailed && lastRunFailedAt
+      ? formatRunTimestamp(lastRunFailedAt)
+      : null;
   const pill = approvalPending
     ? { label: "Approval needed", short: "Approval", color: "#e3b341", pulse: true }
     : busy
@@ -417,6 +435,9 @@ export default function CommandStudioHeader({
           style={{ backgroundColor: pill.color, boxShadow: `0 0 4px ${pill.color}` }}
         />
         <span className="hidden sm:inline">{pill.short}</span>
+        {failedPillTime && (
+          <span className="hidden font-normal normal-case opacity-75 sm:inline">· {failedPillTime}</span>
+        )}
       </button>
       {statusOpen && statusRect &&
         createPortal(
