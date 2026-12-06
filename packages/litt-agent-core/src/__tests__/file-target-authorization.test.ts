@@ -224,6 +224,42 @@ test("loop: a positional-array call is refused when repeated (normalized key)", 
   assert.ok(refused.length >= 1, "the repeat is refused, not re-executed");
 });
 
+test("loop: a read-only question the model loops on is answered from its tool result", async () => {
+  const dir = tmpProject();
+  const tools = createDefaultRegistry();
+  const shell = new NodeShellExecutor(dir);
+  const store = new RuntimeStore(() => {});
+  // The model repeats one successful read every round. The evidence is
+  // already correct; the run must not report "task NOT completed".
+  const model = mockModel([fence("project.status", {})]);
+
+  const result = await runAgentLoop("what is the repo status?", {
+    model, tools, shell, store, cwd: dir, maxRounds: 4,
+  });
+
+  const executed = result.toolCalls.filter((tc) => tc.result.success);
+  assert.equal(executed.length, 1, "the read executes once");
+  assert.equal(result.termination, "complete");
+  assert.match(result.content, /Answered from the real tool result/i);
+  assert.doesNotMatch(result.content, /NOT completed/i);
+  assert.match(result.content, /status:/i);
+});
+
+test("loop: a write/run request that never ran is still NOT completed", async () => {
+  const dir = tmpProject();
+  const tools = createDefaultRegistry();
+  const shell = new NodeShellExecutor(dir);
+  const store = new RuntimeStore(() => {});
+  const model = mockModel([fence("project.status", {})]);
+
+  const result = await runAgentLoop("Check the repo, then run it with node.", {
+    model, tools, shell, store, cwd: dir, maxRounds: 4,
+  });
+
+  assert.notEqual(result.termination, "complete");
+  assert.match(result.content, /NOT completed/i);
+});
+
 test("loop: one target cannot be rewritten without bound", async () => {
   const dir = tmpProject();
   const tools = createDefaultRegistry();

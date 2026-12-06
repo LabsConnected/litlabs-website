@@ -33,6 +33,12 @@ import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane
 import { isConversationalPrompt, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
 import { isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import {
+  executeReadTools,
+  formatDeterministicReadAnswer,
+  matchReadTools,
+  type ReadMatch,
+} from "../lib/read-lane.js";
+import {
   matchMachineLane,
   refusalReason,
   formatMachineResult,
@@ -1295,6 +1301,95 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       };
     };
 
+    /**
+     * Deterministic READ lane for `litt ask` — the same bounded
+     * read-only path the cockpit uses (packages/litt-cli/src/lib/
+     * read-lane.ts), so one entry point cannot answer a metadata
+     * question differently from another.
+     *
+     * Measured live (2026-12-06, real Ollama): "what package manager and
+     * framework does this project use?" ran project.profile successfully
+     * (real answer: repro@1.0.0), then the model repeated the identical
+     * call, the duplicate guard refused it, and the run stopped with
+     * "the task was NOT completed" — correct evidence, wrong answer. A
+     * single bounded read has a deterministic formatter; there is no
+     * reason to ask a model to restate it (or to pay its context).
+     *
+     * Only used when NO synthesis is required: a compound read request
+     * still goes to the agent lane with real evidence, unchanged.
+     */
+    const runReadLane = async (match: ReadMatch): Promise<AgentLoopResult> => {
+      const startedAt = Date.now();
+      const toolCalls: AgentLoopResult["toolCalls"] = [];
+      const results = await executeReadTools(match.calls, async (toolId, args) => {
+        const toolCallId = `read_${Date.now()}_${toolCalls.length}`;
+        const label = match.calls.find((call) => call.toolId === toolId)?.label ?? toolId;
+        if (output.structured) {
+          output.event("tool.requested", { toolId, toolCallId });
+        } else {
+          console.log(`\n${c.blue}○${c.reset} ${c.bold}${label}${c.reset} ${c.dim}(${toolId})${c.reset}`);
+        }
+        const t0 = Date.now();
+        let result: ToolResult;
+        try {
+          const gr = await gateway.execute({
+            toolId,
+            inputs: args,
+            cwd: projectRoot,
+            mode,
+            identity: {
+              tenantId: "cli-tenant",
+              userId: "cli-user",
+              actorId: "cli-user",
+              trusted: false,
+              interaction: interactive || explicitYes ? "interactive" : "headless",
+            },
+            toolCallId,
+          });
+          result = gr.result;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          result = { status: "failed", success: false, message: msg, data: { error: msg } };
+        }
+        const durationMs = Date.now() - t0;
+        toolCalls.push({
+          toolCallId,
+          toolId,
+          toolName: toolId,
+          inputs: args,
+          result,
+          durationMs,
+        });
+        if (output.structured) {
+          output.event("tool.result", {
+            toolId,
+            success: result.success,
+            message: result.message,
+            durationMs,
+            toolCallId,
+          });
+        } else {
+          const icon = result.success ? `${c.green}✓${c.reset}` : `${c.red}✗${c.reset}`;
+          console.log(`${icon} ${toolId}: ${result.message}`);
+        }
+        return result;
+      });
+
+      const deterministic = formatDeterministicReadAnswer(results);
+      const allOk = results.every((r) => r.result.success);
+      const fallback = results
+        .map((r) => `${r.label}: ${r.result.success ? r.result.message : `FAILED — ${r.result.message}`}`)
+        .join("\n");
+      return {
+        content: deterministic ?? fallback,
+        toolCalls,
+        rounds: results.length,
+        durationMs: Date.now() - startedAt,
+        usage: { total_tokens: 0, available: true },
+        termination: allOk ? "complete" : "failed",
+      };
+    };
+
     const runSequentialSteps = async (steps: string[]): Promise<AgentLoopResult> => {
       const sessionPriors = askSession ? sessionPriorMessages(askSession) : [];
       const stepPriors: ChatMessage[] = [...sessionPriors];
@@ -1425,6 +1520,13 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     const sequentialSteps = !identityOnly && !directAnswerOnly && !directOpsPlan
       ? decomposeSequentialRequest(question)
       : null;
+    // Single, fully-covered read requests are answered from the tool's
+    // own result. Compound reads need synthesis and stay on the agent
+    // lane; anything mutating was already planned by planDirectOps.
+    const readMatch = !identityOnly && !directAnswerOnly && !directOpsPlan && !sequentialSteps
+      ? matchReadTools(question)
+      : null;
+    const deterministicRead = readMatch && !readMatch.needsSynthesis ? readMatch : null;
     const result: AgentLoopResult = identityOnly
       ? {
           content:
@@ -1439,9 +1541,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         }
       : directOpsPlan
         ? await runDirectOps(directOpsPlan)
-        : sequentialSteps
-          ? await runSequentialSteps(sequentialSteps)
-          : await runAgentLoop(question, loopOptions);
+        : deterministicRead
+          ? await runReadLane(deterministicRead)
+          : sequentialSteps
+            ? await runSequentialSteps(sequentialSteps)
+            : await runAgentLoop(question, loopOptions);
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
     // Identity answers never streamed model deltas — print the

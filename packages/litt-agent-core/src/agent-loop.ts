@@ -3760,6 +3760,38 @@ export async function runAgentLoop(
           escalations: escalationEvents.length ? escalationEvents : undefined,
         };
       }
+      // ─── Answer from evidence the model already collected ──────────
+      // A duplicate refusal is not a failure to investigate: the earlier
+      // call SUCCEEDED and its real result is in the ledger. When the
+      // request is a read-only question, the model looping on it must not
+      // turn correct evidence into "the task was NOT completed" —
+      // measured live: project.profile returned repro@1.0.0, the model
+      // repeated the call, and the run reported failure although the
+      // answer was already on hand.
+      const readOnlyQuestion = !mutationRequested && !execRequested && !verificationRequested;
+      if (invalidStop.kind === "duplicate" && readOnlyQuestion) {
+        const answered = toolCalls.filter((tc) => tc.result.success);
+        if (answered.length > 0) {
+          const lines = answered.map((tc) => {
+            const message = tc.result.message.trim();
+            return `${tc.toolName}: ${message}`;
+          });
+          return {
+            content:
+              `Answered from the real tool result already collected ` +
+              `(${answered.length} successful call${answered.length === 1 ? "" : "s"}; ` +
+              `the model repeated the call instead of finishing, so nothing was re-run):\n` +
+              lines.join("\n"),
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "complete",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+      }
+
       // A duplicate refusal is NOT an invalid call: the earlier call
       // succeeded, the evidence exists in the transcript, and nothing was
       // re-executed. Saying "invalid call" here (as the first version did)

@@ -48,6 +48,18 @@ describe("matchReadTools", () => {
     expect(m!.calls[0].toolId).toBe("project.profile");
   });
 
+  it("maps 'what is the name and version of this project' to one project.profile", () => {
+    // Measured live: this exact question ran project.profile successfully
+    // (repro@1.0.0), then the model repeated the call until the run was
+    // reported failed. A single bounded metadata read has a
+    // deterministic formatter, so it must not need synthesis.
+    const m = matchReadTools("What is the name and version of this project?");
+    expect(m).not.toBeNull();
+    expect(m!.calls).toHaveLength(1);
+    expect(m!.calls[0].toolId).toBe("project.profile");
+    expect(m!.needsSynthesis).toBe(false);
+  });
+
   it("maps 'what files changed' to project.status", () => {
     const m = matchReadTools("what files changed");
     expect(m).not.toBeNull();
