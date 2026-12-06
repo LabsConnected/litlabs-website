@@ -113,6 +113,10 @@ function IdentityDock({ T: TProp }: { T?: ResolvedColors }) {
   const T = TProp ?? themeColors;
   const { isSignedIn, isLoaded, signOut } = useClerkAuth();
   const { user } = useAppUser();
+  // FR-061 round-2: the top-bar balance span is hidden below the sm
+  // breakpoint, so the account menu carries the figure at every width,
+  // rendered through the one shared wallet formatter (FR-054).
+  const walletDisplay = getWalletDisplay(useWallet());
   const [plan, setPlan] = useState("Free");
   const [open, setOpen] = useState(false);
   const dockRef = useRef<HTMLDivElement>(null);
@@ -178,6 +182,12 @@ function IdentityDock({ T: TProp }: { T?: ResolvedColors }) {
   const roleColor =
     role === "Owner" ? T.accentColor : role === "Free" ? T.textMuted : "#a78bfa";
   const avatarUrl = user.imageUrl;
+  const balanceText =
+    walletDisplay.kind === "loading"
+      ? "LiTTBits …"
+      : walletDisplay.kind === "error"
+        ? "LiTTBits unavailable"
+        : `${walletDisplay.text} LiTTBits`;
 
   // Settings lives HERE, in the account menu (Studio Finish Spec,
   // Larry 2026-11-14 — supersedes the same-day board-only cleanup that
@@ -222,7 +232,7 @@ function IdentityDock({ T: TProp }: { T?: ResolvedColors }) {
           className="absolute right-0 top-full z-50 mt-2 w-60 rounded-xl border p-1.5 shadow-2xl"
           style={{ borderColor: `${T.borderColor}30`, background: `${T.bgColor}f8`, backdropFilter: "blur(16px)" }}
         >
-          <IdentityMenuHeader name={displayName} email={email} role={role} roleColor={roleColor} T={T} />
+          <IdentityMenuHeader name={displayName} email={email} role={role} roleColor={roleColor} balanceText={balanceText} T={T} />
           <IdentityMenuItems items={menuItems} T={T} onClick={() => setOpen(false)} />
           <IdentityMenuDivider T={T} />
           <IdentityMenuItems items={secondaryItems} T={T} onClick={() => setOpen(false)} />
@@ -235,9 +245,10 @@ function IdentityDock({ T: TProp }: { T?: ResolvedColors }) {
 }
 
 function IdentityMenuHeader({
-  name, email, role, roleColor, T,
+  name, email, role, roleColor, balanceText, T,
 }: {
   name: string; email: string; role: string; roleColor: string;
+  balanceText?: string;
   T: ReturnType<typeof useTheme>["resolvedColors"];
 }) {
   return (
@@ -249,6 +260,11 @@ function IdentityMenuHeader({
       <div className="mt-1 text-[9px] font-black uppercase tracking-wider" style={{ color: roleColor }}>
         {role}
       </div>
+      {balanceText && (
+        <div className="mt-0.5 text-[10px] font-bold" style={{ color: T.textMuted }}>
+          {balanceText}
+        </div>
+      )}
     </div>
   );
 }
