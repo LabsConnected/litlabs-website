@@ -34,6 +34,7 @@
  */
 
 import { subjectMatches } from "./topic-packs/pack-validation";
+import type { StructuredDiagnostic } from "./diagnostic-parser";
 import type { TopicPack } from "./topic-packs/types";
 
 // ─── Extraction ──────────────────────────────────────────────────────
@@ -206,16 +207,55 @@ export async function checkImageTopics(opts: {
   };
 }
 
-/** The honest user-facing sentence for a build whose images broke topic. */
+/**
+ * FR-072 — the customer-facing words for each image-topic violation
+ * kind. The judge's `detail` strings name the topic pack and its
+ * internals; those stay in the run record via
+ * `imageTopicDiagnostics`. The customer hears the offending image's
+ * own label — their content, in plain words — and what it means.
+ */
+function plainImageTopicIssue(violation: ImageTopicViolation): string {
+  return violation.kind === "banned-image-subject"
+    ? `one of the images is labelled "${violation.descriptor}" — a subject that doesn't belong on a page for this business`
+    : `one of the image slots is labelled "${violation.descriptor}", which doesn't fit this business's topic`;
+}
+
+/**
+ * The honest user-facing sentence for a build whose images broke
+ * topic.
+ *
+ * FR-072: the write LANDED — this judge only runs over files already
+ * written — so the sentence says so, and never asks the customer to
+ * "try again" as if nothing happened. The wording is a past-tense
+ * record of this run, so a re-attached failure reason still reads as
+ * history on later loads.
+ */
 export function imageTopicFailureMessage(violations: ImageTopicViolation[]): string {
   const first = violations[0];
   if (!first) {
-    return "I wrote the page, but one of its images does not belong to this business's topic, so I can't confirm this build landed as intended. Please try again.";
+    return (
+      "The page was written with your change in it, but one of its images doesn't belong to this business's topic. " +
+      "The page stays in your project exactly as written — ask me to swap in a photo that fits and I'll put it right."
+    );
   }
-  const more = violations.length > 1 ? ` (${violations.length} image-topic problems in total.)` : "";
+  const more =
+    violations.length > 1 ? ` There are ${violations.length} image problems in total.` : "";
   return (
-    `I wrote the page, but an image on it is wrong for this business: in ${first.path}, ${first.detail}.${more} ` +
-    `A photo that belongs to a different trade undermines the whole page, so I can't confirm this build landed as intended. ` +
-    `Ask me to swap it for an on-topic photo and I will fix it.`
+    `The page was written with your change in it, but one of its images is wrong for this business — ` +
+    `in ${first.path}, ${plainImageTopicIssue(first)}.${more} ` +
+    `The page stays in your project exactly as written — ask me to swap in a photo that fits and I'll put it right.`
   );
+}
+
+/** The judge's raw output for the run record (FR-072) — see
+ *  `designContractDiagnostics` for the channel this rides. */
+export function imageTopicDiagnostics(
+  violations: ImageTopicViolation[],
+): StructuredDiagnostic[] {
+  return violations.map((v) => ({
+    file: v.path,
+    severity: "error",
+    message: v.detail,
+    source: "image-topic-check",
+  }));
 }

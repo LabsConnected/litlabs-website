@@ -23,6 +23,7 @@
  */
 
 import { NAV_PATTERNS, type NavPatternId } from "@/lib/design-spec";
+import type { StructuredDiagnostic } from "./diagnostic-parser";
 
 export { NAV_PATTERNS };
 export type { NavPatternId };
@@ -310,16 +311,69 @@ export async function checkDesignContract(opts: {
   };
 }
 
-/** The honest user-facing sentence for a build that broke the contract. */
+/**
+ * FR-072 — the customer-facing words for each contract violation kind.
+ *
+ * The judge's `detail` strings are engineer diagnostics (radii counts,
+ * the contract's numeric limits) and stay in the run record via
+ * `designContractDiagnostics`; the customer hears what the problem
+ * means for their page, in plain words, with no contract internals.
+ */
+const PLAIN_DESIGN_CONTRACT_ISSUES: Record<DesignContractViolationKind, string> = {
+  "radius-anarchy":
+    "the corners use too many different roundings, so parts of the page that should look related don't",
+  "shadow-anarchy":
+    "the page uses too many different shadows, so it looks patchy instead of designed",
+  "type-scale-drift":
+    "the page uses too many different text sizes, so it reads unevenly",
+  "spacing-off-scale":
+    "some of the spacing falls between the standard steps, so the layout looks slightly off",
+  "font-family-anarchy":
+    "the page loads too many different fonts, so it doesn't read as one design",
+};
+
+/**
+ * The honest user-facing sentence for a build that broke the contract.
+ *
+ * FR-072: the write LANDED — these judges only run over files already
+ * written — so the sentence says so: the change is in the page, the
+ * page stays in the project exactly as written, and only the design
+ * check failed. It never claims the build may not have landed and
+ * never asks the customer to "try again" as if nothing happened. The
+ * wording is a past-tense record of this run, so when the run's
+ * failure reason is re-attached on later loads it still reads as
+ * history, not as a current failure.
+ */
 export function designContractFailureMessage(violations: DesignContractViolation[]): string {
   const first = violations[0];
   if (!first) {
-    return "I wrote the page, but it did not follow the shared design rules, so I can't confirm this build landed as intended. Please try again.";
+    return (
+      "The page was written with your change in it, but it didn't pass the design checks. " +
+      "The page stays in your project exactly as written — ask me to fix the design consistency and I'll put it right."
+    );
   }
-  const more = violations.length > 1 ? ` (${violations.length} design-rule problems in total.)` : "";
+  const more =
+    violations.length > 1 ? ` There are ${violations.length} design problems in total.` : "";
   return (
-    `I wrote the page, but it breaks the shared design rules: in ${first.path}, ${first.detail}.${more} ` +
-    `A page that ignores the design system looks thrown together, so I can't confirm this build landed as intended. ` +
-    `Ask me to fix the design consistency and I will rebuild it on the shared rules.`
+    `The page was written with your change in it, but it didn't pass the design checks — ` +
+    `in ${first.path}, ${PLAIN_DESIGN_CONTRACT_ISSUES[first.kind]}.${more} ` +
+    `The page stays in your project exactly as written — ask me to fix the design consistency and I'll put it right.`
   );
+}
+
+/**
+ * The judge's raw output for the run record (FR-072): the detailed
+ * violations ride the run's build_result event into the durable
+ * action-events record, so the diagnosis survives even though the
+ * customer-facing message above speaks plainly.
+ */
+export function designContractDiagnostics(
+  violations: DesignContractViolation[],
+): StructuredDiagnostic[] {
+  return violations.map((v) => ({
+    file: v.path,
+    severity: "error",
+    message: v.detail,
+    source: "design-contract",
+  }));
 }

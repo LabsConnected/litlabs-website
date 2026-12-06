@@ -44,11 +44,11 @@ import {
   type DestructiveActionAssessment,
 } from "./destructive-action";
 import { extractLocalAssetRefs } from "@/lib/deployments/user-deployment";
-import { checkTextContrast, textContrastFailureMessage, textContrastRepairPrompt, textContrastUnverifiableNote } from "./text-contrast";
-import { checkHeaderNav, checkRenderedLayout, headerNavFailureMessage, renderedLayoutFailureMessage, renderedLayoutRepairPrompt } from "./rendered-layout";
-import { checkSiteQuality, siteQualityFailureMessage } from "./site-quality";
-import { checkDesignContract, designContractFailureMessage } from "./design-contract";
-import { checkImageTopics, imageTopicFailureMessage } from "./image-topic-check";
+import { checkTextContrast, textContrastDiagnostics, textContrastFailureMessage, textContrastRepairPrompt, textContrastUnverifiableNote } from "./text-contrast";
+import { checkHeaderNav, checkRenderedLayout, headerNavDiagnostics, headerNavFailureMessage, renderedLayoutDiagnostics, renderedLayoutFailureMessage, renderedLayoutRepairPrompt } from "./rendered-layout";
+import { checkSiteQuality, siteQualityDiagnostics, siteQualityFailureMessage } from "./site-quality";
+import { checkDesignContract, designContractDiagnostics, designContractFailureMessage } from "./design-contract";
+import { checkImageTopics, imageTopicDiagnostics, imageTopicFailureMessage } from "./image-topic-check";
 import { checkSiteCompleteness, siteCompletenessNote } from "./site-completeness";
 import { designSpecPromptForRun, loadProjectDesignSpec } from "./design-spec-flow";
 import { studioLog } from "@/lib/studio/logger";
@@ -5995,6 +5995,16 @@ async function runAgentLoopV2Inner(
       readFile: (path) => transport.readFile(path),
     });
     if (contrastCheck.applies && contrastCheck.violations.length > 0) {
+      // FR-072: stream the verdict like its sibling read-back judges
+      // so the raw judge detail rides the build_result event into the
+      // durable run record while the customer message speaks plainly.
+      localProgress.emit({
+        type: "build_result",
+        check: "Text contrast",
+        passed: false,
+        errorCount: contrastCheck.violations.length,
+        diagnostics: textContrastDiagnostics(contrastCheck.violations),
+      });
       failedHonestly = textContrastFailureMessage(contrastCheck.violations);
       finalText = failedHonestly;
     } else if (contrastCheck.applies && contrastCheck.unverifiableFiles.length > 0) {
@@ -6018,7 +6028,7 @@ async function runAgentLoopV2Inner(
         type: "build_result",
         check: "Layout",
         passed: layoutCheck.violations.length === 0,
-        ...(layoutCheck.violations.length > 0 ? { errorCount: layoutCheck.violations.length } : {}),
+        ...(layoutCheck.violations.length > 0 ? { errorCount: layoutCheck.violations.length, diagnostics: renderedLayoutDiagnostics(layoutCheck.violations) } : {}),
       });
       if (layoutCheck.violations.length > 0) {
         failedHonestly = renderedLayoutFailureMessage(layoutCheck.violations);
@@ -6043,7 +6053,7 @@ async function runAgentLoopV2Inner(
         type: "build_result",
         check: "Site quality",
         passed: qualityCheck.violations.length === 0,
-        ...(qualityCheck.violations.length > 0 ? { errorCount: qualityCheck.violations.length } : {}),
+        ...(qualityCheck.violations.length > 0 ? { errorCount: qualityCheck.violations.length, diagnostics: siteQualityDiagnostics(qualityCheck.violations) } : {}),
       });
       if (qualityCheck.violations.length > 0) {
         failedHonestly = siteQualityFailureMessage(qualityCheck.violations);
@@ -6072,7 +6082,7 @@ async function runAgentLoopV2Inner(
         type: "build_result",
         check: "Header/nav",
         passed: headerCheck.violations.length === 0,
-        ...(headerCheck.violations.length > 0 ? { errorCount: headerCheck.violations.length } : {}),
+        ...(headerCheck.violations.length > 0 ? { errorCount: headerCheck.violations.length, diagnostics: headerNavDiagnostics(headerCheck.violations) } : {}),
       });
       if (headerCheck.violations.length > 0) {
         failedHonestly = headerNavFailureMessage(headerCheck.violations);
@@ -6090,7 +6100,7 @@ async function runAgentLoopV2Inner(
         type: "build_result",
         check: "Design contract",
         passed: contractCheck.violations.length === 0,
-        ...(contractCheck.violations.length > 0 ? { errorCount: contractCheck.violations.length } : {}),
+        ...(contractCheck.violations.length > 0 ? { errorCount: contractCheck.violations.length, diagnostics: designContractDiagnostics(contractCheck.violations) } : {}),
       });
       if (contractCheck.violations.length > 0) {
         failedHonestly = designContractFailureMessage(contractCheck.violations);
@@ -6120,7 +6130,7 @@ async function runAgentLoopV2Inner(
           type: "build_result",
           check: "Image topics",
           passed: topicCheck.violations.length === 0,
-          ...(topicCheck.violations.length > 0 ? { errorCount: topicCheck.violations.length } : {}),
+          ...(topicCheck.violations.length > 0 ? { errorCount: topicCheck.violations.length, diagnostics: imageTopicDiagnostics(topicCheck.violations) } : {}),
         });
         if (topicCheck.violations.length > 0) {
           failedHonestly = imageTopicFailureMessage(topicCheck.violations);
@@ -9829,6 +9839,16 @@ async function resumeAgentLoopV2Inner(
       readFile: (path) => transport.readFile(path),
     });
     if (contrastCheck.applies && contrastCheck.violations.length > 0) {
+      // FR-072: stream the verdict like its sibling read-back judges
+      // so the raw judge detail rides the build_result event into the
+      // durable run record while the customer message speaks plainly.
+      localProgress.emit({
+        type: "build_result",
+        check: "Text contrast",
+        passed: false,
+        errorCount: contrastCheck.violations.length,
+        diagnostics: textContrastDiagnostics(contrastCheck.violations),
+      });
       failedHonestly = textContrastFailureMessage(contrastCheck.violations);
       finalText = failedHonestly;
     } else if (contrastCheck.applies && contrastCheck.unverifiableFiles.length > 0) {
@@ -9850,7 +9870,7 @@ async function resumeAgentLoopV2Inner(
         type: "build_result",
         check: "Layout",
         passed: layoutCheck.violations.length === 0,
-        ...(layoutCheck.violations.length > 0 ? { errorCount: layoutCheck.violations.length } : {}),
+        ...(layoutCheck.violations.length > 0 ? { errorCount: layoutCheck.violations.length, diagnostics: renderedLayoutDiagnostics(layoutCheck.violations) } : {}),
       });
       if (layoutCheck.violations.length > 0) {
         failedHonestly = renderedLayoutFailureMessage(layoutCheck.violations);
@@ -9872,7 +9892,7 @@ async function resumeAgentLoopV2Inner(
         type: "build_result",
         check: "Site quality",
         passed: qualityCheck.violations.length === 0,
-        ...(qualityCheck.violations.length > 0 ? { errorCount: qualityCheck.violations.length } : {}),
+        ...(qualityCheck.violations.length > 0 ? { errorCount: qualityCheck.violations.length, diagnostics: siteQualityDiagnostics(qualityCheck.violations) } : {}),
       });
       if (qualityCheck.violations.length > 0) {
         failedHonestly = siteQualityFailureMessage(qualityCheck.violations);
@@ -9896,7 +9916,7 @@ async function resumeAgentLoopV2Inner(
         type: "build_result",
         check: "Header/nav",
         passed: headerCheck.violations.length === 0,
-        ...(headerCheck.violations.length > 0 ? { errorCount: headerCheck.violations.length } : {}),
+        ...(headerCheck.violations.length > 0 ? { errorCount: headerCheck.violations.length, diagnostics: headerNavDiagnostics(headerCheck.violations) } : {}),
       });
       if (headerCheck.violations.length > 0) {
         failedHonestly = headerNavFailureMessage(headerCheck.violations);
@@ -9914,7 +9934,7 @@ async function resumeAgentLoopV2Inner(
         type: "build_result",
         check: "Design contract",
         passed: contractCheck.violations.length === 0,
-        ...(contractCheck.violations.length > 0 ? { errorCount: contractCheck.violations.length } : {}),
+        ...(contractCheck.violations.length > 0 ? { errorCount: contractCheck.violations.length, diagnostics: designContractDiagnostics(contractCheck.violations) } : {}),
       });
       if (contractCheck.violations.length > 0) {
         failedHonestly = designContractFailureMessage(contractCheck.violations);
@@ -9944,7 +9964,7 @@ async function resumeAgentLoopV2Inner(
           type: "build_result",
           check: "Image topics",
           passed: topicCheck.violations.length === 0,
-          ...(topicCheck.violations.length > 0 ? { errorCount: topicCheck.violations.length } : {}),
+          ...(topicCheck.violations.length > 0 ? { errorCount: topicCheck.violations.length, diagnostics: imageTopicDiagnostics(topicCheck.violations) } : {}),
         });
         if (topicCheck.violations.length > 0) {
           failedHonestly = imageTopicFailureMessage(topicCheck.violations);
