@@ -13,6 +13,8 @@ import { describe, it, expect } from "vitest";
 import {
   commandFromInputs,
   isProvablyReadOnly,
+  isReadOnlyCommand,
+  matchMachineLane,
   refusalReason,
   type MachineCommand,
 } from "../lib/machine-lane.js";
@@ -65,7 +67,7 @@ describe("isProvablyReadOnly — the auto-approval boundary", () => {
     expect(isProvablyReadOnly(cmd("npm", "install", "express"))).toBe(false);
     expect(isProvablyReadOnly(cmd("git", "checkout", "main"))).toBe(false);
     expect(isProvablyReadOnly(cmd("git", "remote", "add", "origin", "url"))).toBe(false);
-    expect(isProvablyReadOnly(cmd("sc", "query", "sshd"))).toBe(false);
+    expect(isProvablyReadOnly(cmd("sc", "stop", "sshd"))).toBe(false);
     expect(isProvablyReadOnly(cmd("tailscale", "up"))).toBe(false);
   });
 
@@ -79,6 +81,24 @@ describe("isProvablyReadOnly — the auto-approval boundary", () => {
     expect(isProvablyReadOnly(cmd("mystery-tool", "--version"))).toBe(false);
   });
 
+  it("auto-approves read-only Windows service and Tailscale inspection", () => {
+    expect(isProvablyReadOnly(cmd("sc", "query", "sshd"))).toBe(true);
+    expect(isProvablyReadOnly(cmd("sc", "qc", "sshd"))).toBe(true);
+    expect(isProvablyReadOnly(cmd("tailscale", "status"))).toBe(true);
+    expect(isProvablyReadOnly(cmd("tailscale", "ip"))).toBe(true);
+  });
+
+  it("keeps service and Tailscale MUTATIONS behind a human", () => {
+    expect(isReadOnlyCommand(cmd("sc", "stop", "sshd"))).toBe(false);
+    expect(isReadOnlyCommand(cmd("sc", "start", "sshd"))).toBe(false);
+    expect(isReadOnlyCommand(cmd("sc", "delete", "sshd"))).toBe(false);
+    expect(isReadOnlyCommand(cmd("sc", "config", "sshd", "start=", "auto"))).toBe(false);
+    expect(isReadOnlyCommand(cmd("tailscale", "up"))).toBe(false);
+    expect(isReadOnlyCommand(cmd("tailscale", "down"))).toBe(false);
+    expect(isReadOnlyCommand(cmd("tailscale", "set", "--exit-node=x"))).toBe(false);
+    expect(isReadOnlyCommand(cmd("sc"))).toBe(false);
+  });
+
   it("agrees with the refusal path — no command is both safe and refused", () => {
     const sample = [
       cmd("systeminfo"),
@@ -87,11 +107,39 @@ describe("isProvablyReadOnly — the auto-approval boundary", () => {
       cmd("taskkill", "/F"),
       cmd("where.exe", "node"),
       cmd("docker", "ps"),
+      cmd("sc", "query", "sshd"),
+      cmd("tailscale", "status"),
     ];
     for (const c of sample) {
       if (isProvablyReadOnly(c)) {
         expect(refusalReason(c, { readOnly: true })).toBeNull();
       }
     }
+  });
+});
+
+describe("pasted local command lists", () => {
+  const PASTED =
+    "Run these locally, read only:\nwhere.exe ssh\nwhere.exe tailscale\nsc query sshd";
+
+  it("routes 'Run these locally' to the machine lane", () => {
+    const match = matchMachineLane(PASTED);
+    expect(match).not.toBeNull();
+    expect(match!.locus).toBe("local");
+    expect(match!.readOnly).toBe(true);
+  });
+
+  it("keeps every command's arguments — a lost argv turns `where.exe ssh` into bare `where.exe`", () => {
+    const match = matchMachineLane(PASTED)!;
+    expect(match.commands.map((c) => c.raw)).toEqual([
+      "where.exe ssh",
+      "where.exe tailscale",
+      "sc query sshd",
+    ]);
+  });
+
+  it("accepts the singular phrasing too", () => {
+    const match = matchMachineLane("Run this locally:\nwhere.exe ssh");
+    expect(match?.commands.map((c) => c.raw)).toEqual(["where.exe ssh"]);
   });
 });

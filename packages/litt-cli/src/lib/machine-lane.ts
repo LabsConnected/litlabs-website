@@ -94,6 +94,14 @@ export interface MachineCommandResult {
 const LOCAL_INTENT_PHRASES = [
   "execute locally",
   "run locally",
+  // Plural/demonstrative forms are how people actually paste a command
+  // list: "Run these locally:" followed by one command per line. Without
+  // these the request missed this lane entirely and fell to the mission
+  // planner, which is not a local-command executor.
+  "run these locally",
+  "run this locally",
+  "execute these locally",
+  "execute this locally",
   "do not use remote",
   "don't use remote",
   "no remote",
@@ -352,6 +360,11 @@ function looksLikeCommand(line: string): boolean {
     "rg", "where", "which", "type", "cat", "ls", "dir", "echo", "head", "tail",
     "wc", "find", "grep", "whoami", "hostname", "uname", "pwd", "env", "printenv",
     "tsc", "eslint", "prettier", "vitest", "jest", "tsx",
+    // Windows service / network inspection. `sc query <svc>` is a plain
+    // diagnostic; without it here the line was not even recognized as a
+    // command, so a pasted "sc query sshd" silently disappeared from the
+    // request instead of being run or explicitly refused.
+    "sc", "tailscale", "systeminfo", "tasklist", "ipconfig", "netstat", "net",
   ]);
   if (known.has(firstToken.toLowerCase())) return true;
   // get-/stop-/start- PowerShell cmdlet shape
@@ -507,8 +520,25 @@ const READ_ONLY_BINARIES = new Set([
   "uname", "df", "du", "ps", "tasklist", "systeminfo", "lsof", "netstat",
   "ipconfig", "ifconfig", "echo", "printenv", "env", "test", "stat",
   "npm", "pnpm", "yarn", "node", "python", "python3", "pip", "git", "adb",
-  "fastboot", "docker",
+  "fastboot", "docker", "sc", "tailscale",
 ]);
+
+/**
+ * `sc <sub>` subcommands that only READ service state. `sc query` is the
+ * Windows way to ask "is this service installed / running" — a pure
+ * diagnostic. Everything else (start, stop, create, delete, config) is a
+ * system modification and stays off the read-only list.
+ */
+const SC_READ_SUBCOMMANDS = new Set([
+  "query", "queryex", "qc", "qdescription", "getdisplayname", "getkeyname",
+]);
+
+/**
+ * `tailscale <sub>` subcommands that only READ node/network state.
+ * `up`, `down`, `set`, `logout`, `serve`, `file` all change the node and
+ * are never read-only.
+ */
+const TAILSCALE_READ_SUBCOMMANDS = new Set(["status", "ip", "version", "netcheck"]);
 
 /** `git <sub>` subcommands that never modify the repository. */
 const GIT_READ_SUBCOMMANDS = new Set([
@@ -564,6 +594,8 @@ export function isReadOnlyCommand(command: MachineCommand): boolean {
 
   if (cmd === "adb") return ADB_READ_SUBCOMMANDS.has(sub);
   if (cmd === "fastboot") return FASTBOOT_READ_SUBCOMMANDS.has(sub);
+  if (cmd === "sc") return SC_READ_SUBCOMMANDS.has(sub);
+  if (cmd === "tailscale") return TAILSCALE_READ_SUBCOMMANDS.has(sub);
 
   if (PKG_MANAGERS.has(cmd)) {
     // `node --version` / `python --version` are version probes.
