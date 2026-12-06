@@ -33,6 +33,14 @@ import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane
 import { isConversationalPrompt, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
 import { isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import {
+  matchMachineLane,
+  refusalReason,
+  formatMachineResult,
+  commandFromInputs,
+  isProvablyReadOnly,
+  type MachineCommandResult,
+} from "../lib/machine-lane.js";
+import {
   firstAvailableRuntime,
   isPronounRunClause,
   lastWrittenPath,
@@ -562,6 +570,126 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // createGateway still shares the session's shell/executor/store rather
   // than forking a second host for them.
   const gateway = sess.createGateway(tools, onApprovalRequired);
+
+  // ─── MACHINE lane — parity with the cockpit ────────────────────────
+  // The identical request used to behave differently by entry point:
+  // "check my PC health" ran real local commands in the TUI and went to
+  // the model in `litt ask`. The lane, the refusal rules and the
+  // read-only auto-approval boundary are the SAME code the cockpit uses;
+  // only the rendering differs.
+  const machineMatch = matchMachineLane(question);
+  if (machineMatch) {
+    const machineReadOnly = machineMatch.readOnly === true;
+    const machineGateway = machineReadOnly
+      ? sess.createGateway(tools, async (request, approvalRisk) => {
+          if (request.toolId === "project.run") {
+            const requested = commandFromInputs(request.inputs);
+            if (requested && isProvablyReadOnly(requested)) return true;
+          }
+          return onApprovalRequired(request, approvalRisk);
+        })
+      : gateway;
+    const machineStartedAt = Date.now();
+    const results: MachineCommandResult[] = [];
+    for (const cmd of machineMatch.commands) {
+      const refusal = refusalReason(cmd, { readOnly: machineReadOnly });
+      if (refusal) {
+        results.push({
+          command: cmd,
+          result: {
+            status: "failed",
+            success: false,
+            message: `Refused: ${refusal}`,
+            data: { code: machineReadOnly ? "READ_ONLY_REFUSED" : "DESTRUCTIVE_REFUSED" },
+          },
+          ms: 0,
+          locus: "local",
+        });
+        continue;
+      }
+      const t0 = Date.now();
+      let result: ToolResult;
+      try {
+        const gr = await machineGateway.execute({
+          toolId: "project.run",
+          inputs: { command: cmd.command, args: cmd.args },
+          cwd: projectRoot,
+          mode,
+          identity: {
+            tenantId: "cli-tenant",
+            userId: "cli-user",
+            actorId: "cli-user",
+            trusted: false,
+            // Headless with no approver means SEC-4 refuses before any
+            // callback is consulted, which would make every local
+            // diagnostic fail in `litt ask` while the same request works
+            // in the cockpit. For this lane the approver below IS the
+            // consent channel, and it grants ONLY commands proven
+            // read-only; anything else is handed to onApprovalRequired,
+            // which still refuses without --yes.
+            interaction: machineReadOnly ? "interactive" : (interactive || explicitYes ? "interactive" : "headless"),
+          },
+        });
+        result = gr.result;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        result = { status: "failed", success: false, message: msg, data: { error: msg } };
+      }
+      results.push({ command: cmd, result, ms: Date.now() - t0, locus: "local" });
+    }
+
+    const machineText = results.map(formatMachineResult).join("\n\n");
+    const machineOk = results.every((r) => r.result.success);
+    const machineDurationMs = Date.now() - machineStartedAt;
+
+    if (askSession) {
+      askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+      askSession.messages.push({
+        role: "assistant",
+        content: machineText,
+        ts: Date.now(),
+        termination: machineOk ? "complete" : "failed",
+      });
+      if (askSession.messages.length > 400) {
+        askSession.messages = askSession.messages.slice(-400);
+      }
+      try {
+        if (parsed.newSession) saveSession(askSession);
+        else saveSessionTurn(askSession);
+      } catch { /* session save must not fail the ask */ }
+    }
+
+    if (output.structured) {
+      for (const r of results) {
+        output.event("tool.result", {
+          toolId: "project.run",
+          success: r.result.success,
+          message: r.result.message,
+          durationMs: r.ms,
+        });
+      }
+      return output.finish(machineOk ? 0 : 1, machineOk ? "complete" : "failed", {
+        content: machineText,
+        rounds: 0,
+        durationMs: machineDurationMs,
+        usage: { total_tokens: 0, available: true },
+        provider: "local-machine-lane",
+        model: "local-machine-lane",
+        toolCalls: results.map(({ command, result, ms }) => ({
+          toolId: "project.run",
+          toolCallId: `machine_${command.raw}`,
+          durationMs: ms,
+          status: result.status,
+          success: result.success,
+          message: result.message,
+        })),
+        filesChanged: [],
+      });
+    }
+    console.log(`${c.dim}LOCAL machine lane — no model call (${machineDurationMs}ms)${c.reset}`);
+    console.log(machineText);
+    return machineOk ? 0 : 1;
+  }
 
   // ─── UTILITY lane — the same direct-lookup fast path the TUI uses ───
   // Trivial factual lookups (weather/time/date/calculator/business-
