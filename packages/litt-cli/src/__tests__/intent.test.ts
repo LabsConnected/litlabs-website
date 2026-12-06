@@ -480,4 +480,44 @@ describe("classifyIntent", () => {
       expect(classifyIntent("build the project")).toBe("mission");
     });
   });
+
+  // ─── P0 regression (2026-12-05 final-acceptance failure): a bare
+  // MISSION_TRIGGERS word appearing mid-clause, in CONTENT describing what
+  // the requested code/text should do, is not the user's commanded action
+  // and must not hijack a display-only request. The AMBIGUOUS_CREATION_VERBS
+  // carve-out above only gated "write"/"generate" themselves; it did nothing
+  // for an unrelated trigger word ("add", "test", "update", "check", ...)
+  // elsewhere in the same sentence, because hasMissionSignal scanned the
+  // WHOLE text for any trigger word rather than checking each clause's own
+  // leading verb. Live repro: "write a TypeScript function to add two
+  // numbers" wrote src/add.ts and ran a full mission instead of answering.
+  describe("mission-trigger words as CONTENT, not the commanded verb — P0 regression", () => {
+    it("'write a TypeScript function to add two numbers' is chat ('add' is content, not the command)", () => {
+      expect(classifyIntent("write a TypeScript function to add two numbers")).toBe("chat");
+    });
+
+    it("'write an add function in TypeScript' is chat", () => {
+      expect(classifyIntent("write an add function in TypeScript")).toBe("chat");
+    });
+
+    it("'write a function that checks if a number is prime' is chat ('checks' is content)", () => {
+      expect(classifyIntent("write a function that checks if a number is prime")).toBe("chat");
+    });
+
+    it("'write a script to update a counter variable' is chat ('update' is content)", () => {
+      expect(classifyIntent("write a script to update a counter variable")).toBe("chat");
+    });
+
+    it("'give me a python script to test string palindromes' is chat (no project evidence, no leading trigger)", () => {
+      expect(classifyIntent("give me a python script to test string palindromes")).toBe("chat");
+    });
+
+    it("a coordinated second command clause still counts: 'write a test and run tests' is still mission", () => {
+      expect(classifyIntent("write a test and run tests")).toBe("mission");
+    });
+
+    it("modal-question mission requests still route to mission: 'should we build this?'", () => {
+      expect(classifyIntent("should we build this?")).toBe("mission");
+    });
+  });
 });
