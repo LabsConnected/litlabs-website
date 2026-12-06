@@ -11,7 +11,10 @@
  * `registerPublishGate({ name, run })` — no changes to the deploy path.
  */
 
-import { validateNoFabricatedContent } from "./fabrication-guard";
+import {
+  providedFactsText,
+  validateNoFabricatedContent,
+} from "./fabrication-guard";
 import { BUILD_QUALITY_GATE_NAME, runBuildQualityGate } from "./build-quality-gate";
 import { validateFormDelivery } from "./form-delivery-guard";
 
@@ -107,8 +110,29 @@ export async function runPublishGates(input: PublishGateInput): Promise<PublishG
 
 registerPublishGate({
   name: "no-fabricated-content",
-  run: (input) => {
-    const check = validateNoFabricatedContent({ files: input.files });
+  run: async (input) => {
+    // FR-074: the claim classes (ratings / years / testimonials)
+    // trace against the facts the user actually provided — their
+    // business profile — so a rating the user gave LiTT is not
+    // blocked as an invention. Best-effort: any load failure degrades
+    // to no facts (the strict behaviour), never to a silent pass.
+    let providedFacts: string | undefined;
+    try {
+      const { getBusinessProfile } = await import(
+        "@/lib/business-profile-server"
+      );
+      const profile = await getBusinessProfile({
+        userId: input.userId,
+        projectId: input.projectId,
+      }).catch(() => null);
+      providedFacts = providedFactsText(profile);
+    } catch {
+      providedFacts = undefined;
+    }
+    const check = validateNoFabricatedContent({
+      files: input.files,
+      providedFacts,
+    });
     if (check.ok) {
       return { ok: true, failedGates: [], message: "" };
     }
