@@ -606,13 +606,14 @@ async function runMachineLane(
       durationMs: Date.now() - laneStartedAt,
     });
 
+    const elapsedTotal = ((Date.now() - laneStartedAt) / 1000).toFixed(1);
     if (allOk) {
       store.actions.addActivity({
         id: `act_${Date.now()}_machine_done`,
         ts: Date.now(),
         type: "agent.complete",
         tag: "MACHINE",
-        text: `LOCAL · ${results.length} command(s) complete — no remote contact`,
+        text: `LOCAL · ${results.length} command(s) complete · ${elapsedTotal}s — no remote contact`,
       });
       settle("complete", { holoState: "COMPLETE", idleDelayMs: 1500 });
     } else {
@@ -621,7 +622,7 @@ async function runMachineLane(
         ts: Date.now(),
         type: "agent.complete",
         tag: "MACHINE",
-        text: `LOCAL · ${results.length} command(s) done — some failed (no remote contact)`,
+        text: `LOCAL · ${results.length} command(s) done · ${elapsedTotal}s — some failed (no remote contact)`,
       });
       settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
     }
@@ -4163,6 +4164,23 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
                     .then((advanced) => {
                       if (advanced?.openedStepId) {
                         currentStepId = advanced.openedStepId;
+                        // MISSION PROGRESS — a real semantic step advanced
+                        // because its evidence contract was met. Show which
+                        // step is now open and how long the mission has run.
+                        const nowMission = agentStore.getMission();
+                        const idx = nowMission
+                          ? nowMission.steps.findIndex((s) => s.id === advanced.openedStepId)
+                          : -1;
+                        if (nowMission && idx >= 0) {
+                          const elapsed = ((Date.now() - missionStartTime) / 1000).toFixed(1);
+                          act(
+                            store,
+                            `Progress ${idx + 1}/${nowMission.steps.length} · ${nowMission.steps[idx].title} · ${elapsed}s`,
+                            "info",
+                            "working",
+                            "PROGRESS",
+                          );
+                        }
                       }
                     })
                     .catch(() => {});
