@@ -8,7 +8,7 @@
  */
 
 import "server-only";
-import { cleanSearchText, trimToAnswerLead } from "./search-text";
+import { cleanSearchText, trimToAnswerLead, searchProvenanceLine } from "./search-text";
 
 const BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search";
 
@@ -144,6 +144,9 @@ export function formatSearchResults(
       r.url ? `• ${r.title}${snippet} (${r.url})` : `• ${r.title}${snippet}`,
     );
   }
+
+  lines.push("");
+  lines.push(searchProvenanceLine(response.fetchedAt));
 
   return lines.join("\n");
 }
