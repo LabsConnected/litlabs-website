@@ -8,6 +8,8 @@
  *  - DuplicateDetector: refuses an identical body inside a short window.
  */
 
+import { createHash } from "node:crypto";
+
 export class QueueFullError extends Error {
   constructor() {
     super("bridge queue is full");
@@ -158,6 +160,43 @@ export class CircuitBreaker {
 
   get status() {
     return { state: this.state, failures: this.failures };
+  }
+}
+
+/**
+ * Replay protection for Access assertions.
+ *
+ * Cloudflare mints a fresh Cf-Access-Jwt-Assertion per request, so a repeated
+ * assertion is a replay, not normal traffic. The cache is keyed by token hash
+ * and bounded; it never stores the token itself.
+ */
+export class ReplayGuard {
+  constructor({ ttlMs = 600000, maxEntries = 5000, now = () => Date.now() } = {}) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+    this.now = now;
+    this.entries = new Map();
+  }
+
+  isReplay(token) {
+    if (typeof token !== "string" || token.length === 0) return false;
+    const key = createHash("sha256").update(token).digest("hex");
+    const at = this.now();
+    const previous = this.entries.get(key);
+    if (previous !== undefined && at - previous < this.ttlMs) return true;
+    this.entries.set(key, at);
+    if (this.entries.size > this.maxEntries) this._prune(at);
+    return false;
+  }
+
+  _prune(at) {
+    for (const [key, stamp] of this.entries) {
+      if (at - stamp >= this.ttlMs) this.entries.delete(key);
+    }
+    for (const key of this.entries.keys()) {
+      if (this.entries.size <= this.maxEntries) break;
+      this.entries.delete(key);
+    }
   }
 }
 

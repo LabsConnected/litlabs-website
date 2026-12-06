@@ -25,6 +25,7 @@ import {
   QueueFullError,
   QueueTimeoutError,
   RateLimiter,
+  ReplayGuard,
 } from "./gate.mjs";
 import { createLogger } from "./redact.mjs";
 
@@ -136,6 +137,7 @@ export function createBridgeServer(config, deps = {}) {
     now,
   });
   const duplicates = new DuplicateDetector({ windowMs: config.duplicateWindowMs, now });
+  const replays = new ReplayGuard({ now });
 
   const server = http.createServer(async (req, res) => {
     const started = now();
@@ -171,10 +173,15 @@ export function createBridgeServer(config, deps = {}) {
     }
 
     // Layer 2: Cloudflare Access assertion.
+    const assertion = headerOf(req, ACCESS_HEADER);
     try {
-      const access = await verifyAccess(headerOf(req, ACCESS_HEADER));
+      const access = await verifyAccess(assertion);
       if (!access.ok) {
         finish(401, { reason: access.code });
+        return sendJson(res, 401, { error: "unauthorized" });
+      }
+      if (replays.isReplay(assertion)) {
+        finish(401, { reason: "access_replayed" });
         return sendJson(res, 401, { error: "unauthorized" });
       }
     } catch (error) {

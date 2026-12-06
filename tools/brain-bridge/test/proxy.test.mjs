@@ -58,9 +58,10 @@ function rawRequest(port, { method = "GET", path = "/", headers = {}, body = nul
   });
 }
 
-const authHeaders = () => ({
+let tokenCounter = 0;
+const authHeaders = (token) => ({
   "x-litt-bridge-secret": SECRET,
-  "cf-access-jwt-assertion": "good",
+  "cf-access-jwt-assertion": token ?? `good-${++tokenCounter}`,
   "content-type": "application/json",
 });
 
@@ -109,7 +110,9 @@ async function startBridge(upstreamUrl, overrides = {}) {
   const logs = [];
   const server = createBridgeServer(makeConfig({ upstream: upstreamUrl, ...overrides }), {
     verifyAccess: async (token) =>
-      token === "good" ? { ok: true } : { ok: false, code: "access_bad_signature" },
+      token && !token.includes("forged")
+        ? { ok: true }
+        : { ok: false, code: "access_bad_signature" },
     log: (event) => logs.push(event),
   });
   const port = await listen(server);
@@ -178,6 +181,17 @@ test("fails closed with 503 when the Access verifier is unavailable", async () =
     server.close();
     upstream.server.close();
   }
+});
+
+test("rejects a replayed Access assertion", async () => {
+  await withServers({}, async ({ bridge }) => {
+    const token = "replay-token-fixed";
+    const first = await rawRequest(bridge.port, { path: "/api/tags", headers: authHeaders(token) });
+    const second = await rawRequest(bridge.port, { path: "/api/tags", headers: authHeaders(token) });
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 401);
+    assert.deepEqual(JSON.parse(second.body), { error: "unauthorized" });
+  });
 });
 
 test("serves /api/tags with both auth layers", async () => {

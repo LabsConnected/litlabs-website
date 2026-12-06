@@ -41,6 +41,8 @@ explicit `BRIDGE_ALLOWED_MODELS` change (comma-separated, exact names, no wildca
 - **Two auth layers, both mandatory.** Cloudflare Access service-token JWT (RS256,
   verified locally against the Access cert set, including issuer/audience/expiry) and
   a shared-secret header compared in constant time.
+- **Replay protection.** Cloudflare mints a fresh assertion per request, so a repeated
+  `Cf-Access-Jwt-Assertion` is rejected (hashed, bounded, TTL cache).
 - **Fail closed.** No secret, no `ACCESS_TEAM_DOMAIN`, or no `ACCESS_AUD` → the process
   exits non-zero. There is no dev bypass flag.
 - **Loopback only.** Bind and upstream must be loopback addresses; `loadConfig` refuses
@@ -76,11 +78,21 @@ explicit `BRIDGE_ALLOWED_MODELS` change (comma-separated, exact names, no wildca
 ## Run and verify
 
 ```bash
-# unit + integration suite (54 checks, no network)
+# unit + integration suite (71 checks, no network)
 node --test tools/brain-bridge/test/*.test.mjs
 
 # live end-to-end proof against the real Ollama daemon (real RS256 assertions)
 node tools/brain-bridge/test/live-proof.mjs
+
+# read-only preflight: Ollama, six models, ports, tunnel/service, task, edge
+node tools/brain-bridge/doctor.mjs
+node tools/brain-bridge/doctor.mjs --json
+
+# Cloudflare plan (dry run, changes nothing)
+node tools/brain-bridge/cloudflare/provision.mjs
+
+# one consolidated owner command (dry run; -Apply to provision + install)
+powershell -ExecutionPolicy Bypass -File tools/brain-bridge/setup.ps1
 ```
 
 `live-proof.mjs` starts the real proxy on 11435 with a throwaway signing key whose
@@ -96,6 +108,39 @@ ACCESS_TEAM_DOMAIN=master-lit.cloudflareaccess.com \
 ACCESS_AUD=<aud-tag> \
 node tools/brain-bridge/server.mjs
 ```
+
+## Cloudflare provisioning (owner token required)
+
+`cloudflare/provision.mjs` is idempotent and dry-run by default. It checks the token,
+zone plan (free only), account, tunnel, DNS, Access app, service-token-only policy,
+service token and local ingress before creating anything. It never points a tunnel at
+11434 and never logs a credential. Required token scopes: `Zone:DNS:Edit`,
+`Account:Cloudflare Tunnel:Edit`, `Access: Apps and Policies:Edit`,
+`Access: Service Tokens:Edit`.
+
+```bash
+node tools/brain-bridge/cloudflare/provision.mjs          # plan
+node tools/brain-bridge/cloudflare/provision.mjs --apply --accept-free-tier
+```
+
+## Agent dispatch workflow
+
+`n8n/workflows/10-agent-dispatch.json` (inactive) is the centralized dispatcher:
+
+| Lane | Model (proposed) | Enabled now |
+| --- | --- | --- |
+| QUICK | `litt-hermes-fast:4k` | no (needs owner approval + `BRIDGE_ALLOWED_MODELS`) |
+| CHAT | `litt-builder:8k` | **yes** |
+| BUILD | `litt-builder:8k` | **yes** |
+| CODE | `litt-coder:16k` | no |
+| TOOLS | `litt-tools:4k` | no |
+| OPENCODE | `litt-opencode:8k` | no |
+
+It validates jobs, orders a batch high → normal → low, dedupes by idempotency key
+(10 min), enforces per-lane context limits and timeouts, health-checks `/api/tags`
+before every call, reports `offline` truthfully with no paid fallback, optionally warms
+the model, and aggregates a sanitized report. Gated lanes return `lane_disabled` — they
+are not silently routed. The bridge still enforces one inference at a time.
 
 ## Install (owner, admin, after the Access app exists)
 

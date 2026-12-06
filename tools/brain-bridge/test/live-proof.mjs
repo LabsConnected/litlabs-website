@@ -43,6 +43,7 @@ function mintJwt(overrides = {}, key = privateKey, keyId = kid) {
     iat: now,
     nbf: now,
     exp: now + 600,
+    jti: randomBytes(12).toString("hex"),
     ...overrides,
   };
   const header = b64url(JSON.stringify({ alg: "RS256", kid: keyId, typ: "JWT" }));
@@ -153,6 +154,21 @@ async function main() {
       },
     });
     record("expired Access assertion rejected", expired.status === 401, `status ${expired.status}`);
+
+    const replayToken = mintJwt();
+    const replayFirst = await request({
+      path: "/api/tags",
+      headers: { "x-litt-bridge-secret": SECRET, "cf-access-jwt-assertion": replayToken },
+    });
+    const replaySecond = await request({
+      path: "/api/tags",
+      headers: { "x-litt-bridge-secret": SECRET, "cf-access-jwt-assertion": replayToken },
+    });
+    record(
+      "replayed Access assertion rejected",
+      replayFirst.status === 200 && replaySecond.status === 401,
+      `first=${replayFirst.status} replay=${replaySecond.status}`,
+    );
 
     // ── Model discovery ───────────────────────────────────────────
     const tags = await request({ path: "/api/tags", headers: auth() });
@@ -292,6 +308,44 @@ async function main() {
       "client cancellation leaves bridge healthy",
       cancelOutcome === "aborted" && afterCancel.status === 200,
       `cancel=${cancelOutcome} next=${afterCancel.status}`,
+    );
+
+    // ── Direct local client (Android/CLI path) + bridge together ──
+    const directLocal = new Promise((resolve, reject) => {
+      const payload = JSON.stringify({
+        model: "litt-builder:8k",
+        stream: false,
+        options: { num_predict: 4 },
+        messages: [{ role: "user", content: "Say local" }],
+      });
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port: 11434,
+          method: "POST",
+          path: "/api/chat",
+          headers: { "content-type": "application/json" },
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
+        },
+      );
+      req.on("error", reject);
+      req.end(payload);
+    });
+    const bridgeSimultaneous = request({
+      method: "POST",
+      path: "/api/chat",
+      headers: auth(),
+      body: chat("Say bridge"),
+    });
+    const [localResult, bridgeResult] = await Promise.all([directLocal, bridgeSimultaneous]);
+    record(
+      "direct local client and bridge inference coexist",
+      localResult.status === 200 && bridgeResult.status === 200,
+      `local=${localResult.status} bridge=${bridgeResult.status}`,
     );
   } finally {
     server.close();
