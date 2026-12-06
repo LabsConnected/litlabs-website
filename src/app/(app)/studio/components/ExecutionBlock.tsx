@@ -99,11 +99,18 @@ export function ExecutionDetailsExpander({
 export function ExecutionBlock({
   verdict,
   details,
+  costLabel,
 }: {
   /** Evidence-derived verdict ({ label, color }), or null when no run happened. */
   verdict: { label: string; color: string } | null;
   /** Raw low-level records shown only behind the Details expander. */
   details: ExecutionDetailRecord[];
+  /**
+   * FR-079: the run's settled cost line ("This run used N LiTTBits"),
+   * derived by the caller from the settlement record. Absent/null when
+   * no confirmed figure exists — the block then shows no cost line.
+   */
+  costLabel?: string | null;
 }) {
   if (!verdict) return null;
   return (
@@ -139,6 +146,15 @@ export function ExecutionBlock({
           <span className="min-w-0 break-words">Work log · {verdict.label}</span>
         </div>
       </div>
+      {costLabel && (
+        <div
+          data-testid="studio-run-cost"
+          className="mt-1 text-[10px] font-bold"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          {costLabel}
+        </div>
+      )}
       <ExecutionDetailsExpander details={details} />
     </section>
   );

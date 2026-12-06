@@ -27,6 +27,7 @@ import {
   evaluateCompletion,
   workLogLabel,
 } from "@/lib/studio/completion-evidence";
+import { getWalletDisplay } from "@/lib/wallet-display";
 import {
   copyToClipboard,
   markdownToPlainText,
@@ -152,6 +153,24 @@ function deriveWorkLog(
       ? "#ef4444"
       : "#e3b341";
   return { label, color };
+}
+
+/**
+ * FR-079: the run's cost line for the closing summary, from the settled
+ * billing figure on the execution evidence. The number is the ACTUAL
+ * charge from settlement (formatted through the shared wallet formatter,
+ * FR-054) — never an estimate. Absent evidence (no billing run, or an
+ * unconfirmed settlement) renders NO line: a guessed figure would be
+ * worse than none. A fully released run (failed/cancelled — FR-071's
+ * zero-charge guarantee) carries 0 and reads as no charge.
+ */
+function runCostLabel(message: ChatMessage): string | null {
+  const charged = message.execution?.billing?.creditsCharged;
+  if (typeof charged !== "number" || !Number.isFinite(charged) || charged < 0) return null;
+  if (charged === 0) return "No LiTTBits were charged for this run";
+  const display = getWalletDisplay({ balance: charged });
+  const figure = display.kind === "value" ? display.text : charged.toLocaleString();
+  return `This run used ${figure} LiTTBits`;
 }
 
 /* ── Per-run execution details (raw low-level records) ─────────────── */
@@ -1122,6 +1141,7 @@ export default function StudioTranscript({
                   <ExecutionBlock
                     verdict={workLog}
                     details={executionDetailsFor(message)}
+                    costLabel={runCostLabel(message)}
                   />
                 )}
                 {/* Pinned indicator badge */}

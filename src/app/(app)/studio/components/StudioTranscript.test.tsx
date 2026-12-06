@@ -754,6 +754,105 @@ describe("StudioTranscript — conversation/execution separation", () => {
   });
 });
 
+describe("StudioTranscript — run cost display (FR-079)", () => {
+  const runMessage = (over: Partial<ChatMessage> = {}): ChatMessage => ({
+    role: "assistant",
+    content: "Here's your audit report.",
+    status: "completed",
+    createdAt: Date.now(),
+    ...over,
+  });
+
+  const successfulBuild = (billing?: { creditsCharged: number }) =>
+    runMessage({
+      execution: {
+        mode: "build",
+        toolCalls: [
+          { toolId: "read_file", success: true, mutating: false },
+          { toolId: "edit_file", success: true, mutating: true },
+        ],
+        ...(billing ? { billing } : {}),
+      },
+      toolActivity: [
+        { toolId: "read_file", success: true, summary: "Reading index.html" },
+        { toolId: "edit_file", success: true, summary: "Editing index.html" },
+      ],
+    });
+
+  function renderTranscript(messages: ChatMessage[]) {
+    return render(
+      <StudioTranscript
+        messages={messages}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+  }
+
+  beforeEach(() => {
+    useExecutionStore.getState().reset();
+  });
+
+  afterEach(() => {
+    useExecutionStore.getState().reset();
+  });
+
+  it("shows the run's ACTUAL settled charge in the closing summary", () => {
+    renderTranscript([successfulBuild({ creditsCharged: 7 })]);
+    const cost = screen.getByTestId("studio-run-cost");
+    expect(cost.textContent).toBe("This run used 7 LiTTBits");
+    // The cost line lives inside the execution lane, under the verdict.
+    expect(screen.getByTestId("studio-execution-block")).toContainElement(cost);
+  });
+
+  it("formats the figure through the shared wallet formatter (thousands separator)", () => {
+    renderTranscript([successfulBuild({ creditsCharged: 1500 })]);
+    expect(screen.getByTestId("studio-run-cost").textContent).toBe("This run used 1,500 LiTTBits");
+  });
+
+  it("shows 0 charged for a fully released (failed) run — FR-071's guarantee", () => {
+    renderTranscript([
+      runMessage({
+        content: "The build broke.",
+        status: "failed",
+        execution: {
+          mode: "build",
+          toolCalls: [{ toolId: "edit_file", success: false, mutating: true }],
+          workspaceChange: { status: "unchanged" },
+          billing: { creditsCharged: 0 },
+        },
+        toolActivity: [{ toolId: "edit_file", success: false, summary: "Editing index.html" }],
+      }),
+    ]);
+    expect(screen.getByTestId("studio-run-cost").textContent).toBe(
+      "No LiTTBits were charged for this run",
+    );
+  });
+
+  it("shows NO cost line when the run carries no settled figure", () => {
+    renderTranscript([successfulBuild()]);
+    expect(screen.getByTestId("studio-work-log")).toBeInTheDocument();
+    expect(screen.queryByTestId("studio-run-cost")).toBeNull();
+  });
+
+  it("shows NO cost line while a run is still mid-flight", () => {
+    renderTranscript([
+      runMessage({
+        content: "Working on it…",
+        status: "streaming",
+        execution: {
+          mode: "build",
+          toolCalls: [{ toolId: "edit_file", success: true, mutating: true }],
+          billing: { creditsCharged: 7 },
+        },
+      }),
+    ]);
+    expect(screen.queryByTestId("studio-run-cost")).toBeNull();
+    expect(screen.queryByTestId("studio-execution-block")).toBeNull();
+  });
+});
+
 describe("StudioTranscript — quality verdict checklist", () => {
   const verdictContent =
     "The build finished but deploy failed.\n" +
