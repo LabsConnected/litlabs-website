@@ -51,6 +51,12 @@ export interface LaunchFlowOptions {
    */
   images?: string[];
   projectId: string;
+  /**
+   * Display name of the project this flow operates in, resolved
+   * server-side by the caller. Forwarded to the agent loop so approval
+   * reasons name the run's target project (see approval-target.ts).
+   */
+  projectName?: string;
   userId: string;
   transport: WorkspaceTransport;
   systemPrompt?: string;
@@ -785,6 +791,7 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
           maxOutputChars: 200_000,
           signal,
           userId: options.userId,
+          projectName: options.projectName,
           conversationId: actionContext?.conversationId ?? options.conversationId,
           actionContext,
           // Item 5a — persist this pass's loop events to the run's
@@ -1164,6 +1171,7 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
           maxOutputChars: 200_000,
           signal,
           userId: options.userId,
+          projectName: options.projectName,
           conversationId: actionContext?.conversationId ?? options.conversationId,
           actionContext,
           // Item 5a — the repair pass is part of the same run's story.

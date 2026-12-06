@@ -56,6 +56,7 @@ import {
   type ClientRuntimeHint,
 } from "@/lib/litt-intelligence/canonical-runtime-context";
 import { classifyIntent } from "@/lib/litt-kernel";
+import { classifyStudioNewProjectRequest } from "@/lib/studio/new-project-guard";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
 import { detectAndExecuteTool, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
 import {
@@ -585,11 +586,95 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
 
-  // Persist a binding change ONLY when the user confirmed it — the
-  // "rebind" branches above are the sole paths that set an
-  // effectiveProjectId different from the stored binding. The silent
-  // persist that used to live here is gone: without a decision, any
-  // would-be change already stopped at a 409 above.
+  // 5.1 NEW-PROJECT GUARD (incident 2026-12-05, ~18:19 and ~18:23 ET):
+  // a tester asked LiTT, inside the "Benchmark Roofing Test Dec 5"
+  // chat, to create a NEW project for a disposable build. Nothing in
+  // this route classified the request and the Studio loop has no
+  // create_project tool, so the model — handed the bound project's
+  // workspace — proposed build actions against Benchmark, and only the
+  // human denying both approval cards prevented writes in the wrong
+  // project. Larry's standing rule: a request to create a project
+  // creates and targets the NEW project; chat never builds in whatever
+  // project happens to be open instead.
+  //
+  // The decision is deterministic (new-project-guard.ts, reusing the
+  // intent router's own gates):
+  //   "create" (the request names the project) — create it here, move
+  //     the chat to it via the same persist path a confirmed rebind
+  //     uses below, and run there. The user's own create request is
+  //     the authorization; the move is not silent — the run's context
+  //     and first reply name the new project (createdProjectNote) and
+  //     every approval card carries its name (approval-target.ts).
+  //   "ask" (no usable name) — stop with a 409 naming the project this
+  //     chat IS tied to, so the user can see exactly where the work
+  //     would have landed. Nothing runs anywhere.
+  // A send carrying an explicit projectContextDecision is the user's
+  // own project decision for this turn — the guard never overrides it.
+  let createdProjectNote: string | null = null;
+  if (!projectContextDecision && !visionConversation) {
+    const newProjectDecision = classifyStudioNewProjectRequest(message);
+    if (newProjectDecision.kind === "ask") {
+      return NextResponse.json(
+        {
+          error: "New project needs a name",
+          code: "PROJECT_CREATE_NEEDS_NAME",
+          detail:
+            `You asked for a new project, but this chat is tied to "${ctx.projectName}", so nothing ran — ` +
+            `building now would land in "${ctx.projectName}". ` +
+            `Name the new project (for example: create a new project called "My New Site") and the work will happen there instead.`,
+          conversationProject: projectRef(boundProjectId, ctx.projectName),
+        },
+        { status: 409 },
+      );
+    }
+    if (newProjectDecision.kind === "create") {
+      const { createBlankProject } = await import("@/lib/projects/project-repository");
+      const created = await createBlankProject({
+        userId,
+        name: newProjectDecision.name,
+        templateId: "blank-static",
+        accessMode: "private",
+        // One project per send: a client retry of this same send
+        // returns the project it already created instead of minting a
+        // duplicate (createBlankProject's idempotency contract).
+        idempotencyKey: `chat-create:${clientRequestId}`,
+      }).catch(() => null);
+      const createdCtx = created
+        ? await buildStudioContext(userId, conversation.id, created.id, agentSlug)
+        : null;
+      if (!created || !createdCtx) {
+        // Fail closed: never fall back to building in the bound
+        // project after a create request.
+        return NextResponse.json(
+          {
+            error: "New project could not be opened",
+            code: "PROJECT_NOT_AVAILABLE",
+            detail: "The new project could not be created or verified for your account, so nothing ran anywhere.",
+            conversationProject: projectRef(boundProjectId, ctx.projectName),
+          },
+          { status: 409 },
+        );
+      }
+      ctx = createdCtx;
+      effectiveProjectId = created.id;
+      createdProjectNote =
+        `TARGET PROJECT: this run operates in "${createdCtx.projectName}" — a NEW project created at the user's request on this turn; this chat has been moved to it. ` +
+        `State this target by name in your first reply, before any tool call. Do NOT work in any other project.`;
+      studioLog("message:new_project_created_for_turn", {
+        conversationId: conversation.id,
+        userId,
+        projectId: created.id,
+      });
+    }
+  }
+
+  // Persist a binding change ONLY when the user authorized it — the
+  // "rebind" branches above (an explicit confirmation) and the
+  // new-project guard (the user's own create request, step 5.1) are
+  // the sole paths that set an effectiveProjectId different from the
+  // stored binding. The silent persist that used to live here is gone:
+  // without an authorization, any would-be change already stopped at
+  // a 409 above.
   if (effectiveProjectId && effectiveProjectId !== boundProjectId) {
     await admin
       .from("studio_conversations")
@@ -913,6 +998,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   }
 
   const prompt = built.fullPrompt + "\n\n" + runtimeContextBlock +
+    (createdProjectNote ? "\n" + createdProjectNote : "") +
     (mediaShowHit ? "\n\n" + mediaShowPromptHint(mediaShowHit) : "");
   const agentDisplayName = built.agentDisplayName;
 
@@ -1054,7 +1140,12 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
    * context) can construct the same config the normal V2 path uses.
    */
   const buildV2Config = (): Partial<AgentLoopConfig> => ({
-    systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock,
+    systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock +
+      (createdProjectNote ? "\n" + createdProjectNote : ""),
+    // The run's target project name — approval reasons carry it so the
+    // user sees which project a gated action will touch (the project
+    // resolved in step 5, including a guard-created project from 5.1).
+    projectName: ctx.projectName ?? undefined,
     executionMode: canonicalCtx.executionMode,
     enableBuildFix: true,
     isStaticWorkspace: canonicalCtx.framework === "static",
@@ -1641,6 +1732,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             : runLaunchFlow({
           userMessage: resolvedMessage,
           projectId: runProjectId ?? "",
+          projectName: cfg.projectName,
           userId,
           transport,
           systemPrompt: cfg.systemPrompt,
