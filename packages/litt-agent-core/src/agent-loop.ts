@@ -1311,6 +1311,25 @@ const MUTATION_REQUEST_RES: readonly RegExp[] = [
  */
 const NEGATION_RE = /\b(?:do not|don't|dont|never|not|without|no need to|no need for)\b/i;
 const CLAUSE_DELIMITER_RE = /[,;.!?:\n]/;
+// A coordinator between a negation and the matched verb distributes the
+// prohibition over a list: "do not modify any files or execute commands"
+// negates BOTH verbs even though "do not" sits ~5 words before "execute".
+const CLAUSE_COORDINATOR_RE = /\b(?:or|and|nor)\b|,/;
+
+/**
+ * True when the clause before a match carries a negation whose scope
+ * reaches the match through coordination ("do not A or B", "never A
+ * and B"). A negation with no coordinator after it does NOT reach —
+ * "make sure you do not forget to run the tests" still requests the run.
+ */
+function hasCoordinatedNegation(clause: string): boolean {
+  let lastNegEnd = -1;
+  for (const m of clause.matchAll(new RegExp(NEGATION_RE.source, "gi"))) {
+    lastNegEnd = (m.index ?? 0) + m[0].length;
+  }
+  if (lastNegEnd < 0) return false;
+  return CLAUSE_COORDINATOR_RE.test(clause.slice(lastNegEnd));
+}
 
 function hasUnnegatedMatch(prompt: string, re: RegExp): boolean {
   for (const m of prompt.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"))) {
@@ -1320,7 +1339,7 @@ function hasUnnegatedMatch(prompt: string, re: RegExp): boolean {
     // the last clause delimiter and look at its last ~3 words only.
     const clause = prompt.slice(0, idx).split(CLAUSE_DELIMITER_RE).pop() ?? "";
     const words = clause.trim().split(/\s+/).filter(Boolean).slice(-3).join(" ");
-    if (!NEGATION_RE.test(words)) return true;
+    if (!NEGATION_RE.test(words) && !hasCoordinatedNegation(clause)) return true;
   }
   return false;
 }
@@ -1392,7 +1411,7 @@ export function detectExecRequest(prompt: string): boolean {
     // Same clause-scoped negation rule as hasUnnegatedMatch.
     const clause = prompt.slice(0, idx).split(CLAUSE_DELIMITER_RE).pop() ?? "";
     const words = clause.trim().split(/\s+/).filter(Boolean).slice(-3).join(" ");
-    if (NEGATION_RE.test(words)) continue;
+    if (NEGATION_RE.test(words) || hasCoordinatedNegation(clause)) continue;
     const inner = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? "").trim();
     const program = inner.split(/\s+/)[0] ?? "";
     if (EXEC_PROGRAM_RE.test(program)) return true;
