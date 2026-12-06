@@ -4,7 +4,7 @@ import { terminalHealthOf } from "@/lib/studio/terminal-health";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { Image as ImageIcon, LoaderCircle, MessageSquare, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
+import { Image as ImageIcon, LoaderCircle, MessageSquare, Minimize2, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { useTheme } from "@/context/ThemeContext";
 import { useProfile } from "@/context/ProfileContext";
@@ -107,8 +107,9 @@ import { boardScopeKey, type BoardPanelId } from "./board/board-types";
 import { useBoardLayoutStore } from "../stores/useBoardLayoutStore";
 import { useStudioLayoutMode } from "../stores/useStudioLayoutMode";
 import { popupsAllowed, usePopupAreaStore } from "../stores/usePopupAreaStore";
-import { PopupAreaChrome, PopupAreaRestoreTab } from "./PopupAreaControls";
+import { PopupAreaChrome, PopupAreaEdgeTab, PopupAreaRestoreTab } from "./PopupAreaControls";
 import BrowserPeekCard from "./BrowserPeekCard";
+import WorkPeekCard from "./WorkPeekCard";
 import ContextInspector from "./shell/ContextInspector";
 import ResizeHandle from "./shell/ResizeHandle";
 import StudioDeploySurface from "./shell/StudioDeploySurface";
@@ -639,6 +640,7 @@ function CommandStudioContent() {
   // area's own switches (hide + Auto pop-ups) live in
   // usePopupAreaStore; intent-driven opens consult popupsAllowed().
   const popupAreaVisible = usePopupAreaStore((s) => s.areaVisible);
+  const popupAutoPopups = usePopupAreaStore((s) => s.autoPopups);
   // Two-stage pop-outs (Larry, 2026-11-25): a LiTT-driven Browser
   // open lands in PEEK — a small card in the pop-up area that never
   // auto-expands. Only the user's click (the card's Open button, or
@@ -1866,6 +1868,21 @@ function CommandStudioContent() {
   });
 
   const studioTasks = useStudioTasks(capabilities.projectId);
+
+  // Two-stage pop-outs for LiTT's work itself (Larry, 2026-11-25;
+  // repair 2026-12-05): while a run is active, the pop-up area shows
+  // a small work peek (WorkPeekCard) that never auto-expands — the
+  // #1124 system only ever peeked Browser opens, so ordinary work
+  // (reads, edits, builds) produced no peek at all. The stage is
+  // per-run: a fresh run always starts at the peek, however the
+  // previous run's peek was left (expanded or dismissed).
+  const workActive = executionRunning || conversation.busy;
+  const [workPeekStage, setWorkPeekStage] = useState<"peek" | "expanded" | "dismissed">("peek");
+  const workActivePrevRef = useRef(false);
+  useEffect(() => {
+    if (workActive && !workActivePrevRef.current) setWorkPeekStage("peek");
+    workActivePrevRef.current = workActive;
+  }, [workActive]);
   const refreshTasks = studioTasks.refresh;
   const taskSeededRef = useRef<string | null>(null);
 
@@ -5040,6 +5057,80 @@ function CommandStudioContent() {
           {viewportTier !== null && !isMobileLitt && !popupAreaVisible && (
             <PopupAreaRestoreTab />
           )}
+          {/* Two-stage pop-outs for LiTT's work (repair 2026-12-05):
+              while a run is active and the pop-up rules allow it, the
+              area shows the small work peek — stage one. It never
+              auto-expands; the Browser dock, when open, owns the area
+              instead (its own peek/dock stages are below). */}
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && workActive && popupAutoPopups && workPeekStage === "peek" && (
+            <div className="flex shrink-0 flex-col" data-testid="popup-area">
+              <PopupAreaChrome />
+              <WorkPeekCard
+                onExpand={() => setWorkPeekStage("expanded")}
+                onClose={() => setWorkPeekStage("dismissed")}
+              />
+            </div>
+          )}
+          {/* Stage two of the work pop-out: the full live view in the
+              area itself (the same LiTTLiveActivity element the Code
+              box's Run > Activity view and the mobile Live tab show —
+              one live feed, opened here only on the user's click).
+              Minimize returns to the peek; Close dismisses the pop-out
+              for this run. */}
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && workActive && popupAutoPopups && workPeekStage === "expanded" && (
+            <div className="flex shrink-0 flex-col" data-testid="popup-area" style={{ width: 360 }}>
+              <PopupAreaChrome />
+              <div
+                className="flex shrink-0 items-center gap-2 border-b px-2.5 py-1.5"
+                style={{
+                  borderColor: "var(--studio-border)",
+                  backgroundColor: "var(--studio-surface)",
+                }}
+              >
+                <span
+                  className="text-[10px] font-black uppercase tracking-[0.14em]"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  Activity
+                </span>
+                <div className="flex-1" />
+                <button
+                  type="button"
+                  onClick={() => setWorkPeekStage("peek")}
+                  className="grid h-6 w-6 place-items-center rounded-md transition hover:bg-black/5"
+                  style={{ color: "var(--text-muted)" }}
+                  aria-label="Minimize live view to the peek"
+                  title="Minimize to the peek"
+                  data-testid="work-peek-minimize"
+                >
+                  <Minimize2 size={13} className="pointer-events-none" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWorkPeekStage("dismissed")}
+                  className="grid h-6 w-6 place-items-center rounded-md transition hover:bg-black/5"
+                  style={{ color: "var(--text-muted)" }}
+                  aria-label="Close live view"
+                  title="Close for this run"
+                  data-testid="work-peek-expanded-close"
+                >
+                  <X size={13} className="pointer-events-none" />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                {littLiveContent}
+              </div>
+            </div>
+          )}
+          {/* The area's idle footprint (repair 2026-12-05): while the
+              area is visible but empty — no dock, no peek — a slim
+              edge tab carries its presence, and its click opens the
+              area's own chrome (Auto pop-ups + Hide). Before this,
+              an empty area rendered nothing, so the switch existed
+              nowhere in the DOM until a surface happened to open. */}
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && !(workActive && popupAutoPopups && workPeekStage !== "dismissed") && (
+            <PopupAreaEdgeTab />
+          )}
           {/* Two-stage pop-outs, stage one (Larry, 2026-11-25): a
               LiTT-driven Browser open shows ONLY this small peek card
               in the area — it never auto-expands. The full dock below
@@ -5152,6 +5243,24 @@ function CommandStudioContent() {
               onClose={() => { setMobileLittOpen(false); setMobileBuildOpen(false); setMobileToolsOpen(false); }}
               chatContent={littChatContent}
               liveContent={littLiveContent}
+              peekSlot={
+                // Mobile stage one of the work pop-out (repair
+                // 2026-12-05): a small peek above the chat while LiTT
+                // works — the #1124 system never rendered anything on
+                // mobile. The gate is Auto pop-ups alone: the desktop
+                // area's visibility switch has no mobile meaning, and
+                // the peek itself carries the switch (WorkPeekCard).
+                // Open promotes to stage two — the sheet's Live tab,
+                // the same full live view as desktop.
+                workActive && popupAutoPopups && workPeekStage !== "dismissed" && littActiveTab === "chat" ? (
+                  <WorkPeekCard
+                    variant="mobile"
+                    showAutoPopupsSwitch
+                    onExpand={() => setLittActiveTab("live")}
+                    onClose={() => setWorkPeekStage("dismissed")}
+                  />
+                ) : undefined
+              }
               filesContent={projectFilesContent}
               projectName={capabilities.projectName}
               branch={capabilities.activeBranch}
