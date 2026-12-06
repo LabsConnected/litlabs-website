@@ -1734,6 +1734,33 @@ export async function runAgentLoop(
    *  failing call is in the same kind of loop as one retrying an invalid
    *  call — both are hard-stopped at MAX_IDENTICAL_INVALID_CALLS. */
   const failedCallCounts = new Map<string, number>();
+  /** Signature → the mutation epoch at which this exact call last
+   *  SUCCEEDED. A repeat at the same epoch cannot produce new evidence,
+   *  so it is refused BEFORE dispatch instead of being executed again.
+   *  Measured live: a model repeating one successful `project.run` had the
+   *  command actually run three times before the stagnation guard fired. */
+  const successfulCallEpochs = new Map<string, number>();
+  /** Bumped on every successful mutation — the only event that can make a
+   *  previously-run command produce a different result. */
+  let mutationEpoch = 0;
+
+  /**
+   * Why this exact call must not run again, or null when it may.
+   *
+   * Only a call that already SUCCEEDED at the current mutation epoch is
+   * refused. After a successful mutation the epoch moves, so "run the
+   * tests, edit, run the tests again" still executes the second time —
+   * the state it observes genuinely changed.
+   */
+  const duplicateCallRefusal = (signature: string): string | null => {
+    const epoch = successfulCallEpochs.get(signature);
+    if (epoch === undefined || epoch !== mutationEpoch) return null;
+    return (
+      "Duplicate call refused: this exact tool call already succeeded in this turn and " +
+      "nothing has changed since — running it again cannot produce new evidence. " +
+      "Use the result you already have, or change the request."
+    );
+  };
   /** Set when one repeated-bad-call signature reaches the hard-stop
    *  bound — the loop terminates "failed" instead of burning every
    *  remaining round on a call the model cannot fix. */
@@ -1930,6 +1957,8 @@ export async function runAgentLoop(
     const inputs = normalized.changed ? normalized.inputs : parsed.inputs;
 
     let res: ToolResult;
+    const callSignature = `${parsed.toolId}::${JSON.stringify(inputs)}`;
+    const duplicateRefusal = duplicateCallRefusal(callSignature);
     // ─── Pre-dispatch argument validation ──────────────────────────
     // Reject placeholder/template arguments BEFORE the tool runs. No
     // placeholder invocation should ever execute — the model copied a
@@ -1954,6 +1983,22 @@ export async function runAgentLoop(
             ? ` — this exact call already failed ${seen - 1}× identically; supply every required argument with the documented names or stop retrying this tool.`
             : ""),
         data: {},
+      };
+    } else if (duplicateRefusal !== null) {
+      // Counted like an invalid call so a model that keeps repeating hits
+      // MAX_IDENTICAL_INVALID_CALLS and the loop stops with a truthful
+      // receipt — the command is never executed a second time.
+      const sig = `duplicate::${callSignature}`;
+      const seen = (invalidCallCounts.get(sig) ?? 0) + 1;
+      invalidCallCounts.set(sig, seen);
+      if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {
+        repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "invalid" };
+      }
+      res = {
+        status: "failed",
+        success: false,
+        message: duplicateRefusal + (seen > 1 ? ` (refused ${seen}× this turn.)` : ""),
+        data: { code: "DUPLICATE_CALL", toolCallId: tcId },
       };
     } else {
     try {
@@ -2095,9 +2140,21 @@ export async function runAgentLoop(
     if (entry.definition.id === "project.run" || entry.definition.id === "project.write_file") {
       if (result.success) {
         mutationSucceeded = true;
+        // A successful mutation can change what a previously-run command
+        // would observe, so it opens a new evidence epoch.
+        mutationEpoch++;
       } else {
         mutationFailed = true;
       }
+    }
+
+    // Remember that this exact call succeeded at the current epoch — the
+    // pre-dispatch duplicate check reads this on the next round.
+    if (result.success) {
+      successfulCallEpochs.set(
+        `${call.toolId}::${JSON.stringify(call.inputs)}`,
+        mutationEpoch,
+      );
     }
 
     return toolCallRecord;
