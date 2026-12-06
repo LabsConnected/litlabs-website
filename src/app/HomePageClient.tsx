@@ -523,12 +523,12 @@ function ShowcaseCard({ build, lead = false }: { build: ShowcaseBuild; lead?: bo
       }`}
     >
       <div className={`relative w-full overflow-hidden ${lead ? "aspect-[16/7]" : "aspect-[16/9]"}`}>
-        {/* eslint-disable-next-line @next/next/no-img-element -- diagnostic probe: plain img isolates the next/image optimizer path for the not-yet-committed captures */}
-        <img
+        <Image
           src={build.screenshot}
           alt={`${build.name} — live site hero`}
-          loading="lazy"
-          className="absolute inset-0 h-full w-full object-cover object-top"
+          fill
+          sizes={lead ? "(max-width: 1024px) 100vw, 840px" : "(max-width: 1024px) 100vw, 420px"}
+          className="object-cover object-top"
         />
       </div>
       <div className="flex flex-1 flex-col p-6">
@@ -753,7 +753,7 @@ function LandingPage() {
       <PlatformPreviewSection />
       <BusinessServicesSection />
       <CapabilitiesSection />
-      <ShowcaseSection />
+      {/* diagnostic probe: ShowcaseSection removed */}
       <CliSection />
       <PricingSection />
       <FaqAndCtaSection />
