@@ -919,6 +919,22 @@ function canonicalizeToolId(toolId: string, toolDefs: ToolDefinition[]): string 
  * This is a PRE-DISPATCH gate: invalid arguments are rejected BEFORE the
  * tool runs, so no placeholder invocation ever executes.
  */
+/** JSON-schema type predicates used for the pre-dispatch shape check. */
+const ARG_TYPE_CHECKS: Record<string, (v: unknown) => boolean> = {
+  string: (v) => typeof v === "string",
+  number: (v) => typeof v === "number" && Number.isFinite(v),
+  integer: (v) => typeof v === "number" && Number.isInteger(v),
+  boolean: (v) => typeof v === "boolean",
+  array: (v) => Array.isArray(v),
+  object: (v) => typeof v === "object" && v !== null && !Array.isArray(v),
+};
+
+function describeValueType(v: unknown): string {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "array";
+  return typeof v;
+}
+
 export function validateToolCallArgs(
   toolId: string,
   inputs: Record<string, unknown>,
@@ -926,9 +942,22 @@ export function validateToolCallArgs(
 ): string | null {
   // A provider that could not parse the tool-call JSON marks the call
   // with this key — the raw text is never executed, only reported back.
-  const malformed = inputs.__litt_invalid_arguments__;
+  const malformed = (inputs as Record<string, unknown> | null | undefined)
+    ?.__litt_invalid_arguments__;
   if (typeof malformed === "string") {
     return `Malformed tool arguments (invalid JSON): ${malformed}`;
+  }
+
+  // A call whose arguments are not a JSON object cannot be dispatched by
+  // name. This is reachable when a provider hands back a bare array or
+  // scalar (positional recovery lives in normalizeToolCallArgs, but a
+  // scalar has no mapping). Fail with a shape error instead of leaking
+  // `Object.entries("abc")` character keys or a TypeError into dispatch.
+  if (inputs === null || typeof inputs !== "object") {
+    return `Malformed tool arguments: expected a JSON object of named arguments, received ${describeValueType(inputs)}`;
+  }
+  if (Array.isArray(inputs)) {
+    return "Malformed tool arguments: expected a JSON object of named arguments, received an array";
   }
 
   const def = toolDefs.find((t) => t.id === toolId);
@@ -936,6 +965,32 @@ export function validateToolCallArgs(
 
   const props = (def.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
   const required = (def.inputSchema?.required ?? []) as string[];
+
+  // Shape check — a declared property carrying the wrong JSON type is
+  // malformed even when present and non-empty. Without this the tool
+  // fails deep inside execution with a confusing error (or worse,
+  // coerces "30" into a timeout or a string into an argv array).
+  for (const [key, spec] of Object.entries(props)) {
+    const val = inputs[key];
+    if (val === undefined || val === null) continue;
+    const expected = spec?.type;
+    if (!expected) continue;
+    const predicate = ARG_TYPE_CHECKS[expected];
+    if (predicate && !predicate(val)) {
+      return `Argument "${key}" must be ${expected} (received ${describeValueType(val)})`;
+    }
+  }
+
+  // project.run has no shell: every argv element must be a string. A
+  // mixed array (numbers/objects from a weak model) would be silently
+  // filtered at execution time, running a DIFFERENT command than the
+  // model asked for — reject it instead.
+  if (toolId === "project.run" && Array.isArray(inputs.args)) {
+    const badIndex = (inputs.args as unknown[]).findIndex((a) => typeof a !== "string");
+    if (badIndex >= 0) {
+      return `Argument "args" must be an array of strings (element ${badIndex} is ${describeValueType((inputs.args as unknown[])[badIndex])})`;
+    }
+  }
 
   // Check required fields are present and non-empty.
   for (const field of required) {
