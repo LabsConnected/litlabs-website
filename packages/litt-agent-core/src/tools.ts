@@ -22,6 +22,7 @@ import type {
   ShellExecutor,
 } from "./types.js";
 import { REALTIME_TOOL_ENTRIES } from "./realtime.js";
+import { WINDOWS_TOOL_ENTRIES } from "./windows-tools.js";
 import { discoverProjectProfile } from "./project-profile.js";
 import {
   gitDiff,
@@ -196,9 +197,10 @@ const CHECK_DEF: ToolDefinition = {
   name: "check",
   description: "Run typecheck (tsc --noEmit or package.json typecheck script)",
   inputSchema: { type: "object", properties: {} },
-  // `readOnly` means "cannot execute an external program", not "does not
-  // write files". check/test/build/run all spawn a process, so none may be
-  // treated as read-only for parallel dispatch.
+  // `readOnly` means "this tool cannot change machine or repository
+  // state". check/test/build execute PROJECT-CONTROLLED script content,
+  // so none may be treated as read-only for parallel dispatch — unlike the
+  // fixed-argv system.* queries in windows-tools.ts.
   readOnly: false,
 };
 
@@ -237,7 +239,7 @@ const RUN_DEF: ToolDefinition = {
     required: ["command"],
   },
   // Arbitrary execution: it can do anything the executable can, so it is
-  // never "read-only" and never eligible for parallel dispatch. Marking it
+  // never read-only and never eligible for parallel dispatch. Marking it
   // read-only previously let several mutating commands run concurrently.
   readOnly: false,
 };
@@ -468,6 +470,9 @@ const ENTRIES: Record<string, ToolEntry> = {
   "project.run": { definition: RUN_DEF, handler: runHandler, metadata: READ_ONLY_META },
   // Shared realtime internet capability — see realtime.ts.
   ...REALTIME_TOOL_ENTRIES,
+  // Windows-native read-only inspection. Registered only on Windows so no
+  // other platform is offered a capability it does not have.
+  ...(process.platform === "win32" ? WINDOWS_TOOL_ENTRIES : {}),
 };
 
 export class ToolRegistry {
