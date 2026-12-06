@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   getSafeRedirectUrl,
+  redirectPreservingAuthUrl,
   DEFAULT_POST_LOGIN_DESTINATION,
 } from "./safe-redirect-url";
 
@@ -85,5 +86,41 @@ describe("getSafeRedirectUrl", () => {
     expect(getSafeRedirectUrl("https://www.litlabs.net/studio")).toBe(
       "https://www.litlabs.net/studio",
     );
+  });
+});
+
+describe("redirectPreservingAuthUrl (FR-073: auth cross-links keep the return path)", () => {
+  it("carries a validated relative target onto the paired auth page", () => {
+    const url = redirectPreservingAuthUrl("/sign-up", "/pricing");
+    const parsed = new URL(url, "https://www.litlabs.net");
+    expect(parsed.pathname).toBe("/sign-up");
+    expect(parsed.searchParams.get("redirect_url")).toBe("/pricing");
+  });
+
+  it("round-trips: the receiving page's own validation recovers the target untouched", () => {
+    const url = redirectPreservingAuthUrl("/sign-up", "/pricing");
+    const received = new URL(url, "https://www.litlabs.net").searchParams.get(
+      "redirect_url",
+    );
+    // This is exactly what /sign-up does with the param.
+    expect(getSafeRedirectUrl(received)).toBe("/pricing");
+  });
+
+  it("carries a trusted absolute target (Clerk OAuth) as one encoded param", () => {
+    const oauth =
+      "https://clerk.litlabs.net/oauth/authorize?client_id=abc&redirect_uri=https%3A%2F%2Fwww.litlabs.net%2Foauth-consent";
+    const url = redirectPreservingAuthUrl("/sign-up", oauth);
+    const received = new URL(url, "https://www.litlabs.net").searchParams.get(
+      "redirect_url",
+    );
+    expect(received).toBe(oauth);
+    expect(getSafeRedirectUrl(received)).toBe(oauth);
+  });
+
+  it("returns the bare path when there is no intent worth carrying", () => {
+    expect(
+      redirectPreservingAuthUrl("/sign-up", DEFAULT_POST_LOGIN_DESTINATION),
+    ).toBe("/sign-up");
+    expect(redirectPreservingAuthUrl("/sign-in", "")).toBe("/sign-in");
   });
 });
