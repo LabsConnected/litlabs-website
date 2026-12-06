@@ -33,6 +33,12 @@ import { runAgentLoop } from "@/lib/litt-intelligence/agent-loop";
 import { runAgentLoopV2, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
 import { findToolCallMarkup, stripToolCallMarkupText } from "@/lib/litt-intelligence/tool-call-markup";
 import { detectProseToolIntent } from "@/lib/litt-intelligence/prose-tool-intent";
+import {
+  detectClearEditIntent,
+  detectToollessRefusal,
+  hasLooseEditSignal,
+  isToolCapabilityQuestion,
+} from "@/lib/litt-intelligence/edit-intent";
 import { withV1NoToolsDirective } from "@/lib/litt-intelligence/text-lane-guard";
 import { sanitizeTextLaneHistory } from "@/lib/litt-intelligence/toolless-lane-guard";
 import { runLaunchFlow, type LaunchFlowResult } from "@/lib/litt-intelligence/launch-flow";
@@ -169,6 +175,50 @@ export function resolveV1ToV2Reroute(
   if (!ctx.fileOpsReachable) return null;
   if (ctx.aborted) return null;
   return markupToolId;
+}
+
+/**
+ * Context for the V1 refusal-rescue re-route decision (FR-075).
+ */
+export interface V1RefusalRerouteContext extends V1RerouteContext {
+  /**
+   * The user's message carried an edit signal — the refusal answered
+   * an edit request, not a question. A refusal to a genuine question
+   * (or to a capability question, excluded by the caller) is never
+   * rescued: the text lane's honest answer stands.
+   */
+  userAskedForEdit: boolean;
+}
+
+/**
+ * V1 refusal-rescue re-route decision (FR-075, defense in depth).
+ *
+ * The pre-lane edit-intent signal (detectClearEditIntent) keeps clear
+ * edit requests out of the V1 text-only lane, but a conservative
+ * classifier can still miss. When it does, the lane's model — honestly
+ * told no tools are attached — answers the edit request with a
+ * no-tools REFUSAL ("I don't have file tools active on this turn")
+ * that neither the markup guard nor the prose-announcement guard can
+ * see. When the refusal answers a message carrying an edit signal
+ * while a verified, reachable workspace is in context, retry the turn
+ * as a V2 structured-tool execution instead of delivering the refusal.
+ *
+ * Anything else — no refusal, no edit signal in the user message, no
+ * workspace in context, a dead file transport, or a cancelled run —
+ * returns null so the caller keeps the existing V1 outcome.
+ *
+ * @returns the refusal pattern name to re-route for, or null.
+ */
+export function resolveV1RefusalReroute(
+  refusalPattern: string | null | undefined,
+  ctx: V1RefusalRerouteContext,
+): string | null {
+  if (!refusalPattern) return null;
+  if (!ctx.userAskedForEdit) return null;
+  if (!ctx.hasWorkspaceTransport) return null;
+  if (!ctx.fileOpsReachable) return null;
+  if (ctx.aborted) return null;
+  return refusalPattern;
 }
 
 async function postHandler(req: NextRequest, routeCtx: RouteParams) {
@@ -900,8 +950,32 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   const detcodegenPinned =
     isDeterministicCodegenModel(typeof body.model === "string" ? body.model : undefined)
     && canonicalCtx.executionMode === "auto";
+  // FR-075: the kernel classifier can still false-negative on
+  // plain-worded style edits whose verb sits outside its verb×target
+  // matrix ("make the header blue", "make it blue", "set the
+  // background to dark") — those turns fell into the V1 text-only
+  // lane, whose model honestly replied "I don't have file tools
+  // active on this turn" and the refusal settled as a completed
+  // answer. A conservative edit-intent signal forces the execution
+  // lane exactly like the codegen pin: V2 when a verified workspace
+  // exists, the coded TOOL_EXECUTION_UNAVAILABLE refusal below when
+  // it does not — never a tool-less chat turn. Project context is
+  // required: an edit needs a project to land in. Ambiguous messages
+  // (questions, discussion, past-tense narrative) never fire the
+  // signal — see edit-intent.ts.
+  const editIntentHit = !visionConversation && runProjectId
+    ? detectClearEditIntent(resolvedMessage)
+    : null;
+  if (editIntentHit && !built.kernelResult.decision.routing.requiresExecution) {
+    studioLog("message:edit_intent_reroute", {
+      conversationId: conversation.id,
+      projectId: runProjectId,
+      userId,
+      pattern: editIntentHit.pattern,
+    });
+  }
   const executionRequired = !visionConversation &&
-    (!!built.kernelResult.decision.routing.requiresExecution || detcodegenPinned);
+    (!!built.kernelResult.decision.routing.requiresExecution || detcodegenPinned || editIntentHit !== null);
   // Read-only workspace inspection, per the kernel's classification
   // (#905 pattern group, recorded as routing.taskKind). Such a turn
   // executes through the tool lane but must never be completed like a
@@ -2227,6 +2301,62 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             return;
           }
 
+          // FR-075 refusal rescue (defense in depth): the pre-lane
+          // edit-intent signal keeps clear edit requests out of this
+          // lane, but a conservative classifier can still miss — and
+          // this lane's model, honestly told no tools are attached,
+          // answers an edit request with a no-tools REFUSAL ("I don't
+          // have file tools active on this turn") that neither the
+          // markup guard above nor the prose-announcement guard below
+          // can see. When the refusal answers a message carrying an
+          // edit signal and a verified, reachable workspace exists,
+          // retry the turn as a V2 execution instead of delivering
+          // the refusal. One shot by construction: the V2 path never
+          // returns to this finalization. When no workspace can be
+          // connected, the refusal is not delivered as a completed
+          // answer either — v1RefusalFailed below fails the turn
+          // honestly, like the prose stall.
+          const v1RefusalHit = !cancelledV1 && assistantText && !v1MarkupHit
+            ? detectToollessRefusal(assistantText)
+            : null;
+          const refusalEditSignal = v1RefusalHit !== null && !visionConversation &&
+            !isToolCapabilityQuestion(resolvedMessage) && hasLooseEditSignal(resolvedMessage);
+          if (!visionConversation && v1RefusalHit !== null && refusalEditSignal &&
+            !executionAbort.signal.aborted && v2Transport === null) {
+            v2Transport = await connectWorkspaceForExecution();
+          }
+          const refusalReroute = resolveV1RefusalReroute(
+            visionConversation ? undefined : v1RefusalHit?.pattern,
+            {
+              hasWorkspaceTransport: v2Transport !== null,
+              fileOpsReachable: v2Transport?.fileOpsReachable !== false,
+              aborted: cancelledV1 || executionAbort.signal.aborted,
+              userAskedForEdit: refusalEditSignal,
+            },
+          );
+          if (refusalReroute !== null && v2Transport !== null) {
+            studioLog("message:v1_refusal_reroute", {
+              requestId: rid,
+              conversationId: conversation.id,
+              projectId: runProjectId,
+              userId,
+              pattern: refusalReroute,
+            });
+            // The V1 refusal text already streamed; tell the client
+            // the turn is being retried as an executable task before
+            // the V2 progress events take over.
+            safeEvent({ type: "status", summary: "Retrying as an executable task…" });
+            const rerouteCfg = buildV2Config();
+            if (await ensureActionRun(rerouteCfg)) {
+              await runV2Execution(rerouteCfg, v2Transport, true);
+            }
+            // Either the V2 execution ran (it owns the final message/run
+            // state) or ensureActionRun failed (it already persisted the
+            // failure and settled the run) — skip the V1 finalization below.
+            return;
+          }
+          const v1RefusalFailed = v1RefusalHit !== null && refusalEditSignal;
+
           // Prose tool-intent completion guard (Defect A): the markup
           // detector above cannot see a narration — a reply that
           // ANNOUNCES a lookup ("I'll look that up with a web search")
@@ -2294,13 +2424,13 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // complete regardless of how confident or detailed the model's
           // text sounds.
           const v1MutationRequired = executionRequired;
-          const v1Failed = !cancelledV1 && (v1Empty || v1MarkupHit !== null || v1ProseHit !== null || v1MutationRequired);
+          const v1Failed = !cancelledV1 && (v1Empty || v1MarkupHit !== null || v1ProseHit !== null || v1MutationRequired || v1RefusalFailed);
           const v1MessageStatus: MessageStatus = cancelledV1 ? "cancelled" : v1Failed ? "failed" : "completed";
           const v1FinalContent = v1MarkupHit
             ? "The model produced a tool call in a format this run cannot execute, so nothing was executed."
             : v1ProseHit
               ? "The assistant described a lookup instead of running it, so no search was performed and the question was not answered. Please try again."
-              : v1MutationRequired
+              : v1MutationRequired || v1RefusalFailed
               ? "This request needs file operations, but no executable workspace was available for this turn, so nothing was created or changed. Please try again."
               : assistantText ||
                   (v1Empty
