@@ -236,7 +236,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const state = $getWorkflowStaticData('global');\nconst results = state.results || [];\nreturn [{ json: {\n  dispatch: 'LiTT Agent Dispatch',\n  total: results.length,\n  ok: results.filter((r) => r.status === 'ok').length,\n  failed: results.filter((r) => r.status === 'failed').length,\n  skipped: results.filter((r) => r.status === 'skipped').length,\n  offline: results.filter((r) => r.status === 'offline').length,\n  results: results,\n  generated_at: new Date().toISOString(),\n  note: 'Inference only. No execution, deploy or spend authority.'\n} }];"
+        "jsCode": "const state = $getWorkflowStaticData('global');\nconst results = state.results || [];\nreturn [{ json: {\n  dispatch: 'LiTT Agent Dispatch',\n  total: results.length,\n  ok: results.filter((r) => r.status === 'ok').length,\n  failed: results.filter((r) => r.status === 'failed').length,\n  skipped: results.filter((r) => r.status === 'skipped').length,\n  offline: results.filter((r) => r.status === 'offline').length,\n  results: results,\n  brain_bridge: {\n    status: results.length === 0 ? 'unknown' : results.some((r) => r.status === 'offline') ? 'degraded' : results.some((r) => r.status === 'ok') ? 'operational' : 'offline',\n    model: 'litt-builder:8k',\n    concurrency: 1,\n    enabled_lanes: ['CHAT', 'BUILD'],\n    gated_lanes: ['QUICK', 'CODE', 'TOOLS', 'OPENCODE'],\n    checked_at: new Date().toISOString()\n  },\n  generated_at: new Date().toISOString(),\n  note: 'Inference only. No execution, deploy or spend authority.'\n} }];"
       },
       "id": "aggregate",
       "name": "Aggregate Report",

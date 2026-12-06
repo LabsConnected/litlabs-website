@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AccessUnavailable } from "../lib/auth.mjs";
 import { createBridgeServer } from "../lib/proxy.mjs";
 
@@ -192,6 +195,30 @@ test("rejects a replayed Access assertion", async () => {
     assert.equal(second.status, 401);
     assert.deepEqual(JSON.parse(second.body), { error: "unauthorized" });
   });
+});
+
+test("writes a secret-free heartbeat when configured", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "brain-bridge-health-"));
+  const healthFile = join(dir, "health.json");
+  const upstream = await startUpstream();
+  const bridge = await startBridge(upstream.url, { healthFile, heartbeatMs: 5000 });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const initial = JSON.parse(readFileSync(healthFile, "utf8"));
+    assert.equal(initial.service, "brain-bridge");
+    assert.equal(initial.status, "operational");
+    assert.equal(initial.requests, 0);
+    assert.equal(readFileSync(healthFile, "utf8").includes(SECRET), false);
+
+    await rawRequest(bridge.port, { path: "/api/tags", headers: authHeaders() });
+    const after = JSON.parse(readFileSync(healthFile, "utf8"));
+    assert.equal(after.requests, 1);
+    assert.ok(after.checked_at);
+  } finally {
+    bridge.server.close();
+    upstream.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("serves /api/tags with both auth layers", async () => {

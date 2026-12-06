@@ -78,15 +78,18 @@ explicit `BRIDGE_ALLOWED_MODELS` change (comma-separated, exact names, no wildca
 ## Run and verify
 
 ```bash
-# unit + integration suite (71 checks, no network)
+# unit + integration suite (88 checks, no network)
 node --test tools/brain-bridge/test/*.test.mjs
 
 # live end-to-end proof against the real Ollama daemon (real RS256 assertions)
 node tools/brain-bridge/test/live-proof.mjs
 
-# read-only preflight: Ollama, six models, ports, tunnel/service, task, edge
+# read-only preflight: Ollama, six models, ports, tunnel/service, task, edge, heartbeat
 node tools/brain-bridge/doctor.mjs
 node tools/brain-bridge/doctor.mjs --json
+
+# full local qualification (unit + live + doctor + verify; writes artifacts/)
+node tools/brain-bridge/qualify.mjs
 
 # Cloudflare plan (dry run, changes nothing)
 node tools/brain-bridge/cloudflare/provision.mjs
@@ -121,7 +124,15 @@ service token and local ingress before creating anything. It never points a tunn
 ```bash
 node tools/brain-bridge/cloudflare/provision.mjs          # plan
 node tools/brain-bridge/cloudflare/provision.mjs --apply --accept-free-tier
+node tools/brain-bridge/cloudflare/provision.mjs --verify-only   # audit, no writes
+node tools/brain-bridge/cloudflare/provision.mjs --rollback      # dry run
+node tools/brain-bridge/cloudflare/provision.mjs --rollback --yes
 ```
+
+`--apply` verifies the Access app, service-auth-only policy, service token and the public edge
+(401/403/302, never 200) before reporting success. `--rollback` removes only objects this tool
+created: it never deletes `litlabs-tunnel`, unrelated DNS records, other apps or other tokens.
+The exact token permissions are in `OWNER-AUTHORIZATION-2026-12-06.md`.
 
 ## Agent dispatch workflow
 
@@ -141,6 +152,20 @@ It validates jobs, orders a batch high → normal → low, dedupes by idempotenc
 before every call, reports `offline` truthfully with no paid fallback, optionally warms
 the model, and aggregates a sanitized report. Gated lanes return `lane_disabled` — they
 are not silently routed. The bridge still enforces one inference at a time.
+
+## Lane registry and capability reporting
+
+`lanes.json` is the single source of truth for lane → model mapping. The bridge allowlist is
+*derived* from the lanes marked `bridge_enabled`, so a lane cannot be enabled in n8n while the
+proxy still rejects its model. `tools/brain-bridge/test/lane-sync.test.mjs` fails on drift between
+`lanes.json`, the CLI's fast/mission/default model constants, the Studio mirror
+(`brain-bridge-lanes.ts`), the Studio model registry, and the n8n dispatch map.
+
+The app reports the bridge truthfully through `src/lib/litt-intelligence/brain-bridge-capability.ts`:
+the runtime context says `unconfigured` when no heartbeat exists, `offline` on a stale heartbeat,
+`degraded` when the circuit is open, and `operational` only from a fresh local heartbeat. It never
+claims availability from configuration alone. The heartbeat (`health.json`) contains counters and
+state only — no prompts, bodies or credentials.
 
 ## Install (owner, admin, after the Access app exists)
 

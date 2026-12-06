@@ -17,7 +17,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const API_BASE = "https://api.cloudflare.com/client/v4";
@@ -52,6 +52,7 @@ export function createApi(token, fetchImpl = globalThis.fetch) {
   return {
     get: (path) => call("GET", path),
     post: (path, body) => call("POST", path, body),
+    delete: (path) => call("DELETE", path),
     verifyToken: () => call("GET", "/user/tokens/verify"),
   };
 }
@@ -74,6 +75,9 @@ export function createCli(run = execFileSync) {
     },
     tunnelToken(name) {
       return String(invoke(["tunnel", "token", name])).trim();
+    },
+    tunnelDelete(name) {
+      return String(invoke(["tunnel", "delete", "-f", name]));
     },
   };
 }
@@ -150,11 +154,15 @@ export async function runProvision({
   record("account", "pass", "account resolved");
 
   const zeroTrust = await api.get(`/accounts/${accountId}/access/organizations`);
-  if (!zeroTrust.ok) {
-    ownerActions.push(
-      "Token needs Zero Trust read/edit: Access: Apps and Policies (Edit), Access: Service Tokens (Edit).",
-    );
-  } else if (apply && !config.acceptFreeTier) {
+  if (zeroTrust.ok) {
+    record("zero_trust", "pass", `access organization ${zeroTrust.result?.auth_domain ?? "resolved"}`);
+  } else {
+    // Not a permission gate by itself: the app/policy/token endpoints below
+    // decide whether the token can actually provision. Recorded as a warning so
+    // the owner batch lists real missing scopes, not inferred ones.
+    record("zero_trust", "warn", "organization endpoint unreadable; app/policy checks below decide");
+  }
+  if (apply && !config.acceptFreeTier) {
     record("free_tier", "error", "Zero Trust provisioning needs --accept-free-tier (Free plan: up to 50 users)");
     return { status: "blocked", steps, ownerActions, artifacts };
   }
@@ -232,7 +240,9 @@ export async function runProvision({
   if (!appsLookup.ok) {
     record("access_app", "blocked", "token cannot read Access applications");
     ownerActions.push(
-      `Create Access app ${config.hostname} with a Service Auth-only policy, then pass its AUD.`,
+      "Cloudflare token permission — Account → Access: Apps and Policies → Edit",
+      "Cloudflare token permission — Account → Access: Service Tokens → Edit",
+      `Then create Access app ${config.hostname} with a Service Auth-only policy and pass its AUD.`,
     );
   } else {
     const apps = Array.isArray(appsLookup.result) ? appsLookup.result : [];
@@ -364,8 +374,222 @@ export async function runProvision({
     record("access_meta", "stored", "AUD stored for the installer (not secret)");
   }
 
+  // Post-provision verification (opt-in so unit tests can isolate planning).
+  if (apply && config.verify === true && !config.skipAccess) {
+    const verification = await verifyAccessConfig({
+      config: { ...config, accountId },
+      api,
+      fetchImpl: config.fetchImpl,
+    });
+    for (const step of verification.steps) record(`verify_${step.step}`, step.status, step.detail);
+    ownerActions.push(...verification.ownerActions);
+  }
+
   const status = ownerActions.length > 0 ? "blocked" : apply ? "ok" : "planned";
   return { status, steps, ownerActions, artifacts };
+}
+
+/**
+ * Verifies the provisioned Access surface. Reads app, policy and token, then
+ * probes the public hostname. A 200 without credentials is a hard failure.
+ */
+export async function verifyAccessConfig({ config, api, fetchImpl = globalThis.fetch }) {
+  const steps = [];
+  const ownerActions = [];
+  const add = (step, status, detail) => steps.push({ step, status, detail });
+
+  let accountId = config.accountId;
+  if (!accountId) {
+    const accounts = await api.get("/accounts");
+    accountId = Array.isArray(accounts.result) ? accounts.result[0]?.id : null;
+  }
+  if (!accountId) {
+    add("access_app", "error", "account id unresolved");
+    return { ok: false, steps, ownerActions };
+  }
+
+  const apps = await api.get(`/accounts/${accountId}/access/apps`);
+  if (!apps.ok) {
+    add("access_app", "blocked", "cannot read Access applications");
+    ownerActions.push("Cloudflare token permission — Account → Access: Apps and Policies → Edit");
+    return { ok: false, steps, ownerActions };
+  }
+  const app = (Array.isArray(apps.result) ? apps.result : []).find(
+    (candidate) => candidate.domain === config.hostname,
+  );
+  if (!app) {
+    add("access_app", "fail", `no Access application for ${config.hostname}`);
+    ownerActions.push(`Create the Access application for ${config.hostname}`);
+    return { ok: false, steps, ownerActions };
+  }
+  add("access_app", "pass", `application ${app.id} present`);
+
+  const policies = await api.get(`/accounts/${accountId}/access/apps/${app.id}/policies`);
+  if (!policies.ok) {
+    add("access_policy", "blocked", "cannot read Access policies");
+    ownerActions.push("Cloudflare token permission — Account → Access: Apps and Policies → Edit");
+    return { ok: false, steps, ownerActions };
+  }
+  const list = Array.isArray(policies.result) ? policies.result : [];
+  if (hasBypassPolicy(list)) {
+    add("access_policy", "fail", "an allow/bypass policy exists — service-auth-only violated");
+    ownerActions.push("Remove allow/bypass policies; keep Service Auth only");
+    return { ok: false, steps, ownerActions };
+  }
+  if (!hasServiceAuthPolicy(list)) {
+    add("access_policy", "fail", "no service-token policy present");
+    ownerActions.push("Add a Service Auth-only policy to the application");
+    return { ok: false, steps, ownerActions };
+  }
+  add("access_policy", "pass", "service-token-only policy present");
+
+  const tokens = await api.get(`/accounts/${accountId}/access/service_tokens`);
+  if (tokens.ok) {
+    const token = findByName(tokens.result, SERVICE_TOKEN_NAME);
+    add("service_token", token ? "pass" : "warn", token ? `${SERVICE_TOKEN_NAME} exists` : `${SERVICE_TOKEN_NAME} missing`);
+    if (!token) ownerActions.push(`Create the Access service token ${SERVICE_TOKEN_NAME}`);
+  }
+
+  if (config.probeEdge !== false) {
+    let status = 0;
+    try {
+      const response = await fetchImpl(`https://${config.hostname}/api/tags`, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(10000),
+      });
+      status = response.status;
+    } catch {
+      status = 0;
+    }
+    if (status === 200) {
+      add("edge", "fail", "hostname answers 200 without credentials — exposure");
+      ownerActions.push("CRITICAL: the brain hostname is reachable without auth; fix the Access policy now");
+    } else if ([401, 403, 302].includes(status)) {
+      add("edge", "pass", `edge enforces auth (HTTP ${status})`);
+    } else {
+      add("edge", "warn", `edge probe returned ${status || "no response"}`);
+    }
+  }
+
+  const ok = steps.every((step) => step.status !== "fail" && step.status !== "blocked" && step.status !== "error");
+  return { ok, steps, ownerActions };
+}
+
+/**
+ * Removes only objects this bridge created. Never touches litlabs-tunnel, other
+ * DNS records, other Access apps or other service tokens. Dry run unless
+ * config.apply is true.
+ */
+export async function runRollback({ config, api, cli, fs = {}, log = () => {} }) {
+  const apply = config.apply === true;
+  const steps = [];
+  const ownerActions = [];
+  const add = (step, status, detail) => {
+    steps.push({ step, status, detail });
+    log({ ts: new Date().toISOString(), step, status, detail });
+  };
+
+  let zoneId = null;
+  let accountId = config.accountId;
+  try {
+    const zones = await api.get(`/zones?name=${encodeURIComponent(config.zoneName)}`);
+    zoneId = Array.isArray(zones.result) ? zones.result[0]?.id ?? null : null;
+    if (!accountId) {
+      const accounts = await api.get("/accounts");
+      accountId = Array.isArray(accounts.result) ? accounts.result[0]?.id ?? null : null;
+    }
+  } catch {
+    zoneId = null;
+  }
+
+  if (zoneId) {
+    const records = await api.get(`/zones/${zoneId}/dns_records?name=${encodeURIComponent(config.hostname)}`);
+    if (!records.ok) {
+      add("dns", "blocked", "cannot read DNS records; remove the CNAME manually");
+    } else {
+      const record = (Array.isArray(records.result) ? records.result : []).find(
+        (candidate) => candidate.name === config.hostname,
+      );
+      if (!record) add("dns", "pass", "no record to remove");
+      else if (record.comment !== "LiTT Brain Bridge (loopback proxy origin)") {
+        add("dns", "skipped", "record was not created by the bridge; left untouched");
+      } else if (!apply) {
+        add("dns", "planned", `would delete CNAME ${config.hostname}`);
+      } else {
+        const deleted = await api.delete(`/zones/${zoneId}/dns_records/${record.id}`);
+        add("dns", deleted.ok ? "deleted" : "error", deleted.ok ? "bridge CNAME removed" : "DNS delete failed");
+      }
+    }
+  } else {
+    add("dns", "blocked", "zone unresolved; remove the CNAME manually");
+  }
+
+  if (accountId) {
+    const apps = await api.get(`/accounts/${accountId}/access/apps`);
+    if (!apps.ok) {
+      add("access_app", "blocked", "cannot read Access applications; remove manually");
+    } else {
+      const app = (Array.isArray(apps.result) ? apps.result : []).find(
+        (candidate) => candidate.name === "LiTT Brain Bridge" && candidate.domain === config.hostname,
+      );
+      if (!app) add("access_app", "pass", "no bridge application to remove");
+      else if (!apply) add("access_app", "planned", `would delete Access application ${app.id}`);
+      else {
+        const deleted = await api.delete(`/accounts/${accountId}/access/apps/${app.id}`);
+        add("access_app", deleted.ok ? "deleted" : "error", deleted.ok ? "bridge application removed" : "app delete failed");
+      }
+    }
+
+    const tokens = await api.get(`/accounts/${accountId}/access/service_tokens`);
+    if (!tokens.ok) {
+      add("service_token", "blocked", "cannot read Access service tokens; remove manually");
+    } else {
+      const token = findByName(tokens.result, SERVICE_TOKEN_NAME);
+      if (!token) add("service_token", "pass", "no bridge token to remove");
+      else if (!apply) add("service_token", "planned", `would delete service token ${token.id}`);
+      else {
+        const deleted = await api.delete(`/accounts/${accountId}/access/service_tokens/${token.id}`);
+        add("service_token", deleted.ok ? "deleted" : "error", deleted.ok ? "bridge token removed" : "token delete failed");
+      }
+    }
+  }
+
+  const tunnels = cli.tunnelList();
+  const tunnel = findByName(tunnels, config.tunnelName);
+  if (!tunnel) {
+    add("tunnel", "pass", "no dedicated bridge tunnel to remove");
+  } else if (config.tunnelName !== "litt-brain") {
+    add("tunnel", "skipped", `${config.tunnelName} is shared infrastructure; left untouched`);
+  } else if (!apply) {
+    add("tunnel", "planned", "would delete tunnel litt-brain");
+  } else {
+    try {
+      cli.tunnelDelete("litt-brain");
+      add("tunnel", "deleted", "dedicated tunnel removed");
+    } catch (error) {
+      add("tunnel", "error", `tunnel delete failed: ${error.message}`);
+    }
+  }
+
+  const localFiles = ["cloudflared/config.yml", "cloudflared/tunnel.token", "cloudflare/access-token.json", "cloudflare/access.json", "health.json"];
+  const removeFile = fs.remove ?? ((file) => {
+    if (existsSync(file)) unlinkSync(file);
+  });
+  for (const relative of localFiles) {
+    const file = join(config.home, relative);
+    if (!existsSync(file)) continue;
+    if (!apply) add("local_files", "planned", `would remove ${file}`);
+    else {
+      removeFile(file);
+      add("local_files", "deleted", `removed ${file}`);
+    }
+  }
+
+  return {
+    status: ownerActions.length > 0 ? "blocked" : apply ? "ok" : "planned",
+    steps,
+    ownerActions,
+  };
 }
 
 function defaultWriteSecret(path, content) {
@@ -374,12 +598,15 @@ function defaultWriteSecret(path, content) {
 }
 
 function parseArgs(argv) {
-  const args = { apply: false, acceptFreeTier: false, skipAccess: false };
+  const args = { apply: false, acceptFreeTier: false, skipAccess: false, rollback: false, verifyOnly: false, yes: false };
   for (let i = 0; i < argv.length; i += 1) {
     const value = argv[i];
     if (value === "--apply") args.apply = true;
     else if (value === "--accept-free-tier") args.acceptFreeTier = true;
     else if (value === "--skip-access") args.skipAccess = true;
+    else if (value === "--rollback") args.rollback = true;
+    else if (value === "--verify-only") args.verifyOnly = true;
+    else if (value === "--yes") args.yes = true;
     else if (value === "--hostname") args.hostname = argv[++i];
     else if (value === "--tunnel") args.tunnelName = argv[++i];
     else if (value === "--account") args.accountId = argv[++i];
@@ -390,6 +617,15 @@ function parseArgs(argv) {
   return args;
 }
 
+function consoleLogger(event) {
+  // Never emit a token/secret, even if an error message tried to.
+  const safe = { ...event };
+  if (typeof safe.detail === "string") {
+    safe.detail = safe.detail.replace(/Bearer\s+\S+/gi, "Bearer [redacted]");
+  }
+  process.stdout.write(`${JSON.stringify(safe)}\n`);
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const token = process.env.CLOUDFLARE_API_TOKEN;
@@ -398,7 +634,11 @@ async function main() {
     process.exit(1);
   }
   const config = {
-    apply: args.apply,
+    apply: args.apply || (args.rollback && args.yes),
+    verify: args.apply,
+    probeEdge: args.apply || args.verifyOnly,
+    rollback: args.rollback,
+    verifyOnly: args.verifyOnly,
     acceptFreeTier: args.acceptFreeTier,
     skipAccess: args.skipAccess,
     hostname: args.hostname || "brain.litlabs.net",
@@ -409,19 +649,27 @@ async function main() {
     home: args.home || TASK_HOME,
   };
 
+  if (args.rollback) {
+    const result = await runRollback({ config, api: createApi(token), cli: createCli(), fs: {}, log: consoleLogger });
+    console.log(`\nrollback status: ${result.status}`);
+    for (const action of result.ownerActions) console.log(`  - ${action}`);
+    if (!args.yes) console.log("dry run — re-run with --rollback --yes to delete");
+    process.exit(result.status === "error" ? 1 : 0);
+  }
+
+  if (args.verifyOnly) {
+    const verification = await verifyAccessConfig({ config, api: createApi(token) });
+    for (const step of verification.steps) console.log(`${step.status.padEnd(8)} ${step.step}: ${step.detail}`);
+    for (const action of verification.ownerActions) console.log(`  - ${action}`);
+    process.exit(verification.ok ? 0 : 2);
+  }
+
   const result = await runProvision({
     config,
     api: createApi(token),
     cli: createCli(),
     fs: {},
-    log: (event) => {
-      // Never emit a token/secret, even if an error message tried to.
-      const safe = { ...event };
-      if (typeof safe.detail === "string") {
-        safe.detail = safe.detail.replace(/Bearer\s+\S+/gi, "Bearer [redacted]");
-      }
-      process.stdout.write(`${JSON.stringify(safe)}\n`);
-    },
+    log: consoleLogger,
   });
 
   console.log(`\nstatus: ${result.status}`);

@@ -131,6 +131,29 @@ async function checkEdge() {
   add("public_edge", verdict.status, verdict.detail);
 }
 
+function checkHealthFile() {
+  const file = join(HOME, "health.json");
+  if (!existsSync(file)) {
+    add("service_health", "warn", "no heartbeat file (proxy not installed/running)");
+    return;
+  }
+  try {
+    const health = JSON.parse(readFileSync(file, "utf8"));
+    const age = Date.now() - Date.parse(health.checked_at || "");
+    if (!Number.isFinite(age) || age > 120000) {
+      add("service_health", "fail", `heartbeat stale (${Number.isFinite(age) ? Math.round(age / 1000) + "s" : "unparseable"})`);
+    } else {
+      add(
+        "service_health",
+        health.status === "operational" ? "pass" : "warn",
+        `heartbeat ${health.status} pid=${health.pid} age=${Math.round(age / 1000)}s`,
+      );
+    }
+  } catch {
+    add("service_health", "fail", "heartbeat file unreadable");
+  }
+}
+
 function checkProcesses() {
   const result = powershell(
     "Get-Process ollama -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }",
@@ -176,6 +199,7 @@ async function main() {
   if (process.platform === "win32") {
     checkProcesses();
     checkServices();
+    checkHealthFile();
   }
   await checkEdge();
 

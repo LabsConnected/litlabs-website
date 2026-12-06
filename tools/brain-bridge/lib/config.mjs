@@ -10,6 +10,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { enabledModels } from "./lanes.mjs";
 
 export class ConfigError extends Error {
   constructor(problems) {
@@ -88,7 +89,15 @@ export function loadConfig(env = process.env) {
     problems.push("BRIDGE_BIND_HOST must be a loopback address");
   }
 
-  const allowedModels = (env.BRIDGE_ALLOWED_MODELS || "litt-builder:8k")
+  // Default allowlist is derived from lanes.json (bridge_enabled lanes only).
+  let defaultModels = ["litt-builder:8k"];
+  try {
+    const derived = enabledModels();
+    if (derived.length > 0) defaultModels = derived;
+  } catch {
+    // lanes.json missing/corrupt: keep the builder-only fail-closed default.
+  }
+  const allowedModels = (env.BRIDGE_ALLOWED_MODELS || defaultModels.join(","))
     .split(",")
     .map((m) => m.trim())
     .filter(Boolean);
@@ -115,6 +124,8 @@ export function loadConfig(env = process.env) {
     circuitFailureThreshold: readInt(env, "BRIDGE_CIRCUIT_FAILURES", 3, 1, 20, problems),
     circuitCooldownMs: readInt(env, "BRIDGE_CIRCUIT_COOLDOWN_MS", 30000, 1000, 300000, problems),
     duplicateWindowMs: readInt(env, "BRIDGE_DUPLICATE_WINDOW_MS", 10000, 0, 120000, problems),
+    healthFile: (env.BRIDGE_HEALTH_FILE || "").trim(),
+    heartbeatMs: readInt(env, "BRIDGE_HEARTBEAT_MS", 30000, 5000, 300000, problems),
     maxConcurrentInference: 1,
   };
 

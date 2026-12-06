@@ -81,6 +81,36 @@ function request({ method = "GET", path = "/", headers = {}, body = null, signal
   });
 }
 
+function directChat(content, numPredict = 4) {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const payload = JSON.stringify({
+      model: "litt-builder:8k",
+      stream: false,
+      options: { num_predict: numPredict },
+      messages: [{ role: "user", content }],
+    });
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: 11434,
+        method: "POST",
+        path: "/api/chat",
+        headers: { "content-type": "application/json" },
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () =>
+          resolve({ status: res.statusCode, ms: Date.now() - started, text: Buffer.concat(chunks).toString("utf8") }),
+        );
+      },
+    );
+    req.on("error", reject);
+    req.end(payload);
+  });
+}
+
 const auth = () => ({
   "x-litt-bridge-secret": SECRET,
   "cf-access-jwt-assertion": mintJwt(),
@@ -311,41 +341,30 @@ async function main() {
     );
 
     // ── Direct local client (Android/CLI path) + bridge together ──
-    const directLocal = new Promise((resolve, reject) => {
-      const payload = JSON.stringify({
-        model: "litt-builder:8k",
-        stream: false,
-        options: { num_predict: 4 },
-        messages: [{ role: "user", content: "Say local" }],
-      });
-      const req = http.request(
-        {
-          host: "127.0.0.1",
-          port: 11434,
-          method: "POST",
-          path: "/api/chat",
-          headers: { "content-type": "application/json" },
-        },
-        (res) => {
-          const chunks = [];
-          res.on("data", (chunk) => chunks.push(chunk));
-          res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
-        },
-      );
-      req.on("error", reject);
-      req.end(payload);
-    });
     const bridgeSimultaneous = request({
       method: "POST",
       path: "/api/chat",
       headers: auth(),
       body: chat("Say bridge"),
     });
-    const [localResult, bridgeResult] = await Promise.all([directLocal, bridgeSimultaneous]);
+    const [localResult, bridgeResult] = await Promise.all([directChat("Say local"), bridgeSimultaneous]);
     record(
       "direct local client and bridge inference coexist",
       localResult.status === 200 && bridgeResult.status === 200,
       `local=${localResult.status} bridge=${bridgeResult.status}`,
+    );
+
+    // ── Three-way contention: Windows/CLI + Android path + two bridge jobs ──
+    const [bridgeA, bridgeB, localC] = await Promise.all([
+      request({ method: "POST", path: "/api/chat", headers: auth(), body: chat("Say alpha") }),
+      request({ method: "POST", path: "/api/chat", headers: auth(), body: chat("Say beta") }),
+      directChat("Say gamma"),
+    ]);
+    const queued = Math.abs(bridgeA.ms - bridgeB.ms) >= 300;
+    record(
+      "three-way contention bounded (2 bridge + 1 local)",
+      bridgeA.status === 200 && bridgeB.status === 200 && localC.status === 200 && queued,
+      `bridgeA=${bridgeA.ms}ms bridgeB=${bridgeB.ms}ms local=${localC.ms}ms queued=${queued}`,
     );
   } finally {
     server.close();

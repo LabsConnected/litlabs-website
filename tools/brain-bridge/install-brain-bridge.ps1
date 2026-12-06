@@ -70,6 +70,8 @@ $env:BRIDGE_ALLOWED_MODELS = ($cfg.models -join ",")
 $env:UPSTREAM_URL = $cfg.upstream
 $env:BRIDGE_BIND_PORT = [string]$cfg.port
 $env:BRIDGE_BIND_HOST = "127.0.0.1"
+$env:BRIDGE_HEALTH_FILE = Join-Path $PSScriptRoot "health.json"
+$env:BRIDGE_HEARTBEAT_MS = "30000"
 Set-Location $PSScriptRoot
 & node "C:\LiTT\Canonical-2026\tools\brain-bridge\server.mjs"
 '@ | Set-Content -Path $runScript -Encoding UTF8
@@ -79,7 +81,8 @@ $action = New-ScheduledTaskAction -Execute "powershell.exe" `
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-  -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+  -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) `
+  -MultipleInstances IgnoreNew
 
 Register-ScheduledTask -TaskName "LiTT Brain Bridge" -Action $action -Trigger $trigger `
   -Principal $principal -Settings $settings -Force | Out-Null

@@ -14,6 +14,7 @@
 
 import http from "node:http";
 import { createHash } from "node:crypto";
+import { renameSync, writeFileSync } from "node:fs";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { evaluateRequest, validateInferenceBody } from "./policy.mjs";
@@ -139,6 +140,46 @@ export function createBridgeServer(config, deps = {}) {
   const duplicates = new DuplicateDetector({ windowMs: config.duplicateWindowMs, now });
   const replays = new ReplayGuard({ now });
 
+  const startedAt = now();
+  const counters = { requests: 0, inference: 0, errors: 0, cancelled: 0, last_request_at: null, last_error: null };
+  const writeHealth = () => {
+    if (!config.healthFile) return;
+    const snapshot = {
+      service: "brain-bridge",
+      version: 1,
+      pid: process.pid,
+      status: breaker.status.state === "open" ? "degraded" : "operational",
+      host: config.bindHost,
+      port: config.bindPort,
+      upstream: config.upstream,
+      models: config.allowedModels,
+      access_team: config.accessTeamDomain,
+      started_at: new Date(startedAt).toISOString(),
+      checked_at: new Date(now()).toISOString(),
+      uptime_s: Math.round((now() - startedAt) / 1000),
+      requests: counters.requests,
+      inference_requests: counters.inference,
+      errors: counters.errors,
+      cancelled: counters.cancelled,
+      last_request_at: counters.last_request_at,
+      last_error: counters.last_error,
+      active_inference: gate.stats.active,
+      queued: gate.stats.queued,
+      circuit: breaker.status,
+      max_concurrent_inference: config.maxConcurrentInference ?? 1,
+    };
+    try {
+      const temp = `${config.healthFile}.tmp`;
+      writeFileSync(temp, JSON.stringify(snapshot, null, 2));
+      renameSync(temp, config.healthFile);
+    } catch {
+      // A missing health directory must never take the bridge down.
+    }
+  };
+  writeHealth();
+  const heartbeat = setInterval(writeHealth, config.heartbeatMs ?? 30000);
+  if (typeof heartbeat.unref === "function") heartbeat.unref();
+
   const server = http.createServer(async (req, res) => {
     const started = now();
     const method = String(req.method || "").toUpperCase();
@@ -150,6 +191,15 @@ export function createBridgeServer(config, deps = {}) {
     const finish = (status, extra = {}) => {
       if (finished) return;
       finished = true;
+      counters.requests += 1;
+      counters.last_request_at = new Date(now()).toISOString();
+      if (method === "POST") counters.inference += 1;
+      if (status >= 500) {
+        counters.errors += 1;
+        counters.last_error = extra.reason ?? `http_${status}`;
+      }
+      if (status === 499 || extra.reason === "client_cancelled") counters.cancelled += 1;
+      writeHealth();
       log({ ...base, status, ms: now() - started, ...extra });
     };
 
@@ -330,5 +380,6 @@ export function createBridgeServer(config, deps = {}) {
 
   server.headersTimeout = 20000;
   server.keepAliveTimeout = 5000;
+  server.on("close", () => clearInterval(heartbeat));
   return server;
 }

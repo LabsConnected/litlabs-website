@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "updated": "2026-12-06",
+  "source_of_truth": "tools/brain-bridge/lanes.json",
+  "notes": "Canonical lane -> model map for the Brain Bridge and n8n dispatch. Only bridge_enabled lanes are accepted by the proxy. Enabling a lane requires owner approval and adding its model to BRIDGE_ALLOWED_MODELS (or flipping bridge_enabled here).",
+  "lanes": {
+    "QUICK": {
+      "model": "litt-hermes-fast:4k",
+      "priority": 0,
+      "bridge_enabled": false,
+      "sync": "packages/litt-cli/src/lib/local-model-resolution.ts#FAST_LOCAL_MODEL_PREFERENCE[0]"
+    },
+    "CHAT": {
+      "model": "litt-builder:8k",
+      "priority": 1,
+      "bridge_enabled": true,
+      "sync": "packages/litt-cli/src/lib/model-default.ts#BUILT_IN_DEFAULT_MODEL"
+    },
+    "BUILD": {
+      "model": "litt-builder:8k",
+      "priority": 2,
+      "bridge_enabled": true,
+      "sync": "packages/litt-cli/src/lib/model-default.ts#BUILT_IN_DEFAULT_MODEL"
+    },
+    "CODE": {
+      "model": "litt-coder:16k",
+      "priority": 3,
+      "bridge_enabled": false,
+      "sync": "bridge-only (no CLI default pins 16k; CLI coder lane uses litt-coder:8k)"
+    },
+    "TOOLS": {
+      "model": "litt-tools:4k",
+      "priority": 4,
+      "bridge_enabled": false,
+      "sync": "packages/litt-cli/src/lib/local-model-resolution.ts#MISSION_DEFAULT_LOCAL_MODEL"
+    },
+    "OPENCODE": {
+      "model": "litt-opencode:8k",
+      "priority": 5,
+      "bridge_enabled": false,
+      "sync": "bridge-only (no CLI default)"
+    }
+  }
+}
