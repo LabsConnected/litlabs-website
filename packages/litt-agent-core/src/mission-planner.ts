@@ -85,6 +85,13 @@ export interface PlanMissionOptions {
   projectContext?: ProjectContext | null;
   /** Optional stream callback for live planning output. */
   onModelStream?: (event: ModelStreamEvent) => void;
+  /**
+   * Called after EACH step is persisted on the mission, in plan order.
+   * Lets the cockpit show the plan forming live instead of one summary
+   * line after the whole plan (and its model round) completes. Listener
+   * errors never interrupt planning.
+   */
+  onPlanStep?: (step: MissionStep, index: number, total: number) => void;
   /** Max tokens to spend on planning (default 800). */
   maxPlanTokens?: number;
   /**
@@ -785,14 +792,22 @@ export async function planMission(
   });
 
   const steps: MissionStep[] = [];
-  for (const spec of normalizedSteps) {
+  for (let i = 0; i < normalizedSteps.length; i++) {
+    const spec = normalizedSteps[i];
     const step = await options.store.addMissionStep({
       title: spec.title,
       description: spec.description,
       requiredEvidence: spec.requiredEvidence,
       allowedActionScope: spec.scope ? [spec.scope] : undefined,
     });
-    if (step) steps.push(step);
+    if (!step) continue;
+    steps.push(step);
+    // Live plan summary — emitted per persisted step, in order.
+    if (options.onPlanStep) {
+      try {
+        options.onPlanStep(step, i, normalizedSteps.length);
+      } catch { /* listener errors don't crash planning */ }
+    }
   }
 
   // 3. Record planning truth on the mission (source, domain, raw text)

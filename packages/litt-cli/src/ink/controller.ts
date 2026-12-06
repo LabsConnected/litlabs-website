@@ -3721,11 +3721,28 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // changes — out of scope for this instrumentation pass.)
           perf.mark("plan_start");
 
+          // Track when planning started so each live step line carries the
+          // elapsed time from plan start (the planner's model round can be
+          // slow on a local model — silence reads as a stall).
+          const planStartedAt = Date.now();
           const planResult = await planMission({
             model,
             store: agentStore,
             goal: input,
             checksRequired,
+            // Live planning summary — one PLAN line per persisted step as
+            // soon as it exists, instead of waiting for the whole plan.
+            onPlanStep: (step, index, total) => {
+              const elapsed = ((Date.now() - planStartedAt) / 1000).toFixed(1);
+              store.actions.addActivity({
+                id: `act_${Date.now()}_pstep_${index}`,
+                ts: Date.now(),
+                type: "info",
+                tag: "PLAN",
+                text: `Step ${index + 1}/${total} · ${step.title} · ${elapsed}s`,
+                ...(step.description ? { fullText: step.description } : {}),
+              });
+            },
             // Read-only goals get read-only plans: mutation-dependent
             // steps can never earn evidence and would guarantee a
             // verification failure (observed: "scan" failed on
