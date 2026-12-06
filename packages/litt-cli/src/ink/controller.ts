@@ -36,6 +36,7 @@ import {
   toolToEvidenceType,
   detectMutationRequest,
   MissionPlanningError,
+  formatEvidenceBackedCompletion,
   type RuntimeEvent,
   type StreamChunk,
   type VerificationResult,
@@ -4333,7 +4334,15 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             type: "agent.complete",
             tag: "DONE",
             text: `Mission verified · ${seconds}s${agentSeconds !== seconds ? ` (agent ${agentSeconds}s)` : ""}`,
-            fullText: `Mission ${mission.id} completed with runtime verification.\n${verificationSummary}`,
+            fullText:
+              `Mission ${mission.id} completed with runtime verification.\n${verificationSummary}\n\n` +
+              formatEvidenceBackedCompletion({
+                verified: true,
+                termination: result.termination,
+                toolCalls: result.toolCalls,
+                mission: agentStore.getMission(),
+                durationMs: missionTotalMs,
+              }),
           });
           settle("complete", { holoState: "COMPLETE", idleDelayMs: 2000 });
         } else if (finalized.outcome === "cancelled") {
@@ -4361,7 +4370,15 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             type: "agent.stopped",
             tag: "FAIL",
             text: `Mission not verified · ${seconds}s${agentSeconds !== seconds ? ` (agent ${agentSeconds}s)` : ""}`,
-            fullText: `Mission ${mission.id} could not be verified.\nAgent termination: ${result.termination}\n${verificationSummary}`,
+            fullText:
+              `Mission ${mission.id} could not be verified.\nAgent termination: ${result.termination}\n${verificationSummary}\n\n` +
+              formatEvidenceBackedCompletion({
+                verified: false,
+                termination: result.termination,
+                toolCalls: result.toolCalls,
+                mission: agentStore.getMission(),
+                durationMs: missionTotalMs,
+              }),
           });
           settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
         }

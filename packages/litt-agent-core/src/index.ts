@@ -270,6 +270,15 @@ export type {
   PlanMissionResult,
   FallbackDomain,
 } from "./mission-planner.js";
+export { enforcePlanDomain } from "./mission-planner.js";
+
+// Evidence-backed completion reporting — the done/failed summary is built
+// from the tool-call ledger and mission steps, never from model prose.
+export { formatEvidenceBackedCompletion } from "./completion-report.js";
+export type {
+  EvidenceCompletionInput,
+  EvidenceToolCall,
+} from "./completion-report.js";
 
 // Authoritative date/time context — the runtime owns the calendar so
 // models never invent dates or resolve "tomorrow" against memory.
