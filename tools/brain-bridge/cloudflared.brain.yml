@@ -1,0 +1,25 @@
+# Brain Bridge — dedicated Cloudflare Tunnel ingress
+#
+# NOT APPLIED. Owner-gated: Larry's Cloudflare account creates the tunnel and
+# DNS record; this file is the exact route the PC-side service should run.
+#
+# Why a separate tunnel from litlabs-tunnel: the brain route must be
+# independently stoppable. Reusing the existing tunnel would mean restarting
+# it (and briefly dropping api/admin/n8n ingress) to pick up changes.
+#
+# Create (owner, one sitting):
+#   cloudflared tunnel create litt-brain
+#   cloudflared tunnel route dns litt-brain brain.litlabs.net
+#   copy the generated <tunnel-id>.json credentials into
+#     C:\ProgramData\LiTT\brain-bridge\cloudflared\
+#   cloudflared --config C:\ProgramData\LiTT\brain-bridge\cloudflared\config.yml service install
+#
+# The origin is the security proxy ONLY. Never 127.0.0.1:11434.
+
+tunnel: <BRAIN_TUNNEL_ID>
+credentials-file: C:\ProgramData\LiTT\brain-bridge\cloudflared\<BRAIN_TUNNEL_ID>.json
+
+ingress:
+  - hostname: brain.litlabs.net
+    service: http://127.0.0.1:11435
+  - service: http_status:404

@@ -1,0 +1,163 @@
+# LiTT Brain Bridge
+
+Railway n8n → Cloudflare Access → Cloudflare Tunnel → local security proxy → Ollama on LITREECEO.
+
+Status: **proxy implemented and proven locally; Cloudflare route and Railway-side proof are owner-gated.**
+See `.devin/BRAIN-BRIDGE-STATUS-2026-12-06.md` for the acceptance matrix and evidence.
+
+```
+n8n (Railway)
+   │  HTTPS + CF-Access-Client-Id / CF-Access-Client-Secret + X-LiTT-Bridge-Secret
+   ▼
+Cloudflare Access (service-token-only policy, no anonymous bypass)
+   ▼
+Cloudflare Tunnel  ── outbound only, dedicated tunnel "litt-brain"
+   ▼
+127.0.0.1:11435  tools/brain-bridge/server.mjs   ← the only origin cloudflared may use
+   ▼
+127.0.0.1:11434  Ollama (unchanged binding)
+```
+
+Ollama keeps `OLLAMA_HOST=127.0.0.1:11434`. No LAN listener is added, no Funnel, no
+public Ollama exposure. Stopping the proxy or the tunnel is the kill switch.
+
+## Endpoints
+
+| Method | Path            | Purpose                              |
+| ------ | --------------- | ------------------------------------ |
+| GET    | `/api/tags`     | model discovery                      |
+| POST   | `/api/chat`     | chat inference (stream or buffered)  |
+| POST   | `/api/generate` | completion inference                 |
+
+Everything else is `404`; a wrong method on those paths is `405`. Model creation,
+deletion, pulls, pushes, shell and file access are impossible: the bridge can only
+reach these three paths, and the upstream origin is fixed in config.
+
+Only `litt-builder:8k` is allowed by default. Enabling another installed model is an
+explicit `BRIDGE_ALLOWED_MODELS` change (comma-separated, exact names, no wildcards).
+
+## Security boundaries
+
+- **Two auth layers, both mandatory.** Cloudflare Access service-token JWT (RS256,
+  verified locally against the Access cert set, including issuer/audience/expiry) and
+  a shared-secret header compared in constant time.
+- **Fail closed.** No secret, no `ACCESS_TEAM_DOMAIN`, or no `ACCESS_AUD` → the process
+  exits non-zero. There is no dev bypass flag.
+- **Loopback only.** Bind and upstream must be loopback addresses; `loadConfig` refuses
+  anything else, including `0.0.0.0` and Tailscale/LAN addresses.
+- **Bounded requests.** Body size cap, request/queue/inference timeouts, per-client rate
+  limit, one concurrent inference, bounded FIFO queue, duplicate-body rejection.
+- **Truthful failure.** Offline brain → `503 {"error":"brain_offline"}`; timeout → `504`;
+  circuit open → `503 {"error":"brain_unavailable"}`. No paid fallback is ever invoked.
+- **No content in logs.** One JSON line per request: method, path, model, status,
+  duration, bytes. Never bodies, prompts, headers or credentials.
+
+## Configuration
+
+| Variable                       | Default                              | Notes |
+| ------------------------------ | ------------------------------------ | ----- |
+| `BRIDGE_SECRET`                | —                                    | ≥32 chars. Prefer `BRIDGE_SECRET_FILE`. |
+| `BRIDGE_SECRET_FILE`           | —                                    | Path outside the repo, ACL-restricted. |
+| `ACCESS_TEAM_DOMAIN`           | —                                    | e.g. `master-lit.cloudflareaccess.com`. |
+| `ACCESS_AUD`                   | —                                    | Access application AUD tag. |
+| `ACCESS_CERTS_URL`             | `https://<team>/cdn-cgi/access/certs`| Override used by tests only. |
+| `UPSTREAM_URL`                 | `http://127.0.0.1:11434`             | Must be loopback. |
+| `BRIDGE_BIND_HOST` / `_PORT`   | `127.0.0.1` / `11435`                | Must be loopback. |
+| `BRIDGE_ALLOWED_MODELS`        | `litt-builder:8k`                    | Comma-separated exact names. |
+| `BRIDGE_MAX_BODY_BYTES`        | `262144`                             | Oversized → 413. |
+| `BRIDGE_MAX_QUEUE`             | `2`                                  | Full queue → 429. |
+| `BRIDGE_QUEUE_WAIT_MS`         | `60000`                              | Queue deadline → 503. |
+| `BRIDGE_INFERENCE_TIMEOUT_MS`  | `300000`                             | → 504. |
+| `BRIDGE_RATE_LIMIT_PER_MIN`    | `30`                                 | → 429 + `Retry-After`. |
+| `BRIDGE_CIRCUIT_FAILURES`      | `3`                                  | Consecutive upstream failures. |
+| `BRIDGE_CIRCUIT_COOLDOWN_MS`   | `30000`                              | Half-open after cooldown. |
+| `BRIDGE_DUPLICATE_WINDOW_MS`   | `10000`                              | Identical body → 409. |
+
+## Run and verify
+
+```bash
+# unit + integration suite (54 checks, no network)
+node --test tools/brain-bridge/test/*.test.mjs
+
+# live end-to-end proof against the real Ollama daemon (real RS256 assertions)
+node tools/brain-bridge/test/live-proof.mjs
+```
+
+`live-proof.mjs` starts the real proxy on 11435 with a throwaway signing key whose
+public half is served from a local certs endpoint. It then exercises auth rejection,
+model discovery, real `litt-builder:8k` chat and generate, policy rejections,
+streaming, serialized concurrency and cancellation recovery.
+
+Manual start (uses real env config):
+
+```bash
+BRIDGE_SECRET_FILE=/c/ProgramData/LiTT/brain-bridge/bridge.secret \
+ACCESS_TEAM_DOMAIN=master-lit.cloudflareaccess.com \
+ACCESS_AUD=<aud-tag> \
+node tools/brain-bridge/server.mjs
+```
+
+## Install (owner, admin, after the Access app exists)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\brain-bridge\install-brain-bridge.ps1 `
+  -TeamDomain master-lit.cloudflareaccess.com -Aud <aud-tag>
+```
+
+Creates `C:\ProgramData\LiTT\brain-bridge` (SYSTEM + Administrators only), generates the
+shared secret there, and registers the `LiTT Brain Bridge` startup task.
+
+## Kill switch
+
+```powershell
+Stop-ScheduledTask -TaskName "LiTT Brain Bridge"       # proxy down
+cloudflared tunnel --config C:\ProgramData\LiTT\brain-bridge\cloudflared\config.yml ingress stop  # or stop the brain tunnel service
+```
+
+Either one alone makes the hostname unreachable (tunnel to a dead origin → 502; proxy
+down with tunnel up → 502). Ollama itself is untouched and keeps serving local CLI/Android use.
+
+## Credential rotation
+
+```powershell
+# 1. Generate a new shared secret (SYSTEM/Administrators only)
+$b = New-Object byte[] 48; [System.Security.Cryptography.RandomNumberGenerator]::Fill($b)
+[System.IO.File]::WriteAllText("C:\ProgramData\LiTT\brain-bridge\bridge.secret", [Convert]::ToHexString($b))
+# 2. Restart the task, then update the n8n Custom Auth credential's X-LiTT-Bridge-Secret.
+Restart-ScheduledTask -TaskName "LiTT Brain Bridge"
+```
+
+Cloudflare service token rotation is done in the Cloudflare dashboard (Access → Service
+Auth). Update both n8n header values, then delete the old token. Never place either value
+in a workflow JSON, a commit, a report or a chat message.
+
+## Rollback
+
+1. Stop the `LiTT Brain Bridge` task (bridge off).
+2. Stop/remove the `litt-brain` tunnel and delete the `brain.litlabs.net` DNS record.
+3. Revoke the Access service token and delete the Access application for that hostname.
+4. Delete `C:\ProgramData\LiTT\brain-bridge`.
+5. `git revert` the `tools/brain-bridge` + `n8n/workflows/09-brain-connection-proof.json` commit.
+
+Ollama configuration was never changed, so local CLI/Android continue to work throughout.
+
+## Troubleshooting
+
+| Symptom | Check |
+| ------- | ----- |
+| 302 to `*.cloudflareaccess.com` | Request is missing the service-token headers, or the Access policy is not service-token-only. |
+| 401 from the proxy | Either the shared secret or the Access JWT failed. The log line's `reason` distinguishes them (`secret_invalid`, `access_bad_signature`, ...). |
+| 403 `model_not_allowed` | Model not in `BRIDGE_ALLOWED_MODELS` (exact match, tag included). |
+| 409 `duplicate_request` | Identical body inside `BRIDGE_DUPLICATE_WINDOW_MS`; change the prompt or wait. |
+| 429 `busy` | Queue full — one inference at a time by design. |
+| 503 `brain_offline` | Ollama is not running on 127.0.0.1:11434. Start it; do not add a paid fallback. |
+| 503 `circuit_open` | Wait `BRIDGE_CIRCUIT_COOLDOWN_MS`, then retry. |
+| 504 `inference_timeout` | Prompt too large for the 8k model, or PC under load. |
+| Tunnel 502 | Tunnel up, proxy down — check the scheduled task. |
+
+## What is deliberately not here
+
+- No model management, shell, filesystem or system-control endpoints.
+- No anonymous Access bypass and no Tailscale Funnel.
+- No paid provider fallback.
+- No changes to Ollama's binding or to the existing `litlabs-tunnel` ingress.
