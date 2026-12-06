@@ -99,9 +99,11 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
   const rendered = useMemo(() => {
     if (isError) return null;
     let inCode = false;
+    let lang: string | undefined;
     return lines.map((line, i) => {
-      const res = markdownLine(line, inCode);
+      const res = markdownLine(line, inCode, lang);
       inCode = res.inCode;
+      lang = res.lang;
       return (
         <Text key={i} color={bodyColor}>
           {i === 0 ? null : "  "}
@@ -143,6 +145,12 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
 }
 
 function StyledSegment({ seg }: { seg: MarkdownSegment }): React.ReactElement {
+  if (seg.codeToken === "keyword") {
+    return <Text bold color={COLORS.brand}>{seg.text}</Text>;
+  }
+  if (seg.codeToken === "string") {
+    return <Text color={COLORS.lime}>{seg.text}</Text>;
+  }
   if (seg.bold) {
     return <Text bold>{seg.text}</Text>;
   }

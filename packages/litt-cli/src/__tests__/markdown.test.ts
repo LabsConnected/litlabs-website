@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { markdownLine, inlineSegments } from "../lib/markdown.js";
+import { markdownLine, inlineSegments, highlightCodeLine } from "../lib/markdown.js";
 
 describe("markdownLine", () => {
   it("renders **bold** as a bold segment (no literal asterisks)", () => {
@@ -69,6 +69,89 @@ describe("markdownLine", () => {
   it("lists are preserved as plain text", () => {
     const { segments } = markdownLine("- first item", false);
     expect(segments).toEqual([{ text: "- first item", }]);
+  });
+
+  it("a bare fence (no language) keeps the original flat-dim block — unchanged behavior", () => {
+    const open = markdownLine("```", false);
+    expect(open.lang).toBeUndefined();
+    const inside = markdownLine("const x = 1;", true, open.lang);
+    expect(inside.segments).toEqual([{ text: "const x = 1;", dim: true }]);
+  });
+
+  it("a fence with a known language carries it, and the closing fence clears it", () => {
+    const open = markdownLine("```ts", false);
+    expect(open.lang).toBe("ts");
+    const inside = markdownLine("return x;", open.inCode, open.lang);
+    expect(inside.lang).toBe("ts");
+    const close = markdownLine("```", inside.inCode, inside.lang);
+    expect(close.inCode).toBe(false);
+    expect(close.lang).toBeUndefined();
+  });
+
+  it("tokenizes a ts code line end to end through markdownLine", () => {
+    const open = markdownLine("```ts", false);
+    const { segments } = markdownLine('const greeting = "hi";', open.inCode, open.lang);
+    expect(segments).toEqual([
+      { text: "const", codeToken: "keyword" },
+      { text: " " },
+      { text: "greeting" },
+      { text: " = " },
+      { text: '"hi"', codeToken: "string" },
+      { text: ";" },
+    ]);
+  });
+});
+
+describe("highlightCodeLine", () => {
+  it("an unsupported language falls back to a single flat dim segment", () => {
+    expect(highlightCodeLine("whatever", "cobol")).toEqual([{ text: "whatever", dim: true }]);
+  });
+
+  it("highlights ts keywords and a string, leaving identifiers plain", () => {
+    const segments = highlightCodeLine('const name = "LiTT";', "ts");
+    expect(segments).toEqual([
+      { text: "const", codeToken: "keyword" },
+      { text: " " },
+      { text: "name" },
+      { text: " = " },
+      { text: '"LiTT"', codeToken: "string" },
+      { text: ";" },
+    ]);
+  });
+
+  it("a // comment consumes the rest of the line, even past a quote", () => {
+    const segments = highlightCodeLine('return 1; // skip "this"', "ts");
+    expect(segments).toEqual([
+      { text: "return", codeToken: "keyword" },
+      { text: " 1; " },
+      { text: '// skip "this"', dim: true },
+    ]);
+  });
+
+  it("python uses # comments and its own keyword set", () => {
+    const segments = highlightCodeLine("def run():  # entry point", "py");
+    expect(segments).toEqual([
+      { text: "def", codeToken: "keyword" },
+      { text: " " },
+      { text: "run" },
+      { text: "():  " },
+      { text: "# entry point", dim: true },
+    ]);
+  });
+
+  it("js/jsx/tsx alias to the same ts keyword set", () => {
+    expect(highlightCodeLine("return true;", "js")).toEqual(highlightCodeLine("return true;", "ts"));
+  });
+
+  it("a string with an escaped quote stays one token", () => {
+    const segments = highlightCodeLine('const s = "a\\"b";', "ts");
+    expect(segments).toContainEqual({ text: '"a\\"b"', codeToken: "string" });
+  });
+
+  it("json has no keywords beyond true/false/null and no comments", () => {
+    const segments = highlightCodeLine('{"ready": true} // not a comment in JSON', "json");
+    expect(segments.some((s) => s.codeToken === "keyword" && s.text === "true")).toBe(true);
+    expect(segments.some((s) => s.dim)).toBe(false);
   });
 });
 
