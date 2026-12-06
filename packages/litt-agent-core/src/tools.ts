@@ -196,7 +196,10 @@ const CHECK_DEF: ToolDefinition = {
   name: "check",
   description: "Run typecheck (tsc --noEmit or package.json typecheck script)",
   inputSchema: { type: "object", properties: {} },
-  readOnly: true,
+  // `readOnly` means "cannot execute an external program", not "does not
+  // write files". check/test/build/run all spawn a process, so none may be
+  // treated as read-only for parallel dispatch.
+  readOnly: false,
 };
 
 const TEST_DEF: ToolDefinition = {
@@ -204,7 +207,7 @@ const TEST_DEF: ToolDefinition = {
   name: "test",
   description: "Run tests via the project's test script",
   inputSchema: { type: "object", properties: {} },
-  readOnly: true,
+  readOnly: false,
 };
 
 const BUILD_DEF: ToolDefinition = {
@@ -212,7 +215,7 @@ const BUILD_DEF: ToolDefinition = {
   name: "build",
   description: "Run build via the project's build script",
   inputSchema: { type: "object", properties: {} },
-  readOnly: true,
+  readOnly: false,
 };
 
 const RUN_DEF: ToolDefinition = {
@@ -233,7 +236,10 @@ const RUN_DEF: ToolDefinition = {
     },
     required: ["command"],
   },
-  readOnly: true,
+  // Arbitrary execution: it can do anything the executable can, so it is
+  // never "read-only" and never eligible for parallel dispatch. Marking it
+  // read-only previously let several mutating commands run concurrently.
+  readOnly: false,
 };
 
 const WRITE_FILE_DEF: ToolDefinition = {
