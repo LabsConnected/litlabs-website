@@ -67,6 +67,9 @@ export interface ApprovalPrompt {
    *  against what's on disk now. Absent for non-write actions, or when
    *  there was nothing safe/readable to preview. */
   preview?: ApprovalPreview;
+  /** The runtime proved this command cannot modify state — the badge must
+   *  read READ, not WRITE. The human is still asked. */
+  readOnly?: boolean;
 }
 
 /**

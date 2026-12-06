@@ -177,7 +177,7 @@ export function ApprovalUX({ prompt, onDecision, onCancelMission, expanded = fal
     }
   }, [onDecision, onCancelMission, onToggleDetails]));
 
-  const badge = riskBadge(prompt.risk);
+  const badge = riskBadge(prompt.risk, null, prompt.readOnly);
   const badgeCol = badgeColor(badge);
   const queued = prompt.depth > 1 ? prompt.depth - 1 : 0;
 

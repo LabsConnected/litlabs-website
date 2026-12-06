@@ -1455,6 +1455,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           since: pending.createdAt,
           depth: pending.depth,
           preview: pending.preview,
+          readOnly: pending.readOnly,
         });
         store.actions.setHoloState("APPROVAL");
         store.actions.setOverlay("none");
