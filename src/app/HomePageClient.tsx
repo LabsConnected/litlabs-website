@@ -750,13 +750,13 @@ function LandingPage() {
   return (
     <main id="main-content" className="litt-home-mockup min-h-dvh overflow-x-clip text-white">
       <HeroSection />
-      <PlatformPreviewSection />
-      <BusinessServicesSection />
-      <CapabilitiesSection />
+      {/* diagnostic probe: PlatformPreviewSection removed */}
+      {/* diagnostic probe: BusinessServicesSection removed */}
+      {/* diagnostic probe: CapabilitiesSection removed */}
       {/* diagnostic probe: ShowcaseSection removed */}
-      <CliSection />
-      <PricingSection />
-      <FaqAndCtaSection />
+      {/* diagnostic probe: CliSection removed */}
+      {/* diagnostic probe: PricingSection removed */}
+      {/* diagnostic probe: FaqAndCtaSection removed */}
     </main>
   );
 }
