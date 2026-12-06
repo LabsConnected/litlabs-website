@@ -63,9 +63,13 @@ export default function ProjectFilePicker({
   const authedFetch = useAuthedFetch();
   // useAuthedFetch mints a new function per render; route it through a
   // ref so loadDirectory's identity (and the open effect below) stays
-  // stable instead of refetching on every render.
+  // stable instead of refetching on every render. The ref is synced in
+  // an effect (declared before the open effect, so it runs first) —
+  // never during render.
   const authedFetchRef = useRef(authedFetch);
-  authedFetchRef.current = authedFetch;
+  useEffect(() => {
+    authedFetchRef.current = authedFetch;
+  }, [authedFetch]);
   const [directory, setDirectory] = useState<string>(PROJECT_FILES_ROOT);
   const [entries, setEntries] = useState<ProjectFileEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
