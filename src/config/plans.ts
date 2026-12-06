@@ -49,6 +49,7 @@ export const PLANS: Record<PlanId, PlanDefinition> = {
       "Code generation",
       "Image generation",
       "Public previews",
+      "Project downloads",
       "Marketplace tools",
       "Community support",
     ],

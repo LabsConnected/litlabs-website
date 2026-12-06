@@ -100,6 +100,12 @@ describe("consumers derive from PLAN_ENTITLEMENTS (no divergent hardcodes)", () 
     );
   });
 
+  it("Starter features list Project downloads (FR-080: export has no plan gate)", () => {
+    // The export route checks auth + project access only — Starter CAN
+    // export today, so the pricing feature list must say so.
+    expect(PLANS.starter.features).toContain("Project downloads");
+  });
+
   it("entitlements.ts monthlyCredits matches the canonical allowances", () => {
     expect(getEntitlementsForPlan("starter").monthlyCredits).toBe(1500);
     expect(getEntitlementsForPlan("creator_lite").monthlyCredits).toBe(2500);

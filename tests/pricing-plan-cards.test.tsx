@@ -81,9 +81,12 @@ describe("PricingClient plan cards", () => {
     const creator = cardFor("Creator Beta");
     within(creator).getByText("$19.99");
     within(creator).getByText("Most popular");
+    // FR-082: CTAs use the full tier names.
+    within(creator).getByText("Choose Creator Beta");
 
     const pro = cardFor("Pro Builder");
     within(pro).getByText("$39.99");
+    within(pro).getByText("Choose Pro Builder");
 
     // Regression guard: the 1999-cent plan must not render the rounded "$20".
     expect(screen.queryByText("$20")).toBeNull();
