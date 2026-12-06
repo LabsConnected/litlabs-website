@@ -21,10 +21,21 @@ import type { AgentToolCallRecord } from "@litt/agent-core";
  * with extra arguments or qualifiers stays on the model path.
  */
 const PRONOUN_RUN_RE =
-  /^\s*(?:then\s+|and\s+)?(?:please\s+)?(?:can you\s+)?(?:run|execute|exec)\s+(?:it|this|that|the\s+(?:file|script|program|code|module))\s*[?.!]*\s*$/i;
+  /^\s*(?:then\s+|and\s+)?(?:please\s+)?(?:can you\s+)?(?:run|execute|exec)\s+(?:it|this|that|the\s+(?:file|script|program|code|module))(?:\s+(?:again|once\s+more|one\s+more\s+time))?\s*(?:with|using)\s+[a-z0-9_.-]+\s*[?.!]*\s*$|^\s*(?:then\s+|and\s+)?(?:please\s+)?(?:can you\s+)?(?:run|execute|exec)\s+(?:it|this|that|the\s+(?:file|script|program|code|module))(?:\s+(?:again|once\s+more|one\s+more\s+time))?\s*[?.!]*\s*$/i;
 
 export function isPronounRunClause(clause: string): boolean {
   return PRONOUN_RUN_RE.test(clause);
+}
+
+/**
+ * The interpreter a pronoun run clause explicitly names — "then run it
+ * with node" → "node". Null when no qualifier is present (the runtime is
+ * then chosen from the file extension). The name is passed through
+ * unchanged; whether it actually exists on PATH is checked before spawn.
+ */
+export function requestedRuntimeForClause(clause: string): string | null {
+  const m = clause.match(/\b(?:with|using)\s+([a-z0-9_.-]+)\s*[?.!]*\s*$/i);
+  return m?.[1] ? m[1].toLowerCase() : null;
 }
 
 /**

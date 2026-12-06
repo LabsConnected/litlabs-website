@@ -17,8 +17,9 @@
  *     same request just wrote — never to a guessed file.
  */
 
+import * as path from "node:path";
 import { decomposeSequentialRequest } from "@litt/agent-core";
-import { isPronounRunClause, runtimeCandidatesForPath } from "./run-file.js";
+import { isPronounRunClause, requestedRuntimeForClause, runtimeCandidatesForPath } from "./run-file.js";
 
 export type DirectOp =
   | { kind: "tool"; toolId: string; args: Record<string, unknown>; label: string }
@@ -90,7 +91,54 @@ const SHELL_META_RE = /&&|\|\||[;|><`$(){}]|\$\(|`/;
 const PROSE_ARG_RE =
   /^(?:and|then|so|please|to|for|from|with|that|which|tell|report|show|give|me|it|its|the|a|an|of|on|at|by|is|are|was|were|will|should|must|could|would|let|now|just|also|again|back|confirm|verify|explain|describe|summari[sz]e|outputs?|results?)$/i;
 
+/**
+ * "create x.js that prints exactly: QUALIFY_OK" — a literal printable
+ * payload is fully specified. Measured live: this exact request reached
+ * the model path, which wrote the file but then typechecked the project
+ * instead of running the script, looped, and failed the task. Generating
+ * the one print statement the request names keeps it deterministic.
+ *
+ * Deliberately narrow: the payload must be a short literal, not an
+ * expression ("adds 2 + 3 and prints the result" stays on the model
+ * path — it names work to perform, not text to print).
+ */
+const PRINT_PAYLOAD_RE = new RegExp(
+  String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:create|write|make|save|generate)\s+` +
+    String.raw`(?:a\s+|an\s+|the\s+|new\s+)?(?:file\s+|script\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s+` +
+    String.raw`(?:that|which)\s+prints?\s+(?:(?:exactly|only)\s*:?\s*|:\s*)["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s*[.!?]*\s*$`,
+  "i",
+);
+
+function printStatementFor(filePath: string, payload: string): string | null {
+  const literal = payload.trim();
+  if (!literal || literal.length > 80) return null;
+  // An expression, a quantified result ("the result"), or a sentence is
+  // not a literal payload — those requests ask for computation.
+  if (/[+*/=<>]|\b(?:result|sum|answer|output|contents?)\b/i.test(literal)) return null;
+  if (literal.split(/\s+/).length > 8) return null;
+  const quoted = JSON.stringify(literal);
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".js" || ext === ".mjs" || ext === ".cjs") return `console.log(${quoted});`;
+  if (ext === ".py") return `print(${quoted})`;
+  if (ext === ".sh" || ext === ".bash") return `echo ${JSON.stringify(literal)}`;
+  return null;
+}
+
 function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
+  const printable = clause.match(PRINT_PAYLOAD_RE);
+  if (printable) {
+    const path = printable[1].trim();
+    const content = printStatementFor(path, printable[2]);
+    if (content !== null) {
+      ctx.lastWritePath = path;
+      return {
+        kind: "tool",
+        toolId: "project.write_file",
+        args: { path, content },
+        label: `Writing file ${path}`,
+      };
+    }
+  }
   const m = clause.match(
     new RegExp(
       String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:create|write|make|add|save|generate|put)\s+` +
@@ -256,7 +304,12 @@ function planRunCommand(clause: string): DirectOp | null {
  */
 function planRunAnaphora(clause: string, ctx: PlanContext): DirectOp | null {
   if (!isPronounRunClause(clause) || !ctx.lastWritePath) return null;
-  const runtimes = runtimeCandidatesForPath(ctx.lastWritePath);
+  // "run it with node" names the interpreter the user wants; otherwise
+  // it is chosen from the file extension.
+  const requested = requestedRuntimeForClause(clause);
+  const runtimes = requested
+    ? [[requested]]
+    : runtimeCandidatesForPath(ctx.lastWritePath);
   if (!runtimes) return null;
   return {
     kind: "run_file",

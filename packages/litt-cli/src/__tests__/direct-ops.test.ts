@@ -163,4 +163,15 @@ describe("pronoun follow-ups", () => {
     expect(planDirectOps("run it")).toBeNull();
     expect(planDirectOps("create a.txt then run it then run it")).toBeNull();
   });
+  it("plans a literal print payload as a real script, then runs it", () => {
+    // Measured live: this request reached the model, which wrote the file
+    // then typechecked instead of running it, looped and failed.
+    expect(planDirectOps("Create scratch/probe.js that prints exactly: QUALIFY_OK. Then run it with node.")).toEqual([
+      { kind: "tool", toolId: "project.write_file", args: { path: "scratch/probe.js", content: 'console.log("QUALIFY_OK");' }, label: "Writing file scratch/probe.js" },
+      { kind: "run_file", path: "scratch/probe.js", runtimes: [["node"]], label: "Running scratch/probe.js" },
+    ]);
+  });
+  it("does not treat a computed print request as a literal payload", () => {
+    expect(planDirectOps("create sum.py that prints exactly: 2 + 3, then run it")).toBeNull();
+  });
 });
