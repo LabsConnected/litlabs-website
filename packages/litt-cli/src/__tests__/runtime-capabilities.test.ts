@@ -5,6 +5,7 @@ import * as path from "node:path";
 import {
   checkWorkspaceAccess,
   collectRuntimeCapabilities,
+  describeBridgeCapability,
   describeN8nCapability,
 } from "../lib/runtime-capabilities.js";
 
@@ -34,6 +35,18 @@ describe("workspace access truth", () => {
     });
     expect(access.readable).toBe(false);
     expect(access.writable).toBe(false);
+  });
+});
+
+describe("bridge capability is platform-aware", () => {
+  it("is manageable on the Windows host and explicitly remote elsewhere", () => {
+    expect(describeBridgeCapability("win32")).toMatchObject({ manageableHere: true });
+    const android = describeBridgeCapability("linux");
+    expect(android.manageableHere).toBe(false);
+    expect(android.note).toContain("Windows host");
+    expect(android.note).toContain("linux");
+    // Must not claim the bridge is unavailable — it is out of this device's scope.
+    expect(android.note).not.toMatch(/unavailable/i);
   });
 });
 
@@ -85,9 +98,11 @@ describe("collectRuntimeCapabilities", () => {
       authCheck: async () => {
         throw new Error("keychain unavailable");
       },
+      platform: "linux",
     });
     expect(caps.auth.signedIn).toBeNull();
     expect(caps.mcp.configured).toBe(false);
+    expect(caps.bridge.manageableHere).toBe(false);
   });
 
   it("reports no MCP servers when nothing is configured", async () => {

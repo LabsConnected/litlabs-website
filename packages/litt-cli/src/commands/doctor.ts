@@ -377,6 +377,12 @@ export async function doctorCommand(args: string[]): Promise<number> {
   }
   for (const error of capabilities.mcp.errors) warn(`MCP config: ${error}`);
 
+  if (capabilities.bridge.manageableHere) {
+    console.log(`${label("Bridge:")} ${value("managed on this host", c.green)} ${c.dim}(litt services litt-bridge)${c.reset}`);
+  } else {
+    console.log(`${label("Bridge:")} ${value(capabilities.bridge.note, c.dim)}`);
+  }
+
   if (capabilities.n8n.configured) {
     ok("n8n Brain Bridge: configured (web app owns the router; not probed here)");
   } else {
@@ -479,7 +485,13 @@ function doctorPathsCommand(cwdFlag?: string): number {
   console.log(`${label("Package dir:")} ${value(report.packageDir ?? "(unknown)")}`);
   console.log(`${label("Launcher target:")} ${value(report.launcherTarget ?? "(not found)")}`);
   console.log(`${label("Authoritative entry:")} ${value(report.launcher?.authoritativeEntry ?? "(unknown)")}`);
-  console.log(`${label("Launcher state:")} ${value(report.launcher?.status ?? "unresolved", report.launcher?.status === "conflict" ? c.red : c.dim)}`);
+  const launcherStatus = report.launcher?.status ?? "unresolved";
+  console.log(
+    `${label("Launcher state:")} ${value(launcherStatus, launcherStatus === "conflict" ? c.red : c.dim)}${launcherStatus === "dev" ? ` ${c.dim}(dev build running directly; installed launcher is expected to differ)${c.reset}` : ""}`,
+  );
+  for (const note of report.launcher?.notes ?? []) {
+    console.log(`${c.dim}  expected in dev: ${note}${c.reset}`);
+  }
   for (const candidate of report.launcher?.candidates ?? []) {
     console.log(`${c.dim}  ${candidate.path} -> ${candidate.target ?? "unresolved"}${c.reset}`);
   }

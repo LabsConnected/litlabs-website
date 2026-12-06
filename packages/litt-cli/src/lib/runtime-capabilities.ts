@@ -46,6 +46,13 @@ export interface McpCapability {
   errors: string[];
 }
 
+export interface BridgeCapability {
+  platform: string;
+  /** True only on the platform that hosts the bridge agent. */
+  manageableHere: boolean;
+  note: string;
+}
+
 export interface RuntimeCapabilities {
   execution: "LOCAL" | "REMOTE";
   localOnly: boolean;
@@ -53,6 +60,7 @@ export interface RuntimeCapabilities {
   mcp: McpCapability;
   n8n: N8nCapability;
   auth: { signedIn: boolean | null };
+  bridge: BridgeCapability;
 }
 
 export interface CollectCapabilitiesOptions {
@@ -69,6 +77,7 @@ export interface CollectCapabilitiesOptions {
     errors?: string[];
   } | null;
   authCheck?: () => Promise<boolean>;
+  platform?: string;
 }
 
 /** Check workspace read/write access without creating or modifying anything. */
@@ -110,6 +119,25 @@ export function describeN8nCapability(env: NodeJS.ProcessEnv = process.env): N8n
     bridgeUrlConfigured,
     bridgeSecretConfigured,
     configured: bridgeUrlConfigured && bridgeSecretConfigured,
+  };
+}
+
+/**
+ * Bridge (Android/device connectivity) diagnostics.
+ *
+ * The bridge agent is a Windows-host service (scheduled task +
+ * agent-runner.ps1). On Android/Termux or macOS the honest statement is
+ * "runs on the Windows host" — not "unavailable", which implied a broken
+ * capability instead of a platform boundary.
+ */
+export function describeBridgeCapability(platform: string = process.platform): BridgeCapability {
+  const manageableHere = platform === "win32";
+  return {
+    platform,
+    manageableHere,
+    note: manageableHere
+      ? "managed on this host (litt services litt-bridge)"
+      : `bridge agent runs on the Windows host; not managed from ${platform}`,
   };
 }
 
@@ -155,5 +183,6 @@ export async function collectRuntimeCapabilities(
     mcp,
     n8n: describeN8nCapability(env),
     auth: { signedIn },
+    bridge: describeBridgeCapability(options.platform ?? process.platform),
   };
 }
