@@ -3258,7 +3258,22 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // stripping it is what takes a casual question from tens of
           // seconds to ~1-3s. Anything that could need repository
           // evidence keeps the full registry + gates untouched.
-          const conversationalChat = isConversationalPrompt(modelInput);
+          //
+          // We only reach this line when classifyIntent() already said
+          // "chat" (see the `intent === "chat" && !isMission` guard this
+          // block lives inside) — by that classifier's own contract, chat
+          // intent never needs tools (mission/read already branch away
+          // earlier for anything that might). isConversationalPrompt's
+          // narrower, word-list-based screen is kept as a belt-and-suspenders
+          // fallback, but must not be allowed to VETO the primary
+          // classifier: it falsely treats ordinary CS vocabulary
+          // ("function", "code", "class", ...) as repository evidence, which
+          // was leaving plain coding questions ("Write a TypeScript function
+          // that validates an email address...") on the full tool surface
+          // and default system prompt even after classifyIntent correctly
+          // called them chat — a P0 regression (model would call a tool it
+          // didn't need, or stall on the heavy default prompt).
+          const conversationalChat = intent === "chat" || isConversationalPrompt(modelInput);
           const result = await runAgentLoop(modelInput, {
             model, tools: conversationalChat ? EMPTY_CHAT_TOOL_REGISTRY : tools, shell: session.getShell(),
             gateway,

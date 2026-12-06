@@ -426,4 +426,43 @@ describe("interactive LOCAL cockpit — signed out, Ollama reachable", () => {
       c.cleanup();
     }
   }, 30000);
+
+  // P0 regression — interactive-acceptance report: submitting an ordinary
+  // coding QUESTION ("Write a TypeScript function that validates an email
+  // address. Include a code block and a short explanation. Do not execute
+  // commands or modify files.") through the REAL mounted cockpit must come
+  // back as a direct chat answer — no MISSION COMPLETE/FAILED banner, no
+  // empty-response/failure dialog — and must leave the composer usable
+  // for the next turn. This drives the actual compiled interactive
+  // runtime end to end (real Ink render, real controller.submit(), real
+  // classifyIntent + tool-registry + agent loop against the fake Ollama
+  // daemon) — not the classifier in isolation.
+  it("P0: 'write a TypeScript function...' answers directly, no mission lifecycle, composer stays usable", async () => {
+    const c = await mountCockpit();
+    try {
+      await c.waitFor((o) => o.includes(RENDERED_BADGE));
+
+      ollama.reply = "Here_is_the_validator_ANSWER_MARKER";
+      await c.send(
+        "Write a TypeScript function that validates an email address. Include a code block and a short explanation. Do not execute commands or modify files.",
+      );
+      await c.send(CR);
+
+      const answered = await c.waitFor((o) => o.includes("ANSWER_MARKER"), 15000);
+      expect(answered).toBe(true);
+
+      const out = c.output();
+      // The actual answer came back — no empty model response.
+      expect(out).toContain("ANSWER_MARKER");
+      // No mission lifecycle was entered for this plain coding question.
+      expect(out).not.toContain("MISSION COMPLETE");
+      expect(out).not.toContain("MISSION FAILED");
+
+      // The composer unlocks: a new turn can still be typed and submitted.
+      for (const ch of "ok thanks") await c.send(ch);
+      expect(await c.waitFor((o) => o.includes("ok thanks"), 3000)).toBe(true);
+    } finally {
+      c.cleanup();
+    }
+  }, 30000);
 });

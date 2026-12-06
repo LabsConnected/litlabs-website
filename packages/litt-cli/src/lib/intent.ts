@@ -50,9 +50,43 @@ const MISSION_TRIGGERS = [
   "implement", "create", "add", "remove", "delete", "edit", "change",
   "refactor", "debug", "inspect", "analyze", "verify", "check", "install",
   "update", "upgrade", "migrate", "optimize", "find", "search", "replace",
-  "write", "generate", "scaffold", "init", "setup", "configure",
+  "scaffold", "init", "setup", "configure",
   "scan", "audit", "diagnose",
 ];
+
+/**
+ * "write"/"generate" are the two MISSION_TRIGGERS-shaped verbs that are at
+ * least as common as the leading verb of a self-contained coding QUESTION
+ * ("write a function that validates an email address", "generate a UUID
+ * example in Python") as they are a real request to produce/modify project
+ * files ("write a new README for this project", "generate the migration in
+ * db/migrations"). conversational.ts's DIRECT_IMPERATIVE_RE already treats
+ * bare "write" as a content-production act, like "compose"/"describe" — but
+ * classifyIntent (the gate controller.ts actually dispatches on) had no such
+ * carve-out, so "write ..."/"generate ..." unconditionally won as a mission
+ * trigger and sent ordinary coding questions through the full mission
+ * lifecycle (tools, progress, verification) with nothing to verify.
+ *
+ * Unlike the rest of MISSION_TRIGGERS, a bare match on these two is NOT
+ * sufficient — they only count as a mission signal alongside real project
+ * evidence (PROJECT_REFERENCE_RE) or another, unambiguous trigger elsewhere
+ * in the same message. "implement"/"create"/"build" are deliberately NOT
+ * included here: existing behavior ("implement a new feature", "create a
+ * new component", "build the project") already treats those as mission with
+ * no project-reference required, and that is intentional, tested behavior —
+ * this fixes the two verbs proven ambiguous, not a redesign of the set.
+ */
+const AMBIGUOUS_CREATION_VERBS = ["write", "generate"];
+
+/**
+ * Real evidence that a request targets the user's actual project/workspace
+ * rather than describing a brand-new, self-contained deliverable: an
+ * explicit this/my/our/the + project-noun reference, or a path-like token
+ * (has a `.`/`/`/`\` segment separator — "src/auth.ts", "db/migrations",
+ * "README.md"). Used only to disambiguate AMBIGUOUS_CREATION_VERBS.
+ */
+const PROJECT_REFERENCE_RE =
+  /\b(?:this|my|our|the)\s+(?:project|repo|repository|codebase|code base|workspace|package|app|application|monorepo|readme)\b|\b[\w-]+(?:[./\\][\w-]+)+/i;
 
 /**
  * Multi-token mission idioms a single trigger WORD can't safely express.
@@ -89,12 +123,15 @@ function hasWord(text: string, phrase: string): boolean {
 
 /**
  * True if `text` carries a mission SIGNAL: a trigger word matched as a
- * whole word (not a substring — "changed" does not match "change"), or
- * one of the multi-token MISSION_PHRASES idioms.
+ * whole word (not a substring — "changed" does not match "change"), one of
+ * the multi-token MISSION_PHRASES idioms, or an AMBIGUOUS_CREATION_VERBS
+ * match paired with real project evidence (see PROJECT_REFERENCE_RE).
  */
 function hasMissionSignal(text: string): boolean {
-  return MISSION_TRIGGERS.some((t) => hasWord(text, t))
-    || MISSION_PHRASES.some((r) => r.test(text));
+  if (MISSION_TRIGGERS.some((t) => hasWord(text, t)) || MISSION_PHRASES.some((r) => r.test(text))) {
+    return true;
+  }
+  return AMBIGUOUS_CREATION_VERBS.some((t) => hasWord(text, t)) && PROJECT_REFERENCE_RE.test(text);
 }
 
 /**
@@ -112,31 +149,6 @@ const SPEECH_ACT_PREFIXES = [
   "echo",
   "answer", "answer with",
 ];
-
-/**
- * Standalone code-generation requests — "write a function that
- * validates an email", "write a regex for phone numbers". These ask
- * the model to PRODUCE CODE AS THE REPLY, not to mutate the project:
- * "write" is a MISSION_TRIGGERS word (needed for real requests like
- * "write unit tests for auth.ts" or "write these changes to the
- * project"), but a bare "write a <code noun> that/for/to ..." with no
- * file path and no project self-reference needs no tools at all.
- * Without this carve-out it was observed live: a standalone
- * email-validation question entered the full mission lifecycle and
- * triggered unnecessary repository inspection.
- */
-const CODE_SNIPPET_RE = /^write\s+(?:me\s+|us\s+)?(?:an?\s+)?(?:[a-z]+\s+)?(?:function|script|program|method|regex|regular expression|snippet|class|component|query|one[- ]liner|(?:some|a bit of)\s+code)\b/;
-
-/** True when a "write a <code noun> ..." request names no real project
- *  target: no file path (an extension), no this/my/our-project
- *  self-reference, and no explicit save/add-to-project phrasing. */
-function isStandaloneCodeSnippet(core: string): boolean {
-  if (!CODE_SNIPPET_RE.test(core)) return false;
-  if (/\b(?:this|my|our)\s+(?:project|repo|repository|codebase|code base|workspace|app|application)\b/.test(core)) return false;
-  if (/\.[a-z0-9]{1,10}\b/i.test(core)) return false; // names an actual file
-  if (/\b(?:save|add)\s+(?:it|this|that)?\s*(?:to|in)\b/.test(core)) return false;
-  return true;
-}
 
 /**
  * Informational starters. The user wants an explanation, not execution.
@@ -317,15 +329,6 @@ export function classifyIntent(input: string): Intent {
     !lower.includes("find") && !lower.includes("search") &&
     !lower.includes("locate")
   ) {
-    return "chat";
-  }
-
-  // Standalone code-generation — "write a function that validates an
-  // email address" asks for code AS THE REPLY, not a project mutation.
-  // Checked AFTER the read-intent/question carve-outs above so a real
-  // project-mutating "write" request (names a file, or says "to my
-  // project") still falls through to the mission check below.
-  if (isStandaloneCodeSnippet(core)) {
     return "chat";
   }
 

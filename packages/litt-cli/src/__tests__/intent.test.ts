@@ -419,4 +419,65 @@ describe("classifyIntent", () => {
       expect(classifyIntent("fix the framework")).toBe("mission");
     });
   });
+
+  // P0 regression: an interactive-acceptance report found that a plain
+  // coding QUESTION ("Write a TypeScript function that validates an email
+  // address. Include a code block and a short explanation. Do not execute
+  // commands or modify files.") incorrectly entered the full mission
+  // lifecycle, executed a tool, and failed — because "write" was an
+  // unconditional MISSION_TRIGGERS word with no carve-out for its equally
+  // common content-production sense (the same sense conversational.ts's
+  // DIRECT_IMPERATIVE_RE already gives it, alongside "compose"/"describe").
+  // "generate" has the identical overload. Fixed by requiring real project
+  // evidence (PROJECT_REFERENCE_RE) before these two specific verbs count
+  // as a mission signal — see AMBIGUOUS_CREATION_VERBS in intent.ts.
+  describe("ambiguous creation verbs ('write'/'generate') — P0 regression", () => {
+    it("the exact reported prompt is chat, not mission", () => {
+      expect(
+        classifyIntent(
+          "Write a TypeScript function that validates an email address. Include a code block and a short explanation. Do not execute commands or modify files.",
+        ),
+      ).toBe("chat");
+    });
+
+    it("'write a function that adds two numbers' is chat (no prohibition clause needed)", () => {
+      expect(classifyIntent("Write a function that adds two numbers.")).toBe("chat");
+    });
+
+    it("'write a poem about autumn' is chat", () => {
+      expect(classifyIntent("Write a poem about autumn.")).toBe("chat");
+    });
+
+    it("'generate a TypeScript function that validates an email address' is chat", () => {
+      expect(classifyIntent("Generate a TypeScript function that validates an email address.")).toBe("chat");
+    });
+
+    it("'generate a UUID example in Python' is chat", () => {
+      expect(classifyIntent("Generate a UUID example in Python.")).toBe("chat");
+    });
+
+    it("'write a new README for this project' is still mission (real project reference)", () => {
+      expect(classifyIntent("Write a new README for this project")).toBe("mission");
+    });
+
+    it("'write the fix in src/auth.ts' is still mission (real file path)", () => {
+      expect(classifyIntent("write the fix in src/auth.ts")).toBe("mission");
+    });
+
+    it("'write a test and run tests' is still mission (an unambiguous trigger — 'run' — co-occurs)", () => {
+      expect(classifyIntent("write a test and run tests")).toBe("mission");
+    });
+
+    it("unrelated creation verbs are unaffected: 'create a new component' stays mission", () => {
+      expect(classifyIntent("create a new component")).toBe("mission");
+    });
+
+    it("unrelated creation verbs are unaffected: 'implement a new feature' stays mission", () => {
+      expect(classifyIntent("implement a new feature")).toBe("mission");
+    });
+
+    it("unrelated creation verbs are unaffected: 'build the project' stays mission", () => {
+      expect(classifyIntent("build the project")).toBe("mission");
+    });
+  });
 });
