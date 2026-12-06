@@ -971,7 +971,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       conversationId: conversation.id,
       projectId: runProjectId,
       userId,
-      pattern: editIntentHit.pattern,
+      intent: editIntentHit.pattern,
     });
   }
   const executionRequired = !visionConversation &&
@@ -2340,7 +2340,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               conversationId: conversation.id,
               projectId: runProjectId,
               userId,
-              pattern: refusalReroute,
+              intent: refusalReroute,
             });
             // The V1 refusal text already streamed; tell the client
             // the turn is being retried as an executable task before
