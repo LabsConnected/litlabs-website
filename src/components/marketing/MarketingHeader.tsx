@@ -15,11 +15,15 @@ type MarketingNavItem = {
   trackEvent?: FunnelEvent;
 };
 
-// Larry's site audit (2026-09-23 round 2): cut the nav to four items —
-// Studio · Capabilities · Pricing · Docs. Developers bounce from clutter.
+// Hybrid homepage nav (Larry's order, 2026-12-05): Studio · AI Chat ·
+// CLI · Business Services · Pricing · Docs — the platform's doors plus
+// the services door, replacing the audit-era four-item nav. Labels and
+// order are pinned by MarketingHeader.test.tsx.
 const NAV_ITEMS: MarketingNavItem[] = [
   { label: "Studio", href: "/studio" },
-  { label: "Capabilities", href: "/capabilities" },
+  { label: "AI Chat", href: "/chat" },
+  { label: "CLI", href: "/cli" },
+  { label: "Business Services", href: "/#business-services" },
   { label: "Pricing", href: "/pricing", trackEvent: "pricing_link_click" },
   { label: "Docs", href: "/docs" },
 ];

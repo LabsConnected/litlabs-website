@@ -9,13 +9,22 @@ describe("public landing demo truth", () => {
   const simulatedDemo = readFileSync(join(__dirname, "InteractiveProductDemo.tsx"), "utf-8");
   const realProject = readFileSync(join(__dirname, "RealProjectWalkthrough.tsx"), "utf-8");
 
-  it("labels the homepage example panel as a recorded preview, never as live", () => {
-    // Homepage mockup port (Larry's order, 2026-11-18): the old hero +
-    // walkthrough composition was replaced by the mockup's sections. The
-    // truth contract carries over — the simulated workspace panel in the
-    // hero is labeled an example / recorded preview, never a live feed.
-    expect(homePage).toContain("Example workspace panel");
-    expect(homePage).toContain("Recorded preview");
+  it("shows the real live build as homepage proof, with no simulated panel", () => {
+    // Homepage mockup port (Larry's order, 2026-11-18) put a simulated
+    // workspace panel in the hero, labeled an example / recorded preview,
+    // never a live feed. The seven-section restructure (owner order,
+    // 2026-12-05) removed that simulated panel entirely: the only build
+    // proof on the homepage is now the real, live Grand Haven Roofing
+    // site, linked at its real address and labeled an example build.
+    expect(homePage).toContain(
+      "Example build: a roofing site LiTT designed, wrote and published from one brief. Open it, it’s live.",
+    );
+    expect(homePage).toContain(
+      "https://www.litlabs.net/sites/e15fb697-03a1-43c5-a4d4-71f163ef2d79/",
+    );
+    expect(homePage).not.toContain("Example workspace panel");
+    expect(homePage).not.toContain("Recorded preview");
+    expect(homePage).not.toContain("After Midnight");
     expect(homePage).not.toContain("● LIVE");
     expect(homePage).not.toContain("Missions active");
     expect(homePage).not.toContain("Current mission");
@@ -41,9 +50,13 @@ describe("public landing demo truth", () => {
     expect(source).not.toContain("is online");
     // The real project check gate has 7 checks (PROJECT_CHECK_IDS in
     // src/lib/projects/project-checks.ts). The homepage example panel
-    // previously showed "14 / 14" — a gate that does not exist.
+    // previously showed "14 / 14" — a gate that does not exist — and the
+    // panel's "7 / 7" display went away with the panel itself in the
+    // 2026-12-05 restructure: the homepage now shows no check-count
+    // display of any kind, invented or real.
     expect(homePage).not.toContain("14 / 14");
     expect(homePage).not.toContain("14/14");
-    expect(homePage).toContain("7 / 7");
+    expect(homePage).not.toContain("7 / 7");
+    expect(homePage).not.toContain("7/7");
   });
 });

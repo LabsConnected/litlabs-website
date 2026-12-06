@@ -22,6 +22,7 @@ const BARE_PUBLIC_PATHS = [
   "/sign-up",
   "/oauth-consent",
   "/about",
+  "/agreement",
   "/privacy",
   "/terms",
   "/cookies",
