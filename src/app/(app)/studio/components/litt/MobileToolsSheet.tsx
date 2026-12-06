@@ -16,6 +16,7 @@
 import type { ComponentType, CSSProperties } from "react";
 import { Activity, Bot, Download, Film, FolderOpen, Gauge, Hammer, Image as ImageIcon, Layout, MessageSquare, Mic, Music, Play, Plug, Settings as SettingsIcon, Terminal, Plus, X } from "lucide-react";
 import type { StudioTask } from "@/lib/studio/task-types";
+import { AutoPopupsSwitch } from "../PopupAreaControls";
 
 const ACCENT = "var(--color-accent)";
 const CARD_BORDER = "rgba(255,255,255,0.07)";
@@ -359,6 +360,30 @@ export default function MobileToolsSheet(props: MobileToolsSheetProps) {
           )}
         </>
       )}
+      {/* The pop-up area's own "Auto pop-ups" switch (Larry, 2026-11-25):
+          on mobile there is no right-side area chrome, so the switch's
+          reachable homes are this sheet and the work peek itself. Same
+          component, same store as the desktop area chrome. */}
+      <>
+        <SectionHeader>Pop-ups</SectionHeader>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "10px 12px",
+            borderRadius: 12,
+            border: `1px solid ${CARD_BORDER}`,
+            backgroundColor: TOOLS_BG,
+          }}
+          data-testid="mobile-auto-popups-row"
+        >
+          <span style={{ fontSize: 12, fontWeight: 700, color: "var(--text-main)", flex: 1 }}>
+            Peeks while LiTT works
+          </span>
+          <AutoPopupsSwitch labelId="mobile-tools-auto-label" />
+        </div>
+      </>
       {props.tasks && props.tasks.length > 0 && (
         <>
           <SectionHeader>Tasks</SectionHeader>
