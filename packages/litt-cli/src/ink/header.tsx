@@ -29,7 +29,7 @@ import { Box, Text, useStdout } from "ink";
 import { COLORS } from "./colors.js";
 import type { ExecutionTarget } from "../lib/execution-target.js";
 import { SectionDivider, classifyWidth, formatGitDirty, truncateMid } from "./ui-primitives.js";
-import { FusionLockup, type FusionActivity } from "./fusion-brand.js";
+import { FUSION_ART, FUSION_COMPACT, FusionLockup, type FusionActivity } from "./fusion-brand.js";
 import { CONTENT_MEASURE, shortModelName } from "./text-wrap.js";
 import type { ModelDefaultSource } from "../lib/model-default.js";
 
@@ -73,6 +73,17 @@ export function formatHeaderLaneText(
   const rawModel = activeModel ?? brain;
   const model = narrow ? null : shortModelName(rawModel);
   return model ? `${model} · ${laneCore}` : laneCore;
+}
+
+/**
+ * Rows the Header occupies at a terminal width: the Fusion lockup plus
+ * the project/branch context row and divider. The shell's fixed-height
+ * content budget must use this exact count — under-counting pushes the
+ * top of the lockup and the lane indicators off screen.
+ */
+export function headerRowsForColumns(columns: number): number {
+  const lockupRows = classifyWidth(columns) === "narrow" ? FUSION_COMPACT.length : FUSION_ART.length;
+  return lockupRows + 2;
 }
 
 export interface HeaderProps {
@@ -155,7 +166,7 @@ export function Header({
             variant={w === "narrow" ? "compact" : "full"}
             activity={activity}
           />
-          <Text color={laneColor}>{laneText}</Text>
+          <Text color={laneColor} wrap="truncate-middle">{laneText}</Text>
         </Box>
         {w !== "narrow" && projectLine.length > 0 && (
           <Text dimColor>{truncateMid(projectLine, contentWidth - (dirtyLabel ? dirtyLabel.length + 3 : 0))}{dirtyLabel ? ` · ${dirtyLabel}` : ""}</Text>

@@ -278,7 +278,7 @@ export function FusionLockup({
   const artWidth = rows[0]?.length ?? 0;
 
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" flexShrink={0}>
       {rows.map((row, i) => {
         const isTagline = useVariant === "full" ? i === FUSION_ART.length - 1 : i === 1;
         const segments = fusionSegments(row, {

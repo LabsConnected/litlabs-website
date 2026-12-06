@@ -41,14 +41,12 @@ import { SectionDivider } from "../ui-primitives.js";
 import { COLORS } from "../colors.js";
 import { surfaceBackground } from "../terminal-capability.js";
 import { useTerminalSize } from "../use-terminal-size.js";
+import { headerRowsForColumns } from "../header.js";
 
 /** Rows consumed by fixed chrome below the content region:
  *  margin(1) + divider(1) + composer(1) + mode/hint(1), plus one slack
  *  row for the conditional COMMAND/CONTEXT hint under the composer. */
 const CHROME_ROWS = 5;
-/** Rows consumed by the identity bar above the content region:
- *  tree mark + wordmark/tagline (2) + project/branch (1) + divider (1). */
-const HEADER_ROWS = 4;
 /** Activity groups the WorkstreamDock shows — the estimator and the
  *  renderer MUST use the same cap or the height budget drifts. */
 const DOCK_MAX_ACTIVITY_ROWS = 7;
@@ -237,7 +235,8 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   const narrow = columns < 60;
   const gutter = narrow ? 2 : 4;
   const contentWidth = Math.max(20, Math.min(CONTENT_MEASURE, columns - gutter));
-  const contentRows = Math.max(6, rows - HEADER_ROWS - CHROME_ROWS);
+  const headerRows = headerRowsForColumns(columns);
+  const contentRows = Math.max(6, rows - headerRows - CHROME_ROWS);
 
   // ── Workstream region budget: dock rows + live activity feed must fit
   //    the fixed content region or Ink collides lines. The feed takes
