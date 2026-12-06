@@ -25,7 +25,7 @@ import React from "react";
 import { Box, Text, useStdout } from "ink";
 import { COLORS } from "./colors.js";
 import type { ExecutionTarget } from "../lib/execution-target.js";
-import { SectionDivider, classifyWidth, truncateMid } from "./ui-primitives.js";
+import { SectionDivider, classifyWidth, formatGitDirty, truncateMid } from "./ui-primitives.js";
 import { TreeLockup } from "./litt-tree.js";
 import { CONTENT_MEASURE, shortModelName } from "./text-wrap.js";
 import type { ModelDefaultSource } from "../lib/model-default.js";
@@ -131,7 +131,7 @@ export function Header({
   const laneColor = laneReady ? COLORS.secondary : laneError ? COLORS.error : COLORS.warning;
   const laneText = formatHeaderLaneText(brain, activeModel, providerLane, laneReady, laneError, executionTarget, w === "narrow");
 
-  const dirty = gitModified + gitUntracked;
+  const dirtyLabel = formatGitDirty(gitModified, gitUntracked);
   const projectLine = branch && branch !== "unknown"
     ? `${project} / ${branch}`
     : project;
@@ -151,7 +151,7 @@ export function Header({
           <Text color={laneColor}>{laneText}</Text>
         </Box>
         {w !== "narrow" && projectLine.length > 0 && (
-          <Text dimColor>{truncateMid(projectLine, contentWidth - (dirty > 0 ? 18 : 0))}{dirty > 0 ? ` · ${dirty} changed file${dirty === 1 ? "" : "s"}` : ""}</Text>
+          <Text dimColor>{truncateMid(projectLine, contentWidth - (dirtyLabel ? dirtyLabel.length + 3 : 0))}{dirtyLabel ? ` · ${dirtyLabel}` : ""}</Text>
         )}
         {w === "narrow" && project.length > 0 && (
           <Text dimColor>{truncateMid(project, contentWidth)}</Text>

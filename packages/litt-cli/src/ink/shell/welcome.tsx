@@ -21,7 +21,7 @@
 import React from "react";
 import { Box, Text, useStdout } from "ink";
 import { COLORS } from "../colors.js";
-import { classifyWidth, truncateMid } from "../ui-primitives.js";
+import { classifyWidth, formatGitDirty, truncateMid } from "../ui-primitives.js";
 import { TREE_COMPACT, TREE_HERO, TreeArt, TreeLockup } from "../litt-tree.js";
 import { prefersCompactArt, surfaceBackground, supportsUnicodeArt } from "../terminal-capability.js";
 import { useTerminalSize } from "../use-terminal-size.js";
@@ -53,9 +53,9 @@ export function Welcome(props: WelcomeProps = {}): React.ReactElement {
   const ascii = !supportsUnicodeArt();
   const project = props.project ?? "workspace";
   const branch = props.branch ?? "unknown";
-  const changed = (props.gitModified ?? 0) + (props.gitUntracked ?? 0);
+  const dirtyLabel = formatGitDirty(props.gitModified ?? 0, props.gitUntracked ?? 0);
   const workspaceLine = `${project} / ${branch}`;
-  const metaLine = `${changed} changed · ${props.executionTarget ?? "local"}`;
+  const metaLine = `${dirtyLabel || "Git clean"} · ${props.executionTarget ?? "local"}`;
 
   // EXACT height budget. The shell reserves `rows - 4 (header) - 5 (chrome)`
   // for this face; a panel one row taller than that does not "just fit" —
@@ -63,7 +63,7 @@ export function Welcome(props: WelcomeProps = {}): React.ReactElement {
   // canopy disappeared in the first capture. These numbers are the real
   // rendered heights: art rows + border(2) + padding(2).
   const contentRows = rows - 9;
-  const heroHeight = TREE_HERO.length + 4;            // 17
+  const heroHeight = TREE_HERO.length + 4;            // 18
   const compactHeight = TREE_COMPACT.length + 1 + 2 + 1 + 4; // 15 without nav
   const useHero = w === "wide" && !prefersCompactArt(columns) && contentRows >= heroHeight;
   const useCompact = !useHero && w !== "narrow" && contentRows >= compactHeight;

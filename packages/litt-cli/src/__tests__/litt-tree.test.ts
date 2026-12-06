@@ -32,7 +32,7 @@ describe("tree art geometry", () => {
 
   it.each(variants)("%s uses only known cell characters", (_name, rows) => {
     for (const row of rows) {
-      expect(row).toMatch(/^[#o T.]+$/);
+      expect(row).toMatch(/^[#o T.+]+$/);
     }
   });
 

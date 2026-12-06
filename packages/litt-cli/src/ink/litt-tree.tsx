@@ -36,32 +36,35 @@ import { COLORS } from "./colors.js";
 import { supportsUnicodeArt } from "./terminal-capability.js";
 
 // ─── Art ───────────────────────────────────────────────────────────
-// Hand-authored, every row exactly 27 columns. Symmetric canopy with
-// circuit dots, a two-branch crown, a tapered trunk and three roots.
+// Hand-authored, every row exactly 27 columns. A cyberpunk conifer:
+// three stepped triangular foliage tiers separated by narrow circuit
+// branches, lime nodes as power cells, '+' as bright edge accents, and
+// a short straight trunk — no pedestal flare, no bulb silhouette.
 
 export const TREE_HERO: readonly string[] = [
-  "...........###...........",
-  ".........#######.........",
-  ".......###########.......",
-  ".....#####o#####o###.....",
-  "...###################...",
-  ".######o#########o######.",
-  "..#####################..",
-  "....#################....",
-  "......#############......",
-  "........#########........",
-  "..........TTTTT..........",
-  "..........TTTTT..........",
-  ".......TTT.TTT.TTT.......",
+  "............#o#............",
+  "..........#+###+#..........",
+  "........##o####o###........",
+  "...........##o##...........",
+  ".........##o###o##.........",
+  ".......###o#####o###.......",
+  ".....####o#######o####.....",
+  "...........##o##...........",
+  "......##o#########o##......",
+  "....#####o#######o#####....",
+  "..#######o#######o#######..",
+  "............TTT............",
+  "...........TTTTT...........",
+  "..........TTTTTTT..........",
 ];
 
 /** 15 columns × 7 rows — standard terminals (80–119 cols). */
 export const TREE_COMPACT: readonly string[] = [
+  ".......#.......",
+  ".....##o##.....",
+  "...##o###o##...",
   "......###......",
-  "....#######....",
-  "..###o###o###..",
-  "....#######....",
-  "......TTT......",
+  "..##o#####o##..",
   "......TTT......",
   ".....TTTTT.....",
 ];
@@ -70,13 +73,13 @@ export const TREE_COMPACT: readonly string[] = [
  *  reads as a Tree at two rows instead of as a filled block. */
 export const TREE_MARK: readonly string[] = [
   "##o##",
-  " #T# ",
+  " TTT ",
 ];
 
 /** 7 columns × 2 rows — phones and other < 60 column terminals. */
 export const TREE_NANO: readonly string[] = [
   "###o###",
-  "..TTT..",
+  "  TTT  ",
 ];
 
 export type TreeVariant = "hero" | "compact" | "mark" | "nano";

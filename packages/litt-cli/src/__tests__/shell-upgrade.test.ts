@@ -13,7 +13,7 @@
 import { describe, it, expect } from "vitest";
 import React from "react";
 import { shortModelName } from "../ink/text-wrap.js";
-import { RepoStateBadge } from "../ink/ui-primitives.js";
+import { formatGitDirty, RepoStateBadge } from "../ink/ui-primitives.js";
 import { runtimeLabel } from "../ink/runtime-state.js";
 import { WorkstreamStore } from "../ink/workstream-store.js";
 import { estimateWorkstreamDockRows } from "../ink/workstream-dock.js";
@@ -82,14 +82,33 @@ describe("RepoStateBadge — Git state separation", () => {
     expect(childText).toContain("Git clean");
   });
 
-  it("renders explicit 'N changed files' wording for dirty repo", () => {
+  it("renders explicit 'N modified · M untracked' wording for dirty repo", () => {
     const badge = RepoStateBadge({ modified: 5, untracked: 3 });
     expect(badge).toBeDefined();
     expect(badge.type).toBeDefined();
-    // Explicit wording — "8 changed files", never the ambiguous "Git +8".
+    // Explicit wording — modified and untracked stay distinct, never the
+    // ambiguous "Git +8" or a lumped "8 changed files".
     const innerChildren = badge.props?.children?.props?.children;
     expect(innerChildren).toBeDefined();
-    expect([innerChildren].flat().join("")).toContain("8 changed files");
+    expect([innerChildren].flat().join("")).toContain("5 modified · 3 untracked");
+  });
+});
+
+describe("formatGitDirty — modified vs untracked", () => {
+  it("distinguishes untracked-only trees (the '17 changed files' bug)", () => {
+    expect(formatGitDirty(0, 17)).toBe("17 untracked");
+  });
+
+  it("distinguishes modified-only trees", () => {
+    expect(formatGitDirty(8, 0)).toBe("8 modified");
+  });
+
+  it("shows both counts when the tree has each", () => {
+    expect(formatGitDirty(5, 3)).toBe("5 modified · 3 untracked");
+  });
+
+  it("returns empty for a clean tree", () => {
+    expect(formatGitDirty(0, 0)).toBe("");
   });
 });
 
