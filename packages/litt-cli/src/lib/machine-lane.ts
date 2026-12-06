@@ -461,28 +461,134 @@ const FASTBOOT_DESTRUCTIVE_SUBS = new Set([
   "flash", "erase", "format", "wipe", "reboot-bootloader",
 ]);
 
+// ─── Strict read-only enforcement ──────────────────────────────────
+
 /**
- * Should this command be refused by the machine lane up front?
+ * Executables that only READ local state. Commands not on this list are
+ * refused when the request itself declared read-only intent — the lane
+ * then guarantees "nothing was changed" instead of trusting the gateway's
+ * ACT-mode approval policy for a request that explicitly asked for none.
+ */
+const READ_ONLY_BINARIES = new Set([
+  "where", "where.exe", "which", "type", "cat", "ls", "dir", "head", "tail",
+  "wc", "grep", "rg", "find", "findstr", "pwd", "whoami", "hostname",
+  "uname", "df", "du", "ps", "tasklist", "systeminfo", "lsof", "netstat",
+  "ipconfig", "ifconfig", "echo", "printenv", "env", "test", "stat",
+  "npm", "pnpm", "yarn", "node", "python", "python3", "pip", "git", "adb",
+  "fastboot", "docker",
+]);
+
+/** `git <sub>` subcommands that never modify the repository. */
+const GIT_READ_SUBCOMMANDS = new Set([
+  "status", "log", "diff", "show", "rev-parse", "branch", "remote", "tag",
+  "describe", "ls-files", "ls-tree", "cat-file", "blame", "shortlog",
+  "grep", "config", "--version", "-v", "--exec-path", "--show-toplevel",
+  "--git-dir", "--is-inside-work-tree",
+]);
+
+/** `adb <sub>` subcommands that never modify the device or host. */
+const ADB_READ_SUBCOMMANDS = new Set([
+  "devices", "get-state", "get-serialno", "get-devpath", "getprop", "version",
+  "wait-for-device", "help",
+]);
+
+/** `fastboot <sub>` subcommands that never modify the device. */
+const FASTBOOT_READ_SUBCOMMANDS = new Set(["devices", "getvar", "help"]);
+
+/** Package-manager subcommands that only list/verify installed state. */
+const PKG_MANAGER_READ_SUBCOMMANDS = new Set([
+  "--version", "-v", "ls", "list", "why", "outdated", "view", "info", "config", "root", "bin",
+]);
+
+const PKG_MANAGERS = new Set(["npm", "pnpm", "yarn"]);
+
+/**
+ * True when the command can only READ local state: no writes, no service
+ * changes, no installs, no process termination. Unknown executables are
+ * NOT read-only (fail closed) — a read-only request must never run an
+ * arbitrary program whose side effects the lane cannot bound.
+ *
+ * Subcommands are checked where the binary itself is multi-purpose:
+ *   - `git status` read / `git checkout` not
+ *   - `git branch` read / `git branch -D` not
+ *   - `adb devices` read / `adb install` not
+ *   - `npm ls` read / `npm install` not
+ */
+export function isReadOnlyCommand(command: MachineCommand): boolean {
+  const cmd = normalizeCommand(command.command);
+  const args = command.args.map((a) => a.toLowerCase());
+  const sub = args[0] ?? "";
+
+  if (cmd === "git") {
+    if (!sub) return false; // bare `git` prints usage; treat as non-read
+    if (!GIT_READ_SUBCOMMANDS.has(sub)) return false;
+    // `branch`/`remote`/`tag`/`config` can mutate with flags or a write arg.
+    if (sub === "branch") return !args.some((a) => /^-[dDcCmM]$|^--(?:delete|move|copy|set-upstream)/.test(a));
+    if (sub === "remote") return !args.some((a) => ["add", "remove", "rm", "set-url", "rename", "prune"].includes(a));
+    if (sub === "tag") return args.length === 1 || args.some((a) => a === "-l" || a === "--list");
+    if (sub === "config") return args.some((a) => ["--get", "--get-all", "--list", "-l", "--get-regexp"].includes(a));
+    return true;
+  }
+
+  if (cmd === "adb") return ADB_READ_SUBCOMMANDS.has(sub);
+  if (cmd === "fastboot") return FASTBOOT_READ_SUBCOMMANDS.has(sub);
+
+  if (PKG_MANAGERS.has(cmd)) {
+    // `node --version` / `python --version` are version probes.
+    return PKG_MANAGER_READ_SUBCOMMANDS.has(sub);
+  }
+  if (cmd === "node" || cmd === "python" || cmd === "python3" || cmd === "pip") {
+    return sub === "--version" || sub === "-v" || sub === "-V";
+  }
+  if (cmd === "docker") return sub === "ps" || sub === "images" || sub === "info" || sub === "version";
+
+  return READ_ONLY_BINARIES.has(cmd);
+}
+
+/**
+ * Why this command must be refused up front, or null when allowed.
  *
  * The machine lane is a read-only local inspection path. Destructive
  * commands (rm, format, fastboot flash, etc.) are refused here — they
  * require the full mission + approval flow, not a deterministic lane.
- * The gateway still enforces mode/approval for anything that passes.
+ * When the request ALSO declared read-only intent, the much stricter
+ * allowlist applies: anything that could modify state is refused, not
+ * merely the known-destructive set.
  *
- * fastboot is handled by subcommand: `fastboot devices` / `fastboot
- * getvar` are read-only discovery and allowed; `fastboot flash` /
- * `fastboot erase` / `fastboot wipe` are device-destructive and refused.
+ * The gateway still enforces mode/approval for anything that passes.
  */
-export function shouldRefuseUpFront(command: MachineCommand): boolean {
+export function refusalReason(
+  command: MachineCommand,
+  opts?: { readOnly?: boolean },
+): string | null {
   const cmd = normalizeCommand(command.command);
-  if (DESTRUCTIVE_NORMALIZED.has(cmd)) return true;
+  if (DESTRUCTIVE_NORMALIZED.has(cmd)) {
+    return `destructive command (${cmd}) not allowed in the local machine lane`;
+  }
   if (cmd === "fastboot" && command.args.length > 0) {
     const sub = command.args[0].toLowerCase();
     if (FASTBOOT_DESTRUCTIVE_SUBS.has(sub)) {
-      return true;
+      return `device-destructive fastboot ${sub} not allowed in the local machine lane`;
     }
   }
-  return false;
+  if (opts?.readOnly && !isReadOnlyCommand(command)) {
+    return `read-only request refused "${command.raw}" — it can modify system state (not a read-only command)`;
+  }
+  return null;
+}
+
+/**
+ * Should this command be refused by the machine lane up front?
+ *
+ * Pass `readOnly: true` when the user's request declared read-only intent
+ * ("read only", "do not modify anything") — the strict allowlist is then
+ * enforced in addition to the always-refused destructive set.
+ */
+export function shouldRefuseUpFront(
+  command: MachineCommand,
+  opts?: { readOnly?: boolean },
+): boolean {
+  return refusalReason(command, opts) !== null;
 }
 
 // ─── Result formatting ─────────────────────────────────────────────

@@ -74,7 +74,7 @@ import { isConversationalPrompt, chatSystemPrompt } from "../lib/conversational.
 import {
   matchMachineLane,
   classifyMachineCommand,
-  shouldRefuseUpFront,
+  refusalReason,
   formatMachineResult,
   type MachineCommandResult,
 } from "../lib/machine-lane.js";
@@ -455,9 +455,12 @@ async function runMachineLane(
     perf: PerfTrace | null;
     userMessage: string;
     settle: (outcome: TurnOutcome, opts: SettleTurnOptions) => void;
+    /** The request declared read-only intent — enforce the strict allowlist. */
+    readOnly?: boolean;
   },
 ): Promise<void> {
   const { store, session, perf, userMessage, settle } = deps;
+  const readOnly = deps.readOnly === true;
 
   // Persist the user message to the transcript.
   store.actions.addChatMessage({
@@ -479,15 +482,18 @@ async function runMachineLane(
     const mode = session.getMode();
 
     for (const cmd of commands) {
-      // ─── Up-front refusal for destructive commands ───────────────
+      // ─── Up-front refusal ────────────────────────────────────────
       // The machine lane is a read-only local inspection path. Destructive
       // operations (rm, format, fastboot flash, etc.) require the full
-      // mission + approval flow, not a deterministic lane.
-      if (shouldRefuseUpFront(cmd)) {
+      // mission + approval flow, not a deterministic lane. When the request
+      // itself declared read-only intent, the strict allowlist applies: any
+      // command that could modify state is refused, never approval-gated.
+      const refusal = refusalReason(cmd, { readOnly });
+      if (refusal) {
         const risk = classifyMachineCommand(cmd);
         act(
           store,
-          `LOCAL · ${cmd.raw} — REFUSED (destructive: ${risk.capability}). Use the mission path for destructive operations.`,
+          `LOCAL · ${cmd.raw} — REFUSED (${refusal}). Use the mission path instead.`,
           "error",
           "failed",
           "MACHINE",
@@ -497,8 +503,11 @@ async function runMachineLane(
           result: {
             status: "failed",
             success: false,
-            message: `Refused: destructive command (${risk.capability}) not allowed in the local machine lane`,
-            data: { code: "DESTRUCTIVE_REFUSED", capability: risk.capability },
+            message: `Refused: ${refusal}`,
+            data: {
+              code: readOnly ? "READ_ONLY_REFUSED" : "DESTRUCTIVE_REFUSED",
+              capability: risk.capability,
+            },
           },
           ms: 0,
           locus: "local",
@@ -2198,6 +2207,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         perf: null,
         userMessage: input,
         settle,
+        readOnly: machineMatch.readOnly === true,
       });
       return;
     }
@@ -2524,6 +2534,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         perf: machinePerf,
         userMessage: input,
         settle,
+        readOnly: machineMatch.readOnly === true,
       });
       return;
     }
