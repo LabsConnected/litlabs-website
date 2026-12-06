@@ -1122,6 +1122,11 @@ export default function StudioTranscript({
                   <ExecutionBlock
                     verdict={workLog}
                     details={executionDetailsFor(message)}
+                    // FR-076: a failed run's work log is a finished
+                    // record — date it (the message's own timestamp)
+                    // so a reloaded transcript frames it as history,
+                    // not as a live failure about the present.
+                    settledAt={isFailed ? (message.createdAt ?? null) : null}
                   />
                 )}
                 {/* Pinned indicator badge */}

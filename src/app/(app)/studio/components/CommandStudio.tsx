@@ -22,7 +22,7 @@ import { resolveSelectedModelHealth } from "../lib/model-health";
 import { useCanonicalConversation } from "../hooks/useCanonicalConversation";
 import { downloadProjectExport } from "../lib/export-project";
 import { isOptimisticConversationId } from "../lib/optimistic-conversation";
-import { latestRunOutcome, latestRunActivity, projectLastRun } from "../lib/last-run-outcome";
+import { latestRunOutcome, latestRunActivity, latestRunSettledAt, projectLastRun, projectLastRunSettledAt } from "../lib/last-run-outcome";
 import { approvalAwaitingDecision } from "../lib/approval-awaiting";
 import { useConversationStore } from "../stores/useConversationStore";
 import {
@@ -3488,6 +3488,7 @@ function CommandStudioContent() {
   // tab all derive the settled outcome from the messages instead, and
   // can never disagree with the transcript.
   const selectedRunOutcome = latestRunOutcome(conversation.messages);
+  const selectedRunSettledAt = latestRunSettledAt(conversation.messages);
   const lastRunActivity = latestRunActivity(conversation.messages);
 
   // Project-level fallback (wave-3 Finding 3): when the OPEN conversation
@@ -3518,6 +3519,21 @@ function CommandStudioContent() {
     const truth = projectLastRun(ordered);
     return truth?.outcome === "failed" ? truth.failureNote : null;
   });
+  // FR-076: when the project's last run failed, WHEN it failed — the
+  // header pill and operator bar date the persisted failure so it reads
+  // as that run's record, not as the current state on open. Same
+  // recency-ordered scan as the outcome selectors above; a primitive,
+  // so this re-renders only when the timestamp actually changes.
+  const projectRunSettledAt = useConversationStore((s) => {
+    const selectedId = s.selectedConversationId;
+    const byId = s.messagesByConversationId ?? {};
+    const ordered: (readonly { role: string; status?: string | null; content?: string | null; createdAt?: number | string | null }[] | undefined)[] = [];
+    if (selectedId) ordered.push(byId[selectedId]);
+    for (const c of s.conversations) {
+      if (c.id !== selectedId) ordered.push(byId[c.id]);
+    }
+    return projectLastRunSettledAt(ordered);
+  });
   // Which conversations already have messages in the store — a joined
   // primitive, so the fallback loader below re-runs only when the set of
   // loaded conversations actually changes.
@@ -3526,6 +3542,17 @@ function CommandStudioContent() {
   );
   const lastRunFailed = (selectedRunOutcome ?? projectRunOutcome) === "failed";
   const lastRunFailureNote = projectRunFailureNote;
+  // The failed run's finish time, from whichever derivation produced
+  // the outcome: the open conversation's own settled run when it has
+  // one, otherwise the project fallback's. Null when the record
+  // carries no usable timestamp — surfaces then keep the undated label.
+  const lastRunFailedAt = !lastRunFailed
+    ? null
+    : selectedRunOutcome === "failed"
+      ? selectedRunSettledAt
+      : selectedRunOutcome === null
+        ? projectRunSettledAt
+        : null;
 
   // Load the project's other conversations (most recent first, bounded)
   // until a settled run surfaces for the fallback above. Without this,
@@ -3722,6 +3749,7 @@ function CommandStudioContent() {
       terminalStatus={terminalHealthOf(capabilities).label}
       modelLabel={modelLabel}
       lastRunFailed={lastRunFailed}
+      lastRunFailedAt={lastRunFailedAt}
     />
   );
 
@@ -4424,6 +4452,7 @@ function CommandStudioContent() {
           // stays mounted while the resumed run executes.
           approvalPending={approvalAwaitingDecision(visiblePendingApproval, approvalPhase)}
           lastRunFailed={lastRunFailed}
+          lastRunFailedAt={lastRunFailedAt}
           executionMode={executionMode}
           onExecutionModeChange={setExecutionMode}
           onOpenSelectorAction={openSelector}

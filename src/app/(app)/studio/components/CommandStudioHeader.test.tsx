@@ -99,6 +99,7 @@ vi.mock("@/components/ModelPicker", () => ({
 vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, json: async () => ({}) }));
 
 import CommandStudioHeader from "./CommandStudioHeader";
+import { formatRunTimestamp } from "../lib/last-run-outcome";
 
 describe("CommandStudioHeader — truthful status", () => {
   beforeEach(() => {
@@ -488,6 +489,45 @@ describe("CommandStudioHeader — failed run must not sit under a green Ready pi
     expect(screen.getByLabelText("Last run failed")).toBeTruthy();
     expect(screen.getByTestId("agent-status-pill").textContent).toContain("Failed");
     expect(screen.queryByLabelText("Runtime verified")).toBeNull();
+  });
+
+  it("FR-076: dates the failed-run pill so the persisted failure reads as history, not current status", () => {
+    const failedAt = new Date(2026, 11, 5, 14, 41).getTime();
+    render(
+      <CommandStudioHeader
+        onPreviewAction={vi.fn()}
+        runtime={readyRuntime}
+        runtimeLoading={false}
+        capabilities={mockCapabilities}
+        lastRunFailed={true}
+        lastRunFailedAt={failedAt}
+      />,
+    );
+    const pill = screen.getByTestId("agent-status-pill");
+    // The aria label stays the settled-run label…
+    expect(screen.getByLabelText("Last run failed")).toBeTruthy();
+    // …and the pill now carries WHEN that run failed — a dated record,
+    // not a bare red "Failed" about the present.
+    expect(pill.textContent).toContain("Failed");
+    expect(pill.textContent).toContain(formatRunTimestamp(failedAt));
+  });
+
+  it("FR-076: a live busy pill never carries the stale failure's date", () => {
+    const failedAt = new Date(2026, 11, 5, 14, 41).getTime();
+    render(
+      <CommandStudioHeader
+        onPreviewAction={vi.fn()}
+        runtime={readyRuntime}
+        runtimeLoading={false}
+        capabilities={mockCapabilities}
+        lastRunFailed={true}
+        lastRunFailedAt={failedAt}
+        busy={true}
+      />,
+    );
+    const pill = screen.getByTestId("agent-status-pill");
+    expect(pill.textContent).toContain("Working");
+    expect(pill.textContent).not.toContain(formatRunTimestamp(failedAt));
   });
 
   it("approval and busy still outrank the failed-run pill", () => {
