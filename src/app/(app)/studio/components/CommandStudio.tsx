@@ -3638,6 +3638,8 @@ function CommandStudioContent() {
       />
       <CommandComposer
         key={activeProjectId ?? "studio-unbound-composer"}
+        projectId={activeProjectId}
+        projectName={capabilities.projectName}
         value={composerValue}
         onChange={setComposerValue}
         onSend={handleComposerSend}
