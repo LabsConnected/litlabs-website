@@ -36,6 +36,31 @@ describe("planDirectOps", () => {
     expect(planDirectOps("print its contents")).toBeNull();
   });
 
+  it("plans a named-file read whose tail only asks about the contents", () => {
+    // Live Android qualification failure: "read fixture.txt and tell me what
+    // the seed line is" reached litt-coder:16k instead of opening the file,
+    // so the fixture's "seed line" never appeared in the answer. The read is
+    // deterministic; the trailing question is answered by the real content.
+    expect(planDirectOps("read fixture.txt and tell me what the seed line is"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "fixture.txt" } }]);
+    expect(planDirectOps("read the file fixture.txt and report the seed line"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "fixture.txt" } }]);
+    expect(planDirectOps("Read `fixture.txt` and tell me what it says."))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "fixture.txt" } }]);
+  });
+
+  it("plans direct content questions about one named file", () => {
+    expect(planDirectOps("what's in fixture.txt?"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "fixture.txt" } }]);
+    expect(planDirectOps("what does fixture.txt contain?"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "fixture.txt" } }]);
+  });
+
+  it("refuses a read whose tail introduces new work", () => {
+    expect(planDirectOps("read fixture.txt and then create out.txt")).toBeNull();
+    expect(planDirectOps("read fixture.txt and run rm -rf .")).toBeNull();
+  });
+
   it("plans read, list, git, and literal run ops", () => {
     expect(planDirectOps("read hello.txt")).toMatchObject([{ toolId: "project.read_file" }]);
     expect(planDirectOps("list files in src")).toMatchObject([{ toolId: "project.list_files", args: { path: "src" } }]);

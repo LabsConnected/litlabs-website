@@ -195,6 +195,53 @@ Required token grants: **Edit** (not Read) on `Zone:DNS`, `Access: Apps and Poli
 5. Import workflow 09 inactive; execute once **from Railway** (not `railway run`); record the
    execution ID and the heartbeat `requests` increment. Only then import workflow 10 inactive.
 
+## Round 3 — env/token audit (2026-12-07, read-only)
+
+Larry's earlier session reported all three permission checks passing; the provisioner still
+gets 403s. The contradiction was investigated at the process/environment layer before asking
+for another token.
+
+| Check | Result |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` in this shell | fingerprint `b3ef3ca6`, length 53 |
+| Token at **Process** scope | same fingerprint `b3ef3ca6` |
+| Token at **User** scope | same fingerprint `b3ef3ca6` |
+| Token at **Machine** scope | unset (a service/SYSTEM context would have **no** token, not a different one) |
+| `CLOUDFLARE_API_KEY` / `CLOUDFLARE_EMAIL` (legacy global-key auth) | unset in Process/User/Machine |
+| `CLOUDFLARE_ACCOUNT_ID` | unset at every scope; resolved explicitly from `--account` / state file (`b05fa9d2…`) |
+| Token identity via `/user/tokens/verify` | `200`, `id=5f88fb429e8409214a44ef7a1ab4f8ce`, `status=active` |
+| Accounts visible to the token | `200`, exactly one: `b05fa9d23a442d5ca2f6a5b1cd8380f7` (matches the zone owner) |
+
+Conclusion: the **same token** (`5f88fb42…`) is the only one present in every scope, and it is
+the token that fails. There is no inherited or alternate credential to switch to. Account
+resolution is correct (one account, owner of `litlabs.net`). A prior run therefore cannot have
+passed the same Edit-level checks with this token; either it checked Read-level access in the
+dashboard, or the token used then was session-local and never persisted.
+
+The exact API boundary for this token (all read-only GETs, no writes):
+
+| Operation | Result |
+|---|---|
+| `GET /user` | `200` |
+| `GET /user/tokens/verify` | `200` |
+| `GET /zones/{zone}` | `200` |
+| `GET /zones?name=litlabs.net` | `200` (zone `856b63ee…`, Free Website) |
+| `GET /zones/{zone}/dns_records` | **`403`, code `10000` — Authentication error** |
+| `POST /zones/{zone}/dns_records {}` | **`403`, code `10000`** |
+| `GET /accounts/{id}/access/apps` | `200` (read works) |
+| `POST /accounts/{id}/access/apps {}` | **`403`, code `1010`** |
+| `GET /accounts/{id}/access/service_tokens` | `200`, 0 tokens |
+| `GET /accounts/{id}/access/organizations` | **`403`, code `10000`** (optional) |
+| `GET /user/tokens/{id}` (own policy) | **`403`, code `9109`** — cannot self-inspect |
+
+The boundary is Edit-level, exactly as the write gate reported: DNS is denied even for reads,
+while Access apps/tokens are readable but not writable. No write was attempted outside the
+empty-body probes, which persist nothing; the account still lists 0 service tokens.
+
+The full Railway/n8n execution procedure is in `.devin/N8N-EXECUTION-RUNBOOK-2026-12-07.md`.
+That runbook intentionally does **not** use a heartbeat counter (workflow 09 has none); evidence
+is the n8n execution ID plus the execution JSON and the proxy log line.
+
 ## Rollback
 
 `setup.ps1 -Rollback` (task + ProgramData) and `provision.mjs --rollback --yes` (owned Cloudflare

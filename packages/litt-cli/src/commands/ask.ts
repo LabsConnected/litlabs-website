@@ -1125,6 +1125,19 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           continue;
         }
         const r = await execOne(op.toolId, op.args, op.label);
+        // The point of "read X and tell me …" is the file's real content.
+        // runDirectOps already carries it in result.content (the structured
+        // path and scripts consume it), but text mode only printed the tool
+        // result line — measured on Android, the answer said "N chars from
+        // fixture.txt" and never surfaced the requested seed line. Print
+        // the actual bytes here, bounded like command output.
+        if (!output.structured && op.toolId === "project.read_file" && r.success) {
+          const text = typeof r.data?.content === "string" ? r.data.content : "";
+          if (text.trim()) {
+            const cap = text.length > 4000 ? `${text.slice(0, 4000)}\n… (truncated)` : text;
+            console.log(cap);
+          }
+        }
         // A write that reports success must leave a real file behind —
         // verify before letting a later "run it" trust the path.
         const wroteMissing =
@@ -1465,12 +1478,21 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // fail for up to 15 minutes (observed: 92s stall, then
   // "ollama stream stalled" on a healthy daemon).
   const CANCEL_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  const onCancelSignal = () => {
+  let cancelSignalCount = 0;
+  const onCancelSignal = (sig: string) => {
+    cancelSignalCount += 1;
     interrupt();
-    // If an awaited step ignores the abort, do not become unkillable: the
-    // signal handler suppressed the default terminate, so exit shortly
-    // after the interrupt has had a chance to unwind.
-    setTimeout(() => process.exit(130), 5_000).unref();
+    // A second signal is an explicit "stop now". Re-aborting and waiting
+    // again is why a background run could ignore repeated interrupts for
+    // ten seconds on Android: every press only restarted the grace timer.
+    if (cancelSignalCount > 1) {
+      if (!output.structured) console.error(`\n${c.red}Force exit${c.reset} (${sig}).`);
+      process.exit(130);
+    }
+    // One signal: give cooperative cancellation a bounded window (fetch
+    // abort + child-process tree kill are immediate; this only covers a
+    // provider that ignores the abort). Never become unkillable.
+    setTimeout(() => process.exit(130), 3_000).unref();
   };
   for (const sig of CANCEL_SIGNALS) process.on(sig, onCancelSignal);
   try {

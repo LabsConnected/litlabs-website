@@ -115,6 +115,26 @@ function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
   };
 }
 
+/**
+ * A trailing clause after a filename that only asks about the contents
+ * ("and tell me what the seed line is", "then report the first line",
+ * "what does it say"). The read itself already produces the evidence, so
+ * these clauses need no extra planning — but they must NOT be allowed to
+ * smuggle in new work ("then create out.txt"). Anything with a mutating or
+ * execution verb stays off the direct path for the model/sequential lanes.
+ */
+const READ_TAIL_RE =
+  /^(?:\s*(?:,|;)?\s*(?:and|then)\s+)?(?:tell\s+me|report|show\s+me|show|print|confirm|verify|check|give\s+me|what)\b/i;
+const READ_TAIL_DENY_RE =
+  /\b(?:write|create|edit|replace|delete|remove|run|execute|build|install|commit|push|fix|save|append|overwrite)\b/i;
+
+function readTailIsAnswerOnly(tail: string): boolean {
+  const rest = tail.trim();
+  if (!rest) return true;
+  if (!READ_TAIL_RE.test(rest)) return false;
+  return !READ_TAIL_DENY_RE.test(rest);
+}
+
 function planReadFile(clause: string, ctx: PlanContext): DirectOp | null {
   // Anaphora first: "print it", "show its contents", "cat the file".
   if (
@@ -128,14 +148,45 @@ function planReadFile(clause: string, ctx: PlanContext): DirectOp | null {
       label: `Reading ${ctx.lastWritePath}`,
     };
   }
+  // "what's in fixture.txt?" / "what does fixture.txt contain?" — a
+  // question about one named file. These were classified READ by intent
+  // but still reached the model, which on a weak local model answered
+  // without opening the file (observed live on Android: the fixture's
+  // "seed line" never appeared and the request burned a litt-coder:16k
+  // turn). A named-file question is answerable from the file itself.
+  const contentQuestion = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:what(?:'s| is| are)\s+(?:in|inside)\s+(?:the\s+)?["'\`]?(` + FILE_PATH_RE + String.raw`)["'\`]?` +
+        String.raw`|what\s+does\s+(?:the\s+(?:file\s+)?)?["'\`]?(` + FILE_PATH_RE + String.raw`)["'\`]?\s+(?:say|contain|include|have|hold|read)\b)` +
+        String.raw`[^.!?]*[?.!]*\s*$`,
+      "i",
+    ),
+  );
+  if (contentQuestion) {
+    const path = (contentQuestion[1] ?? contentQuestion[2] ?? "").trim();
+    if (path) {
+      return {
+        kind: "tool",
+        toolId: "project.read_file",
+        args: { path },
+        label: `Reading ${path}`,
+      };
+    }
+  }
+
   const m = clause.match(
     new RegExp(
       String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:read|show|display|print|cat|output|dump|view|open|tell me|give me|what(?:'s| is| are) in|whats in)\s+` +
-        String.raw`(?:me\s+)?(?:the\s+)?(?:contents?\s+(?:of|in|for)\s+|file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*(?:back|again)?\s*(?:,?\s*(?:and|then)\s+(?:confirm|verify|check|tell me|report|show me|print)\s+(?:that\s+)?(?:its|the|your)?\s*(?:contents?|content|text|value|file|output)?)?\s*[?.!]*\s*$`,
+        String.raw`(?:me\s+)?(?:the\s+)?(?:contents?\s+(?:of|in|for)\s+|file\s+)?["'\`]?(` + FILE_PATH_RE + String.raw`)["'\`]?\s*(?:back|again)?\s*(.*?)\s*[?.!]*\s*$`,
       "i",
     ),
   );
   if (!m) return null;
+  // The tail may ask about what was read ("and tell me the seed line");
+  // it may not introduce another operation. Without this guard a tail like
+  // "then create out.txt" would be silently dropped and the plan would
+  // report completion having done only the read.
+  if (!readTailIsAnswerOnly(m[2] ?? "")) return null;
   return {
     kind: "tool",
     toolId: "project.read_file",
