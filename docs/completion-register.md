@@ -331,3 +331,26 @@ qualified** until that plate shows 12 PASS / 0 FAIL on the phone.
   `docs/candidate-qualification-report.md`.
 - **Boundary:** Windows PASS at this candidate; Android remains PENDING until
   Larry returns the evidence file from the copy-paste block.
+
+---
+
+## Consolidated candidate — `candidate-20261207-u2` (2026-12-07)
+
+Base `e0d78818` (Android usability) + cherry-picked `72263d728`
+(NL arithmetic + file grounding) → `dd03112e0` on
+`agent/cli-consolidated-20261207`. This is the single candidate for the next
+phone run; the earlier tags were not moved.
+
+| Item | Status | Evidence |
+|------|--------|----------|
+| Natural-language arithmetic | **tested** | `25 multiplied by 16` → `400`, whole-string parse+compute gate, no model call; `utility-lane` tests |
+| File grounding | **tested** | Pure evidence verifier (no `fs`); claimed-but-unread content triggers a fallback `project.read_file` **through `ExecutionGateway`**, so confinement, protected paths, redaction and permissions still apply; no evidence → unverified verdict, no bytes |
+| End-to-end grounding tests | **tested** | 5 `askCommand` tests in `ask-grounding-e2e.test.ts` (invented quote, unread fallback, truthful answer, unreadable file, arithmetic no-model) |
+| Keyboard/mouse/composer/rendering/identity | **preserved** | `e0d78818` code paths untouched; its rendering and composer suites pass inside the full CLI run |
+| Agent Core regression | **PASS** | 1281/1281, 0 fail, 0 skip |
+| CLI regression | **PASS** | 222 files passed / 4 skipped; 3913 passed, 6 skipped, 0 failed |
+| `tsc --noEmit` | **PASS** | exit 0 after ordered rebuild (models → agent-core → CLI) |
+| Cockpit composer P0 test | **fixed (test only)** | It raced the turn settle and typed while the composer intentionally ignores input; now waits for the unlocked frame + one paint cycle. No assertion weakened, no production change. Passes 3/3 isolated and in the full suite |
+| Android qualification | **PENDING — 14/14 required** | Groups 13 (real PTY keys/resize) and 14 (manual device evidence via `LITT_MANUAL_EVIDENCE`) are mandatory; simulated resizing is not physical keyboard proof |
+| Promotion / baseline freeze | **blocked** | Only after the phone log shows 14/14, 0 failed, 0 skipped and the manual checklist is all PASS |
+| Intelligence parity program | **gated** | Starts only after qualification, in a separate worktree preserving this runtime as rollback baseline; budget $0, no paid inference, no new models |

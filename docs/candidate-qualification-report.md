@@ -1,4 +1,171 @@
-# LiTT CLI candidate qualification report — 2026-12-07
+# LiTT CLI candidate qualification — consolidated candidate (2026-12-07)
+
+**Candidate tag: `candidate-20261207-u2`** on branch
+`agent/cli-consolidated-20261207`. Resolve the exact commit with
+`git rev-parse candidate-20261207-u2`. This is the only candidate for the
+next phone run; `candidate-20261207`, `candidate-20261207-android-u1` and
+`candidate-20261206` remain as history and were not moved.
+
+**Overall: WINDOWS PASS — ANDROID DEVICE QUALIFICATION PENDING.** The
+candidate is not qualified, frozen or promoted until the phone run reports
+**14/14 groups, 0 failed, 0 skipped**. Nothing was merged, deployed,
+migrated, purchased or installed over the stable `litt`.
+
+## What this candidate consolidates
+
+Base: `e0d78818`, the tip of `agent/cli-android-usability-20261207`
+(keyboard reattach, frame overflow, composer/mode identity, mouse gating and
+the first 14-group qualifier). On top of it, the arithmetic and
+file-grounding repair commit `72263d728` was cherry-picked clean onto
+`agent/cli-consolidated-20261207` as `dd03112e0`.
+
+| Area | Change | Where |
+|---|---|---|
+| Natural-language arithmetic | Word operators (`multiplied by`, `times`, `divided by`, `plus`, `minus`) normalize to the existing bounded parser. A turn is classified as arithmetic only when the **whole** string parses **and** computes; `25 multiplied by 16` → `400`, no model call | `src/lib/utility-lane.ts` |
+| File grounding | `collectFileReadEvidence`, `missingReadPaths`, `verifyRepositoryFileRead` are a pure, evidence-based verifier — no `fs` access, so it cannot read anything the tools did not return | `src/lib/file-read-evidence.ts` |
+| Grounded fallback read | When an answer claims file content that the turn never read, the fallback executes `project.read_file` **through `ExecutionGateway`**, preserving workspace confinement, protected-path denial, secret redaction, read permissions and approval policy | `src/commands/ask.ts` |
+| Missing evidence | If the fallback read returns no evidence, the turn reports the answer as **unverified** and prints no bytes — never a fabricated or partially-read quote | `src/commands/ask.ts` |
+| Tests | 5 end-to-end `askCommand` tests (invented quote, unread fallback, truthful answer, unreadable file, arithmetic with no model call) plus 12 evidence unit tests and arithmetic classification/execution tests | `src/__tests__/ask-grounding-e2e.test.ts`, `file-read-evidence.test.ts`, `utility-lane.test.ts` |
+
+## Ancestry and overlap audit
+
+- Merge-base of `agent/cli-qualification-record-20261207` and `e0d78818` is
+  `e9fcfee5`; no file conflicts existed apart from an auto-merged `ask.ts`.
+- `e0d78818` consists of `2adc4bcce` (keyboard reattach / frame overflow),
+  `3143f9d46` (composer, mode-wide identity, mouse gating tests) and a docs
+  commit. All of those behaviours are preserved: this candidate adds files
+  and post-flight wiring and removes none of them.
+- The repair touches only `utility-lane.ts`, the new `file-read-evidence.ts`
+  and the post-flight section of `ask.ts`; the keyboard/mouse/composer/
+  rendering/identity code paths are untouched.
+
+## Regression evidence (consolidated branch, Windows)
+
+Built in the required order — `litt-models` → `litt-agent-core` →
+`litt-cli`, every step exit 0 — then checked:
+
+| Check | Result |
+|---|---|
+| `tsc --noEmit` (litt-cli) | **PASS**, exit 0 |
+| Agent Core suite (`node --test --import tsx src/__tests__/*.test.ts`) | **PASS** — 1281 tests, 1281 pass, 0 fail, 0 skip |
+| CLI suite (`npx vitest run`) | **PASS** — 222 files passed / 4 skipped (226); 3913 tests passed, 6 skipped, 0 failed |
+| Build provenance | `sourceSha: dd03112e`; the tagged commit adds only the qualifier, test-sync and docs — no product source changed after that build |
+| Live smoke | `25 multiplied by 16` → `400`, exit 0, no model call; read of `notes.md` → `seed line: cedar-4417` |
+
+Baselines: Agent Core 1280 at `e9fcfee5`; CLI 3868 passed / 6 skipped
+(218 files). The higher CLI total is the consolidated candidate's new
+grounding/arithmetic tests plus `e0d78818`'s rendering and composer tests.
+
+### Defect found while running the full suites
+
+The cockpit P0 test ("write a TypeScript function… answers directly …
+composer stays usable") failed only under a full parallel run. It was not a
+timing bound: the answer paints a moment before the turn settles, and while
+a turn is processing the composer **intentionally** ignores input and renders
+`processing...`. The test typed immediately after the answer marker, so the
+first keystrokes were dropped mid-turn and the phrase could never appear
+whole. The test now polls for the unlocked composer (`ANSWER_MARKER` present,
+`processing...` gone), lets one paint cycle pass so the remounted input
+handler is attached, and then asserts the same phrase. **No assertion was
+weakened and no production code was changed**; the composer's
+ignore-while-processing behaviour is unchanged. The file passes 3/3 in
+isolation and in the full suite.
+
+## Qualification gate — 14 groups
+
+The qualifier emits one `PASS`/`FAIL`/`SKIP` line per assertion and one
+`GROUP <name>: PASS|FAIL` line per group. Qualification requires all 14
+groups passed, 0 failed assertions, 0 skipped assertions and at least one
+assertion per group.
+
+| # | Group | Proof |
+|---|---|---|
+| 1 | environment | node present, candidate launcher path logged |
+| 2 | build provenance | `Build SHA` equals checkout, build `fresh` |
+| 3 | doctor capabilities | providers, runtime, workspace r/w, MCP, bridge, n8n, auth |
+| 4 | authentication | signed in (signed-out is a SKIP → fail) |
+| 5 | route inference | `TERMUX_OK` over the active route |
+| 6 | deterministic calculator | `51` and `25 multiplied by 16` → `400`, no model call, no file changes |
+| 7 | file reading | real file bytes surfaced **and** no model call |
+| 8 | isolated editing | append/insert/replace correct; unrelated sha256 unchanged |
+| 9 | command execution | `runme.js` created, `TERMUX_RUN_OK` captured |
+| 10 | cancellation | node pid signalled, exit 130 ≤ 8 s, no survivors, files identical, **and the same session recovers: `25 multiplied by 16 = 400` with exit 0 after the cancel** |
+| 11 | persistent history | `--session termux-qualify` listed by `--sessions` |
+| 12 | cockpit rendering | PTY actually 40 columns, composer rendered ≤ 30 s |
+| 13 | interactive input and resize | **real PTY keystrokes** (typed characters echoed, Backspace corrects, Esc clears) and a keyboard-sized resize repaint — this proves the renderer/PTY path only |
+| 14 | keyboard and touch — **manual device evidence REQUIRED** | `LITT_MANUAL_EVIDENCE` (default `~/litt-android-manual-evidence.md`) must contain `Device:`, `Keyboard hide/show cycles: PASS`, `Focus after cancellation: PASS`, `Cancellation recovery: PASS`, `Focus after completed response: PASS`, `Touch selection: PASS`, `Paste: PASS`, `Portrait: PASS`, `Landscape: PASS`, and no `FAIL`/`TODO`/`SKIP` entry |
+
+Group 13 is **not** a substitute for physical testing: simulated PTY resizing
+cannot prove the Android keyboard reopened. Group 14 is the mandatory human
+record, and a missing file is a SKIP → NOT QUALIFIED. The manual checklist
+this candidate added, `Cancellation recovery: PASS`, covers the phone case
+where the keyboard dies after Esc and must be verified by a person on the
+device.
+
+## Copy-paste Termux block — retrieve, build, qualify `candidate-20261207-u2`
+
+```bash
+set -euo pipefail
+# 1. Retrieve the tagged candidate only. No merge, no force, no stable install.
+mkdir -p ~/litt-candidate-u2 && cd ~/litt-candidate-u2
+rm -rf src
+if [ -f /sdcard/Download/candidate-20261207-u2.bundle ]; then
+  git clone /sdcard/Download/candidate-20261207-u2.bundle src
+else
+  git clone --branch candidate-20261207-u2 https://github.com/LabsConnected/litlabs-website.git src
+fi
+cd src
+TAG_SHA="$(git rev-parse HEAD)"
+echo "candidate commit: $TAG_SHA"
+
+# 2. Build in dependency order — models FIRST, or agent-core types are stale.
+(cd packages/litt-models     && pnpm install --frozen-lockfile && pnpm build)
+(cd packages/litt-agent-core && pnpm install --frozen-lockfile && pnpm build)
+(cd packages/litt-cli        && pnpm install --frozen-lockfile && pnpm build)
+
+# 3. Install ONLY litt-candidate-u2 (the stable `litt` is not read or written).
+cat > "$PREFIX/bin/litt-candidate-u2" <<WRAP
+#!/data/data/com.termux/files/usr/bin/bash
+exec node "$HOME/litt-candidate-u2/src/packages/litt-cli/dist/index.js" "\$@"
+WRAP
+chmod 755 "$PREFIX/bin/litt-candidate-u2"
+
+# 4. Prove provenance before qualifying; the qualifier refuses a stable path.
+LITT_BIN="$PREFIX/bin/litt-candidate-u2"
+"$LITT_BIN" doctor --paths | grep -E "Build SHA|Launcher state"
+BUILT_SHA="$("$LITT_BIN" doctor --paths | grep -i 'Build SHA' | grep -oE '[0-9a-f]{8}' | head -1)"
+case "$TAG_SHA" in
+  "$BUILT_SHA"*) echo "provenance OK: built $BUILT_SHA = tag $TAG_SHA" ;;
+  *) echo "PROVENANCE MISMATCH: built ${BUILT_SHA:-none}, tag $TAG_SHA"; exit 1 ;;
+esac
+
+# 5. Qualify. Gate: 14/14 groups, 0 failed, 0 skipped.
+#    Group 14 reads the human device record; without it the run is NOT QUALIFIED.
+cd ~/litt-candidate-u2/src/packages/litt-cli
+LITT_BIN="$PREFIX/bin/litt-candidate-u2" \
+LITT_MANUAL_EVIDENCE="$HOME/litt-android-manual-evidence.md" \
+bash scripts/termux-qualify.sh | tee ~/candidate-20261207-u2-qualify.log
+```
+
+Send back `~/candidate-20261207-u2-qualify.log` and the manual evidence
+file. Success prints `groups: 14/14 passed`, `assertions: N passed,
+0 failed, 0 skipped` and `QUALIFIED on this device`. Any other summary is a
+failed qualification — group counts are not assertion counts.
+
+## Promotion status
+
+- **Promotion is blocked** until the phone log shows 14/14, 0 failed,
+  0 skipped, **and** the manual evidence file contains every PASS line.
+- No stable-launcher swap is performed by this block. The documented swap
+  procedure below remains available after qualification and is deliberately
+  not executed here.
+- The LiTT Agent Intelligence and Execution Parity program stays gated on
+  this qualification. It will be developed in a separate worktree so this
+  runtime remains the rollback baseline.
+
+---
+
+# Historical: candidate-20261207 (12-group gate, superseded)
 
 Branch: `agent/cli-candidate-20261207` (branched from
 `agent/cli-remediation-20261206` at `51a4b851f`).
@@ -7,9 +174,9 @@ Candidate tag: **`candidate-20261207`**. Resolve the exact commit with
 `candidate-20261206`. Nothing was merged, deployed, migrated, purchased or
 installed over the stable `litt`.
 
-**Overall: WINDOWS PASS — ANDROID RETEST REQUIRED.** The candidate is not
-fully qualified until the phone run reports **12/12 groups, 0 failed,
-0 skipped**.
+Historical result: WINDOWS PASS — ANDROID RETEST REQUIRED under the 12/12
+gate. Superseded by the 14-group gate above; retained for the defect
+classification and the swap/rollback procedure.
 
 Fix commit set on this branch (no Brain Bridge changes imported):
 

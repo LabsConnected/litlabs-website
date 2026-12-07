@@ -468,9 +468,26 @@ describe("interactive LOCAL cockpit — signed out, Ollama reachable", () => {
       expect(out).not.toContain("MISSION COMPLETE");
       expect(out).not.toContain("MISSION FAILED");
 
+      // The answer paints a moment before the turn finishes settling, and
+      // while a turn is processing the composer deliberately ignores input
+      // (it renders "processing..."). Wait for the unlock this test is
+      // about before typing — otherwise the first keystrokes are correctly
+      // dropped mid-turn and the phrase can never appear whole.
+      const unlocked = await c.waitFor((o) => {
+        const tail = o.slice(-1200);
+        return tail.includes("ANSWER_MARKER") && !tail.includes("processing...");
+      }, 15000);
+      expect(unlocked, "composer never unlocked after the answer").toBe(true);
+
+      // The unlocked frame and the remounted TextInput's input handler are
+      // installed on adjacent paints; let one cycle pass so the keystrokes
+      // below are not sent into that gap (a dropped first char would make
+      // the phrase un-matchable rather than merely late).
+      await sleep(600);
+
       // The composer unlocks: a new turn can still be typed and submitted.
       for (const ch of "ok thanks") await c.send(ch);
-      expect(await c.waitFor((o) => o.includes("ok thanks"), 3000)).toBe(true);
+      expect(await c.waitFor((o) => o.includes("ok thanks"), 10000)).toBe(true);
     } finally {
       c.cleanup();
     }

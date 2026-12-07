@@ -31,7 +31,7 @@
 #     reaped descendants and unchanged files. Signalling the launcher pid
 #     is how a correct CLI can look unresponsive.
 #
-# Exit code 0 only when all 12 groups pass with zero FAIL and zero SKIP.
+# Exit code 0 only when all 14 groups pass with zero FAIL and zero SKIP.
 
 set -u
 
@@ -136,7 +136,7 @@ log "=== LiTT Termux qualification — $(date -u +%FT%TZ) ==="
 log "binary under test: $LITT_BIN"
 log "litt --version: $(litt --version 2>&1 | head -1)"
 log "evidence: $EVIDENCE"
-log "counting: 12 groups; every PASS/FAIL/SKIP line is one assertion"
+log "counting: 14 groups; every PASS/FAIL/SKIP line is one assertion"
 
 # ─── 1. Environment ────────────────────────────────────────────────
 group_start 1 "environment"
@@ -370,6 +370,17 @@ else
       else
         fail "cancellation changed files"
       fi
+      # Recovery: cancelling must not wedge the CLI. The very next request
+      # has to run normally, answer correctly, and still leave the
+      # workspace untouched.
+      litt ask "what is 25 multiplied by 16" --yes > "$TMPWS/recovery.out" 2>&1
+      RECOVERY_CODE=$?
+      RECOVERY_OUT="$(cat "$TMPWS/recovery.out" 2>/dev/null || true)"
+      if [ "$RECOVERY_CODE" -eq 0 ] && printf '%s\n' "$RECOVERY_OUT" | grep -qE '(^|[^0-9])400([^0-9]|$)'; then
+        pass "next request completed after cancellation — 25 multiplied by 16 = 400"
+      else
+        fail "post-cancellation request failed (exit $RECOVERY_CODE) — $(printf '%s\n' "$RECOVERY_OUT" | tail -2 | tr '\n' ' ')"
+      fi
     fi
   fi
   group_end
@@ -571,6 +582,7 @@ else
   for entry in \
     "Keyboard hide/show cycles: PASS" \
     "Focus after cancellation: PASS" \
+    "Cancellation recovery: PASS" \
     "Focus after completed response: PASS" \
     "Touch selection: PASS" \
     "Paste: PASS" \
@@ -597,7 +609,7 @@ log "groups:     $GROUP_PASSED/$GROUPS_TOTAL passed, $GROUP_FAILED not passed"
 log "assertions: $TOTAL_PASS passed, $TOTAL_FAIL failed, $TOTAL_SKIP skipped"
 log "Evidence file: $EVIDENCE"
 if [ "$GROUP_PASSED" -eq "$GROUPS_TOTAL" ] && [ "$TOTAL_FAIL" -eq 0 ] && [ "$TOTAL_SKIP" -eq 0 ]; then
-  log "QUALIFIED on this device: 12/12 groups, 0 failed, 0 skipped."
+  log "QUALIFIED on this device: 14/14 groups, 0 failed, 0 skipped."
   exit 0
 fi
 log "NOT QUALIFIED — all $GROUPS_TOTAL groups must pass with 0 FAIL and 0 SKIP."
