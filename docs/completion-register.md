@@ -164,3 +164,124 @@ cd ../litt-cli && pnpm build
 If a revert conflicts, reset the branch to the pre-session commit
 `f1a0353a3` only after confirming no other work depends on these commits;
 that is a destructive operation and was not performed here.
+
+---
+
+## Session 2026-12-06 (continued) — routing, reliability, cockpit, Termux
+
+Candidate source SHA: **`9ae9bdeb6`** (build from this commit →
+`Build SHA: 9ae9bdeb fresh`). Branch `agent/cli-remediation-20261206`.
+**Status: NOT fully qualified — Windows passes, Android has not been run.**
+
+### Model routing (benchmark-driven, no paid fallback)
+
+`FAST_LOCAL_MODEL_PREFERENCE` now leads with `litt-opencode:8k` from the
+measured results above; `litt-hermes-fast:4k` (0 % in every probe) is no
+longer chosen while a working model is installed, and builder is no longer
+claimed as a "fast" model. Explicit pins (`/model`, `LITT_MODEL`,
+`LITT_MODEL_<MODE>`, account/prefs) are untouched; complex coding keeps the
+resolved larger model; no code path selects a paid provider without a key.
+
+Simple requests do not expand context: greetings and calculator prompts never
+reach a model (349 ms / 348 ms measured), metadata reads use one tool call and
+zero model tokens, and `"what package is this"` went from **17.5 s + failed
+search** to **954 ms, 1 tool call, complete** (`9ae9bdeb6`).
+
+### Coding reliability (isolated temp workspace, real Ollama available)
+
+| Scenario | Result |
+|---|---|
+| `change the greeting in app.js from Hello to Hi` | 377 ms, deterministic replace, `app.js` now `return "Hi";` (before: model wrote a NEW `src/js/app.js`, exit 0, requested file unchanged — now impossible: post-run target check downgrades that claim to failed) |
+| `add a second line to notes.md that says second` | 404 ms, append, `notes.md` = `first line\nsecond\n` (before: created a file named `second line to notes.md`) |
+| `create one.txt … then create two.txt …` | 390 ms, both files present |
+| `rename greet to sayHello in missing-file.js` | refused in 302 ms before any model call; no file created (before: invented the file + attempted a network fetch) |
+| `in app.js rename the function greet to sayHello and update its call` | **FAILED honestly** in 75.7 s on `litt-coder:16k`, rc 1, no changes — free-form multi-line renames remain model-quality dependent |
+| `unrelated.json` across all of the above | sha256 unchanged |
+| cancellation (SIGINT at 1.5 s) | exit signal SIGINT, 1.5 s, every file byte-identical |
+| unrelated-file corruption after a failed run | none observed |
+
+### Cockpit matrix (real ConPTY / real runtime)
+
+| State | Evidence |
+|---|---|
+| Approvals, editing, verification | `qualify-runtime.mjs files` → `HARNESS COMPLETE`; approval PASS, `Updating · 389/417 ms`, `command_result collected` |
+| Error recovery + Esc cancel + view failure | `tui-failure-view-proof.mjs` → **13/13 PASS** (Enter dismisses FailureView, Esc mid-run cancels, `v` shows CANCELLED, recovery prompt completes) |
+| Live cancellation (SIGINT, HTTP + process) | `verify-phase1-cancellation.mjs` → both modes exit **130**, 1 model request, both fixture PIDs reaped, 88 ms / 222 ms — **PASS** |
+| Scroll / reading | `tui-interactive-proof.mjs` → boot, workspace header, 12 seeded missions, PgUp and repeated PgUp all PASS |
+| Submission while scrolled | **FAIL** — the harness times out waiting for the post-scroll turn; reported, not claimed |
+| Fast-lane answers in cockpit | `tui-acceptance-proof.mjs` → branch/project/git-clean answers PASS (651–866 ms); the full run exceeded the harness budget after the palette checks |
+| Persistent history | `cockpit session persistence` tests (6) pass: multi-turn, errored turn, /clear, /exit, Ctrl+D, idle SIGINT |
+| Layout / rendering | `verify-overlay-visuals.mjs`, `verify-header-visuals.mjs`, `verify-shell-visuals.mjs` exit 0 (80×24 and 118×36 grids) |
+| Model switching | model-picker tests pass; not re-driven through the PTY in this session |
+
+### MCP audit (against P0-7)
+
+Configured → discovered → invoked are separate states. Implemented locally:
+config from `~/.litt/mcp.json` + `LITT_MCP_SERVERS`, stdio initialize,
+paginated `tools/list`, `tools/call`, bounded timeouts, `AbortSignal`
+cancellation, failure isolation, secret-free child env, registration in both
+`litt ask` and the cockpit's canonical registry, and `litt mcp list|status|call`.
+Verified with a real spawned fixture server (13 tests + live invocation).
+Not implemented/not possible locally: remote (HTTP/SSE) MCP transports and any
+server requiring credentials; none is advertised.
+
+### n8n (contract only; production disabled)
+
+Single canonical contract, no duplicate router/gateway: the web app owns
+`src/lib/n8n-webhook.ts` and `/api/n8n/*`. The CLI reports three separate
+facts — configured (env), reachable (bounded `/healthz`, 2 s), operational
+(never claimed; needs an authorized dispatch) — and never prints secrets.
+Locally: `n8n bridge: not configured (missing N8N_WEBHOOK_URL,
+LITT_N8N_BRIDGE_SECRET)`. **Blocker:** external authorization
+(`N8N_WEBHOOK_URL`, `LITT_N8N_BRIDGE_SECRET`, n8n-side approval).
+
+### Android / Termux
+
+`packages/litt-cli/scripts/termux-qualify.sh` — one read-only script covering:
+binary + `doctor --paths` provenance, capability reporting, auth (+ credential
+file mode 600), route inference (`TERMUX_OK`), deterministic calculator (51),
+file read, isolated append/insert/replace with unrelated-file sha256 integrity,
+script execution (`TERMUX_RUN_OK`), SIGINT cancellation with unchanged files,
+session persistence, and 40-column cockpit rendering (`script(1)` when
+available, SKIP otherwise). It never installs, upgrades or writes outside a
+mktemp workspace. **Not executed here — no Android device attached.** Android
+qualification remains pending, so the candidate is not fully qualified.
+
+### Installation (only after Android evidence; not performed)
+
+```bash
+# On the phone (Termux), from the candidate source SHA:
+cd ~ && git clone <repo> litt-candidate && cd litt-candidate
+git checkout 9ae9bdeb6
+cd packages/litt-agent-core && pnpm install --frozen-lockfile && pnpm build
+cd ../litt-cli && pnpm install --frozen-lockfile && pnpm build
+ln -sf "$PWD/dist/index.js" "$PREFIX/bin/litt-candidate"   # do NOT replace `litt`
+bash scripts/termux-qualify.sh                            # run before installing
+```
+The currently working Android installation is left untouched; switching the
+`litt` shim is a separate, explicit step after the evidence file passes.
+
+### Rollback
+
+```bash
+cd C:/LiTT/Worktrees/cli-remediation-20261206
+git revert 9ae9bdeb6 1bf842377 0c4249709 99b937768 f1ef3dd56 861a328e3 962c559bc
+cd packages/litt-agent-core && pnpm build
+cd ../litt-cli && pnpm build
+node dist/index.js doctor --paths   # Build SHA must equal git rev-parse HEAD
+```
+No production deployment, migration, model download, paid call or stable-install
+change was performed in this session.
+
+### Remaining failures (explicit)
+
+1. **Android/Termux qualification not run** — script ready, device required.
+2. **n8n operational dispatch** — external authorization required; activation
+   stays disabled.
+3. **Cockpit: submitting a turn while scrolled up** times out in the
+   interactive harness (scroll itself passes; acceptance harness also exceeds
+   its budget after palette checks).
+4. **Free-form multi-line refactors** (e.g. rename a function and its call)
+   still fail honestly on local models; deterministic edit shapes are covered.
+5. **One flaky unit test** (`local-interactive-cockpit`, composer echo after a
+   direct answer) failed once in the full run and passes 8/8 in isolation.
