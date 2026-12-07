@@ -161,6 +161,12 @@ export function matchReadTools(input: string): ReadMatch | null {
     // "version" must be tied to the project/package to count.
     "name and version", "project version", "package version",
     "app version", "version of this project", "version of the project",
+    // Measured: "what package is this" fell through to the agent lane and
+    // spent 17.5s on litt-coder:16k plus a failing project.search before
+    // answering smoke@1.0.0 — a single package.inspect_package lookup.
+    "what package is this", "which package is this", "what package is",
+    "package is this", "what's this package", "whats this package",
+    "what is this package",
   ];
 
   // ─── Git status (files changed, diff, changes) ───

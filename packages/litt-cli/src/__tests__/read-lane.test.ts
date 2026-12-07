@@ -332,3 +332,17 @@ describe("readCompletionActivityType", () => {
     expect(readCompletionActivityType([failed("project.status")])).toBe("agent.stopped");
   });
 });
+
+describe("package identity phrasings", () => {
+  it("answers 'what package is this' from the package read, not the model", () => {
+    const match = matchReadTools("what package is this");
+    expect(match).not.toBeNull();
+    expect(match?.calls.map((c) => c.toolId)).toContain("project.profile");
+    expect(match?.needsSynthesis).toBe(false);
+  });
+
+  it("still answers the longer metadata form deterministically", () => {
+    const match = matchReadTools("what is the name and version of this package");
+    expect(match?.needsSynthesis).toBe(false);
+  });
+});
