@@ -14,7 +14,7 @@
  */
 
 import type { ComponentType, CSSProperties } from "react";
-import { Activity, Bot, Download, Film, FolderOpen, Gauge, Hammer, Image as ImageIcon, Layout, MessageSquare, Mic, Music, Play, Plug, Settings as SettingsIcon, Terminal, Plus, X } from "lucide-react";
+import { Activity, Bot, Download, Film, FolderOpen, Gauge, Hammer, Image as ImageIcon, Inbox, Layout, MessageSquare, Mic, Music, Play, Plug, Settings as SettingsIcon, Terminal, Plus, X } from "lucide-react";
 import type { StudioTask } from "@/lib/studio/task-types";
 import { AutoPopupsSwitch } from "../PopupAreaControls";
 
@@ -52,6 +52,10 @@ export interface MobileToolsSheetProps {
   onOpenVideo: () => void;
   onOpenAudio: () => void;
   onOpenMusic: () => void;
+  /** Opens the Leads inbox (More destination) — form submissions from
+   *  the owner's published sites. Optional so existing sheet usages
+   *  without a Leads route stay valid. */
+  onOpenLeads?: () => void;
   tasks?: StudioTask[];
   activeTaskId?: string | null;
   onSelectTask?: (task: StudioTask) => void;
@@ -471,6 +475,18 @@ export default function MobileToolsSheet(props: MobileToolsSheetProps) {
           onClick={row.onOpen(props)}
         />
       ))}
+      {props.onOpenLeads && (
+        <>
+          <SectionHeader>Business</SectionHeader>
+          <ToolRowButton
+            id="leads"
+            label="Leads"
+            description="Form submissions from your published sites"
+            icon={Inbox}
+            onClick={props.onOpenLeads}
+          />
+        </>
+      )}
       {/* Account — Settings lives here on the phone (inside More), not
           in the top navigation (Studio Finish Spec, Larry 2026-11-14).
           Real links to the real Settings pages, 56px touch rows. */}

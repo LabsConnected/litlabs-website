@@ -27,6 +27,7 @@ import {
 } from "../stores/useStudioAgentStore";
 import { useStudioAttachments } from "../hooks/useStudioAttachments";
 import AttachmentMenu from "./AttachmentMenu";
+import ProjectFilePicker from "./ProjectFilePicker";
 import AttachmentPreviewStrip from "./AttachmentPreviewStrip";
 import MediaRecorderPanel from "./MediaRecorderPanel";
 import CameraPreview from "./CameraPreview";
@@ -128,6 +129,15 @@ interface CommandComposerProps {
   /** Pre-send expectation hint (e.g. status feed down). Send stays enabled —
       chat always works; the hint only sets expectations before a build request. */
   executionHint?: string | null;
+  /**
+   * The conversation's bound project (PR #1238 rules). "Choose project
+   * file" lists THIS project's workspace files in ProjectFilePicker —
+   * never the device picker, never another project's files. Null when
+   * the chat is not tied to a project; the picker then says so plainly.
+   */
+  projectId?: string | null;
+  /** Bound project's display name, shown in the picker's header. */
+  projectName?: string | null;
 }
 
 export default function CommandComposer({
@@ -152,6 +162,8 @@ export default function CommandComposer({
   hideContextLine = false,
   compact = false,
   executionHint = null,
+  projectId = null,
+  projectName = null,
 }: CommandComposerProps) {
   const activeAgentId = useStudioAgentStore((s) => s.activeAgentId);
   const agentMeta = AGENT_META[activeAgentId];
@@ -162,6 +174,7 @@ export default function CommandComposer({
   const [sendError, setSendError] = useState<string | null>(null);
   const [snapshots, setSnapshots] = useState<string[]>([]);
   const [showAttach, setShowAttach] = useState(false);
+  const [showProjectPicker, setShowProjectPicker] = useState(false);
   const [recorderMode, setRecorderMode] = useState<"audio" | "video" | "screen" | null>(null);
   const [attachAnchorRect, setAttachAnchorRect] = useState<DOMRect | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -190,6 +203,7 @@ export default function CommandComposer({
     attachments,
     addFiles,
     addLink,
+    addProjectFileUpload,
     addRecording,
     addCameraPhoto,
     removeAttachment,
@@ -664,21 +678,40 @@ export default function CommandComposer({
             onScreenCapture={() => setRecorderMode("screen")}
             onLink={(url) => addLink(url)}
             onProjectFile={() => {
-              // TODO: open project file picker (needs workspace files API)
-              // For now, trigger the files input as a fallback
-              fileInputRef.current?.click();
+              // Open the real project file picker: it lists the bound
+              // project's workspace files through the workspace files
+              // API (server-side ownership verified per request) and
+              // attaches the pick through the ordinary upload pipeline.
+              // The device file input is NOT a fallback here — silently
+              // substituting the phone's storage for the project's
+              // files was the 2026-12-05 staging failure.
+              setShowProjectPicker(true);
             }}
             attachmentCount={attachments.length}
             anchorRect={attachAnchorRect}
             triggerRef={attachTriggerRef}
           />
         )}
-        {/* Hidden file input for fallback / project file */}
+        {/* Project file picker — opened by the attach menu's "Choose
+            project file". Lists the bound project's workspace files
+            only (see ProjectFilePicker); a pick materializes as a File
+            and enters the same upload pipeline as a device upload. */}
+        <ProjectFilePicker
+          open={showProjectPicker}
+          projectId={projectId}
+          projectName={projectName}
+          onClose={() => setShowProjectPicker(false)}
+          onAttachFile={addProjectFileUpload}
+          anchorRect={attachAnchorRect}
+        />
+        {/* File input for fallback / project file — sr-only, not
+            display:none, so Android WebView will open the chooser on
+            the programmatic click (see AttachmentMenu). */}
         <input
           ref={fileInputRef}
           type="file"
           multiple
-          className="hidden"
+          className="sr-only"
           title="Upload files"
           aria-label="Upload files attachment"
           onChange={(e) => {

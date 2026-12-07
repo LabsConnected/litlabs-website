@@ -235,13 +235,21 @@ export default function AttachmentMenu({
           picker returns, which only works if the input is still in the
           document at that moment. The parent keeps this component mounted
           for the same reason; only the visible panel below is gated on
-          `open`. */}
+          `open`.
+          The inputs are `sr-only`, NOT `hidden` (display:none): a
+          programmatic .click() on a display:none file input opens the
+          chooser in desktop Chrome but is silently ignored by Android
+          WebView (the in-app browser), which is exactly how "Upload
+          images" could be tapped on a phone and nothing at all would
+          happen (live evidence 2026-12-05). sr-only keeps the input
+          rendered — 1px, clipped, invisible — so the chooser can open
+          everywhere. */}
       <input
         ref={filesInputRef}
         type="file"
         multiple
         accept={ACCEPT_STRINGS.files}
-        className="hidden"
+        className="sr-only"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) onFiles(e.target.files);
           e.target.value = "";
@@ -253,7 +261,7 @@ export default function AttachmentMenu({
         type="file"
         multiple
         accept={ACCEPT_STRINGS.images}
-        className="hidden"
+        className="sr-only"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) onFiles(e.target.files);
           e.target.value = "";
@@ -265,7 +273,7 @@ export default function AttachmentMenu({
         type="file"
         multiple
         accept={ACCEPT_STRINGS.video}
-        className="hidden"
+        className="sr-only"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) onFiles(e.target.files);
           e.target.value = "";
@@ -277,7 +285,7 @@ export default function AttachmentMenu({
         type="file"
         multiple
         accept={ACCEPT_STRINGS.audio}
-        className="hidden"
+        className="sr-only"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) onFiles(e.target.files);
           e.target.value = "";
