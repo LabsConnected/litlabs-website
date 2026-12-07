@@ -106,6 +106,29 @@ describe("PricingClient plan cards", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("resumes checkout with the SAME plan when mounting signed-in after the sign-up return (FR-073)", async () => {
+    signedIn();
+    // The state the sign-up branch now delivers: the visitor picked Pro
+    // Builder as a guest, created an account, and landed back on /pricing
+    // with the pending plan still in sessionStorage.
+    sessionStorage.setItem("litt:pendingPlanCheckout", "pro_builder_beta");
+    const fetchMock = vi.fn().mockResolvedValue({
+      json: async () => ({ url: "https://checkout.stripe.com/session" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<PricingClient />);
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/billing/checkout");
+    expect(JSON.parse(String(init.body))).toEqual({
+      planId: "pro_builder_beta",
+    });
+    // The resume consumes the pending plan — it must not fire twice.
+    expect(sessionStorage.getItem("litt:pendingPlanCheckout")).toBeNull();
+  });
+
   it("posts the existing planId to /api/billing/checkout when signed in", async () => {
     signedIn();
     const fetchMock = vi.fn().mockResolvedValue({
