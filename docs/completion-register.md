@@ -413,3 +413,22 @@ instead of complete when Esc arrived during/after the stream.
 | Stable / u3 / u4 preserved | **verified** | `568b7381…`, `43f216d5…`, `d2f8b0a8…`, `dcffba1f…` unchanged |
 | Android physical retest | **PENDING** | `~/litt-android-manual-evidence-u5.1.md` |
 | Promotion | **blocked** | Only on 14/14, 0 failed, 0 skipped |
+
+## Candidate u6 — session history navigation and restore (2026-12-07)
+
+`candidate-20261207-u6` = u5.1 + `7674a427e`. Physical u5.1 retest passed
+keyboard, cancellation, transcript, calculator and stale-warning checks, but
+failed session history navigation and conversation selection/restoration.
+
+| Item | Status | Evidence |
+|------|--------|----------|
+| Arrow-key selection | **PASS** | Highlight is tracked in a ref read synchronously by Enter — coalesced `Down Down Enter` (SSH/Termux) restores the highlighted row; reverting to the closure read fails the test |
+| Reliable restore | **PASS** | Restore re-reads the record before writing it back; `/resume <id>` restores a named conversation |
+| Identity / timestamps | **PASS** | Per-process id counter (no same-ms collisions); monotonic message and record timestamps |
+| Ordering / titles | **PASS** | Newest first with deterministic tie-breaks; collided summaries get a short id suffix |
+| History preserved | **PASS** | 120 messages / 200 conversations retained instead of 30 / 12; cancelled status survives reload |
+| Regression coverage | **PASS** | New `session-resume-integration.test.tsx` (17): store round-trip, ordering, ids, timestamps, long history, identical titles, real Ink picker with separate and coalesced key chunks |
+| CLI regression | **PASS** | 225 files passed / 4 skipped; 3953 passed, 6 skipped, 0 failed; `tsc --noEmit` exit 0 |
+| Android automation | **added** | Qualifier group 13 now drives Ctrl+R → Down Down Enter on a real PTY against a seeded sessions file, asserts the third conversation restored, composer focus after restore, and restart persistence |
+| Android physical retest | **PENDING** | `~/litt-android-manual-evidence-u6.md` |
+| Promotion | **blocked** | Only on 14/14, 0 failed, 0 skipped |

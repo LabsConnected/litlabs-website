@@ -524,3 +524,50 @@ synthesis stream had no abort signal and could finalize its late answer as
 | Stable / u3 / u4 preserved | **verified** | stable `568b7381…`, u3 dist `43f216d5…`, install-path `d2f8b0a8…`, model-prefs `dcffba1f…` unchanged before/after |
 | Android physical retest | **PENDING** | `~/litt-android-manual-evidence-u5.1.md` |
 | Promotion | **blocked** | Only on 14/14, 0 failed, 0 skipped |
+
+## Candidate u6 — session history navigation and restore (2026-12-07)
+
+`candidate-20261207-u6` = u5.1 + `7674a427e`. Supersedes u5.1 for session
+behavior; the u5.1 tag is unchanged and stable/u3/u4/u5/u5.1 installations
+are untouched.
+
+**U5.1 physical retest (observed):** PASS for keyboard functionality,
+cancellation lifecycle, cancelled transcript rendering, calculator recovery
+and stale-cancellation-warning removal. FAIL for session history navigation
+and reliable conversation selection/restoration.
+
+**Root cause (navigation/selection):** the picker kept the highlighted row
+only in React state and read it from the key handler's closure. SSH/Termux
+coalesce keystrokes, and Ink dispatches every key in a chunk before React
+re-renders — so Down,Down,Enter moved the highlight with functional updates
+but Enter still saw index 0 and restored the FIRST conversation. Confirmed
+by driving the real picker with one coalesced chunk: the pre-fix handler
+fails, the ref-based handler passes.
+
+**Root cause (history/ordering):** the store coalesced any two saves sharing
+project+cwd+summary within 10 minutes, so conversations that opened with the
+same opening line merged into one record; identical titles were rendered
+indistinguishable; ids minted in the same millisecond could collide; a
+user+assistant pair produced in one tick carried identical timestamps; records
+were capped at 30 messages / 12 conversations (the phone already held 12, so
+new conversations evicted old ones); and restore persisted the snapshot
+rendered when the overlay opened, which could overwrite newer turns written
+by another process.
+
+| Requirement | Status | Evidence |
+|-------------|--------|----------|
+| Arrow-key navigation and selection on Android | **PASS (local)** | Selection lives in a ref written synchronously on every move; Enter reads it, so coalesced `Down Down Enter` restores the third row. Regression proven: reverting to the closure read fails the same test |
+| Enter restores the highlighted conversation | **PASS** | `session-resume-integration.test.tsx`: coalesced chunk, separate keys, Up/Down clamping, Esc with no restore |
+| Unique session ids | **PASS** | `newSessionId()` adds a per-process counter; 50 ids minted in one ms are all distinct |
+| Accurate timestamps | **PASS** | `normalizeMessageTimes()` makes same-tick user/assistant pairs strictly increasing; `updatedAt` never moves backwards on clock skew |
+| Most recent conversations first | **PASS** | `listSessions()` sorts by `updatedAt` with deterministic `createdAt`/id tie-breaks, so the list cannot reorder under the cursor |
+| Identical titles distinguished | **PASS** | `resumeLabels()` appends `· <short id>` only to collided rows; `/resume <id>` restores directly |
+| Complete history preserved | **PASS** | Bounds raised to 120 messages / 200 conversations; 80-message conversation and 20-conversation store round-trip |
+| Cancellation states preserved | **PASS** | `restoredStatus()` keeps `cancelled`; save/load restores body `Cancelled by user · 3.6s` with status `cancelled` |
+| Composer focus after selection | **PASS (device PTY)** | Qualifier group 13 types into the PTY immediately after the restore and requires the marker to render |
+| Persistence across restarts | **PASS** | Qualifier re-parses `sessions.json` after the PTY ends (3 records intact, restored conversation present); store round-trip tests |
+| Accidental history overwrites prevented | **PASS** | `restoreSession` re-reads the record (`loadSession`) before restoring/persisting; controller always saves with its conversation id |
+| Windows and Android parity | **PASS (local + device)** | Same test file runs on Windows (17 tests) and in Termux on the phone; qualifier drives the real PTY flow on device |
+| Regression | **PASS** | CLI 225 files passed / 4 skipped; 3953 passed, 6 skipped, 0 failed; `tsc --noEmit` exit 0 |
+| Android physical retest | **PENDING** | `~/litt-android-manual-evidence-u6.md` (8 device lines + 2 transcript checks) |
+| Promotion | **blocked** | Only on 14/14, 0 failed, 0 skipped |
