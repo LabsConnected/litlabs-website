@@ -285,3 +285,26 @@ change was performed in this session.
    still fail honestly on local models; deterministic edit shapes are covered.
 5. **One flaky unit test** (`local-interactive-cockpit`, composer echo after a
    direct answer) failed once in the full run and passes 8/8 in isolation.
+
+---
+
+## Final candidate cycle — 2026-12-06 (supersedes the SHAs above)
+
+**Single candidate: tag `candidate-20261206` = this branch's HEAD.**
+`git rev-parse candidate-20261206` is authoritative; earlier section headings
+that name `9ae9bdeb6`/`5b07e139b` are history, not the candidate.
+
+| Item | Result |
+|---|---|
+| Post-scroll submission | **PASS** — the product completed the turn; the harness asserted an output string the UI had removed. Assertion now checks HEAD's hash, and the suite passes 11/11 including "new submission returns transcript to live". |
+| Rename/refactor with references | **PASS** — deterministic word-boundary rename, 2 references, 486 ms; missing symbol leaves the file byte-identical; missing file refused pre-write; unrelated files untouched. |
+| Regression on candidate | core 0 failures; CLI 3863 passed / 6 skipped / 0 failed; tsc clean. |
+| Provenance | rebuilt from candidate; `doctor --paths` fresh SHA matches the tag. |
+| Android retrieval | tag + branch prepared; bundle written under `.litt/` (gitignored); nothing pushed or merged. |
+| Android qualification | **PENDING** — one block in `docs/candidate-qualification-report.md`; script binds `LITT_BIN` and logs the binary under test. |
+| Install | `litt-candidate` wrapper only; `litt`, Brain Bridge, Ollama, auth, backups untouched. |
+| Rollback | delete `$PREFIX/bin/litt-candidate`; no Git history changes. |
+
+Verification detail and the exact Android PASS/FAIL plate live in
+`docs/candidate-qualification-report.md`. The candidate is **not fully
+qualified** until that plate shows 12 PASS / 0 FAIL on the phone.
