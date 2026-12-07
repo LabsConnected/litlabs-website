@@ -3,7 +3,7 @@
  * Pricing page plan-card truth regression.
  *
  * Behavior under test:
- *  - All four public plans render as cards: Starter, Creator Lite, Creator
+ *  - All four public plans render as cards: Starter, Creator Lite, Creator Beta
  *    (featured), Pro Builder.
  *  - Displayed prices come from PLANS config, so a 1999-cent plan shows
  *    "$19.99" and a 999-cent plan shows "$9.99" — never the rounded "$20".
@@ -78,12 +78,15 @@ describe("PricingClient plan cards", () => {
     within(lite).getByText("2,500");
     within(lite).getByText("Choose Creator Lite");
 
-    const creator = cardFor("Creator");
+    const creator = cardFor("Creator Beta");
     within(creator).getByText("$19.99");
     within(creator).getByText("Most popular");
+    // FR-082: CTAs use the full tier names.
+    within(creator).getByText("Choose Creator Beta");
 
     const pro = cardFor("Pro Builder");
     within(pro).getByText("$39.99");
+    within(pro).getByText("Choose Pro Builder");
 
     // Regression guard: the 1999-cent plan must not render the rounded "$20".
     expect(screen.queryByText("$20")).toBeNull();

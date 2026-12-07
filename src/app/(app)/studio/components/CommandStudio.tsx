@@ -22,6 +22,7 @@ import { resolveSelectedModelHealth } from "../lib/model-health";
 import { useCanonicalConversation } from "../hooks/useCanonicalConversation";
 import { downloadProjectExport } from "../lib/export-project";
 import { isOptimisticConversationId } from "../lib/optimistic-conversation";
+import { useMediaAttachToChat } from "../hooks/useMediaAttachToChat";
 import { latestRunOutcome, latestRunActivity, projectLastRun } from "../lib/last-run-outcome";
 import { approvalAwaitingDecision } from "../lib/approval-awaiting";
 import { useConversationStore } from "../stores/useConversationStore";
@@ -182,6 +183,7 @@ const MissionForge = dynamic(() => import("../tools/MissionForge"), { ssr: false
 const CLIBridgeTool = dynamic(() => import("../tools/CLIBridgeTool"), { ssr: false });
 const SpaceTool = dynamic(() => import("../tools/SpaceTool"), { ssr: false });
 const PluginsTool = dynamic(() => import("../tools/PluginsTool"), { ssr: false });
+const LeadsTool = dynamic(() => import("../tools/LeadsTool"), { ssr: false });
 const CameraTool = dynamic(() => import("../tools/CameraTool"), { ssr: false });
 const ScreenTool = dynamic(() => import("../tools/ScreenTool"), { ssr: false });
 const LiveVoiceOverlay = dynamic(() => import("./LiveVoiceOverlay"), { ssr: false });
@@ -225,6 +227,7 @@ const TOOL_COMPONENTS: Partial<Record<StudioTool, React.ComponentType<Record<str
   // the map only ever passes it the documented props.
   assets: GalleryTool as React.ComponentType<Record<string, unknown>>,
   plugins: PluginsTool,
+  leads: LeadsTool,
   camera: CameraTool,
   screen: ScreenTool,
   workflows: MissionForge,
@@ -3657,6 +3660,8 @@ function CommandStudioContent() {
       />
       <CommandComposer
         key={activeProjectId ?? "studio-unbound-composer"}
+        projectId={activeProjectId}
+        projectName={capabilities.projectName}
         value={composerValue}
         onChange={setComposerValue}
         onSend={handleComposerSend}
@@ -4050,6 +4055,10 @@ function CommandStudioContent() {
         );
       }}
       chatContent={boardChatContent}
+      conversationId={conversation.selectedConversationId}
+      onAttachedToChat={(id) => {
+        void conversation.loadMessages(id);
+      }}
       canvasContent={renderCanvasDesignStage()}
       summonPanel={summonBoardPanel}
       activityRunId={activityRunId}
@@ -4891,6 +4900,10 @@ function CommandStudioContent() {
                     <MediaWorkspacePanel
                       projectId={capabilities.projectId}
                       onOpenCreate={() => handleOpenDockTab("media")}
+                      conversationId={conversation.selectedConversationId}
+                      onAttachedToChat={(id) => {
+                        void conversation.loadMessages(id);
+                      }}
                     />
                   </div>
                 ) : WorkspaceComponent ? (
@@ -5331,6 +5344,7 @@ function CommandStudioContent() {
               onOpenVideo={openMobileTool(() => { setCreateMode("video"); setDestination("create"); })}
               onOpenAudio={openMobileTool(() => { setCreateMode("audio"); setDestination("create"); })}
               onOpenMusic={openMobileTool(() => { setCreateMode("music"); setDestination("create"); })}
+              onOpenLeads={openMobileTool(() => { setDestination("more"); setMoreMode("leads"); })}
               tasks={studioTasks.tasks}
               activeTaskId={studioTasks.activeTaskId}
               onSelectTask={(task) => { void activateStudioTask(task); setMobileToolsOpen(false); }}
@@ -5506,11 +5520,24 @@ export { describeSourceRows };
 export function MediaWorkspacePanel({
   projectId,
   onOpenCreate,
+  conversationId,
+  onAttachedToChat,
 }: {
   projectId: string | null;
   onOpenCreate: () => void;
+  /**
+   * The current conversation of the current project (CommandStudio's
+   * selected conversation), for the detail view's "Add to chat"
+   * action. Null/absent — or an optimistic, not-yet-persisted id —
+   * means there is no server-known conversation to attach into, and
+   * the action guides the user instead of posting.
+   */
+  conversationId?: string | null;
+  /** Called after a successful attach so the chat reloads its messages. */
+  onAttachedToChat?: (conversationId: string) => void;
 }) {
   const refreshTrigger = useAssetsRefreshTrigger();
+  const { attaching, addToChat } = useMediaAttachToChat({ conversationId, onAttachedToChat });
   const [assets, setAssets] = useState<StudioAsset[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -5564,6 +5591,14 @@ export function MediaWorkspacePanel({
     setConfirmDelete(false);
     setActionNote(null);
   }, [selectedId]);
+
+  // "Add to chat" — the shared attach hook posts through the
+  // server-verified media-attach route and resolves to the note to
+  // show (success, or plain-words guidance/failure).
+  const addSelectedToChat = async () => {
+    if (!selected || attaching) return;
+    setActionNote(await addToChat(selected));
+  };
 
   const deleteSelected = async () => {
     if (!selected || deleting) return;
@@ -5758,6 +5793,23 @@ export function MediaWorkspacePanel({
               )}
 
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                {selected.kind === "image" && (
+                  <button
+                    type="button"
+                    data-testid="classic-media-action-add-to-chat"
+                    disabled={attaching}
+                    className="flex items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition hover:opacity-80 disabled:opacity-50"
+                    style={{ borderColor: "var(--studio-border)", color: "var(--text-primary)" }}
+                    onClick={() => void addSelectedToChat()}
+                  >
+                    {attaching ? (
+                      <LoaderCircle size={11} className="animate-spin" aria-hidden />
+                    ) : (
+                      <MessageSquare size={11} aria-hidden />
+                    )}{" "}
+                    Add to chat
+                  </button>
+                )}
                 {!confirmDelete ? (
                   <button
                     type="button"
@@ -6038,9 +6090,19 @@ function DockFrame({
     "top-2 left-2";
   return (
     <div
-      className={`fixed z-[10010] flex w-64 flex-col overflow-hidden rounded-xl border shadow-2xl ${posClass}`}
+      // z-[10050]: the docks must sit ABOVE every other Studio overlay
+      // — the mobile full-screen dock overlay is z-[10040], the diag
+      // overlay z-[10030], the live-voice overlay z-[10020]. At
+      // z-[10010] the camera dock opened UNDER the mobile dock overlay
+      // on phones: present in the tree, Start camera unreachable
+      // (live evidence 2026-12-05).
+      // No fixed height: the old 180px frame clipped CameraSession's
+      // live view (a 256px-wide 16:9 video ≈144px + its toolbar ≈45px
+      // never fit the ~147px content box under overflow-hidden), so
+      // the Snapshot/Stop controls were cut off even on desktop. The
+      // frame now sizes to its content, bounded by the viewport.
+      className={`fixed z-[10050] flex max-h-[78dvh] w-64 flex-col overflow-hidden rounded-xl border shadow-2xl ${posClass}`}
       style={{
-        height: 180,
         backgroundColor: "var(--studio-elevated)",
         borderColor: "var(--studio-border-strong)",
       }}
