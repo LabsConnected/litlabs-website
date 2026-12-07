@@ -1,15 +1,42 @@
 # LiTT CLI candidate qualification — consolidated candidate (2026-12-07)
 
-**Candidate tag: `candidate-20261207-u2`** on branch
+**Candidate tag: `candidate-20261207-u3`** on branch
 `agent/cli-consolidated-20261207`. Resolve the exact commit with
-`git rev-parse candidate-20261207-u2`. This is the only candidate for the
-next phone run; `candidate-20261207`, `candidate-20261207-android-u1` and
-`candidate-20261206` remain as history and were not moved.
+`git rev-parse candidate-20261207-u3`. This is the only candidate for the
+next phone run; `candidate-20261207-u2` and everything before it remain as
+history and were not moved.
 
 **Overall: WINDOWS PASS — ANDROID DEVICE QUALIFICATION PENDING.** The
 candidate is not qualified, frozen or promoted until the phone run reports
 **14/14 groups, 0 failed, 0 skipped**. Nothing was merged, deployed,
 migrated, purchased or installed over the stable `litt`.
+
+## Candidate u3 — qualification-harness repair (current)
+
+`candidate-20261207-u3` = `candidate-20261207-u2` + `86d1bef15`. **Product
+source is identical to u2** (`sourceSha abb9bf2b`); only the Termux qualifier
+and the manual-evidence template changed.
+
+Running the automated groups on the actual phone (Celero3 5G+, Android 14,
+Termux 0.118.3) found three harness defects, all repaired in `86d1bef15`:
+
+| Defect | Cause | Fix |
+|---|---|---|
+| Group 13 could never pass | the cockpit started with `"$LITT_BIN" &` inside the PTY script; a background job in a non-interactive shell gets stdin from `/dev/null`, so the app correctly refused a non-TTY | start it with `exec`, resize through `/dev/tty`; verified on-device: `isTTY=true`, `stty size` 24×40 → 16×32 |
+| Early PTY exit killed the whole run with exit 141 | writes to the fifo raised SIGPIPE before the summary | ignore SIGPIPE for the group, restore afterwards; a failure now prints FAIL and the summary always runs |
+| Post-resize input falsely failed | the 32-column composer soft-wraps a long draft across lines, so a literal grep missed text that was rendered | match the drafted marker with whitespace stripped |
+
+Automated device evidence for u2 product code with this harness:
+**13/14 groups passed, 39 assertions passed, 0 failed, 1 group not passed** —
+the single unpaid group is the manual group 14, whose evidence file still
+holds `TODO`. That is the expected pre-physical state and is **not**
+qualification.
+
+Preservation on the phone: stable `~/bin/litt` stayed sha256
+`568b7381…e22383`, and `~/.litt-install-path.sh` and model prefs were
+unchanged across build and install. The candidate lives only in
+`~/litt-candidate-u2/` and `$PREFIX/bin/litt-candidate-u2`; older candidate
+directories were left untouched and nothing was deleted.
 
 ## What this candidate consolidates
 
@@ -103,6 +130,9 @@ where the keyboard dies after Esc and must be verified by a person on the
 device.
 
 ## Copy-paste Termux block — retrieve, build, qualify `candidate-20261207-u2`
+
+> Historical block for u2. For the current candidate, use the same commands
+> with tag `candidate-20261207-u3` and the `…-u3` directory/launcher names.
 
 ```bash
 set -euo pipefail
