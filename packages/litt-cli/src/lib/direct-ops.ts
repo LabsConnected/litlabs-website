@@ -152,6 +152,13 @@ function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
   );
   if (!m) return null;
   const path = m[1].trim();
+  // A captured "path" containing a space-separated "to" is the ambiguity
+  // that produced a file literally named "second line to notes.md": the
+  // user described an edit, the planner read it as a filename. Refuse the
+  // plan and let the model lane (or a dedicated shape) handle it.
+  if (/\s+to\s+/i.test(path) && /\.\w{1,12}$/.test(path.split(/\s+to\s+/i).pop() ?? "")) {
+    return null;
+  }
   let content = m[2] !== undefined ? stripWrappingQuotes(m[2]) : "";
   // "containing the word hi" → the payload is "hi", not "the word hi".
   content = content.replace(/^(?:the\s+)?(?:word|words|text|content|contents|phrase|message|line|lines|value|number|string)\s+/i, "");
@@ -412,6 +419,53 @@ function planFileInsert(clause: string, _ctx: PlanContext): DirectOp | null {
   };
 }
 
+/**
+ * "add a second line to notes.md that says second" — an append, not a file
+ * named "second line to notes.md". Measured: the write planner captured that
+ * phrase as the path and reported success for a file nobody asked for.
+ */
+function planAddLineToFile(clause: string): DirectOp | null {
+  const m = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?add\s+(?:a\s+|another\s+)?(?:new\s+)?(?:second\s+|third\s+)?line\s+(?:to|in)\s+(?:the\s+)?(?:file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s+(?:that\s+says|saying|with(?:\s+the\s+text)?|containing)\s+["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
+      "is",
+    ),
+  );
+  if (!m) return null;
+  const filePath = m[1]?.trim();
+  const content = stripWrappingQuotes(m[2] ?? "");
+  if (!filePath || !content) return null;
+  return { kind: "file_append", path: filePath, content, label: `Appending to ${filePath}` };
+}
+
+/**
+ * "change the greeting in app.js from Hello to Hi" — a replace with the
+ * target and the old/new text all explicit. Measured: without this shape the
+ * request went to the model, which wrote a NEW file at src/js/app.js and
+ * reported success while app.js never changed.
+ */
+function planChangeFromTo(clause: string, ctx: PlanContext): DirectOp | null {
+  const m = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:change|replace|update|edit)\s+(?:the\s+)?(.+?)\s+in\s+(?:the\s+)?(?:file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s+from\s+["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s+to\s+["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
+      "is",
+    ),
+  );
+  if (!m) return null;
+  const filePath = m[2]?.trim();
+  const find = stripWrappingQuotes(m[3] ?? "");
+  const replace = stripWrappingQuotes(m[4] ?? "");
+  if (!filePath || !find || !replace) return null;
+  ctx.lastWritePath = filePath;
+  return {
+    kind: "file_replace",
+    path: filePath,
+    find,
+    replace,
+    label: `Editing ${filePath}`,
+  };
+}
+
 function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
   // "replace X with Y in file F" / "in file F replace X with Y" /
   // "edit file F replacing X with Y"
@@ -492,8 +546,10 @@ function planReport(clause: string): DirectOp | null {
 
 function planSingleOp(clause: string, ctx: PlanContext): DirectOp | null {
   return (
+    planAddLineToFile(clause) ??
     planFileAppend(clause, ctx) ??
     planFileInsert(clause, ctx) ??
+    planChangeFromTo(clause, ctx) ??
     planWriteFile(clause, ctx) ??
     planFileReplace(clause, ctx) ??
     planReadFile(clause, ctx) ??

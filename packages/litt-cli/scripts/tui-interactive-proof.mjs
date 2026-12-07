@@ -204,7 +204,15 @@ async function main() {
   }
   await sleep(1200); // let Ink install raw mode + first render settle
   log("---- BOOT SCREEN ----\n" + screen.text() + "\n---------------------");
-  check("Header shows LOCAL execution target", /LOCAL|BYOK/i.test(screen.text()));
+  // The compact header's contract is identity + workspace context; the
+  // uppercase LOCAL/TOOLS badges were deliberately removed (ink/header.tsx)
+  // and execution target is now reported by `litt doctor`/`litt status` and
+  // per tool result (observability locus), not by the boot header. Assert
+  // what the header actually guarantees instead of a removed badge.
+  check(
+    "Header renders workspace context (project / branch)",
+    /agent\/cli-remediation-20261206|litlabs-website/i.test(screen.text()),
+  );
 
   // 2. Signed-out local tool missions — seed MANY small messages so the
   //    transcript overflows the region with per-message fit. This exercises
@@ -265,8 +273,11 @@ async function main() {
   //    "Streaming output does not yank a scrolled viewport" applies to an
   //    already-running turn and is covered by the transcript-scroll unit
   //    tests — a fresh submission intentionally re-anchors to live.
+  // Let the scroll keys settle before submitting: an Enter that lands while
+  // the previous key is still being processed can be swallowed.
+  await sleep(700);
   child.write("/local git log --oneline -1");
-  await sleep(250);
+  await sleep(400);
   child.write("\r");
   const baseline = (outputTail.match(/git log --oneline -1/g) ?? []).length;
   const done = await waitFor("extra mission completed", () =>

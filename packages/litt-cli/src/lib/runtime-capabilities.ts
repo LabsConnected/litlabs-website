@@ -38,6 +38,19 @@ export interface N8nCapability {
   bridgeSecretConfigured: boolean;
   /** True only when both pieces are present. */
   configured: boolean;
+  /**
+   * Configured → reachable → operational are three different claims.
+   *
+   *   configured   env present (no network)
+   *   reachable    the bridge URL answered a bounded health request
+   *   operational  reachable AND signing secret AND a webhook path that
+   *                actually accepted a dispatch — only an authorized
+   *                operator can establish this, so the CLI reports
+   *                "operational not verified" rather than assuming it.
+   */
+  reachability: "not-configured" | "unchecked" | "reachable" | "unreachable";
+  /** Short, non-secret detail (host and status only). */
+  detail: string | null;
 }
 
 export interface McpCapability {
@@ -78,6 +91,10 @@ export interface CollectCapabilitiesOptions {
   } | null;
   authCheck?: () => Promise<boolean>;
   platform?: string;
+  /** Set false to skip the bounded n8n reachability probe. */
+  probeN8n?: boolean;
+  fetchImpl?: typeof fetch;
+  n8nTimeoutMs?: number;
 }
 
 /** Check workspace read/write access without creating or modifying anything. */
@@ -115,11 +132,65 @@ export function checkWorkspaceAccess(
 export function describeN8nCapability(env: NodeJS.ProcessEnv = process.env): N8nCapability {
   const bridgeUrlConfigured = !!env.N8N_WEBHOOK_URL?.trim();
   const bridgeSecretConfigured = !!env.LITT_N8N_BRIDGE_SECRET?.trim();
+  const configured = bridgeUrlConfigured && bridgeSecretConfigured;
   return {
     bridgeUrlConfigured,
     bridgeSecretConfigured,
-    configured: bridgeUrlConfigured && bridgeSecretConfigured,
+    configured,
+    reachability: configured ? "unchecked" : "not-configured",
+    detail: null,
   };
+}
+
+/**
+ * Bounded reachability probe for the Brain Bridge URL.
+ *
+ * Health only: a 2xx/401/403 proves something is listening at the configured
+ * host; it proves nothing about workflows, signing, or authorization. The URL
+ * is never printed with credentials — only origin + path.
+ */
+export async function probeN8nReachability(
+  capability: N8nCapability,
+  options: { env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<N8nCapability> {
+  if (!capability.bridgeUrlConfigured) return capability;
+  const env = options.env ?? process.env;
+  const raw = env.N8N_WEBHOOK_URL?.trim();
+  if (!raw) return { ...capability, reachability: "unreachable", detail: "N8N_WEBHOOK_URL is empty" };
+
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { ...capability, reachability: "unreachable", detail: "N8N_WEBHOOK_URL is not a valid URL" };
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 2_000;
+  const target = `${url.origin}/healthz`;
+  try {
+    const response = await fetchImpl(target, {
+      method: "GET",
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    // 401/403 still proves a service is there; only transport/5xx count as down.
+    if (response.ok || response.status === 401 || response.status === 403) {
+      return {
+        ...capability,
+        reachability: "reachable",
+        detail: `${url.host} responded ${response.status} (health only — operational state not verified)`,
+      };
+    }
+    return {
+      ...capability,
+      reachability: "unreachable",
+      detail: `${url.host} responded ${response.status}`,
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.name === "TimeoutError" ? "timed out" : error.message : String(error);
+    return { ...capability, reachability: "unreachable", detail: `${url.host}: ${reason}` };
+  }
 }
 
 /**
@@ -181,7 +252,13 @@ export async function collectRuntimeCapabilities(
     localOnly,
     workspace: checkWorkspaceAccess(workspace, options.accessImpl ?? fs.accessSync),
     mcp,
-    n8n: describeN8nCapability(env),
+    n8n: options.probeN8n === false
+      ? describeN8nCapability(env)
+      : await probeN8nReachability(describeN8nCapability(env), {
+          env,
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+          ...(options.n8nTimeoutMs ? { timeoutMs: options.n8nTimeoutMs } : {}),
+        }),
     auth: { signedIn },
     bridge: describeBridgeCapability(options.platform ?? process.platform),
   };

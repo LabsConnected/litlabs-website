@@ -383,8 +383,12 @@ export async function doctorCommand(args: string[]): Promise<number> {
     console.log(`${label("Bridge:")} ${value(capabilities.bridge.note, c.dim)}`);
   }
 
-  if (capabilities.n8n.configured) {
-    ok("n8n Brain Bridge: configured (web app owns the router; not probed here)");
+  if (capabilities.n8n.configured && capabilities.n8n.reachability === "reachable") {
+    ok(`n8n Brain Bridge: configured + reachable — ${capabilities.n8n.detail ?? "health only"}`);
+    console.log(`${c.dim}  Operational dispatch (webhook path + signing + n8n approval) is NOT verified here; the web app owns the router.${c.reset}`);
+  } else if (capabilities.n8n.configured) {
+    warn(`n8n Brain Bridge: configured but ${capabilities.n8n.reachability} — ${capabilities.n8n.detail ?? "no detail"}`);
+    console.log(`${c.dim}  Configured means env present; reachable means the host answered. Neither is proof of a working workflow.${c.reset}`);
   } else {
     const missing = [
       capabilities.n8n.bridgeUrlConfigured ? null : "N8N_WEBHOOK_URL",

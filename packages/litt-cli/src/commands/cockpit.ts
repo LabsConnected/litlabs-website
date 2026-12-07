@@ -25,6 +25,7 @@ import { createRuntimeSession, type RuntimeSession } from "../lib/runtime-sessio
 import { RuntimeClient } from "../lib/runtime-client.js";
 import { ensureConfig } from "../lib/config.js";
 import { detectProject, fail, header, c, resolveProjectCwd } from "../lib/utils.js";
+import { registerMcpTools } from "../lib/mcp/register.js";
 import { resolveActiveProject, activeProjectDisplay } from "../lib/active-project.js";
 import { buildModelState, modelDisplayLabel } from "../lib/model-provider.js";
 import { getGitState } from "../lib/git-state.js";
@@ -182,6 +183,24 @@ export async function cockpitCommand(
     }),
   );
   session.installSigintHandler();
+  // MCP tools (if any are configured) join THIS session's canonical
+  // registry, so cockpit runs and `litt ask` share one tool surface and one
+  // approval/evidence path. No config means one ENOENT read and no child
+  // processes; a broken server is reported and contributes nothing.
+  {
+    const mcpReport = await registerMcpTools(session.getDefaultTools());
+    if (mcpReport.degraded) {
+      for (const server of mcpReport.servers.filter((s) => !s.connected)) {
+        console.error(`${c.yellow}!${c.reset} MCP server ${server.name} unavailable: ${server.error ?? "unknown error"}`);
+      }
+      for (const error of mcpReport.configErrors) {
+        console.error(`${c.yellow}!${c.reset} MCP config: ${error}`);
+      }
+    }
+    process.once("exit", () => {
+      void mcpReport.dispose();
+    });
+  }
   perfMark("cockpit:session-created");
 
   // ─── Startup recovery ───

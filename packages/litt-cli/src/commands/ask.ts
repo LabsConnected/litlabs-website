@@ -56,6 +56,12 @@ import {
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
 import { registerMcpTools } from "../lib/mcp/register.js";
+import {
+  isEditRequest,
+  missingEditTarget,
+  snapshotExistingTargets,
+  unmodifiedTargets,
+} from "../lib/request-verification.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
 import { createAskOutput } from "../lib/ask-output.js";
 import { hasAnyProviderKey, resolveProviderAdapter, providerLabel, resolveIdleStallMs } from "../lib/model-provider.js";
@@ -493,6 +499,21 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // Use the detected project root (walks upward from cwd)
   const projectRoot = project.rootDir;
 
+  // ─── Request verification (pre-flight) ──────────────────────────
+  // An edit request that names a file which does not exist is a request
+  // error. Left to the model, the measured behaviour was to invent the
+  // file (`missing-file.js`, 29 junk bytes) and run a build.
+  const missingEditPath = missingEditTarget(question, projectRoot);
+  if (missingEditPath) {
+    fail(`Cannot edit ${missingEditPath}: no such file in ${projectRoot}.`);
+    console.log(`${c.dim}  Name an existing file, or ask to create it. Nothing was changed.${c.reset}`);
+    return 1;
+  }
+  // Snapshot the request's own existing targets so completion can be
+  // checked against the user's actual request, not just tool success.
+  const requestedEdit = isEditRequest(question);
+  const requestedTargets = requestedEdit ? snapshotExistingTargets(question, projectRoot) : [];
+
   // Persistent conversation: --session NAME resumes stored history,
   // --new starts the named session over. History is replayed through
   // compactHistory so small context windows stay bounded.
@@ -543,15 +564,25 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     closeApprovalPrompt = driveApprovalBridgeFromTty(approvalBridge);
     onApprovalRequired = (request, risk) => approvalBridge.request(request, risk);
   } else if (explicitYes) {
+    // --yes is explicit operator authorization for approval-required work on
+    // this invocation. Dangerous/destructive risk is NEVER auto-approved.
+    //
+    // Non-shell mutating tools arrive with risk=null, so risk alone cannot
+    // decide them. `project.run` stays outside this allowlist on purpose: an
+    // arbitrary argv with no risk assessment is exactly the case where an
+    // automatic yes must not substitute for a human. Project-script tools
+    // (build/check/test) and write_file (path-safety enforced by its handler)
+    // are approved, which is what a headless deterministic run needs.
+    const explicitlyApprovedTools = new Set([
+      "project.write_file",
+      "project.build",
+      "project.check",
+      "project.test",
+    ]);
     onApprovalRequired = async (request, risk) => {
-      // --yes is explicit operator authorization for approval-required
-      // work on this invocation. Dangerous/destructive risk is NEVER
-      // auto-approved; non-shell mutating tools arrive with risk=null
-      // and only project.write_file is approved (path safety is enforced
-      // by its handler).
       if (risk?.level === "dangerous") return false;
       if (risk) return true;
-      return request.toolId === "project.write_file";
+      return explicitlyApprovedTools.has(request.toolId);
     };
   } else {
     onApprovalRequired = async () => false;
@@ -1668,6 +1699,24 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           gitSha: project.gitSha,
         }));
       } catch { /* stats are best-effort */ }
+    }
+
+    // ─── Request verification (post-flight) ─────────────────────────
+    // "complete" means the run claims it did the work. If the file the
+    // request named still has its pre-run content, that claim is false —
+    // measured: a 22-byte write to a NEW src/js/app.js, described as
+    // success while the requested app.js was never touched.
+    if (result.termination === "complete" && requestedTargets.length > 0) {
+      const untouched = unmodifiedTargets(requestedTargets, projectRoot);
+      if (untouched.length === requestedTargets.length) {
+        result.termination = "failed";
+        result.content =
+          `The requested file${untouched.length === 1 ? "" : "s"} ${untouched.join(", ")} ` +
+          `did not change. ${result.content}`;
+        if (!output.structured) {
+          fail(`Request NOT satisfied: ${untouched.join(", ")} is unchanged.`);
+        }
+      }
     }
 
     const exitCode = interrupted || result.termination === "cancelled" ? 130 : result.termination === "complete" ? 0 : 1;

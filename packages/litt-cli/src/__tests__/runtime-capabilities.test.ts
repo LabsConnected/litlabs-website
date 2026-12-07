@@ -7,6 +7,7 @@ import {
   collectRuntimeCapabilities,
   describeBridgeCapability,
   describeN8nCapability,
+  probeN8nReachability,
 } from "../lib/runtime-capabilities.js";
 
 describe("workspace access truth", () => {
@@ -56,6 +57,8 @@ describe("n8n capability", () => {
       bridgeUrlConfigured: false,
       bridgeSecretConfigured: false,
       configured: false,
+      reachability: "not-configured",
+      detail: null,
     });
     expect(describeN8nCapability({ N8N_WEBHOOK_URL: "https://n8n.example" })).toMatchObject({
       bridgeUrlConfigured: true,
@@ -66,7 +69,37 @@ describe("n8n capability", () => {
         N8N_WEBHOOK_URL: "https://n8n.example",
         LITT_N8N_BRIDGE_SECRET: "secret-value",
       }),
-    ).toMatchObject({ configured: true });
+    ).toMatchObject({ configured: true, reachability: "unchecked" });
+  });
+
+  it("distinguishes configured, reachable and unreachable without leaking secrets", async () => {
+    const configured = describeN8nCapability({
+      N8N_WEBHOOK_URL: "https://n8n.internal.example/webhook/litt",
+      LITT_N8N_BRIDGE_SECRET: "very-secret",
+    });
+
+    const reachable = await probeN8nReachability(configured, {
+      env: { N8N_WEBHOOK_URL: "https://n8n.internal.example/webhook/litt" },
+      fetchImpl: (async () => new Response("{\"status\":\"ok\"}", { status: 200 })) as typeof fetch,
+    });
+    expect(reachable.reachability).toBe("reachable");
+    expect(reachable.detail).toContain("n8n.internal.example");
+    expect(JSON.stringify(reachable)).not.toContain("very-secret");
+
+    const unauthorized = await probeN8nReachability(configured, {
+      env: { N8N_WEBHOOK_URL: "https://n8n.internal.example/webhook/litt" },
+      fetchImpl: (async () => new Response("", { status: 401 })) as typeof fetch,
+    });
+    expect(unauthorized.reachability).toBe("reachable");
+
+    const down = await probeN8nReachability(configured, {
+      env: { N8N_WEBHOOK_URL: "https://n8n.internal.example/webhook/litt" },
+      fetchImpl: (async () => {
+        throw new Error("fetch failed");
+      }) as typeof fetch,
+    });
+    expect(down.reachability).toBe("unreachable");
+    expect(down.detail).toContain("fetch failed");
   });
 
   it("does not expose secret values, only presence", () => {
