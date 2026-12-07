@@ -156,4 +156,11 @@ describe("resolveChatImageSrc — chat renders what Media renders", () => {
       "blob:https://www.litlabs.net/6f2b1d3a",
     );
   });
+
+  it("passes an already-resolved /api/ display URL through unchanged (never re-wrapped as a workspace path)", () => {
+    const resolved =
+      "/api/studio-projects/proj-1/files/raw?path=public%2Fassets%2Fimages%2Fblue-mug.png";
+    expect(resolveChatImageSrc("proj-1", resolved)).toBe(resolved);
+    expect(resolveChatImageSrc(null, resolved)).toBe(resolved);
+  });
 });

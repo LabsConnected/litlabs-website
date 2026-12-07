@@ -33,6 +33,12 @@ import { runAgentLoop } from "@/lib/litt-intelligence/agent-loop";
 import { runAgentLoopV2, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
 import { findToolCallMarkup, stripToolCallMarkupText } from "@/lib/litt-intelligence/tool-call-markup";
 import { detectProseToolIntent } from "@/lib/litt-intelligence/prose-tool-intent";
+import {
+  detectClearEditIntent,
+  detectToollessRefusal,
+  hasLooseEditSignal,
+  isToolCapabilityQuestion,
+} from "@/lib/litt-intelligence/edit-intent";
 import { withV1NoToolsDirective } from "@/lib/litt-intelligence/text-lane-guard";
 import { sanitizeTextLaneHistory } from "@/lib/litt-intelligence/toolless-lane-guard";
 import { runLaunchFlow, type LaunchFlowResult } from "@/lib/litt-intelligence/launch-flow";
@@ -56,8 +62,16 @@ import {
   type ClientRuntimeHint,
 } from "@/lib/litt-intelligence/canonical-runtime-context";
 import { classifyIntent } from "@/lib/litt-kernel";
+import { classifyStudioNewProjectRequest } from "@/lib/studio/new-project-guard";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
 import { detectAndExecuteTool, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
+import {
+  appendMediaShowToFinalText,
+  mediaShowMarkdown,
+  mediaShowPromptHint,
+  resolveMediaShowRequest,
+  type MediaShowHit,
+} from "@/lib/litt-intelligence/media-show";
 import { sourcesFromToolResult } from "@/lib/litt-intelligence/search-sources";
 import { deploymentEvidenceFrom, evaluateCompletion } from "@/lib/studio/completion-evidence";
 import {
@@ -169,6 +183,50 @@ export function resolveV1ToV2Reroute(
   if (!ctx.fileOpsReachable) return null;
   if (ctx.aborted) return null;
   return markupToolId;
+}
+
+/**
+ * Context for the V1 refusal-rescue re-route decision (FR-075).
+ */
+export interface V1RefusalRerouteContext extends V1RerouteContext {
+  /**
+   * The user's message carried an edit signal — the refusal answered
+   * an edit request, not a question. A refusal to a genuine question
+   * (or to a capability question, excluded by the caller) is never
+   * rescued: the text lane's honest answer stands.
+   */
+  userAskedForEdit: boolean;
+}
+
+/**
+ * V1 refusal-rescue re-route decision (FR-075, defense in depth).
+ *
+ * The pre-lane edit-intent signal (detectClearEditIntent) keeps clear
+ * edit requests out of the V1 text-only lane, but a conservative
+ * classifier can still miss. When it does, the lane's model — honestly
+ * told no tools are attached — answers the edit request with a
+ * no-tools REFUSAL ("I don't have file tools active on this turn")
+ * that neither the markup guard nor the prose-announcement guard can
+ * see. When the refusal answers a message carrying an edit signal
+ * while a verified, reachable workspace is in context, retry the turn
+ * as a V2 structured-tool execution instead of delivering the refusal.
+ *
+ * Anything else — no refusal, no edit signal in the user message, no
+ * workspace in context, a dead file transport, or a cancelled run —
+ * returns null so the caller keeps the existing V1 outcome.
+ *
+ * @returns the refusal pattern name to re-route for, or null.
+ */
+export function resolveV1RefusalReroute(
+  refusalPattern: string | null | undefined,
+  ctx: V1RefusalRerouteContext,
+): string | null {
+  if (!refusalPattern) return null;
+  if (!ctx.userAskedForEdit) return null;
+  if (!ctx.hasWorkspaceTransport) return null;
+  if (!ctx.fileOpsReachable) return null;
+  if (ctx.aborted) return null;
+  return refusalPattern;
 }
 
 async function postHandler(req: NextRequest, routeCtx: RouteParams) {
@@ -578,11 +636,95 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
 
-  // Persist a binding change ONLY when the user confirmed it — the
-  // "rebind" branches above are the sole paths that set an
-  // effectiveProjectId different from the stored binding. The silent
-  // persist that used to live here is gone: without a decision, any
-  // would-be change already stopped at a 409 above.
+  // 5.1 NEW-PROJECT GUARD (incident 2026-12-05, ~18:19 and ~18:23 ET):
+  // a tester asked LiTT, inside the "Benchmark Roofing Test Dec 5"
+  // chat, to create a NEW project for a disposable build. Nothing in
+  // this route classified the request and the Studio loop has no
+  // create_project tool, so the model — handed the bound project's
+  // workspace — proposed build actions against Benchmark, and only the
+  // human denying both approval cards prevented writes in the wrong
+  // project. Larry's standing rule: a request to create a project
+  // creates and targets the NEW project; chat never builds in whatever
+  // project happens to be open instead.
+  //
+  // The decision is deterministic (new-project-guard.ts, reusing the
+  // intent router's own gates):
+  //   "create" (the request names the project) — create it here, move
+  //     the chat to it via the same persist path a confirmed rebind
+  //     uses below, and run there. The user's own create request is
+  //     the authorization; the move is not silent — the run's context
+  //     and first reply name the new project (createdProjectNote) and
+  //     every approval card carries its name (approval-target.ts).
+  //   "ask" (no usable name) — stop with a 409 naming the project this
+  //     chat IS tied to, so the user can see exactly where the work
+  //     would have landed. Nothing runs anywhere.
+  // A send carrying an explicit projectContextDecision is the user's
+  // own project decision for this turn — the guard never overrides it.
+  let createdProjectNote: string | null = null;
+  if (!projectContextDecision && !visionConversation) {
+    const newProjectDecision = classifyStudioNewProjectRequest(message);
+    if (newProjectDecision.kind === "ask") {
+      return NextResponse.json(
+        {
+          error: "New project needs a name",
+          code: "PROJECT_CREATE_NEEDS_NAME",
+          detail:
+            `You asked for a new project, but this chat is tied to "${ctx.projectName}", so nothing ran — ` +
+            `building now would land in "${ctx.projectName}". ` +
+            `Name the new project (for example: create a new project called "My New Site") and the work will happen there instead.`,
+          conversationProject: projectRef(boundProjectId, ctx.projectName),
+        },
+        { status: 409 },
+      );
+    }
+    if (newProjectDecision.kind === "create") {
+      const { createBlankProject } = await import("@/lib/projects/project-repository");
+      const created = await createBlankProject({
+        userId,
+        name: newProjectDecision.name,
+        templateId: "blank-static",
+        accessMode: "private",
+        // One project per send: a client retry of this same send
+        // returns the project it already created instead of minting a
+        // duplicate (createBlankProject's idempotency contract).
+        idempotencyKey: `chat-create:${clientRequestId}`,
+      }).catch(() => null);
+      const createdCtx = created
+        ? await buildStudioContext(userId, conversation.id, created.id, agentSlug)
+        : null;
+      if (!created || !createdCtx) {
+        // Fail closed: never fall back to building in the bound
+        // project after a create request.
+        return NextResponse.json(
+          {
+            error: "New project could not be opened",
+            code: "PROJECT_NOT_AVAILABLE",
+            detail: "The new project could not be created or verified for your account, so nothing ran anywhere.",
+            conversationProject: projectRef(boundProjectId, ctx.projectName),
+          },
+          { status: 409 },
+        );
+      }
+      ctx = createdCtx;
+      effectiveProjectId = created.id;
+      createdProjectNote =
+        `TARGET PROJECT: this run operates in "${createdCtx.projectName}" — a NEW project created at the user's request on this turn; this chat has been moved to it. ` +
+        `State this target by name in your first reply, before any tool call. Do NOT work in any other project.`;
+      studioLog("message:new_project_created_for_turn", {
+        conversationId: conversation.id,
+        userId,
+        projectId: created.id,
+      });
+    }
+  }
+
+  // Persist a binding change ONLY when the user authorized it — the
+  // "rebind" branches above (an explicit confirmation) and the
+  // new-project guard (the user's own create request, step 5.1) are
+  // the sole paths that set an effectiveProjectId different from the
+  // stored binding. The silent persist that used to live here is gone:
+  // without an authorization, any would-be change already stopped at
+  // a 409 above.
   if (effectiveProjectId && effectiveProjectId !== boundProjectId) {
     await admin
       .from("studio_conversations")
@@ -875,7 +1017,39 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     agentInstanceId: runtimeAgent?.agentInstanceId ?? undefined,
   }, runtimeAgent);
 
-  const prompt = built.fullPrompt + "\n\n" + runtimeContextBlock;
+  // Media-show resolution (FR-056 follow-on, 2026-12-05): a plain
+  // "show me <file>" request for an image that already exists in this
+  // project's Media library is resolved HERE, deterministically,
+  // before either lane runs. Neither lane could do it alone — the
+  // registry has no media-retrieval tool, and the request shape
+  // routes to the V1 text-only lane, which attaches no tools by
+  // design (the live failure: LiTT truthfully replied it had "no
+  // direct file viewer tool available on this turn"). Showing a
+  // picture in chat must not require a build session or terminal, so
+  // the route resolves the asset through the Asset Lake repository
+  // (server-side ownership enforced there), tells the model the image
+  // is being attached, and appends the render markdown to the settled
+  // final text at each lane's finalize site below — the same
+  // platform-append pattern as appendChatImagesToFinalText, so the
+  // image lands in the persisted message record and survives refresh.
+  // A miss (no such asset in the caller's scope, ambiguous name, no
+  // display intent) leaves the turn completely unchanged.
+  let mediaShowHit: MediaShowHit | null = null;
+  if (!visionConversation) {
+    try {
+      mediaShowHit = await resolveMediaShowRequest({
+        clerkId: clerkId ?? "",
+        projectId: runProjectId || null,
+        message: resolvedMessage,
+      });
+    } catch {
+      mediaShowHit = null;
+    }
+  }
+
+  const prompt = built.fullPrompt + "\n\n" + runtimeContextBlock +
+    (createdProjectNote ? "\n" + createdProjectNote : "") +
+    (mediaShowHit ? "\n\n" + mediaShowPromptHint(mediaShowHit) : "");
   const agentDisplayName = built.agentDisplayName;
 
   // 10.5. Agent Loop — V2 when workspace execution is available, V1 fallback otherwise.
@@ -900,8 +1074,32 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   const detcodegenPinned =
     isDeterministicCodegenModel(typeof body.model === "string" ? body.model : undefined)
     && canonicalCtx.executionMode === "auto";
+  // FR-075: the kernel classifier can still false-negative on
+  // plain-worded style edits whose verb sits outside its verb×target
+  // matrix ("make the header blue", "make it blue", "set the
+  // background to dark") — those turns fell into the V1 text-only
+  // lane, whose model honestly replied "I don't have file tools
+  // active on this turn" and the refusal settled as a completed
+  // answer. A conservative edit-intent signal forces the execution
+  // lane exactly like the codegen pin: V2 when a verified workspace
+  // exists, the coded TOOL_EXECUTION_UNAVAILABLE refusal below when
+  // it does not — never a tool-less chat turn. Project context is
+  // required: an edit needs a project to land in. Ambiguous messages
+  // (questions, discussion, past-tense narrative) never fire the
+  // signal — see edit-intent.ts.
+  const editIntentHit = !visionConversation && runProjectId
+    ? detectClearEditIntent(resolvedMessage)
+    : null;
+  if (editIntentHit && !built.kernelResult.decision.routing.requiresExecution) {
+    studioLog("message:edit_intent_reroute", {
+      conversationId: conversation.id,
+      projectId: runProjectId,
+      userId,
+      intent: editIntentHit.pattern,
+    });
+  }
   const executionRequired = !visionConversation &&
-    (!!built.kernelResult.decision.routing.requiresExecution || detcodegenPinned);
+    (!!built.kernelResult.decision.routing.requiresExecution || detcodegenPinned || editIntentHit !== null);
   // Read-only workspace inspection, per the kernel's classification
   // (#905 pattern group, recorded as routing.taskKind). Such a turn
   // executes through the tool lane but must never be completed like a
@@ -1016,7 +1214,12 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
    * context) can construct the same config the normal V2 path uses.
    */
   const buildV2Config = (): Partial<AgentLoopConfig> => ({
-    systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock,
+    systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock +
+      (createdProjectNote ? "\n" + createdProjectNote : ""),
+    // The run's target project name — approval reasons carry it so the
+    // user sees which project a gated action will touch (the project
+    // resolved in step 5, including a guard-created project from 5.1).
+    projectName: ctx.projectName ?? undefined,
     executionMode: canonicalCtx.executionMode,
     enableBuildFix: true,
     isStaticWorkspace: canonicalCtx.framework === "static",
@@ -1113,8 +1316,13 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   let reservationId: string | null = null;
   let actionRun: ActionRun | null = null;
   let actionContext: ActionExecutionContext | null = null;
-  const finishAgentBilling = async (billingResult: Parameters<typeof settleRun>[1]): Promise<void> => {
-    if (!agentRunId) return;
+  // FR-079: finishAgentBilling returns the CONFIRMED settled charge so the
+  // run-completion payload can show the customer what the run actually cost.
+  // Null when there is no billing run or the settlement is unconfirmed — an
+  // unconfirmed figure is never displayed. Display only: the settlement
+  // itself is FR-071's machinery and is not altered here.
+  const finishAgentBilling = async (billingResult: Parameters<typeof settleRun>[1]): Promise<number | null> => {
+    if (!agentRunId) return null;
     try {
       const outcome = await settleRun(agentRunId, billingResult, reservedCredits, reservationId);
       if (!outcome.ok) {
@@ -1122,12 +1330,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           billingRunId: agentRunId,
           billingStatus: outcome.billingStatus,
         });
+        return null;
       }
+      return typeof outcome.creditsCharged === "number" ? outcome.creditsCharged : null;
     } catch (error) {
       studioLog("message:billing_settle_exception", {
         billingRunId: agentRunId,
         errorClass: error instanceof Error ? error.name : "unknown",
       });
+      return null;
     }
   };
   if (clerkId) {
@@ -1603,6 +1814,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             : runLaunchFlow({
           userMessage: resolvedMessage,
           projectId: runProjectId ?? "",
+          projectName: cfg.projectName,
           userId,
           transport,
           systemPrompt: cfg.systemPrompt,
@@ -1889,6 +2101,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 ? "completed"
                 : "failed";
 
+        // Media-show: on a completed turn that resolved a library
+        // image, the platform appends the render markdown itself so
+        // the image is part of the persisted message (see the
+        // resolution above buildPrompt). Failed/cancelled turns stay
+        // failure-honest — no success imagery pasted onto them.
+        if (mediaShowHit && finalMessageStatus === "completed") {
+          assistantText = appendMediaShowToFinalText(assistantText, mediaShowHit);
+        }
+
         // Sources channel (Round 2 diagnosis, defect 2): the loop
         // result's sources persist on the message through this same
         // finalize write (fifth argument). Turns that never searched
@@ -1961,13 +2182,17 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             status: finalMessageStatus,
           });
         }
+        // FR-079: the confirmed settled charge for this run, carried into
+        // the done payload's execution evidence below (null = no confirmed
+        // figure, so the completion surface shows no cost line at all).
+        let settledCreditsCharged: number | null = null;
         if (agentRunId) {
           // ACC-01 F6: the settle amount never depended on the agent kind —
           // the old `runtimeAgent ? … : 0` forced every built-in run to
           // settle at 0 even when a reservation existed. Estimate from the
           // same prompt/response sizes the reserve used.
           const actualCredits = estimateCredits(Math.ceil(finalPrompt.length / 4), Math.ceil(assistantText.length / 4), 1, 1);
-          await finishAgentBilling({
+          settledCreditsCharged = await finishAgentBilling({
             inputTokens: Math.ceil(finalPrompt.length / 4),
             outputTokens: Math.ceil(assistantText.length / 4),
             actualCredits,
@@ -2050,6 +2275,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 // the loop recorded it (contributors / modelFailed /
                 // failedHonestly) and only the status used to survive.
                 failureReason,
+                // FR-079: the run's ACTUAL settled charge rides the
+                // evidence so the closing summary can show what the run
+                // cost. Only a terminal settle is attached — an
+                // awaiting_approval pause has not settled the run's final
+                // cost (the resume settles its own segment separately),
+                // and an unconfirmed settlement attaches nothing.
+                ...(settledCreditsCharged !== null && finalMessageStatus !== "awaiting_approval"
+                  ? { billing: { creditsCharged: settledCreditsCharged } }
+                  : {}),
               },
             } : {}),
           },
@@ -2227,6 +2461,62 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             return;
           }
 
+          // FR-075 refusal rescue (defense in depth): the pre-lane
+          // edit-intent signal keeps clear edit requests out of this
+          // lane, but a conservative classifier can still miss — and
+          // this lane's model, honestly told no tools are attached,
+          // answers an edit request with a no-tools REFUSAL ("I don't
+          // have file tools active on this turn") that neither the
+          // markup guard above nor the prose-announcement guard below
+          // can see. When the refusal answers a message carrying an
+          // edit signal and a verified, reachable workspace exists,
+          // retry the turn as a V2 execution instead of delivering
+          // the refusal. One shot by construction: the V2 path never
+          // returns to this finalization. When no workspace can be
+          // connected, the refusal is not delivered as a completed
+          // answer either — v1RefusalFailed below fails the turn
+          // honestly, like the prose stall.
+          const v1RefusalHit = !cancelledV1 && assistantText && !v1MarkupHit
+            ? detectToollessRefusal(assistantText)
+            : null;
+          const refusalEditSignal = v1RefusalHit !== null && !visionConversation &&
+            !isToolCapabilityQuestion(resolvedMessage) && hasLooseEditSignal(resolvedMessage);
+          if (!visionConversation && v1RefusalHit !== null && refusalEditSignal &&
+            !executionAbort.signal.aborted && v2Transport === null) {
+            v2Transport = await connectWorkspaceForExecution();
+          }
+          const refusalReroute = resolveV1RefusalReroute(
+            visionConversation ? undefined : v1RefusalHit?.pattern,
+            {
+              hasWorkspaceTransport: v2Transport !== null,
+              fileOpsReachable: v2Transport?.fileOpsReachable !== false,
+              aborted: cancelledV1 || executionAbort.signal.aborted,
+              userAskedForEdit: refusalEditSignal,
+            },
+          );
+          if (refusalReroute !== null && v2Transport !== null) {
+            studioLog("message:v1_refusal_reroute", {
+              requestId: rid,
+              conversationId: conversation.id,
+              projectId: runProjectId,
+              userId,
+              intent: refusalReroute,
+            });
+            // The V1 refusal text already streamed; tell the client
+            // the turn is being retried as an executable task before
+            // the V2 progress events take over.
+            safeEvent({ type: "status", summary: "Retrying as an executable task…" });
+            const rerouteCfg = buildV2Config();
+            if (await ensureActionRun(rerouteCfg)) {
+              await runV2Execution(rerouteCfg, v2Transport, true);
+            }
+            // Either the V2 execution ran (it owns the final message/run
+            // state) or ensureActionRun failed (it already persisted the
+            // failure and settled the run) — skip the V1 finalization below.
+            return;
+          }
+          const v1RefusalFailed = v1RefusalHit !== null && refusalEditSignal;
+
           // Prose tool-intent completion guard (Defect A): the markup
           // detector above cannot see a narration — a reply that
           // ANNOUNCES a lookup ("I'll look that up with a web search")
@@ -2294,18 +2584,36 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // complete regardless of how confident or detailed the model's
           // text sounds.
           const v1MutationRequired = executionRequired;
-          const v1Failed = !cancelledV1 && (v1Empty || v1MarkupHit !== null || v1ProseHit !== null || v1MutationRequired);
+          const v1Failed = !cancelledV1 && (v1Empty || v1MarkupHit !== null || v1ProseHit !== null || v1MutationRequired || v1RefusalFailed);
           const v1MessageStatus: MessageStatus = cancelledV1 ? "cancelled" : v1Failed ? "failed" : "completed";
-          const v1FinalContent = v1MarkupHit
+          let v1FinalContent = v1MarkupHit
             ? "The model produced a tool call in a format this run cannot execute, so nothing was executed."
             : v1ProseHit
               ? "The assistant described a lookup instead of running it, so no search was performed and the question was not answered. Please try again."
-              : v1MutationRequired
+              : v1MutationRequired || v1RefusalFailed
               ? "This request needs file operations, but no executable workspace was available for this turn, so nothing was created or changed. Please try again."
               : assistantText ||
                   (v1Empty
                     ? "The model returned an empty response — nothing was produced. Send the request again to retry."
                     : undefined);
+          // Media-show: a completed text-lane turn that resolved a
+          // library image gets the render markdown appended by the
+          // platform (see the resolution above buildPrompt) — this is
+          // the exact lane the 2026-12-05 live failure travelled. The
+          // appended block is also streamed as a final text event so
+          // the live transcript renders the image immediately, not
+          // only after a reload from the persisted record.
+          if (mediaShowHit && v1MessageStatus === "completed" && v1FinalContent) {
+            const extended = appendMediaShowToFinalText(v1FinalContent, mediaShowHit);
+            if (extended !== v1FinalContent) {
+              v1FinalContent = extended;
+              // The terminal done event carries assistantText — keep
+              // it identical to the persisted record so the client's
+              // settled message includes the image without a reload.
+              assistantText = extended;
+              safeEvent({ type: "text", text: `\n\n${mediaShowMarkdown(mediaShowHit)}` });
+            }
+          }
           // Sources persist through the finalize write (fifth
           // argument) only when the announced lookup produced them —
           // every other V1 turn keeps the exact pre-sources call.
@@ -2314,11 +2622,14 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           } else {
             await updateMessageStatus(assistantMessage.id, userId, v1MessageStatus, v1FinalContent);
           }
+          // FR-079: confirmed settled charge, carried into this path's
+          // done payload below (null = no confirmed figure to show).
+          let v1SettledCreditsCharged: number | null = null;
           if (agentRunId) {
             // ACC-01 F6: see the V2 settle site — built-in runs settle a
             // real estimated amount, not a forced 0.
             const actualCredits = estimateCredits(Math.ceil(finalPrompt.length / 4), Math.ceil(assistantText.length / 4), 1, 1);
-            await finishAgentBilling({
+            v1SettledCreditsCharged = await finishAgentBilling({
               inputTokens: Math.ceil(finalPrompt.length / 4),
               outputTokens: Math.ceil(assistantText.length / 4),
               actualCredits,
@@ -2444,6 +2755,12 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                     mutating: false,
                   })),
                   deployment: null,
+                  // FR-079: the turn's ACTUAL settled charge, when the
+                  // settlement confirmed one — same display contract as
+                  // the V2 path above.
+                  ...(v1SettledCreditsCharged !== null
+                    ? { billing: { creditsCharged: v1SettledCreditsCharged } }
+                    : {}),
                 },
               },
               revision: newRevision,

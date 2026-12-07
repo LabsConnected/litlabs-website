@@ -29,13 +29,13 @@ export const revalidate = 60;
 
 export const metadata: Metadata = {
   ...buildMetadata({
-    title: "LiTT — AI Project Operator & Creative Workspace",
+    title: "LiTT: AI Website Builder for Small Businesses",
     description:
       "LiTT plans, builds, edits real projects, uses tools, verifies work, and helps you ship from one workspace. Build apps, media, and workflows at litlabs.net.",
     path: "/",
     index: true,
   }),
-  title: { absolute: "LiTT — AI Project Operator & Creative Workspace | LiTTree LabStudios · litlabs.net" },
+  title: { absolute: "LiTT: AI Website Builder for Small Businesses | LiTTree LabStudios · litlabs.net" },
 };
 
 const homeSchema = {
@@ -129,7 +129,7 @@ const homeSchema = {
         },
         {
           "@type": "Offer",
-          name: "Creator",
+          name: "Creator Beta",
           price: planOfferPrice("creator_beta"),
           priceCurrency: "USD",
           url: absoluteUrl("/pricing"),

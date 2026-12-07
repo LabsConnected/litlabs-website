@@ -50,10 +50,17 @@ import { checkSiteQuality, siteQualityDiagnostics, siteQualityFailureMessage } f
 import { checkDesignContract, designContractDiagnostics, designContractFailureMessage } from "./design-contract";
 import { checkImageTopics, imageTopicDiagnostics, imageTopicFailureMessage } from "./image-topic-check";
 import { checkSiteCompleteness, siteCompletenessNote } from "./site-completeness";
+import {
+  checkFabricatedContent,
+  fabricationFailureMessage,
+  providedFactsText,
+  NO_INVENTED_FACTS_PROMPT,
+} from "@/lib/publish/fabrication-guard";
 import { designSpecPromptForRun, loadProjectDesignSpec } from "./design-spec-flow";
 import { studioLog } from "@/lib/studio/logger";
 import { DEPLOY_ONLY_PROMPT_NOTE, DEPLOY_TOOL_IDS, NO_DEPLOY_PROMPT_NOTE, deployOnlyRefusalError, instructionRequestsDeploy, isBlockedInDeployOnlyRun, isDeployOnlyInstruction, isDeployTool, noDeployRefusalError } from "./deploy-intent";
 import { settleRunOutcome, type RunFailureContributor } from "./run-settlement";
+import { approvalReasonWithTarget } from "./approval-target";
 import { cleanSearchText } from "./search-text";
 import { MAX_MESSAGE_SOURCES } from "./search-sources";
 import type { MessageSource } from "@/lib/studio/types";
@@ -135,12 +142,19 @@ import { isTerminalOwnerUser } from "@/lib/terminal-owner";
  *
  * Returns the computed capability plan for observability wiring.
  */
-function applyOrchestratorPrompts(
+export function applyOrchestratorPrompts(
   cfg: { systemPrompt: string },
   userMessage: string,
 ): import("./capability-planner").CapabilityPlan {
   const capabilityPlan = planCapabilities(userMessage);
   cfg.systemPrompt += "\n\n" + buildCapabilityPlanPrompt(capabilityPlan);
+
+  // FR-074: the no-invention instruction rides every cloud-lane run —
+  // build and edit alike (this function is applied on the initial run
+  // and the approval-resume path alike) — so free-hand generation
+  // follows the same "[Your …]" placeholder convention as the
+  // vertical templates instead of inventing business facts.
+  cfg.systemPrompt += "\n\n" + NO_INVENTED_FACTS_PROMPT;
 
   if (capabilityPlan.isReferenceMatch || isReferenceMatchRequest(userMessage)) {
     const refUrls = extractReferenceUrls(userMessage);
@@ -229,6 +243,15 @@ export interface AgentLoopConfig {
    * must never supply it itself.
    */
   conversationId?: string;
+  /**
+   * Display name of the project this run operates in, resolved
+   * server-side by the caller. Approval reasons are prefixed with it
+   * (approval-target.ts) so every approval surface — the reply text,
+   * the approval_required event, the paused-run record the card reads —
+   * names the run's target project before the user decides. Absent for
+   * non-Studio callers; the prefix is then simply not applied.
+   */
+  projectName?: string;
   /**
    * Browser session this loop invocation is driving (when the loop IS the
    * browser agent). Used for per-action metering idempotency keys
@@ -1804,7 +1827,7 @@ const LOCAL_SITE_QUALITY_CONTRACT =
   "- If the request names a theme/brand, express it through the tokens (background, accent, typography).\n" +
   "A page missing the <style> block, the semantic sections, or real copy is incomplete — write it fully the first time.";
 
-const LOCAL_SMALL_LANE_PROMPT =
+export const LOCAL_SMALL_LANE_PROMPT =
   "## Local coding mode\n" +
   "You are LiTT, a website-building agent. You act by emitting tool calls.\n" +
   "This model has no native tool channel — emit EACH call as a fenced block:\n\n" +
@@ -1841,7 +1864,11 @@ const LOCAL_SMALL_LANE_PROMPT =
   "- After the page exists emit preview.start, then stop.\n" +
   "- Emit only tool_call blocks — no prose, no explanations.\n" +
   "- Available: site.compose, site.patch, files.list, files.read, files.write, files.patch, apply_patch, files.delete, files.rename, files.mkdir, preview.start, preview.status.\n\n" +
-  LOCAL_SITE_QUALITY_CONTRACT;
+  LOCAL_SITE_QUALITY_CONTRACT +
+  // FR-074: the local lane follows the same no-invention rule as the
+  // cloud lane (applyOrchestratorPrompts) — one shared instruction.
+  "\n\n" +
+  NO_INVENTED_FACTS_PROMPT;
 
 // ── Topic packs (TOPIC-PACKS-SPEC-2026-11-19) ─────────────────────
 
@@ -2162,6 +2189,28 @@ function successfulMutationPaths(
         .flatMap((c) => c.paths ?? []),
     ),
   ];
+}
+
+/**
+ * FR-074 — the provided-facts text for the settlement fabrication
+ * check: the project's business profile (what the user actually told
+ * LiTT about their business), so a rating/testimonial/years claim the
+ * user provided is traced, not flagged as invented. Best-effort —
+ * any failure degrades to undefined (the strict check), never throws.
+ */
+async function providedFactsForFabricationCheck(
+  cfg: AgentLoopConfig,
+): Promise<string | undefined> {
+  try {
+    const projectId = cfg.qualityLoop?.projectId;
+    const userId = cfg.qualityLoop?.userId;
+    if (!projectId || !userId) return undefined;
+    const { getBusinessProfile } = await import("@/lib/business-profile-server");
+    const profile = await getBusinessProfile({ userId, projectId }).catch(() => null);
+    return providedFactsText(profile);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -5259,13 +5308,16 @@ async function runAgentLoopV2Inner(
         const grantsBuildScope = !buildScopeAuthorized && isBuildScopeTool(toolCall.toolId);
         // Phase 3: browser mutations get an action-and-target description
         // so the in-chat approval card says what is being approved.
-        const approvalReason = destructivePrep.reason ?? (grantsBuildScope
-          ? buildScopeApprovalReason(toolCall.toolId)
-          : await pauseReasonFor(
-              toolCall.toolId,
-              toolCall.inputs,
-              permResult.reason ?? "Approval required",
-            ));
+        const approvalReason = approvalReasonWithTarget(
+          destructivePrep.reason ?? (grantsBuildScope
+            ? buildScopeApprovalReason(toolCall.toolId)
+            : await pauseReasonFor(
+                toolCall.toolId,
+                toolCall.inputs,
+                permResult.reason ?? "Approval required",
+              )),
+          cfg.projectName,
+        );
         localProgress.emit({
           type: "approval_required",
           toolId: toolCall.toolId,
@@ -6136,6 +6188,32 @@ async function runAgentLoopV2Inner(
           failedHonestly = imageTopicFailureMessage(topicCheck.violations);
           finalText = failedHonestly;
         }
+      }
+    }
+  }
+  // FR-074 (2026-12-05) — the fabrication guard, beside the other
+  // read-back judges: the same validateNoFabricatedContent the
+  // publish gate runs, over the files this run just wrote, so
+  // invented facts (ratings, review counts, years claims, fresh
+  // testimonials, placeholder contacts) settle the build honestly
+  // failed HERE — before the customer sees a "ready" preview —
+  // instead of first surfacing at the publish door.
+  if (!cancelled && !failedHonestly) {
+    const fabricationCheck = await checkFabricatedContent({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+      providedFacts: await providedFactsForFabricationCheck(cfg),
+    });
+    if (fabricationCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Fabricated content",
+        passed: fabricationCheck.violations.length === 0,
+        ...(fabricationCheck.violations.length > 0 ? { errorCount: fabricationCheck.violations.length } : {}),
+      });
+      if (fabricationCheck.violations.length > 0) {
+        failedHonestly = fabricationFailureMessage(fabricationCheck.violations);
+        finalText = failedHonestly;
       }
     }
   }
@@ -7193,6 +7271,12 @@ export interface DeferredToolBatchContext {
    * multi-turn session reuse (mirrors AgentLoopConfig.conversationId).
    */
   conversationId?: string;
+  /**
+   * Owning run's target project name (mirrors AgentLoopConfig.projectName) —
+   * approval reasons raised inside the deferred batch carry the same
+   * project-target prefix as the owning loop's gates.
+   */
+  projectName?: string;
   /** Parent ActionRun for server-side ActionExecutionContext propagation. */
   actionRunId?: string;
   /** Static workspace (no host execution) — gates static read-back TEST evidence. */
@@ -7506,13 +7590,16 @@ export async function executeDeferredToolCalls(
       const grantsBuildScope = ctx.buildScopeApproved !== true && isBuildScopeTool(toolCall.toolId);
       // Phase 3: browser mutations get an action-and-target description
       // on the nested gate too.
-      const approvalReason = destructivePrep.reason ?? (grantsBuildScope
-        ? buildScopeApprovalReason(toolCall.toolId)
-        : await pauseReasonFor(
-            toolCall.toolId,
-            toolCall.inputs,
-            permResult.reason ?? "Approval required",
-          ));
+      const approvalReason = approvalReasonWithTarget(
+        destructivePrep.reason ?? (grantsBuildScope
+          ? buildScopeApprovalReason(toolCall.toolId)
+          : await pauseReasonFor(
+              toolCall.toolId,
+              toolCall.inputs,
+              permResult.reason ?? "Approval required",
+            )),
+        ctx.projectName,
+      );
       ctx.localProgress.emit({
         type: "approval_required",
         toolId: toolCall.toolId,
@@ -8396,6 +8483,7 @@ async function resumeAgentLoopV2Inner(
       state: deferredState,
       userId: cfg.userId,
       conversationId: cfg.conversationId,
+      projectName: cfg.projectName,
       actionRunId: cfg.actionRunId,
       actionContext: actionContextFrom(cfg),
       isStaticWorkspace: cfg.isStaticWorkspace,
@@ -9282,13 +9370,16 @@ async function resumeAgentLoopV2Inner(
         const grantsBuildScope = !buildScopeAuthorized && isBuildScopeTool(toolCall.toolId);
         // Phase 3: browser mutations get an action-and-target description
         // on the resumed-run gate too.
-        const approvalReason = destructivePrep.reason ?? (grantsBuildScope
-          ? buildScopeApprovalReason(toolCall.toolId)
-          : await pauseReasonFor(
-              toolCall.toolId,
-              toolCall.inputs,
-              permResult.reason ?? "Approval required",
-            ));
+        const approvalReason = approvalReasonWithTarget(
+          destructivePrep.reason ?? (grantsBuildScope
+            ? buildScopeApprovalReason(toolCall.toolId)
+            : await pauseReasonFor(
+                toolCall.toolId,
+                toolCall.inputs,
+                permResult.reason ?? "Approval required",
+              )),
+          cfg.projectName,
+        );
         localProgress.emit({ type: "approval_required", toolId: toolCall.toolId, reason: approvalReason });
 
         // Pause for approval in AUTO as well as ACT — the same contract as
@@ -9970,6 +10061,29 @@ async function resumeAgentLoopV2Inner(
           failedHonestly = imageTopicFailureMessage(topicCheck.violations);
           finalText = failedHonestly;
         }
+      }
+    }
+  }
+  // FR-074 (2026-12-05) — the fabrication guard, beside the other
+  // read-back judges (identical to the initial loop): invented facts
+  // in the resumed run's writes settle it honestly failed here, not
+  // at the publish door.
+  if (!cancelled && !failedHonestly) {
+    const fabricationCheck = await checkFabricatedContent({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => transport.readFile(path),
+      providedFacts: await providedFactsForFabricationCheck(cfg),
+    });
+    if (fabricationCheck.applies) {
+      localProgress.emit({
+        type: "build_result",
+        check: "Fabricated content",
+        passed: fabricationCheck.violations.length === 0,
+        ...(fabricationCheck.violations.length > 0 ? { errorCount: fabricationCheck.violations.length } : {}),
+      });
+      if (fabricationCheck.violations.length > 0) {
+        failedHonestly = fabricationFailureMessage(fabricationCheck.violations);
+        finalText = failedHonestly;
       }
     }
   }

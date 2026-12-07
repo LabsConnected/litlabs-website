@@ -58,6 +58,7 @@ vi.mock("@/components/chat/MessageAvatar", () => ({
 }));
 
 import StudioTranscript, { parseQualityChecklist } from "./StudioTranscript";
+import { formatRunTimestamp } from "../lib/last-run-outcome";
 import type { ChatMessage, AgentId } from "../stores/useStudioAgentStore";
 import { useExecutionStore } from "../stores/useExecutionStore";
 
@@ -722,6 +723,34 @@ describe("StudioTranscript — conversation/execution separation", () => {
     expect(lane.textContent).not.toMatch(/completed successfully/i);
   });
 
+  it("FR-076: a past failed run's work log is dated — framed as that run's record, not a live failure", () => {
+    const failedAt = new Date(2026, 11, 5, 14, 41).getTime();
+    renderTranscript([
+      runMessage({
+        content: "The build broke.",
+        status: "failed",
+        createdAt: failedAt,
+        execution: {
+          mode: "build",
+          toolCalls: [{ toolId: "edit_file", success: false, mutating: true }],
+          workspaceChange: { status: "unchanged" },
+        },
+        toolActivity: [{ toolId: "edit_file", success: false, summary: "Editing index.html" }],
+      }),
+    ]);
+    // The verdict itself is unchanged (FR-072 owns message/verdict text)…
+    expect(screen.getByTestId("studio-work-log").textContent).toMatch(/0 of 1 steps complete — failed/);
+    // …and the line now carries the run's own date/time beside it.
+    const time = screen.getByTestId("studio-work-log-time");
+    expect(time.textContent).toContain(formatRunTimestamp(failedAt));
+  });
+
+  it("FR-076: a completed run's work log carries no failure dating", () => {
+    renderTranscript([successfulBuild()]);
+    expect(screen.getByTestId("studio-work-log")).toBeTruthy();
+    expect(screen.queryByTestId("studio-work-log-time")).toBeNull();
+  });
+
   it("verdict line reports partial when the deployment never happened", () => {
     renderTranscript([
       runMessage({
@@ -751,6 +780,105 @@ describe("StudioTranscript — conversation/execution separation", () => {
     renderTranscript([runMessage()]);
     expect(screen.queryByTestId("studio-execution-block")).toBeNull();
     expect(screen.getByText(/Here's your audit report/)).toBeInTheDocument();
+  });
+});
+
+describe("StudioTranscript — run cost display (FR-079)", () => {
+  const runMessage = (over: Partial<ChatMessage> = {}): ChatMessage => ({
+    role: "assistant",
+    content: "Here's your audit report.",
+    status: "completed",
+    createdAt: Date.now(),
+    ...over,
+  });
+
+  const successfulBuild = (billing?: { creditsCharged: number }) =>
+    runMessage({
+      execution: {
+        mode: "build",
+        toolCalls: [
+          { toolId: "read_file", success: true, mutating: false },
+          { toolId: "edit_file", success: true, mutating: true },
+        ],
+        ...(billing ? { billing } : {}),
+      },
+      toolActivity: [
+        { toolId: "read_file", success: true, summary: "Reading index.html" },
+        { toolId: "edit_file", success: true, summary: "Editing index.html" },
+      ],
+    });
+
+  function renderTranscript(messages: ChatMessage[]) {
+    return render(
+      <StudioTranscript
+        messages={messages}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+  }
+
+  beforeEach(() => {
+    useExecutionStore.getState().reset();
+  });
+
+  afterEach(() => {
+    useExecutionStore.getState().reset();
+  });
+
+  it("shows the run's ACTUAL settled charge in the closing summary", () => {
+    renderTranscript([successfulBuild({ creditsCharged: 7 })]);
+    const cost = screen.getByTestId("studio-run-cost");
+    expect(cost.textContent).toBe("This run used 7 LiTTBits");
+    // The cost line lives inside the execution lane, under the verdict.
+    expect(screen.getByTestId("studio-execution-block")).toContainElement(cost);
+  });
+
+  it("formats the figure through the shared wallet formatter (thousands separator)", () => {
+    renderTranscript([successfulBuild({ creditsCharged: 1500 })]);
+    expect(screen.getByTestId("studio-run-cost").textContent).toBe("This run used 1,500 LiTTBits");
+  });
+
+  it("shows 0 charged for a fully released (failed) run — FR-071's guarantee", () => {
+    renderTranscript([
+      runMessage({
+        content: "The build broke.",
+        status: "failed",
+        execution: {
+          mode: "build",
+          toolCalls: [{ toolId: "edit_file", success: false, mutating: true }],
+          workspaceChange: { status: "unchanged" },
+          billing: { creditsCharged: 0 },
+        },
+        toolActivity: [{ toolId: "edit_file", success: false, summary: "Editing index.html" }],
+      }),
+    ]);
+    expect(screen.getByTestId("studio-run-cost").textContent).toBe(
+      "No LiTTBits were charged for this run",
+    );
+  });
+
+  it("shows NO cost line when the run carries no settled figure", () => {
+    renderTranscript([successfulBuild()]);
+    expect(screen.getByTestId("studio-work-log")).toBeInTheDocument();
+    expect(screen.queryByTestId("studio-run-cost")).toBeNull();
+  });
+
+  it("shows NO cost line while a run is still mid-flight", () => {
+    renderTranscript([
+      runMessage({
+        content: "Working on it…",
+        status: "streaming",
+        execution: {
+          mode: "build",
+          toolCalls: [{ toolId: "edit_file", success: true, mutating: true }],
+          billing: { creditsCharged: 7 },
+        },
+      }),
+    ]);
+    expect(screen.queryByTestId("studio-run-cost")).toBeNull();
+    expect(screen.queryByTestId("studio-execution-block")).toBeNull();
   });
 });
 
@@ -1219,5 +1347,165 @@ describe("StudioTranscript — sources channel (Round 2 diagnosis, defect 2)", (
     );
 
     expect(screen.queryByText("Sources")).toBeNull();
+  });
+});
+
+// ── FR-077 — the "Your site is ready" completion moment ────────────
+// docs/product/QUICK_BUILD.md Screen 6 existed only in docs: after a
+// build settled, the closing card said "Done" and the next interactive
+// surface was structurally the publish approval ask. The ready moment
+// is earned ONLY by a run that settled completed with a preview
+// available; failed and judge-failed (applied-but-unverified) runs
+// settle as failed and must never show it. These tests pin the
+// transcript-side guard; the composer-side gating (failed sends never
+// set `completion`) is pinned by the lifecycle-guard suite above.
+describe("StudioTranscript — FR-077 site-ready moment", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const readyCompletion = {
+    changes: { added: 3, modified: 1, deleted: 0, renamed: 0 },
+    previewUpdated: true,
+    repaired: false,
+    siteName: "QA Test Roofing",
+  };
+
+  it("shows the ready moment for a completed build with a preview: name, what was built, preview access and Publish as the next step", () => {
+    const onPublish = vi.fn();
+    const onOpenPreview = vi.fn();
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Your roofing site is built.", status: "completed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={readyCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+        onOpenPreview={onOpenPreview}
+        onPublishCompletion={onPublish}
+      />,
+    );
+
+    const card = screen.getByTestId("studio-completion");
+    expect(card.getAttribute("data-site-ready")).toBe("true");
+    expect(card.textContent).toContain("Your site is ready");
+    expect(card.textContent).toContain("QA Test Roofing");
+    expect(card.textContent).toContain("3 created");
+    expect(card.textContent).toContain("Preview updated");
+    // The recovery action never rides along on a clean completion.
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+
+    fireEvent.click(screen.getByTestId("studio-completion-open-preview"));
+    expect(onOpenPreview).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("studio-completion-publish"));
+    expect(onPublish).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the plain Done card — no ready moment, no Publish — for a completed edit with no preview", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Finished the edit.", status: "completed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={{
+          changes: { added: 0, modified: 1, deleted: 0, renamed: 0 },
+          previewUpdated: false,
+          repaired: false,
+          siteName: "QA Test Roofing",
+        }}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onPublishCompletion={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId("studio-completion");
+    expect(card.getAttribute("data-site-ready")).toBeNull();
+    expect(card.textContent).toContain("Done");
+    expect(card.textContent).not.toContain("Your site is ready");
+    expect(screen.queryByTestId("studio-completion-publish")).toBeNull();
+  });
+
+  it("shows NO ready moment for a failed run, even if a stale completion object claims a preview", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "The build failed.", status: "failed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={readyCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onPublishCompletion={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText("Your site is ready")).toBeNull();
+    expect(screen.queryByTestId("studio-completion-publish")).toBeNull();
+    // The failed run's own recovery affordance is what shows instead.
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  it("shows NO ready moment for an applied-but-unverified (judge-failed) run: it settles as failed and carries no completion", () => {
+    render(
+      <StudioTranscript
+        messages={[
+          { role: "user", content: "Make the page blue", createdAt: Date.now() },
+          { role: "assistant", content: "We hit a snag, try again.", status: "failed", createdAt: Date.now() },
+        ]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onOpenPreview={vi.fn()}
+        onPublishCompletion={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("studio-completion")).toBeNull();
+    expect(screen.queryByText("Your site is ready")).toBeNull();
+    expect(screen.queryByTestId("studio-completion-publish")).toBeNull();
+  });
+
+  it("at the publish gate the ready moment renders first and offers no second Publish action — the pending approval is the publish step", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Your roofing site is built.", status: "awaiting_approval", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={{ ...readyCompletion, awaitingPublishApproval: true }}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onPublishCompletion={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId("studio-completion");
+    expect(card.getAttribute("data-site-ready")).toBe("true");
+    expect(card.textContent).toContain("Your site is ready");
+    expect(card.textContent).toContain("Your publish approval is waiting below.");
+    expect(screen.queryByTestId("studio-completion-publish")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("renders the ready moment without a Publish button when no publish handler is wired (no dead control)", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Your roofing site is built.", status: "completed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={readyCompletion}
+        onDismissCompletion={vi.fn()}
+        onOpenPreview={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Your site is ready")).toBeTruthy();
+    expect(screen.queryByTestId("studio-completion-publish")).toBeNull();
   });
 });
