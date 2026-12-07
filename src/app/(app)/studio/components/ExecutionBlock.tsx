@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import { formatRunTimestamp } from "../lib/last-run-outcome";
 
 /**
  * Execution lane — the per-run execution block in the Studio transcript.
@@ -100,6 +101,7 @@ export function ExecutionBlock({
   verdict,
   details,
   costLabel,
+  settledAt,
 }: {
   /** Evidence-derived verdict ({ label, color }), or null when no run happened. */
   verdict: { label: string; color: string } | null;
@@ -111,6 +113,14 @@ export function ExecutionBlock({
    * no confirmed figure exists — the block then shows no cost line.
    */
   costLabel?: string | null;
+  /**
+   * FR-076 — when the run finished (ms epoch), passed for FAILED runs.
+   * The verdict of a past failed run is that run's record: dating it
+   * keeps a reloaded transcript from presenting a stale failure as
+   * the current state. Absent for live/completed runs, whose lines
+   * stay exactly as before.
+   */
+  settledAt?: number | null;
 }) {
   if (!verdict) return null;
   return (
@@ -144,6 +154,15 @@ export function ExecutionBlock({
               failed run it can carry the rollback warning) — clipping it
               in the collapsed view hides exactly what the user needs. */}
           <span className="min-w-0 break-words">Work log · {verdict.label}</span>
+          {settledAt ? (
+            <span
+              className="shrink-0 font-normal"
+              style={{ color: "var(--text-muted)" }}
+              data-testid="studio-work-log-time"
+            >
+              · {formatRunTimestamp(settledAt)}
+            </span>
+          ) : null}
         </div>
       </div>
       {costLabel && (

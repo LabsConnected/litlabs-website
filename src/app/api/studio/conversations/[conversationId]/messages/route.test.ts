@@ -66,6 +66,10 @@ vi.mock("@/lib/studio/project-resolver", () => ({
 vi.mock("@/lib/projects/resolve-current-project", () => ({
   resolveCurrentProject: vi.fn(),
 }));
+vi.mock("@/lib/projects/project-repository", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/projects/project-repository")>();
+  return { ...actual, createBlankProject: vi.fn() };
+});
 
 vi.mock("@/lib/studio/memory-service", () => ({
   recallMemories: vi.fn(() => []),
@@ -184,6 +188,17 @@ vi.mock("@/lib/litt-intelligence/tool-executor", () => ({
   executeAnnouncedWebSearch: vi.fn(async () => ({ executed: false })),
 }));
 
+// Media-show: the resolver is the only DB-touching piece (Asset Lake);
+// stub it per-test while keeping the real append/hint/markdown
+// helpers so the finalize behaviour under test is the shipped code.
+vi.mock("@/lib/litt-intelligence/media-show", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/litt-intelligence/media-show")>();
+  return {
+    ...actual,
+    resolveMediaShowRequest: vi.fn(async () => null),
+  };
+});
+
 vi.mock("@/lib/llm", () => ({
   streamText: vi.fn(),
   // Mirrors the real code-based check — an error classified
@@ -210,6 +225,7 @@ import { detectAndExecuteTool } from "@/lib/litt-intelligence/tool-executor";
 import { buildCanonicalRuntimeContext } from "@/lib/litt-intelligence/canonical-runtime-context";
 import { buildStudioContext } from "@/lib/studio/project-resolver";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
+import { createBlankProject } from "@/lib/projects/project-repository";
 import { getConversation, insertMessage, listMessages, updateMessageStatus } from "@/lib/studio/conversation-service";
 import { createPausedRun, getPendingPausedRunForConversation, getLatestPausedRunForConversation } from "@/lib/litt-intelligence/paused-run-store";
 import { persistMemory, recallMemories } from "@/lib/studio/memory-service";
@@ -218,6 +234,7 @@ import { resolveRuntimeAgent } from "@/lib/agent-runtime";
 import { parseAgentSelection } from "@/lib/agent-selection";
 import { reserveCredits, settleRun, estimateCredits } from "@/lib/agent-billing";
 import { buildPrompt } from "@/lib/litt-runtime";
+import { resolveMediaShowRequest } from "@/lib/litt-intelligence/media-show";
 
 // ── Helpers ──
 
@@ -3905,5 +3922,337 @@ describe("POST /api/studio/conversations/[conversationId]/messages — project-f
     expect(resolveCurrentProject).not.toHaveBeenCalled();
     expect(createWorkspaceTransport).not.toHaveBeenCalled();
     expect(streamText).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/studio/conversations/[conversationId]/messages — new-project guard (incident 2026-12-05)", () => {
+  // Live incident (staging candidate 52f96fc0, Android, 2026-12-05
+  // ~18:19 and ~18:23 ET): inside the "Benchmark Roofing Test Dec 5"
+  // chat, the tester asked LiTT to create a NEW project for a
+  // disposable build. LiTT instead requested build approvals inside
+  // Benchmark — twice — and only the human's denials prevented writes
+  // in the wrong project. The guard (step 5.1) classifies the request
+  // deterministically: a NAMED create request creates and targets the
+  // new project; an UNNAMED one stops with a 409 naming the project
+  // the chat is tied to; anything else is untouched.
+  const routeParams = { params: Promise.resolve({ conversationId: "conv-123" }) };
+  const OWNED = new Set(["proj-benchmark", "proj-created"]);
+  const NAMES: Record<string, string> = {
+    "proj-benchmark": "Benchmark Roofing Test Dec 5",
+    "proj-created": "QA Disposable Roofing Dec 5",
+  };
+  let bindUpdates: Array<Record<string, unknown>>;
+  const projectBinds = () => bindUpdates.filter((u) => "project_id" in u);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+    bindUpdates = [];
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockImplementation(async () => ({
+      id: "conv-123",
+      projectId: "proj-benchmark",
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    }) as any);
+    vi.mocked(buildStudioContext).mockImplementation(
+      async (_uid: string, _cid: string, pid: string) =>
+        (pid && OWNED.has(pid) ? { projectId: pid, projectName: NAMES[pid] } : null) as any,
+    );
+    vi.mocked(resolveCurrentProject).mockResolvedValue({ projectId: "proj-benchmark" } as any);
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: true,
+      workspaceId: "ws-123",
+      executionMode: "auto",
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(listMessages).mockResolvedValue([] as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    vi.mocked(createWorkspaceTransport).mockImplementation(
+      async (pid: string) =>
+        ({ projectId: pid, userId: "user_123", workspaceId: "ws-123", fileOpsReachable: true }) as any,
+    );
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: true,
+      status: "preview_ready",
+      previewUrl: "https://preview.example.com",
+      productionUrl: null,
+      finalText: "Done.",
+      agentLoopResult: {
+        stepsUsed: 1,
+        toolCalls: [
+          { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+        ],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+      },
+      cancelled: false,
+      totalDurationMs: 10,
+    } as any);
+    vi.mocked(createBlankProject).mockResolvedValue({
+      id: "proj-created",
+      name: "QA Disposable Roofing Dec 5",
+    } as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: "proj-benchmark",
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+    vi.mocked(getSupabaseAdmin).mockReturnValue({
+      rpc: vi.fn().mockResolvedValue({ data: 2, error: null }),
+      from: vi.fn(() => ({
+        update: vi.fn((values: Record<string, unknown>) => {
+          bindUpdates.push(values);
+          return { eq: vi.fn(() => ({ eq: vi.fn(() => ({})) })) };
+        }),
+      })),
+    } as any);
+  });
+
+  it("named create request: creates the NEW project, moves the chat to it, and runs there — never in the open project", async () => {
+    const res = await POST(
+      makeRequest({
+        message: 'Create a new project called "QA Disposable Roofing Dec 5" and build a roofing website in it',
+      }),
+      routeParams,
+    );
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    expect(createBlankProject).toHaveBeenCalledTimes(1);
+    expect(createBlankProject).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: "user_123",
+        name: "QA Disposable Roofing Dec 5",
+        templateId: "blank-static",
+        accessMode: "private",
+        idempotencyKey: expect.stringContaining("chat-create:"),
+      }),
+    );
+    expect(createWorkspaceTransport).toHaveBeenCalledWith("proj-created", "user_123");
+    expect(createWorkspaceTransport).not.toHaveBeenCalledWith("proj-benchmark", "user_123");
+    expect(projectBinds()).toContainEqual({ project_id: "proj-created" });
+    expect(runLaunchFlow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "proj-created",
+        projectName: "QA Disposable Roofing Dec 5",
+      }),
+    );
+  });
+
+  it("unnamed create request: 409 PROJECT_CREATE_NEEDS_NAME naming the bound project — creates nothing, runs nothing, binds nothing", async () => {
+    const res = await POST(
+      makeRequest({ message: "Create a new project and build a disposable roofing site in it" }),
+      routeParams,
+    );
+    const body = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(body.code).toBe("PROJECT_CREATE_NEEDS_NAME");
+    expect(body.detail).toContain("Benchmark Roofing Test Dec 5");
+    expect(body.conversationProject).toEqual({ id: "proj-benchmark", name: "Benchmark Roofing Test Dec 5" });
+    expect(createBlankProject).not.toHaveBeenCalled();
+    expect(createWorkspaceTransport).not.toHaveBeenCalled();
+    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(projectBinds()).toEqual([]);
+  });
+
+  it("discussion about creating a project: untouched — runs in the bound project, creates nothing", async () => {
+    const res = await POST(makeRequest({ message: "How do I create a new project?" }), routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    expect(createBlankProject).not.toHaveBeenCalled();
+    expect(createWorkspaceTransport).toHaveBeenCalledWith("proj-benchmark", "user_123");
+    expect(projectBinds()).toEqual([]);
+  });
+});
+
+// ── Media-show: existing library image rendered inline in chat ──
+//
+// Live failure (2026-12-05, staging candidate 52f96fc0, Android,
+// Benchmark project): "Please show me test-photo.png from this
+// project's Media library in this conversation, as a visible image"
+// was answered with "I can't display media files directly from a
+// project's media library in this text conversation, as I don't have
+// a direct file viewer tool available on this turn." The request
+// shape routes to the V1 text-only lane (no tools by design) and no
+// media-retrieval tool exists in the registry — so the route now
+// resolves the asset deterministically (media-show.ts) and appends
+// the render markdown to the settled final text at finalize, which
+// is what gets persisted as the message record.
+
+describe("POST /api/studio/conversations/[conversationId]/messages — media-show", () => {
+  const HIT = {
+    assetId: "user_media:1",
+    name: "test-photo.png",
+    url: "https://cdn.example.com/uploads/test-photo.png",
+  };
+  const SHOW_MESSAGE =
+    "Please show me test-photo.png from this project's Media library in this conversation, as a visible image.";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetExecutionRegistryForTests();
+
+    vi.mocked(auth).mockResolvedValue({ userId: "user_123", clerkId: "clerk_123" } as any);
+    vi.mocked(getConversation).mockResolvedValue({
+      id: "conv-123",
+      projectId: "proj-123",
+      revision: 1,
+      activeAgentSlug: "litt",
+      ownerId: "user_123",
+    } as any);
+    vi.mocked(buildStudioContext).mockResolvedValue({} as any);
+    // Force the V1 text-only lane — the lane the live failure took.
+    vi.mocked(buildCanonicalRuntimeContext).mockResolvedValue({
+      workspaceExecutionAvailable: false,
+      workspaceId: null,
+      executionMode: "auto",
+    } as any);
+    vi.mocked(runAgentLoop).mockResolvedValue({
+      enrichedPrompt: "enriched",
+      ranTools: false,
+      toolExecutions: [],
+    } as any);
+    vi.mocked(insertMessage).mockImplementation(async (args: any) => ({
+      message: { id: `msg-${args.role}`, ...args },
+      duplicate: false,
+      error: null,
+    }) as any);
+    vi.mocked(updateMessageStatus).mockResolvedValue(true as any);
+    actionRuntimeMocks.createActionRun.mockResolvedValue({
+      id: "action-run-123",
+      userId: "user_123",
+      projectId: "proj-123",
+      conversationId: "conv-123",
+      kind: "composite",
+      status: "queued",
+    } as any);
+    actionRuntimeMocks.transitionActionRunEventActivity.mockResolvedValue({} as any);
+    actionRuntimeMocks.transitionActionRun.mockResolvedValue({} as any);
+    actionRuntimeMocks.requestActionRunCancellation.mockResolvedValue({} as any);
+    vi.mocked(buildPrompt).mockReturnValue({
+      fullPrompt: "test prompt",
+      systemPrompt: "system",
+      agentDisplayName: "LiTT",
+      kernelResult: { decision: { routing: { requiresExecution: false, mode: "think" } } },
+    } as any);
+    vi.mocked(streamText).mockImplementation(async (_prompt, onChunk: any) => {
+      onChunk("Here is the photo you asked for.");
+      return { provider: "groq", model: "m", latencyMs: 5, failover: [], finishReason: "stop" } as any;
+    });
+    vi.mocked(resolveMediaShowRequest).mockResolvedValue(null);
+  });
+
+  it("renders a resolved library image inline and persists it in the message record", async () => {
+    vi.mocked(resolveMediaShowRequest).mockResolvedValue(HIT);
+
+    const res = await POST(makeRequest({ message: SHOW_MESSAGE }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+
+    const done = events.find((e) => e.type === "done");
+    expect(done).toBeTruthy();
+    expect(done.assistantMessage.status).toBe("completed");
+
+    const expectedContent =
+      "Here is the photo you asked for.\n\n![test-photo.png](https://cdn.example.com/uploads/test-photo.png)";
+
+    // Persisted record carries the image markdown — this is what
+    // survives a refresh and renders through StudioTranscript.
+    expect(updateMessageStatus).toHaveBeenCalledWith(
+      expect.any(String),
+      "user_123",
+      "completed",
+      expectedContent,
+    );
+    expect(done.assistantMessage.content).toBe(expectedContent);
+
+    // The live stream also received the image block, so the image
+    // renders immediately, not only after a reload.
+    const textEvents = events.filter((e) => e.type === "text");
+    expect(
+      textEvents.some((e) => typeof e.text === "string" && e.text.includes("![test-photo.png]")),
+    ).toBe(true);
+
+    // The model was told the platform is attaching the image, so its
+    // prose confirms instead of refusing. The hint rides the shared
+    // prompt into the V1 pre-loop (whose enrichedPrompt replaces the
+    // final prompt in this harness), so assert on the loop's input.
+    const loopPrompt = vi.mocked(runAgentLoop).mock.calls[0][2] as string;
+    expect(loopPrompt).toContain("MEDIA DISPLAY (server-verified)");
+  });
+
+  it("a resolver miss leaves the turn completely unchanged", async () => {
+    vi.mocked(resolveMediaShowRequest).mockResolvedValue(null);
+
+    const res = await POST(makeRequest({ message: SHOW_MESSAGE }), {
+      params: Promise.resolve({ conversationId: "conv-123" }),
+    });
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+
+    const done = events.find((e) => e.type === "done");
+    expect(done.assistantMessage.status).toBe("completed");
+    expect(updateMessageStatus).toHaveBeenCalledWith(
+      expect.any(String),
+      "user_123",
+      "completed",
+      "Here is the photo you asked for.",
+    );
+    const loopPrompt = vi.mocked(runAgentLoop).mock.calls[0][2] as string;
+    expect(loopPrompt).not.toContain("MEDIA DISPLAY (server-verified)");
+  });
+
+  it("vision turns (image attached + question) still route to the vision task and skip media-show", async () => {
+    // Image understanding: an attached photo plus a question about it
+    // is a vision turn — the images ride to the provider call with
+    // task "vision" (the wiring the photo-question tests pin), and
+    // the media-show resolver must not run or append on top of it.
+    vi.mocked(streamText).mockImplementation(async (_prompt, onChunk: any) => {
+      onChunk("I can see a red cup on a wooden table.");
+      return { provider: "gemini", model: "vision", latencyMs: 5, failover: [] } as any;
+    });
+
+    const res = await POST(
+      makeRequest({
+        message: "What is in this photo?",
+        images: ["https://example.com/photo.png"],
+      }),
+      { params: Promise.resolve({ conversationId: "conv-123" }) },
+    );
+    expect(res.status).toBe(200);
+    const { events } = await readSSE(res);
+
+    expect(streamText).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Function),
+      expect.objectContaining({ task: "vision", images: ["https://example.com/photo.png"] }),
+    );
+    expect(resolveMediaShowRequest).not.toHaveBeenCalled();
+    const done = events.find((e) => e.type === "done");
+    expect(done.assistantMessage.status).toBe("completed");
+    expect(updateMessageStatus).toHaveBeenCalledWith(
+      expect.any(String),
+      "user_123",
+      "completed",
+      "I can see a red cup on a wooden table.",
+    );
   });
 });

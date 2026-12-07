@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { latestRunOutcome, latestRunActivity, projectLastRun } from "./last-run-outcome";
+import { latestRunOutcome, latestRunActivity, latestRunSettledAt, projectLastRun, projectLastRunSettledAt, formatRunTimestamp } from "./last-run-outcome";
 import type { ChatMessage } from "../stores/useStudioAgentStore";
 
 function msg(overrides: Partial<ChatMessage>): ChatMessage {
@@ -125,5 +125,68 @@ describe("projectLastRun — project-level fallback across conversations", () =>
   it("failureNote is null when the failed message carries no explanation", () => {
     const result = projectLastRun([[msg({ status: "failed", content: "   " })]]);
     expect(result).toEqual({ outcome: "failed", failureNote: null });
+  });
+});
+
+describe("latestRunSettledAt — FR-076: dating the settled record", () => {
+  it("returns the latest settled message's ms-epoch timestamp", () => {
+    const at = new Date(2026, 11, 5, 14, 41).getTime();
+    expect(
+      latestRunSettledAt([msg({ status: "completed", createdAt: at - 1000 }), msg({ status: "failed", createdAt: at })]),
+    ).toBe(at);
+  });
+
+  it("accepts ISO-string timestamps (canonical store messages)", () => {
+    const iso = "2026-12-05T19:41:00.000Z";
+    expect(
+      latestRunSettledAt([{ role: "assistant", status: "failed", content: "x", createdAt: iso }]),
+    ).toBe(Date.parse(iso));
+  });
+
+  it("returns null when no run has settled or the record has no usable time", () => {
+    expect(latestRunSettledAt([])).toBeNull();
+    expect(latestRunSettledAt([msg({ role: "user" })])).toBeNull();
+    expect(latestRunSettledAt([msg({ status: "failed" })])).toBeNull();
+    expect(
+      latestRunSettledAt([{ role: "assistant", status: "failed", content: "x", createdAt: "not-a-date" }]),
+    ).toBeNull();
+  });
+
+  it("ignores a still-streaming message and dates the last settled run", () => {
+    const at = new Date(2026, 11, 5, 14, 41).getTime();
+    expect(
+      latestRunSettledAt([msg({ status: "failed", createdAt: at }), msg({ status: "streaming" })]),
+    ).toBe(at);
+  });
+});
+
+describe("projectLastRunSettledAt — FR-076: project fallback dating", () => {
+  it("dates the first set with a settled run, in recency order", () => {
+    const older = new Date(2026, 11, 4, 9, 0).getTime();
+    const newer = new Date(2026, 11, 5, 14, 41).getTime();
+    expect(
+      projectLastRunSettledAt([
+        [msg({ role: "user" })],
+        [msg({ status: "failed", createdAt: newer })],
+        [msg({ status: "failed", createdAt: older })],
+      ]),
+    ).toBe(newer);
+  });
+
+  it("returns null when no set has a settled run", () => {
+    expect(projectLastRunSettledAt([[], undefined, [msg({ role: "user" })]])).toBeNull();
+  });
+});
+
+describe("formatRunTimestamp — FR-076: the shared record dating", () => {
+  it("renders a compact date + time", () => {
+    const at = new Date(2026, 11, 5, 14, 41).getTime();
+    const expected = `${new Date(at).toLocaleDateString([], { month: "short", day: "numeric" })} · ${new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+    expect(formatRunTimestamp(at)).toBe(expected);
+    expect(formatRunTimestamp(at)).toContain("Dec 5");
+  });
+
+  it("renders empty for an unusable timestamp", () => {
+    expect(formatRunTimestamp(Number.NaN)).toBe("");
   });
 });

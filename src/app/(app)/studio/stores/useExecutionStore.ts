@@ -592,35 +592,164 @@ function mutationKindForTool(toolId: string): MutationKind | null {
   }
 }
 
+/**
+ * Customer-facing label for a tool ID (FR-078).
+ *
+ * Every registered tool ID — underscore canonical, dotted canonical, and
+ * station-action delegate (files.list, code.writeFile, deploy.preview, …) —
+ * has a plain-words label here. A raw tool ID must NEVER reach the customer:
+ * IDs are internal vocabulary (dotted namespaces, camelCase verbs), so any
+ * ID without an explicit label falls back to a generic human phrase, never
+ * to the ID itself. Technical detail stays available in the work log's
+ * technical views, which read the recorded toolId — this map only governs
+ * the customer-facing summary text.
+ */
+export const GENERIC_TOOL_LABEL = "Worked on your project";
+
+const TOOL_LABELS: Record<string, string> = {
+  // Underscore canonical IDs (executor lane)
+  read_file: "Reading file",
+  edit_file: "Editing file",
+  create_file: "Creating file",
+  write_file: "Writing file",
+  delete_file: "Deleting file",
+  rename_file: "Renaming file",
+  list_files: "Inspecting project files",
+  inspect_project_files: "Inspecting project files",
+  search_code: "Searching code",
+  git_diff: "Checking git state",
+  git_status: "Checking git state",
+  run_project_checks: "Running checks",
+  create_preview: "Creating preview",
+  browser_test: "Running browser test",
+  get_active_project: "Getting active project",
+  request_deployment_approval: "Requesting deployment approval",
+  // Dotted canonical IDs (tool registry)
+  "files.list": "Listed your files",
+  "files.read": "Read a file",
+  "files.write": "Wrote a file",
+  "files.create": "Created a file",
+  "files.mkdir": "Created a folder",
+  "files.rename": "Renamed a file",
+  "files.delete": "Deleted a file",
+  "files.patch": "Updated a file",
+  "workspace.write": "Wrote a file",
+  apply_patch: "Updated your files",
+  "site.compose": "Built your page",
+  "site.patch": "Updated your page",
+  "project.scan": "Scanned your project",
+  "project.read_context": "Looked over your project",
+  "project.health": "Checked project health",
+  "project.insert_asset": "Added an image to your project",
+  "project.deploy": "Deployed your site",
+  "deploy.execute": "Deployed your site",
+  "deploy.verify": "Checked the deployment",
+  "preview.start": "Started the preview",
+  "preview.open": "Opened the preview",
+  "preview.status": "Checked the preview",
+  "preview.stop": "Stopped the preview",
+  "build.run": "Built your project",
+  "test.run": "Ran the tests",
+  "typecheck.run": "Ran type checks",
+  "lint.run": "Ran lint checks",
+  "package.info": "Checked package details",
+  "package.inspect": "Checked package details",
+  "git.status": "Checking git state",
+  "git.diff": "Checking git state",
+  "git.log": "Looked at past changes",
+  "git.commit": "Saved your changes",
+  "git.push": "Pushed your changes",
+  "git.force_push": "Force-pushed your changes",
+  "git.reset_hard": "Reset the project files",
+  "git.rebase": "Reorganized past changes",
+  "terminal.execute": "Ran a command",
+  "checkpoint.create": "Saved a checkpoint",
+  "checkpoint.restore": "Restored a checkpoint",
+  "memory.search": "Looked up saved notes",
+  "memory.store": "Saved a note",
+  "web.search": "Searched the web",
+  "web.fetch": "Read a web page",
+  "web.intelligence": "Researched the web",
+  "weather.forecast": "Checked the weather",
+  "time.current": "Checked the time",
+  "image.generate": "Generated an image",
+  "image.stock": "Found a photo",
+  "approval.request": "Asked for your approval",
+  "github.search_code": "Searched code on GitHub",
+  "github.read_file": "Read a file on GitHub",
+  "github.list_pull_requests": "Checked pull requests",
+  "github.inspect_workflow": "Checked the GitHub workflow",
+  "api.search_openapi": "Looked up an API",
+  // Browser tools (registry + station delegates share these IDs)
+  "browser.start_session": "Started the browser",
+  "browser.navigate": "Opened a page",
+  "browser.snapshot": "Looked at the page",
+  "browser.screenshot": "Took a screenshot",
+  "browser.extract": "Pulled details from the page",
+  "browser.wait": "Waited for the page",
+  "browser.back": "Went back a page",
+  "browser.forward": "Went forward a page",
+  "browser.reload": "Reloaded the page",
+  "browser.click": "Clicked on the page",
+  "browser.type": "Typed on the page",
+  "browser.select": "Made a selection on the page",
+  "browser.scroll": "Scrolled the page",
+  "browser.press": "Pressed a key",
+  "browser.upload": "Uploaded a file",
+  "browser.download": "Downloaded a file",
+  "browser.close": "Closed the browser",
+  // Station-action delegate IDs (station-control aliases)
+  "code.search": "Searched the code",
+  "code.readFile": "Read a file",
+  "code.writeFile": "Wrote a file",
+  "code.refactor": "Reworked the code",
+  "deploy.preview": "Updated the preview",
+  "deploy.status": "Checked the deployment",
+  "files.move": "Moved a file",
+  "assets.save": "Saved an image",
+  "image.saveAsset": "Saved an image",
+  "checks.typecheck": "Ran type checks",
+  "checks.lint": "Ran lint checks",
+  "checks.test": "Ran the tests",
+  "checks.build": "Built your project",
+  "browser.readDom": "Looked at the page",
+  "browser.readAccessibility": "Checked page accessibility",
+  "browser.goBack": "Went back a page",
+  "git.branch": "Checked branches",
+  "preview.launch": "Started the preview",
+  "preview.reload": "Reloaded the preview",
+  "preview.inspect": "Inspected the preview",
+  "preview.screenshot": "Took a preview screenshot",
+};
+
+/** Plain-words label for any tool ID — never the raw ID (FR-078). */
+export function customerToolLabel(toolId: string): string {
+  return TOOL_LABELS[toolId] ?? GENERIC_TOOL_LABEL;
+}
+
+/**
+ * Tools too low-level for the visible progress steps — they belong behind
+ * the Details expander (FR-078). The dotted canonical IDs and the station
+ * delegate for reading are classified with their underscore counterparts:
+ * files.list / files.read / code.readFile are the same reads as list_files /
+ * read_file, so they hide the same way.
+ */
+const LOW_LEVEL_TOOL_IDS: ReadonlySet<string> = new Set([
+  "read_file",
+  "list_files",
+  "inspect_project_files",
+  "files.list",
+  "files.read",
+  "code.readFile",
+]);
+
+export function isLowLevelTool(toolId?: string): boolean {
+  return !!toolId && LOW_LEVEL_TOOL_IDS.has(toolId);
+}
+
 function toolSummary(toolId: string, rawSummary?: string): string {
   if (rawSummary && rawSummary !== toolId) return rawSummary;
-  // Friendly defaults
-  switch (toolId) {
-    case "read_file":
-      return "Reading file";
-    case "edit_file":
-      return "Editing file";
-    case "list_files":
-    case "inspect_project_files":
-      return "Inspecting project files";
-    case "search_code":
-      return "Searching code";
-    case "git_diff":
-    case "git_status":
-      return "Checking git state";
-    case "run_project_checks":
-      return "Running checks";
-    case "create_preview":
-      return "Creating preview";
-    case "browser_test":
-      return "Running browser test";
-    case "get_active_project":
-      return "Getting active project";
-    case "request_deployment_approval":
-      return "Requesting deployment approval";
-    default:
-      return toolId.replace(/_/g, " ");
-  }
+  return customerToolLabel(toolId);
 }
 
 export const useExecutionStore = create<ExecutionStore>((set, get) => ({
@@ -789,7 +918,7 @@ export const useExecutionStore = create<ExecutionStore>((set, get) => ({
     if (gateId && hasOpenApprovalEntry(events, gateId)) return;
     get().addEvent({
       type: "approval_required",
-      summary: `Approval needed: ${approval.toolId.replace(/_/g, " ")}`,
+      summary: `Approval needed: ${customerToolLabel(approval.toolId)}`,
       toolId: approval.toolId,
       gateId,
     });
@@ -1100,7 +1229,7 @@ export function feedSSEEventToExecutionStore(
           type: "tool_start",
           summary: toolSummary(evt.toolId ?? "", evt.summary),
           toolId: evt.toolId,
-          lowLevel: evt.toolId === "read_file" || evt.toolId === "list_files" || evt.toolId === "inspect_project_files",
+          lowLevel: isLowLevelTool(evt.toolId),
         });
         // Activity truth (2026-12-01): while a tool executes, the
         // live phase IS that tool's activity — a search turn shows
@@ -1114,11 +1243,11 @@ export function feedSSEEventToExecutionStore(
         // tool_result
         addEvent({
           type: evt.success ? "tool_result" : "tool_error",
-          summary: evt.summary ?? toolSummary(evt.toolId ?? ""),
+          summary: toolSummary(evt.toolId ?? "", evt.summary),
           toolId: evt.toolId,
           success: evt.success,
           durationMs: evt.durationMs,
-          lowLevel: evt.toolId === "read_file" || evt.toolId === "list_files" || evt.toolId === "inspect_project_files",
+          lowLevel: isLowLevelTool(evt.toolId),
         });
       }
       break;
@@ -1178,7 +1307,7 @@ export function feedSSEEventToExecutionStore(
       if (findUnclaimedApprovalIndex(s.events, evt.toolId ?? "") >= 0) break;
       addEvent({
         type: "approval_required",
-        summary: `Approval needed: ${(evt.toolId ?? "").replace(/_/g, " ")}`,
+        summary: `Approval needed: ${customerToolLabel(evt.toolId ?? "")}`,
         toolId: evt.toolId,
       });
       break;

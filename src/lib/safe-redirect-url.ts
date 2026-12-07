@@ -78,3 +78,30 @@ export function getSafeRedirectUrl(
 
   return target;
 }
+
+/**
+ * Cross-link between the paired auth pages (/sign-in ↔ /sign-up) that
+ * carries the already-validated redirect target across the hop.
+ *
+ * Clerk's <SignIn>/<SignUp> footer links navigate to exactly the
+ * signUpUrl / signInUrl they are given — the current page's `redirect_url`
+ * is not propagated automatically. Without this, a visitor who starts on
+ * /sign-in?redirect_url=/pricing (the pricing guest-checkout entry) and
+ * clicks "Sign up" lands on a bare /sign-up, finishes registering, and
+ * falls back to /studio — the return path, and the pending checkout it
+ * unlocks on /pricing, is silently lost (FR-073).
+ *
+ * Callers must pass a target that already went through
+ * getSafeRedirectUrl; this helper only transports it. When the target is
+ * the default post-login destination there is nothing worth carrying, so
+ * the bare path is returned and the paired page applies its own fallback.
+ */
+export function redirectPreservingAuthUrl(
+  path: "/sign-in" | "/sign-up",
+  redirectUrl: string,
+): string {
+  if (!redirectUrl || redirectUrl === DEFAULT_POST_LOGIN_DESTINATION) {
+    return path;
+  }
+  return `${path}?redirect_url=${encodeURIComponent(redirectUrl)}`;
+}
