@@ -15,6 +15,42 @@ describe("planDirectOps", () => {
     ]);
   });
 
+  it("plans append as append, never as create", () => {
+    expect(planDirectOps("append hello to notes.md")).toEqual([
+      { kind: "file_append", path: "notes.md", content: "hello", label: "Appending to notes.md" },
+    ]);
+    expect(planDirectOps("add done to the end of notes.md")?.[0]).toMatchObject({
+      kind: "file_append",
+      path: "notes.md",
+      content: "done",
+    });
+  });
+
+  it("plans insert before/after an anchor line", () => {
+    expect(planDirectOps("insert IMPORTANT after the line seed in notes.md")?.[0]).toMatchObject({
+      kind: "file_insert",
+      path: "notes.md",
+      content: "IMPORTANT",
+      anchor: "seed",
+      position: "after",
+    });
+    expect(planDirectOps("in notes.md insert NOTE before the line seed")?.[0]).toMatchObject({
+      kind: "file_insert",
+      path: "notes.md",
+      content: "NOTE",
+      anchor: "seed",
+      position: "before",
+    });
+  });
+
+  it("does not turn a quoted append payload into a path", () => {
+    expect(planDirectOps("append 'the word hi' to notes.md")?.[0]).toMatchObject({
+      kind: "file_append",
+      content: "the word hi",
+      path: "notes.md",
+    });
+  });
+
   it("does not let the 'note' noun eat a notes.* filename", () => {
     const ops = planDirectOps("create notes.txt containing hi");
     expect(ops?.[0]).toMatchObject({ args: { path: "notes.txt" } });

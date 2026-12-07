@@ -1745,7 +1745,7 @@ export function claimsExecutionResult(content: string): boolean {
 // an action verb; 2–4 clauses max. Anything else returns null and the
 // caller uses the normal single-loop path.
 const STEP_ACTION_RE =
-  /\b(?:create|write|run|execute|exec|edit|modify|change|update|delete|remove|read|list|show|search|find|check|test|build|fix|add|move|rename|copy|print|display|tell|report|summari[sz]e|analy[sz]e|inspect|explain|answer|open|fetch|get|make|generate|set\s+up|verify|review|compare|describe|identify|recommend|count|measure|calculate|compute|save|commit|push|pull|install|uninstall|start|stop|restart|launch|kill|clean|format|lint|deploy|publish|replace|substitute|swap)\b/i;
+  /\b(?:create|write|run|execute|exec|edit|modify|change|update|delete|remove|read|list|show|search|find|check|test|build|fix|add|move|rename|copy|print|display|tell|report|summari[sz]e|analy[sz]e|inspect|explain|answer|open|fetch|get|make|generate|set\s+up|verify|review|compare|describe|identify|recommend|count|measure|calculate|compute|save|commit|push|pull|install|uninstall|start|stop|restart|launch|kill|clean|format|lint|deploy|publish|replace|substitute|swap|append|prepend|insert)\b/i;
 
 /**
  * Split a compound sequential request into ordered step prompts.

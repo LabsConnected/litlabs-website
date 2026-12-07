@@ -24,6 +24,8 @@ import { isPronounRunClause, requestedRuntimeForClause, runtimeCandidatesForPath
 export type DirectOp =
   | { kind: "tool"; toolId: string; args: Record<string, unknown>; label: string }
   | { kind: "file_replace"; path: string; find: string; replace: string; label: string }
+  | { kind: "file_append"; path: string; content: string; label: string }
+  | { kind: "file_insert"; path: string; content: string; anchor: string; position: "before" | "after"; label: string }
   | { kind: "run_file"; path: string; runtimes: string[][]; label: string }
   | { kind: "report"; label: string };
 
@@ -319,6 +321,97 @@ function planRunAnaphora(clause: string, ctx: PlanContext): DirectOp | null {
   };
 }
 
+/**
+ * "append X to notes.md" / "add X to the end of notes.md".
+ *
+ * Append is the one edit that must NEVER rewrite the existing content —
+ * the executor reads, appends and re-reads to verify. Placed before the
+ * generic create/write planner, whose "add" verb would otherwise treat
+ * "append hello to notes.md" as a file named "hello to notes.md".
+ */
+function planFileAppend(clause: string, _ctx: PlanContext): DirectOp | null {
+  const pattern = (verb: string, tail: string) =>
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?` +
+        verb +
+        String.raw`\s+["'` + "'" + String.raw`]?(.+?)["'` + "'" +         String.raw`]?\s+to\s+` +
+        tail +
+        String.raw`\s*["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
+      "is",
+    );
+  const m =
+    clause.match(pattern(String.raw`append`, String.raw`(?:the\s+)?(?:end\s+of\s+)?`)) ??
+    clause.match(pattern(String.raw`add`, String.raw`(?:the\s+)?end\s+of\s+`));
+  if (!m) return null;
+  const content = stripWrappingQuotes(m[1] ?? "");
+  const filePath = m[2]?.trim();
+  if (!content || !filePath) return null;
+  return {
+    kind: "file_append",
+    path: filePath,
+    content,
+    label: `Appending to ${filePath}`,
+  };
+}
+
+/**
+ * "insert X after the line Y in file F" / "in file F insert X before 'Y'".
+ * The anchor is matched against whole existing lines, never rewritten.
+ */
+function planFileInsert(clause: string, _ctx: PlanContext): DirectOp | null {
+  // Optional wrapping quote around a value (double, single, or backtick).
+  const q = "[\"'`]?";
+  const pathGroup = String.raw`["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?`;
+  // "insert X after the line Y in file F"
+  const direct = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?insert\s+` + q + String.raw`(.+?)` + q +
+        String.raw`\s+(before|after)\s+(?:the\s+)?(?:line\s+)?` + q + String.raw`(.+?)` + q +
+        String.raw`\s+in\s+(?:the\s+)?(?:file\s+)?` + pathGroup +
+        String.raw`\s*[?.!]*\s*$`,
+      "is",
+    ),
+  );
+  if (direct) {
+    const content = stripWrappingQuotes(direct[1] ?? "");
+    const anchor = stripWrappingQuotes(direct[3] ?? "");
+    const filePath = direct[4]?.trim();
+    if (!content || !anchor || !filePath) return null;
+    return {
+      kind: "file_insert",
+      path: filePath,
+      content,
+      anchor,
+      position: direct[2] === "before" ? "before" : "after",
+      label: `Inserting into ${filePath}`,
+    };
+  }
+
+  // "in file F insert X before 'Y'"
+  const inFile = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:in|inside)\s+(?:the\s+)?(?:file\s+)?` + pathGroup +
+        String.raw`\s*,?\s*insert\s+` + q + String.raw`(.+?)` + q +
+        String.raw`\s+(before|after)\s+(?:the\s+)?(?:line\s+)?` + q + String.raw`(.+?)` + q +
+        String.raw`\s*[?.!]*\s*$`,
+      "is",
+    ),
+  );
+  if (!inFile) return null;
+  const content = stripWrappingQuotes(inFile[2] ?? "");
+  const anchor = stripWrappingQuotes(inFile[4] ?? "");
+  const filePath = inFile[1]?.trim();
+  if (!content || !anchor || !filePath) return null;
+  return {
+    kind: "file_insert",
+    path: filePath,
+    content,
+    anchor,
+    position: inFile[3] === "before" ? "before" : "after",
+    label: `Inserting into ${filePath}`,
+  };
+}
+
 function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
   // "replace X with Y in file F" / "in file F replace X with Y" /
   // "edit file F replacing X with Y"
@@ -399,6 +492,8 @@ function planReport(clause: string): DirectOp | null {
 
 function planSingleOp(clause: string, ctx: PlanContext): DirectOp | null {
   return (
+    planFileAppend(clause, ctx) ??
+    planFileInsert(clause, ctx) ??
     planWriteFile(clause, ctx) ??
     planFileReplace(clause, ctx) ??
     planReadFile(clause, ctx) ??

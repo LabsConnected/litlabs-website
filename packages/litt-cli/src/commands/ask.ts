@@ -277,35 +277,38 @@ export function parseAskArgs(args: string[]): ParsedAskArgs {
       execMode = value;
     }
   };
-  while (rest.length > 0) {
-    const head = rest[0]!;
-    if (head === "--chat") { execMode = "chat"; rest.shift(); continue; }
-    if (head === "--code") { execMode = "code"; rest.shift(); continue; }
-    if (head === "--agent") { execMode = "agent"; rest.shift(); continue; }
-    if (head === "--yes" || head === "-y") { yes = true; rest.shift(); continue; }
-    if (head === "--json" || head === "--jsonl") { rest.shift(); continue; }
-    if (head === "--sessions" || head === "--list-sessions") { sessionsList = true; rest.shift(); continue; }
-    if (head === "--new" || head === "--new-session") { newSession = true; rest.shift(); continue; }
-    if (head === "--prompt-file" && rest.length > 1) {
-      promptFile = rest[1];
-      rest.splice(0, 2);
+  // Flags are recognised ANYWHERE before "--", not only in a leading run.
+  // `litt ask "append hello to notes.md" --yes` used to leave "--yes" inside
+  // the question, which defeated deterministic routing (the planner saw a
+  // trailing flag and gave up) and sent the raw flag to the model as prompt
+  // text. Literal text that looks like a flag can be passed after "--".
+  const questionWords: string[] = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const head = rest[i]!;
+    if (head === "--chat") { execMode = "chat"; continue; }
+    if (head === "--code") { execMode = "code"; continue; }
+    if (head === "--agent") { execMode = "agent"; continue; }
+    if (head === "--yes" || head === "-y") { yes = true; continue; }
+    if (head === "--json" || head === "--jsonl") continue;
+    if (head === "--sessions" || head === "--list-sessions") { sessionsList = true; continue; }
+    if (head === "--new" || head === "--new-session") { newSession = true; continue; }
+    if (head === "--prompt-file" && i + 1 < rest.length) {
+      promptFile = rest[i + 1];
+      i += 1;
       continue;
     }
-    if ((head === "--session" || head === "--resume") && rest.length > 1) {
-      session = rest[1];
-      rest.splice(0, 2);
+    if ((head === "--session" || head === "--resume") && i + 1 < rest.length) {
+      session = rest[i + 1];
+      i += 1;
       continue;
     }
-    if ((head === "--exec" || head === "--mode-exec") && rest.length > 1) {
-      takeMode(rest[1]);
-      rest.splice(0, 2);
+    if ((head === "--exec" || head === "--mode-exec") && i + 1 < rest.length) {
+      takeMode(rest[i + 1]);
+      i += 1;
       continue;
     }
-    break;
+    questionWords.push(head);
   }
-  // --json/--jsonl are flags wherever they appear before "--" (same
-  // contract as lib/ask-output.ts), not just in the leading-flag run.
-  const questionWords = rest.filter((a) => a !== "--json" && a !== "--jsonl");
   if (separator >= 0) questionWords.push(...args.slice(separator + 1));
   return {
     question: questionWords.join(" ").trim(),
@@ -1262,6 +1265,54 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           } else {
             lines.push(`✓ ${op.label}: ${r.message}`);
           }
+          continue;
+        }
+        if (op.kind === "file_append") {
+          const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
+          if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
+          const current = typeof read.data.content === "string" ? read.data.content : "";
+          // Append never replaces: existing bytes stay byte-for-byte, and the
+          // new line goes after a separating newline when needed.
+          const separator = current.length > 0 && !current.endsWith("\n") ? "\n" : "";
+          const next = `${current}${separator}${op.content}\n`;
+          const write = await execOne("project.write_file", { path: op.path, content: next }, op.label);
+          if (!write.success) { allOk = false; lines.push(`✗ ${op.label}: ${write.message}`); continue; }
+          const verify = await execOne("project.read_file", { path: op.path }, `Verifying ${op.path}`);
+          const after = verify.success && typeof verify.data.content === "string" ? verify.data.content : null;
+          if (after === null || !after.startsWith(current) || !after.includes(op.content)) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: written content did not match — existing bytes or appended text missing`);
+            continue;
+          }
+          lines.push(`✓ ${op.label}: appended ${op.content.length} bytes, ${after.length} total`);
+          continue;
+        }
+        if (op.kind === "file_insert") {
+          const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
+          if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
+          const current = typeof read.data.content === "string" ? read.data.content : "";
+          const fileLines = current.split("\n");
+          const anchorIndex = fileLines.findIndex((line) => line.includes(op.anchor));
+          if (anchorIndex === -1) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: anchor line not found ("${op.anchor}") — file left unchanged`);
+            continue;
+          }
+          const insertAt = op.position === "before" ? anchorIndex : anchorIndex + 1;
+          const nextLines = [...fileLines.slice(0, insertAt), op.content, ...fileLines.slice(insertAt)];
+          const write = await execOne("project.write_file", { path: op.path, content: nextLines.join("\n") }, op.label);
+          if (!write.success) { allOk = false; lines.push(`✗ ${op.label}: ${write.message}`); continue; }
+          const verify = await execOne("project.read_file", { path: op.path }, `Verifying ${op.path}`);
+          const after = verify.success && typeof verify.data.content === "string" ? verify.data.content : null;
+          // Evidence, not a claim: the anchor and every previous line must
+          // still be present, plus exactly one new line.
+          const preserved = after !== null && current.split("\n").every((line) => after.includes(line));
+          if (!preserved || !after.includes(op.content) || after.split("\n").length !== fileLines.length + 1) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: written content did not match — insertion or preservation failed`);
+            continue;
+          }
+          lines.push(`✓ ${op.label}: inserted ${op.position} "${op.anchor}"`);
           continue;
         }
         if (op.kind === "file_replace") {
