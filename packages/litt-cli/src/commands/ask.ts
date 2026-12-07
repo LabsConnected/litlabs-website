@@ -64,6 +64,12 @@ import {
   snapshotExistingTargets,
   unmodifiedTargets,
 } from "../lib/request-verification.js";
+import {
+  collectFileReadEvidence,
+  isFileContentQuestion,
+  missingReadPaths,
+  verifyRepositoryFileRead,
+} from "../lib/file-read-evidence.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
 import { createAskOutput } from "../lib/ask-output.js";
 import { hasAnyProviderKey, resolveProviderAdapter, providerLabel, resolveIdleStallMs } from "../lib/model-provider.js";
@@ -1708,6 +1714,69 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // deterministic content so text output isn't silently empty.
     if (identityOnly && !output.structured) {
       console.log(result.content);
+    }
+
+    // ─── File-read grounding (post-flight) ─────────────────────────
+    // A read-only answer about a named repository file is checked against
+    // the bytes the read returned — or a fresh disk read when the model
+    // never opened the file. Invented content is never presented: the
+    // answer is replaced with the file's actual contents and the run is
+    // reported as failed. Mutating runs are exempt (a proposed fix may
+    // legitimately quote code that is not in the file yet).
+    if (result.termination === "complete" && !interrupted) {
+      const mutated = result.toolCalls.some(
+        (tc) => tc.toolId === "project.write_file" || tc.toolId === "project.edit_file",
+      );
+      const readOnly = !requestedEdit && !mutated;
+      if (readOnly && isFileContentQuestion(question)) {
+        const evidence = collectFileReadEvidence(result.toolCalls);
+        // A named file the model never opened is read through the SAME
+        // gateway as every other tool call — workspace ownership, path
+        // confinement, secret redaction and approvals are not bypassed by
+        // this fallback. A refused read yields no evidence, which the
+        // verdict reports as unverified rather than inventing contents.
+        for (const relative of missingReadPaths(question, evidence, projectRoot)) {
+          try {
+            const read = await gateway.execute({
+              toolId: "project.read_file",
+              inputs: { path: relative },
+              cwd: projectRoot,
+              mode,
+              identity: {
+                tenantId: "cli-tenant",
+                userId: "cli-user",
+                actorId: "cli-user",
+                trusted: false,
+                interaction: interactive || explicitYes ? "interactive" : "headless",
+              },
+              toolCallId: `read_grounding_${evidence.length}`,
+            });
+            const content = read.result.data?.content;
+            if (read.result.success && typeof content === "string") {
+              evidence.push({ path: relative, content });
+            }
+          } catch {
+            // No evidence — the verdict reports the file as unread.
+          }
+        }
+        const readVerdict = verifyRepositoryFileRead({
+          question,
+          answer: result.content,
+          evidence,
+          root: projectRoot,
+          readOnly,
+        });
+        if (readVerdict.checked && !readVerdict.verified) {
+          result.termination = "failed";
+          result.content = readVerdict.content;
+          if (!output.structured) {
+            fail(
+              `Read answer rejected: ${readVerdict.reason ?? "it did not match the file"}. ` +
+                `Showing the file's actual contents.`,
+            );
+          }
+        }
+      }
     }
 
     // Terminal failure/completion receipt must be truthful about what
