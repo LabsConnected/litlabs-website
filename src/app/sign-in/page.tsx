@@ -6,7 +6,10 @@ import { SignIn } from "@clerk/nextjs";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Suspense } from "react";
-import { getSafeRedirectUrl } from "@/lib/safe-redirect-url";
+import {
+  getSafeRedirectUrl,
+  redirectPreservingAuthUrl,
+} from "@/lib/safe-redirect-url";
 
 /**
  * Clerk's OAuth authorize endpoint redirects unauthenticated users to this
@@ -62,7 +65,12 @@ function SignInContent() {
         >
           <SignIn
             forceRedirectUrl={redirectUrl}
-            signUpUrl="/sign-up"
+            // Carry the validated return path across the "Sign up" hop:
+            // a bare /sign-up drops redirect_url, so a first-time visitor
+            // who came from /pricing to buy a plan would finish registering
+            // and land in /studio with the pending checkout never resumed
+            // (FR-073). The sign-up page validates the param itself.
+            signUpUrl={redirectPreservingAuthUrl("/sign-up", redirectUrl)}
             appearance={{
               elements: {
                 header: { display: "none" },

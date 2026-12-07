@@ -16,6 +16,7 @@ import {
   X,
   Settings as SettingsIcon,
   Plug,
+  Inbox,
 } from "lucide-react";
 import { useWallet } from "@/context/WalletContext";
 import { getWalletDisplay } from "@/lib/wallet-display";
@@ -40,6 +41,7 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 const MORE_MODES: { id: MoreMode; label: string; icon: typeof Puzzle; group: string }[] = [
+  { id: "leads", label: "Leads", icon: Inbox, group: "Business" },
   { id: "plugins", label: "Plugins", icon: Puzzle, group: "Extensions" },
   { id: "clibridge", label: "CLI Bridge", icon: Terminal, group: "Developer" },
 ];

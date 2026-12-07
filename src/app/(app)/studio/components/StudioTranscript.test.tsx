@@ -1250,3 +1250,163 @@ describe("StudioTranscript — sources channel (Round 2 diagnosis, defect 2)", (
     expect(screen.queryByText("Sources")).toBeNull();
   });
 });
+
+// ── FR-077 — the "Your site is ready" completion moment ────────────
+// docs/product/QUICK_BUILD.md Screen 6 existed only in docs: after a
+// build settled, the closing card said "Done" and the next interactive
+// surface was structurally the publish approval ask. The ready moment
+// is earned ONLY by a run that settled completed with a preview
+// available; failed and judge-failed (applied-but-unverified) runs
+// settle as failed and must never show it. These tests pin the
+// transcript-side guard; the composer-side gating (failed sends never
+// set `completion`) is pinned by the lifecycle-guard suite above.
+describe("StudioTranscript — FR-077 site-ready moment", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const readyCompletion = {
+    changes: { added: 3, modified: 1, deleted: 0, renamed: 0 },
+    previewUpdated: true,
+    repaired: false,
+    siteName: "QA Test Roofing",
+  };
+
+  it("shows the ready moment for a completed build with a preview: name, what was built, preview access and Publish as the next step", () => {
+    const onPublish = vi.fn();
+    const onOpenPreview = vi.fn();
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Your roofing site is built.", status: "completed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={readyCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+        onOpenPreview={onOpenPreview}
+        onPublishCompletion={onPublish}
+      />,
+    );
+
+    const card = screen.getByTestId("studio-completion");
+    expect(card.getAttribute("data-site-ready")).toBe("true");
+    expect(card.textContent).toContain("Your site is ready");
+    expect(card.textContent).toContain("QA Test Roofing");
+    expect(card.textContent).toContain("3 created");
+    expect(card.textContent).toContain("Preview updated");
+    // The recovery action never rides along on a clean completion.
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+
+    fireEvent.click(screen.getByTestId("studio-completion-open-preview"));
+    expect(onOpenPreview).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("studio-completion-publish"));
+    expect(onPublish).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the plain Done card — no ready moment, no Publish — for a completed edit with no preview", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Finished the edit.", status: "completed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={{
+          changes: { added: 0, modified: 1, deleted: 0, renamed: 0 },
+          previewUpdated: false,
+          repaired: false,
+          siteName: "QA Test Roofing",
+        }}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onPublishCompletion={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId("studio-completion");
+    expect(card.getAttribute("data-site-ready")).toBeNull();
+    expect(card.textContent).toContain("Done");
+    expect(card.textContent).not.toContain("Your site is ready");
+    expect(screen.queryByTestId("studio-completion-publish")).toBeNull();
+  });
+
+  it("shows NO ready moment for a failed run, even if a stale completion object claims a preview", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "The build failed.", status: "failed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={readyCompletion}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onPublishCompletion={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText("Your site is ready")).toBeNull();
+    expect(screen.queryByTestId("studio-completion-publish")).toBeNull();
+    // The failed run's own recovery affordance is what shows instead.
+    expect(screen.getByRole("button", { name: "Continue" })).toBeTruthy();
+  });
+
+  it("shows NO ready moment for an applied-but-unverified (judge-failed) run: it settles as failed and carries no completion", () => {
+    render(
+      <StudioTranscript
+        messages={[
+          { role: "user", content: "Make the page blue", createdAt: Date.now() },
+          { role: "assistant", content: "We hit a snag, try again.", status: "failed", createdAt: Date.now() },
+        ]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        onOpenPreview={vi.fn()}
+        onPublishCompletion={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("studio-completion")).toBeNull();
+    expect(screen.queryByText("Your site is ready")).toBeNull();
+    expect(screen.queryByTestId("studio-completion-publish")).toBeNull();
+  });
+
+  it("at the publish gate the ready moment renders first and offers no second Publish action — the pending approval is the publish step", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Your roofing site is built.", status: "awaiting_approval", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={{ ...readyCompletion, awaitingPublishApproval: true }}
+        onDismissCompletion={vi.fn()}
+        onUndoCompletion={vi.fn()}
+        onContinueCompletion={vi.fn()}
+        onOpenPreview={vi.fn()}
+        onPublishCompletion={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTestId("studio-completion");
+    expect(card.getAttribute("data-site-ready")).toBe("true");
+    expect(card.textContent).toContain("Your site is ready");
+    expect(card.textContent).toContain("Your publish approval is waiting below.");
+    expect(screen.queryByTestId("studio-completion-publish")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  it("renders the ready moment without a Publish button when no publish handler is wired (no dead control)", () => {
+    render(
+      <StudioTranscript
+        messages={[{ role: "assistant", content: "Your roofing site is built.", status: "completed", createdAt: Date.now() }]}
+        busy={false}
+        activeAgentId={"litt" as AgentId}
+        completion={readyCompletion}
+        onDismissCompletion={vi.fn()}
+        onOpenPreview={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Your site is ready")).toBeTruthy();
+    expect(screen.queryByTestId("studio-completion-publish")).toBeNull();
+  });
+});
