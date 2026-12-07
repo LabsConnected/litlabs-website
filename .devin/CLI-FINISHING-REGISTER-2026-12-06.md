@@ -14,7 +14,7 @@
 | R6 | Reliable Windows-native execution + Windows-native diagnostics | Freebuff P0-4 | pending | |
 | R7 | Real-time visible execution activity | Freebuff P0-5 | pending | |
 | R8 | Evidence-backed completion: no false completion; completion claims carry runtime proof | Freebuff P0-6 | pending | Governs every other row |
-| R9 | Responsive cancellation + error recovery, proven live | Larry #7 (part) + Freebuff P0-7 | pending | Live test owed (see T5) |
+| R9 | Responsive cancellation + error recovery, proven live | Larry #7 (part) + Freebuff P0-7 | implementing | Second signal now force-exits immediately (a repeated SIGINT used to restart the grace timer, which is why a background run survived 10 s); single-signal hard stop bounded at 3 s. `scripts/termux/qualify-cancel.sh` targets the real node pid and checks exit/cleanup/unchanged file. Windows abort path self-terminates in 3 s. Android live run still owed (T5). Candidate `27bdf8b0d` |
 | R10 | Intelligent routing across existing Ollama models (locked config: litt-builder:8k default, switching ask-first) | Freebuff directive | pending | Config stays locked |
 | R11 | Conversation continuity: reliable follow-ups, persistent memory + context | Freebuff P1-1 | pending | Live test owed (see T4) |
 | R12 | Eliminate unnecessary local service resource use; performance optimization | Larry #5 + Freebuff P1 (perf) | pending | |
@@ -30,10 +30,10 @@ P2 (MCP integrations, LSP diagnostics feeding verification) is recorded as futur
 | # | Test | State |
 |---|---|---|
 | T1 | Repository inspection | unqualified |
-| T2 | Scratch file creation, reading, editing | unqualified |
+| T2 | Scratch file creation, reading, editing | partial — Windows live direct read PASS @ `27bdf8b0d`: fixture "seed line" surfaced verbatim, zero model calls, file unchanged; Android retest pending |
 | T3 | Script execution + verification | unqualified |
 | T4 | Conversation follow-ups | unqualified (partial: Ollama conversation 7.13s and project inspection 11 ms verified by Larry 2026-12-05 — evidence toward, not acceptance) |
-| T5 | Cancellation + recovery | unqualified |
+| T5 | Cancellation + recovery | partial — Windows: abort/timeout path exits in 3 s, no hang; Android: SIGINT must be sent to the node pid (`qualify-cancel.sh`); live device run pending |
 | T6 | Mission-lane PLAN / PROGRESS rendering | unqualified |
 
 ## Definition of finished (Larry's standard, via the Freebuff report)
