@@ -21,7 +21,7 @@ import {
 } from "../stores/useStudioAgentStore";
 import type { StudioTool } from "../lib/studio-destinations";
 import type { MutationSummary, ExecutionEvent, ExecutionPhase } from "../stores/useExecutionStore";
-import { useExecutionStore } from "../stores/useExecutionStore";
+import { customerToolLabel, useExecutionStore } from "../stores/useExecutionStore";
 import {
   requirementForMode,
   evaluateCompletion,
@@ -163,12 +163,14 @@ function deriveWorkLog(
  * build checks, checkpoints — including low-level reads). These are factual
  * records only: they sit behind the collapsed expander and never pretend to
  * be the run's result. The result is the evidence-derived verdict line.
+ * A record with no recorded summary is labelled through customerToolLabel
+ * (FR-078) — the raw tool ID is internal vocabulary and never renders.
  */
-function executionDetailsFor(message: ChatMessage): ExecutionDetailRecord[] {
+export function executionDetailsFor(message: ChatMessage): ExecutionDetailRecord[] {
   const activity = message.toolActivity ?? [];
   return activity.map((record, index) => ({
     id: `${message.id ?? "msg"}-activity-${index}`,
-    summary: record.summary?.trim() ? record.summary : record.toolId.replace(/_/g, " "),
+    summary: record.summary?.trim() ? record.summary : customerToolLabel(record.toolId),
     dotColor: toolActivityDotColor(record.success),
   }));
 }
@@ -613,6 +615,7 @@ export default function StudioTranscript({
   onUndoCompletion,
   onContinueCompletion,
   onOpenPreview,
+  onPublishCompletion,
   ptyUsable = false,
 }: {
   messages: ChatMessage[];
@@ -620,7 +623,21 @@ export default function StudioTranscript({
   activeAgentId: AgentId;
   onRouteToolAction?: (tool: StudioTool, command?: string) => void;
   onRegenerateAction?: (assistantMessageId?: string) => void;
-  completion?: { changes: MutationSummary; previewUpdated: boolean; repaired: boolean } | null;
+  completion?: {
+    changes: MutationSummary;
+    previewUpdated: boolean;
+    repaired: boolean;
+    /** Project/site name for the ready moment (FR-077). Absent when
+     *  the caller has no name to show — the card then omits the line
+     *  rather than inventing one. */
+    siteName?: string | null;
+    /** FR-077: the build landed with a ready preview and the run then
+     *  paused at the publish (project.deploy) approval gate. The ready
+     *  moment still renders — before the pinned approval card — but
+     *  offers no second Publish action: the approval below IS the
+     *  publish step. */
+    awaitingPublishApproval?: boolean;
+  } | null;
   onDismissCompletion?: () => void;
   onUndoCompletion?: () => void;
   onContinueCompletion?: () => void;
@@ -628,6 +645,12 @@ export default function StudioTranscript({
    *  board's Preview panel. Absent outside the board shell — the card
    *  then renders without the button rather than a dead control. */
   onOpenPreview?: () => void;
+  /** Ready moment "Publish" (FR-077): offers publishing as the next
+   *  step through the existing deploy-request path — the deploy still
+   *  pauses at the ApprovalCard gate, so this never publishes by
+   *  itself. Absent when the caller has no publish path — the card
+   *  then renders without the button rather than a dead control. */
+  onPublishCompletion?: () => void;
   /**
    * True when the interactive PTY is usable right now. Sourced from the
    * canonical runtime truth (useProjectRuntime's terminal.usable) by the
@@ -817,6 +840,27 @@ export default function StudioTranscript({
     lastAssistantStatus === "failed" ||
     lastAssistantStatus === "awaiting_approval" ||
     lastAssistantStatus === "streaming";
+  // FR-077 — the "Your site is ready" moment (docs/product/
+  // QUICK_BUILD.md Screen 6, never built until now). It is earned
+  // ONLY by a run whose build settled with a preview available:
+  // the composer sets `completion` exclusively for settled sends
+  // (failed and cancelled sends return accepted:false and never set
+  // it), and this transcript-side guard reuses the run's own settled
+  // status — a failed or still-streaming last turn suppresses the
+  // ready state even if a stale completion object is passed. A
+  // judge-failed (applied-but-unverified) run settles as failed, so
+  // it can never reach this state; its honest wording is FR-072's
+  // surface, not this one. The one pause that does NOT suppress it
+  // is the publish gate itself: when the composer flags
+  // awaitingPublishApproval, the build has landed and only the
+  // deploy awaits approval — the ready moment renders first and the
+  // pinned approval card below it is the publish step.
+  const siteReady =
+    Boolean(completion?.previewUpdated) &&
+    (!runNeedsContinue || completion?.awaitingPublishApproval === true);
+  // Continue is a recovery action; on the ready moment the next step
+  // is Publish (or its pending approval), never Continue.
+  const showContinue = runNeedsContinue && !siteReady;
 
   return (
     <div
@@ -1122,6 +1166,11 @@ export default function StudioTranscript({
                   <ExecutionBlock
                     verdict={workLog}
                     details={executionDetailsFor(message)}
+                    // FR-076: a failed run's work log is a finished
+                    // record — date it (the message's own timestamp)
+                    // so a reloaded transcript frames it as history,
+                    // not as a live failure about the present.
+                    settledAt={isFailed ? (message.createdAt ?? null) : null}
                   />
                 )}
                 {/* Pinned indicator badge */}
@@ -1198,14 +1247,20 @@ export default function StudioTranscript({
             className="mx-auto w-full max-w-[88%] rounded-xl border px-3 py-2.5"
             style={{ borderColor: "rgba(114,242,56,0.22)", backgroundColor: "rgba(114,242,56,0.05)" }}
             data-testid="studio-completion"
+            data-site-ready={siteReady ? "true" : undefined}
             role="status"
             aria-live="polite"
           >
             <div className="flex items-center gap-2 text-[11px] font-bold" style={{ color: "var(--litt-primary)" }}>
               <IconCheck size={13} />
-              Done
+              {siteReady ? "Your site is ready" : "Done"}
               {completion.repaired && <span className="font-normal" style={{ color: "#e3b341" }}>· recovered automatically</span>}
             </div>
+            {siteReady && completion.siteName && (
+              <div className="mt-0.5 text-[11px] font-semibold" style={{ color: "var(--text-main)" }}>
+                {completion.siteName}
+              </div>
+            )}
             <div className="mt-1 text-[10px]" style={{ color: "var(--text-secondary)" }}>
               {completedMutationCount > 0 ? `${completedMutationCount} file${completedMutationCount === 1 ? "" : "s"} changed` : "No files changed"}
               {completion.previewUpdated ? " · Preview updated" : " · Ready for the next request"}
@@ -1240,7 +1295,32 @@ export default function StudioTranscript({
                   Open Preview
                 </button>
               )}
-              {runNeedsContinue && (
+              {/* FR-077: Publish is the ready moment's next step. It
+                  routes through the existing deploy-request path —
+                  the request lands in chat and the deploy itself
+                  still pauses at the ApprovalCard gate — so this
+                  button never publishes by itself. When the publish
+                  approval is ALREADY pending (the run paused at the
+                  deploy gate), the button is replaced by a pointer
+                  to that approval: a second publish action would
+                  duplicate the gate. */}
+              {siteReady && onPublishCompletion && !completion.awaitingPublishApproval && (
+                <button
+                  type="button"
+                  onClick={onPublishCompletion}
+                  className="rounded-md px-2 py-1 text-[10px] font-bold"
+                  style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}
+                  data-testid="studio-completion-publish"
+                >
+                  Publish
+                </button>
+              )}
+              {siteReady && completion.awaitingPublishApproval && (
+                <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                  Your publish approval is waiting below.
+                </span>
+              )}
+              {showContinue && (
                 <button type="button" onClick={onContinueCompletion} className="rounded-md px-2 py-1 text-[10px] font-bold" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}>Continue</button>
               )}
             </div>

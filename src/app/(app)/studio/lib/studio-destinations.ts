@@ -187,7 +187,8 @@ export type CreateMode = "image" | "video" | "audio" | "music" | "environment" |
 /** Internal tabs inside the More destination. */
 export type MoreMode =
   | "plugins"
-  | "clibridge";
+  | "clibridge"
+  | "leads";
 
 /** Internal modes inside the Missions destination. */
 export type MissionMode =
@@ -396,6 +397,7 @@ export function mapLegacyToolToDestination(
     // More — secondary tools only
     case "plugins":
     case "clibridge":
+    case "leads":
       return { destination: "more", legacyTool: tool as StudioTool, mode: tool as MoreMode };
 
     // Memory → Studio/Work. There is no dedicated project-memory browser
@@ -463,6 +465,7 @@ export function destinationToLegacyTool(
       return "workflows";
     case "more":
       if (mode === "clibridge") return "clibridge";
+      if (mode === "leads") return "leads";
       return "plugins";
   }
 }
@@ -501,6 +504,7 @@ export type StudioTool =
   | "workflows"
   | "space"
   | "clibridge"
+  | "leads"
   | "loops"
   | "preview"
   | "game"

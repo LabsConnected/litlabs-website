@@ -60,6 +60,7 @@ import { designSpecPromptForRun, loadProjectDesignSpec } from "./design-spec-flo
 import { studioLog } from "@/lib/studio/logger";
 import { DEPLOY_ONLY_PROMPT_NOTE, DEPLOY_TOOL_IDS, NO_DEPLOY_PROMPT_NOTE, deployOnlyRefusalError, instructionRequestsDeploy, isBlockedInDeployOnlyRun, isDeployOnlyInstruction, isDeployTool, noDeployRefusalError } from "./deploy-intent";
 import { settleRunOutcome, type RunFailureContributor } from "./run-settlement";
+import { approvalReasonWithTarget } from "./approval-target";
 import { cleanSearchText } from "./search-text";
 import { MAX_MESSAGE_SOURCES } from "./search-sources";
 import type { MessageSource } from "@/lib/studio/types";
@@ -242,6 +243,15 @@ export interface AgentLoopConfig {
    * must never supply it itself.
    */
   conversationId?: string;
+  /**
+   * Display name of the project this run operates in, resolved
+   * server-side by the caller. Approval reasons are prefixed with it
+   * (approval-target.ts) so every approval surface — the reply text,
+   * the approval_required event, the paused-run record the card reads —
+   * names the run's target project before the user decides. Absent for
+   * non-Studio callers; the prefix is then simply not applied.
+   */
+  projectName?: string;
   /**
    * Browser session this loop invocation is driving (when the loop IS the
    * browser agent). Used for per-action metering idempotency keys
@@ -5298,13 +5308,16 @@ async function runAgentLoopV2Inner(
         const grantsBuildScope = !buildScopeAuthorized && isBuildScopeTool(toolCall.toolId);
         // Phase 3: browser mutations get an action-and-target description
         // so the in-chat approval card says what is being approved.
-        const approvalReason = destructivePrep.reason ?? (grantsBuildScope
-          ? buildScopeApprovalReason(toolCall.toolId)
-          : await pauseReasonFor(
-              toolCall.toolId,
-              toolCall.inputs,
-              permResult.reason ?? "Approval required",
-            ));
+        const approvalReason = approvalReasonWithTarget(
+          destructivePrep.reason ?? (grantsBuildScope
+            ? buildScopeApprovalReason(toolCall.toolId)
+            : await pauseReasonFor(
+                toolCall.toolId,
+                toolCall.inputs,
+                permResult.reason ?? "Approval required",
+              )),
+          cfg.projectName,
+        );
         localProgress.emit({
           type: "approval_required",
           toolId: toolCall.toolId,
@@ -7248,6 +7261,12 @@ export interface DeferredToolBatchContext {
    * multi-turn session reuse (mirrors AgentLoopConfig.conversationId).
    */
   conversationId?: string;
+  /**
+   * Owning run's target project name (mirrors AgentLoopConfig.projectName) —
+   * approval reasons raised inside the deferred batch carry the same
+   * project-target prefix as the owning loop's gates.
+   */
+  projectName?: string;
   /** Parent ActionRun for server-side ActionExecutionContext propagation. */
   actionRunId?: string;
   /** Static workspace (no host execution) — gates static read-back TEST evidence. */
@@ -7561,13 +7580,16 @@ export async function executeDeferredToolCalls(
       const grantsBuildScope = ctx.buildScopeApproved !== true && isBuildScopeTool(toolCall.toolId);
       // Phase 3: browser mutations get an action-and-target description
       // on the nested gate too.
-      const approvalReason = destructivePrep.reason ?? (grantsBuildScope
-        ? buildScopeApprovalReason(toolCall.toolId)
-        : await pauseReasonFor(
-            toolCall.toolId,
-            toolCall.inputs,
-            permResult.reason ?? "Approval required",
-          ));
+      const approvalReason = approvalReasonWithTarget(
+        destructivePrep.reason ?? (grantsBuildScope
+          ? buildScopeApprovalReason(toolCall.toolId)
+          : await pauseReasonFor(
+              toolCall.toolId,
+              toolCall.inputs,
+              permResult.reason ?? "Approval required",
+            )),
+        ctx.projectName,
+      );
       ctx.localProgress.emit({
         type: "approval_required",
         toolId: toolCall.toolId,
@@ -8451,6 +8473,7 @@ async function resumeAgentLoopV2Inner(
       state: deferredState,
       userId: cfg.userId,
       conversationId: cfg.conversationId,
+      projectName: cfg.projectName,
       actionRunId: cfg.actionRunId,
       actionContext: actionContextFrom(cfg),
       isStaticWorkspace: cfg.isStaticWorkspace,
@@ -9337,13 +9360,16 @@ async function resumeAgentLoopV2Inner(
         const grantsBuildScope = !buildScopeAuthorized && isBuildScopeTool(toolCall.toolId);
         // Phase 3: browser mutations get an action-and-target description
         // on the resumed-run gate too.
-        const approvalReason = destructivePrep.reason ?? (grantsBuildScope
-          ? buildScopeApprovalReason(toolCall.toolId)
-          : await pauseReasonFor(
-              toolCall.toolId,
-              toolCall.inputs,
-              permResult.reason ?? "Approval required",
-            ));
+        const approvalReason = approvalReasonWithTarget(
+          destructivePrep.reason ?? (grantsBuildScope
+            ? buildScopeApprovalReason(toolCall.toolId)
+            : await pauseReasonFor(
+                toolCall.toolId,
+                toolCall.inputs,
+                permResult.reason ?? "Approval required",
+              )),
+          cfg.projectName,
+        );
         localProgress.emit({ type: "approval_required", toolId: toolCall.toolId, reason: approvalReason });
 
         // Pause for approval in AUTO as well as ACT — the same contract as
