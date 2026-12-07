@@ -4,11 +4,12 @@
 `~/bin/litt` with frozen source `~/litt-candidate-e9fcfee5`. It passed the
 automated 12/12 qualification and remains the known-good install.
 
-**Repair branch:** `agent/cli-android-usability-20261207` at `2adc4bcc`,
-created from `e9fcfee5` in an isolated worktree. Nothing here is merged,
-deployed, migrated or promoted. Candidate refs
-(`agent/cli-candidate-20261207`, tag `candidate-20261207`) and the stable
-install are unchanged.
+**Repair branch:** `agent/cli-android-usability-20261207`, tagged
+`candidate-20261207-android-u1`, created from `e9fcfee5` in an isolated
+worktree. Repairs landed in `2adc4bcc`; this document and its qualification
+tests are in `3143f9d4`. Nothing here is merged, deployed, migrated or
+promoted. Candidate refs (`agent/cli-candidate-20261207`, tag
+`candidate-20261207`) and the stable install are unchanged.
 
 Automated qualification passed on that candidate, but using it on the phone
 found defects that no renderer assertion could see.
@@ -173,11 +174,11 @@ BIN="$PREFIX/bin/litt-usability"         # separate candidate launcher
 
 # 1. exact commit on the isolated branch
 if [ -d "$SRC/.git" ]; then
-  git -C "$SRC" fetch origin agent/cli-android-usability-20261207
-  git -C "$SRC" checkout 2adc4bcc
+  git -C "$SRC" fetch origin --tags
+  git -C "$SRC" checkout candidate-20261207-android-u1
 else
   git clone https://github.com/LabsConnected/litlabs-website.git "$SRC"
-  git -C "$SRC" checkout 2adc4bcc
+  git -C "$SRC" checkout candidate-20261207-android-u1
 fi
 
 # 2. dependencies (once)
@@ -198,8 +199,9 @@ chmod +x "$BIN"
 "$BIN" doctor --paths | grep -E 'Build SHA|Launcher state'
 ```
 
-The `Build SHA` line must read `2adc4bcc … fresh`; the qualifier fails group 2
-otherwise.
+The `Build SHA` line must show the SHA you checked out, reported `fresh`
+(`git -C "$SRC" rev-parse --short=8 HEAD` prints the same 8 characters).
+The qualifier fails group 2 otherwise.
 
 ### Record the manual checklist (honestly, by hand)
 
