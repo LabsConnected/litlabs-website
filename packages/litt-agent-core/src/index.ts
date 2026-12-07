@@ -91,6 +91,9 @@ export {
   summarizePorcelain,
 } from "./git-porcelain.js";
 
+// Identity + answer-honesty prompt blocks — ONE source for every surface.
+export { LITT_IDENTITY, LITT_COMPACT_IDENTITY, LITT_HONESTY_RULES } from "./litt-identity.js";
+
 // Tool registry
 export { ToolRegistry, createDefaultRegistry } from "./tools.js";
 

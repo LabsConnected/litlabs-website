@@ -9,11 +9,19 @@
 # sidecar captures) and nothing else.
 #
 # COUNTING CONTRACT — read this before comparing numbers:
-#   12 GROUPS  = the capability areas in the qualification report.
+#   14 GROUPS  = the capability areas in the qualification report.
 #   N ASSERTIONS = every PASS/FAIL/SKIP line the script emits.
 #   A group passes only when ALL of its assertions pass. A SKIP is not a
-#   pass. The gate is 12/12 groups, 0 FAIL, 0 SKIP — never "12 PASS" read
+#   pass. The gate is 14/14 groups, 0 FAIL, 0 SKIP — never "14 PASS" read
 #   as an assertion count.
+#
+# WHAT AUTOMATION CANNOT PROVE:
+#   Rendering bytes in a PTY are not a phone keyboard. Groups 13 proves that
+#   keystrokes reach the composer and survive a keyboard-sized resize; group
+#   14 requires hand-recorded device evidence for keyboard hide/show cycles,
+#   focus after cancellation/response, long-press selection, paste and both
+#   orientations. Without that file the run is NOT QUALIFIED — a skip counts
+#   as unproven, never as a pass.
 #
 # HARNESS INTEGRITY:
 #   - The 40-column cockpit check sets the PTY size with stty INSIDE the
@@ -29,7 +37,7 @@ set -u
 
 WORKSPACE="${1:-}"
 EVIDENCE="${HOME}/termux-qualify-evidence-$(date -u +%Y%m%dT%H%M%SZ).txt"
-GROUPS_TOTAL=12
+GROUPS_TOTAL=14
 GROUP_PASSED=0
 GROUP_FAILED=0
 TOTAL_PASS=0
@@ -239,7 +247,7 @@ group_end
 # ─── Isolated workspace ───────────────────────────────────────────
 TMPWS="$(mktemp -d "${TMPDIR:-$HOME}/litt-termux-qualify.XXXXXX")" || TMPWS=""
 if [ -z "$TMPWS" ]; then
-  for spec in "7|file reading" "8|isolated editing" "9|command execution" "10|cancellation" "11|persistent history" "12|cockpit rendering"; do
+  for spec in "7|file reading" "8|isolated editing" "9|command execution" "10|cancellation" "11|persistent history" "12|cockpit rendering" "13|interactive input and resize"; do
     group_start "${spec%%|*}" "${spec#*|}"
     fail "isolated workspace could not be created — check not executable"
     group_end
@@ -427,13 +435,164 @@ COCKPIT_EOF
   fi
   group_end
 
+  # ─── 13. Interactive input + keyboard-sized resize ─────────────
+  # Keystrokes are fed through the SAME PTY the cockpit renders in, then the
+  # PTY is resized the way the soft keyboard resizes it (rows lost). This
+  # proves the input PATH and reflow — it does not prove the Android
+  # keyboard UI (group 14).
+  group_start 13 "interactive input and resize"
+  if command -v script >/dev/null 2>&1 && command -v mkfifo >/dev/null 2>&1; then
+    INTERACT_RUN="$TMPWS/interactive-run.sh"
+    INTERACT_LOG="${EVIDENCE}.interactive"
+    INTERACT_CHILD="$TMPWS/interactive-child.pid"
+    INTERACT_SIZE="$TMPWS/interactive-size.txt"
+    INTERACT_FIFO="$TMPWS/interactive.fifo"
+    cat > "$INTERACT_RUN" <<INTERACT_EOF
+#!${PREFIX:-/data/data/com.termux/files/usr}/bin/bash
+stty cols 40 rows 24 2>/dev/null || true
+stty size > "$INTERACT_SIZE" 2>&1 || true
+"$LITT_BIN" &
+APP=\$!
+echo \$APP > "$INTERACT_CHILD"
+(
+  sleep 8
+  stty cols 32 rows 16 2>/dev/null || true
+  printf 'RESIZED 16 32\n' >> "$INTERACT_SIZE"
+  sleep 45
+  kill -TERM \$APP 2>/dev/null || true
+) &
+wait \$APP
+INTERACT_EOF
+    chmod +x "$INTERACT_RUN"
+    : > "$INTERACT_LOG"
+    rm -f "$INTERACT_FIFO"
+    if mkfifo "$INTERACT_FIFO" 2>/dev/null; then
+      script -q -c "$INTERACT_RUN" /dev/null < "$INTERACT_FIFO" > "$INTERACT_LOG" 2>&1 &
+      INTERACT_PID=$!
+      exec 9>"$INTERACT_FIFO"
+      READY=0
+      for _ in $(seq 1 60); do
+        if grep -q "Ask LiTT" "$INTERACT_LOG" 2>/dev/null; then READY=1; break; fi
+        if ! kill -0 "$INTERACT_PID" 2>/dev/null; then break; fi
+        sleep 0.5
+      done
+      SIZE_LINE="$(head -1 "$INTERACT_SIZE" 2>/dev/null | tr -d '\r')"
+      log "  interactive pty size: ${SIZE_LINE:-unreported}"
+      if [ "$SIZE_LINE" = "24 40" ]; then
+        pass "interactive PTY started at 40 columns"
+      else
+        fail "interactive PTY was not 40 columns (${SIZE_LINE:-unreported})"
+      fi
+      if [ "$READY" -eq 1 ]; then
+        pass "cockpit reached the composer before input"
+      else
+        fail "cockpit never reached the composer (see $INTERACT_LOG)"
+      fi
+
+      printf 'audit-marker' >&9
+      TYPED=0
+      for _ in $(seq 1 20); do
+        if grep -q "audit-marker" "$INTERACT_LOG" 2>/dev/null; then TYPED=1; break; fi
+        sleep 0.5
+      done
+      if [ "$TYPED" -eq 1 ]; then
+        pass "keys written to the PTY reached the composer (audit-marker rendered)"
+      else
+        fail "typed keys never reached the composer (see $INTERACT_LOG)"
+      fi
+
+      RESIZED=0
+      for _ in $(seq 1 40); do
+        if grep -q 'RESIZED 16 32' "$INTERACT_SIZE" 2>/dev/null; then RESIZED=1; break; fi
+        sleep 0.5
+      done
+      if [ "$RESIZED" -eq 1 ]; then
+        pass "PTY resized to 32x16 mid-run (keyboard-style row loss)"
+      else
+        fail "PTY resize never happened — resize handling not exercised"
+      fi
+
+      # Typing AFTER the shrink is the actual regression: the composer must
+      # still be on screen, focused and reachable, not pushed off the frame.
+      printf 'post-shrink-marker' >&9
+      TYPED2=0
+      for _ in $(seq 1 20); do
+        if grep -q "post-shrink-marker" "$INTERACT_LOG" 2>/dev/null; then TYPED2=1; break; fi
+        sleep 0.5
+      done
+      if [ "$TYPED2" -eq 1 ]; then
+        pass "composer still accepted input after the resize"
+      else
+        fail "composer stopped accepting input after the resize (see $INTERACT_LOG)"
+      fi
+
+      if grep -qiE 'cannot find module|uncaught exception|TypeError:' "$INTERACT_LOG" 2>/dev/null; then
+        fail "cockpit errored during input/resize (see $INTERACT_LOG)"
+      else
+        pass "no crash recorded during input/resize"
+      fi
+
+      CHILD_PID="$(cat "$INTERACT_CHILD" 2>/dev/null || true)"
+      [ -n "$CHILD_PID" ] && kill -TERM "$CHILD_PID" 2>/dev/null || true
+      exec 9>&-
+      sleep 1
+      [ -n "$CHILD_PID" ] && kill -KILL "$CHILD_PID" 2>/dev/null || true
+      kill -TERM "$INTERACT_PID" 2>/dev/null || true
+      sleep 0.5
+      kill -KILL "$INTERACT_PID" 2>/dev/null || true
+      wait "$INTERACT_PID" 2>/dev/null || true
+    else
+      fail "mkfifo failed — cannot drive the interactive PTY"
+    fi
+  else
+    fail "script(1)/mkfifo unavailable — interactive input cannot be exercised"
+  fi
+  group_end
+
   cd "$HOME" || true
   rm -rf "$TMPWS"
 fi
 
+# ─── 14. Keyboard + touch — manual device evidence REQUIRED ───────
+# No renderer test can prove the Android keyboard reopened. A human must
+# record the cycles on the device; this group only verifies the record.
+group_start 14 "keyboard and touch (manual device evidence)"
+MANUAL="${LITT_MANUAL_EVIDENCE:-$HOME/litt-android-manual-evidence.md}"
+if [ ! -f "$MANUAL" ]; then
+  skip "no manual evidence at $MANUAL — keyboard hide/show, focus after cancel/response, selection, paste and orientations are UNPROVEN"
+else
+  log "  manual evidence: $MANUAL"
+  DEVICE_LINE="$(grep -i '^Device:' "$MANUAL" | head -1)"
+  if [ -n "$DEVICE_LINE" ]; then
+    pass "device recorded — $DEVICE_LINE"
+  else
+    fail "manual evidence has no 'Device:' line (which phone/Termux build?)"
+  fi
+  for entry in \
+    "Keyboard hide/show cycles: PASS" \
+    "Focus after cancellation: PASS" \
+    "Focus after completed response: PASS" \
+    "Touch selection: PASS" \
+    "Paste: PASS" \
+    "Portrait: PASS" \
+    "Landscape: PASS"; do
+    if grep -Fqi "$entry" "$MANUAL"; then
+      pass "manual: $entry"
+    else
+      fail "manual evidence missing or not PASS: $entry"
+    fi
+  done
+  if grep -qE ': (FAIL|TODO|SKIP)' "$MANUAL"; then
+    fail "manual evidence still contains FAIL/TODO/SKIP entries"
+  else
+    pass "manual evidence contains no FAIL/TODO/SKIP entries"
+  fi
+fi
+group_end
+
 # ─── Summary ──────────────────────────────────────────────────────
 log ""
-log "=== SUMMARY (12 groups) ==="
+log "=== SUMMARY ($GROUPS_TOTAL groups) ==="
 log "groups:     $GROUP_PASSED/$GROUPS_TOTAL passed, $GROUP_FAILED not passed"
 log "assertions: $TOTAL_PASS passed, $TOTAL_FAIL failed, $TOTAL_SKIP skipped"
 log "Evidence file: $EVIDENCE"
@@ -441,5 +600,5 @@ if [ "$GROUP_PASSED" -eq "$GROUPS_TOTAL" ] && [ "$TOTAL_FAIL" -eq 0 ] && [ "$TOT
   log "QUALIFIED on this device: 12/12 groups, 0 failed, 0 skipped."
   exit 0
 fi
-log "NOT QUALIFIED — all 12 groups must pass with 0 FAIL and 0 SKIP."
+log "NOT QUALIFIED — all $GROUPS_TOTAL groups must pass with 0 FAIL and 0 SKIP."
 exit 1

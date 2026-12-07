@@ -55,7 +55,17 @@ export function useTerminalSize(stdout?: InkStdout | null): TerminalSize {
   useEffect(() => {
     if (!stdout) return;
     const onResize = () => {
-      setSize(clampSize({ columns: stdout.columns ?? DEFAULT_SIZE.columns, rows: stdout.rows ?? DEFAULT_SIZE.rows }));
+      const next = clampSize({
+        columns: stdout.columns ?? DEFAULT_SIZE.columns,
+        rows: stdout.rows ?? DEFAULT_SIZE.rows,
+      });
+      // The soft keyboard animates over several frames and can re-emit the
+      // same size repeatedly. React bails out on an identical state object
+      // only when the reference is unchanged, so compare the values: a no-op
+      // resize must not cost a full erase-and-redraw of the frame.
+      setSize((prev) =>
+        prev.columns === next.columns && prev.rows === next.rows ? prev : next,
+      );
     };
     stdout.on("resize", onResize);
     // Sync once on mount in case the initial read was stale.

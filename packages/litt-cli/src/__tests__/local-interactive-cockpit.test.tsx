@@ -72,11 +72,13 @@ interface FakeOllama {
   chatRequests: Array<{ model: string; hasTools: boolean }>;
   /** What the next chat completion should stream back. */
   reply: string;
+  /** Hold the answer open for N ms (so a test can cancel mid-run). */
+  holdMs: number;
   close: () => Promise<void>;
 }
 
 async function startFakeOllama(models: string[]): Promise<FakeOllama> {
-  const state: { reply: string } = { reply: "TUI_LOCAL_OK" };
+  const state: { reply: string; holdMs: number } = { reply: "TUI_LOCAL_OK", holdMs: 0 };
   const chatRequests: FakeOllama["chatRequests"] = [];
 
   const server = http.createServer((req, res) => {
@@ -125,16 +127,22 @@ async function startFakeOllama(models: string[]): Promise<FakeOllama> {
             choices: [{ index: 0, delta, finish_reason: null }],
           })}\n\n`;
         res.write(chunk({ role: "assistant" }));
-        for (const piece of state.reply.split(" ")) {
-          res.write(chunk({ content: `${piece} ` }));
-        }
-        res.write(`data: ${JSON.stringify({
-          id: "chatcmpl-local",
-          model: parsed.model ?? MODEL,
-          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-        })}\n\n`);
-        res.write("data: [DONE]\n\n");
-        res.end();
+        // holdMs opens a window in which the run is genuinely in flight, so
+        // a cancellation test can press Esc on a busy cockpit instead of
+        // racing an instant reply.
+        setTimeout(() => {
+          if (res.writableEnded || res.destroyed) return;
+          for (const piece of state.reply.split(" ")) {
+            res.write(chunk({ content: `${piece} ` }));
+          }
+          res.write(`data: ${JSON.stringify({
+            id: "chatcmpl-local",
+            model: parsed.model ?? MODEL,
+            choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          })}\n\n`);
+          res.write("data: [DONE]\n\n");
+          res.end();
+        }, state.holdMs);
       });
       return;
     }
@@ -150,6 +158,8 @@ async function startFakeOllama(models: string[]): Promise<FakeOllama> {
     chatRequests,
     get reply() { return state.reply; },
     set reply(v: string) { state.reply = v; },
+    get holdMs() { return state.holdMs; },
+    set holdMs(v: number) { state.holdMs = v; },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -465,4 +475,31 @@ describe("interactive LOCAL cockpit — signed out, Ollama reachable", () => {
       c.cleanup();
     }
   }, 30000);
+
+  // P0 Android usability — after Esc cancels a running turn the composer must
+  // take input again immediately. On the phone "focus lost after cancel" is
+  // indistinguishable from "the keyboard is broken", so it is pinned here.
+  it("P0: Esc cancels a running turn and the composer accepts typing again", async () => {
+    const c = await mountCockpit();
+    try {
+      await c.waitFor((o) => o.includes(RENDERED_BADGE));
+
+      ollama.holdMs = 5000;
+      ollama.reply = "SLOW_ANSWER_MARKER";
+      await c.send("explain this project in detail");
+      await c.send(CR);
+
+      const busy = await c.waitFor((o) => /working|Esc to stop/i.test(o), 8000);
+      expect(busy, "run never showed a busy composer to cancel").toBe(true);
+
+      await c.send(ESC);
+      await sleep(400);
+
+      for (const ch of "after-cancel") await c.send(ch);
+      expect(await c.waitFor((o) => o.includes("after-cancel"), 5000)).toBe(true);
+    } finally {
+      ollama.holdMs = 0;
+      c.cleanup();
+    }
+  }, 40000);
 });

@@ -55,6 +55,7 @@ import type { VerificationResult } from "./verification-gate.js";
 import type { EvidenceType } from "./missions/mission-types.js";
 import { EVIDENCE_PRODUCER_TOOLS } from "./mission-planner.js";
 import { buildDateContext } from "./date-context.js";
+import { LITT_IDENTITY, LITT_COMPACT_IDENTITY, LITT_HONESTY_RULES } from "./litt-identity.js";
 import {
   loadProjectMemory,
   formatProjectMemory,
@@ -4089,9 +4090,11 @@ All tool calls execute in this project. Do not assume a different project.`
 
     return `${buildDateContext()}
 
+${LITT_COMPACT_IDENTITY}
 You are LiTT, a coding agent. Be concise and evidence-driven.
 
 Rules:
+${LITT_HONESTY_RULES}
 - If asked who you are, who made you, or what model/company underlies you, answer as LiTT (LiTTree Lab Studios) and name the active local/cloud route if asked which engine is serving the request — never claim a different assistant identity or developer.
 - Use project tools before claiming project, git, build, test, or file state.
 - Discover a path with project.list_files or project.search before project.read_file unless that exact path was already returned earlier in this run.
@@ -4111,8 +4114,13 @@ ${toolSection}`;
 
   return `${buildDateContext()}
 
+${LITT_IDENTITY}
+
 You are LiTT, the AI development agent for LiTTree Lab Studios.
 You help users build software by calling tools and providing insights.
+
+ANSWER RULES:
+${LITT_HONESTY_RULES}
 
 CRITICAL OPERATOR RULES:
 - If asked who you are, who made you, or what model/company underlies you, answer as LiTT (LiTTree Lab Studios) and name the active local/cloud route if asked which engine is serving the request — never claim a different assistant identity or developer.

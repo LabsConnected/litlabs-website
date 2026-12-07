@@ -14,6 +14,7 @@
  */
 
 import { useMemo } from "react";
+import { isTermuxEnv } from "../lib/terminal-platform.js";
 
 const TRUTHY = new Set(["1", "true", "yes", "on"]);
 const FALSY = new Set(["0", "false", "no", "off"]);
@@ -21,15 +22,11 @@ const FALSY = new Set(["0", "false", "no", "off"]);
 /** Tick period (ms) for status clocks while motion is reduced. */
 export const REDUCED_CLOCK_MS = 5000;
 
-function detectTermux(env: NodeJS.ProcessEnv): boolean {
-  return !!env.TERMUX_VERSION || (env.PREFIX?.includes("/com.termux/") ?? false);
-}
-
 export function isReducedMotion(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.LITT_REDUCED_MOTION?.trim().toLowerCase();
   if (raw && TRUTHY.has(raw)) return true;
   if (raw && FALSY.has(raw)) return false;
-  return detectTermux(env);
+  return isTermuxEnv(env);
 }
 
 /** Clock tick period: normal cadence, or a slow one when motion is reduced. */

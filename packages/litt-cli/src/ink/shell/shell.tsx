@@ -42,11 +42,7 @@ import { COLORS } from "../colors.js";
 import { surfaceBackground } from "../terminal-capability.js";
 import { useTerminalSize } from "../use-terminal-size.js";
 import { headerRowsForColumns } from "../header.js";
-
-/** Rows consumed by fixed chrome below the content region:
- *  margin(1) + divider(1) + composer(1) + mode/hint(1), plus one slack
- *  row for the conditional COMMAND/CONTEXT hint under the composer. */
-const CHROME_ROWS = 5;
+import { computeFrameBudget } from "./frame-budget.js";
 /** Activity groups the WorkstreamDock shows — the estimator and the
  *  renderer MUST use the same cap or the height budget drifts. */
 const DOCK_MAX_ACTIVITY_ROWS = 7;
@@ -236,7 +232,11 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   const gutter = narrow ? 2 : 4;
   const contentWidth = Math.max(20, Math.min(CONTENT_MEASURE, columns - gutter));
   const headerRows = headerRowsForColumns(columns);
-  const contentRows = Math.max(6, rows - headerRows - CHROME_ROWS);
+  // Keyboard-driven resize: the keyboard takes rows away from the terminal,
+  // so the content region must shrink instead of pushing the frame past the
+  // bottom of the screen (which makes Ink scroll → jumping/duplicate rows).
+  const frame = computeFrameBudget(rows, headerRows);
+  const contentRows = frame.contentRows;
 
   // ── Workstream region budget: dock rows + live activity feed must fit
   //    the fixed content region or Ink collides lines. The feed takes
@@ -450,8 +450,10 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           focusEpoch={composerFocusEpoch}
           onReturnToLive={onComposerReturnToLive}
         />
-        {/* The single-line bottom bar — mode·permission + runtime/hints */}
-        <StatusBar
+        {/* The single-line bottom bar — mode·permission + runtime/hints.
+            Dropped on a short viewport (keyboard open) so the composer line
+            always stays on screen. */}
+        {frame.showStatusBar && <StatusBar
           project={project}
           branch={branch}
           localRuntime={localRuntime}
@@ -470,7 +472,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           failureState={failureRuntime}
           gitModified={gitModified}
           gitUntracked={gitUntracked}
-        />
+        />}
       </Box>
     </Box>
   );

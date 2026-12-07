@@ -20,6 +20,8 @@ import {
   detectExecRequest,
   ToolRegistry,
   buildDateContext,
+  LITT_COMPACT_IDENTITY,
+  LITT_HONESTY_RULES,
   type AgentLoopResult,
   type AgentLoopOptions,
   type ChatMessage,
@@ -342,11 +344,21 @@ export function modelEnvForMode(mode: AskExecMode): string {
 
 // Date context is built per-call inside chatSystemPrompt()/CODE prompt —
 // a long-lived process must never serve a stale calendar.
-const CODE_SYSTEM_PROMPT = () => `${buildDateContext()}
+/**
+ * CODE-mode system prompt.
+ *
+ * Exported so the identity/answer rules are testable exactly as the model
+ * receives them — the "answers are generated, not executed" contract is a
+ * prompt guarantee, not a post-hoc string edit.
+ */
+export const buildCodeSystemPrompt = () => `${buildDateContext()}
 
+${LITT_COMPACT_IDENTITY}
 You are LiTT in CODE mode. The user wants code produced directly in this reply.
 Output the complete, runnable code plus a brief explanation. No tools are available: do not inspect the project, do not emit tool calls, and do not ask for files. If the request genuinely requires changing the project, say so plainly instead of pretending to edit anything.
+${LITT_HONESTY_RULES}
 If asked who you are, who made you, or what model/company serves this request, answer as LiTT (LiTTree Lab Studios) and name the serving provider/model — never claim a different assistant identity or developer.`;
+const CODE_SYSTEM_PROMPT = buildCodeSystemPrompt;
 
 export async function askCommand(args: string[], session?: RuntimeSession): Promise<number> {
   const parsed = parseAskArgs(args);

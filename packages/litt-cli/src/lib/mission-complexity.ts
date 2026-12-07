@@ -93,6 +93,15 @@ export function classifyMissionComplexity(input: string): MissionComplexity {
     if (lower.includes(signal)) return "simple";
   }
 
+  // ── Straightforward single-answer asks ──
+  // One question with one answer does not need a planning round; the lane
+  // still gathers evidence with read tools, it only skips the planner. The
+  // complex signals above are checked first, so "explain how to implement
+  // auth" (architecture/implement) and "scan the repo" stay planned.
+  const directQuestion =
+    /^\s*(?:what|what's|whats|where|which|who|when|why|how many|how much|list|show|tell me|give me|explain|describe)\b/;
+  if (directQuestion.test(lower) && lower.length <= 120) return "simple";
+
   // ─── Heuristic fallback ───
   // Long requests (>80 chars) tend to be multi-step → complex.
   // Short requests (<40 chars) tend to be single-action → simple.
