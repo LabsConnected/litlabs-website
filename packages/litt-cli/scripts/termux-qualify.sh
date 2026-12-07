@@ -462,17 +462,19 @@ COCKPIT_EOF
 #!${PREFIX:-/data/data/com.termux/files/usr}/bin/bash
 stty cols 40 rows 24 2>/dev/null || true
 stty size > "$INTERACT_SIZE" 2>&1 || true
-"$LITT_BIN" &
-APP=\$!
+# Foreground exec: a background job in a non-interactive shell gets stdin
+# from /dev/null, so the cockpit would (correctly) refuse it as a non-TTY.
+# The resizer stays in a subshell and addresses the PTY explicitly.
+APP=\$\$
 echo \$APP > "$INTERACT_CHILD"
 (
   sleep 8
-  stty cols 32 rows 16 2>/dev/null || true
+  stty cols 32 rows 16 < /dev/tty 2>/dev/null || true
   printf 'RESIZED 16 32\n' >> "$INTERACT_SIZE"
   sleep 45
   kill -TERM \$APP 2>/dev/null || true
 ) &
-wait \$APP
+exec "$LITT_BIN"
 INTERACT_EOF
     chmod +x "$INTERACT_RUN"
     : > "$INTERACT_LOG"
@@ -481,6 +483,10 @@ INTERACT_EOF
       script -q -c "$INTERACT_RUN" /dev/null < "$INTERACT_FIFO" > "$INTERACT_LOG" 2>&1 &
       INTERACT_PID=$!
       exec 9>"$INTERACT_FIFO"
+      # If the PTY exits early, writing to fd 9 raises SIGPIPE and would kill
+      # the whole qualifier before the summary. Ignore it for this group so a
+      # failure is reported as FAIL, never as an unexplained exit 141.
+      trap '' PIPE
       READY=0
       for _ in $(seq 1 60); do
         if grep -q "Ask LiTT" "$INTERACT_LOG" 2>/dev/null; then READY=1; break; fi
@@ -500,10 +506,13 @@ INTERACT_EOF
         fail "cockpit never reached the composer (see $INTERACT_LOG)"
       fi
 
-      printf 'audit-marker' >&9
+      printf 'audit-marker' >&9 2>/dev/null || true
       TYPED=0
       for _ in $(seq 1 20); do
-        if grep -q "audit-marker" "$INTERACT_LOG" 2>/dev/null; then TYPED=1; break; fi
+        # Match across soft-wrap: a 32-column composer breaks long drafts
+        # with a newline plus an indent, so a literal grep after the resize
+        # would miss text that is genuinely rendered.
+        if tr -d '[:space:]' < "$INTERACT_LOG" 2>/dev/null | grep -q "audit-marker"; then TYPED=1; break; fi
         sleep 0.5
       done
       if [ "$TYPED" -eq 1 ]; then
@@ -525,10 +534,10 @@ INTERACT_EOF
 
       # Typing AFTER the shrink is the actual regression: the composer must
       # still be on screen, focused and reachable, not pushed off the frame.
-      printf 'post-shrink-marker' >&9
+      printf 'post-shrink-marker' >&9 2>/dev/null || true
       TYPED2=0
       for _ in $(seq 1 20); do
-        if grep -q "post-shrink-marker" "$INTERACT_LOG" 2>/dev/null; then TYPED2=1; break; fi
+        if tr -d '[:space:]' < "$INTERACT_LOG" 2>/dev/null | grep -q "post-shrink-marker"; then TYPED2=1; break; fi
         sleep 0.5
       done
       if [ "$TYPED2" -eq 1 ]; then
@@ -558,6 +567,7 @@ INTERACT_EOF
   else
     fail "script(1)/mkfifo unavailable — interactive input cannot be exercised"
   fi
+  trap - PIPE
   group_end
 
   cd "$HOME" || true

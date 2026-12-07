@@ -210,15 +210,18 @@ each `TODO` with `PASS` **only after you actually observed it**. `FAIL`,
 `TODO` or `SKIP` anywhere disqualifies the run — never pre-fill `PASS`.
 
 ```bash
+# Template for candidate abb9bf2ba (`candidate-20261207-u2`). These are the
+# exact strings group 14 greps for — keep the wording, replace only TODO.
 cat > "$HOME/litt-android-manual-evidence.md" <<'EOF'
-Device: TODO (phone model, Android version, Termux version)
-Keyboard hide/show cycles: TODO   (dismiss + tap to reopen, at least 3 cycles)
-Focus after cancellation: TODO    (Esc mid-run, then type immediately)
-Focus after completed response: TODO
-Touch selection: TODO             (long-press selects, handles appear, copy works)
-Paste: TODO                       (multi-line paste lands in the draft, not N submits)
-Portrait: TODO                    (composer visible, transcript scrolls, no duplicate rows)
-Landscape: TODO
+Device: TODO (phone model, Android version, Termux version, commit abb9bf2ba)
+Keyboard hide/show cycles: TODO    (3 cycles: dismiss, tap to reopen, draft intact, typing works)
+Focus after cancellation: TODO     (Esc mid-run, then type immediately without tapping)
+Cancellation recovery: TODO        (after Esc, "25 multiplied by 16" answers 400; composer live)
+Focus after completed response: TODO (answer finished, then type without tapping)
+Touch selection: TODO              (long-press selects, handles appear, copy works)
+Paste: TODO                        (multi-line paste lands as one draft, not N submits)
+Portrait: TODO                     (composer visible, scroll works, no duplicate rows)
+Landscape: TODO                    (same, and typing still works)
 EOF
 
 # open the file and replace TODO with PASS (or FAIL if it is broken), then:
