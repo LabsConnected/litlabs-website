@@ -23,6 +23,8 @@ import { describe, it, expect } from "vitest";
 import {
   buildRunFence,
   isExecutionFenced,
+  isRetiredRun,
+  retireRunIds,
   shouldApplyHoloState,
   type RunFence,
 } from "../ink/run-fence.js";
@@ -72,6 +74,31 @@ describe("run fence — a cancelled run cannot resurrect itself", () => {
     for (const terminal of TERMINAL) {
       expect(shouldApplyHoloState(terminal, "RUNNING", null)).toBe(false);
     }
+  });
+
+  it("a retired run stays fenced after the next turn clears the open fence", () => {
+    // beginTurn() releases the OPEN fence (a new run may work), but a
+    // delayed event from the cancelled execution must still be dropped.
+    const retired = new Set<string>();
+    retireRunIds(retired, ["run_analysis", "agent_tool_1", null, ""]);
+    expect([...retired]).toEqual(["run_analysis", "agent_tool_1"]);
+    expect(isRetiredRun(retired, "run_analysis")).toBe(true);
+    expect(isRetiredRun(retired, "agent_tool_1")).toBe(true);
+    // The new turn's own run is not retired.
+    expect(isRetiredRun(retired, "run_calculator")).toBe(false);
+    // Events without an id are not globally retired — only the open fence
+    // may attribute them to a run.
+    expect(isRetiredRun(retired, undefined)).toBe(false);
+    // The open fence is gone; the retired id is still rejected.
+    const noFence: RunFence | null = null;
+    expect(isExecutionFenced(noFence, "run_analysis")).toBe(false);
+    expect(isRetiredRun(retired, "run_analysis")).toBe(true);
+  });
+
+  it("the retired-run set is bounded (oldest evicted first)", () => {
+    const retired = new Set<string>();
+    for (let i = 0; i < 10; i++) retireRunIds(retired, [`run_${i}`], 3);
+    expect([...retired]).toEqual(["run_7", "run_8", "run_9"]);
   });
 
   it("fences events by run id (and fences unknown ids once a cancel lands)", () => {

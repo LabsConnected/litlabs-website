@@ -39,6 +39,7 @@ import { COLORS } from "./colors.js";
 import { wrapText, shortModelName, singleLine, CONTENT_MEASURE } from "./text-wrap.js";
 import { markdownLine, type MarkdownSegment } from "../lib/markdown.js";
 import type { ChatMessage } from "./cockpit-store.js";
+import { formatCancellationMessage } from "./chat-transcript-store.js";
 import { Spinner } from "./spinner.js";
 import { clockIntervalMs } from "./motion.js";
 
@@ -48,12 +49,12 @@ export { CONTENT_MEASURE };
  * Collapsed routing footer — the ONLY routing surface in conversation:
  *   "GPT-5.6 Luna · 9.0s"   (complete)
  *   "GPT-5.6 Luna"          (streaming / no duration yet)
- *   null                    (error turns — the error text is the message)
+ *   null                    (error/cancelled turns — the body is the message)
  * Truth order: served → resolved → requested (the runtime's actual model
  * wins; the policy label is the last resort).
  */
 export function routingFooter(msg: ChatMessage): string | null {
-  if (msg.status === "error") return null;
+  if (msg.status === "error" || msg.status === "cancelled") return null;
   const model = msg.servedModel ?? msg.resolvedModel ?? msg.requestedModel ?? null;
   if (!model) return null;
   const label = shortModelName(model);
@@ -123,18 +124,25 @@ function ThinkingIndicator({ startedAt }: { startedAt: number }): React.ReactEle
 function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): React.ReactElement {
   const isStreaming = msg.status === "streaming";
   const isError = msg.status === "error";
-  const bodyColor = isError ? COLORS.error : COLORS.text;
+  const isCancelled = msg.status === "cancelled";
+  const bodyColor = isError ? COLORS.error : isCancelled ? COLORS.warning : COLORS.text;
   const bodyWidth = Math.max(8, width - 2);
-  const lines = msg.content.length === 0
+  // A cancelled turn renders a SETTLED cancellation body — never the live
+  // Thinking indicator. The content is stamped at cancel time, but an
+  // empty persisted record still gets the canonical line instead of "…".
+  const bodyText = isCancelled && msg.content.trim().length === 0
+    ? formatCancellationMessage(msg.durationMs)
+    : msg.content;
+  const lines = bodyText.length === 0
     ? []
-    : wrapText(msg.content, bodyWidth);
+    : wrapText(bodyText, bodyWidth);
   const footer = routingFooter(msg);
 
   // Render the body as styled markdown segments per line (code-fence
-  // state threaded across lines). Errors render plain (never styled —
-  // the error text is the message).
+  // state threaded across lines). Errors and cancellations render plain
+  // (the body is the message — no markdown styling on it).
   const rendered = useMemo(() => {
-    if (isError) return null;
+    if (isError || isCancelled) return null;
     let inCode = false;
     let lang: string | undefined;
     return lines.map((line, i) => {
@@ -164,9 +172,9 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
       );
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [msg.content, width, isStreaming, isError]);
+  }, [bodyText, width, isStreaming, isError, isCancelled]);
 
-  const plainBody = isError || rendered === null;
+  const plainBody = isError || isCancelled || rendered === null;
   return (
     <Box flexDirection="column">
       <Box flexDirection="row">

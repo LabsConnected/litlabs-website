@@ -137,6 +137,7 @@ import {
   isProtectedBranch,
 } from "../lib/git-workflow.js";
 import { saveSession, summarize, markInterrupted, consumeUnlockedWrite, newSessionId, type SessionSnapshot } from "../lib/session-store.js";
+import { formatCancellationMessage, restoredStatus } from "./chat-transcript-store.js";
 import { sessionPersistenceFailure } from "./session-persistence-status.js";
 import type { WorkspaceEntry } from "../lib/workspace-store.js";
 
@@ -462,10 +463,13 @@ async function runMachineLane(
     settle: (outcome: TurnOutcome, opts: SettleTurnOptions) => void;
     /** The request declared read-only intent — enforce the strict allowlist. */
     readOnly?: boolean;
+    /** True once the operator cancelled this run (checked between commands). */
+    isCancelled?: () => boolean;
   },
 ): Promise<void> {
   const { store, session, perf, userMessage, settle } = deps;
   const readOnly = deps.readOnly === true;
+  const cancelRequested = () => deps.isCancelled?.() === true;
 
   // Persist the user message to the transcript.
   store.actions.addChatMessage({
@@ -529,6 +533,21 @@ async function runMachineLane(
       : session.getGateway();
 
     for (const cmd of commands) {
+      // ─── Cancelled batch guard ──────────────────────────────────
+      // Esc can land between commands. The current command is cancelled
+      // by session.cancel(); no LATER command may start, and the
+      // transcript keeps its settled cancellation record.
+      if (cancelRequested()) {
+        const cancelledMs = Date.now() - laneStartedAt;
+        store.actions.finalizeAssistantMessage(streamMsgId, {
+          content: formatCancellationMessage(cancelledMs),
+          status: "cancelled",
+          durationMs: cancelledMs,
+        });
+        settle("cancelled", { holoState: "CANCELLED", idleDelayMs: 2000 });
+        return;
+      }
+
       // ─── Up-front refusal ────────────────────────────────────────
       // The machine lane is a read-only local inspection path. Destructive
       // operations (rm, format, fastboot flash, etc.) require the full
@@ -1215,10 +1234,14 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
    *   2. Mark the turn cancelled — its lane may only ever settle as
    *      "cancelled" (settleTurnFor enforces it) but is NOT settled here,
    *      so the transcript's streaming message still gets finalized.
-   *   3. Fence the run by the ids we know (turn + backend run/mission id).
+   *   3. Settle the TRANSCRIPT now: the still-streaming assistant message
+   *      becomes "cancelled" with a settled body. Without this the
+   *      message stayed "streaming" with empty content and the transcript
+   *      kept rendering a live Thinking clock after the stop.
+   *   4. Fence the run by the ids we know (turn + backend run/mission id).
    *      Late events/writes from it cannot resurrect THINKING or leak a
    *      Cancelled record into the next request; beginTurn releases it.
-   *   4. Settle the shell now: composer unlocks, busy clock stops, the
+   *   5. Settle the shell now: composer unlocks, busy clock stops, the
    *      workstream goes terminal, the footer shows Cancelled.
    *
    * The cockpit mission (when one exists) is marked CANCELLED with an
@@ -1231,6 +1254,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     activeRunAbortRef.current?.abort();
     const turn = activeTurnRef.current;
     if (turn) markTurnCancelled(turn);
+    // Settle the conversation's streaming message IMMEDIATELY — the lane's
+    // own finalize may never run (or may run much later), and until it
+    // does the transcript would keep spinning "Thinking · Ns". Only a
+    // still-streaming message transitions, so a turn that already
+    // answered is untouched.
+    store.actions.cancelAssistantMessage(null, {});
     store.actions.fenceRun({
       turnId: turn?.id ?? null,
       runIds: [
@@ -1644,7 +1673,9 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         role: m.role,
         content: m.content,
         ts: m.ts,
-        status: m.status === "error" ? "error" : "complete",
+        // Cancellation is a terminal state and survives reloads; only a
+        // genuinely unknown legacy status degrades to "complete".
+        status: restoredStatus(m.status),
       });
     }
     // Mode + model route.
@@ -2329,6 +2360,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         userMessage: input,
         settle,
         readOnly: machineMatch.readOnly === true,
+        isCancelled: () => cancelRequestedRef.current,
       });
       return;
     }
@@ -2658,6 +2690,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         userMessage: input,
         settle,
         readOnly: machineMatch.readOnly === true,
+        isCancelled: () => cancelRequestedRef.current,
       });
       return;
     }
@@ -3217,9 +3250,10 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           }
           perf.mark("finalize");
           if (readAssistantMsgId) {
+            const cancelled = turn.cancelled || cancelRequestedRef.current;
             store.actions.finalizeAssistantMessage(readAssistantMsgId, {
-              content: `Read failed: ${errText}`,
-              status: "error",
+              content: cancelled ? formatCancellationMessage() : `Read failed: ${errText}`,
+              status: cancelled ? "cancelled" : "error",
             });
           }
           store.actions.addActivity({
@@ -3402,6 +3436,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           const toolCallFilter = createToolCallStreamFilter();
 
           const chatAbort = beginAbort();
+          // Esc may have landed while this lane was resolving the model /
+          // opening its message. Honor it rather than starting a run the
+          // operator already stopped (the loop would otherwise take a
+          // full round before noticing).
+          if (cancelRequestedRef.current) activeRunAbortRef.current?.abort();
           chatModelId = routed.id;
           chatStartMs = Date.now();
           // Conversational turns (greetings-adjacent questions, direct
@@ -3510,11 +3549,16 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // blocks stripped by the agent loop). Persist it exactly once.
           // An empty result.content is rendered as an explicit error —
           // never a blank completed turn.
-          const finalContent = result.content.trim()
-            ? result.content
-            : "LiTT returned an empty response. The turn was not completed.";
-          const finalStatus: "complete" | "error" =
-            result.termination === "complete" ? "complete" : "error";
+          const chatCancelled = result.termination === "cancelled";
+          const finalContent = chatCancelled
+            ? formatCancellationMessage(result.durationMs)
+            : result.content.trim()
+              ? result.content
+              : "LiTT returned an empty response. The turn was not completed.";
+          const finalStatus: "complete" | "error" | "cancelled" =
+            result.termination === "complete" ? "complete"
+            : chatCancelled ? "cancelled"
+            : "error";
           perf.mark("finalize");
           if (chatAssistantMsgId) {
             store.actions.finalizeAssistantMessage(chatAssistantMsgId, {
@@ -3656,6 +3700,10 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       let missionId: string | null = null;
       // Per-turn abort — covers planning AND the agent loop.
       const missionAbort = beginAbort();
+      // Esc may already have landed during classification/routing — the
+      // fresh controller must inherit that stop instead of launching a
+      // run the operator cancelled before it started.
+      if (cancelRequestedRef.current) activeRunAbortRef.current?.abort();
       // Captured once the MISSION assistant message is opened below —
       // every appendAssistantDelta/finalizeAssistantMessage call for
       // this turn (including the catch block) must target THIS id
@@ -4520,6 +4568,17 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           });
           settle("complete", { holoState: "COMPLETE", idleDelayMs: 2000 });
         } else if (finalized.outcome === "cancelled") {
+          // Settle the conversation record too: a cancelled mission that
+          // left its assistant message "streaming" rendered a live
+          // Thinking clock forever (observed on Android U4 at 20.1s).
+          // Idempotent with the immediate cancel-path finalize.
+          if (missionAssistantMsgId) {
+            store.actions.finalizeAssistantMessage(missionAssistantMsgId, {
+              content: formatCancellationMessage(missionTotalMs),
+              status: "cancelled",
+              durationMs: missionTotalMs,
+            });
+          }
           store.actions.updateMissionState("CANCELLED", finalized.summary);
           store.actions.setMissionRuntimeProven(false);
           store.actions.failToolProgressMission();

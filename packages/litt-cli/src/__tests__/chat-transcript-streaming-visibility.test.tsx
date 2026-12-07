@@ -140,11 +140,11 @@ describe("AssistantMessage — streaming visibility", () => {
     expect(frame).toContain(errText);
   });
 
-  it("a cancelled/settled turn with empty content does not keep showing the streaming placeholder as if still active", async () => {
-    // Cancellation finalizes with explicit, non-empty content in this
-    // codebase (ChatMessage has no "cancelled" status) — this asserts
-    // the only real post-settle empty-content case (error placeholder
-    // reuse) behaves identically whether streaming or not.
+  it("a settled error turn with empty content does not keep showing the streaming placeholder as if still active", async () => {
+    // Cancellation has its own terminal transcript status now (covered in
+    // cancellation-transcript.test.tsx). This pins the remaining
+    // post-settle empty-content case — error — which still reuses the
+    // shared placeholder rather than rendering a blank body.
     const m = mount(baseMsg({ content: "", status: "error" }));
     expect(await m.waitFrame()).toBe(true);
     const frame = m.frame();

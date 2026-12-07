@@ -103,6 +103,37 @@ export function isExecutionFenced(
   return fence.runIds.includes(runId);
 }
 
+/**
+ * Remember a cancelled execution's run ids for the REST of the session.
+ *
+ * The open fence is cleared by the next accepted submission, but a truly
+ * delayed callback from the cancelled run can arrive after that. Retiring
+ * its ids makes those events unrepresentable as the new turn's work: the
+ * event bridge checks this set in addition to the open fence. Bounded so a
+ * long session cannot grow it without limit (oldest ids evicted first).
+ */
+export function retireRunIds(
+  retired: Set<string>,
+  runIds: ReadonlyArray<string | null | undefined>,
+  max = 50,
+): void {
+  for (const id of runIds) {
+    if (typeof id !== "string" || id.length === 0) continue;
+    retired.delete(id); // re-insert so insertion order tracks recency
+    retired.add(id);
+  }
+  while (retired.size > max) {
+    const oldest = retired.values().next().value;
+    if (oldest === undefined) break;
+    retired.delete(oldest);
+  }
+}
+
+/** Was this run id retired by an earlier cancellation? */
+export function isRetiredRun(retired: ReadonlySet<string>, runId?: string | null): boolean {
+  return runId != null && runId.length > 0 && retired.has(runId);
+}
+
 /** Build a normalized fence (dedupes run ids, drops empty ones). */
 export function buildRunFence(input: {
   turnId?: number | null;

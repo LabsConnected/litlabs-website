@@ -48,6 +48,28 @@ describe("approval Esc/Ctrl+C cancel wiring", () => {
     expect(turnBody).toContain('holoState: "CANCELLED"');
   });
 
+  it("cancellation settles the transcript and stops lanes that have not started yet", () => {
+    const turnCancel = controllerSrc.match(/const cancelActiveTurn = useCallback\(\(\) => \{([\s\S]*?)\}, \[/);
+    expect(turnCancel).not.toBeNull();
+    // The live assistant record is resolved at Esc, not left to the lane.
+    expect(turnCancel![1]).toContain("cancelAssistantMessage(null, {})");
+
+    // CHAT + MISSION inherit a cancel that landed while they were still
+    // classifying/routing: the freshly minted abort controller is aborted
+    // before the loop starts.
+    const inherited = controllerSrc.match(
+      /if \(cancelRequestedRef\.current\) activeRunAbortRef\.current\?\.abort\(\)/g,
+    ) ?? [];
+    expect(inherited.length).toBeGreaterThanOrEqual(2);
+
+    // MACHINE checks the cancel between commands and passes the predicate in.
+    expect(controllerSrc).toContain("isCancelled: () => cancelRequestedRef.current");
+    expect(controllerSrc).toMatch(/for \(const cmd of commands\) \{\s*\/\/ ─── Cancelled batch guard/);
+
+    // The MISSION cancelled branch finalizes the assistant record.
+    expect(controllerSrc).toMatch(/finalized\.outcome === "cancelled"[\s\S]*?status: "cancelled"/);
+  });
+
   it("app-level Esc and Ctrl+C both route through cancelActiveWork", () => {
     expect(appSrc).toMatch(/key\.escape[\s\S]*?cancelActiveWork\(\)/);
     expect(appSrc).toMatch(/isCtrl\(input, key, "c"\)[\s\S]*?cancelActiveWork\(\)/);

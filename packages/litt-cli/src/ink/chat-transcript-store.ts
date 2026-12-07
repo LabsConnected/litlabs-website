@@ -24,11 +24,42 @@
  *      finalize the newer message. Without id scoping these methods
  *      targeted whatever message happened to be LAST, so a late delta
  *      from an abandoned stream corrupted the live response.
+ *   8. A cancelled turn settles in the TRANSCRIPT too. cancel() finalizes
+ *      only a still-`streaming` assistant message as "cancelled" (never
+ *      an already-complete/error one), and a "cancelled" message is
+ *      terminal: a late lane finalize cannot rewrite it and a late delta
+ *      cannot append to it. Otherwise the message stayed "streaming" with
+ *      empty content and the renderer spun a live Thinking clock forever.
  */
 
 import type { ChatMessage } from "./cockpit-store.js";
 
 export const MAX_CHAT_MESSAGES = 50;
+
+/**
+ * Canonical settled body for a cancelled turn.
+ *
+ * "Cancelled by user" is a state, not a failure: it must be visible in the
+ * conversation where the live Thinking indicator used to be, and it must
+ * carry the elapsed time the operator actually waited before stopping.
+ */
+export function formatCancellationMessage(durationMs?: number | null): string {
+  if (durationMs == null || !Number.isFinite(durationMs)) return "Cancelled by user";
+  return `Cancelled by user · ${(Math.max(0, durationMs) / 1000).toFixed(1)}s`;
+}
+
+/**
+ * Map a persisted session-message status onto the live transcript status.
+ *
+ * Restoring used to collapse everything except "error" into "complete",
+ * which turned a persisted cancellation back into a successful answer on
+ * /resume. Cancellation is a distinct terminal state and survives reloads.
+ */
+export function restoredStatus(status: string): ChatMessage["status"] {
+  if (status === "error") return "error";
+  if (status === "cancelled") return "cancelled";
+  return "complete";
+}
 
 export class ChatTranscriptStore {
   private messages: ChatMessage[] = [];
@@ -98,6 +129,39 @@ export class ChatTranscriptStore {
   }
 
   /**
+   * Settle the assistant message identified by `id` as CANCELLED.
+   *
+   * Only a still-streaming assistant message can be cancelled — a message
+   * that already finalized (complete or error) belongs to a turn that
+   * ended before the operator's stop landed, so a late cancel must not
+   * rewrite a real answer. Returns true when the transition applied.
+   *
+   * Partial streamed prose is kept (the operator already saw it); when
+   * nothing arrived, the body becomes the canonical cancellation line.
+   * In both cases the message stops being "streaming", so Thinking can
+   * never render for it again and late deltas/finalizes are no-ops.
+   */
+  cancel(id: string, options: { content?: string; durationMs?: number } = {}): boolean {
+    if (!id) return false;
+    const index = this.indexOf(id);
+    if (index === -1) return false;
+    const target = this.messages[index];
+    if (target.role !== "assistant" || target.status !== "streaming") return false;
+    const durationMs = options.durationMs ?? Math.max(0, Date.now() - target.ts);
+    const marker = formatCancellationMessage(durationMs);
+    const partial = target.content.trimEnd();
+    const next = this.messages.slice();
+    next[index] = {
+      ...target,
+      content: options.content ?? (partial.length > 0 ? `${partial}\n\n${marker}` : marker),
+      status: "cancelled",
+      durationMs,
+    };
+    this.messages = next;
+    return true;
+  }
+
+  /**
    * Finalize the assistant message identified by `id` with canonical
    * content + status.
    * Called ONCE when the agent loop completes (success) or errors.
@@ -114,7 +178,7 @@ export class ChatTranscriptStore {
    */
   finalize(id: string, options: {
     content: string;
-    status: "complete" | "error";
+    status: "complete" | "error" | "cancelled";
     servedModel?: string | null;
     durationMs?: number | null;
   }): void {
@@ -123,6 +187,9 @@ export class ChatTranscriptStore {
     if (index === -1) return;
     const target = this.messages[index];
     if (target.role !== "assistant") return;
+    // A settled cancellation is terminal: the aborted lane's late verdict
+    // (complete/failed) must never rewrite the operator's stop.
+    if (target.status === "cancelled") return;
     const next = this.messages.slice();
     next[index] = {
       ...target,

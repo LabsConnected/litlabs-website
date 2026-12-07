@@ -327,6 +327,30 @@ test("abortSignal terminates the loop as cancelled with no verification", async 
   assert.equal(result.termination, "cancelled");
 });
 
+test("a cancel during the model stream dispatches no tools", async () => {
+  const { registry, calls } = registryWith({ "project.read_file": { ok: true, message: "ok" } });
+  const ctrl = new AbortController();
+  const model: ModelProvider = {
+    async stream(_m: unknown, onEvent: (e: ModelStreamEvent) => void) {
+      ctrl.abort();
+      const text = "```tool_call\n{\"tool\":\"project.read_file\",\"inputs\":{\"path\":\"a.ts\"}}\n```";
+      if (onEvent) onEvent({ type: "delta", text } as ModelStreamEvent);
+      return { content: text, model: "s", usage: { total_tokens: 1 } } as never;
+    },
+  } as unknown as ModelProvider;
+  const result = await runAgentLoop("read a file", {
+    model,
+    tools: registry,
+    shell: { execute: async () => ({ exitCode: 0, stdout: "", stderr: "" }), cancel: () => {} } as never,
+    cwd: process.cwd(),
+    maxRounds: 3,
+    abortSignal: ctrl.signal,
+  });
+  assert.equal(result.termination, "cancelled");
+  assert.deepEqual(calls, []); // the handler never ran
+  assert.ok(result.toolCalls.some((tc) => tc.result.status === "cancelled"));
+});
+
 test("missing required arg is rejected pre-dispatch and never executes", async () => {
   const { registry, calls } = registryWith({});
   let executed = false;

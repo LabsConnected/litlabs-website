@@ -2105,6 +2105,24 @@ export async function runAgentLoop(
     const tcId = `tc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const t0 = Date.now();
 
+    // ─── Cancelled batch guard ────────────────────────────────────
+    // A cancel can land after the model emitted a batch of tool calls but
+    // before each dispatch. The gateway also refuses an aborted request,
+    // but the tool must not even be dispatched: a cancelled run executes
+    // no further tools, and the receipt says so honestly.
+    if (options.abortSignal?.aborted) {
+      return {
+        toolCallId: tcId,
+        result: {
+          status: "cancelled",
+          success: false,
+          message: "Cancelled by user — tool was not executed.",
+          data: { code: "CANCELLED" },
+        },
+        durationMs: 0,
+      };
+    }
+
     // Emit agent_tool_call event
     if (options.emitter) {
       options.emitter({

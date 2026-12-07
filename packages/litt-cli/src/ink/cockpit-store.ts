@@ -26,6 +26,8 @@ import { reconcileActivity } from "./activity-reconciler.js";
 import {
   buildRunFence,
   isExecutionFenced as isFencedRun,
+  isRetiredRun,
+  retireRunIds,
   shouldApplyHoloState,
   type RunFence,
 } from "./run-fence.js";
@@ -107,7 +109,7 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   ts: number;
-  status: "streaming" | "complete" | "error";
+  status: "streaming" | "complete" | "error" | "cancelled";
   /** Routing trace — assistant messages only. */
   requestedModel?: string;
   resolvedModel?: string;
@@ -418,6 +420,11 @@ export function useCockpitStore() {
   // not move the shell back into a live phase or leak into the next
   // request. Closed only by beginTurn(). See run-fence.ts.
   const runFenceRef = useRef<RunFence | null>(null);
+  // Run ids retired by an earlier cancellation. Unlike the open fence,
+  // this survives beginTurn(): a delayed event from a cancelled run must
+  // not attach to the NEXT run even after the new turn authorized the
+  // shell again. Bounded by retireRunIds().
+  const retiredRunIdsRef = useRef<Set<string>>(new Set());
   // Request text of the live turn, captured at submission. Written by
   // beginTurn(task); read when a terminal failure record is written so
   // `v View` is always bound to the request that failed.
@@ -764,7 +771,7 @@ export function useCockpitStore() {
    */
   const finalizeAssistantMessage = useCallback((id: string, options: {
     content: string;
-    status: "complete" | "error";
+    status: "complete" | "error" | "cancelled";
     servedModel?: string | null;
     durationMs?: number | null;
   }) => {
@@ -772,6 +779,30 @@ export function useCockpitStore() {
     if (effectiveId) transcriptStore.finalize(effectiveId, options);
     streamingIdRef.current = null;
     syncTranscript();
+  }, [transcriptStore, syncTranscript]);
+
+  /**
+   * Settle the CURRENT streaming assistant message as cancelled.
+   *
+   * Called synchronously from the cancel path so the conversation stops
+   * rendering a live Thinking clock the instant Esc lands — independent of
+   * whether the aborted lane ever reaches its own finalize. Targets the
+   * caller's id when given, otherwise the message this store opened for
+   * streaming. Only a still-streaming message transitions; a turn that
+   * already produced a real answer is left untouched.
+   */
+  const cancelAssistantMessage = useCallback((id?: string | null, options: {
+    content?: string;
+    durationMs?: number;
+  } = {}): boolean => {
+    const effectiveId = id || streamingIdRef.current;
+    if (!effectiveId) return false;
+    const applied = transcriptStore.cancel(effectiveId, options);
+    if (applied) {
+      streamingIdRef.current = null;
+      syncTranscript();
+    }
+    return applied;
   }, [transcriptStore, syncTranscript]);
 
   /**
@@ -1169,11 +1200,13 @@ export function useCockpitStore() {
       task: opts.task ?? activeTurnTaskRef.current,
       runIds: opts.runIds,
     });
+    retireRunIds(retiredRunIdsRef.current, opts.runIds ?? []);
   }, []);
 
   /** Synchronous fence check for event producers (event bridge). */
   const isExecutionFenced = useCallback((runId?: string | null) => {
-    return isFencedRun(runFenceRef.current, runId);
+    return isFencedRun(runFenceRef.current, runId)
+      || isRetiredRun(retiredRunIdsRef.current, runId);
   }, []);
 
   /** Explicit focus restoration (e.g. typing returns from history). */
@@ -1320,6 +1353,7 @@ export function useCockpitStore() {
       addChatMessage,
       appendAssistantDelta,
       finalizeAssistantMessage,
+      cancelAssistantMessage,
       getChatTranscript,
       clearChatTranscript,
       startToolProgressMission,
