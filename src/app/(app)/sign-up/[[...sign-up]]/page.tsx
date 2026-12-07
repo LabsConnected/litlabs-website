@@ -40,7 +40,7 @@ function SignUpContent() {
             Create your free LiTT account
           </h1>
           <p className="text-xs opacity-70" style={{ color: "#94a3b8" }}>
-            Start with {formatBits(getPlanCreditAllowance("starter"))} credits. No credit card required.
+            Start with {formatBits(getPlanCreditAllowance("starter"))} LiTTBits. No credit card required.
           </p>
           <p
             className="text-[11px] mt-2 leading-relaxed opacity-60"
