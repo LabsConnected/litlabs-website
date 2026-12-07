@@ -25,7 +25,7 @@
  */
 
 import React from "react";
-import { Writable } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { render } from "ink";
 import { describe, it, expect } from "vitest";
 import { LiTTShell } from "../ink/shell/shell.js";
@@ -438,6 +438,44 @@ describe("shell ANSI-grid regression", () => {
         footer: ["Act"],
         body: ["Running command"],
       });
+    } finally {
+      inst.unmount();
+    }
+  });
+
+  it("renders a visible, typable composer at 40x20 (phone width)", async () => {
+    // Live Android qualification P1: the 40-column cockpit capture did not
+    // show the composer. This proves the RENDERER emits it at the smallest
+    // realistic width over a real Ink frame, and that a keystroke still
+    // reaches the parent — so a missing composer on-device is a PTY/harness
+    // condition, not a layout failure.
+    const typed: string[] = [];
+    const stdin = new PassThrough() as PassThrough & {
+      isTTY: boolean;
+      setRawMode(): void;
+      ref(): unknown;
+      unref(): unknown;
+    };
+    stdin.isTTY = true;
+    stdin.setRawMode = () => {};
+    stdin.ref = () => stdin;
+    stdin.unref = () => stdin;
+    const out = makeStdout(40, 20);
+    const inst = render(
+      React.createElement(LiTTShell, defaultProps({ onComposerChange: (v: string) => typed.push(v) })),
+      { stdout: out, stdin: stdin as unknown as NodeJS.ReadStream, exitOnCtrlC: false, patchConsole: false, interactive: true },
+    );
+    try {
+      await waitForBytes(() => out.bytes, "Ask LiTT");
+      await new Promise((r) => setTimeout(r, 120));
+      const grid = emulate(out.bytes);
+      expect(grid.some((l) => l.includes("›")), "composer prompt missing at 40 cols").toBe(true);
+      expect(grid.some((l) => l.includes("Ask LiTT")), "composer placeholder missing at 40 cols").toBe(true);
+      expect(grid.filter((l) => l.length > 40), "rows exceed 40 cols").toEqual([]);
+
+      stdin.write("h");
+      await expect.poll(() => typed.length, { timeout: 2_000, interval: 20 }).toBeGreaterThan(0);
+      expect(typed.at(-1)).toBe("h");
     } finally {
       inst.unmount();
     }

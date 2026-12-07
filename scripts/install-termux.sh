@@ -30,15 +30,15 @@ echo "LiTT CLI Termux install"
 echo "Project root: $PROJECT_ROOT"
 echo ""
 
-# ─── 1. Build @litt/agent-core ──────────────────────────────────────
-echo "Building @litt/agent-core..."
-cd "$PROJECT_ROOT/packages/litt-agent-core"
+# ─── 1. Build @litt/models (first: both other packages import it) ───
+echo "Building @litt/models..."
+cd "$PROJECT_ROOT/packages/litt-models"
 pnpm install --frozen-lockfile 2>/dev/null || pnpm install
 pnpm build
 
-# ─── 2. Build @litt/models ──────────────────────────────────────────
-echo "Building @litt/models..."
-cd "$PROJECT_ROOT/packages/litt-models"
+# ─── 2. Build @litt/agent-core (imports @litt/models) ───────────────
+echo "Building @litt/agent-core..."
+cd "$PROJECT_ROOT/packages/litt-agent-core"
 pnpm install --frozen-lockfile 2>/dev/null || pnpm install
 pnpm build
 

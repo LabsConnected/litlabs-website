@@ -79,6 +79,30 @@ describe("planDirectOps", () => {
     expect(planDirectOps("run cat hello.txt")).toMatchObject([{ toolId: "project.run", args: { command: "cat", args: ["hello.txt"] } }]);
   });
 
+  it("plans a named-file read whose tail only asks about the contents", () => {
+    // Live Android qualification failure: "read notes.md and tell me what it
+    // says" reached the model instead of opening the file, so the fixture's
+    // "seed line" never appeared in the answer.
+    expect(planDirectOps("read notes.md and tell me what it says"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "notes.md" } }]);
+    expect(planDirectOps("read the file notes.md and report the seed line"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "notes.md" } }]);
+    expect(planDirectOps("Read `notes.md` and tell me what it says."))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "notes.md" } }]);
+  });
+
+  it("plans direct content questions about one named file", () => {
+    expect(planDirectOps("what's in notes.md?"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "notes.md" } }]);
+    expect(planDirectOps("what does notes.md contain?"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "notes.md" } }]);
+  });
+
+  it("refuses a read whose tail introduces new work", () => {
+    expect(planDirectOps("read notes.md and then create out.txt")).toBeNull();
+    expect(planDirectOps("read notes.md and run rm -rf .")).toBeNull();
+  });
+
   it("plans text replacement as a read+write pair", () => {
     const ops = planDirectOps("replace foo with bar in file hello.txt");
     expect(ops).toEqual([
