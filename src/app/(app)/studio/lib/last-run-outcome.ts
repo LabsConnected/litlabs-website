@@ -26,17 +26,34 @@ type SettledMessageLike = {
   role: string;
   status?: string | null;
   content?: string | null;
+  /** Message creation time — ms epoch (UI messages) or ISO string
+   *  (canonical store messages). Optional: older records may lack it. */
+  createdAt?: number | string | null;
 };
+
+/** Normalize a message's creation time to ms epoch, or null. */
+function toSettledAtMs(createdAt: number | string | null | undefined): number | null {
+  if (typeof createdAt === "number") return Number.isFinite(createdAt) ? createdAt : null;
+  if (typeof createdAt === "string") {
+    const parsed = Date.parse(createdAt);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
 
 /** The latest settled run in one message list, with its raw content. */
 function scanLatestSettled(
   messages: readonly SettledMessageLike[],
-): { outcome: RunOutcome; content: string } | null {
+): { outcome: RunOutcome; content: string; settledAt: number | null } | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
     if (message.role === "user") continue;
-    if (message.status === "failed") return { outcome: "failed", content: message.content ?? "" };
-    if (message.status === "completed") return { outcome: "completed", content: message.content ?? "" };
+    if (message.status === "failed") {
+      return { outcome: "failed", content: message.content ?? "", settledAt: toSettledAtMs(message.createdAt) };
+    }
+    if (message.status === "completed") {
+      return { outcome: "completed", content: message.content ?? "", settledAt: toSettledAtMs(message.createdAt) };
+    }
   }
   return null;
 }
@@ -57,6 +74,52 @@ export function latestRunOutcome(
   messages: readonly ChatMessage[],
 ): RunOutcome | null {
   return scanLatestSettled(messages)?.outcome ?? null;
+}
+
+/**
+ * When the most recent settled run in one message list finished (ms
+ * epoch), or null when it carries no usable timestamp.
+ *
+ * FR-076: settled outcomes are persisted HISTORY. Status surfaces that
+ * show a past failure on open must date it — a bare red "Failed" reads
+ * as the present state, a dated one reads as that run's record. This is
+ * the timestamp those surfaces render beside the outcome; it changes
+ * nothing about the outcome derivation itself.
+ */
+export function latestRunSettledAt(
+  messages: readonly SettledMessageLike[],
+): number | null {
+  return scanLatestSettled(messages)?.settledAt ?? null;
+}
+
+/**
+ * The project-level counterpart of latestRunSettledAt, following the
+ * same recency-ordered scan as projectLastRun: the first message set
+ * with a settled run dates the project's last run.
+ */
+export function projectLastRunSettledAt(
+  messageSets: readonly (readonly SettledMessageLike[] | undefined)[],
+): number | null {
+  for (const messages of messageSets) {
+    if (!messages) continue;
+    const settled = scanLatestSettled(messages);
+    if (settled) return settled.settledAt;
+  }
+  return null;
+}
+
+/**
+ * Compact date + time for a settled run's record — e.g. "Dec 5 · 2:41 PM".
+ * Used by every surface that frames a persisted outcome as history
+ * (header pill, operator bar, transcript work log) so the dating reads
+ * the same everywhere.
+ */
+export function formatRunTimestamp(settledAt: number): string {
+  const date = new Date(settledAt);
+  if (Number.isNaN(date.getTime())) return "";
+  const day = date.toLocaleDateString([], { month: "short", day: "numeric" });
+  const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return `${day} · ${time}`;
 }
 
 export interface ProjectRunTruth {

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import StudioOperatorBar from "./StudioOperatorBar";
 import { useExecutionStore } from "../../stores/useExecutionStore";
+import { formatRunTimestamp } from "../../lib/last-run-outcome";
 
 // StudioOperatorBar is theme-token driven (useTheme) — provide fixed
 // tokens so this suite stays a pure behavior suite. Theme compliance
@@ -46,5 +47,33 @@ describe("StudioOperatorBar — settled run outcome", () => {
     );
     expect(screen.getByText("Last run failed")).toBeTruthy();
     expect(screen.queryByText("Idle")).toBeNull();
+  });
+
+  it("FR-076: dates the settled failure so it reads as that run's record, not the current status", () => {
+    const failedAt = new Date(2026, 11, 5, 14, 41).getTime();
+    render(
+      <StudioOperatorBar
+        terminalStatus="Terminal ready"
+        modelLabel="LiTT Auto"
+        lastRunFailed={true}
+        lastRunFailedAt={failedAt}
+      />,
+    );
+    expect(screen.getByText("Last run failed")).toBeTruthy();
+    // The bar carries WHEN the run failed beside the label.
+    expect(screen.getByTestId("studio-operator-bar").textContent).toContain(formatRunTimestamp(failedAt));
+  });
+
+  it("FR-076: no date is shown for a run whose record carries no timestamp", () => {
+    render(
+      <StudioOperatorBar
+        terminalStatus="Terminal ready"
+        modelLabel="LiTT Auto"
+        lastRunFailed={true}
+        lastRunFailedAt={null}
+      />,
+    );
+    expect(screen.getByText("Last run failed")).toBeTruthy();
+    expect(screen.getByTestId("studio-operator-bar").textContent).not.toContain("Dec");
   });
 });
