@@ -398,3 +398,18 @@ finalizing its streaming assistant message.
 | Stable / u3 / u4 preserved | **verified** | `568b7381…`, `43f216d5…`, install-path `d2f8b0a8…`, model-prefs `dcffba1f…` unchanged before/after |
 | Android physical retest | **PENDING** | `~/litt-android-manual-evidence-u5.md` |
 | Promotion | **blocked** | Only on 14/14, 0 failed, 0 skipped |
+
+## Candidate u5.1 — cancelled READ synthesis (2026-12-07)
+
+`candidate-20261207-u5.1` = u5 + `f037bdf82` (u5 tag unchanged). The READ
+lane's synthesis now receives the run abort signal and finalizes cancelled
+instead of complete when Esc arrived during/after the stream.
+
+| Item | Status | Evidence |
+|------|--------|----------|
+| READ cancel guard | **PASS** | abort signal passed to `adapter.stream`; cancelled finalize on the success path, deterministic fallback and terminal activity |
+| CLI / Agent Core regression | **PASS** | CLI 3936 passed, 6 skipped, 0 failed; Agent Core 1282/1282; both typechecks 0 |
+| Android automated | **13/14** | 39 passed, 0 skipped; only manual group 14; `Build SHA: f037bdf8 fresh` |
+| Stable / u3 / u4 preserved | **verified** | `568b7381…`, `43f216d5…`, `d2f8b0a8…`, `dcffba1f…` unchanged |
+| Android physical retest | **PENDING** | `~/litt-android-manual-evidence-u5.1.md` |
+| Promotion | **blocked** | Only on 14/14, 0 failed, 0 skipped |

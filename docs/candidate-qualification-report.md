@@ -508,3 +508,19 @@ a failure:
 | `live-self-hosting` (1) | same | same | Model edits its own repo; no cancellation lifecycle |
 | `live-ollama-repair` — solvable (1) | `LITT_RUN_LIVE_OLLAMA=1` + reachable local model | Runtime `context.skip()`: no live Ollama model at this moment | Live local repair; no cancellation lifecycle |
 | `live-ollama-repair` — unfixable (1) | same | same | Live rollback proof; no cancellation lifecycle |
+
+## Candidate u5.1 — cancelled READ synthesis (2026-12-07)
+
+`candidate-20261207-u5.1` = u5 + `f037bdf82`. The published u5 tag was not
+moved. This closes the last lane-level resume hole: the READ lane's local
+synthesis stream had no abort signal and could finalize its late answer as
+`complete` after Esc.
+
+| Requirement | Status | Evidence |
+|-------------|--------|----------|
+| READ lane stops on cancel | **PASS** | `adapter.stream(..., activeRunAbortRef.current?.signal)`; success path finalizes `cancelled` when `turn.cancelled`/`cancelRequestedRef`; deterministic fallback and terminal activity settle cancelled |
+| Regression | **PASS** | CLI 224 files passed / 4 skipped; 3936 passed, 6 skipped, 0 failed; `tsc --noEmit` exit 0; Agent Core 1282/1282 unchanged |
+| Android automated | **13/14** | 39 assertions passed, 9 failed, 0 skipped; only manual group 14 `TODO`; `Build SHA: f037bdf8 fresh`; log `~/litt-u51-automated.log` |
+| Stable / u3 / u4 preserved | **verified** | stable `568b7381…`, u3 dist `43f216d5…`, install-path `d2f8b0a8…`, model-prefs `dcffba1f…` unchanged before/after |
+| Android physical retest | **PENDING** | `~/litt-android-manual-evidence-u5.1.md` |
+| Promotion | **blocked** | Only on 14/14, 0 failed, 0 skipped |
