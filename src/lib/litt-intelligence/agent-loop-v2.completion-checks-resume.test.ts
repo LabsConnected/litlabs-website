@@ -262,6 +262,8 @@ describe("ACC-08 Defect 1 — automatic checks on the approval-resumed path", ()
       // Design Intelligence Tranche 1: the header/nav verdict streams
       // on the resume path too, ahead of the seven project checks.
       "Header/nav",
+      // FR-074: the fabrication verdict streams on the resume path too.
+      "Fabricated content",
       "Build",
       "TypeScript",
       "Lint",

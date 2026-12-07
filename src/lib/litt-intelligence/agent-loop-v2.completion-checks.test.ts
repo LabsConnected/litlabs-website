@@ -243,11 +243,12 @@ describe("ACC-07 Item 2 — automatic checks at build completion", () => {
     expect(runAllProjectChecksMock).toHaveBeenCalledWith({ projectId: "p-test", userId: "u-test" });
     const buildResults = result.events.filter((e) => e.type === "build_result");
     // ACC-08: the tail layout verdict ("Layout") streams first, then
-    // the Design Intelligence header/nav verdict, then the seven
-    // project checks in order.
+    // the Design Intelligence header/nav verdict, then the FR-074
+    // fabrication verdict, then the seven project checks in order.
     expect(buildResults.map((e) => (e as { check: string }).check)).toEqual([
       "Layout",
       "Header/nav",
+      "Fabricated content",
       "Build",
       "TypeScript",
       "Lint",
@@ -344,10 +345,11 @@ describe("ACC-07 Item 2 — automatic checks at build completion", () => {
     const savedChecks = (saveProjectCheckRunMock.mock.calls[0]?.[0] as { checks: unknown[] }).checks;
     expect(savedChecks).toHaveLength(7);
     // No check is dressed up as passed or failed — the only
-    // build_results are the Layout verdict and the Design
-    // Intelligence header/nav verdict, which really did run.
+    // build_results are the Layout verdict, the Design
+    // Intelligence header/nav verdict and the FR-074 fabrication
+    // verdict, which really did run.
     const buildResults = result.events.filter((e) => e.type === "build_result");
-    expect(buildResults.map((e) => (e as { check: string }).check)).toEqual(["Layout", "Header/nav"]);
+    expect(buildResults.map((e) => (e as { check: string }).check)).toEqual(["Layout", "Header/nav", "Fabricated content"]);
   });
 
   it("persists the unavailable set CARRIED by a ProjectChecksUnavailableError (workspace-not-ready 422)", async () => {

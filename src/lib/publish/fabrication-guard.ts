@@ -9,8 +9,48 @@
  * publish pipeline can block it with a clear, non-technical message
  * naming the section to fix.
  *
+ * FR-074 (2026-12-05): the guard's fingerprints originally covered only
+ * the old templates' exact text. Free-hand generation invents FRESH
+ * facts the fingerprints never see — star ratings, review counts,
+ * years-in-business claims, brand-new testimonial names — so the guard
+ * now also detects those claim PATTERNS (classes 7–9 below), and the
+ * generation prompts carry the matching no-invention instruction
+ * (NO_INVENTED_FACTS_PROMPT, same module so the two never drift).
+ * Traceability: the claim classes (7–9) accept `providedFacts` —
+ * the business facts the user actually supplied (their business
+ * profile: description, name, location, contact details, services).
+ * A claim whose key token (the rating number, the review count, the
+ * years/founding year, the testimonial name) appears in those facts
+ * is traceable to the user and passes; a claim with no trace is
+ * flagged with a message telling the user to swap in their real
+ * figures or take the claim out — the same replace-or-remove
+ * discipline as the testimonial-name fingerprint class. Callers that
+ * cannot supply facts get the strict behaviour (every claim pattern
+ * flags). The prompt side remains the primary prevention; generic
+ * invented statistics (counts with no rating/review anchor) stay
+ * prompt-side only, because no pattern separates them from copy.
+ *
  * Pure: no I/O, no app imports. Safe to use on server or client.
  */
+
+/**
+ * The no-invention instruction for free-hand site generation, shared
+ * by every generation prompt path (the Studio agent loop — cloud and
+ * local lanes, build and edit — and the deterministic codegen lane).
+ * The `[Your …]` placeholder convention is the one the vertical
+ * templates already use for missing facts (see EMPTY_SLOT_LABELS in
+ * src/lib/verticals/roofing.ts: "[Your business name]",
+ * "[Your phone number]", "[Your email]", "[Your service area]") —
+ * a clearly-marked empty slot, never a plausible-looking invention.
+ */
+export const NO_INVENTED_FACTS_PROMPT =
+  "## Business facts — never invent\n" +
+  "Use ONLY facts the user actually provided — in this conversation, the project brief, or the existing project files. " +
+  "Never invent business facts: no made-up phone numbers, street addresses, email addresses, opening hours, prices, " +
+  "star ratings, review counts, testimonials or customer names/quotes, years in business, founding years, or statistics. " +
+  "When an essential detail (phone, email, address, opening hours) was not provided, write a clearly-marked placeholder " +
+  "in the form [Your phone number], [Your email], [Your address], [Your opening hours] — never a plausible-looking invented value. " +
+  "Leave testimonials, star ratings, review counts and years-in-business claims out entirely unless the user provided them.";
 
 export interface FabricationCheckFile {
   path: string;
@@ -112,9 +152,21 @@ function excerpt(content: string, needle: string, radius = 40): string {
  */
 export function validateNoFabricatedContent(input: {
   files: FabricationCheckFile[];
+  /**
+   * Facts the user actually provided (business profile text). Used
+   * ONLY by the FR-074 claim classes (ratings, years, testimonials):
+   * a claim whose key token appears here is traceable and passes.
+   * The fingerprint classes (1–6) ignore it — template fingerprints
+   * and definitionally-fake placeholders are never "provided facts".
+   */
+  providedFacts?: string;
 }): FabricationCheckResult {
   const violations: FabricationViolation[] = [];
   const seen = new Set<string>();
+  const facts = (input.providedFacts ?? "").toLowerCase();
+  /** Is this claim token traceable to the user-provided facts? */
+  const traceable = (token: string): boolean =>
+    token.length > 0 && facts.includes(token.toLowerCase());
 
   const add = (section: string, message: string, file: string, matched: string) => {
     const key = `${section}::${file}`;
@@ -256,7 +308,270 @@ export function validateNoFabricatedContent(input: {
         excerpt(visibleContent, fillerMatch[0]),
       );
     }
+
+    // 7. Invented social proof: star ratings and review counts
+    //    (FR-074). Patterns are anchored to rating CONTEXT — a bare
+    //    decimal ("4.9" as a price or version) never matches; the
+    //    number must sit next to stars, a "/5", or the word "reviews".
+    //    A generated roofing site shipped "4.9 ★ / 300+ reviews" that
+    //    no customer ever gave it (staging, 2026-12-05).
+    const ratingMatch =
+      visibleContent.match(/\b[0-5]\.\d\s*(?:\/\s*5\b|out of\s+5\b|stars?\b)/i) ??
+      visibleContent.match(/\b[1-5](?:\.\d)?\s*[-–]\s*star\b/i) ??
+      visibleContent.match(/\brating\s*(?:of|:)?\s*[0-5]\.\d\b/i) ??
+      visibleContent.match(/\brated\s+(?:at\s+)?[0-5]\.\d\b/i) ??
+      visibleContent.match(/(?:★|☆)\s*[0-5]\.\d/) ??
+      visibleContent.match(/\b[0-5]\.\d\s*(?:★|☆)/) ??
+      visibleContent.match(/★{3,}/);
+    if (ratingMatch && !ratingIsTraceable(ratingMatch[0], facts, traceable)) {
+      add(
+        "Ratings and reviews",
+        `Your site shows a customer rating ("${ratingMatch[0].trim()}") that did not come from your real reviews. ` +
+          `Replace it with your actual rating, or take the rating out before publishing.`,
+        file.path,
+        excerpt(visibleContent, ratingMatch[0]),
+      );
+    }
+
+    const reviewCountMatch = visibleContent.match(
+      /\b\d[\d,]*\+?\s+(?:verified\s+|customer\s+|google\s+)?reviews?\b/i,
+    );
+    if (reviewCountMatch) {
+      const countToken = reviewCountMatch[0].match(/\d[\d,]*/)?.[0] ?? "";
+      const countTraceable =
+        traceable(countToken) || traceable(countToken.replace(/,/g, ""));
+      if (!countTraceable) {
+        add(
+          "Ratings and reviews",
+          `Your site claims "${reviewCountMatch[0].trim()}" — a review count that did not come from your real reviews. ` +
+            `Replace it with your actual count, or take it out before publishing.`,
+          file.path,
+          excerpt(visibleContent, reviewCountMatch[0]),
+        );
+      }
+    }
+
+    // 8. Invented experience claims: years in business / serving /
+    //    founding year (FR-074). Anchored to claim phrasing — a bare
+    //    duration ("10-year warranty") never matches.
+    const yearsMatch =
+      visibleContent.match(
+        /\b(?:over\s+|more than\s+)?\d{1,3}\+?\s+years?\s+(?:in business|of experience|of service|serving|in the (?:business|trade|industry))\b/i,
+      ) ??
+      visibleContent.match(
+        /\bserving\s+[^<.]{0,50}?\bfor\s+(?:over\s+|more than\s+)?\d{1,3}\+?\s+years?\b/i,
+      ) ??
+      visibleContent.match(
+        /\b(?:family[- ]owned\s+since|established\s+in|founded\s+in|est\.?|since)\s+(?:19|20)\d{2}\b/i,
+      );
+    if (yearsMatch && !yearsClaimIsTraceable(yearsMatch[0], traceable)) {
+      add(
+        "Experience claims",
+        `Your site claims "${yearsMatch[0].trim()}" — a track record that was not provided for your business. ` +
+          `Replace it with your real history, or take the claim out before publishing.`,
+        file.path,
+        excerpt(visibleContent, yearsMatch[0]),
+      );
+    }
+
+    // 9. Freshly invented testimonials (FR-074): a quoted endorsement
+    //    attributed to a named person, in any of the shapes generated
+    //    pages actually use — a <cite> attribution (the site.compose
+    //    testimonial shape), a <blockquote>, or a typographic quote —
+    //    with a personal name attached. Class 1 catches the three
+    //    template names anywhere; this class catches NEW names, but
+    //    only in a quote+attribution shape, so ordinary prose that
+    //    mentions a person's name is never flagged.
+    const testimonialMatch = matchAttributedTestimonial(visibleContent);
+    if (testimonialMatch && !traceable(testimonialMatch.name)) {
+      add(
+        "Testimonials",
+        `Your Testimonials section shows a review attributed to "${testimonialMatch.name}" that did not come from one of your customers. ` +
+          `Replace it with a real review from one of your own customers, or take it out before publishing.`,
+        file.path,
+        excerpt(visibleContent, testimonialMatch.matched),
+      );
+    }
   }
 
   return { ok: violations.length === 0, violations };
+}
+
+/** Personal name: "Firstname Lastname" or "Firstname L." (initial). */
+const PERSON_NAME_RE = /[A-Z][a-z]{1,24}\s+(?:[A-Z]\.|[A-Z][a-z]{1,24})/;
+
+/**
+ * Is a rating match traceable to the provided facts? The decimal is
+ * the strong token ("4.9" in the user's own description); an "N-star"
+ * match traces to "N-star"/"N star" in the facts; a bare glyph run
+ * traces only to an explicit star mention — never to a bare number.
+ */
+function ratingIsTraceable(
+  matched: string,
+  facts: string,
+  traceable: (token: string) => boolean,
+): boolean {
+  const decimal = matched.match(/[0-5]\.\d/);
+  if (decimal) return traceable(decimal[0]);
+  const starDigit = matched.match(/[1-5](?:\.\d)?/);
+  if (starDigit && /star/i.test(matched)) {
+    return (
+      traceable(`${starDigit[0]}-star`) ||
+      traceable(`${starDigit[0]} star`) ||
+      traceable(`${starDigit[0]}star`)
+    );
+  }
+  return facts.includes("star") || facts.includes("★");
+}
+
+/**
+ * Is a years/founding claim traceable? A founding year traces to the
+ * same 4-digit year in the facts; a year count traces only to the
+ * count stated WITH the word "year" ("25 years" in the user's own
+ * description) — a bare "25" anywhere in the facts is not a trace.
+ */
+function yearsClaimIsTraceable(
+  matched: string,
+  traceable: (token: string) => boolean,
+): boolean {
+  const year = matched.match(/(?:19|20)\d{2}/);
+  if (year) return traceable(year[0]);
+  const count = matched.match(/\d{1,3}/);
+  if (count) {
+    return traceable(`${count[0]} year`) || traceable(`${count[0]} years`);
+  }
+  return false;
+}
+
+/**
+ * Find a quoted endorsement attributed to a named person.
+ *
+ * Shapes covered:
+ * - `<cite>Name</cite>` — the semantic attribution element; the
+ *   site.compose testimonials renderer emits exactly this.
+ * - A `<blockquote>…</blockquote>` whose text contains a personal
+ *   name after an attribution dash, or whose following text does.
+ * - A typographic/straight-quoted passage (≥ 20 chars) followed
+ *   within ~200 chars by "— Name" / "– Name" / "-- Name".
+ *
+ * Returns the attributed name and the text to excerpt, or null.
+ */
+function matchAttributedTestimonial(
+  content: string,
+): { name: string; matched: string } | null {
+  // <cite> attribution holding a personal name.
+  const citeRe = /<cite[^>]*>\s*([^<]{2,80}?)\s*<\/cite>/gi;
+  for (let m = citeRe.exec(content); m !== null; m = citeRe.exec(content)) {
+    const name = m[1].match(PERSON_NAME_RE);
+    if (name) return { name: name[0], matched: m[0] };
+  }
+
+  // Quote segments: blockquote bodies and quoted passages.
+  const quoteRe =
+    /<blockquote[^>]*>([\s\S]{10,1200}?)<\/blockquote>|&ldquo;([\s\S]{20,600}?)&rdquo;|“([^“”]{20,600})”|"([^"]{20,600})"/gi;
+  for (let m = quoteRe.exec(content); m !== null; m = quoteRe.exec(content)) {
+    const quoteText = m[1] ?? m[2] ?? m[3] ?? m[4] ?? "";
+    // Attribution may sit inside the quote block (blockquote footer /
+    // cite) or in the text right after the closing quote.
+    const after = content.slice(m.index + m[0].length, m.index + m[0].length + 200);
+    const insideDash = quoteText.match(
+      new RegExp(`(?:—|–|―|--)\\s*(${PERSON_NAME_RE.source})`),
+    );
+    if (insideDash) return { name: insideDash[1], matched: m[0] };
+    const insideCite = quoteText.match(/<cite[^>]*>\s*([^<]{2,80}?)\s*<\/cite>/i);
+    if (insideCite) {
+      const name = insideCite[1].match(PERSON_NAME_RE);
+      if (name) return { name: name[0], matched: m[0] };
+    }
+    const afterDash = after.match(
+      new RegExp(`^\\s*(?:<[^>]+>\\s*)*(?:—|–|―|--)\\s*(${PERSON_NAME_RE.source})`),
+    );
+    if (afterDash) return { name: afterDash[1], matched: m[0] + after.slice(0, 60) };
+  }
+
+  return null;
+}
+
+export interface FabricationCheckpointResult {
+  /** False when no scannable file could be read — the check renders no opinion. */
+  applies: boolean;
+  violations: FabricationViolation[];
+}
+
+/**
+ * Build-settlement adapter (FR-074): run the same guard the publish
+ * gate runs over the files a build just wrote, read through the
+ * caller's readFile — the shape the agent loop's read-back judges
+ * already use at settlement (header/nav, design contract, image
+ * topics). An unreadable file renders no opinion for that file; when
+ * nothing scannable could be read at all, `applies` is false so the
+ * caller never dresses an unknown up as a pass or a fail.
+ */
+export async function checkFabricatedContent(input: {
+  candidatePaths: string[];
+  readFile: (path: string) => Promise<{ content: string }>;
+  /** User-provided business facts, forwarded to the claim classes. */
+  providedFacts?: string;
+}): Promise<FabricationCheckpointResult> {
+  const files: FabricationCheckFile[] = [];
+  for (const path of input.candidatePaths ?? []) {
+    if (!path || !isScannable(path)) continue;
+    try {
+      const { content } = await input.readFile(path);
+      if (content) files.push({ path, content });
+    } catch {
+      // Unreadable — no opinion for this file.
+    }
+  }
+  if (files.length === 0) return { applies: false, violations: [] };
+  const result = validateNoFabricatedContent({
+    files,
+    providedFacts: input.providedFacts,
+  });
+  return { applies: true, violations: result.violations };
+}
+
+/**
+ * Compose the provided-facts text for the claim classes from a
+ * business profile (or any record with these fields): everything the
+ * user actually stated about their business, in one searchable blob.
+ * Returns undefined when there is nothing to trace against.
+ */
+export function providedFactsText(profile: {
+  description?: string;
+  businessName?: string;
+  location?: string;
+  phone?: string;
+  email?: string;
+  services?: string[];
+} | null | undefined): string | undefined {
+  if (!profile) return undefined;
+  const parts = [
+    profile.description,
+    profile.businessName,
+    profile.location,
+    profile.phone,
+    profile.email,
+    ...(profile.services ?? []),
+  ].filter((p): p is string => typeof p === "string" && p.trim().length > 0);
+  return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
+/**
+ * Settlement message for a fabrication failure, in the voice of the
+ * sibling read-back judges: the page WAS written, but its content is
+ * not real yet — with the first guard message (already plain-language
+ * and section-naming) carried through.
+ */
+export function fabricationFailureMessage(violations: FabricationViolation[]): string {
+  const first = violations[0];
+  if (!first) {
+    return "I wrote the page, but some of its content isn't real yet, so I can't confirm this build landed as intended. Please try again.";
+  }
+  const more =
+    violations.length > 1 ? ` (${violations.length} content problems in total.)` : "";
+  return (
+    `I wrote the page, but some of its content isn't real yet, so I can't confirm this build landed as intended.${more} ` +
+    first.message
+  );
 }
