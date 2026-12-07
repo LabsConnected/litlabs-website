@@ -3184,17 +3184,32 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
                   if (readAssistantMsgId) store.actions.appendAssistantDelta(readAssistantMsgId, event.text);
                 }
               },
+              // Local adapters honor the run's abort signal too; a cancelled
+              // synthesis must stop instead of finishing unheard.
+              activeRunAbortRef.current?.signal ?? undefined,
             );
             perf.mark("finalize");
-            recordLatency(routed.id, routingClass, Date.now() - synthStartMs, true);
-            // The ACTIVE model is whatever the adapter actually served —
-            // routed.label is only the routing decision.
-            store.actions.setActiveModel(adapter.activeModel ?? routed.label);
-            store.actions.finalizeAssistantMessage(readAssistantMsgId!, {
-              content: synthesized || modelResult.content || "No synthesis produced.",
-              status: "complete",
-              servedModel: adapter.activeModel ?? routed.label,
-            });
+            // A cancel can land after the model produced text. The turn is
+            // still the operator's stop — never finalize it as complete.
+            const readCancelled = turn.cancelled || cancelRequestedRef.current;
+            recordLatency(routed.id, routingClass, Date.now() - synthStartMs, false);
+            if (readCancelled) {
+              store.actions.finalizeAssistantMessage(readAssistantMsgId!, {
+                content: formatCancellationMessage(),
+                status: "cancelled",
+                servedModel: adapter.activeModel ?? routed.label,
+              });
+            } else {
+              recordLatency(routed.id, routingClass, Date.now() - synthStartMs, true);
+              // The ACTIVE model is whatever the adapter actually served —
+              // routed.label is only the routing decision.
+              store.actions.setActiveModel(adapter.activeModel ?? routed.label);
+              store.actions.finalizeAssistantMessage(readAssistantMsgId!, {
+                content: synthesized || modelResult.content || "No synthesis produced.",
+                status: "complete",
+                servedModel: adapter.activeModel ?? routed.label,
+              });
+            }
           } else {
             // No model synthesis — prefer a precise deterministic formatter.
             // Generic structured output remains only as a defensive fallback
@@ -3217,21 +3232,25 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             // this the footer kept naming the previous cloud model.
             store.actions.setActiveModel("read-tools");
             store.actions.setActiveProvider("local");
+            const fallbackCancelled = turn.cancelled || cancelRequestedRef.current;
             store.actions.addChatMessage({
               role: "assistant",
-              content: fallbackAnswer,
+              content: fallbackCancelled ? formatCancellationMessage() : fallbackAnswer,
               ts: Date.now(),
-              status: "complete",
+              status: fallbackCancelled ? "cancelled" : "complete",
               servedModel: "read-tools",
             });
           }
 
+          const readCancelledAtEnd = turn.cancelled || cancelRequestedRef.current;
           store.actions.addActivity({
             id: `act_${Date.now()}_done`,
             ts: Date.now(),
-            type: readCompletionActivityType(readResults),
-            tag: "READ",
-            text: `Read complete — ${readMatch.summary}`,
+            type: readCancelledAtEnd ? "agent.stopped" : readCompletionActivityType(readResults),
+            tag: readCancelledAtEnd ? "CANCEL" : "READ",
+            text: readCancelledAtEnd
+              ? `Read cancelled — ${readMatch.summary}`
+              : `Read complete — ${readMatch.summary}`,
           });
           // Terminal holo truth — same convention as slash commands and
           // CHAT: a finished read must not leave the status bar pinned
@@ -3239,9 +3258,9 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // it also settles the workstream dock, which this lane used
           // to leave at overallStatus "running" forever.
           const allOk = readResults.every((r) => r.result.success);
-          settle(allOk ? "complete" : "failed", {
-            holoState: allOk ? "COMPLETE" : "FAILED",
-            idleDelayMs: allOk ? 1500 : 2000,
+          settle(readCancelledAtEnd ? "cancelled" : allOk ? "complete" : "failed", {
+            holoState: readCancelledAtEnd ? "CANCELLED" : allOk ? "COMPLETE" : "FAILED",
+            idleDelayMs: readCancelledAtEnd ? 2000 : allOk ? 1500 : 2000,
           });
         } catch (err) {
           const errText = err instanceof Error ? err.message : String(err);
