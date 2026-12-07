@@ -7,12 +7,12 @@
  * Keys: ↑↓ select · Enter restore · Esc close
  */
 
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import { Box, Text } from "ink";
 import { useOverlayKeyboard } from "../overlay-manager.js";
 import { isEnter, isEscape, isUpArrow, isDownArrow } from "../keyboard-utils.js";
 import { COLORS } from "../colors.js";
-import { timeAgo, type SessionSnapshot } from "../../lib/session-store.js";
+import { resumeLabels, timeAgo, type SessionSnapshot } from "../../lib/session-store.js";
 
 export interface ResumePickerProps {
   sessions: SessionSnapshot[];
@@ -23,18 +23,43 @@ export interface ResumePickerProps {
 export function ResumePicker({ sessions, onSelect, onCancel }: ResumePickerProps): React.ReactElement {
   const [selectedIdx, setSelectedIdx] = useState(0);
 
+  // Authoritative selection.
+  //
+  // Arrow keys and Enter can arrive in ONE stdin chunk — SSH/Termux
+  // coalesce bytes and key repeat bursts — and Ink dispatches every
+  // keypress in that chunk before React re-renders. A handler reading
+  // `selectedIdx` from its closure therefore saw the value from BEFORE the
+  // arrows, so Enter restored a different conversation than the row the
+  // operator had just highlighted. The ref is written synchronously on
+  // every move, so Enter always acts on the visible selection.
+  const selectedRef = useRef(0);
+
+  const move = useCallback((delta: number) => {
+    if (sessions.length === 0) return;
+    const next = Math.max(0, Math.min(sessions.length - 1, selectedRef.current + delta));
+    selectedRef.current = next;
+    setSelectedIdx(next);
+  }, [sessions.length]);
+
   useOverlayKeyboard("resume-picker", useCallback((input, key) => {
     if (isUpArrow(key)) {
-      setSelectedIdx((prev) => Math.max(0, prev - 1));
+      move(-1);
     } else if (isDownArrow(key)) {
-      setSelectedIdx((prev) => Math.min(sessions.length - 1, prev + 1));
+      move(1);
     } else if (isEnter(key, input)) {
-      const idx = sessions.length === 0 ? -1 : Math.min(selectedIdx, sessions.length - 1);
-      if (idx >= 0 && sessions[idx]) onSelect(sessions[idx]);
+      if (sessions.length === 0) return;
+      const idx = Math.max(0, Math.min(sessions.length - 1, selectedRef.current));
+      const chosen = sessions[idx];
+      if (chosen) onSelect(chosen);
     } else if (isEscape(key, input)) {
       onCancel();
     }
-  }, [sessions, selectedIdx, onSelect, onCancel]));
+  }, [move, sessions, onSelect, onCancel]));
+
+  // Identical opening lines are common (the same prompt run twice). Those
+  // rows carry a short id suffix so the operator can tell them apart — and
+  // quote the id back with /resume <id>.
+  const labels = useMemo(() => resumeLabels(sessions), [sessions]);
 
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={COLORS.brand} paddingX={2} paddingY={1}>
@@ -60,7 +85,7 @@ export function ResumePicker({ sessions, onSelect, onCancel }: ResumePickerProps
               <Box key={s.id}>
                 <Text color={isSelected ? COLORS.brand : undefined}>{isSelected ? ">" : " "}</Text>
                 <Text color={COLORS.success} bold={isSelected}>{timeAgo(s.updatedAt).padEnd(4)}</Text>
-                <Text color={isSelected ? COLORS.brand : COLORS.text} bold={isSelected}>  {s.summary}</Text>
+                <Text color={isSelected ? COLORS.brand : COLORS.text} bold={isSelected}>  {labels[idx]}</Text>
               </Box>
             );
           });

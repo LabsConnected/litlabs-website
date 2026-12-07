@@ -136,7 +136,7 @@ import {
   createDraftPR as safeCreateDraftPR,
   isProtectedBranch,
 } from "../lib/git-workflow.js";
-import { saveSession, summarize, markInterrupted, consumeUnlockedWrite, newSessionId, type SessionSnapshot } from "../lib/session-store.js";
+import { saveSession, summarize, markInterrupted, consumeUnlockedWrite, newSessionId, loadSession, type SessionSnapshot } from "../lib/session-store.js";
 import { formatCancellationMessage, restoredStatus } from "./chat-transcript-store.js";
 import { sessionPersistenceFailure } from "./session-persistence-status.js";
 import type { WorkspaceEntry } from "../lib/workspace-store.js";
@@ -1659,15 +1659,20 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
 
   // ─── /resume + /new ─────────────────────────────────────────────
   const restoreSession = useCallback((snapshot: SessionSnapshot) => {
-    if (conversationId.current && conversationId.current !== snapshot.id) persistSession();
-    conversationId.current = snapshot.id;
+    // Re-read the record before restoring. The list was rendered when the
+    // overlay opened; another LiTT process (or a save from this one) may
+    // have appended turns since. Restoring the stale copy — and then
+    // persisting it — would silently overwrite those newer turns.
+    const freshest = loadSession(snapshot.id) ?? snapshot;
+    if (conversationId.current && conversationId.current !== freshest.id) persistSession();
+    conversationId.current = freshest.id;
     // Transcript — restore the saved conversation exactly once.
     // markInterrupted() turns any message still "streaming" (the
     // process ended before it was finalized) into an explicit error
     // note — otherwise it would silently restore as a normal completed
     // turn that the user never actually saw finish.
     store.actions.clearChatTranscript();
-    for (const m of markInterrupted(snapshot.messages)) {
+    for (const m of markInterrupted(freshest.messages)) {
       if (m.role !== "user" && m.role !== "assistant") continue;
       store.actions.addChatMessage({
         role: m.role,
@@ -1679,21 +1684,21 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       });
     }
     // Mode + model route.
-    if (snapshot.mode === "plan" || snapshot.mode === "act") {
-      store.actions.setMode(snapshot.mode);
-      session.setMode(snapshot.mode);
+    if (freshest.mode === "plan" || freshest.mode === "act") {
+      store.actions.setMode(freshest.mode);
+      session.setMode(freshest.mode);
     }
-    if (snapshot.routingMode) store.actions.updateRoutingMode(snapshot.routingMode as RoutingMode);
-    if (snapshot.selectedModel) store.actions.updateSelectedModel(snapshot.selectedModel);
+    if (freshest.routingMode) store.actions.updateRoutingMode(freshest.routingMode as RoutingMode);
+    if (freshest.selectedModel) store.actions.updateSelectedModel(freshest.selectedModel);
     // Workspace (when the dir still exists).
     try {
-      if (existsSync(snapshot.cwd)) {
-        session.setCwd(snapshot.cwd);
-        const gs = getGitState(snapshot.cwd);
+      if (existsSync(freshest.cwd)) {
+        session.setCwd(freshest.cwd);
+        const gs = getGitState(freshest.cwd);
         store.actions.setWorkspace({
-          project: snapshot.project,
-          cwd: snapshot.cwd,
-          branch: gs.branch ?? snapshot.branch,
+          project: freshest.project,
+          cwd: freshest.cwd,
+          branch: gs.branch ?? freshest.branch,
           gitModified: gs.changed,
           gitUntracked: gs.untracked,
         });
@@ -1702,8 +1707,9 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       // Rest of the session restores even if the workspace is gone.
     }
     store.actions.setOverlay("none");
+    store.actions.setOverlayQuery("");
     store.actions.setComposerValue("");
-    act(store, `Session restored: ${snapshot.summary}`, "info", "decision", "RESUME");
+    act(store, `Session restored: ${freshest.summary}`, "info", "decision", "RESUME");
   }, [session, store, persistSession]);
 
   const newSession = useCallback(() => {
@@ -1928,6 +1934,19 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     }
     if (input === "/resume") {
       store.actions.setOverlay("resume-picker");
+      return;
+    }
+    // /resume <session-id> — restore a specific conversation without the
+    // picker. The slash panel has always advertised "/resume [session-id]";
+    // before this, an id was forwarded to the model lane as chat text.
+    if (input.startsWith("/resume ")) {
+      const id = input.slice("/resume ".length).trim();
+      const snapshot = id ? loadSession(id) : null;
+      if (!snapshot) {
+        act(store, `No saved session "${id}" — /resume lists recent conversations.`, "error", "failed", "RESUME");
+        return;
+      }
+      restoreSession(snapshot);
       return;
     }
     // ─── Workspace commands ───────────────────────────────────────

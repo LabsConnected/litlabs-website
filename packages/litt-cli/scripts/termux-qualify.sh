@@ -561,6 +561,103 @@ INTERACT_EOF
       sleep 0.5
       kill -KILL "$INTERACT_PID" 2>/dev/null || true
       wait "$INTERACT_PID" 2>/dev/null || true
+
+      # ── Session history: navigate, select, restore, continue ──────
+      # The physical defect was arrow-key navigation and Enter restoring a
+      # conversation other than the highlighted one. Both are exercised
+      # here with REAL bytes through the same PTY: Ctrl+R opens /resume,
+      # Down Down selects the third row, Enter restores it. Three seeded
+      # records with distinct markers make "which conversation loaded"
+      # checkable from the rendered transcript, and typing afterwards proves
+      # the composer kept focus. LITT_SESSIONS_FILE keeps the probe off the
+      # operator's real history.
+      SESS="$TMPWS/sessions.json"
+      cat > "$SESS" <<SESS_EOF
+[
+  {"id":"s_probe_alpha","createdAt":1700000003000,"updatedAt":1700000003000,"project":"probe","cwd":"$TMPWS","branch":"main","mode":"act","routingMode":"auto","selectedModel":null,"summary":"probe conversation alpha","messages":[{"role":"user","content":"alpha question","status":"complete","ts":1700000003000},{"role":"assistant","content":"RESUME-ALPHA","status":"complete","ts":1700000003001}]},
+  {"id":"s_probe_beta","createdAt":1700000002000,"updatedAt":1700000002000,"project":"probe","cwd":"$TMPWS","branch":"main","mode":"act","routingMode":"auto","selectedModel":null,"summary":"probe conversation beta","messages":[{"role":"user","content":"beta question","status":"complete","ts":1700000002000},{"role":"assistant","content":"RESUME-BETA","status":"complete","ts":1700000002001}]},
+  {"id":"s_probe_gamma","createdAt":1700000001000,"updatedAt":1700000001000,"project":"probe","cwd":"$TMPWS","branch":"main","mode":"act","routingMode":"auto","selectedModel":null,"summary":"probe conversation gamma","messages":[{"role":"user","content":"gamma question","status":"complete","ts":1700000001000},{"role":"assistant","content":"RESUME-GAMMA","status":"complete","ts":1700000001001}]}
+]
+SESS_EOF
+      RESUME_RUN="$TMPWS/resume-run.sh"
+      RESUME_LOG="${EVIDENCE}.resume"
+      RESUME_FIFO="$TMPWS/resume.fifo"
+      cat > "$RESUME_RUN" <<RESUME_EOF
+#!${PREFIX:-/data/data/com.termux/files/usr}/bin/bash
+stty cols 40 rows 24 2>/dev/null || true
+exec "$LITT_BIN"
+RESUME_EOF
+      chmod +x "$RESUME_RUN"
+      : > "$RESUME_LOG"
+      rm -f "$RESUME_FIFO"
+      if mkfifo "$RESUME_FIFO" 2>/dev/null; then
+        LITT_SESSIONS_FILE="$SESS" script -q -c "$RESUME_RUN" /dev/null < "$RESUME_FIFO" > "$RESUME_LOG" 2>&1 &
+        RESUME_PID=$!
+        exec 8>"$RESUME_FIFO"
+        RREADY=0
+        for _ in $(seq 1 60); do
+          if grep -q "Ask LiTT" "$RESUME_LOG" 2>/dev/null; then RREADY=1; break; fi
+          if ! kill -0 "$RESUME_PID" 2>/dev/null; then break; fi
+          sleep 0.5
+        done
+        printf '\022' >&8 2>/dev/null || true   # Ctrl+R → /resume
+        ROPEN=0
+        for _ in $(seq 1 20); do
+          if grep -q "RECENT" "$RESUME_LOG" 2>/dev/null; then ROPEN=1; break; fi
+          sleep 0.5
+        done
+        if [ "$ROPEN" -eq 1 ]; then
+          pass "Ctrl+R opened the resume list on the device PTY"
+        else
+          fail "resume list never opened (see $RESUME_LOG)"
+        fi
+        # Down, Down, Enter in ONE write — the SSH/Termux coalescing that
+        # used to make Enter restore the first row instead of the third.
+        printf '\033[B\033[B\r' >&8 2>/dev/null || true
+        RESTORED=0
+        for _ in $(seq 1 30); do
+          if grep -q "RESUME-GAMMA" "$RESUME_LOG" 2>/dev/null; then RESTORED=1; break; fi
+          sleep 0.5
+        done
+        if [ "$RESTORED" -eq 1 ]; then
+          pass "Down Down Enter restored the THIRD (highlighted) conversation"
+        elif grep -q "RESUME-ALPHA" "$RESUME_LOG" 2>/dev/null; then
+          fail "Enter restored the FIRST row instead of the highlighted one"
+        else
+          fail "no conversation was restored after Down Down Enter (see $RESUME_LOG)"
+        fi
+        if grep -q "RESUME-ALPHA" "$RESUME_LOG" 2>/dev/null; then
+          fail "restored transcript also contains a different conversation"
+        else
+          pass "restored transcript contains only the selected conversation"
+        fi
+        printf 'resume-focus-marker' >&8 2>/dev/null || true
+        RFOCUS=0
+        for _ in $(seq 1 20); do
+          if tr -d '[:space:]' < "$RESUME_LOG" 2>/dev/null | grep -q "resume-focus-marker"; then RFOCUS=1; break; fi
+          sleep 0.5
+        done
+        if [ "$RFOCUS" -eq 1 ]; then
+          pass "composer accepted input immediately after the restore"
+        else
+          fail "composer did not take focus after the restore (see $RESUME_LOG)"
+        fi
+        exec 8>&-
+        sleep 1
+        kill -TERM "$RESUME_PID" 2>/dev/null || true
+        sleep 0.5
+        kill -KILL "$RESUME_PID" 2>/dev/null || true
+        wait "$RESUME_PID" 2>/dev/null || true
+        # Restart persistence: the record must still be on disk, still one
+        # record, with its restored conversation intact.
+        if node -e 'const a=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const g=a.find(s=>s.id==="s_probe_gamma");process.exit(a.length===3&&g&&g.messages.some(m=>m.content.includes("RESUME-GAMMA"))?0:1)' "$SESS" 2>/dev/null; then
+          pass "seeded/restored history survived the restart unchanged"
+        else
+          fail "session file changed shape across the restore/restart"
+        fi
+      else
+        fail "mkfifo failed — cannot drive the resume PTY"
+      fi
     else
       fail "mkfifo failed — cannot drive the interactive PTY"
     fi

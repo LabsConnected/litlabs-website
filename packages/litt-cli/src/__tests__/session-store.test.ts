@@ -104,10 +104,10 @@ describe("session-store", () => {
     expect(loadSession(b.id)?.messages).toHaveLength(3);
   });
 
-  it("bounds saved messages to the last 30", () => {
-    const saved = saveSession({ ...base, messages: messages(50) });
-    expect(saved.messages).toHaveLength(30);
-    expect(saved.messages[0].content).toBe("message 20");
+  it("bounds saved messages to the last 120", () => {
+    const saved = saveSession({ ...base, messages: messages(150) });
+    expect(saved.messages).toHaveLength(120);
+    expect(saved.messages[0].content).toBe("message 30");
   });
 
   it("truncates oversized message bodies", () => {
@@ -117,11 +117,11 @@ describe("session-store", () => {
     expect(saved.messages[0].content.endsWith("…[truncated]")).toBe(true);
   });
 
-  it("prunes to the 12 most recent sessions", () => {
+  it("keeps recent conversations instead of pruning at 12", () => {
     for (let i = 0; i < 15; i++) {
       saveSession({ ...base, summary: `session ${i}`, messages: messages(1) });
     }
-    expect(listSessions()).toHaveLength(12);
+    expect(listSessions()).toHaveLength(15);
   });
 
   it("summarize collapses whitespace and truncates", () => {

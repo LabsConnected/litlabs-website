@@ -3,7 +3,7 @@
  *
  * A session is a snapshot of the shell's conversational state:
  * transcript, workspace, branch, mode, model route. Persisted to
- * ~/.litt/sessions.json (last 12 sessions). Pure + testable — no
+ * ~/.litt/sessions.json (most recent sessions). Pure + testable — no
  * React, no Ink.
  *
  * Session identity: the most recent saved session for the SAME
@@ -45,14 +45,24 @@ export interface SessionSnapshot {
   messages: SessionMessage[];
 }
 
-const MAX_SAVED_MESSAGES = 30;
+// Bounds exist to keep one file from growing without limit — not to drop
+// history the operator can still reach. A 30-message / 12-session cap meant
+// /resume silently lost every turn past the fifteenth exchange and evicted
+// whole conversations once a dozen existed on the device.
+const MAX_SAVED_MESSAGES = 120;
 const MAX_SAVED_CHARS = 6000;
-const MAX_SESSIONS = 12;
+const MAX_SESSIONS = 200;
 /** Same conversation if resumed within this window. */
 const SAME_CONVERSATION_MS = 10 * 60_000;
 
+/** Per-process counter — two ids minted in the same millisecond must
+ *  still differ (a burst of saves from effect + exit paths can land in
+ *  one ms, and duplicate ids make /resume select the wrong record). */
+let sessionSeq = 0;
+
 export function newSessionId(): string {
-  return `s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  sessionSeq = (sessionSeq + 1) % 1296;
+  return `s_${Date.now().toString(36)}_${sessionSeq.toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
 
 function sessionsFile(): string {
@@ -262,6 +272,22 @@ export function summarize(firstUserText: string): string {
   return single.length > 90 ? single.slice(0, 89) + "…" : single;
 }
 
+/**
+ * Persisted message times must be strictly increasing within a turn.
+ * Turns that produce their user+assistant pair in one tick carry the SAME
+ * `Date.now()` on both, so any later ordering by ts is ambiguous — restored
+ * transcripts showed two messages as simultaneous. Only the collision is
+ * adjusted; real times are preserved as-is.
+ */
+export function normalizeMessageTimes(messages: SessionMessage[]): SessionMessage[] {
+  let last = Number.NEGATIVE_INFINITY;
+  return messages.map((msg) => {
+    const ts = Number.isFinite(msg.ts) && msg.ts > last ? msg.ts : last + 1;
+    last = ts;
+    return ts === msg.ts ? msg : { ...msg, ts };
+  });
+}
+
 /** Bound a message body before persisting. */
 export function boundMessage(msg: SessionMessage): SessionMessage {
   return {
@@ -393,8 +419,12 @@ export function saveSession(input: SaveSessionInput): SessionSnapshot {
       ...input,
       id: input.id ?? previous?.id ?? newSessionId(),
       createdAt: previous?.createdAt ?? now,
-      updatedAt: now,
-      messages: input.messages.slice(-MAX_SAVED_MESSAGES).map(boundMessage),
+      // Never move a record backwards in time: an NTP correction on the
+      // phone can step the clock back, and a save that stamped the older
+      // time would drop the conversation the operator just continued below
+      // stale rows in /resume.
+      updatedAt: Math.max(now, previous?.updatedAt ?? 0),
+      messages: normalizeMessageTimes(input.messages.slice(-MAX_SAVED_MESSAGES)).map(boundMessage),
     };
 
     const rest = all.filter((item) => item.id !== snapshot.id);
@@ -403,9 +433,19 @@ export function saveSession(input: SaveSessionInput): SessionSnapshot {
   });
 }
 
-/** All sessions, most recent first. */
+/**
+ * All sessions, most recent first.
+ *
+ * Ties are broken deterministically (createdAt, then id) so two records
+ * saved in the same millisecond never swap places between renders — a
+ * list that reorders under the cursor is how Enter restores a row the
+ * operator did not choose.
+ */
 export function listSessions(): SessionSnapshot[] {
-  return readAllSessions().sort((a, b) => b.updatedAt - a.updatedAt);
+  return readAllSessions().sort((a, b) =>
+    b.updatedAt - a.updatedAt
+    || b.createdAt - a.createdAt
+    || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
 }
 
 export function loadSession(id: string): SessionSnapshot | null {
@@ -416,6 +456,27 @@ export function deleteSession(id: string): void {
   withSessionsLock(() => {
     writeAllSessions(readAllSessions().filter((s) => s.id !== id));
   });
+}
+
+/** Short, human-quotable fragment of a session id (last 4 chars). */
+export function shortSessionId(id: string): string {
+  const tail = id.replace(/^s_/, "").split("_").pop() ?? id;
+  return tail.slice(-4);
+}
+
+/**
+ * Row labels for /resume.
+ *
+ * Two conversations that open with the same sentence render as identical
+ * rows — picking the wrong one looks like "resume loaded another session".
+ * Collided summaries get a short id suffix so the rows are distinguishable
+ * and the operator can quote the id (`/resume <id>`).
+ */
+export function resumeLabels(sessions: SessionSnapshot[]): string[] {
+  const counts = new Map<string, number>();
+  for (const s of sessions) counts.set(s.summary, (counts.get(s.summary) ?? 0) + 1);
+  return sessions.map((s) =>
+    (counts.get(s.summary) ?? 0) < 2 ? s.summary : `${s.summary} · ${shortSessionId(s.id)}`);
 }
 
 /** Relative "time ago" label for the resume list. */
