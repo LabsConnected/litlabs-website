@@ -29,7 +29,7 @@ import { Box, Text, useStdout } from "ink";
 import { COLORS } from "./colors.js";
 import type { HoloState, MissionState } from "./cockpit-store.js";
 import {
-  deriveRuntimeState, isBusyState, isTerminalState, isFailureState, runtimeGlyph, runtimeLabel,
+  deriveRuntimeState, isBusyState, isFailureState, runtimeGlyph, runtimeLabel,
   formatDuration, approvalWaitSeconds, busySecondsExcludingApproval,
   type RuntimeState,
 } from "./runtime-state.js";
@@ -77,7 +77,10 @@ export function StatusBar({
     missionState,
     hasApproval,
   });
-  const busy = isBusyState(runtime) || isTerminalState(runtime);
+  // Only LIVE work animates. A terminal run keeps no 1s timer: the clock
+  // freeze is part of "the run settled" (a cancelled/failed turn used to
+  // keep repainting the footer).
+  const busy = isBusyState(runtime);
   // The persisted failure record keeps `v View` reachable after the
   // terminal holo state decays to IDLE — but a live runtime state always
   // wins, so a new run never shows a stale failure hint.

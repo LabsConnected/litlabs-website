@@ -100,6 +100,19 @@ export interface TurnToken {
   /** Set the first time this turn's terminal settle runs — or when the
    *  turn is cancelled out from under its lane. Idempotence key. */
   settled: boolean;
+  /** Set when the operator cancelled THIS turn. A cancelled turn may only
+   *  ever settle as "cancelled": a late "complete"/"failed" from the
+   *  aborted lane must not rewrite the operator's action (or record a
+   *  failure that then contaminates the next request). The token is NOT
+   *  marked settled on cancel, so the lane still finalizes its transcript
+   *  message — cancellation must never leave a dangling "streaming" turn
+   *  in conversation history. */
+  cancelled?: boolean;
+}
+
+/** Mark a turn as cancelled by the operator. */
+export function markTurnCancelled(turn: TurnToken): void {
+  turn.cancelled = true;
 }
 
 /**
@@ -119,6 +132,9 @@ export function settleTurnFor(
   opts: SettleTurnOptions,
 ): boolean {
   if (turn.settled || !isLiveTurn(turn)) return false;
+  // A cancelled turn reports cancelled — the aborted lane's own verdict
+  // (complete/failed) is not allowed to overwrite the operator's stop.
+  if (turn.cancelled && outcome !== "cancelled") return false;
   turn.settled = true;
   settleTurn(actions, outcome, opts);
   return true;

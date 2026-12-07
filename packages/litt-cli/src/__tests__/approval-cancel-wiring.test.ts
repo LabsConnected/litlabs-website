@@ -19,6 +19,7 @@ import { dirname, join } from "node:path";
 const here = dirname(fileURLToPath(import.meta.url));
 const appSrc = readFileSync(join(here, "..", "ink", "app.tsx"), "utf8");
 const approvalSrc = readFileSync(join(here, "..", "ink", "approval-ux.tsx"), "utf8");
+const controllerSrc = readFileSync(join(here, "..", "ink", "controller.ts"), "utf8");
 
 describe("approval Esc/Ctrl+C cancel wiring", () => {
   it("app.tsx passes onCancelMission to ApprovalUX", () => {
@@ -26,14 +27,25 @@ describe("approval Esc/Ctrl+C cancel wiring", () => {
   });
 
   it("cancelActiveWork aborts every execution layer", () => {
+    // The cancellation lifecycle moved into the controller (run-scoped:
+    // one owner for abort + fence + settle). Esc must still reach every
+    // layer — the controller's cancelActiveTurn is that single path.
     const fn = appSrc.match(/const cancelActiveWork = useCallback\(\(\) => \{([\s\S]*?)\}, \[/);
     expect(fn).not.toBeNull();
     const body = fn![1];
     expect(body).toContain("session.cancel()");
-    expect(body).toContain("controller.cancelRemoteModel()");
-    expect(body).toContain("controller.cancelActiveRun()");
+    expect(body).toContain("controller.cancelActiveTurn()");
     expect(body).toContain("approvalBridge.cancel()");
     expect(body).toContain("clearApproval()");
+
+    const turnCancel = controllerSrc.match(/const cancelActiveTurn = useCallback\(\(\) => \{([\s\S]*?)\}, \[/);
+    expect(turnCancel).not.toBeNull();
+    const turnBody = turnCancel![1];
+    expect(turnBody).toContain("currentRemoteModelRef.current?.cancel()");
+    expect(turnBody).toContain("activeRunAbortRef.current?.abort()");
+    expect(turnBody).toContain("markTurnCancelled(turn)");
+    expect(turnBody).toContain("fenceRun(");
+    expect(turnBody).toContain('holoState: "CANCELLED"');
   });
 
   it("app-level Esc and Ctrl+C both route through cancelActiveWork", () => {

@@ -121,6 +121,7 @@ import {
 } from "../lib/mission-verification.js";
 import { finalizeMissionRun } from "../lib/mission-finalize.js";
 import {
+  markTurnCancelled,
   settleTurn,
   settleTurnFor,
   type SettleTurnOptions,
@@ -1202,6 +1203,49 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     return ctrl.signal;
   }, []);
 
+  /**
+   * The operator cancelled the live turn.
+   *
+   * ONE place owns the cancellation lifecycle, so the UI settles the
+   * instant Esc lands and the aborted lane cannot undo it:
+   *
+   *   1. Abort every execution channel (shell, remote stream, agent loop)
+   *      and latch cancelRequestedRef for lanes still between submit and
+   *      their abort registration.
+   *   2. Mark the turn cancelled — its lane may only ever settle as
+   *      "cancelled" (settleTurnFor enforces it) but is NOT settled here,
+   *      so the transcript's streaming message still gets finalized.
+   *   3. Fence the run by the ids we know (turn + backend run/mission id).
+   *      Late events/writes from it cannot resurrect THINKING or leak a
+   *      Cancelled record into the next request; beginTurn releases it.
+   *   4. Settle the shell now: composer unlocks, busy clock stops, the
+   *      workstream goes terminal, the footer shows Cancelled.
+   *
+   * The cockpit mission (when one exists) is marked CANCELLED with an
+   * honest reason instead of being silently cleared, so `v View` can
+   * explain what the operator stopped.
+   */
+  const cancelActiveTurn = useCallback(() => {
+    cancelRequestedRef.current = true;
+    currentRemoteModelRef.current?.cancel();
+    activeRunAbortRef.current?.abort();
+    const turn = activeTurnRef.current;
+    if (turn) markTurnCancelled(turn);
+    store.actions.fenceRun({
+      turnId: turn?.id ?? null,
+      runIds: [
+        store.state.currentRunId,
+        store.state.missionState?.runId ?? null,
+        store.state.canonicalMission?.id ?? null,
+      ],
+    });
+    if (store.actions.getHoloState() !== "IDLE") {
+      store.actions.updateMissionState("CANCELLED", "Cancelled by user");
+    }
+    store.actions.clearToolProgress();
+    settleTurn(store.actions, "cancelled", { holoState: "CANCELLED", idleDelayMs: 2000 });
+  }, [store]);
+
   // ─── @mention context logs ──────────────────────────────────────
   // Captured from the runtime event stream so @terminal:last and
   // @error:last resolve to real observed output. Bounded.
@@ -1775,6 +1819,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     const isLiveTurn = (t: TurnToken) => activeTurnRef.current === t && !t.settled;
     const settle = (outcome: TurnOutcome, opts: SettleTurnOptions) =>
       settleTurnFor(store.actions, isLiveTurn, turn, outcome, opts);
+    // A new request is a new RUN: close the previous run's cancellation
+    // fence, clear its terminal UI truth, and bind this turn's failure
+    // diagnostics to THIS request text. Done here (not in individual
+    // lanes) so every lane — local-fast, machine, read, chat, mission —
+    // inherits a clean runtime and cannot show a previous "Cancelled".
+    store.actions.beginTurn(input);
     // Clear the composer only AFTER this submission is accepted.
     // A rejected/re-entrant submit must never eat the user's draft.
     store.actions.setComposerValue("");
@@ -4643,5 +4693,6 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     runShipCommit,
     cancelRemoteModel,
     cancelActiveRun,
+    cancelActiveTurn,
   };
 }

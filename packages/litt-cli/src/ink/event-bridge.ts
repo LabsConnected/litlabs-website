@@ -395,6 +395,14 @@ export function useEventBridge(
   }, [store]);
 
   const onLifecycle = useCallback((event: LifecycleEvent) => {
+    // ─── Cancelled-run fence ──────────────────────────────────────
+    // A run the operator stopped may not keep mutating the shell: its
+    // late tool/mission events would resurrect RUNNING, restart the
+    // activity feed, and re-attribute the failure to the next request.
+    // beginTurn() (the next accepted submission) releases the fence, so
+    // nothing that belongs to the new run is ever dropped.
+    if (store.actions.isExecutionFenced(event.runId)) return;
+
     // Map event to activity entry
     let entry: ActivityEntry | null = null;
 

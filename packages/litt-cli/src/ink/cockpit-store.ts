@@ -23,6 +23,12 @@ import {
   type ModelPrefs,
 } from "../lib/provider-registry.js";
 import { reconcileActivity } from "./activity-reconciler.js";
+import {
+  buildRunFence,
+  isExecutionFenced as isFencedRun,
+  shouldApplyHoloState,
+  type RunFence,
+} from "./run-fence.js";
 import { resolveModelDefault, type ModelDefaultSource } from "../lib/model-default.js";
 import { pullAccountModelDefault } from "../lib/account-model-sync.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
@@ -195,6 +201,14 @@ export interface TerminalFailure {
   state: "FAILED" | "CANCELLED" | "TIMEOUT";
   /** Epoch ms when the terminal state was recorded. */
   failedAt: number;
+  /** The request text of the turn that produced this record. The failure
+   *  overlay renders THIS — never "the newest user message" — so a cancel
+   *  followed by a successful request cannot re-label the cancellation
+   *  with the newer request (Android U3 physical-qualification defect). */
+  task?: string | null;
+  /** Canonical run id at failure time — scopes the diagnostic log to the
+   *  run that actually failed. */
+  runId?: string | null;
 }
 
 /**
@@ -400,11 +414,30 @@ export function useCockpitStore() {
   // (chat lane, mission lane, tool lane, verify, watchdog-adjacent
   // failures) is captured without per-call-site plumbing.
   const [lastFailure, setLastFailure] = useState<TerminalFailure | null>(null);
+  // Open cancellation fence — a cancelled run's late callbacks/events must
+  // not move the shell back into a live phase or leak into the next
+  // request. Closed only by beginTurn(). See run-fence.ts.
+  const runFenceRef = useRef<RunFence | null>(null);
+  // Request text of the live turn, captured at submission. Written by
+  // beginTurn(task); read when a terminal failure record is written so
+  // `v View` is always bound to the request that failed.
+  const activeTurnTaskRef = useRef<string | null>(null);
+  // Synchronous mirror of currentRunId — the failure record needs the run
+  // id at the instant the terminal state lands, not a render snapshot.
+  const currentRunIdRef = useRef<string | null>(null);
   const setHoloState = useCallback((v: HoloState | ((prev: HoloState) => HoloState)) => {
     const next = typeof v === "function" ? v(holoStateRef.current) : v;
+    // ONE gate for every producer (controller lanes, event bridge, timers):
+    // a fenced/settled run cannot reopen the lifecycle.
+    if (!shouldApplyHoloState(holoStateRef.current, next, runFenceRef.current)) return;
     holoStateRef.current = next;
     if (next === "FAILED" || next === "CANCELLED" || next === "TIMEOUT") {
-      setLastFailure({ state: next, failedAt: Date.now() });
+      setLastFailure({
+        state: next,
+        failedAt: Date.now(),
+        task: activeTurnTaskRef.current,
+        runId: currentRunIdRef.current ?? runFenceRef.current?.runIds[0] ?? null,
+      });
     } else if (next === "COMPLETE") {
       // A proven success supersedes any earlier failure record — lanes
       // that bypass beginTurn (machine/verify) must not inherit a stale
@@ -442,6 +475,7 @@ export function useCockpitStore() {
   // written inside the same state transitions, so it is never stale.
   const terminalMissionStateRef = useRef<HoloState | null>(null);
   const setCurrentRunId = useCallback((runId: string | null) => {
+    currentRunIdRef.current = runId;
     setCurrentRunIdState(runId);
   }, []);
   // Model prefs — loaded once from ~/.litt/model-prefs.json so the chosen
@@ -1092,7 +1126,13 @@ export function useCockpitStore() {
    * Without this a failed chat turn after a completed mission showed
    * the OLD mission's COMPLETE footer.
    */
-  const beginTurn = useCallback(() => {
+  const beginTurn = useCallback((task?: string) => {
+    if (task !== undefined) activeTurnTaskRef.current = task;
+    // A new request is a NEW run: the previous run's cancellation fence is
+    // closed here (and only here), so stale events/holo writes from it can
+    // never contaminate this turn — and a fresh failure record starts
+    // empty, so a successful turn never displays a previous "Cancelled".
+    runFenceRef.current = null;
     if (terminalIdleTimerRef.current) {
       clearTimeout(terminalIdleTimerRef.current);
       terminalIdleTimerRef.current = null;
@@ -1111,6 +1151,29 @@ export function useCockpitStore() {
         ? null
         : prev,
     );
+  }, []);
+
+  /**
+   * Close the current run. Cancellation is bound to the run ids the shell
+   * knows about (turn + backend run/mission ids); while the fence is open
+   * no live phase may replace the terminal state, and event-bridge drops
+   * the fenced execution's events. beginTurn() is the only release.
+   */
+  const fenceRun = useCallback((opts: {
+    turnId?: number | null;
+    task?: string | null;
+    runIds?: Array<string | null | undefined>;
+  }) => {
+    runFenceRef.current = buildRunFence({
+      turnId: opts.turnId ?? null,
+      task: opts.task ?? activeTurnTaskRef.current,
+      runIds: opts.runIds,
+    });
+  }, []);
+
+  /** Synchronous fence check for event producers (event bridge). */
+  const isExecutionFenced = useCallback((runId?: string | null) => {
+    return isFencedRun(runFenceRef.current, runId);
   }, []);
 
   /** Explicit focus restoration (e.g. typing returns from history). */
@@ -1279,6 +1342,8 @@ export function useCockpitStore() {
       resumeBusyAfterApproval,
       scheduleIdle,
       beginTurn,
+      fenceRun,
+      isExecutionFenced,
       bumpFocus,
       setTranscriptAnchor,
       setTranscriptPage,

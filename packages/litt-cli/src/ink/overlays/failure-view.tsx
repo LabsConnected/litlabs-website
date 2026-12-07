@@ -165,12 +165,13 @@ export function buildFailureViewReport(
   log: ActivityEntry[],
 ): FailureReport {
   const task = terminalMission.text || "Mission";
-  const reason = deriveFailureReason(terminalMission, log, "Mission");
-  const { entry: failureEntry, index: failureEntryIndex } = findFailureEntry(log);
+  const scoped = scopeLogToFailure(log, terminalMission.runId);
+  const reason = deriveFailureReason(terminalMission, scoped, "Mission");
+  const { entry: failureEntry, index: failureEntryIndex } = findFailureEntry(scoped);
 
   const lastSuccessfulStep = failureEntryIndex >= 0
-    ? deriveLastSuccessfulStep(log, failureEntryIndex)
-    : deriveLastSuccessfulStep(log, log.length);
+    ? deriveLastSuccessfulStep(scoped, failureEntryIndex)
+    : deriveLastSuccessfulStep(scoped, scoped.length);
 
   const failedStep = deriveFailedStep(failureEntry, terminalMission);
   const commandExcerpt = deriveCommandExcerpt(failureEntry, terminalMission);
@@ -187,24 +188,42 @@ export function buildFailureViewReport(
   );
 }
 
+/**
+ * Restrict a diagnostic log to the run that produced the failure record.
+ * Entries without a run id are kept (controller-level notes from the same
+ * turn); entries from a DIFFERENT run are dropped — the successful request
+ * that followed a cancellation must never show up as its cause or as its
+ * "last successful step" (Android U3 defect).
+ */
+export function scopeLogToFailure(
+  log: ActivityEntry[],
+  runId: string | null | undefined,
+): ActivityEntry[] {
+  if (!runId) return log;
+  return log.filter((e) => e.runId == null || e.runId === "" || e.runId === runId);
+}
+
 /** Report for failures with no mission object (chat/provider/tool lanes). */
 export function buildGenericFailureReport(
   failure: TerminalFailure,
   log: ActivityEntry[],
   task: string | null,
 ): FailureReport {
-  const reason = deriveFailureReason({ state: failure.state }, log);
-  const { entry: failureEntry, index: failureEntryIndex } = findFailureEntry(log);
+  const scoped = scopeLogToFailure(log, failure.runId);
+  const reason = deriveFailureReason({ state: failure.state }, scoped);
+  const { entry: failureEntry, index: failureEntryIndex } = findFailureEntry(scoped);
+  // The failure record carries the request it belongs to; the caller's
+  // `task` is only a fallback (newest user message) when absent.
 
   const lastSuccessfulStep = failureEntryIndex >= 0
-    ? deriveLastSuccessfulStep(log, failureEntryIndex)
-    : deriveLastSuccessfulStep(log, log.length);
+    ? deriveLastSuccessfulStep(scoped, failureEntryIndex)
+    : deriveLastSuccessfulStep(scoped, scoped.length);
 
   const failedStep = deriveFailedStep(failureEntry, null);
   const outputExcerpt = deriveOutputExcerpt(failureEntry, reason);
 
   return buildFailureReport(
-    task ?? "LiTT request",
+    failure.task ?? task ?? "LiTT request",
     reason,
     lastSuccessfulStep,
     null,
@@ -226,6 +245,8 @@ export function FailureView({ failure, mission, lastMission, messages, activityL
       return formatFailureReport(buildFailureViewReport(terminalMission, activityLog));
     }
     if (failure) {
+      // failure.task names the request that failed; the newest transcript
+      // message is only a fallback for legacy records without one.
       return formatFailureReport(buildGenericFailureReport(failure, activityLog, lastUserTask(messages)));
     }
     return "No failure details available.";

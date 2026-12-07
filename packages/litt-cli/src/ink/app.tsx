@@ -259,13 +259,9 @@ export function CockpitApp({
   useRunWatchdog(runActive, {
     cancelSession: () => session.cancel().then(() => undefined).catch(() => {}),
     cancelRemoteModel: () => controller.cancelRemoteModel(),
-    resetUi: () => {
-      store.actions.setIsProcessing(false);
-      store.actions.setHoloState("IDLE");
-      store.actions.clearMission();
-      store.actions.clearToolProgress();
-      store.actions.stopBusy();
-    },
+    // Same teardown as Esc — the watchdog cancels ONE run and fences it,
+    // so late events from the stalled run cannot resurrect the shell.
+    resetUi: () => controller.cancelActiveTurn(),
     recordFailure: (text) => {
       store.actions.addActivity({
         id: `act_${Date.now()}_watchdog`,
@@ -284,21 +280,13 @@ export function CockpitApp({
   // resolves any pending approval so nothing keeps running unheard.
   const cancelActiveWork = useCallback(() => {
     session.cancel().catch(() => {});
-    // Also cancel an in-flight REMOTE model stream — session.cancel()
-    // only stops local tool execution; the server-side model call
-    // would otherwise keep running (and being billed) unheard.
-    controller.cancelRemoteModel();
-    // Abort the agent loop itself — a local-model loop must stop at
-    // its next round boundary and terminate "cancelled", not finish
-    // and finalize the mission as complete/failed.
-    controller.cancelActiveRun();
     approvalBridge.cancel();
     store.actions.clearApproval();
-    store.actions.setIsProcessing(false);
-    store.actions.setHoloState("IDLE");
-    store.actions.clearMission();
-    store.actions.clearToolProgress();
-    store.actions.stopBusy();
+    // Run-scoped cancellation lives in the controller: it aborts the
+    // remote model stream and the agent loop, marks THIS turn cancelled,
+    // fences its run ids (no late event/write can reopen the lifecycle),
+    // and settles the shell CANCELLED with the operator's own reason.
+    controller.cancelActiveTurn();
   }, [session, controller, approvalBridge, store]);
 
   // ─── Mouse wheel → transcript scroll ────────────────────────────
