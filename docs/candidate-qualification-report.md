@@ -7,9 +7,11 @@ Candidate tag: **`candidate-20261207`**. Resolve the exact commit with
 `candidate-20261206`. Nothing was merged, deployed, migrated, purchased or
 installed over the stable `litt`.
 
-**Overall: WINDOWS PASS — ANDROID RETEST REQUIRED.** The candidate is not
-fully qualified until the phone run reports **12/12 groups, 0 failed,
-0 skipped**.
+**Overall: QUALIFIED — WINDOWS PASS, ANDROID PASS.** Android hardware run at
+this SHA: **12/12 groups, 31 assertions passed, 0 failed, 0 skipped**.
+File reading, SIGINT cancellation and 40-column cockpit rendering all passed
+on the device. Candidate source is frozen at `e9fcfee5`; later documentation
+lives on `agent/cli-qualification-record-20261207` and does not alter it.
 
 Fix commit set on this branch (no Brain Bridge changes imported):
 
@@ -56,7 +58,18 @@ Measured on this branch after building in the required order
 Known limitation: one cockpit timing test has been flaky once under full-suite
 load in earlier runs; it passed in this full run. Nothing was weakened.
 
-## Android qualification — what counts
+## Android qualification — result at `e9fcfee5`
+
+Device run: **12/12 groups passed; 31 assertions passed, 0 failed, 0
+skipped.** The three previously failing areas passed on hardware:
+
+| Area | Device result |
+|---|---|
+| File reading | `seed line` surfaced from a deterministic read (no model call) |
+| SIGINT cancellation | exit 130, no surviving children, files byte-identical |
+| 40-column cockpit | PTY measured 40 columns and the composer rendered |
+
+### What counts
 
 The qualifier emits one `PASS`/`FAIL`/`SKIP` line per **assertion** and one
 `GROUP <name>: PASS|FAIL` line per **group**. Pass requires:
@@ -69,34 +82,39 @@ The qualifier emits one `PASS`/`FAIL`/`SKIP` line per **assertion** and one
 a pass. The qualifier is candidate-only: it refuses to fall back to the
 stable `litt`.
 
-| # | Group | PENDING evidence expectation |
+| # | Group | Device result at `e9fcfee5` |
 |---|---|---|
-| 1 | environment | node present, stable launcher path logged |
-| 2 | build provenance | `Build SHA` matches checkout, `fresh` (not `stale`) |
-| 3 | doctor capabilities | provider keys, runtime, workspace r/w, MCP, bridge, n8n, auth |
-| 4 | authentication | signed in (signed-out is a SKIP → fail) |
-| 5 | route inference | `TERMUX_OK` over the active route |
-| 6 | deterministic calculator | `51`, no file changes |
-| 7 | file reading | `seed line` surfaced **and** no model call |
-| 8 | isolated editing | append/insert/replace correct; unrelated sha256 unchanged |
-| 9 | command execution | `runme.js` created, `TERMUX_RUN_OK` captured |
-| 10 | cancellation | node pid signalled, exit 130 ≤ 8 s, no survivors, files identical |
-| 11 | persistent history | `--session termux-qualify` listed by `--sessions` |
-| 12 | cockpit rendering | PTY actually 40 cols, composer rendered ≤ 30 s |
+| 1 | environment | PASS — node and `~/bin/litt` launcher logged |
+| 2 | build provenance | PASS — `Build SHA` matched checkout, fresh |
+| 3 | doctor capabilities | PASS — keys, runtime, workspace r/w, MCP, bridge, n8n, auth |
+| 4 | authentication | PASS — signed in |
+| 5 | route inference | PASS — `TERMUX_OK` over the active route |
+| 6 | deterministic calculator | PASS — `51`, no file changes |
+| 7 | file reading | PASS — `seed line` surfaced, no model call |
+| 8 | isolated editing | PASS — append/insert/replace correct; unrelated sha256 unchanged |
+| 9 | command execution | PASS — `runme.js` created, `TERMUX_RUN_OK` captured |
+| 10 | cancellation | PASS — node pid, exit 130, no survivors, files identical |
+| 11 | persistent history | PASS — `--session termux-qualify` listed |
+| 12 | cockpit rendering | PASS — PTY 40 cols, composer rendered |
 
 ## Copy-paste Termux block — retrieve, build in order, qualify
 
 ```bash
 set -euo pipefail
-# 1. Retrieve the candidate tag only. No merge, no force, no stable install.
-mkdir -p ~/litt-candidate && cd ~/litt-candidate
-rm -rf src
-if [ -f /sdcard/Download/candidate-20261207.bundle ]; then
-  git clone /sdcard/Download/candidate-20261207.bundle src
+# 1. Retrieve the frozen candidate into its dedicated directory — no merge,
+#    no force, no stable install.
+CAND_DIR="$HOME/litt-candidate-e9fcfee5"
+if [ -d "$CAND_DIR/.git" ]; then
+  git -C "$CAND_DIR" fetch --tags origin
+  git -C "$CAND_DIR" checkout -f candidate-20261207
 else
-  git clone --branch candidate-20261207 https://github.com/LabsConnected/litlabs-website.git src
+  if [ -f /sdcard/Download/candidate-20261207.bundle ]; then
+    git clone /sdcard/Download/candidate-20261207.bundle "$CAND_DIR"
+  else
+    git clone --branch candidate-20261207 https://github.com/LabsConnected/litlabs-website.git "$CAND_DIR"
+  fi
 fi
-cd src
+cd "$CAND_DIR"
 TAG_SHA="$(git rev-parse HEAD)"
 echo "candidate commit: $TAG_SHA"
 
@@ -108,7 +126,7 @@ echo "candidate commit: $TAG_SHA"
 # 3. Install ONLY litt-candidate (the stable `litt` is not read or written).
 cat > "$PREFIX/bin/litt-candidate" <<WRAP
 #!/data/data/com.termux/files/usr/bin/bash
-exec node "$HOME/litt-candidate/src/packages/litt-cli/dist/index.js" "\$@"
+exec node "$CAND_DIR/packages/litt-cli/dist/index.js" "\$@"
 WRAP
 chmod 755 "$PREFIX/bin/litt-candidate"
 
@@ -122,7 +140,7 @@ case "$TAG_SHA" in
 esac
 
 # 5. Qualify. Gate: 12/12 groups, 0 failed, 0 skipped.
-cd ~/litt-candidate/src/packages/litt-cli
+cd "$CAND_DIR/packages/litt-cli"
 LITT_BIN="$PREFIX/bin/litt-candidate" bash scripts/termux-qualify.sh | tee ~/candidate-20261207-qualify.log
 ```
 
@@ -131,32 +149,46 @@ file). Success prints `groups: 12/12 passed`, `assertions: N passed,
 0 failed, 0 skipped` and `QUALIFIED on this device`. Any other summary is a
 failed qualification — do not report group counts as assertion counts.
 
-## Stable launcher swap (only after 12/12, 0 failed, 0 skipped)
+## Stable promotion (prepared, NOT executed)
 
-The previous procedure assumed the launcher was `$PREFIX/bin/litt`. Resolve
-the real chain instead.
+This reflects the actual Android layout: the launcher users run is
+**`~/bin/litt`** (resolving ahead of `$PREFIX/bin/litt` on PATH), and the
+qualified source is the frozen directory **`~/litt-candidate-e9fcfee5`**.
+Do this only after the device evidence shows 12/12, 0 failed, 0 skipped
+(already recorded), and only as an explicit, reversible step.
 
 ```bash
 set -euo pipefail
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
-STABLE="$(command -v litt)"                       # e.g. ~/bin/litt
-TARGET="$(readlink -f "$STABLE" 2>/dev/null || echo "$STABLE")"
-echo "stable=$STABLE target=$TARGET"
-"$STABLE" --version
+STABLE="$HOME/bin/litt"
+CAND="$HOME/litt-candidate-e9fcfee5"
 
-# Back up the launcher AND its target (they differ when a wrapper/symlink is used).
-cp -p "$TARGET" "$TARGET.pre-candidate-$TS"
-[ "$STABLE" = "$TARGET" ] || cp -p "$STABLE" "$STABLE.pre-candidate-$TS"
+# 1. Preconditions: the launcher we are about to replace must be the one in
+#    use, and the frozen candidate must be the qualified SHA.
+[ "$(command -v litt)" = "$STABLE" ] || { echo "ABORT: litt resolves to $(command -v litt), not $STABLE"; exit 1; }
+[ "$(git -C "$CAND" rev-parse HEAD)" = "e9fcfee560939d59298a06f587e4c59c920ca1b4" ] || \
+  { echo "ABORT: $CAND is not the frozen candidate SHA"; exit 1; }
+ls -l "$STABLE"
 
-# Replace the resolved target with the qualified candidate wrapper; a symlink
-# at STABLE now resolves to the candidate without changing the command name.
-install -m 755 "$PREFIX/bin/litt-candidate" "$TARGET"
+# 2. Back up the launcher EXACTLY (cp -a preserves a symlink instead of
+#    copying its target). Record what it was.
+cp -a "$STABLE" "$STABLE.pre-candidate-$TS"
+if [ -L "$STABLE" ]; then echo "original was a symlink -> $(readlink "$STABLE")"; fi
 
-# If the old install pinned a source path for hot updates, repoint it at the
-# candidate checkout so a later update cannot silently restore older code.
+# 3. Remove the name first: writing through an existing symlink would edit
+#    the stable install's file instead of replacing the launcher.
+rm -f "$STABLE"
+cat > "$STABLE" <<WRAP
+#!/data/data/com.termux/files/usr/bin/bash
+exec node "$CAND/packages/litt-cli/dist/index.js" "\$@"
+WRAP
+chmod 755 "$STABLE"
+
+# 4. Repoint any pinned install path so a later update cannot silently
+#    restore older code.
 if [ -f "$HOME/.litt-install-path.sh" ]; then
-  cp -p "$HOME/.litt-install-path.sh" "$HOME/.litt-install-path.sh.pre-candidate-$TS"
-  sed -i "s#^export LITT_INSTALL_PATH=.*#export LITT_INSTALL_PATH=\"$HOME/litt-candidate/src/packages/litt-cli\"#" \
+  cp -a "$HOME/.litt-install-path.sh" "$HOME/.litt-install-path.sh.pre-candidate-$TS"
+  sed -i "s#^export LITT_INSTALL_PATH=.*#export LITT_INSTALL_PATH=\"$CAND/packages/litt-cli\"#" \
     "$HOME/.litt-install-path.sh"
 fi
 
@@ -166,29 +198,41 @@ litt --version
 litt doctor --paths | grep -E "Build SHA|Launcher state"
 ```
 
-Pass condition: `command -v litt` is unchanged and `Build SHA` equals
-`git rev-parse candidate-20261207`. If either fails, run the rollback.
+Pass condition: `command -v litt` is still `~/bin/litt` and `Build SHA` is
+`e9fcfee5`. If either fails, run the rollback below. The candidate directory
+is kept after promotion (needed for rollback and re-promotion).
 
 ## Rollback (no Git history changes)
 
 ```bash
 set -euo pipefail
-# Before a swap: remove only the isolated candidate.
+STABLE="$HOME/bin/litt"
+
+# Before promotion: remove only the isolated candidate alias; `litt` is untouched.
 rm -f "$PREFIX/bin/litt-candidate"
 
-# After a swap: restore the newest backups in place.
-TS_BACKUP="$(ls -1t "$PREFIX"/bin/litt.pre-candidate-* 2>/dev/null | head -1 || true)"
-for b in "$PREFIX"/bin/litt.pre-candidate-*; do
-  [ -e "$b" ] || continue
-  mv -f "$b" "${b%.pre-candidate-*}"
-done
+# After promotion: restore the newest backup of the ACTUAL launcher. The backup
+# is a copy (cp -a), so restoring preserves a symlink launcher as a symlink.
+BACKUP="$(ls -1t "$STABLE".pre-candidate-* 2>/dev/null | head -1 || true)"
+if [ -n "$BACKUP" ]; then
+  rm -f "$STABLE"
+  mv -f "$BACKUP" "$STABLE"
+fi
+
+# Restore a repointed install path, if the promotion changed one.
 if ls "$HOME"/.litt-install-path.sh.pre-candidate-* >/dev/null 2>&1; then
+  rm -f "$HOME/.litt-install-path.sh"
   mv -f "$(ls -1t "$HOME"/.litt-install-path.sh.pre-candidate-* | head -1)" "$HOME/.litt-install-path.sh"
 fi
-hash -r && command -v litt && litt --version && litt doctor --paths | grep "Build SHA"
+
+hash -r
+command -v litt && ls -l "$STABLE" && litt --version
+litt doctor --paths | grep "Build SHA"
 ```
 
-No revert, reset, force-push or merge is used at any point.
+No revert, reset, force-push or merge is used at any point. The frozen
+candidate directory (`~/litt-candidate-e9fcfee5`) is never deleted by
+rollback; remove it only as a separate, explicit cleanup.
 
 ## Not done, by instruction
 

@@ -1,6 +1,8 @@
 # LiTT Architectural Completion Register
 
-Branch: `agent/cli-remediation-20261206` · Base stable: `612e5330f` (untouched)
+Candidate branch: `agent/cli-candidate-20261207` (frozen at `e9fcfee5`) ·
+Documentation branch: `agent/cli-qualification-record-20261207` ·
+Base stable: `612e5330f` (untouched)
 Rule: one item at a time, one verified commit per repair, no competing branches.
 
 Status vocabulary — **pending** (not started) · **implementing** (in progress,
@@ -288,7 +290,7 @@ change was performed in this session.
 
 ---
 
-## Final candidate cycle — 2026-12-06 (supersedes the SHAs above)
+## Final candidate cycle — 2026-12-06 (superseded by the 2026-12-07 final below)
 
 **Single candidate: tag `candidate-20261206` = this branch's HEAD.**
 `git rev-parse candidate-20261206` is authoritative; earlier section headings
@@ -329,5 +331,49 @@ qualified** until that plate shows 12 PASS / 0 FAIL on the phone.
 - **Swap prepared, not executed:** timestamped backup of `litt` then
   `mv litt-candidate litt`; rollback restores that backup. Documented in
   `docs/candidate-qualification-report.md`.
-- **Boundary:** Windows PASS at this candidate; Android remains PENDING until
-  Larry returns the evidence file from the copy-paste block.
+- **Boundary:** Windows PASS at this candidate; Android was PENDING at
+  `51a4b851f` and is now PASS at `e9fcfee5` (below).
+
+---
+
+## FINAL — Android qualification PASS — 2026-12-07 (authoritative)
+
+**Candidate SHA: `e9fcfee560939d59298a06f587e4c59c920ca1b4`** — frozen. Tag
+`candidate-20261207`, branch `agent/cli-candidate-20261207`. The candidate
+source and build are frozen at this commit: no further features, commits or
+rebuilds on that ref. This register and the qualification report were updated
+on `agent/cli-qualification-record-20261207` (documentation only), so the
+tagged candidate remains exactly the qualified artifact.
+
+| Item | Result |
+|---|---|
+| Windows regression | **PASS** — agent-core 1280/1280 (0 fail, 0 skip); CLI 3868 passed, 6 skipped, 0 failed (218 files passed / 4 skipped); `tsc --noEmit` clean; build order models → agent-core → CLI |
+| Windows live read | **PASS** — `read notes.md and tell me what it says` printed `seed line: cedar-4417`, no model call, fixture sha256 unchanged |
+| Android qualification | **PASS on hardware** — 12/12 groups, **31 assertions passed, 0 failed, 0 skipped** |
+| Android file reading | **PASS** — deterministic read surfaced the seed line; no model call |
+| Android SIGINT cancellation | **PASS** — node pid signalled, exit 130, no surviving children, files byte-identical |
+| Android 40-column cockpit | **PASS** — PTY measured 40 columns, composer rendered |
+| Brain Bridge preservation | **PASS** — 122/122 at `agent/brain-bridge-20261206` in a separate worktree; the candidate branch contains no bridge changes |
+| Promotion | **PREPARED, NOT EXECUTED** — actual launcher `~/bin/litt`, frozen source `~/litt-candidate-e9fcfee5`; procedure in `docs/candidate-qualification-report.md` |
+| Rollback | **documented, not executed** — restores `~/bin/litt` from a `cp -a` backup so a symlink launcher stays a symlink; candidate directory retained |
+| Stable install | untouched — no merge, deployment, migration, model download, paid call or automatic replacement |
+
+Qualification detail and the exact promotion/rollback commands live in
+`docs/candidate-qualification-report.md` at `e9fcfee5`'s documentation
+branch.
+
+### Next development focus — Brain Bridge + n8n
+
+With CLI qualification closed, remaining development attention moves to
+completing the **existing** Brain Bridge and n8n integration. No new router,
+gateway or parallel implementation: the web app owns `src/lib/n8n-webhook.ts`
+and `/api/n8n/*`, and the n8n workflows stay under `n8n/`.
+
+| Workstream | State | What is needed to finish |
+|---|---|---|
+| Brain Bridge provisioning | **blocked (external permissions)** | The session-scoped Cloudflare token lacks `Zone:DNS:Edit` (`403/10000`) and `Access: Apps and Policies:Edit` (`403/1010`); no Access app, DNS record or connector exists yet. Nothing was provisioned. |
+| n8n activation | **blocked (external authorization)** | `N8N_WEBHOOK_URL`, `LITT_N8N_BRIDGE_SECRET`, n8n-side approval and an authorized dispatch. The CLI reports configured/reachable/operational as three separate facts and never claims operational without a dispatch. |
+| Contract/truth reporting | **done** | `doctor` reports n8n configuration presence without printing secrets; bridge diagnostics are platform-aware. |
+
+No production workflow was activated, no DNS/Access change was attempted and
+no credential was persisted during this cycle.
