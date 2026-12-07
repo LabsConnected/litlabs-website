@@ -376,3 +376,25 @@ calculator request.
 | U3 + stable preserved | **verified** | stable `568b7381…`, u3 dist `43f216d5…` and config hashes unchanged; u3 dir/launcher intact |
 | Android physical retest | **PENDING** | `~/litt-android-manual-evidence-u4.md` — cancellation recovery, focus after cancellation, status after the next request, `v View` attribution |
 | Promotion | **blocked** | Only on 14/14, 0 failed, 0 skipped |
+
+## Candidate u5 — cancelled transcript lifecycle (2026-12-07)
+
+`candidate-20261207-u5` = u4 + `272c4132a`. Fixes the U4 retest finding:
+the cancelled repository analysis kept rendering `Thinking · 20.1s` in the
+transcript because the MISSION cancelled branch settled the shell without
+finalizing its streaming assistant message.
+
+| Item | Status | Evidence |
+|------|--------|----------|
+| Cancelled transcript state | **PASS** | `ChatMessage.status: "cancelled"` is terminal; Esc finalizes the live message immediately; renderer shows `Cancelled by user · Ns`, never Thinking |
+| Lane finalization | **PASS** | MISSION cancelled branch and CHAT cancelled termination finalize their records; a late lane finalize cannot rewrite a cancelled message |
+| Delayed-event isolation | **PASS** | Retired run ids stay fenced across `beginTurn`; deltas/finalizes are id- and status-scoped |
+| No tools after cancel | **PASS** | Agent-loop aborted-dispatch guard, gateway signal check, machine-lane batch guard, CHAT/MISSION pending-cancel inheritance |
+| Persistence across reload | **PASS** | `cancelled` persists in `sessions.json` and restores as cancelled via `restoredStatus()` |
+| Regression coverage | **PASS** | `cancellation-transcript.test.tsx` (12), `cancellation-lifecycle` (10), `approval-cancel-wiring` (5); includes real Ink transcript rendering and a save/load round-trip |
+| Agent Core / CLI regression | **PASS** | 1282/1282 agent-core, 0 skipped; CLI 224 files passed / 4 skipped, 3935 passed, 6 skipped, 0 failed; both typechecks exit 0 |
+| Six skipped CLI tests | **documented** | 4 live-model suites (`LITT_RUN_LIVE_TESTS=1` + key) and 2 live-Ollama runtime skips; none covers cancellation and none disables a failing assertion (see qualification report) |
+| Android automated | **13/14** | 39 assertions passed, 0 skipped; only manual group 14 `TODO`; `Build SHA: 272c4132 fresh` |
+| Stable / u3 / u4 preserved | **verified** | `568b7381…`, `43f216d5…`, install-path `d2f8b0a8…`, model-prefs `dcffba1f…` unchanged before/after |
+| Android physical retest | **PENDING** | `~/litt-android-manual-evidence-u5.md` |
+| Promotion | **blocked** | Only on 14/14, 0 failed, 0 skipped |

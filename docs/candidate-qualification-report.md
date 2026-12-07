@@ -458,3 +458,53 @@ model download, no Brain Bridge provisioning. Brain Bridge stays blocked on
 `Zone:DNS:Edit` (403/10000) and `Access: Apps and Policies:Edit`
 (403/1010); Cloudflare credentials remain session-scoped and no token value
 was printed or persisted.
+
+## Candidate u5 — cancelled transcript lifecycle (2026-12-07)
+
+`candidate-20261207-u5` = u4 + `272c4132a`. Supersedes u4 for cancellation
+behavior; stable and u3/u4 installations are untouched.
+
+**U4 physical retest (observed):** the calculator answered 400, the composer
+worked, and the stale cancellation footer was gone. Remaining defect: the
+cancelled repository analysis still rendered `Thinking · 20.1s` in the
+conversation transcript.
+
+**Root cause:** cancellation settled only the SHELL. The MISSION cancelled
+branch updated mission state and settled the turn but never finalized
+`missionAssistantMsgId`, which stayed `status: "streaming"` with empty
+content — exactly the input that renders `ThinkingIndicator`. CHAT finalized
+cancellation as an *error*, so it could not show an honest cancelled state,
+and the u4 record's claim that the lane's finalize covers history was wrong
+for the mission lane. Two further lifecycle holes were closed: a lane could
+open a new streaming message after Esc, and a cancelled run's events could
+pass once `beginTurn` cleared the open fence.
+
+| Requirement | Status | Evidence |
+|-------------|--------|----------|
+| Replace cancelled Thinking with a settled message | **PASS (local)** | `ChatMessage.status: "cancelled"` is terminal; Esc calls `cancelAssistantMessage`; renderer body is `Cancelled by user · Ns` with no spinner/cursor |
+| Finalize cancelled assistant records | **PASS** | `ChatTranscriptStore.cancel()` transitions only a still-streaming message; MISSION cancelled branch and CHAT cancelled termination finalize their records; `finalize()` refuses to rewrite a cancelled message |
+| Delayed events cannot affect newer runs | **PASS** | Cancelled run ids are retired for the session (`retireRunIds`) and stay fenced after `beginTurn`; event bridge drops them; deltas/finalizes are id- and status-scoped |
+| Cancelled runs cannot resume or execute tools | **PASS** | `agent-loop` refuses to dispatch once `abortSignal` is aborted; gateway checks the signal; machine lane stops between commands; CHAT/MISSION inherit a cancel that landed before their abort controller existed |
+| Persistence across reloads | **PASS** | Session messages persist `status: "cancelled"`; `restoredStatus()` preserves it on /resume; renderer still shows the settled cancellation when a restored body is empty |
+| Transcript regression coverage (not just controller) | **PASS** | New `cancellation-transcript.test.tsx` (12 tests: store finality, persistence round-trip, real Ink rendering); `cancellation-lifecycle.test.ts` +2 (retired run ids); `approval-cancel-wiring.test.ts` +1 source contract |
+| Agent Core regression | **PASS** | 1282 passed, 0 failed, 0 skipped; `tsc --noEmit` exit 0 |
+| CLI regression | **PASS** | 224 files passed / 4 skipped; 3935 passed, 6 skipped, 0 failed; `tsc --noEmit` exit 0 |
+| Android automated qualification | **13/14** | 39 assertions passed, 9 failed, 0 skipped; only group 14 (manual template `TODO`); `Build SHA: 272c4132 fresh`; log `~/litt-u5-automated.log` |
+| Android physical retest | **PENDING** | `~/litt-android-manual-evidence-u5.md` (8 device lines + 2 U5 transcript checks) |
+| Stable / u3 / u4 preserved | **verified** | Before and after: stable `568b7381…`, u3 dist `43f216d5…`, install-path `d2f8b0a8…`, model-prefs `dcffba1f…` unchanged; u3/u4 dirs and launchers intact |
+| Promotion | **blocked** | Only on 14/14, 0 failed, 0 skipped |
+
+### The six skipped CLI tests (investigated)
+
+The full CLI run reports 3935 passed, 6 skipped, 0 failed. None of the six
+skips touches the cancellation path, and none is a disabled assertion hiding
+a failure:
+
+| Suite (count) | Gate | Why it skips here | Relevance to this fix |
+|---------------|------|-------------------|-----------------------|
+| `live-fail-repair` (1) | `LITT_RUN_LIVE_TESTS=1` + provider key | Requires a paid live model; budget is $0 by instruction | End-to-end live fail→repair; does not exercise cancel/transcript settlement |
+| `live-provider-stream` (1) | same | same | Direct OpenRouter delta streaming; cancellation is covered deterministically by the new transcript tests |
+| `live-render-proof` (1) | same | same | Real-model controller transcript path — the closest live analogue; its deterministic coverage is `cancellation-transcript.test.tsx` |
+| `live-self-hosting` (1) | same | same | Model edits its own repo; no cancellation lifecycle |
+| `live-ollama-repair` — solvable (1) | `LITT_RUN_LIVE_OLLAMA=1` + reachable local model | Runtime `context.skip()`: no live Ollama model at this moment | Live local repair; no cancellation lifecycle |
+| `live-ollama-repair` — unfixable (1) | same | same | Live rollback proof; no cancellation lifecycle |
