@@ -1,17 +1,80 @@
 # LiTT CLI candidate qualification — consolidated candidate (2026-12-07)
 
-**Candidate tag: `candidate-20261207-u3`** on branch
+**Candidate tag: `candidate-20261207-u4`** on branch
 `agent/cli-consolidated-20261207`. Resolve the exact commit with
-`git rev-parse candidate-20261207-u3`. This is the only candidate for the
-next phone run; `candidate-20261207-u2` and everything before it remain as
-history and were not moved.
+`git rev-parse candidate-20261207-u4` (`2f52b3e24`). This is the only
+candidate for the next phone run; `candidate-20261207-u2`,
+`candidate-20261207-u3` and everything before them remain as history and
+were not moved.
 
 **Overall: WINDOWS PASS — ANDROID DEVICE QUALIFICATION PENDING.** The
 candidate is not qualified, frozen or promoted until the phone run reports
 **14/14 groups, 0 failed, 0 skipped**. Nothing was merged, deployed,
 migrated, purchased or installed over the stable `litt`.
 
-## Candidate u3 — qualification-harness repair (current)
+## Candidate u4 — run-scoped cancellation (current)
+
+`candidate-20261207-u4` = `candidate-20261207-u3` + `2f52b3e24`.
+
+### Defect found by the u3 physical run
+
+On the device: "analyse the repository" was cancelled, but the shell kept
+rendering THINKING with a live clock at **65.4s**; the next request
+(calculator) answered **400** correctly yet the status bar still read
+**Cancelled**; and `v View` blamed the cancellation on that successful
+calculator request.
+
+Root cause: cancellation was **shell-global, not run-global**.
+
+- `cancelActiveWork()` set `holoState = IDLE` and cleared the mission, but
+  the aborted lane kept running and re-applied `RUNNING` (direct
+  `setHoloState` calls) — the thinking view and its clock came back.
+- The terminal `CANCELLED` state / `lastFailure` record belonged to no run,
+  so it outlived the cancelled run. The following request used a lane that
+  never called `beginTurn()`, so it settled `IDLE` and the footer fell back
+  to the stale `Cancelled` record.
+- `TerminalFailure` stored only `{state, failedAt}`; the failure overlay
+  took its task from `lastUserTask(messages)` — the **newest** message.
+
+### Fix (`2f52b3e24`)
+
+| Requirement | Change |
+|---|---|
+| isolate execution/cancellation by run id | `ink/run-fence.ts`: a fence carries the cancelled turn + run ids; `isExecutionFenced()` drops that run's lifecycle events; `shouldApplyHoloState()` rejects every live phase while fenced **or** after a terminal state |
+| reset cancellation tokens per request | `beginTurn(task)` at the top of `submit()` (every lane — local-fast, machine, read, chat, mission) closes the fence and clears the previous failure record; `cancelRequestedRef` still resets per submit |
+| stop animations when a run settles | cancel settles once through `settleTurn` (composer unlocked, `stopBusy`, workstream terminal, `holoState = CANCELLED`); status-bar 1s tick now runs only for live states |
+| no failure contamination | a successful turn can no longer render a previous `Cancelled`; `COMPLETE`/`beginTurn` clear the record |
+| diagnostics on the correct request | `TerminalFailure` now carries `task` + `runId`; `FailureView` scopes the activity log to that run and renders `failure.task` |
+| cancellation never corrupts history | a cancelled turn may only settle `cancelled` (`settleTurnFor`), but the token is **not** settled on cancel — the lane still finalizes its assistant message, so no dangling `streaming` turn is persisted |
+
+Regression tests: `src/__tests__/cancellation-lifecycle.test.ts` (8 tests:
+fence semantics, post-IDLE resurrection, per-run event fencing, cancelled
+turn settlement, cancel → successful request, failure attribution) plus the
+updated `approval-cancel-wiring.test.ts` source contract.
+
+Local verification (Windows, `2f52b3e24`): `tsc --noEmit` exit 0; CLI suite
+**3921 passed, 6 skipped, 0 failed** (227 files), including the new tests.
+
+### Device evidence (Celero3 5G+, Android 14 SDK 34, Termux 0.118.3)
+
+- `litt doctor --paths` → `Build SHA: 2f52b3e2 fresh`.
+- Automated qualifier: **13/14 groups, 39 assertions passed, 0 failed,
+  0 skipped**; the only unpaid group is manual group 14 (template still
+  `TODO`). Log: `~/litt-u4-automated.log`.
+- Preservation: stable `~/bin/litt` sha256 `568b7381…e22383` and the u3
+  dist sha256 `43f216d5…5bc7ec` were identical before and after;
+  `~/.litt-install-path.sh` and model prefs also unchanged. Session history
+  stayed append-only (12 records, earliest still present).
+- Isolation: u3 remains at `dd7a326aa` in `~/litt-candidate-u2/src` with its
+  `litt-candidate-u3` launcher; u4 lives only in `~/litt-candidate-u4/src`
+  and `$PREFIX/bin/litt-candidate-u4`.
+
+**Still PENDING:** the eight physical lines in
+`~/litt-android-manual-evidence-u4.md`, with emphasis on
+`Cancellation recovery`, `Focus after cancellation` and the two
+post-cancel status/diagnostic checks. No promotion until 14/14.
+
+## Candidate u3 — qualification-harness repair (superseded)
 
 `candidate-20261207-u3` = `candidate-20261207-u2` + `86d1bef15`. **Product
 source is identical to u2** (`sourceSha abb9bf2b`); only the Termux qualifier

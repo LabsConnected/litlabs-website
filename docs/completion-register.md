@@ -354,3 +354,25 @@ phone run; the earlier tags were not moved.
 | Android qualification | **PENDING — 14/14 required** | Groups 13 (real PTY keys/resize) and 14 (manual device evidence via `LITT_MANUAL_EVIDENCE`) are mandatory; simulated resizing is not physical keyboard proof |
 | Promotion / baseline freeze | **blocked** | Only after the phone log shows 14/14, 0 failed, 0 skipped and the manual checklist is all PASS |
 | Intelligence parity program | **gated** | Starts only after qualification, in a separate worktree preserving this runtime as rollback baseline; budget $0, no paid inference, no new models |
+
+---
+
+## Candidate u4 — run-scoped cancellation (2026-12-07)
+
+`candidate-20261207-u4` = u3 + `2f52b3e24`. The u3 physical run cancelled
+"analyse the repository" but the shell kept THINKING at 65.4s, the next
+(calculator) request still showed `Cancelled`, and `v View` blamed that
+calculator request.
+
+| Item | Status | Evidence |
+|------|--------|----------|
+| Cancellation isolated by run id | **tested** | `ink/run-fence.ts` fence (turn + run ids); event-bridge drops the fenced run's events; late live phases rejected while fenced or terminal |
+| Cancellation tokens reset per request | **tested** | `beginTurn(task)` at the top of `submit()` for every lane; `cancelRequestedRef` reset per submit |
+| Animations stop at settle | **tested** | cancel settles once via `settleTurn`; status-bar tick only for live states |
+| Failure diagnostics bound to the right request | **tested** | `TerminalFailure.task`/`runId`; failure report scopes its log to that run |
+| Conversation history integrity | **tested** | cancelled turn may only settle `cancelled`, token stays unsettled so the assistant message is finalized (no dangling streaming turn) |
+| Regression tests | **PASS** | `cancellation-lifecycle.test.ts` (8) + updated `approval-cancel-wiring.test.ts`; CLI 3921 passed / 6 skipped / 0 failed; `tsc --noEmit` 0 |
+| Android automated qualification | **13/14** | 39 assertions, 0 failed, 0 skipped; only manual group 14 (template `TODO`) unpaid; `Build SHA: 2f52b3e2 fresh` |
+| U3 + stable preserved | **verified** | stable `568b7381…`, u3 dist `43f216d5…` and config hashes unchanged; u3 dir/launcher intact |
+| Android physical retest | **PENDING** | `~/litt-android-manual-evidence-u4.md` — cancellation recovery, focus after cancellation, status after the next request, `v View` attribution |
+| Promotion | **blocked** | Only on 14/14, 0 failed, 0 skipped |
