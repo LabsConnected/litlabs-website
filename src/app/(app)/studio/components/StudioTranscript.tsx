@@ -21,7 +21,7 @@ import {
 } from "../stores/useStudioAgentStore";
 import type { StudioTool } from "../lib/studio-destinations";
 import type { MutationSummary, ExecutionEvent, ExecutionPhase } from "../stores/useExecutionStore";
-import { useExecutionStore } from "../stores/useExecutionStore";
+import { customerToolLabel, useExecutionStore } from "../stores/useExecutionStore";
 import {
   requirementForMode,
   evaluateCompletion,
@@ -163,12 +163,14 @@ function deriveWorkLog(
  * build checks, checkpoints — including low-level reads). These are factual
  * records only: they sit behind the collapsed expander and never pretend to
  * be the run's result. The result is the evidence-derived verdict line.
+ * A record with no recorded summary is labelled through customerToolLabel
+ * (FR-078) — the raw tool ID is internal vocabulary and never renders.
  */
-function executionDetailsFor(message: ChatMessage): ExecutionDetailRecord[] {
+export function executionDetailsFor(message: ChatMessage): ExecutionDetailRecord[] {
   const activity = message.toolActivity ?? [];
   return activity.map((record, index) => ({
     id: `${message.id ?? "msg"}-activity-${index}`,
-    summary: record.summary?.trim() ? record.summary : record.toolId.replace(/_/g, " "),
+    summary: record.summary?.trim() ? record.summary : customerToolLabel(record.toolId),
     dotColor: toolActivityDotColor(record.success),
   }));
 }
