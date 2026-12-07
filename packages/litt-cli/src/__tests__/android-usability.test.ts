@@ -17,7 +17,9 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { shouldEnableMouseTracking } from "../lib/mouse-input.js";
+import { LITT_IDENTITY, LITT_COMPACT_IDENTITY, buildDefaultSystemPrompt } from "@litt/agent-core";
+import { shouldEnableMouseTracking, MOUSE_ENABLE_SEQUENCES } from "../lib/mouse-input.js";
+import { MOUSE_DISABLE_SEQUENCES } from "../lib/terminal-teardown.js";
 import { computeFrameBudget, CHROME_ROWS } from "../ink/shell/frame-budget.js";
 import { cockpitRenderOptions, DEFAULT_FPS, MOBILE_FPS } from "../ink/render-options.js";
 import { chatSystemPrompt } from "../lib/conversational.js";
@@ -84,6 +86,25 @@ describe("render cadence", () => {
   });
 });
 
+describe("desktop mouse keeps every mode, mobile turns them all off", () => {
+  it("enables exactly the modes the teardown knows how to disable", () => {
+    for (const code of ["1000", "1002", "1006"]) {
+      expect(MOUSE_ENABLE_SEQUENCES, `enable ${code}`).toContain(`\x1b[?${code}h`);
+      expect(MOUSE_DISABLE_SEQUENCES.join(""), `disable ${code}`).toContain(`\x1b[?${code}l`);
+    }
+  });
+
+  it("the mobile startup write is the disable set, not the enable set", () => {
+    const mobile = shouldEnableMouseTracking({ env: { TERMUX_VERSION: "0.118" }, platform: "android" });
+    const desktop = shouldEnableMouseTracking({ env: {}, platform: "win32" });
+    const write = (enabled: boolean) =>
+      enabled ? MOUSE_ENABLE_SEQUENCES : MOUSE_DISABLE_SEQUENCES.join("");
+    expect(write(mobile)).not.toContain("\x1b[?1002h");
+    expect(write(mobile)).toContain("\x1b[?1002l");
+    expect(write(desktop)).toContain("\x1b[?1002h");
+  });
+});
+
 describe("LiTT identity is an AI development OS, not a browser", () => {
   const prompts = () => ({
     chat: chatSystemPrompt(),
@@ -108,6 +129,20 @@ describe("LiTT identity is an AI development OS, not a browser", () => {
   it("keeps the mode-specific contract intact", () => {
     expect(prompts().chat).toContain("CHAT mode");
     expect(prompts().code).toContain("CODE mode");
+  });
+
+  it("every conversation mode gets the SAME identity block", () => {
+    const tools = [];
+    const agentFull = buildDefaultSystemPrompt(tools, null, "android", false);
+    const agentCompact = buildDefaultSystemPrompt(tools, null, "android", true);
+    expect(agentFull).toContain(LITT_IDENTITY);
+    expect(agentCompact).toContain(LITT_COMPACT_IDENTITY);
+    expect(prompts().chat).toContain(LITT_COMPACT_IDENTITY);
+    expect(prompts().code).toContain(LITT_COMPACT_IDENTITY);
+    for (const prompt of [agentFull, agentCompact, prompts().chat, prompts().code]) {
+      expect(prompt).toContain("AI development operating system");
+      expect(prompt).toContain("not a browser");
+    }
   });
 
   it("advertises only registered tools in the capability answer", () => {

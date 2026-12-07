@@ -26,6 +26,7 @@ import React, { useEffect, useMemo } from "react";
 import { Box, useStdout } from "ink";
 import { Welcome } from "./welcome.js";
 import { TranscriptArea, layoutTranscript, computeViewport, SCROLL_INDICATOR_ROWS, estimateExtraContentHeight } from "./transcript.js";
+import { clipTextToRows } from "../scroll-model.js";
 import { Composer } from "./composer.js";
 import { StatusBar } from "../status-bar.js";
 import { CONTENT_MEASURE } from "../chat-transcript.js";
@@ -321,6 +322,29 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     );
   }, [messages, layout, contentRows, anchor, extraHeight]);
 
+  // A single message taller than the region used to switch the shell to
+  // natural flow, which is a desktop-scrollback assumption: in the
+  // alternate screen it makes the frame taller than the terminal and the
+  // composer scrolls away (the phone "input vanished while streaming"
+  // report, and the same thing when the keyboard shrinks the viewport).
+  // Keep the frame ours: clip the oversized message to its newest rows and
+  // render the normal fixed-height region.
+  const rendered = useMemo(() => {
+    if (viewport.fits || !narrow) return { messages, viewport };
+    const slice = messages.slice(viewport.start, viewport.end);
+    if (slice.length === 0) return { messages, viewport };
+    const last = slice[slice.length - 1];
+    const clipped = {
+      ...last,
+      content: clipTextToRows(last.content, Math.max(1, contentRows - 2), contentWidth),
+    };
+    const next = [...slice.slice(0, -1), clipped];
+    return {
+      messages: next,
+      viewport: { ...viewport, start: 0, end: next.length },
+    };
+  }, [messages, viewport, contentRows, contentWidth, narrow]);
+
   // Page size for PgUp/PgDn = the number of messages the LIVE viewport
   // shows. Synced on every render.
   useEffect(() => {
@@ -369,7 +393,18 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
       {/* The swap-in-place region: Welcome until the first message, then transcript.
           When workstream is active, the dock + live activity feed take the
           primary slot; the fixed height follows whichever content is shown. */}
-      <Box flexDirection="column" height={(hasWorkstream ? workstreamContentRows <= contentRows : viewport.fits) ? contentRows : undefined}>
+      <Box
+        flexDirection="column"
+        height={
+          hasWorkstream
+            ? (workstreamContentRows <= contentRows ? contentRows : undefined)
+            // Desktop keeps its long-standing natural-flow fallback (terminal
+            // scrollback exists); a phone column has no scrollback, so the
+            // frame stays ours and the oversized message is tail-clipped.
+            : (narrow || viewport.fits ? contentRows : undefined)
+        }
+        overflowY={!hasWorkstream && narrow ? "hidden" : undefined}
+      >
         {hasWorkstream ? (
           <Box flexDirection="column">
             <WorkstreamDock
@@ -394,9 +429,9 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           </Box>
         ) : hasConversation ? (
           <TranscriptArea
-            messages={messages}
+            messages={rendered.messages}
             events={activityLog}
-            viewport={viewport}
+            viewport={rendered.viewport}
             contentWidth={contentWidth}
             mission={missionState}
             gitModified={gitModified}

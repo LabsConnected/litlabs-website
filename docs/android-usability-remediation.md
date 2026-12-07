@@ -4,10 +4,11 @@
 `~/bin/litt` with frozen source `~/litt-candidate-e9fcfee5`. It passed the
 automated 12/12 qualification and remains the known-good install.
 
-**Repair branch:** `agent/cli-android-usability-20261207`, created from
-`e9fcfee5` in an isolated worktree. Nothing here is merged, tagged, deployed,
-migrated or promoted. Candidate refs (`agent/cli-candidate-20261207`, tag
-`candidate-20261207`) and the stable install are unchanged.
+**Repair branch:** `agent/cli-android-usability-20261207` at `2adc4bcc`,
+created from `e9fcfee5` in an isolated worktree. Nothing here is merged,
+deployed, migrated or promoted. Candidate refs
+(`agent/cli-candidate-20261207`, tag `candidate-20261207`) and the stable
+install are unchanged.
 
 Automated qualification passed on that candidate, but using it on the phone
 found defects that no renderer assertion could see.
@@ -83,7 +84,18 @@ a property test over every height 8–80.
 - A resize event that repeats the current size no longer triggers a redraw
   (`use-terminal-size.ts`).
 
-### 3. Scroll position during streaming
+### 3. The composer while a long answer streams
+
+A single message taller than the content region used to switch the shell to
+"natural flow": the frame grew past the terminal, Ink scrolled it, and on a
+narrow terminal the composer left the screen (and there is no scrollback in
+the alternate screen to bring it back). On a narrow (phone) column the frame
+is now always owned by the shell: the oversized message is tail-clipped to
+the region — newest rows first, with an `… earlier text clipped …` marker —
+and the composer stays painted at the bottom. Desktop columns keep the
+long-standing natural-flow fallback because they have real scrollback.
+
+### 4. Scroll position during streaming
 
 Unchanged by intent: the transcript viewport is anchored when scrolled and
 only auto-returns to live when the anchor genuinely reaches the bottom. The
@@ -131,6 +143,10 @@ first).
 | Mobile paint cap 15 fps, desktop 30 | `android-usability.test.ts` | Proven (unit) |
 | Identity/honesty rules reach every prompt | CLI + agent-core tests | Proven (unit) |
 | Straightforward asks skip planning | `android-usability.test.ts` | Proven (unit) |
+| Composer stays painted while streaming at 40×24/14/12 and 32×10 | `composer-visibility.test.tsx` | Proven (renderer) |
+| Composer survives a mid-stream 40×24 → 40×12 resize | `composer-visibility.test.tsx` | Proven (renderer) |
+| Identity is identical in CHAT, CODE and the agent loop (full + compact) | `android-usability.test.ts` + agent-core | Proven (unit) |
+| Desktop enables 1000/1002/1006; mobile writes the disable set | `android-usability.test.ts` | Proven (unit) |
 | Keys reach the composer and a keyboard-sized resize is survived | qualifier group 13 (PTY) | Requires the device run |
 | **Soft keyboard reopens after dismissal** | qualifier group 14 (manual) | **Manual only** |
 | Long-press selection, paste, tap focus | qualifier group 14 (manual) | **Manual only** |
@@ -142,56 +158,92 @@ keyboard works".
 
 ---
 
-## Device qualification
+## Device qualification (14/14, zero FAIL, zero SKIP)
 
-Install the repaired build as a *separate* candidate (never replace
-`~/bin/litt`), then run the qualifier from the checkout:
+Install the repaired build as a **separate** candidate. This block never
+writes `~/bin/litt`, `$PREFIX/bin/litt-candidate` or
+`~/litt-candidate-e9fcfee5`.
 
 ```bash
-# 1. build in dependency order
-cd packages/litt-models   && pnpm build
-cd ../litt-agent-core     && pnpm build
-cd ../litt-cli            && pnpm build
+# ─────────────── one block, inside Termux ───────────────
+set -eu
 
-# 2. freeze this source next to the old candidate, not over it
-cp -a "$PWD" "$HOME/litt-usability-$(git rev-parse --short=8 HEAD)"
-ln -sf "$HOME/litt-usability-$(git rev-parse --short=8 HEAD)/packages/litt-cli/bin/litt.js" \
-       "$PREFIX/bin/litt-usability"
+SRC="$HOME/litt-cli-android-usability"   # separate candidate directory
+BIN="$PREFIX/bin/litt-usability"         # separate candidate launcher
 
-# 3. qualifier (candidate-only; falls back to litt-candidate or LITT_BIN)
+# 1. exact commit on the isolated branch
+if [ -d "$SRC/.git" ]; then
+  git -C "$SRC" fetch origin agent/cli-android-usability-20261207
+  git -C "$SRC" checkout 2adc4bcc
+else
+  git clone https://github.com/LabsConnected/litlabs-website.git "$SRC"
+  git -C "$SRC" checkout 2adc4bcc
+fi
+
+# 2. dependencies (once)
+cd "$SRC" && pnpm install --frozen-lockfile
+
+# 3. BUILD ORDER — models → agent-core → cli (never the reverse)
+(cd packages/litt-models     && npm run build)
+(cd packages/litt-agent-core && npm run build)
+(cd packages/litt-cli        && npm run build)
+
+# 4. candidate launcher (the built entry already has its node shebang)
+printf '#!%s\nexec node "%s/packages/litt-cli/dist/index.js" "$@"\n' \
+  "$PREFIX/bin/bash" "$SRC" > "$BIN"
+chmod +x "$BIN"
+
+# 5. provenance before qualification
+"$BIN" --version
+"$BIN" doctor --paths | grep -E 'Build SHA|Launcher state'
+```
+
+The `Build SHA` line must read `2adc4bcc … fresh`; the qualifier fails group 2
+otherwise.
+
+### Record the manual checklist (honestly, by hand)
+
+Run the candidate interactively first, then create the evidence file. Replace
+each `TODO` with `PASS` **only after you actually observed it**. `FAIL`,
+`TODO` or `SKIP` anywhere disqualifies the run — never pre-fill `PASS`.
+
+```bash
+cat > "$HOME/litt-android-manual-evidence.md" <<'EOF'
+Device: TODO (phone model, Android version, Termux version)
+Keyboard hide/show cycles: TODO   (dismiss + tap to reopen, at least 3 cycles)
+Focus after cancellation: TODO    (Esc mid-run, then type immediately)
+Focus after completed response: TODO
+Touch selection: TODO             (long-press selects, handles appear, copy works)
+Paste: TODO                       (multi-line paste lands in the draft, not N submits)
+Portrait: TODO                    (composer visible, transcript scrolls, no duplicate rows)
+Landscape: TODO
+EOF
+
+# open the file and replace TODO with PASS (or FAIL if it is broken), then:
+grep -vE ': TODO' "$HOME/litt-android-manual-evidence.md" || true
+```
+
+### Run the qualifier
+
+```bash
+cd "$SRC"
 LITT_BIN="$PREFIX/bin/litt-usability" \
 LITT_MANUAL_EVIDENCE="$HOME/litt-android-manual-evidence.md" \
   bash packages/litt-cli/scripts/termux-qualify.sh
 ```
 
-The run is QUALIFIED only at **14/14 groups, 0 FAIL, 0 SKIP**. Group 14 is a
-skip — and therefore not qualified — until the manual file exists.
+The final lines must read exactly:
 
-### Manual evidence template
-
-Record this by hand on the phone, then save it as
-`~/litt-android-manual-evidence.md`. The qualifier matches these exact lines.
-
-```markdown
-Device: <phone model>, Android <version>, Termux <version>
-
-## Keyboard cycles (dismiss with the Termux keyboard button, reopen by tapping)
-Keyboard hide/show cycles: PASS   (record how many cycles, e.g. "PASS (5 cycles)")
-
-## Focus after a turn
-Focus after cancellation: PASS    (Esc mid-run, then type immediately)
-Focus after completed response: PASS
-
-## Touch
-Touch selection: PASS             (long-press selects, handles appear, copy works)
-Paste: PASS                       (paste a multi-line block; it lands in the draft, not as N submits)
-
-## Orientation
-Portrait: PASS                    (composer visible, transcript scrolls, no duplicate rows)
-Landscape: PASS
+```
+groups:     14/14 passed, 0 not passed
+assertions: N passed, 0 failed, 0 skipped
+QUALIFIED on this device: 14/14 groups, 0 failed, 0 skipped.
 ```
 
-Any `FAIL`, `TODO` or `SKIP` line in that file disqualifies the run.
+Exit code is 0 only for that outcome. Group 14 is a SKIP (and the run is NOT
+QUALIFIED) when the manual file is missing, malformed, or contains any
+non-PASS entry. Group 13 only proves the input path and reflow in a PTY — it
+is never evidence of the Android keyboard UI.
 
 ---
 
