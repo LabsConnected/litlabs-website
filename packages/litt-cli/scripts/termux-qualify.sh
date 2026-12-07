@@ -29,14 +29,27 @@ fail() { log "FAIL  $*"; fail_count=$((fail_count + 1)); }
 skip() { log "SKIP  $*"; skip_count=$((skip_count + 1)); }
 hr() { log "----------------------------------------------------------------"; }
 
-if ! command -v litt >/dev/null 2>&1; then
-  log "FATAL litt is not on PATH. Nothing was changed. Install it, then re-run."
+# Which binary? Explicit LITT_BIN wins, then litt-candidate (the isolated
+# install this cycle creates), then the existing `litt`. The qualifier must
+# exercise the CANDIDATE, not accidentally re-test the stable executable.
+LITT_BIN="${LITT_BIN:-}"
+if [ -z "$LITT_BIN" ]; then
+  if command -v litt-candidate >/dev/null 2>&1; then
+    LITT_BIN="$(command -v litt-candidate)"
+  elif command -v litt >/dev/null 2>&1; then
+    LITT_BIN="$(command -v litt)"
+  fi
+fi
+if [ -z "$LITT_BIN" ] || [ ! -x "$LITT_BIN" ]; then
+  log "FATAL no runnable litt/litt-candidate found (LITT_BIN=${LITT_BIN:-unset}). Nothing was changed."
   exit 2
 fi
+# All `litt …` calls below resolve to the selected candidate binary.
+litt() { "$LITT_BIN" "$@"; }
 
-LITT_DIR="$(cd "$(dirname "$(command -v litt)")" 2>/dev/null && pwd || echo "")"
 log "=== LiTT Termux qualification — $(date -u +%FT%TZ) ==="
-log "litt: $(command -v litt)"
+log "binary under test: $LITT_BIN"
+log "litt --version: $(litt --version 2>&1 | head -1)"
 log "evidence: $EVIDENCE"
 hr
 
@@ -239,7 +252,7 @@ else
   # ─── 12. Cockpit rendering ──────────────────────────────────────
   log "CHECK 12 — cockpit rendering (40 columns, 6s)"
   if command -v script >/dev/null 2>&1; then
-    COCKPIT_OUT="$( (COLUMNS=40 LINES=24 timeout 6 script -q -c "litt" /dev/null 2>&1 || true) )"
+    COCKPIT_OUT="$( (COLUMNS=40 LINES=24 timeout 6 script -q -c "$LITT_BIN" /dev/null 2>&1 || true) )"
     printf '%s\n' "$COCKPIT_OUT" > "${EVIDENCE}.cockpit"
     if printf '%s\n' "$COCKPIT_OUT" | grep -q "Ask LiTT"; then
       pass "cockpit rendered its composer at 40 columns"

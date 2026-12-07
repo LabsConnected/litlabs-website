@@ -1318,6 +1318,34 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           lines.push(`✓ ${op.label}: appended ${op.content.length} bytes, ${after.length} total`);
           continue;
         }
+        if (op.kind === "file_rename_symbol") {
+          const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
+          if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
+          const current = typeof read.data.content === "string" ? read.data.content : "";
+          const escaped = op.from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const pattern = new RegExp(`\\b${escaped}\\b`, "g");
+          const occurrences = (current.match(pattern) ?? []).length;
+          if (occurrences === 0) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: symbol "${op.from}" not found — file left unchanged`);
+            continue;
+          }
+          const next = current.replace(pattern, op.to);
+          const write = await execOne("project.write_file", { path: op.path, content: next }, op.label);
+          if (!write.success) { allOk = false; lines.push(`✗ ${op.label}: ${write.message}`); continue; }
+          const verify = await execOne("project.read_file", { path: op.path }, `Verifying ${op.path}`);
+          const after = verify.success && typeof verify.data.content === "string" ? verify.data.content : null;
+          const oldLeft = after ? (after.match(pattern) ?? []).length : -1;
+          const newCount = after ? (after.match(new RegExp(`\\b${op.to.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g")) ?? []).length : 0;
+          const preservedLines = after !== null && after.split("\n").length === current.split("\n").length;
+          if (oldLeft !== 0 || newCount < occurrences || !preservedLines) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: verification failed (old refs left: ${oldLeft}, new refs: ${newCount}, expected ≥${occurrences})`);
+            continue;
+          }
+          lines.push(`✓ ${op.label}: ${occurrences} reference${occurrences === 1 ? "" : "s"} updated`);
+          continue;
+        }
         if (op.kind === "file_insert") {
           const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
           if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }

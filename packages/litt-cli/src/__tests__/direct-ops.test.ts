@@ -211,3 +211,27 @@ describe("pronoun follow-ups", () => {
     expect(planDirectOps("create sum.py that prints exactly: 2 + 3, then run it")).toBeNull();
   });
 });
+
+describe("deterministic symbol rename", () => {
+  it("plans 'rename greet to sayHello in app.js and update its call'", () => {
+    expect(planDirectOps("rename greet to sayHello in app.js and update its call")?.[0]).toMatchObject({
+      kind: "file_rename_symbol",
+      path: "app.js",
+      from: "greet",
+      to: "sayHello",
+    });
+  });
+
+  it("accepts the 'rename the function X to Y in file Z' form", () => {
+    expect(planDirectOps("rename the function greet to sayHello in src/app.ts")?.[0]).toMatchObject({
+      kind: "file_rename_symbol",
+      from: "greet",
+      to: "sayHello",
+      path: "src/app.ts",
+    });
+  });
+
+  it("does not treat a plain question about renaming as an edit", () => {
+    expect(planDirectOps("how do I rename a function")).toBeNull();
+  });
+});

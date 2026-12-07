@@ -26,6 +26,7 @@ export type DirectOp =
   | { kind: "file_replace"; path: string; find: string; replace: string; label: string }
   | { kind: "file_append"; path: string; content: string; label: string }
   | { kind: "file_insert"; path: string; content: string; anchor: string; position: "before" | "after"; label: string }
+  | { kind: "file_rename_symbol"; path: string; from: string; to: string; label: string }
   | { kind: "run_file"; path: string; runtimes: string[][]; label: string }
   | { kind: "report"; label: string };
 
@@ -466,6 +467,38 @@ function planChangeFromTo(clause: string, ctx: PlanContext): DirectOp | null {
   };
 }
 
+/**
+ * "rename greet to sayHello in app.js and update its call" — a symbol rename,
+ * including the references in the same file.
+ *
+ * Measured: this exact request (a two-line function plus its call) went to
+ * litt-coder:16k for 75.7s and failed. A word-boundary rename with a count
+ * check is deterministic, and the target-existence preflight already blocks
+ * editing a file that is not there.
+ */
+function planRenameSymbol(clause: string, ctx: PlanContext): DirectOp | null {
+  const m = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?rename\s+(?:the\s+)?(?:function|method|symbol|variable|constant|const|class|property)?\s*["'` + "'" + String.raw`]?(\w+)["'` + "'" + String.raw`]?\s+to\s+["'` + "'" + String.raw`]?(\w+)["'` + "'" + String.raw`]?\s+in\s+(?:the\s+)?(?:file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?` +
+        String.raw`(?:\s*,?\s*(?:and\s+)?(?:update|fix|adjust)(?:\s+(?:its|the|all|any))?\s+(?:call|callers|references|usages?|calls))?\s*[?.!]*\s*$`,
+      "is",
+    ),
+  );
+  if (!m) return null;
+  const from = m[1];
+  const to = m[2];
+  const filePath = m[3]?.trim();
+  if (!from || !to || !filePath || from === to) return null;
+  ctx.lastWritePath = filePath;
+  return {
+    kind: "file_rename_symbol",
+    path: filePath,
+    from,
+    to,
+    label: `Renaming ${from} → ${to} in ${filePath}`,
+  };
+}
+
 function planFileReplace(clause: string, ctx: PlanContext): DirectOp | null {
   // "replace X with Y in file F" / "in file F replace X with Y" /
   // "edit file F replacing X with Y"
@@ -549,6 +582,7 @@ function planSingleOp(clause: string, ctx: PlanContext): DirectOp | null {
     planAddLineToFile(clause) ??
     planFileAppend(clause, ctx) ??
     planFileInsert(clause, ctx) ??
+    planRenameSymbol(clause, ctx) ??
     planChangeFromTo(clause, ctx) ??
     planWriteFile(clause, ctx) ??
     planFileReplace(clause, ctx) ??

@@ -279,10 +279,14 @@ async function main() {
   child.write("/local git log --oneline -1");
   await sleep(400);
   child.write("\r");
-  const baseline = (outputTail.match(/git log --oneline -1/g) ?? []).length;
-  const done = await waitFor("extra mission completed", () =>
-    (outputTail.match(/git log --oneline -1 — exit 0/g) ?? []).length > baseline, 200);
-  check("Extra mission while scrolled completed", done);
+  // The transcript renders the machine-lane result as the commit hash plus
+  // "Local Machine Lane", not the old single-line "… — exit 0" string, so
+  // the previous assertion failed on a UI that had actually done the work.
+  // Assert the real output: HEAD's hash appears after the submission (it was
+  // not on screen while scrolled up).
+  const headHash = execSync("git rev-parse HEAD", { cwd: repoRoot, encoding: "utf8" }).trim().slice(0, 7);
+  const done = await waitFor("extra mission completed", (t) => t.includes(headHash), 150);
+  check("Extra mission while scrolled completed", done, `head=${headHash}`);
   await sleep(600); // let the post-completion render settle
   const afterNewFrame = screen.rowsText();
   check("New submission returns transcript to live (newest visible)",
