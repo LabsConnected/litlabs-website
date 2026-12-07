@@ -15,6 +15,8 @@
 #
 # Requires CLOUDFLARE_API_TOKEN with EDIT (not Read) on: Zone:DNS,
 # Access: Apps and Policies, Access: Service Tokens (Zero Trust Free plan).
+# CLOUDFLARE_ACCOUNT_ID is forwarded explicitly: -AccountId, then the
+# environment, then the account id recorded in provision-state.json.
 # Tunnel creation uses the existing cloudflared cert.pem.
 
 [CmdletBinding()]
@@ -28,14 +30,28 @@ param(
   [string]$Aud,
   [string]$Hostname = "brain.litlabs.net",
   [string]$RepoRoot = "C:\LiTT\Canonical-2026",
-  [string]$BridgeHome = "C:\ProgramData\LiTT\brain-bridge"
+  [string]$BridgeHome = "C:\ProgramData\LiTT\brain-bridge",
+  [string]$AccountId = $env:CLOUDFLARE_ACCOUNT_ID
 )
 
 $ErrorActionPreference = "Stop"
 $env:BRAIN_BRIDGE_HOME = $BridgeHome
-$doctor = Join-Path $RepoRoot "tools\brain-bridge\doctor.mjs"
-$provision = Join-Path $RepoRoot "tools\brain-bridge\cloudflare\provision.mjs"
-$install = Join-Path $RepoRoot "tools\brain-bridge\install-brain-bridge.ps1"
+$doctor = Join-Path $RepoRoot "tools/brain-bridge/doctor.mjs"
+$provision = Join-Path $RepoRoot "tools/brain-bridge/cloudflare/provision.mjs"
+$install = Join-Path $RepoRoot "tools/brain-bridge/install-brain-bridge.ps1"
+
+# Forward the account id explicitly. Without it the provisioner falls back to
+# "first account the token can see", which is ambiguous and may address the
+# wrong account. Prefer -AccountId, then the environment, then resume state.
+if (-not $AccountId) {
+  $stateFile = Join-Path $BridgeHome "provision-state.json"
+  if (Test-Path $stateFile) {
+    try { $AccountId = (Get-Content $stateFile -Raw | ConvertFrom-Json).accountId } catch { $AccountId = $null }
+  }
+}
+if ($AccountId) { $env:CLOUDFLARE_ACCOUNT_ID = $AccountId }
+$accountArgs = @()
+if ($AccountId) { $accountArgs = @("--account", $AccountId) }
 
 if ($Rollback) {
   & node $doctor --rollback --yes
@@ -51,13 +67,13 @@ if ($preflight -eq 1) {
 
 Write-Host "`n=== 2/5 Cloudflare diagnostics ===" -ForegroundColor Cyan
 if ($Diagnose) {
-  & node $provision --diagnose --hostname $Hostname
+  & node $provision --diagnose --hostname $Hostname @accountArgs
   exit $LASTEXITCODE
 }
 
 Write-Host "`n=== 3/5 Cloudflare plan ===" -ForegroundColor Cyan
 if (-not $Apply) {
-  & node $provision --hostname $Hostname
+  & node $provision --hostname $Hostname @accountArgs
   Write-Host "`nDry run only. Re-run with -Apply -AcceptFreeTier to provision." -ForegroundColor Yellow
   exit 0
 }
@@ -65,7 +81,7 @@ if (-not $Apply) {
 if (-not $AcceptFreeTier) {
   throw "-Apply requires -AcceptFreeTier (Zero Trust Free plan, no paid add-on)."
 }
-& node $provision --apply --accept-free-tier --hostname $Hostname
+& node $provision --apply --accept-free-tier --hostname $Hostname @accountArgs
 $provisionExit = $LASTEXITCODE
 if ($provisionExit -eq 2) {
   Write-Host "`nProvisioning is blocked on Cloudflare permissions (see the exact permission + error code above)." -ForegroundColor Yellow

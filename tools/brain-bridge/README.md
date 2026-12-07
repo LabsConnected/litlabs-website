@@ -135,8 +135,13 @@ node tools/brain-bridge/cloudflare/provision.mjs --rollback      # dry run
 node tools/brain-bridge/cloudflare/provision.mjs --rollback --yes
 ```
 
-`--apply` probes write permission with an empty body (Cloudflare authorizes before validating the
-body), so a missing grant stops the run with `0` writes. It persists non-secret resume state in
+`--apply` probes write permission with an empty body only on endpoints that validate the body
+before creating anything (`dns_records`, `access/apps`), so a missing grant stops the run with `0`
+writes. `POST /access/service_tokens` is **never** probed: an empty body is a valid create (Cloudflare
+answers 201 and mints a permanent credential), so that grant is proven by the single idempotent
+`n8n-brain-bridge` create during apply, which is ordered before DNS and before connector activation.
+`setup.ps1` forwards `CLOUDFLARE_ACCOUNT_ID` (`-AccountId`, then the environment, then the account id
+recorded in `provision-state.json`) so provisioning cannot fall back to an ambiguous account. It persists non-secret resume state in
 `provision-state.json`, verifies the local proxy rejects an unauthenticated request (`401`), and
 verifies the public edge only once active (`401/403/302`, never `200`). `--rollback` removes only
 objects this tool created: it never deletes `litlabs-tunnel`, unrelated DNS records, other apps

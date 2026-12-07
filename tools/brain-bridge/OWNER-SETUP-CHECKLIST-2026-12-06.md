@@ -29,10 +29,19 @@ Cloudflare dashboard → My Profile → API Tokens → Edit the token used by th
 | Account | Access: Service Tokens | **Edit** |
 | Account (optional) | Access: Organizations, Identity Providers, and Groups | Read |
 
-The token currently has Access **Read** (GET works) but not **Edit**: app and service-token POSTs
-return `403`, code `1010`. DNS returns `403`, code `10000`. That is why the previous apply created
-the tunnel but could not create Access or DNS. `Cloudflare Tunnel:Edit` is **not** required — the
-tunnel is created by the authenticated `cloudflared` CLI.
+Round 2 (2026-12-07) live checks on the token already in this machine's User environment
+(identifier prefix `5f88fb42`, value never printed): Access apps write `403/1010` and DNS
+read/write `403/10000` are **still denied**, while Access service-token create succeeded once at
+`2026-12-07T01:05:33Z` (HTTP 201). If the dashboard shows the grants as saved, confirm you edited
+*this* token and that its value is the one in `CLOUDFLARE_API_TOKEN`; an edited copy of the token is
+a different credential. `Cloudflare Tunnel:Edit` is **not** required — the tunnel is created by the
+authenticated `cloudflared` CLI.
+
+Never POST an empty body to `/access/service_tokens` to test permission: Cloudflare treats it as a
+valid create and returns 201 with a real credential. The provisioner no longer probes that endpoint
+and the diagnostic now reports it as `unverified`, proven by the idempotent create during apply.
+`setup.ps1` also forwards the account id (`-AccountId`, environment, or resume state) so a
+multi-account token cannot silently address the wrong account.
 
 If `1010` persists after granting Access **Edit** (Cloudflare has an open report of this opaque
 failure), create the Access app + service-token-only policy and the `n8n-brain-bridge` token in the

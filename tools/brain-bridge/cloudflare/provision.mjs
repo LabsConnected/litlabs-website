@@ -30,6 +30,27 @@ const API_BASE = "https://api.cloudflare.com/client/v4";
 const TASK_HOME = process.env.BRAIN_BRIDGE_HOME || "C:\\ProgramData\\LiTT\\brain-bridge";
 const SERVICE_TOKEN_NAME = "n8n-brain-bridge";
 
+/**
+ * Endpoints where an empty-body POST is rejected during validation, before
+ * anything is created, so a probe can only prove authorization.
+ *
+ * `POST /accounts/{id}/access/service_tokens` is deliberately absent: an empty
+ * body is a *valid* create (Cloudflare answers 201 and mints a permanent
+ * service token). Probing that endpoint is a credential-creating operation, not
+ * a permission check. That capability is proven instead by the single
+ * idempotent create the provisioner performs during apply, which runs before
+ * any DNS write.
+ */
+const PROBE_SAFE_PATHS = [
+  /^\/zones\/[^/]+\/dns_records$/,
+  /^\/accounts\/[^/]+\/access\/apps$/,
+];
+
+export function isProbeSafe(path) {
+  const value = String(path).split("?")[0];
+  return PROBE_SAFE_PATHS.some((pattern) => pattern.test(value));
+}
+
 export const APP_NAME = "LiTT Brain Bridge";
 export const DNS_COMMENT = "LiTT Brain Bridge (loopback proxy origin)";
 export const STATE_FILE = "provision-state.json";
@@ -65,12 +86,25 @@ export function createApi(token, fetchImpl = globalThis.fetch) {
     delete: (path) => call("DELETE", path),
     verifyToken: () => call("GET", "/user/tokens/verify"),
     /**
-     * Non-mutating write-permission probe: POST an empty body to a collection
-     * endpoint. Cloudflare validates authorization before the body, so a 400
-     * means the token may write and a 401/403 means it may not. An empty body
-     * cannot create a DNS record, Access app or service token.
+     * Write-permission probe for endpoints that validate the body before
+     * creating anything. POSTing an empty body yields 400 (authorized) or
+     * 401/403 (denied) and cannot persist an object.
+     *
+     * Any other endpoint is refused locally without a network call: a probe
+     * must never be able to mint a credential as a side effect.
      */
-    probeWrite: (path) => call("POST", path, {}),
+    probeWrite: (path) => {
+      if (!isProbeSafe(path)) {
+        return Promise.resolve({
+          ok: false,
+          status: 0,
+          result: null,
+          errors: [{ code: null, message: "write probe refused: endpoint can create a persistent credential" }],
+          refused: true,
+        });
+      }
+      return call("POST", path, {});
+    },
   };
 }
 
@@ -148,6 +182,14 @@ export function describeFailure(prefix, result) {
 export function classifyWriteProbe(result) {
   if (!result) return { status: "unknown", detail: "no probe result", code: null };
   const code = sanitizeErrors(result.errors)[0]?.code ?? null;
+  if (result.refused) {
+    return {
+      status: "unverified",
+      httpStatus: null,
+      detail: "not probed: a probe here would create a persistent credential; the idempotent create verifies it during apply",
+      code,
+    };
+  }
   if (result.ok) {
     // Should be impossible with an empty body; surface it rather than assume.
     return { status: "unknown", httpStatus: result.status, detail: `probe unexpectedly succeeded (HTTP ${result.status})`, code };
@@ -244,14 +286,24 @@ async function probePermissions({ api, zoneId, accountId, hostname, probeWrites 
   permissions.accessApps = { read: appsRead.ok, status: appsRead.status, errors: sanitizeErrors(appsRead.errors) };
 
   const tokensRead = await api.get(`/accounts/${accountId}/access/service_tokens`);
-  permissions.accessTokens = { read: tokensRead.ok, status: tokensRead.status, errors: sanitizeErrors(tokensRead.errors) };
+  const tokenInventory = Array.isArray(tokensRead.result) ? tokensRead.result : null;
+  permissions.accessTokens = {
+    read: tokensRead.ok,
+    status: tokensRead.status,
+    errors: sanitizeErrors(tokensRead.errors),
+    inventory: tokenInventory ? tokenInventory.length : null,
+    // Never probed with a POST: an empty body creates a real service token.
+    // The capability is proven by the idempotent create in the apply path,
+    // which is ordered before DNS and before connector activation.
+    write: {
+      status: "unverified",
+      detail: "not probed (a probe would create a persistent service token); proven by the idempotent create during apply, before DNS",
+    },
+  };
 
   if (probeWrites && typeof api.probeWrite === "function") {
     permissions.dns.write = classifyWriteProbe(await api.probeWrite(`/zones/${zoneId}/dns_records`));
     permissions.accessApps.write = classifyWriteProbe(await api.probeWrite(`/accounts/${accountId}/access/apps`));
-    permissions.accessTokens.write = classifyWriteProbe(
-      await api.probeWrite(`/accounts/${accountId}/access/service_tokens`),
-    );
   }
   return permissions;
 }
@@ -259,6 +311,10 @@ async function probePermissions({ api, zoneId, accountId, hostname, probeWrites 
 function permissionVerdict(permission) {
   if (!permission) return "unknown";
   if (permission.write?.status === "denied") return "blocked";
+  if (permission.write?.status === "unverified") {
+    if (permission.read) return "unverified";
+    return [401, 403].includes(permission.status) ? "blocked" : "error";
+  }
   if (permission.write?.status === "granted") return "pass";
   if (permission.read) return "pass";
   if ([401, 403].includes(permission.status)) return "blocked";
@@ -271,6 +327,7 @@ function permissionDetail(permission) {
   if (permission.read) parts.push("read allowed");
   else parts.push(`read denied (HTTP ${permission.status || 0}${permission.errors?.[0]?.code ? `, code ${permission.errors[0].code}` : ""})`);
   if (permission.write) parts.push(permission.write.detail);
+  if (typeof permission.inventory === "number") parts.push(`${permission.inventory} existing token(s) on the account`);
   return parts.join("; ");
 }
 

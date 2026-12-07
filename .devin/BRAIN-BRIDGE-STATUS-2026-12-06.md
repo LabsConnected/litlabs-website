@@ -1,4 +1,4 @@
-# LiTT Brain Bridge — Status and Evidence (2026-12-06, reconciled after owner setup)
+# LiTT Brain Bridge — Status and Evidence (2026-12-06, updated 2026-12-07 after the second qualification attempt)
 
 Directive: complete the Railway n8n ↔ local Ollama connection, zero cost, no public Ollama
 exposure, no disruption of the qualified installation.
@@ -6,6 +6,78 @@ exposure, no disruption of the qualified installation.
 **Overall status: PARTIAL — one object provisioned (the dedicated tunnel); the public route is
 deliberately inactive.** The bridge is implemented and tested, the `litt-brain` tunnel exists and
 is reused, but Access creation and DNS are blocked by token grants. Nothing is operational.
+
+Round 2 (2026-12-07T01:1xZ) is recorded below. The owner reported that all three permission
+checks passed; live probes from this host using the same token (fingerprint of the shell value
+matches the persisted User environment variable) still show `Zone:DNS:Edit` and
+`Access: Apps and Policies:Edit` as **denied**. No DNS, Access application, service token, task or
+connector was created. The bridge remains implemented/tested/provisioned, **not operational**, and
+no Railway-originated inference was possible.
+
+## Round 2 — 2026-12-07 operational qualification attempt (live)
+
+### Diagnostic 201 root cause and fix
+
+| Finding | Evidence |
+|---|---|
+| `permission_access_tokens` returned HTTP **201** because an empty-body `POST /accounts/{id}/access/service_tokens` is a **valid create** on Cloudflare, not a validation failure. The old probe therefore minted a credential instead of checking permission. | Account audit log: `access_created_service_token` at `2026-12-07T01:05:33Z` (actor `dyingbreed243@gmail.com`). |
+| No stray credential is present to revoke. | `GET /accounts/{id}/access/service_tokens?per_page=100` → HTTP 200, `result: []`, checked twice; Access apps → 0; no `access_deleted_service_token` event follows the 01:05:33 create. The provisioner now reports `0 existing token(s)` every run. Nothing was guess-deleted. |
+| Probes can no longer create credentials. | `probeWrite` allowlists only `/zones/{id}/dns_records` and `/accounts/{id}/access/apps`; any other path is refused locally **before** a network call and classified `unverified`. Tests: `isProbeSafe`, zero-fetch refusal, and a diagnosis test that throws if a service-token POST is attempted. |
+| The token capability is proven at the right moment. | The single idempotent `n8n-brain-bridge` create inside apply runs **before** DNS and before connector activation; a failure there blocks DNS (`accessStatus: blocked`). |
+
+### Live permission and gate results (this host, this token)
+
+| Operation | HTTP | Code | Verdict |
+|---|---|---|---|
+| `GET /accounts/{id}/access/apps` | 200 | — | read allowed, 0 apps |
+| `POST /accounts/{id}/access/apps` (empty body) | 403 | `1010` | **denied** |
+| `GET /accounts/{id}/access/service_tokens` | 200 | — | read allowed, 0 tokens |
+| `POST /accounts/{id}/access/service_tokens` | — | — | **no longer probed** (`unverified`, verified-at-create) |
+| `GET /zones/{id}/dns_records` | 403 | `10000` | **denied** |
+| `POST /zones/{id}/dns_records` (empty body) | 403 | `10000` | **denied** |
+| `GET /accounts/{id}/access/organizations` | 403 | `10000` | optional, never gates writes |
+
+`--apply --accept-free-tier` at `2026-12-07T01:11:08Z`: tunnel reused, ingress already current,
+`write_gate: blocked (missing 2 required permissions)`, **0 Cloudflare writes**, exit 2, resume state
+rewritten with `accessTokens.write: unverified`. `--diagnose` at `01:10:51Z`: same two denials,
+token step `unverified`, 0 artifacts.
+
+Token identity (identifier only, never the secret): `5f88fb429e8409214a44ef7a1ab4f8ce`.
+This is the token in the persisted User environment variable and the one those probes used. If the
+owner granted Edit to a different token, that other value must be placed in `CLOUDFLARE_API_TOKEN`
+for this machine.
+
+### Local security verification (completed)
+
+| Check | Result |
+|---|---|
+| Bridge suite | **122/122 pass** (`node --test tools/brain-bridge/test/*.test.mjs`) |
+| Live proof | **18/18 pass**, including missing/invalid shared secret → 401, missing/forged/expired assertion → 401, replay → 401, real `litt-builder:8k` chat + generate, 403/404/413/409/429/504 policies, streaming, serialized concurrency, cancellation recovery |
+| Local proxy unauthenticated rejection | **PASS in live proof** (real proxy on 127.0.0.1:11435 returns 401 without credentials) |
+| Public edge | `https://brain.litlabs.net/api/tags` → **000** (hostname inactive; must never be 200) |
+| Android transport path | Tailnet `http://100.107.123.73:11434/api/tags` → **200**; all six expected models present; Ollama pid **7240** unchanged |
+| Existing LiTT installations | `litlabs-tunnel` **4 connectors**, cloudflared service **Running**, Ollama binding unchanged (localhost + Tailscale only) |
+| Workflow 09 preparation | `ci/validate-workflows.mjs` → **PASS**, `09-brain-connection-proof.json` parses, graph-consistent, `active: false` |
+
+### Still not run (external blockers, not development work)
+
+| Item | Blocker |
+|---|---|
+| Access app + service-token-only policy | `Access: Apps and Policies:Edit` denied (`403/1010`) |
+| Proxied CNAME | `Zone:DNS:Edit` denied (`403/10000`) |
+| Connector activation | Intentionally not started; Access/DNS do not exist |
+| Workflow 09 import | No n8n API URL/key or Railway credentials on this host; n8n is private (editor only via `railway run`) |
+| Railway-originated inference / execution ID | Requires the two items above |
+
+### Rollback readiness (verified now)
+
+Objects that exist and would be removed by rollback: the `litt-brain` tunnel only
+(`f7485a46-…`, 0 connectors) plus local files under `C:\ProgramData\LiTT\brain-bridge`
+(`cloudflared/config.yml`, `cloudflared/tunnel.token`, `provision-state.json`).
+Objects that do **not** exist: DNS record, Access application, service token, scheduled task.
+`setup.ps1 -Rollback` and `provision.mjs --rollback --yes` were not run (the tunnel is being reused
+as instructed); both remain available and never touch `litlabs-tunnel`, its service, other DNS
+records, other Access apps or other tokens.
 
 ## Status vocabulary (used literally)
 
@@ -25,13 +97,13 @@ is reused, but Access creation and DNS are blocked by token grants. Nothing is o
 | Tunnel token | `C:\ProgramData\LiTT\brain-bridge\cloudflared\tunnel.token` (value never printed) |
 | Local ingress | repaired to the real credentials file; origin `127.0.0.1:11435`; connector **not started** |
 | DNS `brain.litlabs.net` | **absent** — DNS read/write denied |
-| Access app `LiTT Brain Bridge` | **absent** — app write denied |
-| Access service token `n8n-brain-bridge` | **absent** — token write denied |
+| Access app `LiTT Brain Bridge` | **absent** — app write denied (`403/1010`, re-confirmed 2026-12-07T01:11Z) |
+| Access service token `n8n-brain-bridge` | **absent** — account lists **0** tokens; the old probe's create is no longer performed or probed |
 | Scheduled task `LiTT Brain Bridge` | **not installed** (intentional: Access AUD does not exist) |
 | `litlabs-tunnel` + cloudflared service | **untouched and running** (shared ingress preserved) |
 | Ollama | untouched: pid 7240, localhost + Tailscale only, 6 models |
 
-## Captured Cloudflare failures (sanitized, no credentials)
+## Captured Cloudflare failures (snapshot 2026-12-07T00:4xZ; the Round 2 table above supersedes the service-token row)
 
 The token can read Access objects but cannot write any of the three required resources. The
 failure is a **permission grant**, not a malformed request (the same `1010` appears for a
@@ -67,7 +139,7 @@ Required token grants: **Edit** (not Read) on `Zone:DNS`, `Access: Apps and Poli
 
 ## Test evidence (this round)
 
-- Bridge: `node --test tools/brain-bridge/test/*.test.mjs` → **120/120 pass**.
+- Bridge: `node --test tools/brain-bridge/test/*.test.mjs` → **122/122 pass** (round 2; was 120).
 - Live: `node tools/brain-bridge/test/live-proof.mjs` → **18/18 pass**.
 - App: `vitest run` (runtime context, capability, grounding) → **53/53 pass**.
 - `pnpm exec tsc --noEmit` → **exit 0**.
@@ -101,6 +173,8 @@ Required token grants: **Edit** (not Read) on `Zone:DNS`, `Access: Apps and Poli
 | Per-object rollback | PASS (only owned objects; shared tunnel/DNS untouched) |
 | Tunnel reuse after partial provisioning | PASS (live + unit) |
 | Permission gate before writes | PASS (live: 0 writes) |
+| Diagnostic cannot create a credential | PASS (probe allowlist refuses before any network call; live: 0 tokens, `unverified`) |
+| Account id forwarded (no ambiguous account) | PASS (`-AccountId`/env/state → `--account`; parse-checked) |
 | PC restart recovery | PREPARED (startup task, restart-on-failure, single instance) |
 | Android CLI regression | **NOT RUN** |
 | Railway/n8n acceptance | **NOT RUN** |

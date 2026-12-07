@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   classifyWriteProbe,
+  createApi,
   describeFailure,
+  isProbeSafe,
   runProvision,
   sanitizeErrors,
   verifyAccessConfig,
@@ -135,6 +137,55 @@ test("write probe distinguishes validation from denial", () => {
   assert.equal(classifyWriteProbe(fail(400, 9003, "Invalid")).status, "granted");
   assert.equal(classifyWriteProbe(fail(403, 1010, "undefined")).status, "denied");
   assert.equal(classifyWriteProbe(fail(0, null, "offline")).status, "unknown");
+});
+
+test("a probe can never create a persistent service token", async () => {
+  // Cloudflare answers 201 to an empty-body POST on this endpoint and mints a
+  // real credential, so it must never be probed.
+  assert.equal(isProbeSafe("/accounts/acc-1/access/service_tokens"), false);
+  assert.equal(isProbeSafe("/accounts/acc-1/access/apps"), true);
+  assert.equal(isProbeSafe("/zones/zone-1/dns_records"), true);
+
+  const refused = classifyWriteProbe({
+    ok: false,
+    status: 0,
+    result: null,
+    errors: [{ code: null, message: "write probe refused" }],
+    refused: true,
+  });
+  assert.equal(refused.status, "unverified");
+
+  const calls = [];
+  const api = createApi("test-token", async (url, init) => {
+    calls.push(`${init.method} ${url}`);
+    return { ok: true, status: 200, json: async () => ({ success: true, result: [] }) };
+  });
+  const result = await api.probeWrite("/accounts/acc-1/access/service_tokens");
+  assert.equal(result.refused, true);
+  assert.equal(calls.length, 0, `probe made a network call: ${calls.join(", ")}`);
+});
+
+test("diagnosis reports the token capability as unverified without creating one", async () => {
+  const api = backend();
+  api.calls = [];
+  api.probeWrite = async (path) => {
+    if (path.includes("/service_tokens")) throw new Error("probe must not touch service tokens");
+    return fail(400, 9003, "Invalid");
+  };
+  const cli = cliFor([{ id: "f7485a46", name: "litt-brain", connections: [] }]);
+  const home = mkdtempSync(join(tmpdir(), "brain-bridge-diagnose-"));
+  const result = await runProvision({
+    config: configFor(home, { apply: false, diagnose: true }),
+    api,
+    cli,
+    log: () => {},
+  });
+
+  assert.equal(result.status, "diagnosed");
+  const tokenStep = result.steps.find((step) => step.step === "permission_access_tokens");
+  assert.equal(tokenStep.status, "unverified");
+  assert.match(tokenStep.detail, /persistent service token/);
+  assert.equal(api.calls.some((call) => call.method === "POST" && call.path.includes("service_tokens")), false);
 });
 
 test("a missing permission blocks before any write is attempted", async () => {
