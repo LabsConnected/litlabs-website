@@ -1316,8 +1316,13 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   let reservationId: string | null = null;
   let actionRun: ActionRun | null = null;
   let actionContext: ActionExecutionContext | null = null;
-  const finishAgentBilling = async (billingResult: Parameters<typeof settleRun>[1]): Promise<void> => {
-    if (!agentRunId) return;
+  // FR-079: finishAgentBilling returns the CONFIRMED settled charge so the
+  // run-completion payload can show the customer what the run actually cost.
+  // Null when there is no billing run or the settlement is unconfirmed — an
+  // unconfirmed figure is never displayed. Display only: the settlement
+  // itself is FR-071's machinery and is not altered here.
+  const finishAgentBilling = async (billingResult: Parameters<typeof settleRun>[1]): Promise<number | null> => {
+    if (!agentRunId) return null;
     try {
       const outcome = await settleRun(agentRunId, billingResult, reservedCredits, reservationId);
       if (!outcome.ok) {
@@ -1325,12 +1330,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           billingRunId: agentRunId,
           billingStatus: outcome.billingStatus,
         });
+        return null;
       }
+      return typeof outcome.creditsCharged === "number" ? outcome.creditsCharged : null;
     } catch (error) {
       studioLog("message:billing_settle_exception", {
         billingRunId: agentRunId,
         errorClass: error instanceof Error ? error.name : "unknown",
       });
+      return null;
     }
   };
   if (clerkId) {
@@ -2174,13 +2182,17 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             status: finalMessageStatus,
           });
         }
+        // FR-079: the confirmed settled charge for this run, carried into
+        // the done payload's execution evidence below (null = no confirmed
+        // figure, so the completion surface shows no cost line at all).
+        let settledCreditsCharged: number | null = null;
         if (agentRunId) {
           // ACC-01 F6: the settle amount never depended on the agent kind —
           // the old `runtimeAgent ? … : 0` forced every built-in run to
           // settle at 0 even when a reservation existed. Estimate from the
           // same prompt/response sizes the reserve used.
           const actualCredits = estimateCredits(Math.ceil(finalPrompt.length / 4), Math.ceil(assistantText.length / 4), 1, 1);
-          await finishAgentBilling({
+          settledCreditsCharged = await finishAgentBilling({
             inputTokens: Math.ceil(finalPrompt.length / 4),
             outputTokens: Math.ceil(assistantText.length / 4),
             actualCredits,
@@ -2263,6 +2275,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                 // the loop recorded it (contributors / modelFailed /
                 // failedHonestly) and only the status used to survive.
                 failureReason,
+                // FR-079: the run's ACTUAL settled charge rides the
+                // evidence so the closing summary can show what the run
+                // cost. Only a terminal settle is attached — an
+                // awaiting_approval pause has not settled the run's final
+                // cost (the resume settles its own segment separately),
+                // and an unconfirmed settlement attaches nothing.
+                ...(settledCreditsCharged !== null && finalMessageStatus !== "awaiting_approval"
+                  ? { billing: { creditsCharged: settledCreditsCharged } }
+                  : {}),
               },
             } : {}),
           },
@@ -2601,11 +2622,14 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           } else {
             await updateMessageStatus(assistantMessage.id, userId, v1MessageStatus, v1FinalContent);
           }
+          // FR-079: confirmed settled charge, carried into this path's
+          // done payload below (null = no confirmed figure to show).
+          let v1SettledCreditsCharged: number | null = null;
           if (agentRunId) {
             // ACC-01 F6: see the V2 settle site — built-in runs settle a
             // real estimated amount, not a forced 0.
             const actualCredits = estimateCredits(Math.ceil(finalPrompt.length / 4), Math.ceil(assistantText.length / 4), 1, 1);
-            await finishAgentBilling({
+            v1SettledCreditsCharged = await finishAgentBilling({
               inputTokens: Math.ceil(finalPrompt.length / 4),
               outputTokens: Math.ceil(assistantText.length / 4),
               actualCredits,
@@ -2731,6 +2755,12 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
                     mutating: false,
                   })),
                   deployment: null,
+                  // FR-079: the turn's ACTUAL settled charge, when the
+                  // settlement confirmed one — same display contract as
+                  // the V2 path above.
+                  ...(v1SettledCreditsCharged !== null
+                    ? { billing: { creditsCharged: v1SettledCreditsCharged } }
+                    : {}),
                 },
               },
               revision: newRevision,

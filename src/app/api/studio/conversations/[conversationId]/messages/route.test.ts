@@ -439,6 +439,129 @@ describe("POST /api/studio/conversations/[conversationId]/messages — SSE strea
     expect(getActiveExecution("conv-123")).toBeNull();
   });
 
+  it("carries the ACTUAL settled charge in the done payload's execution evidence (FR-079)", async () => {
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+    vi.mocked(settleRun).mockResolvedValue({
+      ok: true,
+      billingStatus: "confirmed",
+      runId: "billing-run-1",
+      reservationId: "res-1",
+      creditsCharged: 7,
+      creditsRefunded: 3,
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: true,
+      status: "preview_ready",
+      previewUrl: "https://preview.example.com",
+      productionUrl: null,
+      finalText: "I built your landing page and started a preview.",
+      agentLoopResult: {
+        stepsUsed: 1,
+        toolCalls: [
+          { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+        ],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+      } as any,
+      cancelled: false,
+      totalDurationMs: 100,
+    } as any);
+
+    const req = makeRequest({});
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+    const { events } = await readSSE(res);
+
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("completed");
+    // The figure is the settlement record's creditsCharged — not an
+    // estimate, not the reserved amount.
+    expect(doneEvents[0].assistantMessage.execution.billing).toEqual({ creditsCharged: 7 });
+  });
+
+  it("carries 0 charged for a failed run whose hold was fully released (FR-079 + FR-071)", async () => {
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({} as any);
+    vi.mocked(settleRun).mockResolvedValue({
+      ok: true,
+      billingStatus: "confirmed",
+      runId: "billing-run-1",
+      reservationId: "res-1",
+      creditsCharged: 0,
+      creditsRefunded: 10,
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: false,
+      status: "failed",
+      error: "TOOL_EXECUTION_UNAVAILABLE",
+      finalText: "Tool execution unavailable: no available model produced a file-writing tool call after two attempts, so no project files were changed.",
+      agentLoopResult: {
+        stepsUsed: 2,
+        toolCalls: [],
+        cancelled: false,
+        pendingApproval: null,
+      } as any,
+      cancelled: false,
+      totalDurationMs: 100,
+    } as any);
+
+    const req = makeRequest({});
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+    const { events } = await readSSE(res);
+
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    expect(doneEvents[0].assistantMessage.status).toBe("failed");
+    expect(doneEvents[0].assistantMessage.execution.billing).toEqual({ creditsCharged: 0 });
+  });
+
+  it("attaches NO billing figure when settlement is unconfirmed (FR-079)", async () => {
+    vi.mocked(createWorkspaceTransport).mockResolvedValue({
+      projectId: "proj-123",
+      userId: "user_123",
+      workspaceId: "ws-123",
+    } as any);
+    vi.mocked(settleRun).mockResolvedValue({
+      ok: false,
+      billingStatus: "pending_reconciliation",
+      runId: "billing-run-1",
+      reservationId: "res-1",
+      creditsCharged: 0,
+      creditsRefunded: 0,
+    } as any);
+    vi.mocked(runLaunchFlow).mockResolvedValue({
+      success: true,
+      status: "preview_ready",
+      previewUrl: "https://preview.example.com",
+      productionUrl: null,
+      finalText: "I built your landing page and started a preview.",
+      agentLoopResult: {
+        stepsUsed: 1,
+        toolCalls: [
+          { toolId: "files.write", toolCallId: "tc1", inputs: { path: "index.html" }, success: true, mutating: true, summary: "saved", paths: ["index.html"] },
+        ],
+        workspaceChange: { status: "changed", files: ["index.html"], checkpointSha: "abc1234", rollbackAvailable: true },
+        cancelled: false,
+        pendingApproval: null,
+      } as any,
+      cancelled: false,
+      totalDurationMs: 100,
+    } as any);
+
+    const req = makeRequest({});
+    const res = await POST(req, { params: Promise.resolve({ conversationId: "conv-123" }) });
+    const { events } = await readSSE(res);
+
+    const doneEvents = events.filter((e) => e.type === "done");
+    expect(doneEvents.length).toBe(1);
+    // An unconfirmed settlement must never become a displayed figure.
+    expect(doneEvents[0].assistantMessage.execution.billing).toBeUndefined();
+  });
+
   it("does NOT cancel execution when req.signal aborts (browser disconnect) — P0 regression", async () => {
     vi.mocked(createWorkspaceTransport).mockResolvedValue({} as any);
 

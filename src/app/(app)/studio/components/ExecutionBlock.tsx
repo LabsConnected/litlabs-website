@@ -100,12 +100,19 @@ export function ExecutionDetailsExpander({
 export function ExecutionBlock({
   verdict,
   details,
+  costLabel,
   settledAt,
 }: {
   /** Evidence-derived verdict ({ label, color }), or null when no run happened. */
   verdict: { label: string; color: string } | null;
   /** Raw low-level records shown only behind the Details expander. */
   details: ExecutionDetailRecord[];
+  /**
+   * FR-079: the run's settled cost line ("This run used N LiTTBits"),
+   * derived by the caller from the settlement record. Absent/null when
+   * no confirmed figure exists — the block then shows no cost line.
+   */
+  costLabel?: string | null;
   /**
    * FR-076 — when the run finished (ms epoch), passed for FAILED runs.
    * The verdict of a past failed run is that run's record: dating it
@@ -158,6 +165,15 @@ export function ExecutionBlock({
           ) : null}
         </div>
       </div>
+      {costLabel && (
+        <div
+          data-testid="studio-run-cost"
+          className="mt-1 text-[10px] font-bold"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          {costLabel}
+        </div>
+      )}
       <ExecutionDetailsExpander details={details} />
     </section>
   );
