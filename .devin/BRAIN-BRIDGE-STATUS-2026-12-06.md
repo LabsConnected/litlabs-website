@@ -9,8 +9,8 @@ provisioned or operational yet.
 
 | State | Items |
 |---|---|
-| **Implemented** | proxy, replay guard, provisioner, doctor, dispatch, lane registry, capability reporting, heartbeat, setup/rollback |
-| **Tested** | 88 bridge checks, 18 live checks, 53 app tests, typecheck clean, qualification runner PASS |
+| **Implemented** | proxy, replay guard, provisioner, doctor, dispatch, lane registry, capability reporting, heartbeat, setup/rollback, read-only CI, lane approval |
+| **Tested** | 110 bridge checks, 18 live checks, 53 app tests, typecheck clean, qualification runner PASS |
 | **Provisioned** | **none** — no tunnel/DNS/Access object created, no task installed |
 | **Operational** | **none** — no Railway-originated proof executed |
 
@@ -25,11 +25,15 @@ provisioned or operational yet.
 | n8n connection proof + agent dispatch workflows | prepared, inactive, validated JSON |
 | Runtime capability reporting (truthful bridge status) | implemented, tested (app tests) |
 | Persistent heartbeat + scheduled-task recovery | implemented (not installed) |
-| Owner authorization checklist + Android/Railway acceptance | written, owner-gated |
+| Owner authorization checklist + consolidated setup batch | written, owner-gated |
+| Read-only CI (security, dry runs, routing, workflow validation, rollback) | implemented, audited |
+| Lane enablement with explicit approval | implemented, tested |
+| Token scopes mapped to real API operations | implemented, tested |
+| CLI integration contract | written, coordination verified |
 
 ## Test evidence (this round)
 
-- Bridge: `node --test tools/brain-bridge/test/*.test.mjs` → **88/88 pass**.
+- Bridge: `node --test tools/brain-bridge/test/*.test.mjs` → **110/110 pass**.
 - Live: `node tools/brain-bridge/test/live-proof.mjs` → **18/18 pass**, including
   `three-way contention bounded (2 bridge + 1 local) — bridgeA=2026ms bridgeB=3415ms local=611ms queued=true`.
 - App: `vitest run` (runtime context, capability, grounding) → **53/53 pass**.
@@ -39,6 +43,28 @@ provisioned or operational yet.
   credentials — all owner-gated).
 - Provisioner dry run: token pass, zone Free, zero-trust **warn**, account pass, tunnel planned,
   DNS **blocked (Zone:DNS:Edit)**, Access app planned, ingress planned.
+
+## Qualification harness (CI, scopes, automation)
+
+- CI workflow triggers only on `pull_request` (bridge paths) and `workflow_dispatch`; permissions
+  are exactly `contents: read`; no secrets; no deploy/provision commands; no `push` trigger.
+- `ci/audit-workflows.mjs --self-check` PASSED; it fails if the bridge workflow gains a write
+  permission, a secret, a deploy command, or if any auto-triggered workflow can run
+  `provision --apply`, create a tunnel, or roll back.
+- `ci/validate-workflows.mjs` PASSED: workflows 09/10 are inactive, node ids unique, every
+  connection resolves, no literal JWT/client secret.
+- `lib/scopes.mjs` maps every provisioner API call; `scope-audit.test.mjs` fails on an unmapped
+  operation. Confirmed required: Zone:Read, Zone:DNS:Edit, Access Apps and Policies:Edit, Access
+  Service Tokens:Edit, plus optional Access Organizations:Read; tunnel operations use cert.pem.
+- Live read-only dry run against the real token (2026-12-07T00:12Z): token/zone/account PASS,
+  Zero Trust org read WARN, tunnel + Access app planned, **only** DNS blocked on `Zone:DNS:Edit`,
+  zero artifacts written. This matches the scope map exactly.
+- `lane-enable.mjs` is inert without `--approve --approved-by --reason`; tests prove refusal,
+  single-lane change, idempotency, model immutability and dry-run.
+- Provisioning safety tests prove a second apply makes zero POSTs and zero tunnel creates, apply
+  never deletes, every write stays under the bridge home, and no secret reaches a log.
+- Rollback ownership tests cover DNS comment, app name **and** hostname, token name and tunnel
+  name; foreign/shared objects are skipped.
 
 ## Acceptance matrix (updated)
 

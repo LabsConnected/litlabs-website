@@ -341,6 +341,39 @@ test("rollback leaves a shared tunnel and foreign DNS record untouched", async (
   assert.equal(result.steps.find((step) => step.step === "tunnel").status, "skipped");
 });
 
+test("rollback skips an app with the bridge name on a different hostname", async () => {
+  const { api, cli } = rollbackFixture();
+  api.get = async (path) => {
+    if (path.startsWith("/zones?name=")) return { ok: true, result: [{ id: "zone-1" }], errors: [] };
+    if (path === "/accounts") return { ok: true, result: [{ id: "acc-1" }], errors: [] };
+    if (path.includes("/dns_records")) return { ok: true, result: [], errors: [] };
+    if (path.includes("/access/apps"))
+      return {
+        ok: true,
+        result: [{ id: "app-1", name: "LiTT Brain Bridge", domain: "other.litlabs.net" }],
+        errors: [],
+      };
+    if (path.includes("/service_tokens")) return { ok: true, result: [], errors: [] };
+    return { ok: true, result: [], errors: [] };
+  };
+  const result = await runRollback({
+    config: {
+      hostname: "brain.litlabs.net",
+      zoneName: "litlabs.net",
+      tunnelName: "litt-brain",
+      home: mkdtempSync(join(tmpdir(), "brain-bridge-rb3-")),
+      accountId: "acc-1",
+      apply: true,
+    },
+    api,
+    cli,
+    fs: { remove: () => {} },
+    log: () => {},
+  });
+  assert.equal(api.calls.some((call) => call.method === "DELETE" && call.path.includes("app-1")), false);
+  assert.equal(result.steps.find((step) => step.step === "access_app").status, "pass");
+});
+
 test("never logs the service-token secret or tunnel token", async () => {
   const logged = [];
   const result = await runProvision({

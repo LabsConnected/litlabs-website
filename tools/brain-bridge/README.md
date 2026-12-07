@@ -78,8 +78,12 @@ explicit `BRIDGE_ALLOWED_MODELS` change (comma-separated, exact names, no wildca
 ## Run and verify
 
 ```bash
-# unit + integration suite (88 checks, no network)
+# unit + integration suite (110 checks, no network)
 node --test tools/brain-bridge/test/*.test.mjs
+
+# read-only CI trigger / permission audit and inactive n8n validation
+node tools/brain-bridge/ci/audit-workflows.mjs --self-check
+node tools/brain-bridge/ci/validate-workflows.mjs
 
 # live end-to-end proof against the real Ollama daemon (real RS256 assertions)
 node tools/brain-bridge/test/live-proof.mjs
@@ -134,6 +138,18 @@ node tools/brain-bridge/cloudflare/provision.mjs --rollback --yes
 created: it never deletes `litlabs-tunnel`, unrelated DNS records, other apps or other tokens.
 The exact token permissions are in `OWNER-AUTHORIZATION-2026-12-06.md`.
 
+## CI and qualification harness
+
+`.github/workflows/brain-bridge.yml` runs on pull requests touching the bridge paths (plus manual
+`workflow_dispatch`). It has `permissions: contents: read`, no secrets, no deploy/provision
+commands, and no `push` trigger. Jobs: bridge unit/integration (including dry-run provisioning,
+rollback ownership, lane approval and scope mapping), the CI trigger audit, inactive n8n graph
+validation, and app capability tests plus typecheck. `ci/audit-workflows.mjs --self-check` fails
+if this workflow ever gains a write permission, a secret, a deploy command or an auto-provisioning
+step; it also fails if any auto-triggered workflow can provision the bridge. The token permission
+map lives in `lib/scopes.mjs` and is pinned to the provisioner's real API calls by
+`test/scope-audit.test.mjs`.
+
 ## Agent dispatch workflow
 
 `n8n/workflows/10-agent-dispatch.json` (inactive) is the centralized dispatcher:
@@ -160,6 +176,16 @@ are not silently routed. The bridge still enforces one inference at a time.
 proxy still rejects its model. `tools/brain-bridge/test/lane-sync.test.mjs` fails on drift between
 `lanes.json`, the CLI's fast/mission/default model constants, the Studio mirror
 (`brain-bridge-lanes.ts`), the Studio model registry, and the n8n dispatch map.
+
+Enabling a lane is a separate, explicit approval — never automatic:
+
+```bash
+node tools/brain-bridge/lane-enable.mjs --lane CODE --approve \
+  --approved-by "Larry" --reason "approved for dispatch" --dry-run
+```
+
+Without all three approval flags it refuses and changes nothing. It flips exactly one lane and
+records the approval; n8n and the Studio mirror stay gated by the drift test.
 
 The app reports the bridge truthfully through `src/lib/litt-intelligence/brain-bridge-capability.ts`:
 the runtime context says `unconfigured` when no heartbeat exists, `offline` on a stale heartbeat,

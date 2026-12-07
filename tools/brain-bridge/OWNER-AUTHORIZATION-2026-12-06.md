@@ -2,13 +2,14 @@
 
 One sitting. Nothing below has been provisioned yet. Everything local is built and tested;
 this document covers only the actions that require Larry's Cloudflare/Railway authority.
+For the one-page, copy-paste sequence see `OWNER-SETUP-CHECKLIST-2026-12-06.md`.
 
 ## Status vocabulary (applied honestly)
 
 | State | Meaning | Current Brain Bridge items |
 |---|---|---|
 | **Implemented** | Code exists in the branch | proxy, provisioner, doctor, dispatch, lane registry, capability reporting |
-| **Tested** | Automated/local runtime evidence | proxy 88 checks, live 18 checks, 53 app tests, typecheck clean |
+| **Tested** | Automated/local runtime evidence | proxy 110 checks, live 18 checks, 53 app tests, typecheck clean |
 | **Provisioned** | Created in Cloudflare / installed on the PC | **none** |
 | **Operational** | Proven from Railway | **none** |
 
