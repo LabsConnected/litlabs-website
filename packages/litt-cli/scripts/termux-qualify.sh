@@ -22,28 +22,30 @@ WORKSPACE="${1:-}"
 EVIDENCE="${HOME}/termux-qualify-evidence-$(date -u +%Y%m%dT%H%M%SZ).txt"
 fail_count=0
 skip_count=0
+pass_count=0
 
 log() { printf '%s\n' "$*" | tee -a "$EVIDENCE"; }
-pass() { log "PASS  $*"; }
+pass() { log "PASS  $*"; pass_count=$((pass_count + 1)); }
 fail() { log "FAIL  $*"; fail_count=$((fail_count + 1)); }
 skip() { log "SKIP  $*"; skip_count=$((skip_count + 1)); }
 hr() { log "----------------------------------------------------------------"; }
 
-# Which binary? Explicit LITT_BIN wins, then litt-candidate (the isolated
-# install this cycle creates), then the existing `litt`. The qualifier must
-# exercise the CANDIDATE, not accidentally re-test the stable executable.
+# Candidate-only. Explicit LITT_BIN wins; otherwise litt-candidate. There is
+# deliberately NO fallback to `litt`: this script qualifies the candidate, and
+# testing the stable executable while reporting candidate results would be a
+# silent, false PASS. Set LITT_BIN to override.
 LITT_BIN="${LITT_BIN:-}"
-if [ -z "$LITT_BIN" ]; then
-  if command -v litt-candidate >/dev/null 2>&1; then
-    LITT_BIN="$(command -v litt-candidate)"
-  elif command -v litt >/dev/null 2>&1; then
-    LITT_BIN="$(command -v litt)"
-  fi
+if [ -z "$LITT_BIN" ] && command -v litt-candidate >/dev/null 2>&1; then
+  LITT_BIN="$(command -v litt-candidate)"
 fi
 if [ -z "$LITT_BIN" ] || [ ! -x "$LITT_BIN" ]; then
-  log "FATAL no runnable litt/litt-candidate found (LITT_BIN=${LITT_BIN:-unset}). Nothing was changed."
+  log "FATAL candidate executable not found (LITT_BIN=${LITT_BIN:-unset}, litt-candidate not on PATH)."
+  log "Refusing to fall back to the stable 'litt'. Install litt-candidate or set LITT_BIN. Nothing was changed."
   exit 2
 fi
+case "$LITT_BIN" in
+  */litt) log "FATAL LITT_BIN points at the stable 'litt' binary — candidate qualification aborted."; exit 2 ;;
+esac
 # All `litt …` calls below resolve to the selected candidate binary.
 litt() { "$LITT_BIN" "$@"; }
 
@@ -79,6 +81,19 @@ else
 fi
 LAUNCH_LINE="$(printf '%s\n' "$PATHS_OUT" | grep -i 'Launcher state' | head -1)"
 log "  ${LAUNCH_LINE:-launcher state not reported}"
+# The provenance line must name the commit this checkout is at, or the phone
+# is testing something other than the reviewed candidate.
+SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)"
+REPO_SHA="$(git -C "$SCRIPT_DIR" rev-parse --short=8 HEAD 2>/dev/null || true)"
+if [ -n "$REPO_SHA" ]; then
+  if printf '%s\n' "$BUILD_LINE" | grep -q "$REPO_SHA"; then
+    pass "build SHA matches this checkout ($REPO_SHA)"
+  else
+    fail "build SHA does not match this checkout ($REPO_SHA) — $BUILD_LINE"
+  fi
+else
+  fail "cannot read HEAD from $SCRIPT_DIR (not a git checkout) — candidate identity unproven"
+fi
 hr
 
 # ─── 3. Doctor capabilities (truthful reporting) ───────────────────
@@ -272,11 +287,19 @@ fi
 
 # ─── Summary ──────────────────────────────────────────────────────
 log ""
-log "=== SUMMARY: $fail_count failed, $skip_count skipped ==="
+log "=== SUMMARY: $pass_count passed, $fail_count failed, $skip_count skipped ==="
 log "Evidence file: $EVIDENCE"
 if [ "$fail_count" -gt 0 ]; then
   log "NOT QUALIFIED — send this evidence file back."
   exit 1
 fi
-log "All executed checks passed. Skipped checks (if any) are listed above."
+if [ "$skip_count" -gt 0 ]; then
+  log "NOT QUALIFIED — $skip_count skipped (full qualification requires 0 SKIP)."
+  exit 1
+fi
+if [ "$pass_count" -lt 12 ]; then
+  log "NOT QUALIFIED — only $pass_count PASS (full qualification requires 12)."
+  exit 1
+fi
+log "QUALIFIED on this device: 12+ PASS, 0 FAIL, 0 SKIP."
 exit 0

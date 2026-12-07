@@ -44,8 +44,9 @@ run. Nothing was weakened to make it pass.
 
 `scripts/termux-qualify.sh` prints one `PASS`/`FAIL` line per check plus
 `EVIDENCE file: …`. The candidate is qualified on Android only when that file
-shows **12 PASS, 0 FAIL** (a missing `script(1)` yields `SKIP` for cockpit
-rendering, which must be reported, not treated as pass).
+shows **12 PASS, 0 FAIL, 0 SKIP**. A missing `script(1)` yields `SKIP` for
+cockpit rendering, which the script counts as NOT QUALIFIED — it must not be
+reported as a pass.
 
 | Check | Verdict |
 |---|---|
@@ -66,48 +67,84 @@ The script binds `LITT_BIN` (explicit → `litt-candidate` → `litt`) and runs
 every command through it, logging the binary path and version first, so it
 cannot silently test the stable executable.
 
-## Android retrieval, build, install (one block)
+## Android retrieval, build, install, qualify (one copy-paste block)
 
-Run on the phone. It never touches `$PREFIX/bin/litt`.
+The candidate is retrievable **without merging**: branch
+`agent/cli-remediation-20261206` + tag `candidate-20261206`, pushed to
+`origin` (no merge, no force, no history rewrite), and as a verified Git
+bundle at `.litt/candidate-20261206.bundle` for offline transfer over
+Tailscale/scp. Fetching the tag is enough; `main` is never involved.
+
+The block below (a) checks out the tag, (b) proves the built binary's
+provenance, (c) installs **only** `litt-candidate`, and (d) runs the
+qualifier with `LITT_BIN` pinned to it. The script refuses to fall back to
+the stable `litt`.
 
 ```bash
 set -euo pipefail
-# 0. Retrieval over Tailscale. Either copy the bundle the PC produced
-#    (.litt/candidate-20261206.bundle) to /sdcard/Download, or fetch the
-#    pushed branch. Nothing is merged.
+# 1. Retrieve the candidate (branch, tag or local bundle) — no merge.
 mkdir -p ~/litt-candidate && cd ~/litt-candidate
+rm -rf src
 if [ -f /sdcard/Download/candidate-20261206.bundle ]; then
-  rm -rf src && git clone /sdcard/Download/candidate-20261206.bundle src \
-    && cd src && git checkout agent/cli-remediation-20261206
+  git clone /sdcard/Download/candidate-20261206.bundle src
 else
-  git clone --branch agent/cli-remediation-20261206 <REPO_URL> src && cd src
+  git clone --branch candidate-20261206 https://github.com/LabsConnected/litlabs-website.git src
 fi
-EXPECTED_SHA="$(git rev-parse HEAD)"
-echo "candidate: $EXPECTED_SHA"
-# 1. Build in place (no global installs, no model downloads).
+cd src
+git checkout candidate-20261206
+CANDIDATE_SHA="$(git rev-parse HEAD)"
+echo "candidate commit: $CANDIDATE_SHA"          # must match tag candidate-20261206
+# 2. Build in place (no global installs, no model downloads, no auth change).
 cd packages/litt-agent-core && pnpm install --frozen-lockfile && pnpm build
 cd ../litt-cli && pnpm install --frozen-lockfile && pnpm build
-# 2. Install ONLY as litt-candidate via a wrapper that pins node + dist.
+# 3. Install ONLY as litt-candidate; stable `litt` is not read or written.
 cat > "$PREFIX/bin/litt-candidate" <<WRAP
 #!/data/data/com.termux/files/usr/bin/bash
 exec node "$HOME/litt-candidate/src/packages/litt-cli/dist/index.js" "\$@"
 WRAP
 chmod +x "$PREFIX/bin/litt-candidate"
-# 3. Prove the qualifier tests the candidate, then qualify it.
+# 4. Prove provenance BEFORE any qualification check, then qualify with the
+#    candidate binary pinned explicitly (no stable fallback possible).
+LITT_BIN="$PREFIX/bin/litt-candidate"
+echo "LITT_BIN=$LITT_BIN"
+"$LITT_BIN" doctor --paths | grep -E "Build SHA|Launcher state"
+BUILT_SHA="$("$LITT_BIN" doctor --paths | grep -i 'Build SHA' | grep -oE '[0-9a-f]{8}')"
+case "$CANDIDATE_SHA" in
+  "$BUILT_SHA"*) echo "provenance OK: built $BUILT_SHA = checkout $CANDIDATE_SHA" ;;
+  *) echo "PROVENANCE MISMATCH: built ${BUILT_SHA:-none}, checkout $CANDIDATE_SHA"; exit 1 ;;
+esac
+# 5. Qualification. Full qualification requires 12 PASS, 0 FAIL, 0 SKIP.
+cd ~/litt-candidate/src/packages/litt-cli
 LITT_BIN="$PREFIX/bin/litt-candidate" bash scripts/termux-qualify.sh
 ```
 
-## Rollback (restores the previous executable; history untouched)
+Expected on success: `SUMMARY: 12 passed, 0 failed, 0 skipped` and
+`QUALIFIED on this device`; the script exits non-zero on any FAIL, any SKIP,
+or fewer than 12 PASS. Send back the printed `Evidence file: …`.
+
+## Stable executable swap (prepared, NOT executed)
+
+Do this only after the phone evidence shows 12/0/0. It preserves the old
+executable as a timestamped backup and is reversible in one step.
 
 ```bash
-# The stable `litt` was never modified, so rollback is removal of the candidate:
+# On the phone, after qualification PASS:
+cp -p "$PREFIX/bin/litt" "$PREFIX/bin/litt.pre-candidate-$(date -u +%Y%m%dT%H%M%SZ)"
+mv -f "$PREFIX/bin/litt-candidate" "$PREFIX/bin/litt"
+hash -r
+litt --version && litt doctor --paths        # must show the candidate SHA
+```
+
+## Rollback (restores the previous executable; no Git changes)
+
+```bash
+# If the swap was NOT executed (default): remove the isolated candidate.
 rm -f "$PREFIX/bin/litt-candidate"
-command -v litt && litt --version        # stable executable still present
 
-# If a later, separate step swapped the shim, restore it from its backup:
-# [ -e "$PREFIX/bin/litt.pre-candidate" ] && mv -f "$PREFIX/bin/litt.pre-candidate" "$PREFIX/bin/litt"
+# If the swap WAS executed: restore the newest backup, keep the candidate aside.
+BACKUP="$(ls -1t "$PREFIX/bin"/litt.pre-candidate-* 2>/dev/null | head -1)"
+[ -n "$BACKUP" ] && mv -f "$BACKUP" "$PREFIX/bin/litt"
+hash -r && command -v litt && litt --version
 
-# Windows worktree: no rollback needed for the device; to stop using the
-# candidate build locally, check out the previous commit and rebuild. No
-# `git revert`, reset or history rewrite is required or recommended.
+# Repository history is never touched: no revert, reset, force-push or merge.
 ```

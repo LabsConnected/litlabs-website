@@ -316,6 +316,21 @@ async function main() {
   check("Ctrl+End returns to live (newest visible)", endHashes.includes(newestHash),
     `newest=${newestHash} first6=${JSON.stringify(endHashes.slice(0, 6))}`);
 
+  // Model switching: the cockpit's `/models` surface must list installed
+  // models (so a user can see what /model will switch to) and must leave the
+  // composer usable afterwards — no silent lane change and no lock.
+  child.write("/models");
+  await sleep(350);
+  child.write("\r");
+  const modelsOk = await waitFor("models surface", (t) => /litt-(opencode|coder|builder)/.test(t), 120);
+  check("Model switching: /models lists installed models", modelsOk);
+  // /models is a modal picker ("Enter select · Tab routing · Esc close");
+  // the composer is intentionally covered while it is open. Closing it must
+  // return the cockpit to a usable composer.
+  child.write("\x1b");
+  const composerFree = await waitFor("composer usable after /models", (t) => /Ask LiTT anything/.test(t), 100);
+  check("Model switching: Esc closes /models and restores the composer", composerFree);
+
   log("---- FINAL SCREEN ----\n" + screen.text() + "\n-----------------------");
 
   // Clean exit

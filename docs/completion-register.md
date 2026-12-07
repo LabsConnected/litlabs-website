@@ -308,3 +308,26 @@ that name `9ae9bdeb6`/`5b07e139b` are history, not the candidate.
 Verification detail and the exact Android PASS/FAIL plate live in
 `docs/candidate-qualification-report.md`. The candidate is **not fully
 qualified** until that plate shows 12 PASS / 0 FAIL on the phone.
+
+### Release-qualification mode (final)
+
+- **One SHA:** tag `candidate-20261206` → this branch's HEAD. No other SHA is
+  the candidate; the tag and the built `Build SHA` must agree.
+- **Retrievable without merge:** branch + tag pushed to `origin` (fast-forward
+  ref creation only, no merge, no force) and a verified bundle regenerated at
+  the tagged commit under `.litt/` for offline Tailscale transfer.
+- **No silent stable fallback:** `termux-qualify.sh` resolves only `LITT_BIN`
+  or `litt-candidate`; if neither exists, or `LITT_BIN` ends in `/litt`, it
+  aborts before any check. It also compares `doctor --paths`'s build SHA with
+  the checkout's `HEAD` and fails on mismatch, before qualification.
+- **Full-qualification bar:** 12 PASS, 0 FAIL, 0 SKIP. Any SKIP (e.g. no
+  `script(1)`) prints NOT QUALIFIED and exits non-zero.
+- **Cockpit completion:** model switching is now PTY-proven — `/models` lists
+  installed local/cloud models, Esc closes the picker and restores the
+  composer (13/13 interactive checks). Markdown rendering is covered by the
+  23 markdown unit tests; no new renderer work.
+- **Swap prepared, not executed:** timestamped backup of `litt` then
+  `mv litt-candidate litt`; rollback restores that backup. Documented in
+  `docs/candidate-qualification-report.md`.
+- **Boundary:** Windows PASS at this candidate; Android remains PENDING until
+  Larry returns the evidence file from the copy-paste block.
