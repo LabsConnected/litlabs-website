@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   classifyEdgeStatus,
   classifyListeners,
+  classifyLocalAuth,
+  classifyTunnelState,
   evaluateModels,
   isLoopback,
   isTailscale,
@@ -96,6 +98,24 @@ test("classifies the public edge status", () => {
   assert.equal(classifyEdgeStatus(401).status, "pass");
   assert.equal(classifyEdgeStatus(403).status, "pass");
   assert.equal(classifyEdgeStatus(302).status, "pass");
-  assert.equal(classifyEdgeStatus(0).status, "warn");
-  assert.equal(classifyEdgeStatus(502).status, "warn");
+  assert.equal(classifyEdgeStatus(0).status, "pending");
+  assert.equal(classifyEdgeStatus(502).status, "pending");
+  assert.equal(classifyEdgeStatus(530).status, "pending");
+  assert.equal(classifyEdgeStatus(500).status, "warn");
+});
+
+test("classifies the local proxy auth probe", () => {
+  assert.equal(classifyLocalAuth(401).status, "pass");
+  assert.equal(classifyLocalAuth(403).status, "pass");
+  assert.equal(classifyLocalAuth(0).status, "pending");
+  assert.equal(classifyLocalAuth(200).status, "fail");
+  assert.equal(classifyLocalAuth(500).status, "warn");
+});
+
+test("a created tunnel without a connector is pending, not operational", () => {
+  const tunnel = { id: "f7485a46", name: "litt-brain" };
+  assert.equal(classifyTunnelState(null, 0).status, "pending");
+  assert.equal(classifyTunnelState(tunnel, 0).status, "pending");
+  assert.match(classifyTunnelState(tunnel, 0).detail, /0 connectors/);
+  assert.equal(classifyTunnelState(tunnel, 4).status, "pass");
 });

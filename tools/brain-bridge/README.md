@@ -2,7 +2,7 @@
 
 Railway n8n → Cloudflare Access → Cloudflare Tunnel → local security proxy → Ollama on LITREECEO.
 
-Status: **proxy implemented and proven locally; Cloudflare route and Railway-side proof are owner-gated.**
+Status: **proxy implemented and proven locally; dedicated `litt-brain` tunnel provisioned; Access/DNS and Railway-side proof are owner-gated.**
 See `.devin/BRAIN-BRIDGE-STATUS-2026-12-06.md` for the acceptance matrix and evidence.
 
 ```
@@ -78,7 +78,7 @@ explicit `BRIDGE_ALLOWED_MODELS` change (comma-separated, exact names, no wildca
 ## Run and verify
 
 ```bash
-# unit + integration suite (110 checks, no network)
+# unit + integration suite (120 checks, no network)
 node --test tools/brain-bridge/test/*.test.mjs
 
 # read-only CI trigger / permission audit and inactive n8n validation
@@ -118,25 +118,32 @@ node tools/brain-bridge/server.mjs
 
 ## Cloudflare provisioning (owner token required)
 
-`cloudflare/provision.mjs` is idempotent and dry-run by default. It checks the token,
-zone plan (free only), account, tunnel, DNS, Access app, service-token-only policy,
-service token and local ingress before creating anything. It never points a tunnel at
-11434 and never logs a credential. Required token scopes: `Zone:DNS:Edit`,
-`Account:Cloudflare Tunnel:Edit`, `Access: Apps and Policies:Edit`,
-`Access: Service Tokens:Edit`.
+`cloudflare/provision.mjs` is idempotent, resumable and dry-run by default. It reuses an existing
+`litt-brain` tunnel, verifies all required token permissions **before any write**, then creates
+and verifies Access (app + service-token-only policy + token) **before** the DNS record. The
+tunnel connector is never started by provisioning. It never points a tunnel at `11434` and never
+logs a credential. Required token grants: **Edit** on `Zone:DNS`, `Access: Apps and Policies`,
+`Access: Service Tokens` (plus `Zone:Read`). Tunnel creation uses the existing `cloudflared`
+cert.pem, so `Cloudflare Tunnel:Edit` is not needed.
 
 ```bash
 node tools/brain-bridge/cloudflare/provision.mjs          # plan
+node tools/brain-bridge/cloudflare/provision.mjs --diagnose   # permission + error-code report
 node tools/brain-bridge/cloudflare/provision.mjs --apply --accept-free-tier
 node tools/brain-bridge/cloudflare/provision.mjs --verify-only   # audit, no writes
 node tools/brain-bridge/cloudflare/provision.mjs --rollback      # dry run
 node tools/brain-bridge/cloudflare/provision.mjs --rollback --yes
 ```
 
-`--apply` verifies the Access app, service-auth-only policy, service token and the public edge
-(401/403/302, never 200) before reporting success. `--rollback` removes only objects this tool
-created: it never deletes `litlabs-tunnel`, unrelated DNS records, other apps or other tokens.
-The exact token permissions are in `OWNER-AUTHORIZATION-2026-12-06.md`.
+`--apply` probes write permission with an empty body (Cloudflare authorizes before validating the
+body), so a missing grant stops the run with `0` writes. It persists non-secret resume state in
+`provision-state.json`, verifies the local proxy rejects an unauthenticated request (`401`), and
+verifies the public edge only once active (`401/403/302`, never `200`). `--rollback` removes only
+objects this tool created: it never deletes `litlabs-tunnel`, unrelated DNS records, other apps
+or other tokens. The exact token permissions are in `OWNER-AUTHORIZATION-2026-12-06.md`.
+
+The doctor treats not-yet-installed artifacts (task, secret, Access metadata, heartbeat, local
+proxy, connector) as `pending`; use `--strict` after installation to make pending items fail.
 
 ## CI and qualification harness
 

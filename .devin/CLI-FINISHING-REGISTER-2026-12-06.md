@@ -1,0 +1,47 @@
+# LiTT CLI — Consolidated Finishing Register (2026-12-06)
+
+**One finishing list for the CLI.** This register merges Larry's 8-requirement completion order (2026-12-05, Devin's lane) with the Freebuff architectural completion register (received via Larry 2026-12-06, worktree cli-remediation-20261206). No competing lists, no competing branches. States: **pending / implementing / tested / accepted**. Nothing is "accepted" without live runtime evidence. Passing unit tests alone never mark an item accepted.
+
+## The register
+
+| # | Requirement | Source | State | Evidence / notes |
+|---|---|---|---|---|
+| R1 | Reproducible committed release candidate replacing the dirty c8b71764 build; provenance note settling the dirty=false discrepancy by evidence | Larry #1 | pending | Devin's checkpoint claims builds dirty=false; RC provenance note still owed |
+| R2 | Matching Windows + Android installs from that RC | Larry #2 | pending | Blocked on R1 |
+| R3 | One authoritative intent router; shell conversational routing + banner text | Larry #3 + Freebuff P0-1 | pending | Consolidate existing routers; no replacement subsystem |
+| R4 | One canonical tool-call representation; one consistent execution + verification pipeline | Freebuff P0-2 (+ pipeline) | pending | |
+| R5 | Accurate runtime self-awareness: unified model/provider/runtime identity reporting; no unsupported capability claims | Larry #4 + Freebuff P0-3 | pending | |
+| R6 | Reliable Windows-native execution + Windows-native diagnostics | Freebuff P0-4 | pending | |
+| R7 | Real-time visible execution activity | Freebuff P0-5 | pending | |
+| R8 | Evidence-backed completion: no false completion; completion claims carry runtime proof | Freebuff P0-6 | pending | Governs every other row |
+| R9 | Responsive cancellation + error recovery, proven live | Larry #7 (part) + Freebuff P0-7 | pending | Live test owed (see T5) |
+| R10 | Intelligent routing across existing Ollama models (locked config: litt-builder:8k default, switching ask-first) | Freebuff directive | pending | Config stays locked |
+| R11 | Conversation continuity: reliable follow-ups, persistent memory + context | Freebuff P1-1 | pending | Live test owed (see T4) |
+| R12 | Eliminate unnecessary local service resource use; performance optimization | Larry #5 + Freebuff P1 (perf) | pending | |
+| R13 | Safely archive untracked files | Larry #6 | pending | Archive, never delete |
+| R14 | Brain Bridge integration (n8n ↔ brain) | Freebuff P1 | implementing | Proxy, doctor, resumable provisioner, lane registry and truthful capability reporting built and proven — 120/120 bridge checks, 18/18 live, 53/53 app tests, tsc clean; read-only CI + scope audit + lane approval + rollback ownership verified. **Reconciled after owner apply:** `litt-brain` tunnel exists (`f7485a46-…`, 0 connectors) and is reused; ingress repaired; missing install artifacts now PEND not FAIL. Live diagnosis: DNS `403/10000`, Access app/token writes `403/1010` (token has Read, needs Edit); gated apply attempted **0 writes**. Public route intentionally inactive; 09 qualification not run. See `.devin/BRAIN-BRIDGE-STATUS-2026-12-06.md` and `.devin/BRAIN-BRIDGE-RECONCILIATION-2026-12-06.md` |
+| R15 | Android coordination surface | Freebuff P1 | pending | Behind R2 |
+| R16 | Complete the existing qualification checklist | Larry #8 | pending | The checklist of record; this register feeds it, never replaces it |
+
+P2 (MCP integrations, LSP diagnostics feeding verification) is recorded as future breadth — **out of scope for "finished"** per the Freebuff report itself and Larry's scope freeze.
+
+## Outstanding live runtime tests (the real finish line — all UNQUALIFIED)
+
+| # | Test | State |
+|---|---|---|
+| T1 | Repository inspection | unqualified |
+| T2 | Scratch file creation, reading, editing | unqualified |
+| T3 | Script execution + verification | unqualified |
+| T4 | Conversation follow-ups | unqualified (partial: Ollama conversation 7.13s and project inspection 11 ms verified by Larry 2026-12-05 — evidence toward, not acceptance) |
+| T5 | Cancellation + recovery | unqualified |
+| T6 | Mission-lane PLAN / PROGRESS rendering | unqualified |
+
+## Definition of finished (Larry's standard, via the Freebuff report)
+You open LiTT on Windows, give it a task in plain English, watch it work, and receive a verified result without needing another assistant to finish the job.
+
+## Standing constraints
+- Consolidate existing systems; no replacements, no new subsystems, no scope expansion, no repeat architectural audits.
+- Commit each verified repair individually. One completion register (this file). Budget $0.
+- Preserve Brain Bridge work, the production freeze, stable installations, and backups.
+- Freebuff's "~8 focused commits" is an unverified estimate, recorded as such — not a promise.
+- Freebuff's claim that LiTT's authorization/verification layers beat the reference agents is unproven and is not relied on anywhere in this register.

@@ -4,11 +4,16 @@
  *
  *   node tools/brain-bridge/doctor.mjs            # read-only report
  *   node tools/brain-bridge/doctor.mjs --json     # machine-readable
+ *   node tools/brain-bridge/doctor.mjs --strict   # pending install artifacts count as failures
  *   node tools/brain-bridge/doctor.mjs --rollback --yes
  *
- * Read-only by default. It never starts, stops or installs anything unless
- * --rollback is passed explicitly. Exit code 0 = all required checks pass,
- * 1 = at least one failure, 2 = only warnings.
+ * Read-only by default. Missing installation artifacts (scheduled task, shared
+ * secret, config, heartbeat, Access metadata) are classified as **pending**
+ * during initial provisioning, not fatal failures — only `--strict` turns them
+ * into failures for post-install verification.
+ *
+ * Exit code: 0 = no failures, 1 = at least one failure (or, with --strict, a
+ * pending item), 2 = only warnings.
  */
 
 import { execFileSync } from "node:child_process";
@@ -17,6 +22,8 @@ import { join } from "node:path";
 import {
   classifyEdgeStatus,
   classifyListeners,
+  classifyLocalAuth,
+  classifyTunnelState,
   DEFAULT_EXPECTED_MODELS,
   evaluateModels,
   parseNetstat,
@@ -26,6 +33,7 @@ const HOME = process.env.BRAIN_BRIDGE_HOME || "C:\\ProgramData\\LiTT\\brain-brid
 const TASK_NAME = "LiTT Brain Bridge";
 const args = new Set(process.argv.slice(2));
 const jsonOutput = args.has("--json");
+const strict = args.has("--strict");
 
 const checks = [];
 function add(id, status, detail) {
@@ -86,28 +94,41 @@ function checkServices() {
   } catch {
     parsed = [];
   }
-  const names = parsed.map((tunnel) => tunnel.name).filter(Boolean);
-  const brain = names.find((name) => name === "litt-brain");
+  const brain = parsed.find((tunnel) => tunnel && tunnel.name === "litt-brain") ?? null;
+  const connections = Array.isArray(brain?.connections) ? brain.connections.length : 0;
+  const tunnelVerdict = classifyTunnelState(brain, connections);
+  add("tunnel", tunnelVerdict.status, tunnelVerdict.detail);
+
   if (brain) {
-    add("tunnel", "pass", "dedicated tunnel litt-brain exists");
-  } else if (names.includes("litlabs-tunnel")) {
-    add("tunnel", "warn", "litt-brain not created; litlabs-tunnel exists (owner step pending)");
-  } else {
-    add("tunnel", "warn", `no brain tunnel; found: ${names.join(", ") || "none"}`);
+    const candidates = [join(HOME, "cloudflared", "tunnel.token")];
+    if (brain.id) {
+      candidates.push(join(HOME, "cloudflared", `${brain.id}.json`));
+      candidates.push(
+        join(process.env.USERPROFILE || process.env.HOME || "", ".cloudflared", `${brain.id}.json`),
+      );
+    }
+    const found = candidates.find((file) => file && existsSync(file));
+    add(
+      "tunnel_credentials",
+      found ? "pass" : "pending",
+      found ? "tunnel credentials present (path not printed)" : "tunnel credentials not found in the bridge home or ~/.cloudflared",
+    );
   }
 
   const task = powershell(`(Get-ScheduledTask -TaskName '${TASK_NAME}' -ErrorAction SilentlyContinue).State`);
   const taskState = String(task.out || "").trim();
-  add(
-    "scheduled_task",
-    taskState === "Running" ? "pass" : taskState ? "warn" : "fail",
-    taskState ? `task ${TASK_NAME}: ${taskState}` : `task ${TASK_NAME} not installed (owner step pending)`,
-  );
+  if (taskState === "Running") add("scheduled_task", "pass", `task ${TASK_NAME}: Running`);
+  else if (taskState) add("scheduled_task", "pending", `task ${TASK_NAME}: ${taskState} (not running)`);
+  else add("scheduled_task", "pending", `task ${TASK_NAME} not installed yet (initial provisioning)`);
 
   const secret = join(HOME, "bridge.secret");
   const config = join(HOME, "config.json");
   if (!existsSync(secret) || !existsSync(config)) {
-    add("credentials", "fail", `missing ${!existsSync(secret) ? secret : config} (run installer)`);
+    add(
+      "credentials",
+      "pending",
+      `${!existsSync(secret) ? "shared secret" : "config.json"} not created yet (runs after Access is provisioned)`,
+    );
   } else {
     let cfg = {};
     try {
@@ -123,6 +144,21 @@ function checkServices() {
     const broad = /Everyone|Users:(\(|F|M)|Authenticated Users/i.test(aclText);
     add("secret_acl", !broad ? "pass" : "fail", broad ? "secret file ACL is broader than SYSTEM/Administrators" : "secret file ACL restricted");
   }
+
+  const accessMeta = join(HOME, "cloudflare", "access.json");
+  add(
+    "access_protection",
+    existsSync(accessMeta) ? "pass" : "pending",
+    existsSync(accessMeta)
+      ? "Access application metadata present (AUD recorded)"
+      : "Access application not provisioned yet (public hostname must stay inactive)",
+  );
+}
+
+async function checkLocalAuth() {
+  const status = await fetchStatus("http://127.0.0.1:11435/api/tags", 5000);
+  const verdict = classifyLocalAuth(status);
+  add("bridge_local_auth", verdict.status, verdict.detail);
 }
 
 async function checkEdge() {
@@ -134,7 +170,7 @@ async function checkEdge() {
 function checkHealthFile() {
   const file = join(HOME, "health.json");
   if (!existsSync(file)) {
-    add("service_health", "warn", "no heartbeat file (proxy not installed/running)");
+    add("service_health", "pending", "no heartbeat yet (proxy not installed/running)");
     return;
   }
   try {
@@ -201,22 +237,42 @@ async function main() {
     checkServices();
     checkHealthFile();
   }
+  await checkLocalAuth();
   await checkEdge();
 
   const failed = checks.filter((check) => check.status === "fail");
+  const pending = checks.filter((check) => check.status === "pending");
   const warned = checks.filter((check) => check.status === "warn");
+  const strictFailures = strict ? pending : [];
 
   if (jsonOutput) {
-    console.log(JSON.stringify({ checks, failed: failed.map((c) => c.id), warned: warned.map((c) => c.id) }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          checks,
+          failed: failed.map((check) => check.id),
+          pending: pending.map((check) => check.id),
+          warned: warned.map((check) => check.id),
+          strict,
+        },
+        null,
+        2,
+      ),
+    );
   } else {
     for (const check of checks) {
-      const mark = check.status === "pass" ? "PASS" : check.status === "warn" ? "WARN" : "FAIL";
+      const mark =
+        check.status === "pass" ? "PASS" : check.status === "pending" ? "PEND" : check.status === "warn" ? "WARN" : "FAIL";
       console.log(`${mark}  ${check.id.padEnd(20)} ${check.detail}`);
     }
-    console.log(`\n${checks.length - failed.length - warned.length}/${checks.length} pass, ${warned.length} warn, ${failed.length} fail`);
+    console.log(
+      `\n${checks.length - failed.length - pending.length - warned.length}/${checks.length} pass, ` +
+        `${pending.length} pending, ${warned.length} warn, ${failed.length} fail${strict ? " (strict)" : ""}`,
+    );
   }
 
-  process.exit(failed.length > 0 ? 1 : warned.length > 0 ? 2 : 0);
+  if (failed.length > 0 || strictFailures.length > 0) process.exit(1);
+  process.exit(warned.length > 0 ? 2 : 0);
 }
 
 main().catch((error) => {

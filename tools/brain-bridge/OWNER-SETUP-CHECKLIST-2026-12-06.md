@@ -1,27 +1,46 @@
 # Brain Bridge — Consolidated Owner Setup Checklist (2026-12-06)
 
-One sitting. Everything code-side is implemented and tested; nothing below is provisioned
-yet. Stop when Phase 6 evidence is collected. Do not activate workflows, do not expose Ollama.
+One sitting. The `litt-brain` tunnel **already exists** and is reused; do not create another one.
+The public hostname is intentionally inactive until Access is provisioned and verified.
 
-Budget: **$0**. No new models. No paid inference. No production deploy or migration.
+Budget: **$0**. No new models, paid inference, production deploy or migration. Do not expose
+Ollama. Do not modify `litlabs-tunnel` or the `cloudflared` service.
 
-## Phase 0 — Permissions (one token)
+## Current state (verified 2026-12-07)
+
+| Item | State |
+|---|---|
+| Tunnel `litt-brain` | exists — `f7485a46-fdfa-4396-9c19-a6618c870a82`, 0 connectors |
+| Tunnel credentials/token | stored under `~/.cloudflared` and `C:\ProgramData\LiTT\brain-bridge` |
+| Ingress | repaired; origin `127.0.0.1:11435`; connector stopped |
+| DNS / Access app / service token | blocked — token lacks Edit grants |
+| Scheduled task | not installed (waits for the Access AUD) |
+| Shared `litlabs-tunnel` + cloudflared service | untouched, running |
+
+## Phase 0 — Token grants (the only real blocker)
 
 Cloudflare dashboard → My Profile → API Tokens → Edit the token used by this repo.
 
 | Scope | Permission group | Level |
 |---|---|---|
-| Zone `litlabs.net` | DNS | Edit |
+| Zone `litlabs.net` | DNS | **Edit** |
 | Zone `litlabs.net` | Zone | Read |
-| Account | Access: Apps and Policies | Edit |
-| Account | Access: Service Tokens | Edit |
+| Account | Access: Apps and Policies | **Edit** |
+| Account | Access: Service Tokens | **Edit** |
 | Account (optional) | Access: Organizations, Identity Providers, and Groups | Read |
 
-Tunnel creation uses the existing `cloudflared` cert.pem, so **Cloudflare Tunnel:Edit is not
-required**. If the token cannot list accounts, pass `--account b05fa9d23a442d5ca2f6a5b1cd8380f7`.
-Rationale and the resolved "2 vs 4 scopes" discrepancy: `OWNER-AUTHORIZATION-2026-12-06.md` §1–2.
+The token currently has Access **Read** (GET works) but not **Edit**: app and service-token POSTs
+return `403`, code `1010`. DNS returns `403`, code `10000`. That is why the previous apply created
+the tunnel but could not create Access or DNS. `Cloudflare Tunnel:Edit` is **not** required — the
+tunnel is created by the authenticated `cloudflared` CLI.
 
-## Phase 1 — Preflight (admin PowerShell, repo root)
+If `1010` persists after granting Access **Edit** (Cloudflare has an open report of this opaque
+failure), create the Access app + service-token-only policy and the `n8n-brain-bridge` token in the
+Zero Trust dashboard, copy the token's `client_id`/`client_secret` to
+`C:\ProgramData\LiTT\brain-bridge\cloudflare\access-token.json`, then re-run. The provisioner
+reuses an existing app by hostname and token by name, so only the DNS API grant is still needed.
+
+## Phase 1 — Preflight and diagnosis
 
 ```powershell
 cd C:\LiTT\Canonical-2026
@@ -30,39 +49,75 @@ git checkout agent/brain-bridge-20261206
 git pull --ff-only
 
 node tools\brain-bridge\doctor.mjs
-node tools\brain-bridge\cloudflare\provision.mjs
+node tools\brain-bridge\cloudflare\provision.mjs --diagnose
 powershell -ExecutionPolicy Bypass -File tools\brain-bridge\setup.ps1
 ```
 
-Expected preflight: local checks pass; FAIL only `scheduled_task` / `credentials`; plan status
-`blocked` with only the DNS permission action (Access app is `planned`). Nothing is written.
+Expected now:
 
-## Phase 2 — Provision + install (one command)
+- Doctor: local checks pass; tunnel exists but **0 connectors**; task/secret/Access/heartbeat are
+  **PEND**, not FAIL. Exit 0.
+- `--diagnose`: three permission rows, each with the exact missing grant and sanitized code; zero
+  writes.
+- Dry run: `status: planned` with the tunnel reused; DNS planned only after Access.
+
+## Phase 2 — Provision and install
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\brain-bridge\setup.ps1 -Apply -AcceptFreeTier
 ```
 
-Creates, in order: `litt-brain` tunnel → proxied CNAME `brain.litlabs.net` → Access app
-`LiTT Brain Bridge` → service-token-only policy → service token `n8n-brain-bridge` → local
-ingress (`127.0.0.1:11435`) → `LiTT Brain Bridge` scheduled task. Re-running is idempotent.
-It verifies the Access app, policy, token and public edge before reporting success.
+Order is enforced in code:
 
-If it stops with `exit 2`, apply the named permission and re-run; no partial object is duplicated.
+1. Reuse the existing `litt-brain` tunnel (never recreate it).
+2. Verify all three write permissions **before any write**; stop with exit 2 if any is missing.
+3. Create the Access app `LiTT Brain Bridge`.
+4. Create/reuse the service token `n8n-brain-bridge` and add a **service-token-only** policy.
+5. Verify the Access app + policy before proceeding.
+6. Create the proxied CNAME `brain.litlabs.net -> f7485a46-….cfargotunnel.com`.
+7. Write local ingress (`127.0.0.1:11435`) and install the `LiTT Brain Bridge` task.
+8. Leave the tunnel connector **stopped** and print the exact start command.
 
-## Phase 3 — Local verification
+Re-running is idempotent and resumable: `provision-state.json` records the tunnel, Access ids,
+permission verdicts, DNS status and `connector: stopped`. No secret is stored in that file.
+
+If it exits 2, nothing public was created; fix the named grant and re-run — it resumes.
+
+## Phase 3 — Verify protection before activation
 
 ```powershell
-node tools\brain-bridge\doctor.mjs
-Get-ScheduledTask -TaskName "LiTT Brain Bridge" | Format-List State
-curl.exe -s -o NUL -w "%{http_code}`n" http://127.0.0.1:11435/api/tags        # expect 401
-curl.exe -s -o NUL -w "%{http_code}`n" https://brain.litlabs.net/api/tags        # expect 401/403/302, NEVER 200
-curl.exe -s -o NUL -w "%{http_code}`n" http://127.0.0.1:11434/api/tags          # expect 200 (Ollama unchanged)
+# Access must exist before the connector starts
+node tools\brain-bridge\cloudflare\provision.mjs --verify-only
+
+# Local proxy must reject an unauthenticated request (expect 401, never 200)
+curl.exe -s -o NUL -w "%{http_code}`n" http://127.0.0.1:11435/api/tags
+
+# Public hostname must be inactive until the connector starts
+curl.exe -s -o NUL -w "%{http_code}`n" https://brain.litlabs.net/api/tags
 ```
 
-Doctor must show `service_health` PASS once the heartbeat appears (≤30 s after the task starts).
+Do **not** start the connector if `--verify-only` reports a missing app, a missing service-token
+policy, an allow/bypass policy, or (after activation) a `200` without credentials.
 
-## Phase 4 — n8n credential (Railway UI)
+## Phase 4 — Start the connector (separate action)
+
+Only after Phase 3 passes:
+
+```powershell
+cloudflared tunnel --config "C:\ProgramData\LiTT\brain-bridge\cloudflared\config.yml" run litt-brain
+```
+
+Run it as its own process/service; do not modify the existing `litlabs-tunnel` service. Then
+re-check the edge:
+
+```powershell
+curl.exe -s -o NUL -w "%{http_code}`n" https://brain.litlabs.net/api/tags   # expect 401/403/302, NEVER 200
+node tools\brain-bridge\doctor.mjs --strict
+```
+
+`--strict` turns any remaining pending install item into a failure.
+
+## Phase 5 — n8n credential (Railway UI)
 
 1. Import `n8n/workflows/09-brain-connection-proof.json` — leave **Inactive**.
 2. Create a Custom Auth credential `LiTT Brain Bridge — Access + shared secret`:
@@ -71,16 +126,16 @@ Doctor must show `service_health` PASS once the heartbeat appears (≤30 s after
    - `X-LiTT-Bridge-Secret` from `C:\ProgramData\LiTT\brain-bridge\bridge.secret`
 3. Run the workflow **once, manually, on Railway**. Record the execution ID.
 
-`railway run` is not proof: it executes on this PC. Proof requires the n8n execution record
-from the Railway-hosted instance, plus the bridge heartbeat `requests` increment.
+`railway run` executes on this PC, not on Railway; it is not proof. Proof requires the Railway
+execution record plus a bridge heartbeat `requests` increment.
 
-## Phase 5 — Acceptance
+## Phase 6 — Acceptance
 
 ### Negative checks (from n8n or `railway ssh`)
 
 | Case | Expect |
 |---|---|
-| no shared-secret header / wrong secret | 401 |
+| no/wrong `X-LiTT-Bridge-Secret` | 401 |
 | no Access headers | 302 to Access |
 | replayed assertion | 401 |
 | `litt-coder:16k` (gated lane model) | 403 `model_not_allowed` |
@@ -107,39 +162,36 @@ litt doctor
 printf '/ask reply with the single word pong\n' | litt
 ```
 
-Expected everywhere: real local answer; Android reaches Ollama over Tailscale, not the bridge.
+### Dispatch (only after Phase 6 proof passes)
 
-### Dispatch (only after the proof returns PASS)
-
-Import `10-agent-dispatch.json` inactive, then: single CHAT job → `ok`; batch of three →
+Import `10-agent-dispatch.json` inactive. Single CHAT job → `ok`; batch of three →
 high→normal→low; QUICK → `lane_disabled`; brain off → `offline` with `retryable: true`.
 Do **not** activate it.
 
-## Phase 6 — Evidence to record
+## Phase 7 — Evidence to record
 
 | Field | Value |
 |---|---|
 | Provisioning status / date | |
-| Edge HTTP status | |
+| Tunnel id reused | `f7485a46-fdfa-4396-9c19-a6618c870a82` |
+| Access app id / AUD | |
+| Edge HTTP status after connector | |
 | n8n execution ID / timestamp | |
 | Bridge heartbeat `requests` before → after | |
 | Android result | |
 | Windows result | |
-| Rollback tested? (Y/N, dry run only is fine) | |
+| `doctor --strict` result | |
 
-## Rollback (any time)
+## Rollback (any time; public route is currently inactive)
 
 ```powershell
-# stop and remove the local proxy, secret and task
 powershell -ExecutionPolicy Bypass -File tools\brain-bridge\setup.ps1 -Rollback
-
-# remove only Cloudflare objects this tool created (dry run first)
-node tools\brain-bridge\cloudflare\provision.mjs --rollback
-node tools\brain-bridge\cloudflare\provision.mjs --rollback --yes
+node tools\brain-bridge\cloudflare\provision.mjs --rollback        # dry run
+node tools\brain-bridge\cloudflare\provision.mjs --rollback --yes  # owned objects only
 ```
 
-Never deletes `litlabs-tunnel`, other DNS records, other Access apps or other service tokens.
-Ollama's binding and the qualified Windows/Android installs are untouched.
+Never deletes `litlabs-tunnel`, its service, other DNS records, other Access apps or other service
+tokens. Ollama's binding and the qualified Windows/Android installs are untouched.
 
 ## Lane enablement (separate approval, later)
 
@@ -148,11 +200,10 @@ node tools\brain-bridge\lane-enable.mjs --lane CODE --approve `
   --approved-by "Larry" --reason "<why>" --dry-run
 ```
 
-Without `--approve`, `--approved-by` and `--reason` it refuses and changes nothing. It flips one
-lane in `lanes.json`; the drift test then requires the n8n map and Studio mirror to be updated in
-the same change. Proxy restart applies the new allowlist. No lane is enabled by this checklist.
+Without `--approve`, `--approved-by` and `--reason` it refuses and changes nothing. No lane is
+enabled by this checklist.
 
 ## Stop condition
 
-After Phase 6: stop. The bridge is **operational only if** the Railway-originated n8n execution
-and a real `litt-builder:8k` inference both succeeded. Anything less is "provisioned/tested".
+Stop after Phase 7. The bridge is **operational only if** the Railway-originated n8n execution and
+a real `litt-builder:8k` inference both succeeded. Anything less is “provisioned/tested”.

@@ -132,7 +132,36 @@ export function classifyEdgeStatus(statusCode) {
     return { status: "pass", detail: `edge enforces auth (HTTP ${statusCode})` };
   }
   if (statusCode === 0) {
-    return { status: "warn", detail: "brain hostname not provisioned yet" };
+    return { status: "pending", detail: "brain hostname not active yet (no DNS/connector)" };
+  }
+  if ([502, 503, 522, 523, 530].includes(statusCode)) {
+    return { status: "pending", detail: `edge not ready (HTTP ${statusCode}; connector or origin offline)` };
   }
   return { status: "warn", detail: `unexpected edge status ${statusCode}` };
+}
+
+/**
+ * The local proxy must reject an unauthenticated request. A 200 here is a
+ * credential bypass and therefore fatal; a closed port is just "not started".
+ */
+export function classifyLocalAuth(statusCode) {
+  if (statusCode === 0) return { status: "pending", detail: "proxy not listening yet" };
+  if (statusCode === 200) return { status: "fail", detail: "proxy answered 200 without credentials" };
+  if ([401, 403].includes(statusCode)) return { status: "pass", detail: `unauthenticated request rejected (HTTP ${statusCode})` };
+  return { status: "warn", detail: `unexpected local status ${statusCode}` };
+}
+
+/** A created-but-unconnected tunnel is provisioned, not operational. */
+export function classifyTunnelState(tunnel, connectionCount = 0) {
+  if (!tunnel) return { status: "pending", detail: "dedicated tunnel not created yet" };
+  if (connectionCount === 0) {
+    return {
+      status: "pending",
+      detail: `tunnel ${tunnel.name} exists (${tunnel.id}) but has 0 connectors — activation pending`,
+    };
+  }
+  return {
+    status: "pass",
+    detail: `tunnel ${tunnel.name} exists (${tunnel.id}) with ${connectionCount} connector${connectionCount === 1 ? "" : "s"}`,
+  };
 }

@@ -1,7 +1,6 @@
 # Brain Bridge — Owner Authorization & Qualification Batch (2026-12-06)
 
-One sitting. Nothing below has been provisioned yet. Everything local is built and tested;
-this document covers only the actions that require Larry's Cloudflare/Railway authority.
+One sitting. The dedicated `litt-brain` tunnel is now provisioned (`f7485a46-fdfa-4396-9c19-a6618c870a82`, 0 connectors) and is reused; Access/DNS remain owner-gated. Everything local is built and tested; this document covers only the actions that require Larry's Cloudflare/Railway authority.
 For the one-page, copy-paste sequence see `OWNER-SETUP-CHECKLIST-2026-12-06.md`.
 
 ## Status vocabulary (applied honestly)
@@ -10,7 +9,7 @@ For the one-page, copy-paste sequence see `OWNER-SETUP-CHECKLIST-2026-12-06.md`.
 |---|---|---|
 | **Implemented** | Code exists in the branch | proxy, provisioner, doctor, dispatch, lane registry, capability reporting |
 | **Tested** | Automated/local runtime evidence | proxy 110 checks, live 18 checks, 53 app tests, typecheck clean |
-| **Provisioned** | Created in Cloudflare / installed on the PC | **none** |
+| **Provisioned** | Created in Cloudflare / installed on the PC | **`litt-brain` tunnel only** (0 connectors); no Access/DNS/task |
 | **Operational** | Proven from Railway | **none** |
 
 ## 1. Exact Cloudflare token permissions
@@ -49,22 +48,57 @@ With the `cloudflared` cert.pem path, the practical minimum is **3 API permissio
 Access Apps/Policies Edit, Access Service Tokens Edit) plus the existing CLI login. Tunnel:Edit is
 only needed for API-driven tunnel creation.
 
+### 2.1 Observed failure codes (2026-12-07, after the owner apply)
+
+The token has the Access **Read** operations but not **Edit**. Captured with the non-mutating
+empty-body write probe and a throwaway service-token create/delete:
+
+| Operation | HTTP | Code | Verdict |
+|---|---|---|---|
+| DNS read / write probe | 403 | `10000` | `Zone:DNS:Edit` missing |
+| Access apps read | 200 | — | read granted |
+| Access apps write probe | 403 | `1010` | `Access: Apps and Policies:Edit` missing |
+| Access tokens read | 200 | — | read granted |
+| Access tokens write probe | 403 | `1010` | `Access: Service Tokens:Edit` missing |
+| Access organizations read | 403 | `10000` | optional; never gates writes |
+
+`1010: undefined` is Cloudflare's opaque Access write rejection, not a payload error — the same
+code appeared for a minimal body and for a throwaway service token. Grant **Edit** (not Read) on
+the three groups above; no other change is needed.
+
+If `1010` persists after the grant (Cloudflare has an open report of this exact failure), create the
+Access app + service-token-only policy and the `n8n-brain-bridge` service token in the Zero Trust
+dashboard, place the token's `client_id`/`client_secret` in
+`C:\ProgramData\LiTT\brain-bridge\cloudflare\access-token.json`, then re-run `--apply`. Existing
+objects are reused, so only the DNS API grant remains.
+
 ## 3. One-command provisioning (owner, admin shell)
 
 ```powershell
 cd C:\LiTT\Canonical-2026
 git checkout agent/brain-bridge-20261206
 
-# 1. Read-only preflight and plan
+# 1. Read-only preflight, permission diagnosis and plan
+node tools\brain-bridge\doctor.mjs
+node tools\brain-bridge\cloudflare\provision.mjs --diagnose
 powershell -ExecutionPolicy Bypass -File tools\brain-bridge\setup.ps1
 
-# 2. Review output, then apply (creates tunnel, CNAME, Access app, policy, token, task)
+# 2. Review output, then apply (reuses litt-brain; Access before DNS; installs the task)
 powershell -ExecutionPolicy Bypass -File tools\brain-bridge\setup.ps1 -Apply -AcceptFreeTier
 ```
 
-The apply run prints every object and writes no secret to stdout. If a step is blocked, it stops
-with the exact permission that is missing. Re-running is idempotent: existing objects are reused,
-and a conflicting DNS record is never overwritten.
+The apply run reuses the existing tunnel, verifies all three write permissions **before any
+write**, creates and verifies the Access app/policy/token **before** the CNAME, installs the proxy
+task, and leaves the tunnel connector stopped. It prints every object and writes no secret to
+stdout. If a step is blocked, it exits 2 with the exact permission and sanitized code; zero
+Cloudflare writes occurred. Re-running resumes from `provision-state.json`: existing objects are
+reused and a conflicting DNS record is never overwritten.
+
+Activate the connector only after `--verify-only` passes:
+
+```powershell
+cloudflared tunnel --config "C:\ProgramData\LiTT\brain-bridge\cloudflared\config.yml" run litt-brain
+```
 
 Provisioner flags, if you prefer to run steps separately:
 
@@ -78,10 +112,19 @@ node tools/brain-bridge/cloudflare/provision.mjs --rollback --yes   # remove own
 
 ## 4. Post-provision verification (automatic)
 
-`--apply` runs verification before it reports success: Access app exists for the hostname, an
-allow/bypass policy is absent, a service-token policy is present, the `n8n-brain-bridge` token
-exists, and `https://brain.litlabs.net/api/tags` answers **401/403/302** — never 200. A 200 aborts
-with a CRITICAL action.
+`--apply` verifies the Access app, the absence of an allow/bypass policy, the service-token-only
+policy and the `n8n-brain-bridge` token before it reports success. It also probes the **local**
+proxy (expects `401`; a `200` is CRITICAL) and the public edge (`401/403/302` pass; `0`/`5xx` are
+pending until the connector runs; a `200` aborts with CRITICAL). The connector is never started by
+the provisioner, so no public route exists until Access is verified and the owner starts it.
+
+After activation, re-check:
+
+```powershell
+node tools\brain-bridge\cloudflare\provision.mjs --verify-only
+node tools\brain-bridge\doctor.mjs --strict
+curl.exe -s -o NUL -w "%{http_code}`n" https://brain.litlabs.net/api/tags   # 401/403/302, never 200
+```
 
 ## 5. Railway / n8n acceptance tests
 
