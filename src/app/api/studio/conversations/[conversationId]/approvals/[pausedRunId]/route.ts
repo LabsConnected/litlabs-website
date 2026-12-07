@@ -957,6 +957,11 @@ export async function POST(
     executionRequested: true,
     signal: abortController.signal,
     userId,
+    // The resumed run's target project name — its approval reasons
+    // carry the same project-target prefix as the original run's
+    // (approval-target.ts). Resolved from the paused run's own project,
+    // never from client input.
+    projectName: resumeProject?.name ?? undefined,
     isStaticWorkspace: resumeProject?.framework === "static" ? true : undefined,
     // Item 5a — persist the resumed loop's ProgressEvents to the parent
     // run's action_events log, the same Activity truth as the initial run.

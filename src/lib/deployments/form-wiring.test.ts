@@ -170,3 +170,58 @@ describe("wirePublishedForms — forms that are never hijacked", () => {
     expect(wirePublishedForms(html, "")).toBe(html);
   });
 });
+
+describe("wirePublishedForms — competing page handlers (the live bypass)", () => {
+  it("strips an inline onsubmit from a form it wires", () => {
+    const html = page(
+      `<form action="#" onsubmit="return saveLead(event)"><input name="name"><input name="email">` +
+        `<button type="submit">Get My Free Quote</button></form>` +
+        `<script>function saveLead(e){e.preventDefault();var leads=JSON.parse(localStorage.getItem('qa_roofing_leads')||'[]');leads.push(1);localStorage.setItem('qa_roofing_leads',JSON.stringify(leads));}</script>`,
+    );
+    const out = wirePublishedForms(html, DEP);
+    expect(out).toContain('action="/api/forms/submit"');
+    expect(out).toContain('data-litt-form="1"');
+    expect(out).not.toContain("onsubmit");
+    expect(out).toContain(`name="deploymentId" value="${DEP}"`);
+  });
+
+  it("strips an inline onclick from the submit control of a wired form only", () => {
+    const html = page(
+      `<form method="post"><input name="email">` +
+        `<button type="submit" onclick="saveLead()">Send</button>` +
+        `<button type="button" onclick="toggleFaq()">FAQ</button></form>`,
+    );
+    const out = wirePublishedForms(html, DEP);
+    expect(out).not.toContain('onclick="saveLead()"');
+    // Non-submit controls keep their handlers.
+    expect(out).toContain('onclick="toggleFaq()"');
+  });
+
+  it("strips onclick from a button with no type (a default submit) in a wired form", () => {
+    const html = page(
+      `<form method="post"><input name="email"><button onclick="saveLead()">Send</button></form>`,
+    );
+    const out = wirePublishedForms(html, DEP);
+    expect(out).not.toContain('onclick="saveLead()"');
+  });
+
+  it("binds the upgrade script at the document in the capture phase and stops the event", () => {
+    const html = page(`<form method="post"><input name="email"></form>`);
+    const out = wirePublishedForms(html, DEP);
+    expect(out).toContain('document.addEventListener("submit"');
+    expect(out).toContain("stopImmediatePropagation()");
+    expect(out).toContain("},true);");
+    // The marker still appears exactly once, so re-serving never duplicates it.
+    expect(out.match(/querySelectorAll\("form\[data-litt-form\]"\)/g)).toHaveLength(1);
+  });
+
+  it("never strips handlers from a form it does not wire (owner's external endpoint)", () => {
+    const form =
+      `<form action="https://formspree.io/f/abc123" method="post" onsubmit="return validate()">` +
+      `<input name="email"><button type="submit" onclick="track()">Send</button></form>`;
+    const out = wirePublishedForms(page(form), DEP);
+    expect(out).toContain('onsubmit="return validate()"');
+    expect(out).toContain('onclick="track()"');
+    expect(out).not.toContain("deploymentId");
+  });
+});
