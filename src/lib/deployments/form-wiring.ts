@@ -29,6 +29,19 @@
  * The script is honest: it shows success only after the backend
  * confirms the lead was stored, and a failure message otherwise.
  *
+ * Ownership of the submit event is total, because a live build proved
+ * anything less is bypassable: a model-written page carried its own
+ * saveLead handler that stored the submission in the visitor's
+ * localStorage and thanked the visitor for a lead that was never
+ * delivered. So wiring a form also strips its inline `onsubmit` and
+ * the inline `onclick` of its submit controls, and the upgrade script
+ * listens for submit at the document in the CAPTURE phase and stops
+ * the event there — before any handler the page itself registered
+ * (inline or addEventListener) can run. Capture that never involves a
+ * real form submit at all (a div dressed up as a form, a script that
+ * renders the form at runtime) cannot be rewired by string surgery;
+ * the form-delivery publish gate flags those builds before they ship.
+ *
  * Never touched: forms with an absolute external action (the owner's
  * own endpoint), forms carrying an explicit endpoint attribute, and
  * deliberate GET forms (search/navigation). Stored artifacts and
@@ -43,9 +56,11 @@ export const FORM_UPGRADE_SCRIPT = `<script>
     if(!el){el=document.createElement("p");el.setAttribute("data-litt-form-status","1");form.appendChild(el);}
     el.textContent=msg;}
   var forms=document.querySelectorAll("form[data-litt-form]");
-  for(var i=0;i<forms.length;i++){(function(form){
-    form.addEventListener("submit",function(e){
-      e.preventDefault();
+  if(!forms.length)return;
+  document.addEventListener("submit",function(e){
+    var form=e.target;
+    if(!form||form.nodeName!=="FORM"||!form.hasAttribute("data-litt-form"))return;
+    e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
       var idInput=form.querySelector('input[name="deploymentId"]');
       var deploymentId=(idInput&&idInput.value)||"";
       if(!deploymentId){showStatus(form,"This form connects automatically when the site is published.");return;}
@@ -67,8 +82,7 @@ export const FORM_UPGRADE_SCRIPT = `<script>
           if(btn)btn.removeAttribute("disabled");
           showStatus(form,"Something went wrong sending your request \\u2014 please call us instead.");
         });
-    });
-  })(forms[i]);}
+  },true);
 })();
 </script>`;
 
@@ -112,6 +126,15 @@ function insertAttr(tag: string, name: string, value: string): string {
   return `${tag.slice(0, -1)} ${name}="${value}">`;
 }
 
+function removeAttr(tag: string, name: string): string {
+  const withValue = new RegExp(
+    `\\s+(?<![-\\w])${name}\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+)`,
+    "i",
+  );
+  const bare = new RegExp(`\\s+(?<![-\\w])${name}(?=[\\s/>])`, "i");
+  return tag.replace(withValue, "").replace(bare, "");
+}
+
 // ─── Form body helpers ──────────────────────────────────────────────
 
 interface InputMatch {
@@ -128,6 +151,27 @@ function findInput(body: string, name: string): InputMatch | null {
     }
   }
   return null;
+}
+
+/**
+ * Remove inline `onclick` handlers from the submit controls of a form
+ * being wired. A click handler on the submit button is the other half
+ * of the fake-capture pattern: it runs before the submit event exists,
+ * so it can stash the lead in localStorage and print a success message
+ * while the platform never sees the submission. Non-submit controls
+ * (type="button" toggles, steppers, FAQ buttons) keep their handlers —
+ * only the controls that submit the form are taken over.
+ */
+function stripSubmitControlHandlers(body: string): string {
+  return body.replace(/<(button|input)\b[^>]*>/gi, (tag, kind: string) => {
+    const type = getAttr(tag, "type")?.toLowerCase() ?? null;
+    const isSubmit =
+      kind.toLowerCase() === "input"
+        ? type === "submit" || type === "image"
+        : type === null || type === "submit";
+    if (!isSubmit) return tag;
+    return removeAttr(tag, "onclick");
+  });
 }
 
 // ─── Wiring ─────────────────────────────────────────────────────────
@@ -157,6 +201,13 @@ function wireForm(tag: string, body: string, deploymentId: string): WiredForm {
   let newTag = setAttr(tag, "action", LITT_FORM_ACTION);
   newTag = setAttr(newTag, "method", "post");
   if (!marked) newTag = insertAttr(newTag, "data-litt-form", "1");
+  // The platform owns submission for a wired form. A leftover inline
+  // onsubmit is a competing handler: it can "save" the lead somewhere
+  // the owner never sees (localStorage) and print a success message the
+  // backend never confirmed — the exact fake-capture pattern this
+  // wiring exists to close. Strip it; the upgrade script's
+  // capture-phase listener is the only submit handler a wired form has.
+  newTag = removeAttr(newTag, "onsubmit");
 
   let prefix = "";
   const idInput = findInput(body, "deploymentId");
@@ -173,6 +224,8 @@ function wireForm(tag: string, body: string, deploymentId: string): WiredForm {
     prefix += `<input type="hidden" name="deploymentId" value="${deploymentId}">`;
   }
   if (!findInput(body, "website")) prefix += HONEYPOT_INPUT;
+
+  body = stripSubmitControlHandlers(body);
 
   return { tag: newTag, body: prefix + body, isLittForm: true };
 }

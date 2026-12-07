@@ -137,6 +137,11 @@ export function resolveChatImageSrc(
   if (!src) return src;
   if (isAbsoluteHttpUrl(src)) return rescueR2DevUrl(src);
   if (src.startsWith("data:") || src.startsWith("blob:")) return src;
+  // An already-resolved app route (e.g. the authenticated raw-file
+  // route an adapter or a prior resolution produced) is servable
+  // as-is. Feeding it back through the workspace-path mapping would
+  // wrap it as "public/api/…" and break the render.
+  if (src.startsWith("/api/")) return src;
   if (!projectId) return src;
   return workspaceRawFileUrl(projectId, src) ?? src;
 }
