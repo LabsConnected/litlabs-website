@@ -1160,15 +1160,31 @@ const PROJECT_ROOT_PATH_ALIASES: ReadonlySet<string> = new Set([
  *   - absolute path outside cwd → unchanged (the sandbox still blocks it)
  * Returns null when no normalization applied.
  */
+/** Tools whose `path` is a DIRECTORY containing a package.json. */
+const PACKAGE_DIR_TOOLS = new Set(["project.inspect_package", "project.profile"]);
+
 function normalizeToolPathArg(
   toolId: string,
   raw: string,
   cwd?: string,
 ): string | null {
-  if (toolId !== "project.list_files" && toolId !== "project.read_file") {
+  const isPathTool = toolId === "project.list_files" || toolId === "project.read_file";
+  const isPackageDirTool = PACKAGE_DIR_TOOLS.has(toolId);
+  if (!isPathTool && !isPackageDirTool) {
     return null;
   }
   const trimmed = raw.trim().replace(/^["'`]+|["'`]+$/g, "");
+  // project.inspect_package takes a DIRECTORY. A model that names the file
+  // ("package.json", "packages/cli/package.json") gets the containing
+  // directory instead of a path the handler cannot read. Nothing is invented:
+  // only the trailing package.json segment is removed.
+  if (isPackageDirTool) {
+    const fileMatch = /^(.*?)package\.json$/i.exec(trimmed);
+    if (fileMatch) {
+      const dir = fileMatch[1].replace(/[\\/]+$/, "");
+      return dir === "" ? "." : dir;
+    }
+  }
   if (trimmed !== raw && trimmed === "") return ".";
   if (PROJECT_ROOT_PATH_ALIASES.has(trimmed.toLowerCase())) return ".";
   if (cwd && /^[a-z]:[\\/]|^\\\\|^\//i.test(trimmed)) {
@@ -1292,6 +1308,26 @@ export function normalizeToolCallArgs(
   if (coerced.positional && (unwrapped as unknown as unknown[]).length > 0) {
     renames.push(["<positional-array>", positionalProps.slice(0, (unwrapped as unknown as unknown[]).length).map((p) => p.name).join(", ")]);
   }
+  // A tool whose `path` is OPTIONAL never reached the donor-rename loop above,
+  // so a weak model's file-ish key ({"file":"package.json"}) silently became
+  // "no path" and the root package was reported as the answer. Promote a
+  // single nonempty alias to `path`; two or more stay untouched (ambiguous).
+  if (PACKAGE_DIR_TOOLS.has(toolId) && out.path === undefined) {
+    const pathAliases = [
+      "file", "filepath", "file_path", "filePath", "filename", "file_name", "fileName",
+      "package", "packagejson", "package_json", "packageJson", "manifest",
+      "dir", "directory", "folder", "target",
+    ];
+    const present = pathAliases.filter(
+      (key) => typeof out[key] === "string" && (out[key] as string).trim() !== "",
+    );
+    if (present.length === 1) {
+      out.path = out[present[0]];
+      delete out[present[0]];
+      renames.push([present[0], "path"]);
+    }
+  }
+
   for (const field of required) {
     const cur = out[field];
     if (cur !== undefined && cur !== null && !(typeof cur === "string" && cur.trim() === "")) continue;
@@ -1475,8 +1511,29 @@ const ARTIFACT_PATH_TOKEN_RE =
     "g",
   );
 const ARTIFACT_DELETE_RE = /\b(?:delete|remove|erase|unlink|discard|clean\s?up)\b/i;
-const CREATION_VERB_RE = /\b(?:create|write|build|scaffold|generate|construct|set\s*up|make)\b/i;
-const CREATION_TARGET_RE = /\b(?:build|scaffold|generate|set\s*up|create|make)\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|this\s+|an\s+)?(?:\w+\s+){0,3}(?:website|web\s*site|web\s*app|webpage|web\s*page|homepage|home\s*page|landing\s*page|app|application|project|server|api)\b/i;
+// NOTE: "build" is deliberately absent. "build" is far more often a NOUN in
+// a read-only inspection ("available build scripts", "build tool", "the build
+// failed"), and as a bare creation verb it turned "Identify the available
+// build scripts" about package.json into a creation request — the completion
+// gate then demanded a mutation the user had explicitly forbidden (measured
+// live 2026-12-08, "Request NOT satisfied: package.json is unchanged"). The
+// genuine "build a website/app" phrasing is still covered by
+// CREATION_TARGET_RE below, which requires the artifact noun after it.
+const CREATION_VERB_RE = /\b(?:create|write|scaffold|generate|construct|set\s*up|make)\b/i;
+/** Non-global twin of ARTIFACT_FILENAME_RE for repeated clause tests. */
+const ARTIFACT_FILENAME_SINGLE_RE = new RegExp(`\\b[\\w.-]+\\.(?:${ARTIFACT_EXT})\\b`, "i");
+/**
+ * Creation verb as the OPENING of a clause — the imperative shape that
+ * actually requests work ("Build me a page with index.html", "create
+ * hello.mjs"). A verb appearing mid-clause is usually a noun modifier:
+ * "Show me the build output for app.js" must not read as creation.
+ */
+const CREATION_IMPERATIVE_RE =
+  /^\s*(?:please\s+|now\s+|then\s+|also\s+|first\s+|next\s+|and\s+)?(?:create|write|build|scaffold|generate|construct|make|set\s*up)\b/i;
+
+/** A clause that only FORBIDS something is not a step and not a mutation. */
+const PROHIBITION_CLAUSE_RE = /^(?:do\s+not|don'?t|never|without|no\s+need)\b/i;
+const CREATION_TARGET_RE = /\b(?:build|scaffold|generate|set\s*up|create|make)\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|this\s+|an\s+)?(?:\w+\s+){0,3}(?:website|web\s*site|web\s*app|webpage|web\s*page|homepage|home\s*page|landing\s*page|app|application|project|server|api)(?![.\w])/i;
 const MUTATION_REQUEST_RES: readonly RegExp[] = [
   // "edit/change/modify ... file/component/function/module/code/UI"
   /\b(?:edit|change|modify|update|create|write|add|delete|remove|refactor|patch|insert|replace|rename|move)\s+(?:a\s+|the\s+|this\s+|one\s+)?(?:file|component|function|module|code|line|class|interface|type|variable|constant|export|import|UI)\b/i,
@@ -1552,9 +1609,25 @@ function hasUnnegatedMatch(prompt: string, re: RegExp): boolean {
  * on-disk artifact existence check.
  */
 export function detectCreationRequest(prompt: string): boolean {
-  const mentioned = prompt.match(ARTIFACT_FILENAME_RE) !== null;
-  return hasUnnegatedMatch(prompt, CREATION_TARGET_RE)
-    || (mentioned && hasUnnegatedMatch(prompt, CREATION_VERB_RE));
+  if (hasUnnegatedMatch(prompt, CREATION_TARGET_RE)) return true;
+  // The creation verb must govern the artifact in the SAME clause. Testing
+  // the whole prompt let any creation verb anywhere combine with any filename
+  // anywhere, so "Read package.json … available build scripts" counted as
+  // "create package.json". Clause-scoped and negation-aware: "create x.mjs"
+  // still matches, "do not modify package.json" still does not.
+  // NOTE: clauses cannot be derived with CLAUSE_DELIMITER_RE here — extensions
+  // contain dots, so "create hello.mjs" would split between "hello" and
+  // "mjs". Instead, look BACKWARD from each artifact mention to the last real
+  // sentence boundary, and require the creation verb in that same clause.
+  for (const match of prompt.matchAll(ARTIFACT_FILENAME_RE)) {
+    const before = prompt.slice(0, match.index ?? 0);
+    const clause = before.split(/[;\n]|\.\s+(?=[A-Z])/).pop() ?? "";
+    if (
+      CREATION_IMPERATIVE_RE.test(clause) &&
+      hasUnnegatedMatch(clause, CREATION_IMPERATIVE_RE)
+    ) return true;
+  }
+  return false;
 }
 
 /**
@@ -1836,7 +1909,12 @@ export function decomposeSequentialRequest(prompt: string): string[] | null {
   const raw = trimmed
     .split(/\bthen\b\s*[,.]?\s*|;\s*|\.\s+(?=[A-Z])/gi)
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    // A pure prohibition ("Do not modify anything") is a constraint on the
+    // other steps, never a step of its own. Measured live: it became step 3
+    // of a read-only package inspection, so the run decomposed into model
+    // rounds and then failed the mutation gate on a change it had forbidden.
+    .filter((frag) => !PROHIBITION_CLAUSE_RE.test(frag));
   if (raw.length < 2 || raw.length > 4) return null;
   // Fold fragments without an action verb into the previous clause —
   // "create a file called foo.txt. Then run cat" can leave ".txt"-style
@@ -2674,6 +2752,20 @@ export async function runAgentLoop(
    *  fires); this bound stops the run with a truthful receipt instead. */
   const STALE_EVIDENCE_STOP_AT = 6;
   const seenSuccessKeys = new Set<string>();
+  // Bounded missing-artifact repair. A weak model answers the same
+  // "write it to exactly the path I named" correction by writing ANOTHER
+  // path each round, so every round is a new call and no repeated-call bound
+  // fires — only the round budget stopped it (measured live 2026-12-08:
+  // 12 rounds, 42s, for "create util.ts" written to src/util.ts). Two
+  // corrections is enough to prove the model cannot satisfy the named path.
+  let missingArtifactRepairs = 0;
+  const MAX_MISSING_ARTIFACT_REPAIRS = 2;
+  // Sibling of the bound above: when the model answers a mutation request
+  // with prose and NO tool call, the same repair is re-sent every round and
+  // only the round budget stops it (measured live 2026-12-08: 12 rounds,
+  // 23s, zero tool calls, the identical correction printed four times).
+  let noMutationRepairs = 0;
+  const MAX_NO_MUTATION_REPAIRS = 2;
   let staleEvidenceRounds = 0;
   let staleEvidenceNudged = false;
   // Consecutive repeats of one successful call — a weak local model can
@@ -3282,7 +3374,8 @@ export async function runAgentLoop(
         // The user asked for a mutation but no mutation tool was even
         // attempted. The model gave a final answer without making the
         // requested edit. This is NON-COMPLETION.
-        if (round >= maxRounds - 1) {
+        noMutationRepairs += 1;
+        if (noMutationRepairs > MAX_NO_MUTATION_REPAIRS || round >= maxRounds - 1) {
           return {
             content:
               `The requested edit/mutation was not performed. No mutation evidence exists ` +
@@ -3429,11 +3522,22 @@ export async function runAgentLoop(
           (f) => !fs.existsSync(path.resolve(options.cwd, f)),
         );
         if (missingArtifacts.length > 0) {
-          if (round >= maxRounds - 1) {
+          missingArtifactRepairs += 1;
+          if (missingArtifactRepairs > MAX_MISSING_ARTIFACT_REPAIRS || round >= maxRounds - 1) {
+            const writtenPaths = toolCalls
+              .filter((tc) => tc.toolId === "project.write_file" && tc.result.success)
+              .map((tc) => String((tc.inputs as { path?: unknown }).path ?? ""))
+              .filter(Boolean);
+            const elsewhere = writtenPaths.length
+              ? ` Files WERE written, but to: ${[...new Set(writtenPaths)].join(", ")} — not the ` +
+                `path the request named.`
+              : "";
             return {
               content:
                 `A mutation tool reported success, but the requested file(s) still do not ` +
-                `exist on disk: ${missingArtifacts.join(", ")}. The task was NOT completed. ` +
+                `exist on disk: ${missingArtifacts.join(", ")}.${elsewhere} The task was NOT ` +
+                `completed after ${missingArtifactRepairs - 1} correction ` +
+                `${missingArtifactRepairs - 1 === 1 ? "attempt" : "attempts"}. ` +
                 `No success is being claimed.\n\n${cleanContent}`,
               toolCalls,
               rounds,

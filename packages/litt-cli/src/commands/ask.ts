@@ -512,8 +512,15 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   const deterministicSequential = !identityOnly && !directAnswerOnly && !deterministicOpsPlan
     ? decomposeSequentialRequest(question)
     : null;
+  // Read coverage is checked even when the prompt also decomposes into
+  // clauses: a single read-only inspection often contains several sentences
+  // ("Read package.json …. Identify the name and build scripts. Do not modify
+  // anything."), and decomposition used to win, sending a fully-answerable
+  // read through the model for several rounds. Measured live 2026-12-08: 3
+  // redundant inspect_package calls, 6 rounds. A fully-covered read is the
+  // more specific classification and takes precedence below.
   const deterministicReadMatch =
-    !identityOnly && !directAnswerOnly && !deterministicOpsPlan && !deterministicSequential
+    !identityOnly && !directAnswerOnly && !deterministicOpsPlan
       ? matchReadTools(question)
       : null;
   const deterministicReadPlan =
@@ -1774,9 +1781,14 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     perfMark("ask:after-loop");
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
-    // Identity answers never streamed model deltas — print the
-    // deterministic content so text output isn't silently empty.
-    if (identityOnly && !output.structured) {
+    // Deterministic lanes never stream model deltas — print their answer
+    // explicitly, otherwise text mode shows a successful receipt with no
+    // result at all. Measured live 2026-12-08: "Read package.json … identify
+    // the name and build scripts" completed in 3ms with the right tool call
+    // and printed NOTHING; only the model lane happened to stream its prose.
+    const deterministicLane =
+      identityOnly || directOpsPlan !== null || deterministicRead !== null;
+    if (deterministicLane && !output.structured && result.content?.trim()) {
       console.log(result.content);
     }
 
