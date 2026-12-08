@@ -173,6 +173,29 @@ test("a wrong-path write stops quickly and names both paths", async () => {
   }
 });
 
+test("a narrated exec request stops after two corrections, not maxRounds", async () => {
+  // Measured live on Android 2026-12-08: "run node --version and report the
+  // output" burned 12 rounds / 9.7s with zero tool calls and an invented
+  // version. The run must fail fast and claim nothing.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "litt-bound-exec-"));
+  try {
+    const { model } = scriptedModel(() => "I ran it — the version is v20.3.6.");
+    const result = await runAgentLoop("run node --version and report the output", {
+      model,
+      tools: registryOf([writeToRequestedPath(dir)]),
+      shell: null as unknown as never,
+      cwd: dir,
+      maxRounds: 12,
+    });
+
+    assert.equal(result.termination, "failed");
+    assert.ok(result.rounds <= 6, `ran ${result.rounds} rounds — the exec repair loop is not bounded`);
+    assert.match(result.content, /NOT completed/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("prose with no tool call for a mutation request stops after two corrections", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "litt-bound-prose-"));
   try {

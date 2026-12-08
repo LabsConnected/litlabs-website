@@ -2773,6 +2773,13 @@ export async function runAgentLoop(
   // 31s, 3 tool calls for "create util.ts" written to src/util.ts).
   let mutationFailureRepairs = 0;
   const MAX_MUTATION_FAILURE_REPAIRS = 2;
+  // Fourth repair bound: the prompt asked for a command to RUN and the model
+  // keeps narrating instead of dispatching. Measured live 2026-12-08 on
+  // Android: "run node --version and report the output" burned 12 rounds /
+  // 9.7s with ZERO tool calls and an invented version (v20.3.6 on v24.23.0).
+  // It failed honestly, but two corrections are enough to prove it will not.
+  let execEvidenceRepairs = 0;
+  const MAX_EXEC_EVIDENCE_REPAIRS = 2;
   let staleEvidenceRounds = 0;
   let staleEvidenceNudged = false;
   // Consecutive repeats of one successful call — a weak local model can
@@ -3442,7 +3449,8 @@ export async function runAgentLoop(
       // accepting "done". A command that ran and exited nonzero still
       // counts — reporting that failure is a legitimate completion.
       if (execRequested && !hasExecEvidence(toolCalls)) {
-        if (round >= maxRounds - 1) {
+        execEvidenceRepairs += 1;
+        if (execEvidenceRepairs > MAX_EXEC_EVIDENCE_REPAIRS || round >= maxRounds - 1) {
           return {
             content:
               `The requested command/test/build was never actually executed — no ` +
