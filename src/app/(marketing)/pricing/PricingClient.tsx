@@ -54,7 +54,7 @@ const CARD_PLANS: CardPlan[] = [
     futurePrice: "No credit card required",
     description: PLANS.starter.description,
     credits: PLANS.starter.monthlyCredits.toLocaleString(),
-    creditLabel: "credits (one-time)",
+    creditLabel: "LiTTBits (one-time)",
     publishNote: "Previews only — this plan does not publish a site live.",
     projectLimit: PLANS.starter.activeProjectLimit,
     accent: "neutral",
@@ -70,7 +70,7 @@ const CARD_PLANS: CardPlan[] = [
     futurePrice: "Beta pricing — cancel anytime",
     description: PLANS.creator_lite.description,
     credits: PLANS.creator_lite.monthlyCredits.toLocaleString(),
-    creditLabel: "credits monthly",
+    creditLabel: "LiTTBits monthly",
     publishNote: "Publishes your site live on litlabs.net.",
     projectLimit: PLANS.creator_lite.activeProjectLimit,
     accent: "neutral",
@@ -86,7 +86,7 @@ const CARD_PLANS: CardPlan[] = [
     futurePrice: "Beta pricing — cancel anytime",
     description: PLANS.creator_beta.description,
     credits: PLANS.creator_beta.monthlyCredits.toLocaleString(),
-    creditLabel: "credits monthly",
+    creditLabel: "LiTTBits monthly",
     publishNote: "Publishes your site live on litlabs.net.",
     projectLimit: PLANS.creator_beta.activeProjectLimit,
     featured: true,
@@ -103,7 +103,7 @@ const CARD_PLANS: CardPlan[] = [
     futurePrice: "Beta pricing — cancel anytime",
     description: PLANS.pro_builder_beta.description,
     credits: PLANS.pro_builder_beta.monthlyCredits.toLocaleString(),
-    creditLabel: "credits monthly",
+    creditLabel: "LiTTBits monthly",
     publishNote: "Publishes your site live on litlabs.net.",
     projectLimit: PLANS.pro_builder_beta.activeProjectLimit,
     accent: "purple",
@@ -115,11 +115,11 @@ const CARD_PLANS: CardPlan[] = [
 const usageRules = [
   {
     title: "One visible balance",
-    copy: "See all your credits in one place — no hidden balances or surprise charges.",
+    copy: "See all your LiTTBits in one place — no hidden balances or surprise charges.",
   },
   {
-    title: "Credits per billing cycle",
-    copy: `Paid plans grant credits after each successful billing cycle; unused monthly credits expire at the end of that cycle and do not roll over. Starter includes a one-time grant of ${formatBits(getPlanCreditAllowance("starter"))} credits that does not expire.`,
+    title: "LiTTBits per billing cycle",
+    copy: `Paid plans grant LiTTBits after each successful billing cycle; unused monthly LiTTBits expire at the end of that cycle and do not roll over. Starter includes a one-time grant of ${formatBits(getPlanCreditAllowance("starter"))} LiTTBits that does not expire.`,
   },
   {
     title: "Fair usage tracking",
@@ -129,19 +129,19 @@ const usageRules = [
 
 const faq = [
   {
-    question: "What are credits?",
+    question: "What are LiTTBits?",
     answer:
-      "Credits are what you spend on billable AI actions such as chat, code generation, image creation, video generation, media processing, and terminal runtime.",
+      "LiTTBits are the platform credits used for billable AI actions such as chat, code generation, image creation, video generation, media processing, and terminal runtime.",
   },
   {
     question: "How does video generation work?",
     answer:
-      "Video is metered usage. Create a 5-second clip starting at about 79 credits. Choose Draft, Quality, or Video with Audio. Cinema and 4K are coming soon.",
+      "Video is metered usage. Create a 5-second clip starting at about 79 LiTTBits. Choose Draft, Quality, or Video with Audio. Cinema and 4K are coming soon.",
   },
   {
-    question: "Do I keep my existing Beta credits?",
+    question: "Do I keep my existing Beta LiTTBits?",
     answer:
-      "Yes. Existing balances remain visible. Monthly plan credits are used first, followed by promotional and purchased credits. Unused monthly credits expire at the end of each billing cycle and do not roll over.",
+      "Yes. Existing balances remain visible. Monthly plan LiTTBits are used first, followed by promotional and purchased LiTTBits. Unused monthly LiTTBits expire at the end of each billing cycle and do not roll over.",
   },
   {
     question: "Can I cancel anytime?",
@@ -151,7 +151,7 @@ const faq = [
   {
     question: "Is this unlimited AI?",
     answer:
-      "No. Billable AI and runtime actions have a credit cost. Free navigation, project organization, and local editing do not. LiTT asks for your approval before publishing or deploying.",
+      "No. Billable AI and runtime actions have a LiTTBits cost. Free navigation, project organization, and local editing do not. LiTT asks for your approval before publishing or deploying.",
   },
 ];
 
@@ -366,7 +366,7 @@ export default function PricingClient() {
 
         <div className={styles.heroMeta}>
           <span>LiTT</span>
-          <span>Clear credit allowances</span>
+          <span>Clear LiTTBits allowances</span>
           <span>Projects stay yours</span>
         </div>
       </section>
@@ -378,7 +378,7 @@ export default function PricingClient() {
             <h2>Simple plans. Real limits. No billing tricks.</h2>
           </div>
           <p>
-            Beta pricing stays lower during the beta period. Cancel anytime — your work and credits are always yours. Every plan gives you a live preview link. Creator Lite and up publish your site to a real address on litlabs.net. Custom domains are coming soon.
+            Beta pricing stays lower during the beta period. Cancel anytime — your work and LiTTBits are always yours. Every plan gives you a live preview link. Creator Lite and up publish your site to a real address on litlabs.net. Custom domains are coming soon.
           </p>
         </div>
 
@@ -460,7 +460,7 @@ export default function PricingClient() {
         <div className={styles.trustGrid}>
           {[
             { title: "Cancel anytime", copy: "Cancellation stops future renewals. Access continues through the paid period." },
-            { title: "No surprise charges", copy: "LiTT asks for your approval before publishing or deploying. Credits are used predictably." },
+            { title: "No surprise charges", copy: "LiTT asks for your approval before publishing or deploying. LiTTBits are used predictably." },
             { title: "Your assets stay yours", copy: "Downgrades and cancellations never delete projects, media, or data." },
             { title: "Support channel", copy: "Need help? Email support@litlabs.net — we read every one." },
           ].map((item) => (
@@ -476,7 +476,7 @@ export default function PricingClient() {
         <div className={styles.sectionHeading}>
           <div>
             <p className={styles.eyebrow}>Billing integrity</p>
-            <h2>How credits work: what you get, what resets, and what’s always yours.</h2>
+            <h2>How LiTTBits work: what you get, what resets, and what’s always yours.</h2>
           </div>
           <p>Clear allowances, clear resets, and a balance that stays yours.</p>
         </div>
@@ -495,7 +495,7 @@ export default function PricingClient() {
       <section className={styles.protectionSection}>
         <div>
           <p className={styles.eyebrow}>Beta protection</p>
-          <h2>Your work and credits do not vanish when a plan changes.</h2>
+          <h2>Your work and LiTTBits do not vanish when a plan changes.</h2>
         </div>
 
         <ul>
@@ -513,7 +513,7 @@ export default function PricingClient() {
           </li>
           <li>
             <CheckIcon />
-            Credits are tracked in a ledger with no silent balance changes.
+            LiTTBits use an immutable ledger with no silent balance changes.
           </li>
         </ul>
       </section>

@@ -144,7 +144,7 @@ const homeSchema = {
           priceCurrency: "USD",
           url: absoluteUrl("/pricing"),
           description:
-            `Free forever. ${formatBits(getPlanCreditAllowance("starter"))} credits (one-time), 1 active project.`,
+            `Free forever. ${formatBits(getPlanCreditAllowance("starter"))} LiTTBits (one-time), 1 active project.`,
         },
         {
           "@type": "Offer",
@@ -153,7 +153,7 @@ const homeSchema = {
           priceCurrency: "USD",
           url: absoluteUrl("/pricing"),
           description:
-            `Entry paid tier — creator tools at a lower price. ${formatBits(getPlanCreditAllowance("creator_lite"))} credits monthly, 3 active projects.`,
+            `Entry paid tier — creator tools at a lower price. ${formatBits(getPlanCreditAllowance("creator_lite"))} LiTTBits monthly, 3 active projects.`,
         },
         {
           "@type": "Offer",
@@ -162,7 +162,7 @@ const homeSchema = {
           priceCurrency: "USD",
           url: absoluteUrl("/pricing"),
           description:
-            `Research, write, and market with AI agents. ${formatBits(getPlanCreditAllowance("creator_beta"))} credits monthly, 5 active projects.`,
+            `Research, write, and market with AI agents. ${formatBits(getPlanCreditAllowance("creator_beta"))} LiTTBits monthly, 5 active projects.`,
         },
         {
           "@type": "Offer",
@@ -171,7 +171,7 @@ const homeSchema = {
           priceCurrency: "USD",
           url: absoluteUrl("/pricing"),
           description:
-            `Build, debug, and deploy with full AI tooling. ${formatBits(getPlanCreditAllowance("pro_builder_beta"))} credits monthly, 25 active projects.`,
+            `Build, debug, and deploy with full AI tooling. ${formatBits(getPlanCreditAllowance("pro_builder_beta"))} LiTTBits monthly, 25 active projects.`,
         },
       ],
     },

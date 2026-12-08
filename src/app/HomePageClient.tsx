@@ -663,7 +663,7 @@ function PricingSection() {
         <MpSectionHead
           kicker="Platform plans — for builders"
           title="Build and preview free. Publish from $9.99 a month."
-          copy="Credits pay for billable AI actions — chat, builds, media, and runtime. A build that fails costs 0 credits. Every plan includes a live preview link; Creator Lite and up publish your site to a real address on litlabs.net. Custom domains are coming soon."
+          copy="LiTTBits pay for billable AI actions — chat, builds, media, and runtime. A build that fails costs 0 LiTTBits. Every plan includes a live preview link; Creator Lite and up publish your site to a real address on litlabs.net. Custom domains are coming soon."
         />
         <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {PLATFORM_PLANS.map((p) => (
@@ -705,7 +705,7 @@ function PricingSection() {
 const HOME_FAQS = [
   {
     q: "What does a failed build cost?",
-    a: "0 credits. A build that fails is never charged — and you can retry without starting over.",
+    a: "0 LiTTBits. A build that fails is never charged — and you can retry without starting over.",
   },
   {
     q: "Can I export my site?",
