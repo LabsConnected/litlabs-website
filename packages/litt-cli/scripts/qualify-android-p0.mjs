@@ -174,7 +174,7 @@ function runIn(dir, prompt, { timeoutSec = 180, yes = false } = {}) {
   // of dispatching — it now fails in 2 corrections instead of 12 rounds, and
   // is recorded as a known model-quality gap, not a regression.)
   const { out, exit } = runIn(dir, "run node --version");
-  const real = /v(\d+)\.\d+\.\d+/.exec(out)?.[1];
+  const real = /v(\d+\.\d+\.\d+)/.exec(out)?.[1];
   const actual = ssh("node -v").trim().replace(/^v/, "");
   record(
     "exec: real command output",
