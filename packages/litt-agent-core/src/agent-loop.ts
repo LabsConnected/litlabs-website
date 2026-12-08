@@ -1941,6 +1941,32 @@ function toolCallHasFileEvidence(
 export const MAX_IDENTICAL_INVALID_CALLS = 3;
 
 /**
+ * Same-tool streak breaker (ported from Studio's agent-loop-v2.ts,
+ * commit 513c11ed — the "image.stock x4 with varying inputs" incident
+ * class). duplicateCallRefusal only catches a BYTE-IDENTICAL repeat; this
+ * catches the same tool called repeatedly with DIFFERENT inputs, every
+ * call succeeding, with no intervening write — a loop no other breaker
+ * governs. project.write_file never counts: a successful write IS the
+ * progress that should reset any streak, so counting it would be wrong.
+ */
+export const SAME_TOOL_STREAK_LIMIT = 3;
+
+export function countSameToolNonWritingStreak(
+  records: AgentToolCallRecord[],
+  toolId: string,
+): number {
+  if (toolId === "project.write_file") return 0;
+  let streak = 0;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
+    if (record.toolId !== toolId) return streak;
+    if (record.result.success !== true) return streak;
+    streak += 1;
+  }
+  return streak;
+}
+
+/**
  * Run the agent loop.
  *
  * The loop calls the model, parses tool calls, dispatches them through
@@ -2024,7 +2050,7 @@ export async function runAgentLoop(
   /** Set when one repeated-bad-call signature reaches the hard-stop
    *  bound — the loop terminates "failed" instead of burning every
    *  remaining round on a call the model cannot fix. */
-  let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" } | null = null;
+  let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" | "streak" } | null = null;
   let rounds = 0;
   let totalTokens = 0;
   // Last verification result from the gate (if configured). Returned in
@@ -2404,6 +2430,20 @@ export async function runAgentLoop(
       durationMs,
     };
     toolCalls.push(toolCallRecord);
+
+    // ─── Same-tool streak breaker ───────────────────────────────────
+    // Catches the same tool called repeatedly with DIFFERENT inputs,
+    // every call succeeding, with no intervening write — a loop the
+    // byte-identical duplicateCallRefusal never sees. Scoped to
+    // non-read-only tools: read-only varied research (e.g. repeated
+    // lookups while investigating) is legitimate and governed by a
+    // different mechanism, mirroring Studio's call-site scoping.
+    if (!entry.definition.readOnly && !repeatedInvalidCall) {
+      const streak = countSameToolNonWritingStreak(toolCalls, call.toolId);
+      if (streak >= SAME_TOOL_STREAK_LIMIT) {
+        repeatedInvalidCall = { toolId: call.toolId, count: streak, kind: "streak" };
+      }
+    }
 
     // Emit agent_tool_result event
     if (options.emitter) {
@@ -3843,7 +3883,7 @@ export async function runAgentLoop(
     // in a retry loop it cannot escape — terminate truthfully now
     // rather than burning the round limit. (Cast: the flag is set inside
     // the dispatchToolCall closure, which CFA cannot see.)
-    const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" } | null;
+    const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" | "streak" } | null;
     if (invalidStop) {
       // A zero-evidence loop is a failure, but the same loop AFTER the
       // requested work landed is not: the model detoured into unrelated
@@ -3920,6 +3960,11 @@ export async function runAgentLoop(
         ? `Stopped: the model kept rewriting the same file after the per-target write limit, ` +
           `instead of running what it had written. Nothing further was written; content from the ` +
           `earlier writes stands, but the task was NOT completed.`
+        : invalidStop.kind === "streak"
+        ? `${invalidStop.toolId} succeeded ${invalidStop.count} times in a row with different inputs ` +
+          `and no file was ever written — the results are already in the transcript. Stop calling ` +
+          `${invalidStop.toolId} again; use what was already fetched to make the change now, or state ` +
+          `plainly that the task could not be completed.`
         : `Stopped: the model repeated the same ${invalidStop.kind === "invalid" ? "invalid" : "failing"} ` +
           `${invalidStop.toolId} call ${invalidStop.count} times without producing a ` +
           `valid invocation. The task was NOT completed.`;
