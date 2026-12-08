@@ -1518,6 +1518,16 @@ function hasCoordinatedNegation(clause: string): boolean {
   return CLAUSE_COORDINATOR_RE.test(clause.slice(lastNegEnd));
 }
 
+/**
+ * A mutation-verb match does not count when the clause containing it is
+ * a QUESTION about something named with a mutation-shaped word, not a
+ * command to perform the mutation — "what does the update function do?",
+ * "how does the create endpoint work?". Checked against the WHOLE clause
+ * up to the match (the interrogative sits at the clause's start, unlike
+ * negation which sits right before the matched verb).
+ */
+const INFO_QUESTION_LEAD_RE = /^\s*(?:what|how|why|when|where|which|who)\b/i;
+
 function hasUnnegatedMatch(prompt: string, re: RegExp): boolean {
   for (const m of prompt.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"))) {
     const idx = m.index ?? 0;
@@ -1525,6 +1535,10 @@ function hasUnnegatedMatch(prompt: string, re: RegExp): boolean {
     // edit the file" is still a mutation request. Take the text after
     // the last clause delimiter and look at its last ~3 words only.
     const clause = prompt.slice(0, idx).split(CLAUSE_DELIMITER_RE).pop() ?? "";
+    // A question about a mutation-shaped noun ("what does the update
+    // function do?") is not a mutation request — checked against the
+    // whole clause, since the interrogative sits at its start.
+    if (INFO_QUESTION_LEAD_RE.test(clause.trim())) continue;
     const words = clause.trim().split(/\s+/).filter(Boolean).slice(-3).join(" ");
     if (!NEGATION_RE.test(words) && !hasCoordinatedNegation(clause)) return true;
   }
