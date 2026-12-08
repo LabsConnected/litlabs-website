@@ -29,13 +29,13 @@ export const revalidate = 60;
 
 export const metadata: Metadata = {
   ...buildMetadata({
-    title: "LiTTree — From Idea to Reality, Powered by AI",
+    title: "LiTT: AI Website Builder for Small Businesses",
     description:
       "Create websites, build applications and work with AI in one connected workspace — or have our team build your business website for you.",
     path: "/",
     index: true,
   }),
-  title: { absolute: "LiTTree — From Idea to Reality, Powered by AI" },
+  title: { absolute: "LiTT: AI Website Builder for Small Businesses | LiTTree LabStudios · litlabs.net" },
   // Share-preview metadata (Larry, 2026-12-05): social previews lead
   // with the small-business website offer. The og image is a clean
   // 1200×630 banner at /og/homepage-share.png (dark background, small
@@ -157,7 +157,7 @@ const homeSchema = {
         },
         {
           "@type": "Offer",
-          name: "Creator",
+          name: "Creator Beta",
           price: planOfferPrice("creator_beta"),
           priceCurrency: "USD",
           url: absoluteUrl("/pricing"),

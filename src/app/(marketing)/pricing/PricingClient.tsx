@@ -91,7 +91,7 @@ const CARD_PLANS: CardPlan[] = [
     projectLimit: PLANS.creator_beta.activeProjectLimit,
     featured: true,
     accent: "cyan",
-    cta: "Choose Creator",
+    cta: "Choose Creator Beta",
     free: false,
   },
   {
@@ -107,7 +107,7 @@ const CARD_PLANS: CardPlan[] = [
     publishNote: "Publishes your site live on litlabs.net.",
     projectLimit: PLANS.pro_builder_beta.activeProjectLimit,
     accent: "purple",
-    cta: "Choose Pro",
+    cta: "Choose Pro Builder",
     free: false,
   },
 ];
@@ -317,7 +317,7 @@ export default function PricingClient() {
   );
 
   // Resume a checkout that was interrupted by sign-in: the visitor clicked
-  // "Choose Creator"/"Choose Pro" while signed out, signed in, and landed
+  // "Choose Creator Beta"/"Choose Pro Builder" while signed out, signed in, and landed
   // back here. Take them straight to checkout for the plan they picked
   // instead of making them find and click the button a second time.
   useEffect(() => {

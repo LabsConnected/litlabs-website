@@ -95,6 +95,25 @@ export interface BusinessLead {
   updated_at: string;
 }
 
+/**
+ * A lead as presented in the owner's Studio Leads inbox: the stored row
+ * plus display fields derived server-side from its submission metadata
+ * (see lead-inbox.ts). `siteName` is the name of the owner's own project
+ * the form was submitted on, resolved through the deployment record —
+ * never from a client claim; it stays null when the deployment or
+ * project cannot be verified as the requesting owner's.
+ */
+export interface BusinessLeadInboxItem extends BusinessLead {
+  /** Service the visitor asked about, lifted from the submitted fields. */
+  serviceRequested: string | null;
+  /** Name of the owner's project/site the form was submitted on. */
+  siteName: string | null;
+  /** Page path the form was submitted from, when recorded. */
+  sitePage: string | null;
+  /** Name of the form on the site, when recorded. */
+  formName: string | null;
+}
+
 // ─── Escalations ────────────────────────────────────────────────────
 
 export type EscalationStatus = "open" | "in_progress" | "resolved" | "closed";

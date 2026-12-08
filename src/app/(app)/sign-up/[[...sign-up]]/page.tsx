@@ -5,7 +5,10 @@ import { SignUp } from "@clerk/nextjs";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Suspense } from "react";
-import { getSafeRedirectUrl } from "@/lib/safe-redirect-url";
+import {
+  getSafeRedirectUrl,
+  redirectPreservingAuthUrl,
+} from "@/lib/safe-redirect-url";
 import { SignupTracker } from "../SignupTracker";
 import {
   formatBits,
@@ -37,7 +40,7 @@ function SignUpContent() {
             Create your free LiTT account
           </h1>
           <p className="text-xs opacity-70" style={{ color: "#94a3b8" }}>
-            Start with {formatBits(getPlanCreditAllowance("starter"))} credits. No credit card required.
+            Start with {formatBits(getPlanCreditAllowance("starter"))} LiTTBits. No credit card required.
           </p>
           <p
             className="text-[11px] mt-2 leading-relaxed opacity-60"
@@ -55,7 +58,9 @@ function SignUpContent() {
           <SignUp
             forceRedirectUrl={redirectUrl}
             fallbackRedirectUrl="/studio"
-            signInUrl="/sign-in"
+            // Symmetric hop: a visitor who arrived here carrying a return
+            // path and clicks "Sign in" instead keeps it (FR-073).
+            signInUrl={redirectPreservingAuthUrl("/sign-in", redirectUrl)}
             appearance={{
               elements: {
                 header: { display: "none" },

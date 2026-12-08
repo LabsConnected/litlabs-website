@@ -87,7 +87,7 @@ const CREATOR_LITE_ENTITLEMENTS: Entitlements = {
 
 const CREATOR_BETA_ENTITLEMENTS: Entitlements = {
   planId: "creator_beta",
-  planName: "Creator",
+  planName: "Creator Beta",
   activeProjectLimit: PLAN_ENTITLEMENTS.creator_beta.activeProjectLimit,
   monthlyCredits: getPlanCreditAllowance("creator_beta"),
   privateProjects: PLAN_ENTITLEMENTS.creator_beta.features.privateProjects,

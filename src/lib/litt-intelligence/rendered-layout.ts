@@ -39,6 +39,7 @@
 
 import { parse } from "parse5";
 import { contrastRatio, parseCssColor } from "./text-contrast";
+import type { StructuredDiagnostic } from "./diagnostic-parser";
 import type { NavPatternId } from "@/lib/design-spec";
 
 // ─── Public shapes ───────────────────────────────────────────────────
@@ -550,19 +551,48 @@ export async function checkRenderedLayout(opts: {
   };
 }
 
-/** The honest user-facing sentence for a page that collapses at
- *  desktop width. */
+/**
+ * The honest user-facing sentence for a page that collapses at
+ * desktop width.
+ *
+ * FR-072: the write LANDED — this judge only runs over files already
+ * written — so the sentence says so, in plain words: no element names,
+ * no CSS properties, no pixel values (those stay in the run record
+ * via `renderedLayoutDiagnostics`). The wording is a past-tense record
+ * of this run, so a re-attached failure reason still reads as history
+ * on later loads, never as a current failure or a "try again".
+ */
 export function renderedLayoutFailureMessage(violations: LayoutViolation[]): string {
   const first = violations[0];
-  if (!first) return "I wrote the page, but its layout would collapse into a narrow column on a desktop screen, so I can't confirm it landed as intended. Please try again.";
-  const more = violations.length > 1 ? ` (and ${violations.length - 1} more like it)` : "";
+  if (!first) {
+    return (
+      "The page was written with your change in it, but it didn't pass the layout check — " +
+      "on a desktop screen it would be squeezed into a narrow column. " +
+      "The page stays in your project exactly as written — ask me to widen the layout and I'll put it right."
+    );
+  }
+  const more = violations.length > 1 ? ` There are ${violations.length} spots like this.` : "";
   return (
-    `I wrote the page, but on a desktop screen it would be squeezed into a narrow column — ` +
-    `in ${first.path} the whole page sits inside <${first.element}>, whose ${first.property} is ` +
-    `${first.declared} (${first.declaredPx}px), so the content can never spread wider than that ` +
-    `no matter how wide the screen is${more}. A page that collapses on desktop is not a finished ` +
-    `page, so I can't confirm this build landed as intended. Please try again.`
+    `The page was written with your change in it, but it didn't pass the layout check — ` +
+    `in ${first.path}, the whole page sits inside a narrow strip, so on a desktop screen it ` +
+    `would collapse into a narrow column no matter how wide the screen is.${more} ` +
+    `The page stays in your project exactly as written — ask me to widen the layout and I'll put it right.`
   );
+}
+
+/** The judge's raw output for the run record (FR-072) — see
+ *  `designContractDiagnostics` for the channel this rides. */
+export function renderedLayoutDiagnostics(
+  violations: LayoutViolation[],
+): StructuredDiagnostic[] {
+  return violations.map((v) => ({
+    file: v.path,
+    severity: "error",
+    message:
+      `<${v.element}> declares ${v.property}: ${v.declared} (${v.declaredPx}px) ` +
+      `around the whole page — page containers must allow at least ${v.thresholdPx}px`,
+    source: "rendered-layout",
+  }));
 }
 
 /** The mid-loop feedback fed back for the ONE automatic repair attempt. */
@@ -1585,16 +1615,72 @@ export async function checkHeaderNav(opts: {
   };
 }
 
-/** The honest user-facing sentence for a header that breaks the
- *  standard. */
+/**
+ * FR-072 — the customer-facing words for each header violation kind.
+ * The judge's `detail` strings carry the measured evidence (hex
+ * colours, pixel sizes, contrast ratios) for the run record via
+ * `headerNavDiagnostics`; the customer hears what the problem means
+ * for their page, in plain words.
+ */
+const PLAIN_HEADER_NAV_ISSUES: Record<HeaderNavViolationKind, string> = {
+  "missing-header":
+    "the page has no top bar at all — no logo, links and button along the top",
+  "nav-wrapped":
+    "the top bar's links wrap onto a second line instead of holding one row",
+  "nav-stacked":
+    "the top bar's parts stack on top of each other instead of sitting in one row",
+  "uneven-link-spacing": "the top bar's links are spaced unevenly",
+  "cta-count": "the top bar doesn't have exactly one main button",
+  "accent-mismatch":
+    "the logo and the top bar's button use different colours — they should share one green",
+  "link-too-small": "some of the top bar's links are too small to read comfortably",
+  "link-low-contrast":
+    "some of the top bar's links are hard to read against the bar behind them",
+  "phone-nav-wraps":
+    "on a phone the top bar's links wrap onto extra lines instead of tucking behind a menu button",
+  "phone-nav-unreachable":
+    "on a phone the navigation is hidden with no menu button to open it",
+  "nav-pattern-mismatch": "the top bar doesn't follow the style chosen for this site",
+};
+
+/**
+ * The honest user-facing sentence for a header that breaks the
+ * standard.
+ *
+ * FR-072: the write LANDED — this judge only runs over files already
+ * written — so the sentence says so, in plain words, and never asks
+ * the customer to "try again" as if nothing happened. The wording is
+ * a past-tense record of this run, so a re-attached failure reason
+ * still reads as history on later loads.
+ */
 export function headerNavFailureMessage(violations: HeaderNavViolation[]): string {
   const first = violations[0];
-  if (!first) return "I wrote the page, but its top bar does not meet the header standard, so I can't confirm it landed as intended. Please try again.";
-  const more = violations.length > 1 ? ` (and ${violations.length - 1} more like it)` : "";
+  if (!first) {
+    return (
+      "The page was written with your change in it, but its top bar didn't pass the header check. " +
+      "The page stays in your project exactly as written — ask me to fix the top bar and I'll put it right."
+    );
+  }
+  const more =
+    violations.length > 1 ? ` There are ${violations.length} header problems in total.` : "";
   return (
-    `I wrote the page, but its header does not meet the standard — in ${first.path}, ${first.detail}${more}. ` +
-    `The top bar is the first thing a visitor sees, so I can't confirm this build landed as intended. Please try again.`
+    `The page was written with your change in it, but its top bar didn't pass the header check — ` +
+    `in ${first.path}, ${PLAIN_HEADER_NAV_ISSUES[first.kind]}.${more} ` +
+    `The page stays in your project exactly as written — ask me to fix the top bar and I'll put it right.`
   );
+}
+
+/** The judge's raw output for the run record (FR-072) — see
+ *  `designContractDiagnostics` for the channel this rides. */
+export function headerNavDiagnostics(
+  violations: HeaderNavViolation[],
+): StructuredDiagnostic[] {
+  return violations.map((v) => ({
+    file: v.path,
+    severity: "error",
+    message: v.detail,
+    source: "header-nav",
+  }));
 }
 
 /** The mid-loop feedback fed back for the ONE automatic repair
