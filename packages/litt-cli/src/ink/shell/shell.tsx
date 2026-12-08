@@ -403,7 +403,11 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
             // Desktop keeps its long-standing natural-flow fallback (terminal
             // scrollback exists); a phone column has no scrollback, so the
             // frame stays ours and the oversized message is tail-clipped.
-            : (narrow || viewport.fits ? contentRows : undefined)
+            // The idle Welcome state has nothing to protect scrollback
+            // position for, so it is excluded here — fixing the excessive
+            // blank-space defect without changing the transcript's own
+            // tail-clip behavior once a conversation actually starts.
+            : (hasConversation && (narrow || viewport.fits) ? contentRows : undefined)
         }
         overflowY={!hasWorkstream && narrow ? "hidden" : undefined}
       >
