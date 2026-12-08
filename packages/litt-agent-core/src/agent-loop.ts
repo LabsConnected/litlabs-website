@@ -2766,6 +2766,13 @@ export async function runAgentLoop(
   // 23s, zero tool calls, the identical correction printed four times).
   let noMutationRepairs = 0;
   const MAX_NO_MUTATION_REPAIRS = 2;
+  // Third and last repair bound: a mutation that FAILED and was never
+  // recovered. Weak models answer the correction with another failing call
+  // (often a new wrong path), so no repeated-call bound fires and the run
+  // burns the whole round budget (measured live 2026-12-08: 12 rounds,
+  // 31s, 3 tool calls for "create util.ts" written to src/util.ts).
+  let mutationFailureRepairs = 0;
+  const MAX_MUTATION_FAILURE_REPAIRS = 2;
   let staleEvidenceRounds = 0;
   let staleEvidenceNudged = false;
   // Consecutive repeats of one successful call — a weak local model can
@@ -3344,12 +3351,35 @@ export async function runAgentLoop(
         // A required mutation failed and was never recovered. Feed the
         // real failure back to the model — do not silently continue as
         // if successful.
-        if (round >= maxRounds - 1) {
+        mutationFailureRepairs += 1;
+        if (mutationFailureRepairs > MAX_MUTATION_FAILURE_REPAIRS || round >= maxRounds - 1) {
+          const failures = toolCalls
+            .filter((tc) => !tc.result.success)
+            .slice(-4)
+            .map((tc) => `- ${tc.toolId}: ${tc.result.message}`);
+          // Name the requested path AND where the run actually wrote, so a
+          // wrong-path write is reported as a path error, not a mystery.
+          const writtenPaths = [...new Set(
+            toolCalls
+              .filter((tc) => tc.toolId === "project.write_file" && tc.result.success)
+              .map((tc) => String((tc.inputs as { path?: unknown }).path ?? ""))
+              .filter(Boolean),
+          )];
+          const requested = mentionedArtifactFiles.length ? mentionedArtifactFiles.join(", ") : null;
+          const pathNote = requested && writtenPaths.length > 0
+            ? ` The request named ${requested}; files were written to ${writtenPaths.join(", ")}. ` +
+              `That is a target-path mismatch, not a completed change.`
+            : requested
+              ? ` The request named ${requested}; nothing was written there.`
+              : "";
           return {
             content:
-              `The requested mutation failed and was not recovered before the round limit. ` +
-              `The task was NOT completed. No success is being claimed.\n\n` +
-              cleanContent,
+              `The requested mutation failed and was not recovered after ` +
+              `${mutationFailureRepairs - 1} correction ` +
+              `${mutationFailureRepairs - 1 === 1 ? "attempt" : "attempts"}. ` +
+              `The task was NOT completed. No success is being claimed.${pathNote}` +
+              (failures.length ? `\n\nFailed tool calls:\n${failures.join("\n")}` : "") +
+              `\n\n${cleanContent}`,
             toolCalls,
             rounds,
             durationMs: Date.now() - startTime,
