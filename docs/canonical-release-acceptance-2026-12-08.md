@@ -13,8 +13,14 @@ verified, what is still unproven, and how to undo all of it.**
 | Preserved stabilization | tag `stabilization/6e92dcec8-20261208` → `6e92dcec8` |
 | Canonical worktree | `C:\LiTT\Canonical-2026` @ `6e92dcec8`, clean tracked tree |
 
-**Status: GO — all gates passed. NOT MERGED, NOT PUSHED, NOT DEPLOYED;** promotion
-still requires the owner's explicit authorization.
+**Status: GO — all gates passed, and PROMOTED.** The candidate was merged to `main`
+through PR #1253 as **`05231e762`** (2026-12-08T10:11:51Z); verified byte-identical to
+this tree, with no deployment, migration or runtime installation. See
+`docs/promotion-record-05231e762-2026-12-08.md` and
+`docs/runtime-install-plan-05231e762-2026-12-08.md`.
+
+The state described below is the qualification snapshot taken **before** promotion
+("not merged, not pushed, not deployed" was true at that time).
 
 Full CI is green on the frozen tree (§4), provenance is pinned (§13), and the physical
 Android keyboard/touch gate is closed by owner-confirmed evidence recorded against
@@ -389,7 +395,7 @@ ssh litt-phone 'rm -rf ~/litt-candidate-run-20261208 ~/termux-qualify-candidate.
 | Commit tree | `a6bcd6a9eb7f01d8b30f3c98946c5f75e6a41739` |
 | Documentation tip | the commit carrying this file (docs only) |
 | Source delta from the frozen SHA | none — `git diff --stat 5dddc3b80..HEAD -- ':!docs' ':!.devin'` is empty |
-| `origin/main` | `8e796b5cc…`, unchanged; 84 commits ahead, nothing pushed |
+| `origin/main` at freeze | `8e796b5cc…` (84 commits ahead); now `05231e762` after promotion |
 | Canonical worktree | `6e92dcec8…`, tracked tree clean |
 | Manifest | `C:\LiTT\Diagnostics\freeze-manifest-5dddc3b80.txt` |
 
@@ -465,7 +471,7 @@ was the PC-side duplicate `ollama serve` squatting on port 11435 (§9).
 | Routing default corrected, overrides preserved | **met** |
 | Provenance frozen and reproducible | **met** |
 | **Physical Android keyboard/touch evidence for `5dddc3b8`** | **MET** — 14/14, 0 skipped, owner-confirmed and build-bound |
-| Owner authorization to merge/push | **pending** — the only open item |
+| Owner authorization to merge/push | **GRANTED** — merged as `05231e762` via PR #1253 |
 
-The candidate is **GO** for promotion. Per the standing instruction, nothing is merged
-or pushed until the owner authorizes it.
+The candidate is **GO**, promoted, and verified. Runtime installation and production
+release remain separate, unauthorized actions (`docs/runtime-install-plan-05231e762-2026-12-08.md`).
