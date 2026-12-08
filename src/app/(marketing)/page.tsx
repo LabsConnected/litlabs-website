@@ -31,11 +31,39 @@ export const metadata: Metadata = {
   ...buildMetadata({
     title: "LiTT: AI Website Builder for Small Businesses",
     description:
-      "LiTT plans, builds, edits real projects, uses tools, verifies work, and helps you ship from one workspace. Build apps, media, and workflows at litlabs.net.",
+      "Create websites, build applications and work with AI in one connected workspace — or have our team build your business website for you.",
     path: "/",
     index: true,
   }),
   title: { absolute: "LiTT: AI Website Builder for Small Businesses | LiTTree LabStudios · litlabs.net" },
+  // Share-preview metadata (Larry, 2026-12-05): social previews lead
+  // with the small-business website offer. The og image is a clean
+  // 1200×630 banner at /og/homepage-share.png (dark background, small
+  // LiTT logo, "Describe it. LiTT builds it."); the robot art stays
+  // the site-wide default share image everywhere else.
+  openGraph: {
+    type: "website",
+    url: absoluteUrl("/"),
+    siteName: SITE_NAME,
+    title: "LiTT: AI Website Builder for Small Businesses | LiTTree LabStudios",
+    description:
+      "Describe your website in plain words. LiTT builds it, shows you a live preview and publishes it. Start free.",
+    images: [
+      {
+        url: absoluteUrl("/og/homepage-share.png"),
+        width: 1200,
+        height: 630,
+        alt: "LiTT: AI Website Builder for Small Businesses | LiTTree LabStudios",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "LiTT: AI Website Builder for Small Businesses | LiTTree LabStudios",
+    description:
+      "Describe your website in plain words. LiTT builds it, shows you a live preview and publishes it. Start free.",
+    images: [absoluteUrl("/og/homepage-share.png")],
+  },
 };
 
 const homeSchema = {

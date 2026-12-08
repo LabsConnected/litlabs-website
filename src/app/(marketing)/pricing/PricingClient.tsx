@@ -35,6 +35,8 @@ type CardPlan = {
   credits: string;
   /** "one-time" for Starter, "monthly" for paid plans */
   creditLabel: string;
+  /** Plain-words statement of whether this plan publishes a site live. */
+  publishNote: string;
   projectLimit: number;
   featured?: boolean;
   accent: Accent;
@@ -53,6 +55,7 @@ const CARD_PLANS: CardPlan[] = [
     description: PLANS.starter.description,
     credits: PLANS.starter.monthlyCredits.toLocaleString(),
     creditLabel: "LiTTBits (one-time)",
+    publishNote: "Previews only — this plan does not publish a site live.",
     projectLimit: PLANS.starter.activeProjectLimit,
     accent: "neutral",
     cta: "Start free",
@@ -68,6 +71,7 @@ const CARD_PLANS: CardPlan[] = [
     description: PLANS.creator_lite.description,
     credits: PLANS.creator_lite.monthlyCredits.toLocaleString(),
     creditLabel: "LiTTBits monthly",
+    publishNote: "Publishes your site live on litlabs.net.",
     projectLimit: PLANS.creator_lite.activeProjectLimit,
     accent: "neutral",
     cta: "Choose Creator Lite",
@@ -83,6 +87,7 @@ const CARD_PLANS: CardPlan[] = [
     description: PLANS.creator_beta.description,
     credits: PLANS.creator_beta.monthlyCredits.toLocaleString(),
     creditLabel: "LiTTBits monthly",
+    publishNote: "Publishes your site live on litlabs.net.",
     projectLimit: PLANS.creator_beta.activeProjectLimit,
     featured: true,
     accent: "cyan",
@@ -99,6 +104,7 @@ const CARD_PLANS: CardPlan[] = [
     description: PLANS.pro_builder_beta.description,
     credits: PLANS.pro_builder_beta.monthlyCredits.toLocaleString(),
     creditLabel: "LiTTBits monthly",
+    publishNote: "Publishes your site live on litlabs.net.",
     projectLimit: PLANS.pro_builder_beta.activeProjectLimit,
     accent: "purple",
     cta: "Choose Pro Builder",
@@ -212,6 +218,7 @@ function PlanCard({
 
       <p className={styles.futurePrice}>{plan.futurePrice}</p>
       <p className={styles.planDescription}>{plan.description}</p>
+      <p className={styles.publishNote}>{plan.publishNote}</p>
 
       <div className={styles.allowanceGrid}>
         <div className={styles.allowance}>
@@ -387,6 +394,59 @@ export default function PricingClient() {
         </div>
 
         {error ? <div className={styles.errorBanner}>{error}</div> : null}
+      </section>
+
+      <section id="business-services" className={styles.trustSection} aria-label="Business Services pricing">
+        <div className={styles.sectionHeading}>
+          <div>
+            <p className={styles.eyebrow}>Business Services</p>
+            <h2>Prefer we build it for you?</h2>
+          </div>
+          <p>
+            Separate from the platform plans above: these are flat-price packages where our team builds your
+            site for you. No mandatory subscriptions and no hidden fees. Full refund any time before you
+            approve your preview.
+          </p>
+        </div>
+        <div className={styles.trustGrid}>
+          {[
+            {
+              name: "Starter — $50 one-time",
+              copy: "One-page site that says who you are, what you do, and how to reach you. Copy included.",
+              cta: "Get the Starter",
+              href: "https://buy.stripe.com/6oU14obQqgDg4S31zLcIE01",
+            },
+            {
+              name: "Website — $150",
+              copy: "Full small-business site with an estimate/contact form. $75 to start, $75 at launch — you see a live preview before the second half is due.",
+              cta: "Get the Website",
+              href: "https://buy.stripe.com/7sY14o5s21Imacn2DPcIE02",
+            },
+            {
+              name: "Website Care — $20/month, optional",
+              copy: "Edits, updates, and hosting handled. Email us what to change at support@litlabs.net. Cancel anytime.",
+              cta: "Add Website Care",
+              href: "https://buy.stripe.com/bJe00kcUu4Uybgr1zLcIE03",
+            },
+            {
+              name: "Done-For-You — $400 one-time",
+              copy: "The full build, hands-off, launched for you — design, copy, build, and launch, live in 3 days.",
+              cta: "Book my build",
+              href: "https://buy.stripe.com/4gM14o3jUev8acn0vHcIE04",
+            },
+          ].map((item) => (
+            <article key={item.name} className={styles.trustCard}>
+              <h3>{item.name}</h3>
+              <p>{item.copy}</p>
+              <a className={styles.serviceCta} href={item.href} target="_blank" rel="noreferrer">
+                {item.cta} →
+              </a>
+              <p className={styles.serviceTerms}>
+                By paying, you agree to <Link href="/agreement">these terms</Link>.
+              </p>
+            </article>
+          ))}
+        </div>
       </section>
 
       <section className={styles.trustSection} aria-label="Trust signals">

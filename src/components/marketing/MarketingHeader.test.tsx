@@ -30,10 +30,10 @@ vi.mock("./BrandMark", () => ({
 import MarketingHeader from "./MarketingHeader";
 
 // Larry's site audit (2026-09-23 round 2): nav cut to four items —
-// Studio · Capabilities · Pricing · Docs. Labels and hrefs must match.
-const EXPECTED_ORDER = ["Studio", "Capabilities", "Pricing", "Docs"];
+// Studio · AI Chat · CLI · Business Services · Pricing · Docs (hybrid nav, 2026-12-05). Labels and hrefs must match.
+const EXPECTED_ORDER = ["Studio", "AI Chat", "CLI", "Business Services", "Pricing", "Docs"];
 
-const EXPECTED_HREFS = ["/studio", "/capabilities", "/pricing", "/docs"];
+const EXPECTED_HREFS = ["/studio", "/chat", "/cli", "/#business-services", "/pricing", "/docs"];
 
 describe("MarketingHeader nav order (audit round 2)", () => {
   it("renders the desktop nav with exactly the four required items", () => {
