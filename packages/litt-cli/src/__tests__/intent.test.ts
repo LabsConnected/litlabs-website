@@ -331,6 +331,31 @@ describe("classifyIntent", () => {
     it("'show folders in the current project' is read", () => {
       expect(classifyIntent("show folders in the current project")).toBe("read");
     });
+
+    it("'inspect the auth package' is read, not mission (bounded package identity, project.inspect_package answers it)", () => {
+      expect(classifyIntent("inspect the auth package")).toBe("read");
+    });
+
+    it("'analyze the package manager' is read", () => {
+      expect(classifyIntent("analyze the package manager")).toBe("read");
+    });
+
+    it("'diagnose the dependencies' is read", () => {
+      expect(classifyIntent("diagnose the dependencies")).toBe("read");
+    });
+
+    it("'fix the package.json file' stays mission — fix is a mutation verb, not an investigative one", () => {
+      expect(classifyIntent("fix the package.json file")).toBe("mission");
+    });
+
+    // Existing boundary tests that must still pass unchanged:
+    it("'inspect the project structure' is still mission (no package-identity noun)", () => {
+      expect(classifyIntent("inspect the project structure")).toBe("mission");
+    });
+
+    it("'inspect this repo and tell me the framework and branch' is still mission (whole-codebase scope)", () => {
+      expect(classifyIntent("inspect this repo and tell me the framework and branch")).toBe("mission");
+    });
   });
 
   describe("read vs chat boundary", () => {
