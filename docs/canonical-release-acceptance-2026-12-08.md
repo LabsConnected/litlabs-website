@@ -13,13 +13,13 @@ verified, what is still unproven, and how to undo all of it.**
 | Preserved stabilization | tag `stabilization/6e92dcec8-20261208` → `6e92dcec8` |
 | Canonical worktree | `C:\LiTT\Canonical-2026` @ `6e92dcec8`, clean tracked tree |
 
-**Status: FROZEN — NO-GO until physical Android evidence lands. NOT MERGED, NOT
-PUSHED, NOT DEPLOYED.**
+**Status: GO — all gates passed. NOT MERGED, NOT PUSHED, NOT DEPLOYED;** promotion
+still requires the owner's explicit authorization.
 
-Full CI is green on the frozen tree (§4), provenance is pinned (§13), and exactly one
-gate remains open and cannot be closed by automation: **physical keyboard/touch
-evidence recorded on this exact build** (§6). Until that evidence exists, this
-candidate is **NO-GO** regardless of how green everything else is.
+Full CI is green on the frozen tree (§4), provenance is pinned (§13), and the physical
+Android keyboard/touch gate is closed by owner-confirmed evidence recorded against
+this exact build (§6). The only remaining items are owner-gated: the Cloudflare
+Access application for the remote n8n path (§13), and promotion itself.
 
 ---
 
@@ -151,8 +151,12 @@ to the phone's existing `yoga-layout`; nothing installed). Installed `litt` rema
 `0.1.1` at `~/bin/litt`; Nexus V5 untouched.
 
 **Build under test: `5dddc3b8`** (`dist/.build-meta.json`, verified by the harness).
-Evidence `termux-qualify-evidence-20261208T090226Z.txt`, archived to
-`C:\LiTT\Diagnostics\android-20261208\`.
+Two runs are archived under `C:\LiTT\Diagnostics\android-20261208\`:
+
+| Run | Result | Evidence |
+|---|---|---|
+| Before the physical tests | 13/14, 38 passed, 0 failed, 1 skipped | `termux-qualify-evidence-20261208T090226Z.txt` |
+| **Final, with owner-confirmed device evidence** | **14/14, 48 passed, 0 failed, 0 skipped** | `termux-qualify-evidence-20261208T094314Z.txt` |
 
 | Group | Result |
 |---|---|
@@ -169,9 +173,17 @@ Evidence `termux-qualify-evidence-20261208T090226Z.txt`, archived to
 | 11 persistent history | PASS |
 | 12 cockpit at 40 columns | PASS |
 | 13 interactive input + resize | PASS (7) — keys reached the composer, PTY 40×24 → 32×16, input still worked, native scrollback preserved, no crash |
-| 14 keyboard + touch (manual) | **SKIP — UNPROVEN for this build** |
+| 14 keyboard + touch (manual) | **PASS (10)** — owner-confirmed on this build |
 
-**13/14 groups, 38 assertions passed, 0 failed, 1 skipped.**
+**14/14 groups, 48 assertions passed, 0 failed, 0 skipped — QUALIFIED on this device.**
+
+Group 14 was closed with a **separate, build-pinned record** for `5dddc3b8`
+(`~/litt-android-manual-evidence-5dddc3b8.md`, archived as
+`C:\LiTT\Diagnostics\android-20261208\litt-android-manual-evidence-5dddc3b8.md`). The
+2026-12-07 record for build `58f35b03` remains in
+`~/litt-android-manual-evidence.md` untouched, and applies only to that build. The
+harness verified `manual evidence was recorded against this build (5dddc3b8)` and that
+the record contains no `FAIL`/`TODO`/`SKIP` entries.
 
 ### Connection outage during the phase (resolved)
 
@@ -306,10 +318,9 @@ Exposure after the change:
 The bridge proof now runs on its real port; `doctor` reports READY because the port
 belongs to the bridge, and nothing answers there when the bridge is stopped.
 
-## 10. Open gates before promotion
+## 10. Gates before promotion
 
-1. **Physical Android keyboard/touch evidence for `5dddc3b8`** (§6). Automation cannot
-   produce it; `adb` wireless debugging is disabled on the device.
+1. ~~Physical Android keyboard/touch evidence for `5dddc3b8`~~ — **CLOSED** (§6).
 2. Cloudflare Access provisioning for the bridge (owner-gated; not required for
    promotion of the CLI/Studio candidate).
 3. Promotion itself: merge `5dddc3b80` into the canonical branch and push — only
@@ -357,7 +368,10 @@ ssh litt-phone 'rm -rf ~/litt-candidate-run-20261208 ~/termux-qualify-candidate.
 | Android run at `5dddc3b8` | `C:\LiTT\Diagnostics\android-20261208\termux-qualify-evidence-20261208T090226Z.txt{,.doctor,.interactive,.cockpit,.paths,.whoami}` |
 | Android run log | `C:\LiTT\Diagnostics\android-20261208\qualify-5dddc3b80.log` |
 | SSH outage / recovery | `C:\LiTT\Diagnostics\android-20261208\ssh-recover.log` |
-| Previous Android run (`44b65b52`) | `…\termux-qualify-evidence-20261208T081457Z.txt*` |
+| **Final Android run (14/14)** | `C:\LiTT\Diagnostics\android-20261208\termux-qualify-evidence-20261208T094314Z.txt{,.doctor,.interactive,.cockpit,.paths,.whoami}` |
+| Final Android run log | `C:\LiTT\Diagnostics\android-20261208\qualify-final-5dddc3b8.log` |
+| Owner-confirmed physical record | `C:\LiTT\Diagnostics\android-20261208\litt-android-manual-evidence-5dddc3b8.md` |
+| Earlier Android runs (`44b65b52`, `5dddc3b8` pre-physical) | `…\termux-qualify-evidence-20261208T081457Z.txt*`, `…T090226Z.txt*` |
 | Brain Bridge | `artifacts/brain-bridge/qualification-2026-12-08T08-53-17-742Z.json` |
 | Bridge pre-fix run | `artifacts/brain-bridge/qualification-2026-12-08T08-16-25-337Z.json` |
 | Repetition evidence | `C:\LiTT\Diagnostics\reps-candidate.log` (10/10, median 57 458 ms) |
@@ -440,7 +454,7 @@ was the PC-side duplicate `ollama serve` squatting on port 11435 (§9).
 
 ### GO / NO-GO
 
-**NO-GO.** One condition is unmet and no automation can produce it:
+**GO.** Every technical gate is met; promotion waits only on owner authorization:
 
 | Condition | State |
 |---|---|
@@ -450,8 +464,8 @@ was the PC-side duplicate `ollama serve` squatting on port 11435 (§9).
 | Brain Bridge on its real port | **met** — 18/18, doctor READY |
 | Routing default corrected, overrides preserved | **met** |
 | Provenance frozen and reproducible | **met** |
-| **Physical Android keyboard/touch evidence for `5dddc3b8`** | **NOT MET** — group 14 skipped |
-| Owner authorization to merge/push | pending |
+| **Physical Android keyboard/touch evidence for `5dddc3b8`** | **MET** — 14/14, 0 skipped, owner-confirmed and build-bound |
+| Owner authorization to merge/push | **pending** — the only open item |
 
-The candidate becomes **GO** only when the harness reports 14/14 with 0 skipped on
-`5dddc3b8`, and only then does the owner's merge authorization apply.
+The candidate is **GO** for promotion. Per the standing instruction, nothing is merged
+or pushed until the owner authorizes it.

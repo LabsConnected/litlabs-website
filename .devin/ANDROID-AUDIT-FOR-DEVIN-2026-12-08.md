@@ -22,7 +22,9 @@ Purpose: so device work is not duplicated and the phone is not loaded twice at o
 evidence `~/termux-qualify-evidence-20261208T090226Z.txt`, archived on the PC at
 `C:\LiTT\Diagnostics\android-20261208\`.
 
-Result at `5dddc3b8`: **13/14 groups, 38 assertions passed, 0 failed, 1 skipped.**
+Result at `5dddc3b8`: **13/14** before the physical tests (group 14 skipped on stale
+evidence), then **14/14 groups, 48 assertions, 0 failed, 0 skipped** once the
+owner-confirmed record existed — see below.
 
 ## Coordination: recovery transfers take priority
 
@@ -35,13 +37,16 @@ Nothing was killed; the harness waited for the pack to finish before starting.
 - Do not kill `litt-backup-sched`, `litt-devin-janitor`, or `litt-amp backup-gate`.
 - No build, install, or `pkg` operation on the phone is needed or wanted.
 
-## The one open item
+## Group 14 — CLOSED (owner-confirmed)
 
-Group 14 (keyboard + touch) is **UNPROVEN for `5dddc3b8`**: the only manual record on
-the device (`~/litt-android-manual-evidence.md`) was observed on build `58f35b03`, and
-the harness rejects evidence that does not name the build under test.
+Group 14 is **proven for `5dddc3b8`**. The owner performed the seven physical cycles
+and their acceptance was recorded in a separate, build-pinned file:
+`~/litt-android-manual-evidence-5dddc3b8.md` (archived on the PC at
+`C:\LiTT\Diagnostics\android-20261208\`). The 2026-12-07 record for build `58f35b03`
+remains untouched in `~/litt-android-manual-evidence.md`.
 
-Closing it needs physical interaction on the device, recorded with a `Build: 5dddc3b8`
-line — see §6 of `docs/canonical-release-acceptance-2026-12-08.md` for the exact
-seven cycles and the final command. `adb` wireless debugging is disabled, so touch
-cannot be injected from the PC.
+Final run: **14/14 groups, 48 assertions passed, 0 failed, 0 skipped** —
+evidence `~/termux-qualify-evidence-20261208T094314Z.txt`.
+
+No further device work is required. Do not re-run the harness unless the candidate SHA
+changes.
