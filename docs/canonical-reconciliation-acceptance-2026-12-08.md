@@ -1,5 +1,9 @@
 # Canonical reconciliation — acceptance report (2026-12-08)
 
+> Phase 1 record. The consolidated, final release acceptance (including the
+> Android, Studio and Brain Bridge results and the rollback procedure) is
+> `docs/canonical-release-acceptance-2026-12-08.md`.
+
 **Candidate:** branch `integration/canonical-reconcile-20261208`
 (worktree `C:\LiTT\Worktrees\canonical-reconcile-20261208`)
 **Base:** refreshed `origin/main` @ `8e796b5cc` (fetched 2026-12-08; includes #1247, #1244, #1249)
