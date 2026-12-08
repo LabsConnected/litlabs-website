@@ -2,8 +2,11 @@
  * Header — the compact LiTT identity bar.
  *
  * ```
- *    █o█  LiTT                                       litt-coder:8k · Ollama · local
- *   █████ AI DEVELOPMENT OS
+ *   ▄   ▪ ▄▄▄▄▄ ▄▄▄▄▄                              litt-coder:8k · Ollama · local
+ *   █   █   █     █
+ *   █▄▄▄▄ █   █     █
+ *   ╰───────────────────╼ ◆
+ *      T H I N K . B U I L D .
  *   litlabs-website / fix/studio-mission-20261030
  *   ──────────────────────────────────────────────────────────────
  * ```
@@ -25,8 +28,8 @@ import React from "react";
 import { Box, Text, useStdout } from "ink";
 import { COLORS } from "./colors.js";
 import type { ExecutionTarget } from "../lib/execution-target.js";
-import { SectionDivider, classifyWidth, truncateMid } from "./ui-primitives.js";
-import { TreeLockup } from "./litt-tree.js";
+import { SectionDivider, classifyWidth, formatGitDirty, truncateMid } from "./ui-primitives.js";
+import { FUSION_ART, FUSION_COMPACT, FusionLockup, type FusionActivity } from "./fusion-brand.js";
 import { CONTENT_MEASURE, shortModelName } from "./text-wrap.js";
 import type { ModelDefaultSource } from "../lib/model-default.js";
 
@@ -72,6 +75,17 @@ export function formatHeaderLaneText(
   return model ? `${model} · ${laneCore}` : laneCore;
 }
 
+/**
+ * Rows the Header occupies at a terminal width: the Fusion lockup plus
+ * the project/branch context row and divider. The shell's fixed-height
+ * content budget must use this exact count — under-counting pushes the
+ * top of the lockup and the lane indicators off screen.
+ */
+export function headerRowsForColumns(columns: number): number {
+  const lockupRows = classifyWidth(columns) === "narrow" ? FUSION_COMPACT.length : FUSION_ART.length;
+  return lockupRows + 2;
+}
+
 export interface HeaderProps {
   project: string;
   projectRoot: string;
@@ -103,6 +117,9 @@ export interface HeaderProps {
   signedIn?: boolean;
   /** Compact flag retained for call-site compat. */
   compact?: boolean;
+  /** Agent activity state — drives the ◆ signature diamond in the
+   *  Fusion wordmark. Defaults to idle. */
+  activity?: FusionActivity;
 }
 
 export function Header({
@@ -116,6 +133,7 @@ export function Header({
   executionTarget,
   gitModified = 0,
   gitUntracked = 0,
+  activity = "idle",
 }: HeaderProps): React.ReactElement {
   const { stdout } = useStdout();
   const width = stdout?.columns ?? 80;
@@ -131,7 +149,7 @@ export function Header({
   const laneColor = laneReady ? COLORS.secondary : laneError ? COLORS.error : COLORS.warning;
   const laneText = formatHeaderLaneText(brain, activeModel, providerLane, laneReady, laneError, executionTarget, w === "narrow");
 
-  const dirty = gitModified + gitUntracked;
+  const dirtyLabel = formatGitDirty(gitModified, gitUntracked);
   const projectLine = branch && branch !== "unknown"
     ? `${project} / ${branch}`
     : project;
@@ -139,19 +157,19 @@ export function Header({
   return (
     <Box flexDirection="column" paddingX={w === "narrow" ? 1 : 2}>
       <Box flexDirection="column" width={contentWidth}>
-        {/* Two rows of identity: the Tree mark + wordmark/tagline on the
-            left, the lane the next turn will actually use on the right.
-            The lane keeps its top alignment so a 2-row mark never pushes
-            it off the first line. */}
+        {/* Two rows of identity: the Fusion wordmark on the left, the
+            lane the next turn will actually use on the right. The lane
+            keeps its top alignment so the 5-row mark never pushes it
+            off the first line. */}
         <Box justifyContent="space-between" alignItems="flex-start">
-          <TreeLockup
-            variant={w === "narrow" ? "nano" : "mark"}
-            showTagline={w !== "narrow"}
+          <FusionLockup
+            variant={w === "narrow" ? "compact" : "full"}
+            activity={activity}
           />
-          <Text color={laneColor}>{laneText}</Text>
+          <Text color={laneColor} wrap="truncate-middle">{laneText}</Text>
         </Box>
         {w !== "narrow" && projectLine.length > 0 && (
-          <Text dimColor>{truncateMid(projectLine, contentWidth - (dirty > 0 ? 18 : 0))}{dirty > 0 ? ` · ${dirty} changed file${dirty === 1 ? "" : "s"}` : ""}</Text>
+          <Text dimColor>{truncateMid(projectLine, contentWidth - (dirtyLabel ? dirtyLabel.length + 3 : 0))}{dirtyLabel ? ` · ${dirtyLabel}` : ""}</Text>
         )}
         {w === "narrow" && project.length > 0 && (
           <Text dimColor>{truncateMid(project, contentWidth)}</Text>

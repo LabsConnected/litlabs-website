@@ -31,6 +31,7 @@ import { OverlayKeyboardProvider, type KeyboardHandler } from "./overlay-manager
 import { isCtrl, isRawF2, ctrlDAction } from "./keyboard-utils.js";
 import { useTerminalSize } from "./use-terminal-size.js";
 import { Header } from "./header.js";
+import { fusionActivityFor } from "./fusion-brand.js";
 import { LiTTShell } from "./shell/shell.js";
 import { filterSlashCommands } from "./shell/slash-command-panel.js";
 import { ApprovalUX } from "./approval-ux.js";
@@ -503,6 +504,7 @@ export function CockpitApp({
         authEmail={authEmail}
         signedIn={signedIn}
         compact
+        activity={fusionActivityFor(store.state.holoState, store.state.isProcessing)}
       />
 
       {/* Overlays take over the screen when open */}
@@ -623,6 +625,8 @@ export function CockpitApp({
               prompt={store.state.approvalPrompt}
               onDecision={handleApproval}
               onCancelMission={cancelActiveWork}
+              expanded={store.state.toolDetails}
+              onToggleDetails={store.actions.toggleToolDetails}
             />
           )}
 
@@ -692,6 +696,9 @@ export function CockpitApp({
             onApprovalDecision={handleApproval}
             approvalSince={store.state.approvalSince}
             approvalAccumMs={store.state.approvalAccumMs}
+            onApprovalCancelMission={cancelActiveWork}
+            onApprovalToggleDetails={store.actions.toggleToolDetails}
+            authEmail={authEmail}
           />
         </>
       )}

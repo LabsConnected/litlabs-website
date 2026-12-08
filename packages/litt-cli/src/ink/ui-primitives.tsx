@@ -117,17 +117,32 @@ export interface RepoStateBadgeProps {
   untracked: number;
 }
 
+/**
+ * Dirty-tree label that keeps the two git states distinct —
+ * "5 modified · 3 untracked", "17 untracked", "8 modified".
+ * Returns "" for a clean tree so callers can omit the suffix entirely.
+ * A bare "N changed files" is misleading: untracked files were never
+ * modified source, and lumping them together hides which is which.
+ */
+export function formatGitDirty(modified: number, untracked: number): string {
+  const parts: string[] = [];
+  if (modified > 0) parts.push(`${modified} modified`);
+  if (untracked > 0) parts.push(`${untracked} untracked`);
+  return parts.join(" · ");
+}
+
 /** Repository dirty/clean indicator. Clean is subtle, dirty is warning.
- *  Explicit wording — "N changed files", never the ambiguous "Git +N" —
- *  so repo state is never confused with insertions or mission state. */
+ *  Explicit wording — "N modified · M untracked", never the ambiguous
+ *  "Git +N" or a lumped "N changed files" — so repo state is never
+ *  confused with insertions, mission state, or each other. */
 export function RepoStateBadge({ modified, untracked }: RepoStateBadgeProps): React.ReactElement {
-  const total = modified + untracked;
-  if (total === 0) {
+  const label = formatGitDirty(modified, untracked);
+  if (!label) {
     return <Text color={COLORS.success} dimColor>Git clean</Text>;
   }
   return (
     <Text>
-      <Text color={COLORS.warning} dimColor> {total} changed file{total === 1 ? "" : "s"}</Text>
+      <Text color={COLORS.warning} dimColor> {label}</Text>
     </Text>
   );
 }

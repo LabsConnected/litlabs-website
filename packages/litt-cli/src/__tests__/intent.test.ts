@@ -245,6 +245,40 @@ describe("classifyIntent", () => {
     });
   });
 
+  describe("standalone code-generation requests are chat, not mission", () => {
+    it("'write a function to validate an email address' is chat", () => {
+      expect(classifyIntent("write a function to validate an email address")).toBe("chat");
+    });
+
+    it("'write a regex for phone numbers' is chat", () => {
+      expect(classifyIntent("write a regex for phone numbers")).toBe("chat");
+    });
+
+    it("'write me a script that reverses a string' is chat", () => {
+      expect(classifyIntent("write me a script that reverses a string")).toBe("chat");
+    });
+
+    it("'write a python class for a linked list' is chat", () => {
+      expect(classifyIntent("write a python class for a linked list")).toBe("chat");
+    });
+
+    it("naming a real file still routes to mission", () => {
+      expect(classifyIntent("write a function to validate emails in utils.ts")).toBe("mission");
+    });
+
+    it("an explicit project self-reference still routes to mission", () => {
+      expect(classifyIntent("write a function to validate emails in my project")).toBe("mission");
+    });
+
+    it("'write unit tests for auth.ts' still routes to mission (names a file)", () => {
+      expect(classifyIntent("write unit tests for auth.ts")).toBe("mission");
+    });
+
+    it("explicit save/add-to-project phrasing still routes to mission", () => {
+      expect(classifyIntent("write a function to validate emails and add it to the project")).toBe("mission");
+    });
+  });
+
   // ─── READ intent — bounded read-only project inspection ───────────
   describe("read intent — bounded project inspection queries", () => {
     it("'what framework is this' is read", () => {
@@ -383,6 +417,107 @@ describe("classifyIntent", () => {
 
     it("'fix the framework' is mission", () => {
       expect(classifyIntent("fix the framework")).toBe("mission");
+    });
+  });
+
+  // P0 regression: an interactive-acceptance report found that a plain
+  // coding QUESTION ("Write a TypeScript function that validates an email
+  // address. Include a code block and a short explanation. Do not execute
+  // commands or modify files.") incorrectly entered the full mission
+  // lifecycle, executed a tool, and failed — because "write" was an
+  // unconditional MISSION_TRIGGERS word with no carve-out for its equally
+  // common content-production sense (the same sense conversational.ts's
+  // DIRECT_IMPERATIVE_RE already gives it, alongside "compose"/"describe").
+  // "generate" has the identical overload. Fixed by requiring real project
+  // evidence (PROJECT_REFERENCE_RE) before these two specific verbs count
+  // as a mission signal — see AMBIGUOUS_CREATION_VERBS in intent.ts.
+  describe("ambiguous creation verbs ('write'/'generate') — P0 regression", () => {
+    it("the exact reported prompt is chat, not mission", () => {
+      expect(
+        classifyIntent(
+          "Write a TypeScript function that validates an email address. Include a code block and a short explanation. Do not execute commands or modify files.",
+        ),
+      ).toBe("chat");
+    });
+
+    it("'write a function that adds two numbers' is chat (no prohibition clause needed)", () => {
+      expect(classifyIntent("Write a function that adds two numbers.")).toBe("chat");
+    });
+
+    it("'write a poem about autumn' is chat", () => {
+      expect(classifyIntent("Write a poem about autumn.")).toBe("chat");
+    });
+
+    it("'generate a TypeScript function that validates an email address' is chat", () => {
+      expect(classifyIntent("Generate a TypeScript function that validates an email address.")).toBe("chat");
+    });
+
+    it("'generate a UUID example in Python' is chat", () => {
+      expect(classifyIntent("Generate a UUID example in Python.")).toBe("chat");
+    });
+
+    it("'write a new README for this project' is still mission (real project reference)", () => {
+      expect(classifyIntent("Write a new README for this project")).toBe("mission");
+    });
+
+    it("'write the fix in src/auth.ts' is still mission (real file path)", () => {
+      expect(classifyIntent("write the fix in src/auth.ts")).toBe("mission");
+    });
+
+    it("'write a test and run tests' is still mission (an unambiguous trigger — 'run' — co-occurs)", () => {
+      expect(classifyIntent("write a test and run tests")).toBe("mission");
+    });
+
+    it("unrelated creation verbs are unaffected: 'create a new component' stays mission", () => {
+      expect(classifyIntent("create a new component")).toBe("mission");
+    });
+
+    it("unrelated creation verbs are unaffected: 'implement a new feature' stays mission", () => {
+      expect(classifyIntent("implement a new feature")).toBe("mission");
+    });
+
+    it("unrelated creation verbs are unaffected: 'build the project' stays mission", () => {
+      expect(classifyIntent("build the project")).toBe("mission");
+    });
+  });
+
+  // ─── P0 regression (2026-12-05 final-acceptance failure): a bare
+  // MISSION_TRIGGERS word appearing mid-clause, in CONTENT describing what
+  // the requested code/text should do, is not the user's commanded action
+  // and must not hijack a display-only request. The AMBIGUOUS_CREATION_VERBS
+  // carve-out above only gated "write"/"generate" themselves; it did nothing
+  // for an unrelated trigger word ("add", "test", "update", "check", ...)
+  // elsewhere in the same sentence, because hasMissionSignal scanned the
+  // WHOLE text for any trigger word rather than checking each clause's own
+  // leading verb. Live repro: "write a TypeScript function to add two
+  // numbers" wrote src/add.ts and ran a full mission instead of answering.
+  describe("mission-trigger words as CONTENT, not the commanded verb — P0 regression", () => {
+    it("'write a TypeScript function to add two numbers' is chat ('add' is content, not the command)", () => {
+      expect(classifyIntent("write a TypeScript function to add two numbers")).toBe("chat");
+    });
+
+    it("'write an add function in TypeScript' is chat", () => {
+      expect(classifyIntent("write an add function in TypeScript")).toBe("chat");
+    });
+
+    it("'write a function that checks if a number is prime' is chat ('checks' is content)", () => {
+      expect(classifyIntent("write a function that checks if a number is prime")).toBe("chat");
+    });
+
+    it("'write a script to update a counter variable' is chat ('update' is content)", () => {
+      expect(classifyIntent("write a script to update a counter variable")).toBe("chat");
+    });
+
+    it("'give me a python script to test string palindromes' is chat (no project evidence, no leading trigger)", () => {
+      expect(classifyIntent("give me a python script to test string palindromes")).toBe("chat");
+    });
+
+    it("a coordinated second command clause still counts: 'write a test and run tests' is still mission", () => {
+      expect(classifyIntent("write a test and run tests")).toBe("mission");
+    });
+
+    it("modal-question mission requests still route to mission: 'should we build this?'", () => {
+      expect(classifyIntent("should we build this?")).toBe("mission");
     });
   });
 });

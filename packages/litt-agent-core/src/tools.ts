@@ -22,6 +22,7 @@ import type {
   ShellExecutor,
 } from "./types.js";
 import { REALTIME_TOOL_ENTRIES } from "./realtime.js";
+import { WINDOWS_TOOL_ENTRIES } from "./windows-tools.js";
 import { discoverProjectProfile } from "./project-profile.js";
 import {
   gitDiff,
@@ -196,7 +197,11 @@ const CHECK_DEF: ToolDefinition = {
   name: "check",
   description: "Run typecheck (tsc --noEmit or package.json typecheck script)",
   inputSchema: { type: "object", properties: {} },
-  readOnly: true,
+  // `readOnly` means "this tool cannot change machine or repository
+  // state". check/test/build execute PROJECT-CONTROLLED script content,
+  // so none may be treated as read-only for parallel dispatch — unlike the
+  // fixed-argv system.* queries in windows-tools.ts.
+  readOnly: false,
 };
 
 const TEST_DEF: ToolDefinition = {
@@ -204,7 +209,7 @@ const TEST_DEF: ToolDefinition = {
   name: "test",
   description: "Run tests via the project's test script",
   inputSchema: { type: "object", properties: {} },
-  readOnly: true,
+  readOnly: false,
 };
 
 const BUILD_DEF: ToolDefinition = {
@@ -212,7 +217,7 @@ const BUILD_DEF: ToolDefinition = {
   name: "build",
   description: "Run build via the project's build script",
   inputSchema: { type: "object", properties: {} },
-  readOnly: true,
+  readOnly: false,
 };
 
 const RUN_DEF: ToolDefinition = {
@@ -233,7 +238,10 @@ const RUN_DEF: ToolDefinition = {
     },
     required: ["command"],
   },
-  readOnly: true,
+  // Arbitrary execution: it can do anything the executable can, so it is
+  // never read-only and never eligible for parallel dispatch. Marking it
+  // read-only previously let several mutating commands run concurrently.
+  readOnly: false,
 };
 
 const WRITE_FILE_DEF: ToolDefinition = {
@@ -251,6 +259,12 @@ const WRITE_FILE_DEF: ToolDefinition = {
     properties: {
       path: { type: "string", description: "File path relative to the project root, e.g. \"index.html\" or \"src/app.js\"" },
       content: { type: "string", description: "The exact file content to write" },
+      allowTruncate: {
+        type: "boolean",
+        description:
+          "Set only when the user asked to replace a substantial file with a much shorter one. " +
+          "Without it, writing a few bytes over a file of several hundred bytes is refused.",
+      },
     },
     required: ["path", "content"],
   },
@@ -439,6 +453,42 @@ const writeFileHandler: ToolHandler = async (ctx, args) => {
     return { status: "failed", success: false, message: "Missing required arg: path", data: {} };
   }
   const content = typeof args.content === "string" ? args.content : "";
+
+  // Catastrophic-truncation guard. A live run asked to edit a scratch file
+  // replied with write_file {path: "package.json", content: "beta"} and the
+  // tool dutifully replaced a 6,329-byte root manifest with 4 bytes. A model
+  // confusing the target is a model error; destroying the file is ours.
+  // Writing a stub over a real file is refused unless the caller says so.
+  if (args.allowTruncate !== true) {
+    try {
+      const abs = path.resolve(ctx.cwd, filePath);
+      const stat = await fs.promises.stat(abs);
+      if (
+        stat.isFile() &&
+        stat.size >= 256 &&
+        content.length <= 64 &&
+        content.length <= Math.floor(stat.size / 4)
+      ) {
+        return {
+          status: "failed",
+          success: false,
+          message:
+            `Refusing to write ${content.length} bytes over ${filePath}, which holds ${stat.size} bytes. ` +
+            `Nothing was written. Re-read the file and send the intended full content, or pass ` +
+            `allowTruncate: true if replacing it with a short stub is really what was asked.`,
+          data: {
+            code: "TRUNCATION_REFUSED",
+            path: filePath,
+            existingBytes: stat.size,
+            newBytes: content.length,
+          },
+        };
+      }
+    } catch {
+      // File does not exist yet — nothing to protect.
+    }
+  }
+
   return writeFile(ctx.shell, filePath, content);
 };
 
@@ -462,6 +512,9 @@ const ENTRIES: Record<string, ToolEntry> = {
   "project.run": { definition: RUN_DEF, handler: runHandler, metadata: READ_ONLY_META },
   // Shared realtime internet capability — see realtime.ts.
   ...REALTIME_TOOL_ENTRIES,
+  // Windows-native read-only inspection. Registered only on Windows so no
+  // other platform is offered a capability it does not have.
+  ...(process.platform === "win32" ? WINDOWS_TOOL_ENTRIES : {}),
 };
 
 export class ToolRegistry {

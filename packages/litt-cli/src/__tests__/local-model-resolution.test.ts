@@ -526,9 +526,25 @@ describe("preferredFastLocalModel — casual-turn model preference", () => {
     available: true, models, endpoint: ENDPOINT, reason: null,
   });
 
-  it("prefers litt-hermes-fast:4k when installed", () => {
-    const lane = laneWith(["litt-builder:8k", "litt-hermes-fast:4k", "litt-coder:8k"]);
-    expect(preferredFastLocalModel(lane)).toBe("litt-hermes-fast:4k");
+  it("prefers the measured-reliable litt-opencode:8k", () => {
+    // Benchmark (scripts/bench-models.mjs): opencode answered 100% of
+    // instruction probes in 1205ms and chose the correct tool 100% of the
+    // time — faster and more reliable than builder:8k, and unlike the coder
+    // builds it emits real tool calls.
+    const lane = laneWith(["litt-builder:8k", "litt-opencode:8k", "litt-coder:8k"]);
+    expect(preferredFastLocalModel(lane)).toBe("litt-opencode:8k");
+  });
+
+  it("does not choose a model measured to return empty content when a working one is installed", () => {
+    // Regression: the preference list led with litt-hermes-fast:4k, which
+    // returned empty content for every instruction/tool probe, so casual
+    // turns were served by a model that answered nothing.
+    const lane = laneWith(["litt-hermes-fast:4k", "litt-opencode:8k"]);
+    expect(preferredFastLocalModel(lane)).toBe("litt-opencode:8k");
+    // A builder-only machine has no fast-class model: null means "use the
+    // normally resolved model", which is the builder anyway — the fast lane
+    // must not claim it just to have an answer.
+    expect(preferredFastLocalModel(laneWith(["litt-builder:8k"]))).toBeNull();
   });
 
   it("falls through the preference order", () => {
@@ -542,6 +558,7 @@ describe("preferredFastLocalModel — casual-turn model preference", () => {
 
   it("generic fallback catches unlisted fast builds", () => {
     expect(preferredFastLocalModel(laneWith(["litt-builder:8k", "litt-hermes-fast:32k"]))).toBe("litt-hermes-fast:32k");
+    expect(preferredFastLocalModel(laneWith(["litt-builder:8k", "litt-opencode:32k"]))).toBe("litt-opencode:32k");
   });
 
   it("returns null when no fast build is installed or lane is down", () => {

@@ -26,6 +26,7 @@ import { reconcileActivity } from "./activity-reconciler.js";
 import { resolveModelDefault, type ModelDefaultSource } from "../lib/model-default.js";
 import { pullAccountModelDefault } from "../lib/account-model-sync.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
+import type { ApprovalPreview } from "../lib/approval-preview.js";
 
 export type CockpitPanel = "runtime" | "terminal" | "memory" | "agent" | "model" | "gateway" | "credentials";
 
@@ -62,6 +63,13 @@ export interface ApprovalPrompt {
   since: number;
   /** Total approvals pending (this one + queued behind it). */
   depth: number;
+  /** What a project.write_file approval would do — new file or a diff
+   *  against what's on disk now. Absent for non-write actions, or when
+   *  there was nothing safe/readable to preview. */
+  preview?: ApprovalPreview;
+  /** The runtime proved this command cannot modify state — the badge must
+   *  read READ, not WRITE. The human is still asked. */
+  readOnly?: boolean;
 }
 
 /**

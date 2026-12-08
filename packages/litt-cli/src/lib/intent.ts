@@ -50,9 +50,43 @@ const MISSION_TRIGGERS = [
   "implement", "create", "add", "remove", "delete", "edit", "change",
   "refactor", "debug", "inspect", "analyze", "verify", "check", "install",
   "update", "upgrade", "migrate", "optimize", "find", "search", "replace",
-  "write", "generate", "scaffold", "init", "setup", "configure",
+  "scaffold", "init", "setup", "configure",
   "scan", "audit", "diagnose",
 ];
+
+/**
+ * "write"/"generate" are the two MISSION_TRIGGERS-shaped verbs that are at
+ * least as common as the leading verb of a self-contained coding QUESTION
+ * ("write a function that validates an email address", "generate a UUID
+ * example in Python") as they are a real request to produce/modify project
+ * files ("write a new README for this project", "generate the migration in
+ * db/migrations"). conversational.ts's DIRECT_IMPERATIVE_RE already treats
+ * bare "write" as a content-production act, like "compose"/"describe" — but
+ * classifyIntent (the gate controller.ts actually dispatches on) had no such
+ * carve-out, so "write ..."/"generate ..." unconditionally won as a mission
+ * trigger and sent ordinary coding questions through the full mission
+ * lifecycle (tools, progress, verification) with nothing to verify.
+ *
+ * Unlike the rest of MISSION_TRIGGERS, a bare match on these two is NOT
+ * sufficient — they only count as a mission signal alongside real project
+ * evidence (PROJECT_REFERENCE_RE) or another, unambiguous trigger elsewhere
+ * in the same message. "implement"/"create"/"build" are deliberately NOT
+ * included here: existing behavior ("implement a new feature", "create a
+ * new component", "build the project") already treats those as mission with
+ * no project-reference required, and that is intentional, tested behavior —
+ * this fixes the two verbs proven ambiguous, not a redesign of the set.
+ */
+const AMBIGUOUS_CREATION_VERBS = ["write", "generate"];
+
+/**
+ * Real evidence that a request targets the user's actual project/workspace
+ * rather than describing a brand-new, self-contained deliverable: an
+ * explicit this/my/our/the + project-noun reference, or a path-like token
+ * (has a `.`/`/`/`\` segment separator — "src/auth.ts", "db/migrations",
+ * "README.md"). Used only to disambiguate AMBIGUOUS_CREATION_VERBS.
+ */
+const PROJECT_REFERENCE_RE =
+  /\b(?:this|my|our|the)\s+(?:project|repo|repository|codebase|code base|workspace|package|app|application|monorepo|readme)\b|\b[\w-]+(?:[./\\][\w-]+)+/i;
 
 /**
  * Multi-token mission idioms a single trigger WORD can't safely express.
@@ -88,13 +122,63 @@ function hasWord(text: string, phrase: string): boolean {
 }
 
 /**
- * True if `text` carries a mission SIGNAL: a trigger word matched as a
- * whole word (not a substring — "changed" does not match "change"), or
- * one of the multi-token MISSION_PHRASES idioms.
+ * Split `text` into independent imperative clauses on coordinating
+ * conjunctions/punctuation ("and", "then", ",", ";"). Each clause gets its
+ * own leading-verb check in `hasMissionSignal` — this is what lets
+ * "write a test and run tests" see "run" as a second, real command while
+ * "write a function to add two numbers" does NOT see "add" as one (it is
+ * mid-clause content, never a clause's own leading verb).
+ */
+function splitClauses(text: string): string[] {
+  return text
+    .split(/\b(?:and|then)\b|[,;]/i)
+    .map((c) => c.trim())
+    .filter(Boolean);
+}
+
+/**
+ * True if `clause`'s own leading verb — after stripping any wrapper local to
+ * that clause (e.g. the "can you" in "...,and can you check it") AND any
+ * casual/greeting filler ("ok run the tests", "hey fix the failing test") —
+ * is one of the unconditional MISSION_TRIGGERS. Anchored to position 0 — a
+ * trigger word elsewhere in the clause does NOT count. This is the fix for
+ * the keyword-anywhere-in-payload defect: "write a TypeScript function to
+ * add two numbers" must not become a mission merely because "add" occurs in
+ * content describing what the requested TEXT should do, rather than as the
+ * action the user is actually commanding LiTT to perform.
+ */
+function clauseHasLeadingTrigger(clause: string): boolean {
+  let stripped = clause;
+  // Strip at most one wrapper + one casual filler, in either order, so
+  // "ok can you fix it" and "can you, ok, fix it"-shaped inputs both land
+  // on the real leading verb. Two passes is enough for either ordering.
+  for (let i = 0; i < 2; i++) {
+    const afterWrapper = stripLeadingWrapper(stripped);
+    const casualHit = CASUAL_PREAMBLE.find(
+      (c) => afterWrapper === c || afterWrapper.startsWith(c + " "),
+    );
+    const afterCasual = casualHit ? afterWrapper.slice(casualHit.length).trim() : afterWrapper;
+    if (afterCasual === stripped) break;
+    stripped = afterCasual;
+  }
+  return MISSION_TRIGGERS.some((t) => new RegExp(`^${escapeRegExp(t)}\\b`, "i").test(stripped));
+}
+
+/**
+ * True if `text` carries a mission SIGNAL: an unconditional MISSION_TRIGGERS
+ * word as the LEADING verb of some clause in `text` (never a bare substring
+ * match anywhere in the payload — see `clauseHasLeadingTrigger`), one of the
+ * multi-token MISSION_PHRASES idioms, or an AMBIGUOUS_CREATION_VERBS match
+ * paired with real project evidence (see PROJECT_REFERENCE_RE).
  */
 function hasMissionSignal(text: string): boolean {
-  return MISSION_TRIGGERS.some((t) => hasWord(text, t))
-    || MISSION_PHRASES.some((r) => r.test(text));
+  if (splitClauses(stripLeadingWrapper(text)).some(clauseHasLeadingTrigger)) {
+    return true;
+  }
+  if (MISSION_PHRASES.some((r) => r.test(text))) {
+    return true;
+  }
+  return AMBIGUOUS_CREATION_VERBS.some((t) => hasWord(text, t)) && PROJECT_REFERENCE_RE.test(text);
 }
 
 /**
@@ -147,9 +231,24 @@ const INFO_FS_LOCATION = new RegExp(
  * ("can you fix the test?" → mission).
  */
 const LEADING_WRAPPERS = [
-  "can you", "could you", "would you", "will you",
+  "can you", "could you", "would you", "will you", "should we",
   "please", "kindly",
   "i want you to", "i need you to",
+];
+
+/**
+ * Casual/greeting openers that can precede a real request without being
+ * one themselves ("ok run the tests", "hey fix the failing test", "cool
+ * build the project" are missions wearing a polite/casual opener — see the
+ * `casual` short-circuit in `classifyIntent`). Shared with
+ * `clauseHasLeadingTrigger` so a clause's leading VERB is still found after
+ * a casual filler word, not just after a LEADING_WRAPPERS phrase.
+ */
+const CASUAL_PREAMBLE = [
+  "hi", "hello", "hey", "whats up", "what's up", "sup", "yo",
+  "thanks", "thank you", "ok", "okay", "cool", "nice", "bye", "goodbye",
+  "how are you", "who are you", "what are you", "what can you do",
+  "help me", "what do you do",
 ];
 
 /** Strip a single leading politeness/modal wrapper, if present. */
@@ -203,14 +302,8 @@ export function classifyIntent(input: string): Intent {
   // CHAT, went to a tool-less model, and the model claimed it couldn't
   // access the filesystem). "ok run the tests" is a mission wearing a
   // polite opener, not a greeting.
-  const casual = [
-    "hi", "hello", "hey", "whats up", "what's up", "sup", "yo",
-    "thanks", "thank you", "ok", "okay", "cool", "nice", "bye", "goodbye",
-    "how are you", "who are you", "what are you", "what can you do",
-    "help me", "what do you do",
-  ];
   if (
-    casual.some((c) => lower === c || lower.startsWith(c + " ")) &&
+    CASUAL_PREAMBLE.some((c) => lower === c || lower.startsWith(c + " ")) &&
     !hasMissionSignal(lower) &&
     !isReadIntent(lower, core)
   ) {

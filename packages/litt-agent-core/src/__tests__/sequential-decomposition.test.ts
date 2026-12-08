@@ -97,3 +97,18 @@ test("handles a trailing report step referencing prior output", () => {
   assert.equal(steps?.[0], "run echo hello");
   assert.equal(steps?.[2], "summarize what happened");
 });
+
+test("treats append/prepend/insert as action verbs", () => {
+  // Regression: "append" was not an action verb, so
+  // "create c.txt containing first then append second to c.txt" folded the
+  // append clause into the write payload — the file received the literal
+  // text "first. append second to c.txt" and the append never ran.
+  assert.deepEqual(
+    decomposeSequentialRequest("create c.txt containing first then append second to c.txt then read c.txt"),
+    ["create c.txt containing first", "append second to c.txt", "read c.txt"],
+  );
+  assert.deepEqual(
+    decomposeSequentialRequest("create d.txt containing seed then insert NOTE before the line seed in d.txt"),
+    ["create d.txt containing seed", "insert NOTE before the line seed in d.txt"],
+  );
+});

@@ -22,6 +22,7 @@
 
 import type { ChatMessage } from "./cockpit-store.js";
 import { estimateMessageHeight } from "./chat-transcript.js";
+import { wrapText } from "./text-wrap.js";
 
 /** Rows reserved for the scroll indicator in scrolled mode. */
 export const SCROLL_INDICATOR_ROWS = 2;
@@ -60,6 +61,23 @@ export interface ViewportResult {
   belowCount: number;
   /** False when a single message is taller than the region (natural flow). */
   fits: boolean;
+}
+
+/**
+ * Tail-clip a single message so it can occupy at most `maxRows` rows.
+ *
+ * When one message is taller than the whole content region, the shell used
+ * to fall back to natural flow: the frame grew past the terminal, Ink
+ * scrolled it, and on a phone the composer left the screen entirely. The
+ * reader wants the NEWEST part of a long/streaming answer, so keep the tail
+ * and mark the cut — the logical transcript is untouched.
+ */
+export function clipTextToRows(text: string, maxRows: number, width: number): string {
+  if (maxRows <= 0) return "";
+  const lines = wrapText(text, width);
+  if (lines.length <= maxRows) return text;
+  const keep = Math.max(1, maxRows - 1);
+  return ["… earlier text clipped …", ...lines.slice(-keep)].join("\n");
 }
 
 /**

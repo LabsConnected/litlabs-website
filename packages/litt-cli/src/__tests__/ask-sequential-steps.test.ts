@@ -111,6 +111,20 @@ describe("litt ask — sequential decomposition", () => {
     expect(seenPrompts[0]).toMatch(/^analyze the findings/);
   });
 
+  it("surfaces the real file contents for a direct read", async () => {
+    // Live Android qualification P0: the run reported "N chars from
+    // notes.md" but never printed the content, so the requested seed line
+    // was absent from the answer. The deterministic read must surface the
+    // bytes it actually read, with no model call.
+    writeFileSync(join(repoDir, "notes.md"), "seed line\n");
+    const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
+    const code = await askCommand(["read notes.md and tell me what it says"], session);
+    expect(code).toBe(0);
+    expect(runAgentLoop).not.toHaveBeenCalled();
+    const printed = logSpy.mock.calls.map((call) => String(call[0])).join("\n");
+    expect(printed).toContain("seed line");
+  });
+
   it("injects prior-step tool evidence into later step prompts", async () => {
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
     await askCommand(["--yes", "create a.txt then analyze the findings"], session);

@@ -88,7 +88,12 @@ export class AuthSession {
     } catch (error) {
       // Refresh failed (expired/revoked refresh token) — return null
       // so the caller can show the sign-in-required screen.
-      if (error instanceof AuthError && (error.code === "token_refresh" || error.code === "token_exchange")) {
+      if (
+        error instanceof AuthError &&
+        (error.code === "token_refresh" ||
+          error.code === "token_exchange" ||
+          error.code === "token_refresh_unavailable")
+      ) {
         return null;
       }
       throw error;
@@ -121,6 +126,15 @@ export class AuthSession {
     try {
       return await this.auth.getAccessToken();
     } catch (error) {
+      if (error instanceof AuthError && error.code === "token_refresh_unavailable") {
+        // Transient refresh failure — the stored credential may still be
+        // valid. Report auth_unavailable (NOT auth_expired) so callers
+        // surface a retryable error and never delete the credential.
+        throw new RemoteUnavailableError(
+          "auth_unavailable",
+          "Stored credentials could not be verified — the sign-in service could not be reached.",
+        );
+      }
       if (
         error instanceof AuthError &&
         (error.code === "token_refresh" || error.code === "token_exchange")

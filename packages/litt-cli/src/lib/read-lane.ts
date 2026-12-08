@@ -155,6 +155,18 @@ export function matchReadTools(input: string): ReadMatch | null {
     "dependencies", "deps", "dev dependencies", "devdependencies",
     "packages", "project name", "project type", "project info",
     "build tool", "bundler", "node version", "typescript version",
+    // "What is the name and version of this project?" is a metadata
+    // lookup, not a conversation. Narrow phrasings only: "node version"
+    // and "typescript version" are separate signals above, and a bare
+    // "version" must be tied to the project/package to count.
+    "name and version", "project version", "package version",
+    "app version", "version of this project", "version of the project",
+    // Measured: "what package is this" fell through to the agent lane and
+    // spent 17.5s on litt-coder:16k plus a failing project.search before
+    // answering smoke@1.0.0 — a single package.inspect_package lookup.
+    "what package is this", "which package is this", "what package is",
+    "package is this", "what's this package", "whats this package",
+    "what is this package",
   ];
 
   // ─── Git status (files changed, diff, changes) ───
@@ -250,7 +262,12 @@ export function matchReadTools(input: string): ReadMatch | null {
   // clause must map to a read signal, reporting, or filler — anything
   // else returns null so the model/tool path sees the WHOLE request.
   const readSignals: RegExp[] = [
-    /\b(?:framework|stack|technolog(?:y|ies)|package\s+manager|scripts?|dependencies|deps|dev\s*dependencies|project\s+(?:name|type|info)|build\s+tool|bundler|node\s+version|typescript\s+version|packages?)\b/i,
+    /\b(?:framework|stack|technolog(?:y|ies)|package\s+manager|scripts?|dependencies|deps|dev\s*dependencies|project\s+(?:name|type|info)|build\s+tool|bundler|node\s+version|typescript\s+version|packages?|name\s+and\s+version|(?:project|package|app)\s+version|version\s+of\s+(?:this|the)\s+(?:project|package|app))\b/i,
+    // The clause splitter cuts "the name and version" into two clauses,
+    // so each half needs a coverage signal of its own. Reaching this
+    // point already required a specific package signal above, so these
+    // bare words only cover the split halves of an identity question.
+    /\b(?:name|version)\b/i,
     /\b(?:git\s+status|files?\s+changed|what\s+changed|changes|diff)\b/i,
     /\b(?:commits?|git\s+log|show\s+(?:log|commits?))\b/i,
     /\bbranch\b/i,

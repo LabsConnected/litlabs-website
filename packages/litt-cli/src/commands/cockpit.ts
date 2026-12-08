@@ -25,14 +25,16 @@ import { createRuntimeSession, type RuntimeSession } from "../lib/runtime-sessio
 import { RuntimeClient } from "../lib/runtime-client.js";
 import { ensureConfig } from "../lib/config.js";
 import { detectProject, fail, header, c, resolveProjectCwd } from "../lib/utils.js";
+import { registerMcpTools } from "../lib/mcp/register.js";
 import { resolveActiveProject, activeProjectDisplay } from "../lib/active-project.js";
 import { buildModelState, modelDisplayLabel } from "../lib/model-provider.js";
 import { getGitState } from "../lib/git-state.js";
 import { launchShellWindow, currentCliCommand } from "../lib/window-launcher.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
-import { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered } from "../lib/terminal-teardown.js";
-import { BRACKETED_PASTE_ENABLE, createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES, onPasteRequest } from "../lib/mouse-input.js";
+import { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered, MOUSE_DISABLE_SEQUENCES } from "../lib/terminal-teardown.js";
+import { BRACKETED_PASTE_ENABLE, createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES, onPasteRequest, shouldEnableMouseTracking } from "../lib/mouse-input.js";
 import { readClipboard } from "../lib/clipboard.js";
+import { cockpitRenderOptions } from "../ink/render-options.js";
 import { perfMark } from "../lib/perf.js";
 
 import type { RuntimeSessionOptions } from "../lib/runtime-session.js";
@@ -182,6 +184,24 @@ export async function cockpitCommand(
     }),
   );
   session.installSigintHandler();
+  // MCP tools (if any are configured) join THIS session's canonical
+  // registry, so cockpit runs and `litt ask` share one tool surface and one
+  // approval/evidence path. No config means one ENOENT read and no child
+  // processes; a broken server is reported and contributes nothing.
+  {
+    const mcpReport = await registerMcpTools(session.getDefaultTools());
+    if (mcpReport.degraded) {
+      for (const server of mcpReport.servers.filter((s) => !s.connected)) {
+        console.error(`${c.yellow}!${c.reset} MCP server ${server.name} unavailable: ${server.error ?? "unknown error"}`);
+      }
+      for (const error of mcpReport.configErrors) {
+        console.error(`${c.yellow}!${c.reset} MCP config: ${error}`);
+      }
+    }
+    process.once("exit", () => {
+      void mcpReport.dispose();
+    });
+  }
   perfMark("cockpit:session-created");
 
   // ─── Startup recovery ───
@@ -317,11 +337,22 @@ export async function cockpitCommand(
   // scroll events. Ink is handed the PassThrough, so this wrapper owns
   // process.stdin's raw mode; terminal-teardown restores it on exit and
   // disables every mouse mode the terminal may have enabled.
+  //
+  // MOBILE: mouse reporting stays OFF (shouldEnableMouseTracking). While it
+  // is on, Termux delivers a tap as a mouse report instead of focusing the
+  // terminal view — so the dismissed soft keyboard never reopened and
+  // long-press selection was eaten. The wrapper is still installed (paste
+  // injection + sequence filtering); only the enable write is skipped, and
+  // any modes leaked by an earlier crashed run are explicitly turned off.
+  const mouseTracking = shouldEnableMouseTracking();
   const mouseStdin = process.stdin.isTTY
     ? createMouseFilteredStdin({})
     : null;
   if (mouseStdin && process.stdout.isTTY) {
-    process.stdout.write(MOUSE_ENABLE_SEQUENCES + BRACKETED_PASTE_ENABLE);
+    const mouseModes = mouseTracking
+      ? MOUSE_ENABLE_SEQUENCES
+      : MOUSE_DISABLE_SEQUENCES.join("");
+    process.stdout.write(mouseModes + BRACKETED_PASTE_ENABLE);
   }
   // Clipboard paste, driven from the app: a right/middle click while mouse
   // reporting is on, or Ctrl+Shift+V. The clipboard read is bounded and
@@ -354,6 +385,8 @@ export async function cockpitCommand(
     ),
     {
       alternateScreen: true,
+      // Phones repaint slower; 30 fps of full-frame erase+redraw is flicker.
+      ...cockpitRenderOptions(),
       // Ink types stdin as a TTY ReadStream, but it only needs a
       // readable 'data' source — the PassThrough is exactly that.
       // (Raw mode stays owned by createMouseFilteredStdin above.)

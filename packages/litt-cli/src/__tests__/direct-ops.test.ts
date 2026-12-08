@@ -15,6 +15,42 @@ describe("planDirectOps", () => {
     ]);
   });
 
+  it("plans append as append, never as create", () => {
+    expect(planDirectOps("append hello to notes.md")).toEqual([
+      { kind: "file_append", path: "notes.md", content: "hello", label: "Appending to notes.md" },
+    ]);
+    expect(planDirectOps("add done to the end of notes.md")?.[0]).toMatchObject({
+      kind: "file_append",
+      path: "notes.md",
+      content: "done",
+    });
+  });
+
+  it("plans insert before/after an anchor line", () => {
+    expect(planDirectOps("insert IMPORTANT after the line seed in notes.md")?.[0]).toMatchObject({
+      kind: "file_insert",
+      path: "notes.md",
+      content: "IMPORTANT",
+      anchor: "seed",
+      position: "after",
+    });
+    expect(planDirectOps("in notes.md insert NOTE before the line seed")?.[0]).toMatchObject({
+      kind: "file_insert",
+      path: "notes.md",
+      content: "NOTE",
+      anchor: "seed",
+      position: "before",
+    });
+  });
+
+  it("does not turn a quoted append payload into a path", () => {
+    expect(planDirectOps("append 'the word hi' to notes.md")?.[0]).toMatchObject({
+      kind: "file_append",
+      content: "the word hi",
+      path: "notes.md",
+    });
+  });
+
   it("does not let the 'note' noun eat a notes.* filename", () => {
     const ops = planDirectOps("create notes.txt containing hi");
     expect(ops?.[0]).toMatchObject({ args: { path: "notes.txt" } });
@@ -41,6 +77,30 @@ describe("planDirectOps", () => {
     expect(planDirectOps("list files in src")).toMatchObject([{ toolId: "project.list_files", args: { path: "src" } }]);
     expect(planDirectOps("git status")).toMatchObject([{ toolId: "project.status" }]);
     expect(planDirectOps("run cat hello.txt")).toMatchObject([{ toolId: "project.run", args: { command: "cat", args: ["hello.txt"] } }]);
+  });
+
+  it("plans a named-file read whose tail only asks about the contents", () => {
+    // Live Android qualification failure: "read notes.md and tell me what it
+    // says" reached the model instead of opening the file, so the fixture's
+    // "seed line" never appeared in the answer.
+    expect(planDirectOps("read notes.md and tell me what it says"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "notes.md" } }]);
+    expect(planDirectOps("read the file notes.md and report the seed line"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "notes.md" } }]);
+    expect(planDirectOps("Read `notes.md` and tell me what it says."))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "notes.md" } }]);
+  });
+
+  it("plans direct content questions about one named file", () => {
+    expect(planDirectOps("what's in notes.md?"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "notes.md" } }]);
+    expect(planDirectOps("what does notes.md contain?"))
+      .toMatchObject([{ toolId: "project.read_file", args: { path: "notes.md" } }]);
+  });
+
+  it("refuses a read whose tail introduces new work", () => {
+    expect(planDirectOps("read notes.md and then create out.txt")).toBeNull();
+    expect(planDirectOps("read notes.md and run rm -rf .")).toBeNull();
   });
 
   it("plans text replacement as a read+write pair", () => {
@@ -162,5 +222,40 @@ describe("pronoun follow-ups", () => {
   it("returns null for a pronoun run with no prior write in the request", () => {
     expect(planDirectOps("run it")).toBeNull();
     expect(planDirectOps("create a.txt then run it then run it")).toBeNull();
+  });
+  it("plans a literal print payload as a real script, then runs it", () => {
+    // Measured live: this request reached the model, which wrote the file
+    // then typechecked instead of running it, looped and failed.
+    expect(planDirectOps("Create scratch/probe.js that prints exactly: QUALIFY_OK. Then run it with node.")).toEqual([
+      { kind: "tool", toolId: "project.write_file", args: { path: "scratch/probe.js", content: 'console.log("QUALIFY_OK");' }, label: "Writing file scratch/probe.js" },
+      { kind: "run_file", path: "scratch/probe.js", runtimes: [["node"]], label: "Running scratch/probe.js" },
+    ]);
+  });
+  it("does not treat a computed print request as a literal payload", () => {
+    expect(planDirectOps("create sum.py that prints exactly: 2 + 3, then run it")).toBeNull();
+  });
+});
+
+describe("deterministic symbol rename", () => {
+  it("plans 'rename greet to sayHello in app.js and update its call'", () => {
+    expect(planDirectOps("rename greet to sayHello in app.js and update its call")?.[0]).toMatchObject({
+      kind: "file_rename_symbol",
+      path: "app.js",
+      from: "greet",
+      to: "sayHello",
+    });
+  });
+
+  it("accepts the 'rename the function X to Y in file Z' form", () => {
+    expect(planDirectOps("rename the function greet to sayHello in src/app.ts")?.[0]).toMatchObject({
+      kind: "file_rename_symbol",
+      from: "greet",
+      to: "sayHello",
+      path: "src/app.ts",
+    });
+  });
+
+  it("does not treat a plain question about renaming as an edit", () => {
+    expect(planDirectOps("how do I rename a function")).toBeNull();
   });
 });
