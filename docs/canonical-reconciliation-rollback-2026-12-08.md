@@ -1,7 +1,12 @@
 # Canonical reconciliation — rollback procedure (2026-12-08)
 
-Nothing here has been pushed, deployed or promoted. Every step below is local and
-reversible; none requires `--force`, `reset --hard`, or touching `origin/main`.
+The candidate **has since been promoted** (PR #1253 → `main` at
+`05231e762b56f95e3405943acd3799d64aedc8cf`). Post-promotion rollback is a single revert
+of that merge commit, recorded in `docs/promotion-record-05231e762-2026-12-08.md` §5.
+
+The local procedures below remain valid and are what would have been used before
+promotion. None of them requires `--force`, `reset --hard`, or a rewrite of `origin/main`;
+`main` is protected and cannot be force-pushed.
 
 ## 0. State you are rolling back
 
