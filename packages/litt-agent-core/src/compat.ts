@@ -44,7 +44,16 @@ async function chatWithOllama(
   const res = await fetch(`${baseUrl.replace(/\/$/, "")}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model, messages, stream: false }),
+    body: JSON.stringify({
+      model,
+      messages,
+      stream: false,
+      // FAST default: suppress hidden reasoning on thinking builds;
+      // LITT_OLLAMA_THINK=1 opts back into extended reasoning.
+      ...(/^(1|true|yes|on)$/i.test(process.env.LITT_OLLAMA_THINK ?? "")
+        ? {}
+        : { think: false }),
+    }),
   });
   if (!res.ok) throw new Error(`Ollama failed: ${res.status}`);
   const data = (await res.json()) as { message?: { content?: string } };
