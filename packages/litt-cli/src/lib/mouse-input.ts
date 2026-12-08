@@ -20,11 +20,39 @@
  */
 
 import { PassThrough } from "node:stream";
+import { isMobileTerminal } from "./terminal-platform.js";
 
 /** Enable button-event tracking (1002) + SGR extended coordinates (1006).
  *  1000 alone reports presses but not wheel on every terminal; 1002 is
  *  the drag/wheel mode used by Claude Code/Codex-style TUIs. */
 export const MOUSE_ENABLE_SEQUENCES = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+
+const TRUTHY = new Set(["1", "true", "yes", "on"]);
+const FALSY = new Set(["0", "false", "no", "off"]);
+
+/**
+ * Whether LiTT should ask the terminal to report mouse events.
+ *
+ * OFF on phone terminals, ON everywhere else, with `LITT_MOUSE=1|0` as the
+ * explicit override.
+ *
+ * Why: while mouse reporting is active, Termux hands a TAP to the app as a
+ * mouse report instead of treating it as "focus the terminal view". The
+ * soft keyboard is shown by focus, so a dismissed keyboard could not be
+ * reopened by tapping the screen — the reported P0. The same reports eat the
+ * long-press that starts native text selection. On a phone, PgUp/PgDn still
+ * scroll the transcript (Termux extra keys) and paste works through bracketed
+ * paste, so the phone keeps its input affordances and loses only wheel-drag.
+ */
+export function shouldEnableMouseTracking(
+  options: { env?: NodeJS.ProcessEnv; platform?: string } = {},
+): boolean {
+  const env = options.env ?? process.env;
+  const raw = env.LITT_MOUSE?.trim().toLowerCase();
+  if (raw && TRUTHY.has(raw)) return true;
+  if (raw && FALSY.has(raw)) return false;
+  return !isMobileTerminal({ env, platform: options.platform });
+}
 
 /** Bracketed-paste mode — the terminal wraps pasted text in
  *  `\x1b[200~ … \x1b[201~` so the app can tell paste from typing.

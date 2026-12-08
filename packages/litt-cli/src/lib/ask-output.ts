@@ -7,10 +7,15 @@ export function parseAskArgs(args: string[]) {
   const json = flags.includes("--json");
   const jsonl = flags.includes("--jsonl");
   const words: string[] = [];
+  // Known flags are stripped wherever they appear before "--" — a trailing
+  // `--yes` must not become part of the question text (it defeated
+  // deterministic routing and reached the model as prompt content).
+  const VALUED = new Set(["--prompt-file", "--session", "--resume", "--exec", "--mode-exec"]);
   for (let i = 0; i < flags.length; i++) {
     const arg = flags[i]!;
     if (arg === "--json" || arg === "--jsonl") continue;
-    if (arg === "--prompt-file") { i++; continue; }
+    if (VALUED.has(arg)) { i++; continue; }
+    if (arg.startsWith("--")) continue;
     words.push(arg);
   }
   if (separator >= 0) words.push(...args.slice(separator + 1));

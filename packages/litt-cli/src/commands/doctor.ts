@@ -32,6 +32,7 @@ import { resolveEffectiveProvider } from "../lib/startup-status.js";
 import { probeLocalLane } from "../lib/local-lane.js";
 import { REMOTE_LITT_LABEL } from "@litt/models";
 import { collectPathIntegrity } from "../lib/path-integrity.js";
+import { collectRuntimeCapabilities } from "../lib/runtime-capabilities.js";
 
 export async function doctorCommand(args: string[]): Promise<number> {
   // Subcommand: litt doctor input — interactive input diagnostic
@@ -194,14 +195,26 @@ export async function doctorCommand(args: string[]): Promise<number> {
     // package.json read may fail in some setups
   }
   console.log(`${label("ExecutionGateway:")} ${value("available", c.green)}`);
-  const providerStatus = process.env.OPENAI_API_KEY
-    ? value("OpenAI (key set)", c.green)
-    : process.env.GROQ_API_KEY
-      ? value("Groq (key set)", c.green)
-      : process.env.OPENROUTER_API_KEY
-        ? value("OpenRouter (key set)", c.green)
-        : value("not configured", c.yellow);
-  console.log(`${label("Model Provider:")} ${providerStatus}`);
+  // "Configured" and "active" are different questions and used to be
+  // answered by one misleading line: a remote key sitting in the environment
+  // made this print "Model Provider: OpenAI (key set)" while LOCAL Ollama was
+  // actually serving the request, and it said "not configured" in yellow when
+  // a local model was working perfectly. This line now reports key presence
+  // only, and the ACTIVE provider is resolved once, below, from the same
+  // resolver the startup banner uses.
+  const configuredProviderKeys = [
+    ["OPENAI_API_KEY", "OpenAI"],
+    ["GROQ_API_KEY", "Groq"],
+    ["OPENROUTER_API_KEY", "OpenRouter"],
+    ["ANTHROPIC_API_KEY", "Anthropic"],
+    ["DEEPSEEK_API_KEY", "DeepSeek"],
+    ["MISTRAL_API_KEY", "Mistral"],
+  ]
+    .filter(([key]) => !!process.env[key])
+    .map(([, name]) => name as string);
+  console.log(
+    `${label("Provider keys:")} ${configuredProviderKeys.length ? value(configuredProviderKeys.join(", "), c.green) : value("none configured", c.dim)} ${c.dim}(active provider reported below)${c.reset}`,
+  );
   console.log(`${label("Mode:")} ${value(process.env.LITT_MODE ?? "act", c.dim)}`);
 
   // ─── P0-8: Hardened doctor checks ───────────────────────────────
@@ -336,6 +349,64 @@ export async function doctorCommand(args: string[]): Promise<number> {
   ok("ShellExecutor: available");
   ok("ExecutionGateway: available");
 
+  // ─── Runtime capabilities — verified, not assumed ──────────────────
+  // Everything below is checked here and now. Anything that cannot be
+  // verified is reported as such instead of being advertised as ready.
+  header("Runtime Capabilities");
+  const capabilities = await collectRuntimeCapabilities({ workspace: project.rootDir });
+
+  console.log(
+    `${label("Execution:")} ${value(capabilities.execution, capabilities.execution === "LOCAL" ? c.green : c.cyan)}${capabilities.localOnly ? value(" (local-only mode ON)", c.yellow) : ""}`,
+  );
+
+  const ws = capabilities.workspace;
+  if (ws.readable && ws.writable) {
+    ok(`Workspace access: read + write (${ws.path})`);
+  } else {
+    fail(
+      `Workspace access: ${ws.readable ? "read" : "NOT readable"}, ${ws.writable ? "write" : "NOT writable"} (${ws.path})`,
+    );
+    if (ws.error) console.log(`${c.dim}  ${ws.error}${c.reset}`);
+  }
+
+  if (capabilities.mcp.configured) {
+    ok(`MCP servers configured: ${capabilities.mcp.servers.join(", ")}`);
+    console.log(`${c.dim}  Discovery/invocation: litt mcp list | litt mcp call <server> <tool> <json>${c.reset}`);
+  } else {
+    console.log(`${label("MCP:")} ${value("no servers configured", c.dim)} ${c.dim}(litt mcp status)${c.reset}`);
+  }
+  for (const error of capabilities.mcp.errors) warn(`MCP config: ${error}`);
+
+  if (capabilities.bridge.manageableHere) {
+    console.log(`${label("Bridge:")} ${value("managed on this host", c.green)} ${c.dim}(litt services litt-bridge)${c.reset}`);
+  } else {
+    console.log(`${label("Bridge:")} ${value(capabilities.bridge.note, c.dim)}`);
+  }
+
+  if (capabilities.n8n.configured && capabilities.n8n.reachability === "reachable") {
+    ok(`n8n Brain Bridge: configured + reachable — ${capabilities.n8n.detail ?? "health only"}`);
+    console.log(`${c.dim}  Operational dispatch (webhook path + signing + n8n approval) is NOT verified here; the web app owns the router.${c.reset}`);
+  } else if (capabilities.n8n.configured) {
+    warn(`n8n Brain Bridge: configured but ${capabilities.n8n.reachability} — ${capabilities.n8n.detail ?? "no detail"}`);
+    console.log(`${c.dim}  Configured means env present; reachable means the host answered. Neither is proof of a working workflow.${c.reset}`);
+  } else {
+    const missing = [
+      capabilities.n8n.bridgeUrlConfigured ? null : "N8N_WEBHOOK_URL",
+      capabilities.n8n.bridgeSecretConfigured ? null : "LITT_N8N_BRIDGE_SECRET",
+    ].filter((v): v is string => v !== null);
+    console.log(`${label("n8n bridge:")} ${value("not configured", c.dim)} ${c.dim}(missing ${missing.join(", ")})${c.reset}`);
+  }
+
+  console.log(
+    `${label("Auth:")} ${
+      capabilities.auth.signedIn === null
+        ? value("unknown", c.yellow)
+        : capabilities.auth.signedIn
+          ? value("signed in", c.green)
+          : value("signed out", c.dim)
+    }`,
+  );
+
   // Summary
   header("Summary");
   console.log(`${label("Platform:")} ${value(process.platform)} ${value(process.arch, c.dim)}`);
@@ -418,7 +489,13 @@ function doctorPathsCommand(cwdFlag?: string): number {
   console.log(`${label("Package dir:")} ${value(report.packageDir ?? "(unknown)")}`);
   console.log(`${label("Launcher target:")} ${value(report.launcherTarget ?? "(not found)")}`);
   console.log(`${label("Authoritative entry:")} ${value(report.launcher?.authoritativeEntry ?? "(unknown)")}`);
-  console.log(`${label("Launcher state:")} ${value(report.launcher?.status ?? "unresolved", report.launcher?.status === "conflict" ? c.red : c.dim)}`);
+  const launcherStatus = report.launcher?.status ?? "unresolved";
+  console.log(
+    `${label("Launcher state:")} ${value(launcherStatus, launcherStatus === "conflict" ? c.red : c.dim)}${launcherStatus === "dev" ? ` ${c.dim}(dev build running directly; installed launcher is expected to differ)${c.reset}` : ""}`,
+  );
+  for (const note of report.launcher?.notes ?? []) {
+    console.log(`${c.dim}  expected in dev: ${note}${c.reset}`);
+  }
   for (const candidate of report.launcher?.candidates ?? []) {
     console.log(`${c.dim}  ${candidate.path} -> ${candidate.target ?? "unresolved"}${c.reset}`);
   }

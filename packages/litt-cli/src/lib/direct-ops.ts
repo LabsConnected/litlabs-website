@@ -17,12 +17,16 @@
  *     same request just wrote — never to a guessed file.
  */
 
+import * as path from "node:path";
 import { decomposeSequentialRequest } from "@litt/agent-core";
-import { isPronounRunClause, runtimeCandidatesForPath } from "./run-file.js";
+import { isPronounRunClause, requestedRuntimeForClause, runtimeCandidatesForPath } from "./run-file.js";
 
 export type DirectOp =
   | { kind: "tool"; toolId: string; args: Record<string, unknown>; label: string }
   | { kind: "file_replace"; path: string; find: string; replace: string; label: string }
+  | { kind: "file_append"; path: string; content: string; label: string }
+  | { kind: "file_insert"; path: string; content: string; anchor: string; position: "before" | "after"; label: string }
+  | { kind: "file_rename_symbol"; path: string; from: string; to: string; label: string }
   | { kind: "run_file"; path: string; runtimes: string[][]; label: string }
   | { kind: "report"; label: string };
 
@@ -90,7 +94,61 @@ const SHELL_META_RE = /&&|\|\||[;|><`$(){}]|\$\(|`/;
 const PROSE_ARG_RE =
   /^(?:and|then|so|please|to|for|from|with|that|which|tell|report|show|give|me|it|its|the|a|an|of|on|at|by|is|are|was|were|will|should|must|could|would|let|now|just|also|again|back|confirm|verify|explain|describe|summari[sz]e|outputs?|results?)$/i;
 
+/**
+ * "create x.js that prints exactly: QUALIFY_OK" — a literal printable
+ * payload is fully specified. Measured live: this exact request reached
+ * the model path, which wrote the file but then typechecked the project
+ * instead of running the script, looped, and failed the task. Generating
+ * the one print statement the request names keeps it deterministic.
+ *
+ * Deliberately narrow: the payload must be a short literal, not an
+ * expression ("adds 2 + 3 and prints the result" stays on the model
+ * path — it names work to perform, not text to print).
+ */
+const PRINT_PAYLOAD_RE = new RegExp(
+  String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:create|write|make|save|generate)\s+` +
+    String.raw`(?:a\s+|an\s+|the\s+|new\s+)?(?:file\s+|script\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s+` +
+    String.raw`(?:that|which)\s+prints?\s+(?:(?:exactly|only)\s*:?\s*|:\s*)["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s*[.!?]*\s*$`,
+  "i",
+);
+
+function printStatementFor(filePath: string, payload: string): string | null {
+  const literal = payload.trim();
+  if (!literal || literal.length > 80) return null;
+  // An expression, a quantified result ("the result"), or a sentence is
+  // not a literal payload — those requests ask for computation.
+  if (/[+*/=<>]|\b(?:result|sum|answer|output|contents?)\b/i.test(literal)) return null;
+  if (literal.split(/\s+/).length > 8) return null;
+  const quoted = JSON.stringify(literal);
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".js" || ext === ".mjs" || ext === ".cjs") return `console.log(${quoted});`;
+  if (ext === ".py") return `print(${quoted})`;
+  if (ext === ".sh" || ext === ".bash") return `echo ${JSON.stringify(literal)}`;
+  return null;
+}
+
 function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
+  const printable = clause.match(PRINT_PAYLOAD_RE);
+  if (printable) {
+    const path = printable[1].trim();
+    if (/\s/.test(path)) return null;
+    const content = printStatementFor(path, printable[2]);
+    if (content !== null) {
+      ctx.lastWritePath = path;
+      return {
+        kind: "tool",
+        toolId: "project.write_file",
+        args: { path, content },
+        label: `Writing file ${path}`,
+      };
+    }
+  }
+  // "create x.mjs that prints <expression>" is a CODE request. When the
+  // deterministic print planner above declined (the payload needs
+  // computation, not a literal), falling through here writes the PROSE
+  // into the file — a script that cannot print anything. Measured
+  // 2026-12-08. Refuse the plan so the model lane writes real code.
+  if (/\b(?:that|which)\s+(?:prints?|outputs?|logs?|displays?|writes?)\b/i.test(clause)) return null;
   const m = clause.match(
     new RegExp(
       String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:create|write|make|add|save|generate|put)\s+` +
@@ -102,6 +160,20 @@ function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
   );
   if (!m) return null;
   const path = m[1].trim();
+  // A single path token, never a clause. Measured 2026-12-08: "Create
+  // hello-iso4.mjs that prints iso-pass-4 with console.log" was planned as
+  // a write to a file literally named after the rest of the sentence — it
+  // created that 0-byte file and reported complete. A path containing
+  // prose is ambiguous, so the plan is refused and the model lane resolves
+  // the real target through the gateway instead.
+  if (/\s/.test(path)) return null;
+  // A captured "path" containing a space-separated "to" is the ambiguity
+  // that produced a file literally named "second line to notes.md": the
+  // user described an edit, the planner read it as a filename. Refuse the
+  // plan and let the model lane (or a dedicated shape) handle it.
+  if (/\s+to\s+/i.test(path) && /\.\w{1,12}$/.test(path.split(/\s+to\s+/i).pop() ?? "")) {
+    return null;
+  }
   let content = m[2] !== undefined ? stripWrappingQuotes(m[2]) : "";
   // "containing the word hi" → the payload is "hi", not "the word hi".
   content = content.replace(/^(?:the\s+)?(?:word|words|text|content|contents|phrase|message|line|lines|value|number|string)\s+/i, "");
@@ -113,6 +185,26 @@ function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
     args: { path, content },
     label: `Writing file ${path}`,
   };
+}
+
+/**
+ * A trailing clause after a filename that only asks about the contents
+ * ("and tell me what the seed line is", "then report the first line",
+ * "what does it say"). The read itself already produces the evidence, so
+ * these clauses need no extra planning — but they must NOT be allowed to
+ * smuggle in new work ("then create out.txt"). Anything with a mutating or
+ * execution verb stays off the direct path for the model/sequential lanes.
+ */
+const READ_TAIL_RE =
+  /^(?:\s*(?:,|;)?\s*(?:and|then)\s+)?(?:tell\s+me|report|show\s+me|show|print|confirm|verify|check|give\s+me|what)\b/i;
+const READ_TAIL_DENY_RE =
+  /\b(?:write|create|edit|replace|delete|remove|run|execute|build|install|commit|push|fix|save|append|overwrite)\b/i;
+
+function readTailIsAnswerOnly(tail: string): boolean {
+  const rest = tail.trim();
+  if (!rest) return true;
+  if (!READ_TAIL_RE.test(rest)) return false;
+  return !READ_TAIL_DENY_RE.test(rest);
 }
 
 function planReadFile(clause: string, ctx: PlanContext): DirectOp | null {
@@ -128,14 +220,45 @@ function planReadFile(clause: string, ctx: PlanContext): DirectOp | null {
       label: `Reading ${ctx.lastWritePath}`,
     };
   }
+  // "what's in fixture.txt?" / "what does fixture.txt contain?" — a
+  // question about one named file. These were classified READ by intent
+  // but still reached the model, which on a weak local model answered
+  // without opening the file (observed live on Android: the fixture's
+  // "seed line" never appeared and the request burned a litt-coder:16k
+  // turn). A named-file question is answerable from the file itself.
+  const contentQuestion = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:what(?:'s| is| are)\s+(?:in|inside)\s+(?:the\s+)?["'\`]?(` + FILE_PATH_RE + String.raw`)["'\`]?` +
+        String.raw`|what\s+does\s+(?:the\s+(?:file\s+)?)?["'\`]?(` + FILE_PATH_RE + String.raw`)["'\`]?\s+(?:say|contain|include|have|hold|read)\b)` +
+        String.raw`[^.!?]*[?.!]*\s*$`,
+      "i",
+    ),
+  );
+  if (contentQuestion) {
+    const path = (contentQuestion[1] ?? contentQuestion[2] ?? "").trim();
+    if (path) {
+      return {
+        kind: "tool",
+        toolId: "project.read_file",
+        args: { path },
+        label: `Reading ${path}`,
+      };
+    }
+  }
+
   const m = clause.match(
     new RegExp(
       String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:read|show|display|print|cat|output|dump|view|open|tell me|give me|what(?:'s| is| are) in|whats in)\s+` +
-        String.raw`(?:me\s+)?(?:the\s+)?(?:contents?\s+(?:of|in|for)\s+|file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*(?:back|again)?\s*(?:,?\s*(?:and|then)\s+(?:confirm|verify|check|tell me|report|show me|print)\s+(?:that\s+)?(?:its|the|your)?\s*(?:contents?|content|text|value|file|output)?)?\s*[?.!]*\s*$`,
+        String.raw`(?:me\s+)?(?:the\s+)?(?:contents?\s+(?:of|in|for)\s+|file\s+)?["'\`]?(` + FILE_PATH_RE + String.raw`)["'\`]?\s*(?:back|again)?\s*(.*?)\s*[?.!]*\s*$`,
       "i",
     ),
   );
   if (!m) return null;
+  // The tail may ask about what was read ("and tell me the seed line");
+  // it may not introduce another operation. Without this guard a tail like
+  // "then create out.txt" would be silently dropped and the plan would
+  // report completion having done only the read.
+  if (!readTailIsAnswerOnly(m[2] ?? "")) return null;
   return {
     kind: "tool",
     toolId: "project.read_file",
@@ -256,13 +379,188 @@ function planRunCommand(clause: string): DirectOp | null {
  */
 function planRunAnaphora(clause: string, ctx: PlanContext): DirectOp | null {
   if (!isPronounRunClause(clause) || !ctx.lastWritePath) return null;
-  const runtimes = runtimeCandidatesForPath(ctx.lastWritePath);
+  // "run it with node" names the interpreter the user wants; otherwise
+  // it is chosen from the file extension.
+  const requested = requestedRuntimeForClause(clause);
+  const runtimes = requested
+    ? [[requested]]
+    : runtimeCandidatesForPath(ctx.lastWritePath);
   if (!runtimes) return null;
   return {
     kind: "run_file",
     path: ctx.lastWritePath,
     runtimes,
     label: `Running ${ctx.lastWritePath}`,
+  };
+}
+
+/**
+ * "append X to notes.md" / "add X to the end of notes.md".
+ *
+ * Append is the one edit that must NEVER rewrite the existing content —
+ * the executor reads, appends and re-reads to verify. Placed before the
+ * generic create/write planner, whose "add" verb would otherwise treat
+ * "append hello to notes.md" as a file named "hello to notes.md".
+ */
+function planFileAppend(clause: string, _ctx: PlanContext): DirectOp | null {
+  const pattern = (verb: string, tail: string) =>
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?` +
+        verb +
+        String.raw`\s+["'` + "'" + String.raw`]?(.+?)["'` + "'" +         String.raw`]?\s+to\s+` +
+        tail +
+        String.raw`\s*["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
+      "is",
+    );
+  const m =
+    clause.match(pattern(String.raw`append`, String.raw`(?:the\s+)?(?:end\s+of\s+)?`)) ??
+    clause.match(pattern(String.raw`add`, String.raw`(?:the\s+)?end\s+of\s+`));
+  if (!m) return null;
+  const content = stripWrappingQuotes(m[1] ?? "");
+  const filePath = m[2]?.trim();
+  if (!content || !filePath) return null;
+  return {
+    kind: "file_append",
+    path: filePath,
+    content,
+    label: `Appending to ${filePath}`,
+  };
+}
+
+/**
+ * "insert X after the line Y in file F" / "in file F insert X before 'Y'".
+ * The anchor is matched against whole existing lines, never rewritten.
+ */
+function planFileInsert(clause: string, _ctx: PlanContext): DirectOp | null {
+  // Optional wrapping quote around a value (double, single, or backtick).
+  const q = "[\"'`]?";
+  const pathGroup = String.raw`["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?`;
+  // "insert X after the line Y in file F"
+  const direct = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?insert\s+` + q + String.raw`(.+?)` + q +
+        String.raw`\s+(before|after)\s+(?:the\s+)?(?:line\s+)?` + q + String.raw`(.+?)` + q +
+        String.raw`\s+in\s+(?:the\s+)?(?:file\s+)?` + pathGroup +
+        String.raw`\s*[?.!]*\s*$`,
+      "is",
+    ),
+  );
+  if (direct) {
+    const content = stripWrappingQuotes(direct[1] ?? "");
+    const anchor = stripWrappingQuotes(direct[3] ?? "");
+    const filePath = direct[4]?.trim();
+    if (!content || !anchor || !filePath) return null;
+    return {
+      kind: "file_insert",
+      path: filePath,
+      content,
+      anchor,
+      position: direct[2] === "before" ? "before" : "after",
+      label: `Inserting into ${filePath}`,
+    };
+  }
+
+  // "in file F insert X before 'Y'"
+  const inFile = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:in|inside)\s+(?:the\s+)?(?:file\s+)?` + pathGroup +
+        String.raw`\s*,?\s*insert\s+` + q + String.raw`(.+?)` + q +
+        String.raw`\s+(before|after)\s+(?:the\s+)?(?:line\s+)?` + q + String.raw`(.+?)` + q +
+        String.raw`\s*[?.!]*\s*$`,
+      "is",
+    ),
+  );
+  if (!inFile) return null;
+  const content = stripWrappingQuotes(inFile[2] ?? "");
+  const anchor = stripWrappingQuotes(inFile[4] ?? "");
+  const filePath = inFile[1]?.trim();
+  if (!content || !anchor || !filePath) return null;
+  return {
+    kind: "file_insert",
+    path: filePath,
+    content,
+    anchor,
+    position: inFile[3] === "before" ? "before" : "after",
+    label: `Inserting into ${filePath}`,
+  };
+}
+
+/**
+ * "add a second line to notes.md that says second" — an append, not a file
+ * named "second line to notes.md". Measured: the write planner captured that
+ * phrase as the path and reported success for a file nobody asked for.
+ */
+function planAddLineToFile(clause: string): DirectOp | null {
+  const m = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?add\s+(?:a\s+|another\s+)?(?:new\s+)?(?:second\s+|third\s+)?line\s+(?:to|in)\s+(?:the\s+)?(?:file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s+(?:that\s+says|saying|with(?:\s+the\s+text)?|containing)\s+["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
+      "is",
+    ),
+  );
+  if (!m) return null;
+  const filePath = m[1]?.trim();
+  const content = stripWrappingQuotes(m[2] ?? "");
+  if (!filePath || !content) return null;
+  return { kind: "file_append", path: filePath, content, label: `Appending to ${filePath}` };
+}
+
+/**
+ * "change the greeting in app.js from Hello to Hi" — a replace with the
+ * target and the old/new text all explicit. Measured: without this shape the
+ * request went to the model, which wrote a NEW file at src/js/app.js and
+ * reported success while app.js never changed.
+ */
+function planChangeFromTo(clause: string, ctx: PlanContext): DirectOp | null {
+  const m = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:change|replace|update|edit)\s+(?:the\s+)?(.+?)\s+in\s+(?:the\s+)?(?:file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?\s+from\s+["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s+to\s+["'` + "'" + String.raw`]?(.+?)["'` + "'" + String.raw`]?\s*[?.!]*\s*$`,
+      "is",
+    ),
+  );
+  if (!m) return null;
+  const filePath = m[2]?.trim();
+  const find = stripWrappingQuotes(m[3] ?? "");
+  const replace = stripWrappingQuotes(m[4] ?? "");
+  if (!filePath || !find || !replace) return null;
+  ctx.lastWritePath = filePath;
+  return {
+    kind: "file_replace",
+    path: filePath,
+    find,
+    replace,
+    label: `Editing ${filePath}`,
+  };
+}
+
+/**
+ * "rename greet to sayHello in app.js and update its call" — a symbol rename,
+ * including the references in the same file.
+ *
+ * Measured: this exact request (a two-line function plus its call) went to
+ * litt-coder:16k for 75.7s and failed. A word-boundary rename with a count
+ * check is deterministic, and the target-existence preflight already blocks
+ * editing a file that is not there.
+ */
+function planRenameSymbol(clause: string, ctx: PlanContext): DirectOp | null {
+  const m = clause.match(
+    new RegExp(
+      String.raw`^\s*(?:please\s+)?(?:can you\s+)?rename\s+(?:the\s+)?(?:function|method|symbol|variable|constant|const|class|property)?\s*["'` + "'" + String.raw`]?(\w+)["'` + "'" + String.raw`]?\s+to\s+["'` + "'" + String.raw`]?(\w+)["'` + "'" + String.raw`]?\s+in\s+(?:the\s+)?(?:file\s+)?["'` + "'" + String.raw`]?(` + FILE_PATH_RE + String.raw`)["'` + "'" + String.raw`]?` +
+        String.raw`(?:\s*,?\s*(?:and\s+)?(?:update|fix|adjust)(?:\s+(?:its|the|all|any))?\s+(?:call|callers|references|usages?|calls))?\s*[?.!]*\s*$`,
+      "is",
+    ),
+  );
+  if (!m) return null;
+  const from = m[1];
+  const to = m[2];
+  const filePath = m[3]?.trim();
+  if (!from || !to || !filePath || from === to) return null;
+  ctx.lastWritePath = filePath;
+  return {
+    kind: "file_rename_symbol",
+    path: filePath,
+    from,
+    to,
+    label: `Renaming ${from} → ${to} in ${filePath}`,
   };
 }
 
@@ -346,6 +644,11 @@ function planReport(clause: string): DirectOp | null {
 
 function planSingleOp(clause: string, ctx: PlanContext): DirectOp | null {
   return (
+    planAddLineToFile(clause) ??
+    planFileAppend(clause, ctx) ??
+    planFileInsert(clause, ctx) ??
+    planRenameSymbol(clause, ctx) ??
+    planChangeFromTo(clause, ctx) ??
     planWriteFile(clause, ctx) ??
     planFileReplace(clause, ctx) ??
     planReadFile(clause, ctx) ??

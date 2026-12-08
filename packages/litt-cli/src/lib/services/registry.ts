@@ -216,6 +216,16 @@ function bridgeTaskRunning(ctx: ServiceContext): boolean | null {
 async function probeBridge(ctx: ServiceContext): Promise<ServiceProbeResult> {
   const raw = readText(ctx, bridgeStatusPath(ctx));
   if (!raw) {
+    // Platform-aware detail. The bridge agent is a Windows-host service; on
+    // Termux/Android (or macOS) the absence of a local status file is NOT a
+    // broken bridge — it means this device is not the host. Reporting the
+    // Windows path from a phone made a healthy setup look misconfigured.
+    if (ctx.platform !== "win32") {
+      return {
+        healthy: false,
+        detail: `bridge agent runs on the Windows host; not managed from ${ctx.platform} (no mirrored status file at ~/.litt-bridge/keys/.litt-bridge-status.json)`,
+      };
+    }
     return { healthy: false, detail: "no bridge status file (~/.litt-bridge/keys/.litt-bridge-status.json)" };
   }
   let state = "";

@@ -23,14 +23,23 @@ export interface LauncherProvenanceInput {
   packageDir: string;
   runningEntry: string | null;
   candidates: LauncherCandidate[];
+  /**
+   * True when this process is running a development/linked-worktree build
+   * rather than the globally installed one. A global `litt` launcher that
+   * points at the stable install is then EXPECTED, not a conflict — it is a
+   * reportable fact, not a failure.
+   */
+  devBuild?: boolean;
 }
 
 export interface LauncherProvenance {
   authoritativeEntry: string;
   runningEntry: string | null;
   candidates: LauncherCandidate[];
-  status: "canonical" | "conflict" | "unresolved";
+  status: "canonical" | "dev" | "conflict" | "unresolved";
   conflicts: string[];
+  /** Expected divergences in a dev run (informational only). */
+  notes: string[];
 }
 
 function pathApi(value: string): typeof win32 | typeof posix {
@@ -68,6 +77,7 @@ export function assessLauncherProvenance(input: LauncherProvenanceInput): Launch
   const api = pathApi(input.packageDir);
   const authoritativeEntry = api.join(input.packageDir, "dist", "index.js");
   const conflicts: string[] = [];
+  const notes: string[] = [];
 
   if (input.runningEntry && !samePath(input.runningEntry, authoritativeEntry)) {
     conflicts.push(`running entry differs: ${input.runningEntry}`);
@@ -76,7 +86,13 @@ export function assessLauncherProvenance(input: LauncherProvenanceInput): Launch
   for (const candidate of input.candidates) {
     if (candidate.target && !samePath(candidate.target, authoritativeEntry)) {
       const message = `launcher targets another entry: ${candidate.target}`;
-      if (!conflicts.includes(message)) conflicts.push(message);
+      if (input.devBuild) {
+        if (!notes.includes(message)) {
+          notes.push(message);
+        }
+      } else if (!conflicts.includes(message)) {
+        conflicts.push(message);
+      }
     }
   }
 
@@ -87,8 +103,15 @@ export function assessLauncherProvenance(input: LauncherProvenanceInput): Launch
     authoritativeEntry,
     runningEntry: input.runningEntry,
     candidates: input.candidates,
-    status: conflicts.length > 0 ? "conflict" : unresolved ? "unresolved" : "canonical",
+    status: conflicts.length > 0
+      ? "conflict"
+      : notes.length > 0 && input.devBuild
+        ? "dev"
+        : unresolved
+          ? "unresolved"
+          : "canonical",
     conflicts,
+    notes,
   };
 }
 
@@ -128,10 +151,15 @@ export function discoverLauncherCandidates(): LauncherCandidate[] {
   });
 }
 
-export function collectLauncherProvenance(packageDir: string, runningEntry: string | null): LauncherProvenance {
+export function collectLauncherProvenance(
+  packageDir: string,
+  runningEntry: string | null,
+  options: { devBuild?: boolean } = {},
+): LauncherProvenance {
   return assessLauncherProvenance({
     packageDir,
     runningEntry,
     candidates: discoverLauncherCandidates(),
+    ...(options.devBuild ? { devBuild: true } : {}),
   });
 }

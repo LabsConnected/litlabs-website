@@ -88,7 +88,9 @@ interface ComposerHarness {
   cleanup: () => void;
 }
 
-async function mountComposer(): Promise<ComposerHarness> {
+async function mountComposer(
+  onNavigateHistory: (direction: "up" | "down") => string | null = () => null,
+): Promise<ComposerHarness> {
   const stdin = new PassThrough() as PassThrough & {
     isTTY?: boolean; setRawMode?: (v: boolean) => void; ref?: () => void; unref?: () => void;
   };
@@ -117,7 +119,7 @@ async function mountComposer(): Promise<ComposerHarness> {
         value={value}
         onChange={setValue}
         onSubmit={(v) => submitted.push(v)}
-        onNavigateHistory={() => null}
+        onNavigateHistory={onNavigateHistory}
         onOpenPalette={(q) => paletteCalls.push(q)}
         onOpenContext={(q) => contextCalls.push(q)}
         disabled={false}
@@ -207,6 +209,48 @@ describe("slash-command UX: composer keeps slash input local", () => {
       await h.send(CR);
       expect(h.value()).toBe("/help ");
       expect(h.submitted()).toEqual([]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("Down arrow moves the slash-panel highlight; Enter accepts it", async () => {
+    const h = await mountComposer();
+    try {
+      await h.send("/");
+      await h.send("\x1b[B"); // Down — second row (/resume)
+      await h.send(CR);
+      expect(h.value()).toBe("/resume ");
+      expect(h.submitted()).toEqual([]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("Up arrow wraps the slash-panel highlight to the last row", async () => {
+    const h = await mountComposer();
+    try {
+      await h.send("/");
+      await h.send("\x1b[A"); // Up from first row wraps to /help
+      await h.send(CR);
+      expect(h.value()).toBe("/help ");
+      expect(h.submitted()).toEqual([]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("Up/Down recall history when no menu is open", async () => {
+    const calls: string[] = [];
+    const h = await mountComposer((dir) => {
+      calls.push(dir);
+      return dir === "up" ? "previous prompt" : null;
+    });
+    try {
+      await h.send("hello");
+      await h.send("\x1b[A");
+      expect(calls).toEqual(["up"]);
+      expect(h.value()).toBe("previous prompt");
     } finally {
       h.cleanup();
     }
@@ -420,7 +464,10 @@ describe("slash-command UX: Welcome stays visible while typing", () => {
       expect(frame).toContain("What do you want to build?");
       // …AND the composer shows the slash draft in the same frame.
       expect(frame).toContain("/doctor");
-      for (const word of ["MENU", "STATUS", "SYNC", "SERVICES", "HELP"]) {
+      // Nav strip (2026-12-06 redesign): real slash commands, not the
+      // old "SYNC"/"SERVICES" labels that didn't correspond to any
+      // actual command.
+      for (const word of ["/menu", "/status", "/model", "/diff", "/help"]) {
         expect(frame).toContain(word);
       }
       expect(frame).toContain("┌");

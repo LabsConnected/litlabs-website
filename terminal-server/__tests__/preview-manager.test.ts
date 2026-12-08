@@ -26,6 +26,24 @@ import { createServer } from "http";
 
 const IS_WIN = process.platform === "win32";
 
+// Windows refuses to delete a directory that a just-stopped preview child still
+// holds open (rmSync raises EBUSY); the handle is released a moment later. Retry
+// briefly so a teardown race cannot fail a test that already passed.
+async function removeTempDir(dir: string): Promise<void> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EBUSY" && code !== "EPERM" && code !== "ENOTEMPTY") throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  // Last attempt surfaces the real error if the directory is genuinely stuck.
+  rmSync(dir, { recursive: true, force: true });
+}
+
 // Helper: create a fake executable in a directory, platform-aware.
 function createFakeExecutable(dir: string, name: string): string {
   if (IS_WIN) {
@@ -949,14 +967,14 @@ describe("PreviewManager — project env injection and restart-on-change", () =>
     mockedGetWorkspace.mockReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     process.env = origEnv;
     try {
       stopPreview("ws-reuse");
     } catch {
       // ignore cleanup errors
     }
-    rmSync(tmpRoot, { recursive: true, force: true });
+    await removeTempDir(tmpRoot);
   });
 
   function setupWorkspace(): () => void {

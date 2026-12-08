@@ -81,7 +81,8 @@ export function ContextPicker({ cwd, mode = "context", initialQuery = "", onSele
     } else if (isDownArrow(key)) {
       setSelectedIdx((prev) => Math.min(items.length - 1, prev + 1));
     } else if (isEnter(key, input)) {
-      if (items[selectedIdx]) onSelect(items[selectedIdx].token);
+      const idx = items.length === 0 ? -1 : Math.min(selectedIdx, items.length - 1);
+      if (idx >= 0 && items[idx]) onSelect(items[idx].token);
     } else if (isEscape(key, input)) {
       onCancel();
     } else if (isBackspace(key, input)) {
@@ -97,13 +98,19 @@ export function ContextPicker({ cwd, mode = "context", initialQuery = "", onSele
     }
   }, [items, selectedIdx, onSelect, onCancel, query.length]));
 
-  const visible = items.slice(0, 14);
+  // Scroll window — the highlight stays visible; previously the first
+  // 14 rows were pinned and the cursor could move off-screen.
+  const VISIBLE_ROWS = 14;
+  const clampedIdx = items.length === 0 ? 0 : Math.min(selectedIdx, items.length - 1);
+  const maxStart = Math.max(0, items.length - VISIBLE_ROWS);
+  const windowStart = Math.min(Math.max(0, clampedIdx - Math.floor(VISIBLE_ROWS / 2)), maxStart);
+  const visible = items.slice(windowStart, windowStart + VISIBLE_ROWS);
   const specialItems = visible.filter((i) => i.kind === "special");
   const fileItems = visible.filter((i) => i.kind === "file");
 
   const renderRow = (item: PickerItem): React.ReactElement => {
     const idx = items.indexOf(item);
-    const isSelected = idx === selectedIdx;
+    const isSelected = idx === clampedIdx;
     return (
       <Box key={item.token}>
         <Text color={isSelected ? COLORS.brand : COLORS.secondaryDim}>
@@ -138,6 +145,8 @@ export function ContextPicker({ cwd, mode = "context", initialQuery = "", onSele
       )}
 
       {visible.length === 0 && <Text dimColor>No matches</Text>}
+      {windowStart > 0 && <Text dimColor>↑ {windowStart} more above</Text>}
+      {windowStart + VISIBLE_ROWS < items.length && <Text dimColor>↓ {items.length - windowStart - VISIBLE_ROWS} more below</Text>}
 
       <Box marginTop={1}>
         <Text dimColor>↑↓ navigate · type to filter · Enter attach · Esc close</Text>

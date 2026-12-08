@@ -265,7 +265,12 @@ describe("cockpit session persistence", () => {
       await c.waitFor((o) => o.includes(RENDERED_BADGE));
       await c.send("persist turn one");
       await c.send(CR);
-      expect(await c.waitFor((o) => o.includes("responded"), 15000)).toBe(true);
+      // Wait for the real reply text, not the "LiTT responded" activity-log
+      // entry: the live activity feed is now collapsed to a one-line
+      // summary by default (Ctrl+O expands it), so that entry's text no
+      // longer renders unconditionally. The assistant body actually
+      // appearing is the more direct completion signal anyway.
+      expect(await c.waitFor((o) => o.includes("TUI_LOCAL_OK"), 15000)).toBe(true);
 
       const sessions = readSessionsFile();
       // THE REGRESSION: with the stale snapshot this file was never written.

@@ -36,6 +36,7 @@ import {
   toolToEvidenceType,
   detectMutationRequest,
   MissionPlanningError,
+  formatEvidenceBackedCompletion,
   type RuntimeEvent,
   type StreamChunk,
   type VerificationResult,
@@ -70,12 +71,15 @@ import {
   type RoutingClass,
 } from "../lib/latency-routing.js";
 import { matchLocalFastPath } from "../lib/local-fast-lane.js";
+import { formatPriorConversationContext } from "../lib/conversation-continuity.js";
 import { isConversationalPrompt, chatSystemPrompt } from "../lib/conversational.js";
 import {
   matchMachineLane,
   classifyMachineCommand,
-  shouldRefuseUpFront,
+  refusalReason,
   formatMachineResult,
+  commandFromInputs,
+  isProvablyReadOnly,
   type MachineCommandResult,
 } from "../lib/machine-lane.js";
 import { shouldBlockModelPath, CAPABILITY_GATE_MESSAGE, LOCAL_ONLY_GATE_MESSAGE } from "../lib/capability-gate.js";
@@ -112,6 +116,8 @@ import {
   requiresProjectHealth,
   isShipCommitAllowed,
   uncoveredMissionSteps,
+  deriveGoalEvidenceContracts,
+  goalConfinedToScratch,
 } from "../lib/mission-verification.js";
 import { finalizeMissionRun } from "../lib/mission-finalize.js";
 import {
@@ -453,9 +459,12 @@ async function runMachineLane(
     perf: PerfTrace | null;
     userMessage: string;
     settle: (outcome: TurnOutcome, opts: SettleTurnOptions) => void;
+    /** The request declared read-only intent — enforce the strict allowlist. */
+    readOnly?: boolean;
   },
 ): Promise<void> {
   const { store, session, perf, userMessage, settle } = deps;
+  const readOnly = deps.readOnly === true;
 
   // Persist the user message to the transcript.
   store.actions.addChatMessage({
@@ -467,36 +476,86 @@ async function runMachineLane(
   store.actions.setHoloState("RUNNING");
   store.actions.setIsProcessing(true);
   store.actions.startBusy();
+  // ACTIVE MODEL TRUTH: this lane is deterministic local execution — no
+  // model is involved. Without this the header/footer kept displaying the
+  // previously active cloud model while a local command ran.
+  store.actions.setActiveModel("local-machine-lane");
+  store.actions.setActiveProvider("local");
+
+  // Open the assistant message BEFORE the first command so each result can
+  // stream into the transcript as it happens. A multi-command run used to
+  // stay blank until every command finished — on a slow command the cockpit
+  // looked stalled even though earlier results were already known.
+  const laneStartedAt = Date.now();
+  const streamMsgId = store.actions.addChatMessage({
+    role: "assistant",
+    content: "",
+    ts: Date.now(),
+    status: "streaming",
+    servedModel: "local-machine-lane",
+  });
 
   const results: MachineCommandResult[] = [];
   let allOk = true;
 
   try {
-    const gateway = session.getGateway();
     const cwd = session.getCwd();
     const mode = session.getMode();
 
+    // ─── Read-only diagnostics execute without a human round-trip ────
+    // A request that declared read-only intent only reaches this point
+    // after the lane refused every command that is not provably
+    // side-effect free, so "check my PC health" parked on a five-minute
+    // approval card for `systeminfo` — a diagnostic the lane had already
+    // proven cannot modify anything. For THAT narrow class the lane may
+    // answer its own approval; every other command (any mutation, an
+    // unknown executable, `sc`, `npm install`, `git checkout`) delegates
+    // to the human surface unchanged, and delegates to a DENY when the
+    // session has no interactive surface at all.
+    //
+    // Nothing in the gateway is bypassed: classification, PLAN/ACT
+    // enforcement and the execution capsule all still run. Only the
+    // consent prompt for work that provably changes nothing is elided.
+    const humanApproval = session.getApprovalHandler();
+    const gateway = readOnly
+      ? session.createGateway(session.getDefaultTools(), async (request, risk) => {
+          if (request.toolId === "project.run") {
+            const requested = commandFromInputs(request.inputs);
+            if (requested && isProvablyReadOnly(requested)) return true;
+          }
+          return humanApproval ? humanApproval(request, risk) : false;
+        })
+      : session.getGateway();
+
     for (const cmd of commands) {
-      // ─── Up-front refusal for destructive commands ───────────────
+      // ─── Up-front refusal ────────────────────────────────────────
       // The machine lane is a read-only local inspection path. Destructive
       // operations (rm, format, fastboot flash, etc.) require the full
-      // mission + approval flow, not a deterministic lane.
-      if (shouldRefuseUpFront(cmd)) {
+      // mission + approval flow, not a deterministic lane. When the request
+      // itself declared read-only intent, the strict allowlist applies: any
+      // command that could modify state is refused, never approval-gated.
+      const refusal = refusalReason(cmd, { readOnly });
+      if (refusal) {
         const risk = classifyMachineCommand(cmd);
-        act(
-          store,
-          `LOCAL · ${cmd.raw} — REFUSED (destructive: ${risk.capability}). Use the mission path for destructive operations.`,
-          "error",
-          "failed",
-          "MACHINE",
-        );
+        store.actions.addActivity({
+          id: `act_${Date.now()}_refused_${Math.random().toString(36).slice(2, 6)}`,
+          ts: Date.now(),
+          type: "error",
+          tag: "MACHINE",
+          semantic: "failed",
+          text: `LOCAL · ${cmd.raw} — REFUSED (${refusal}). Use the mission path instead.`,
+          fullText: `Command: ${cmd.raw}\nReason: ${refusal}\nRisk class: ${risk.level}/${risk.capability}`,
+        });
         results.push({
           command: cmd,
           result: {
             status: "failed",
             success: false,
-            message: `Refused: destructive command (${risk.capability}) not allowed in the local machine lane`,
-            data: { code: "DESTRUCTIVE_REFUSED", capability: risk.capability },
+            message: `Refused: ${refusal}`,
+            data: {
+              code: readOnly ? "READ_ONLY_REFUSED" : "DESTRUCTIVE_REFUSED",
+              capability: risk.capability,
+            },
           },
           ms: 0,
           locus: "local",
@@ -549,35 +608,47 @@ async function runMachineLane(
 
       // ─── Surface the result with locus ───────────────────────────
       const formatted = formatMachineResult(res);
-      act(
-        store,
-        truncateActivity(formatted, 120),
-        result.success ? "info" : "error",
-        result.success ? "success" : "failed",
-        "MACHINE",
+      store.actions.appendAssistantDelta(
+        streamMsgId,
+        results.length > 1 ? `\n\n${formatted}` : formatted,
       );
+      // fullText carries the COMPLETE command output (stdout/stderr), so
+      // the activity entry's expand action shows the real diagnostic
+      // instead of a truncated one-liner.
+      store.actions.addActivity({
+        id: `act_${Date.now()}_mres_${Math.random().toString(36).slice(2, 6)}`,
+        ts: Date.now(),
+        type: result.success ? "info" : "error",
+        tag: "MACHINE",
+        semantic: result.success ? "success" : "failed",
+        text: truncateActivity(formatted, 120),
+        fullText: formatted,
+      });
       if (!result.success) allOk = false;
     }
 
-    // ─── Deterministic final assistant message (no model synthesis) ──
+    // ─── Deterministic final message (no model synthesis) ───────────
     // The machine lane never calls the model. The output is pure
     // formatting of the real tool results, each tagged with its locus.
+    // The streamed deltas already contain every result; finalizing with
+    // the same canonical text guarantees the persisted turn is complete.
     const output = results.map(formatMachineResult).join("\n\n");
-    store.actions.addChatMessage({
-      role: "assistant",
+    store.actions.finalizeAssistantMessage(streamMsgId, {
       content: output,
-      ts: Date.now(),
       status: "complete",
       servedModel: "local-machine-lane",
+      durationMs: Date.now() - laneStartedAt,
     });
 
+    const elapsedTotal = ((Date.now() - laneStartedAt) / 1000).toFixed(1);
     if (allOk) {
       store.actions.addActivity({
         id: `act_${Date.now()}_machine_done`,
         ts: Date.now(),
         type: "agent.complete",
         tag: "MACHINE",
-        text: `LOCAL · ${results.length} command(s) complete — no remote contact`,
+        text: `LOCAL · ${results.length} command(s) complete · ${elapsedTotal}s — no remote contact`,
+        fullText: output,
       });
       settle("complete", { holoState: "COMPLETE", idleDelayMs: 1500 });
     } else {
@@ -586,7 +657,8 @@ async function runMachineLane(
         ts: Date.now(),
         type: "agent.complete",
         tag: "MACHINE",
-        text: `LOCAL · ${results.length} command(s) done — some failed (no remote contact)`,
+        text: `LOCAL · ${results.length} command(s) done · ${elapsedTotal}s — some failed (no remote contact)`,
+        fullText: output,
       });
       settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
     }
@@ -597,6 +669,15 @@ async function runMachineLane(
     // A throw mid-lane must still settle the shell — without this the
     // cockpit stayed RUNNING forever (holoState never left RUNNING).
     const errText = err instanceof Error ? err.message : String(err);
+    // Never leave the streamed assistant message stuck in "streaming".
+    store.actions.finalizeAssistantMessage(streamMsgId, {
+      content: results.length > 0
+        ? `${results.map(formatMachineResult).join("\n\n")}\n\nMachine lane error: ${errText}`
+        : `Machine lane error: ${errText}`,
+      status: "error",
+      servedModel: "local-machine-lane",
+      durationMs: Date.now() - laneStartedAt,
+    });
     store.actions.addActivity({
       id: `act_${Date.now()}_machine_err`,
       ts: Date.now(),
@@ -978,6 +1059,42 @@ function refreshBranch(cwd: string, previousBranch: string, setBranch: (b: strin
 /**
  * Truncate text for activity feed conciseness.
  */
+/**
+ * Make a model transition visible in-session (§1 of the stabilization
+ * brief). A configured selection is not the served model when the runtime
+ * reroutes — context budget, availability, or a mid-run escalation. The
+ * footer already shows the SERVED tag; this activity says the two differ,
+ * names both, and gives the reason class. Announced once per distinct pair
+ * so a long session does not fill the feed with the same line.
+ */
+let lastServedModelKey: string | null = null;
+function noteServedModel(
+  addActivity: (entry: {
+    id: string; ts: number; type: "info"; tag: string; text: string;
+  }) => void,
+  requested: string | null | undefined,
+  served: string | null | undefined,
+): void {
+  if (!served) return;
+  const norm = (m: string): string => m.replace(/^[a-z-]+:/i, "").toLowerCase().trim();
+  const req = requested ? norm(requested) : "";
+  const srv = norm(served);
+  if (!req || !srv || req === srv || req === "auto") return;
+  const key = `${req}->${srv}`;
+  if (lastServedModelKey === key) return;
+  lastServedModelKey = key;
+  addActivity({
+    id: `act_${Date.now()}_reroute`,
+    ts: Date.now(),
+    type: "info",
+    tag: "MODEL",
+    text:
+      `Model rerouted: requested ${requested}, served ${served} — ` +
+      `the runtime served a different model for this request ` +
+      `(context budget, availability, or escalation).`,
+  });
+}
+
 function truncateActivity(text: string, max = 80): string {
   const single = text.replace(/\n/g, " ").replace(/\s+/g, " ").trim();
   if (single.length <= max) return single;
@@ -1373,6 +1490,8 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           scope: pending.scope,
           since: pending.createdAt,
           depth: pending.depth,
+          preview: pending.preview,
+          readOnly: pending.readOnly,
         });
         store.actions.setHoloState("APPROVAL");
         store.actions.setOverlay("none");
@@ -2195,6 +2314,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         perf: null,
         userMessage: input,
         settle,
+        readOnly: machineMatch.readOnly === true,
       });
       return;
     }
@@ -2473,6 +2593,8 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       });
       // Assistant answer — finalized immediately as complete. servedModel
       // is "local" so the routing footer truthfully shows no provider.
+      store.actions.setActiveModel("local");
+      store.actions.setActiveProvider("local");
       store.actions.addChatMessage({
         role: "assistant",
         content: local.text,
@@ -2521,6 +2643,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         perf: machinePerf,
         userMessage: input,
         settle,
+        readOnly: machineMatch.readOnly === true,
       });
       return;
     }
@@ -2814,6 +2937,9 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         perf.mark("utility_lookup_end");
         if (lookup.satisfied) {
           recordLatency("utility-lane", routingClass, Date.now() - utilityStartMs, true);
+          // Deterministic lookup — no model served this answer.
+          store.actions.setActiveModel("utility-lane");
+          store.actions.setActiveProvider("local");
           store.actions.addChatMessage({ role: "user", content: input, ts: Date.now(), status: "complete" });
           store.actions.addChatMessage({ role: "assistant", content: lookup.text, ts: Date.now(), status: "complete", servedModel: "utility-lane" });
           store.actions.addActivity({
@@ -2954,14 +3080,17 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           perf.addCount("tool_calls", readResults.length);
           for (const r of readResults) {
             perf.mark(`tool_end:${r.toolId}`);
-            // Surface truthful tool activity.
-            act(
-              store,
-              `${r.label}: ${r.result.success ? r.result.message : r.result.message}`,
-              r.result.success ? "info" : "error",
-              r.result.success ? "success" : "failed",
-              "READ",
-            );
+            // Surface truthful tool activity. fullText keeps the complete
+            // tool message so the expand action shows the real diagnostic.
+            store.actions.addActivity({
+              id: `act_${Date.now()}_rtool_${Math.random().toString(36).slice(2, 6)}`,
+              ts: Date.now(),
+              type: r.result.success ? "info" : "error",
+              tag: "READ",
+              semantic: r.result.success ? "success" : "failed",
+              text: truncateActivity(`${r.label}: ${r.result.message}`, 120),
+              fullText: `${r.label} (${r.toolId})\n${r.result.message}`,
+            });
           }
 
           // ─── Optional synthesis ───
@@ -2970,9 +3099,14 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             // /inspect uses the comprehensive inspection synthesis prompt;
             // regular READ queries use the standard read-results format.
             const inspectFocus = opts?.forceRead === true ? undefined : undefined;
-            const synthesisPrompt = opts?.forceRead === true
-              ? formatInspectionForSynthesis(readResults, inspectFocus)
-              : formatReadResultsForSynthesis(input, readResults);
+            // Continuity: the read synthesis sees the settled conversation
+            // that preceded this query, so a follow-up ("and the other
+            // one?") is resolvable instead of context-free.
+            const synthesisPrompt =
+              formatPriorConversationContext(priorMessages) +
+              (opts?.forceRead === true
+                ? formatInspectionForSynthesis(readResults, inspectFocus)
+                : formatReadResultsForSynthesis(input, readResults));
             const routed = routeForTarget(store, modelRuntime, signedIn, localLane, synthesisPrompt, undefined, profileHint);
             store.actions.setActiveModel(routed.label);
             await awaitRemoteReady(store, client, store.state.executionTarget);
@@ -3006,10 +3140,14 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             );
             perf.mark("finalize");
             recordLatency(routed.id, routingClass, Date.now() - synthStartMs, true);
+            // The ACTIVE model is whatever the adapter actually served —
+            // routed.label is only the routing decision.
+            store.actions.setActiveModel(adapter.activeModel ?? routed.label);
+            noteServedModel(store.actions.addActivity, store.state.selectedModel, adapter.activeModel ?? routed.label);
             store.actions.finalizeAssistantMessage(readAssistantMsgId!, {
               content: synthesized || modelResult.content || "No synthesis produced.",
               status: "complete",
-              servedModel: routed.label,
+              servedModel: adapter.activeModel ?? routed.label,
             });
           } else {
             // No model synthesis — prefer a precise deterministic formatter.
@@ -3029,6 +3167,10 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
               return lines.join("\n");
             }).join("\n\n");
             perf.mark("finalize");
+            // Tool-only read — no model produced this answer. Without
+            // this the footer kept naming the previous cloud model.
+            store.actions.setActiveModel("read-tools");
+            store.actions.setActiveProvider("local");
             store.actions.addChatMessage({
               role: "assistant",
               content: fallbackAnswer,
@@ -3258,7 +3400,22 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // stripping it is what takes a casual question from tens of
           // seconds to ~1-3s. Anything that could need repository
           // evidence keeps the full registry + gates untouched.
-          const conversationalChat = isConversationalPrompt(modelInput);
+          //
+          // We only reach this line when classifyIntent() already said
+          // "chat" (see the `intent === "chat" && !isMission` guard this
+          // block lives inside) — by that classifier's own contract, chat
+          // intent never needs tools (mission/read already branch away
+          // earlier for anything that might). isConversationalPrompt's
+          // narrower, word-list-based screen is kept as a belt-and-suspenders
+          // fallback, but must not be allowed to VETO the primary
+          // classifier: it falsely treats ordinary CS vocabulary
+          // ("function", "code", "class", ...) as repository evidence, which
+          // was leaving plain coding questions ("Write a TypeScript function
+          // that validates an email address...") on the full tool surface
+          // and default system prompt even after classifyIntent correctly
+          // called them chat — a P0 regression (model would call a tool it
+          // didn't need, or stall on the heavy default prompt).
+          const conversationalChat = intent === "chat" || isConversationalPrompt(modelInput);
           const result = await runAgentLoop(modelInput, {
             model, tools: conversationalChat ? EMPTY_CHAT_TOOL_REGISTRY : tools, shell: session.getShell(),
             gateway,
@@ -3329,7 +3486,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           if (chatTail && chatAssistantMsgId) {
             store.actions.appendAssistantDelta(chatAssistantMsgId, chatTail);
           }
-          if (model.activeModel) store.actions.setActiveModel(model.activeModel);
+          if (model.activeModel) {
+            store.actions.setActiveModel(model.activeModel);
+            // Visible in-session transition: the configured selection is not
+            // what answered. The footer shows the served tag; this line says
+            // the two differ and why, once per distinct pair.
+            noteServedModel(store.actions.addActivity, store.state.selectedModel, model.activeModel);
+          }
           // Re-affirm the served provider post-completion. The value was
           // already set pre-stream from model.providerId (execution truth,
           // not routed.servedBy intent); this is an idempotent no-op that
@@ -3359,12 +3522,20 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // Single concise terminal event — not raw response body. DONE is
           // claimed ONLY when the loop actually completed; every other
           // termination reports its real outcome (never DONE-on-failure).
+          // For a failed termination, carry the loop's own reason (first
+          // paragraph — e.g. the execution-evidence gate message) as
+          // fullText so the `v View` failure report shows WHY it failed,
+          // not just "did not complete".
+          const chatFailureReason = result.termination === "failed" && result.content.trim()
+            ? result.content.trim().split(/\n\s*\n/, 1)[0].slice(0, 500)
+            : null;
           store.actions.addActivity({
             id: `act_${Date.now()}_done`,
             ts: Date.now(),
             type: chatCompleted ? "agent.complete" : "agent.stopped",
             tag: chatCompleted ? "DONE" : "FAIL",
             text: `${chatCompleted ? "LiTT responded" : `LiTT ${result.termination === "cancelled" ? "cancelled" : "did not complete"}`} · ${seconds}s${chatToolCallCount > 0 ? ` · ${chatToolCallCount} tools` : ""}`,
+            ...(chatFailureReason ? { fullText: chatFailureReason } : {}),
           });
           // CHAT terminal truth: a non-complete termination is a real
           // failure/cancellation, never IDLE-over-a-stale-mission. The
@@ -3620,7 +3791,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         let plan: { source: string; fallbackDomain?: string };
         let plannedSteps: Array<{ id: string; title: string; allowedActionScope: string[] }>;
 
-        const checksRequired = requiresProjectHealth(input) || detectMutationRequest(input);
+        // Scratch-confined goals (every mentioned path under .litt/) mutate
+        // only LiTT's gitignored workspace — repo health checks are not
+        // proportional and must not be planned or auto-acquired.
+        const scratchGoal = goalConfinedToScratch(input);
+        const checksRequired =
+          !scratchGoal &&
+          (requiresProjectHealth(input) || detectMutationRequest(input));
 
         if (shouldSkipPlanning(input)) {
           // Simple mission — skip planning, create a default step.
@@ -3677,11 +3854,28 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // changes — out of scope for this instrumentation pass.)
           perf.mark("plan_start");
 
+          // Track when planning started so each live step line carries the
+          // elapsed time from plan start (the planner's model round can be
+          // slow on a local model — silence reads as a stall).
+          const planStartedAt = Date.now();
           const planResult = await planMission({
             model,
             store: agentStore,
             goal: input,
             checksRequired,
+            // Live planning summary — one PLAN line per persisted step as
+            // soon as it exists, instead of waiting for the whole plan.
+            onPlanStep: (step, index, total) => {
+              const elapsed = ((Date.now() - planStartedAt) / 1000).toFixed(1);
+              store.actions.addActivity({
+                id: `act_${Date.now()}_pstep_${index}`,
+                ts: Date.now(),
+                type: "info",
+                tag: "PLAN",
+                text: `Step ${index + 1}/${total} · ${step.title} · ${elapsed}s`,
+                ...(step.description ? { fullText: step.description } : {}),
+              });
+            },
             // Read-only goals get read-only plans: mutation-dependent
             // steps can never earn evidence and would guarantee a
             // verification failure (observed: "scan" failed on
@@ -3734,6 +3928,18 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // the first tool call. Execution begins; tools attach to steps.
         let currentStepId: string | null = null;
 
+        // The model that actually served the LAST escalated step, if any.
+        // `model.activeModel` only reflects the ORIGINAL provider client
+        // resolved above — escalation hands subsequent calls to a brand
+        // new provider instance (see createModelResolver in
+        // escalation-adapter.ts) that controller.ts never holds a
+        // reference to. Without this, the post-loop code below re-reads
+        // the stale original client's activeModel and snaps the header
+        // (and the final message's servedModel) back to the PRE-escalation
+        // model even though the activity log already recorded — and the
+        // run actually used — the escalated one.
+        let escalatedModelId: string | null = null;
+
         // ─── Escalation wiring ───
         // Repeated model failures (tool/reasoning) automatically escalate
         // to a stronger verified model and the loop continues. This is the
@@ -3766,7 +3972,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // mission's check results.
         verificationEvidenceCache.invalidate();
         const evidenceTracker = createMissionEvidenceTracker(
-          new Set(["project.edit_file", "project.write_file", "project.run"]),
+          new Set(["project.write_file", "project.run"]),
           {
             cwd: projectRoot,
             onMutation: () => verificationEvidenceCache.invalidate(),
@@ -3780,6 +3986,11 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // Did the user actually ask about project health? Only then may
         // a read-only mission be gated on the full suite.
         const healthRequested = requiresProjectHealth(input);
+        // Goal-scoped evidence contracts: write/execute/verify/delete
+        // operations the user explicitly asked for must each be proven
+        // by their own tool evidence before the mission can report
+        // success — a passed step on unrelated evidence is not enough.
+        const goalContracts = deriveGoalEvidenceContracts(input);
         // Stateful fence-aware filter: raw tool_call protocol must never
         // leak into the live chat preview, even split across deltas.
         const toolCallFilter = createToolCallStreamFilter();
@@ -3859,6 +4070,8 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             healthRequested: () => healthRequested,
             hasFailedHealthCheck: evidenceTracker.hasFailedHealthCheck,
             healthSummary: evidenceTracker.healthSummary,
+            goalContracts: () => evidenceTracker.goalContractStates(goalContracts),
+            scratchScoped: () => scratchGoal,
           }),
           // ─── Wire the EscalationHook into the agent loop ───
           // The mission id + model id + resolver let the loop track
@@ -3915,7 +4128,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
               // denied or fails changed nothing. Stash the real file
               // path (never the tool id — filesTouched is a file list)
               // keyed by toolCallId for the paired agent_tool_result.
-              const MUTATION_TOOLS = new Set(["project.edit_file", "project.write_file", "project.run"]);
+              const MUTATION_TOOLS = new Set(["project.write_file", "project.run"]);
               const EXECUTION_TOOLS = new Set(["project.build", "project.test", "project.typecheck", "project.check", "project.run"]);
               if (MUTATION_TOOLS.has(toolId)) {
                 const inputs = (event.data as { inputs?: Record<string, unknown> }).inputs ?? {};
@@ -4039,6 +4252,23 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
                     .then((advanced) => {
                       if (advanced?.openedStepId) {
                         currentStepId = advanced.openedStepId;
+                        // MISSION PROGRESS — a real semantic step advanced
+                        // because its evidence contract was met. Show which
+                        // step is now open and how long the mission has run.
+                        const nowMission = agentStore.getMission();
+                        const idx = nowMission
+                          ? nowMission.steps.findIndex((s) => s.id === advanced.openedStepId)
+                          : -1;
+                        if (nowMission && idx >= 0) {
+                          const elapsed = ((Date.now() - missionStartTime) / 1000).toFixed(1);
+                          act(
+                            store,
+                            `Progress ${idx + 1}/${nowMission.steps.length} · ${nowMission.steps[idx].title} · ${elapsed}s`,
+                            "info",
+                            "working",
+                            "PROGRESS",
+                          );
+                        }
                       }
                     })
                     .catch(() => {});
@@ -4058,6 +4288,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
                 text: `${fromModelId} → ${toModelId}`,
               });
               store.actions.setActiveModel(toModelId);
+              escalatedModelId = toModelId;
               // Log the full reason for audit.
               store.actions.addActivity({
                 id: `act_${Date.now()}_escalate_reason`,
@@ -4076,11 +4307,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // settle bookkeeping for THIS token only.
         if (!isLiveTurn(turn)) return;
         // Canonical latency record — the same durationMs the transcript
-        // shows; model.activeModel reflects any mid-run escalation swap.
+        // shows. Prefer escalatedModelId: model.activeModel only reflects
+        // the original (pre-escalation) provider client's own last call.
+        const lastServedModelId = escalatedModelId ?? model.activeModel;
         perf.addCount("model_rounds", result.rounds);
         perf.addCount("tool_calls", result.toolCalls.length);
         recordLatency(
-          model.activeModel ?? routed.id,
+          lastServedModelId ?? routed.id,
           routingClass,
           result.durationMs,
           result.termination === "complete",
@@ -4093,7 +4326,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // The loop finishing must NEVER pass a step — only real tool
         // evidence (progressMissionStepAfterTool) or the proven
         // verification path may advance a step.
-        if (model.activeModel) store.actions.setActiveModel(model.activeModel);
+        if (lastServedModelId) store.actions.setActiveModel(lastServedModelId);
         // Re-affirm the served provider post-completion (idempotent —
         // already set pre-stream from model.providerId execution truth).
         store.actions.setActiveProvider(model.providerId);
@@ -4114,7 +4347,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             store.actions.finalizeAssistantMessage(missionAssistantMsgId, {
               content: finalContent,
               status: finalStatus,
-              servedModel: model.activeModel,
+              servedModel: lastServedModelId,
               durationMs: result.durationMs,
             });
           }
@@ -4268,7 +4501,15 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             type: "agent.complete",
             tag: "DONE",
             text: `Mission verified · ${seconds}s${agentSeconds !== seconds ? ` (agent ${agentSeconds}s)` : ""}`,
-            fullText: `Mission ${mission.id} completed with runtime verification.\n${verificationSummary}`,
+            fullText:
+              `Mission ${mission.id} completed with runtime verification.\n${verificationSummary}\n\n` +
+              formatEvidenceBackedCompletion({
+                verified: true,
+                termination: result.termination,
+                toolCalls: result.toolCalls,
+                mission: agentStore.getMission(),
+                durationMs: missionTotalMs,
+              }),
           });
           settle("complete", { holoState: "COMPLETE", idleDelayMs: 2000 });
         } else if (finalized.outcome === "cancelled") {
@@ -4296,7 +4537,15 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             type: "agent.stopped",
             tag: "FAIL",
             text: `Mission not verified · ${seconds}s${agentSeconds !== seconds ? ` (agent ${agentSeconds}s)` : ""}`,
-            fullText: `Mission ${mission.id} could not be verified.\nAgent termination: ${result.termination}\n${verificationSummary}`,
+            fullText:
+              `Mission ${mission.id} could not be verified.\nAgent termination: ${result.termination}\n${verificationSummary}\n\n` +
+              formatEvidenceBackedCompletion({
+                verified: false,
+                termination: result.termination,
+                toolCalls: result.toolCalls,
+                mission: agentStore.getMission(),
+                durationMs: missionTotalMs,
+              }),
           });
           settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
         }

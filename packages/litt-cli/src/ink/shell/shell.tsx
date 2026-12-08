@@ -26,6 +26,7 @@ import React, { useEffect, useMemo } from "react";
 import { Box, useStdout } from "ink";
 import { Welcome } from "./welcome.js";
 import { TranscriptArea, layoutTranscript, computeViewport, SCROLL_INDICATOR_ROWS, estimateExtraContentHeight } from "./transcript.js";
+import { clipTextToRows } from "../scroll-model.js";
 import { Composer } from "./composer.js";
 import { StatusBar } from "../status-bar.js";
 import { CONTENT_MEASURE } from "../chat-transcript.js";
@@ -41,14 +42,8 @@ import { SectionDivider } from "../ui-primitives.js";
 import { COLORS } from "../colors.js";
 import { surfaceBackground } from "../terminal-capability.js";
 import { useTerminalSize } from "../use-terminal-size.js";
-
-/** Rows consumed by fixed chrome below the content region:
- *  margin(1) + divider(1) + composer(1) + mode/hint(1), plus one slack
- *  row for the conditional COMMAND/CONTEXT hint under the composer. */
-const CHROME_ROWS = 5;
-/** Rows consumed by the identity bar above the content region:
- *  tree mark + wordmark/tagline (2) + project/branch (1) + divider (1). */
-const HEADER_ROWS = 4;
+import { headerRowsForColumns } from "../header.js";
+import { computeFrameBudget } from "./frame-budget.js";
 /** Activity groups the WorkstreamDock shows — the estimator and the
  *  renderer MUST use the same cap or the height budget drifts. */
 const DOCK_MAX_ACTIVITY_ROWS = 7;
@@ -100,6 +95,8 @@ export interface LiTTShellProps {
   composerFocusEpoch: number;
   /** Typing while scrolled returns to live + restores focus. */
   onComposerReturnToLive: () => void;
+  /** Messages queued during the active run (shown in the composer hint). */
+  composerQueuedCount?: number;
 
   // Transcript scroll wiring
   /** null = live (auto-follow); else index of the top visible message. */
@@ -134,6 +131,20 @@ export interface LiTTShellProps {
   /** Approval-wait clock (see cockpit-store pause/resumeBusyForApproval). */
   approvalSince: number | null;
   approvalAccumMs: number;
+  /** Esc/Ctrl+C while an approval owns the keyboard — deny AND cancel
+   *  the active mission. Matches app.tsx's own ApprovalUX instance;
+   *  both must carry the same wiring since OverlayKeyboardProvider's
+   *  registration map keys on the "approval" id, so whichever of the
+   *  two mounted instances registers last decides which handler is
+   *  actually live — they must behave identically either way. */
+  onApprovalCancelMission?: () => void;
+  /** Ctrl+O while an approval owns the keyboard — expand/collapse the
+   *  content/diff preview. Same rationale as onApprovalCancelMission. */
+  onApprovalToggleDetails?: () => void;
+  /** Signed-in identity, when known — passed through to Welcome for its
+   *  personalized greeting only; the Header is the single source of
+   *  truth for project/branch/account display elsewhere in the shell. */
+  authEmail?: string | null;
 }
 
 export function LiTTShell(props: LiTTShellProps): React.ReactElement {
@@ -142,12 +153,13 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     gitModified, gitUntracked, toolProgress, toolDetails = false,
     expandedActivityIds,
     executionTarget, canonicalMission, workstream,
-    composerValue, onComposerChange, onSubmit, onNavigateHistory,
+    composerValue, onComposerChange, onSubmit, onNavigateHistory, composerQueuedCount = 0,
     onOpenPalette, onClosePalette, onOpenContext, onOpenFailureView, composerDisabled,
     composerScrolled, composerFocusEpoch, onComposerReturnToLive,
     transcriptAnchor, onTranscriptPageChange, onTranscriptAnchorChange, onLiveViewportStart,
     project, branch, localRuntime, remoteRuntime = "offline", brain, activeModel, activeProvider, mode,
     approvalPrompt, onApprovalDecision, approvalSince, approvalAccumMs,
+    onApprovalCancelMission, onApprovalToggleDetails, authEmail,
   } = props;
 
   const { stdout } = useStdout();
@@ -222,7 +234,12 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   const narrow = columns < 60;
   const gutter = narrow ? 2 : 4;
   const contentWidth = Math.max(20, Math.min(CONTENT_MEASURE, columns - gutter));
-  const contentRows = Math.max(6, rows - HEADER_ROWS - CHROME_ROWS);
+  const headerRows = headerRowsForColumns(columns);
+  // Keyboard-driven resize: the keyboard takes rows away from the terminal,
+  // so the content region must shrink instead of pushing the frame past the
+  // bottom of the screen (which makes Ink scroll → jumping/duplicate rows).
+  const frame = computeFrameBudget(rows, headerRows);
+  const contentRows = frame.contentRows;
 
   // ── Workstream region budget: dock rows + live activity feed must fit
   //    the fixed content region or Ink collides lines. The feed takes
@@ -307,6 +324,29 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     );
   }, [messages, layout, contentRows, anchor, extraHeight]);
 
+  // A single message taller than the region used to switch the shell to
+  // natural flow, which is a desktop-scrollback assumption: in the
+  // alternate screen it makes the frame taller than the terminal and the
+  // composer scrolls away (the phone "input vanished while streaming"
+  // report, and the same thing when the keyboard shrinks the viewport).
+  // Keep the frame ours: clip the oversized message to its newest rows and
+  // render the normal fixed-height region.
+  const rendered = useMemo(() => {
+    if (viewport.fits || !narrow) return { messages, viewport };
+    const slice = messages.slice(viewport.start, viewport.end);
+    if (slice.length === 0) return { messages, viewport };
+    const last = slice[slice.length - 1];
+    const clipped = {
+      ...last,
+      content: clipTextToRows(last.content, Math.max(1, contentRows - 2), contentWidth),
+    };
+    const next = [...slice.slice(0, -1), clipped];
+    return {
+      messages: next,
+      viewport: { ...viewport, start: 0, end: next.length },
+    };
+  }, [messages, viewport, contentRows, contentWidth, narrow]);
+
   // Page size for PgUp/PgDn = the number of messages the LIVE viewport
   // shows. Synced on every render.
   useEffect(() => {
@@ -355,7 +395,18 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
       {/* The swap-in-place region: Welcome until the first message, then transcript.
           When workstream is active, the dock + live activity feed take the
           primary slot; the fixed height follows whichever content is shown. */}
-      <Box flexDirection="column" height={(hasWorkstream ? workstreamContentRows <= contentRows : viewport.fits) ? contentRows : undefined}>
+      <Box
+        flexDirection="column"
+        height={
+          hasWorkstream
+            ? (workstreamContentRows <= contentRows ? contentRows : undefined)
+            // Desktop keeps its long-standing natural-flow fallback (terminal
+            // scrollback exists); a phone column has no scrollback, so the
+            // frame stays ours and the oversized message is tail-clipped.
+            : (narrow || viewport.fits ? contentRows : undefined)
+        }
+        overflowY={!hasWorkstream && narrow ? "hidden" : undefined}
+      >
         {hasWorkstream ? (
           <Box flexDirection="column">
             <WorkstreamDock
@@ -380,9 +431,9 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           </Box>
         ) : hasConversation ? (
           <TranscriptArea
-            messages={messages}
+            messages={rendered.messages}
             events={activityLog}
-            viewport={viewport}
+            viewport={rendered.viewport}
             contentWidth={contentWidth}
             mission={missionState}
             gitModified={gitModified}
@@ -397,13 +448,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
             workstream={workstream}
           />
         ) : (
-          <Welcome
-            project={project}
-            branch={branch}
-            gitModified={gitModified}
-            gitUntracked={gitUntracked}
-            executionTarget={executionTarget}
-          />
+          <Welcome authEmail={authEmail} />
         )}
       </Box>
 
@@ -415,6 +460,9 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
         <ApprovalUX
           prompt={approvalPrompt}
           onDecision={onApprovalDecision}
+          onCancelMission={onApprovalCancelMission}
+          expanded={toolDetails}
+          onToggleDetails={onApprovalToggleDetails}
         />
       )}
 
@@ -438,9 +486,12 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           scrolled={composerScrolled}
           focusEpoch={composerFocusEpoch}
           onReturnToLive={onComposerReturnToLive}
+          queuedCount={composerQueuedCount}
         />
-        {/* The single-line bottom bar — mode·permission + runtime/hints */}
-        <StatusBar
+        {/* The single-line bottom bar — mode·permission + runtime/hints.
+            Dropped on a short viewport (keyboard open) so the composer line
+            always stays on screen. */}
+        {frame.showStatusBar && <StatusBar
           project={project}
           branch={branch}
           localRuntime={localRuntime}
@@ -459,7 +510,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           failureState={failureRuntime}
           gitModified={gitModified}
           gitUntracked={gitUntracked}
-        />
+        />}
       </Box>
     </Box>
   );

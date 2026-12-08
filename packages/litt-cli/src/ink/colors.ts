@@ -76,9 +76,10 @@ export const COLORS = {
 
   /** Circuit lime — the Tree's evergreen accent. Used for the identity
    *  mark's nodes, live focus, and "ready" states. Distinct from the
-   *  success green so status and identity never read as the same thing. */
-  lime: "#B7F23A",
-  limeDim: "#7FA327",
+   *  success green so status and identity never read as the same thing.
+   *  Owner-specified neon lime (2026-12-05), paired with brand purple. */
+  lime: "#C6FF00",
+  limeDim: "#8FA300",
 
   /** Success, pass, complete — green. */
   success: "#4ADE80",

@@ -21,7 +21,15 @@
 
 import { RuntimeSession } from "../lib/runtime-session.js";
 import { ok, fail, header, c, label, value } from "../lib/utils.js";
-import type { StreamChunk } from "@litt/agent-core";
+import type {
+  ExecutionGateway,
+  ExecutionRequest,
+  RiskAssessment,
+  StreamChunk,
+} from "@litt/agent-core";
+import { ApprovalBridge } from "../ink/approval-bridge.js";
+import { createPolicyApproval } from "../lib/approval-policy.js";
+import { driveApprovalBridgeFromTty } from "./ask.js";
 import { loadRun } from "../lib/run-store.js";
 import { formatFailureReport } from "../lib/failure-report.js";
 
@@ -49,8 +57,22 @@ export async function runCommand(args: string[], session?: RuntimeSession): Prom
     return showRunSummary(args[0]);
   }
 
-  const command = args[0];
-  const cmdArgs = args.slice(1);
+  // `--yes` is an approval flag, never part of the command. Before this
+  // parse, `litt run --yes node x.mjs` executed a command literally named
+  // "--yes" and every approval was denied: run.ts built the session's
+  // default gateway, which has no approval handler outside the cockpit.
+  const rawArgs = [...args];
+  let explicitYes = false;
+  while (rawArgs[0] === "--yes" || rawArgs[0] === "-y") {
+    explicitYes = true;
+    rawArgs.shift();
+  }
+  const command = rawArgs[0];
+  const cmdArgs = rawArgs.slice(1);
+  if (!command) {
+    fail("Usage: litt run [--yes] <command> [args...]");
+    return 1;
+  }
 
   // Create session with live streaming
   const sess = session ?? new RuntimeSession({
@@ -70,28 +92,50 @@ export async function runCommand(args: string[], session?: RuntimeSession): Prom
 
   header(`run: ${command} ${cmdArgs.join(" ")}`);
 
-  // Route through the ExecutionGateway — the ONE canonical authority
-  const gateway = sess.getGateway();
-  const gwResult = await gateway.execute({
-    toolId: "project.run",
-    inputs: { command, args: cmdArgs },
-    cwd: process.cwd(),
-    mode: sess.getMode(),
-    identity: {
-      tenantId: "cli-tenant",
-      userId: "cli-user",
-      actorId: "cli-user",
-      trusted: false,
-      interaction: "interactive",
-    },
-    onStream: (chunk: StreamChunk) => {
-      if (chunk.stream === "stderr") {
-        process.stderr.write(chunk.text);
-      } else {
-        process.stdout.write(chunk.text);
-      }
-    },
-  });
+  // Route through the ExecutionGateway — the ONE canonical authority — with
+  // a real approval surface. TTY: ask the human. Otherwise: the tiered
+  // policy (safe/elevated allowed, destructive denied, external needs
+  // --yes). `litt run` is an explicit operator command, so elevated code
+  // execution is the point of the command; it is never silently granted
+  // to the agent lanes.
+  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const approvalBridge = interactive ? new ApprovalBridge() : null;
+  const closeApprovalPrompt = approvalBridge
+    ? driveApprovalBridgeFromTty(approvalBridge)
+    : null;
+  const onApprovalRequired = approvalBridge
+    ? (request: ExecutionRequest, risk: RiskAssessment | null) =>
+        approvalBridge.request(request, risk)
+    : createPolicyApproval({ explicitYes });
+  const gateway = sess.createGateway(sess.getDefaultTools(), onApprovalRequired);
+  let gwResult: Awaited<ReturnType<ExecutionGateway["execute"]>>;
+  try {
+    gwResult = await gateway.execute({
+      toolId: "project.run",
+      inputs: { command, args: cmdArgs },
+      cwd: process.cwd(),
+      mode: sess.getMode(),
+      identity: {
+        tenantId: "cli-tenant",
+        userId: "cli-user",
+        actorId: "cli-user",
+        trusted: false,
+        // --yes is the explicit approver for a non-TTY invocation. Without
+        // it, headless stays "headless" and the provider denies before the
+        // policy callback is even consulted (SEC-4 fail-closed).
+        interaction: interactive || explicitYes ? "interactive" : "headless",
+      },
+      onStream: (chunk: StreamChunk) => {
+        if (chunk.stream === "stderr") {
+          process.stderr.write(chunk.text);
+        } else {
+          process.stdout.write(chunk.text);
+        }
+      },
+    });
+  } finally {
+    closeApprovalPrompt?.();
+  }
 
   const runId = gwResult.runId;
   const toolCallId = gwResult.toolCallId;

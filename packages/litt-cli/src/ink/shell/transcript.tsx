@@ -139,19 +139,27 @@ export function TranscriptArea({
       ))}
 
       {/* Live operator activity stream — real tool/runtime events only.
-       *  Replaces the duplicated ThinkingBlock/ToolResultBlocks/
-       *  MissionProgressBlock/WorkstreamView status surfaces. Live mode only. */}
+       *  COLLAPSED by default to a single summary row: the conversation
+       *  is the hero, execution telemetry is subordinate and opt-in
+       *  (Ctrl+O), not a permanent raw log sitting under every reply.
+       *  Live mode only. */}
       {viewport.atBottom && events.length > 0 && (
-        <Box flexDirection="column" marginTop={1}>
-          <ActivityStream
-            entries={events}
-            maxEntries={4}
-            width={contentWidth}
-            details={toolDetails}
-            expandedIds={expandedIds}
-            compact={compact}
-          />
-        </Box>
+        toolDetails ? (
+          <Box flexDirection="column" marginTop={1}>
+            <ActivityStream
+              entries={events}
+              maxEntries={4}
+              width={contentWidth}
+              details={toolDetails}
+              expandedIds={expandedIds}
+              compact={compact}
+            />
+          </Box>
+        ) : (
+          <Box marginTop={1}>
+            <Text dimColor>{"  → "}{pickVisibleEvents(events, 4).length} action{pickVisibleEvents(events, 4).length === 1 ? "" : "s"} this turn · Ctrl+O to show</Text>
+          </Box>
+        )
       )}
 
       {/* DONE/FAILED result block — the canonical honest proof block.
@@ -254,8 +262,11 @@ export function estimateResultBlockHeight(mission: MissionState | null): number 
  * The feed component renders:
  *   - non-compact: top border + ACTIVITY header + visible rows + bottom border
  *   - compact: visible rows only (no border/header)
- * When details is true, each row with a fullText payload expands by up
- * to DETAIL_MAX_LINES additional rows.
+ * COLLAPSED by default (details=false): the feed renders as a single
+ * summary row regardless of event count — see the matching render
+ * branch in TranscriptArea. When details is true (Ctrl+O), the full
+ * feed renders and each row with a fullText payload expands by up to
+ * DETAIL_MAX_LINES additional rows.
  *
  * The marginTop(1) above the feed is added by the caller
  * (estimateExtraContentHeight), not here.
@@ -268,14 +279,13 @@ export function estimateActivityFeedHeight(
 ): number {
   const visible = pickVisibleEvents(events, max);
   if (visible.length === 0) return 0;
+  if (!details) return 1; // collapsed summary row
   const compact = width < 60;
   const msgMax = Math.max(10, width - (compact ? 22 : 26));
   let rows = visible.length; // bare rows — no border, no header
-  if (details) {
-    for (const entry of visible) {
-      if (entry.fullText && entry.fullText.length > entry.text.length) {
-        rows += Math.min(8, wrapText(entry.fullText, msgMax).length);
-      }
+  for (const entry of visible) {
+    if (entry.fullText && entry.fullText.length > entry.text.length) {
+      rows += Math.min(8, wrapText(entry.fullText, msgMax).length);
     }
   }
   return rows;

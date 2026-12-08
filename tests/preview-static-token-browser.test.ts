@@ -75,12 +75,14 @@ beforeAll(async () => {
   origin = `http://localhost:${port}`;
   browser = await chromium.launch({ headless: true });
 }, 20000);
+// Closing Chromium and the fixture server inherits Vitest's 10 s hook default,
+// which a saturated full-suite run can exceed even though every test passed.
 afterAll(async () => {
   await browser?.close();
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-});
+}, 30000);
 
 async function openPreview() {
   const context = await browser.newContext();

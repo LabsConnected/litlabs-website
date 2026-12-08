@@ -272,7 +272,13 @@ export function composerCopy(
 export function riskBadge(
   riskLevel: string,
   capability?: string | null,
+  readOnly = false,
 ): "READ" | "WRITE" | "DELETE" | "DEPLOY" | "SYSTEM" {
+  // A command the runtime has PROVEN side-effect free reads as READ even
+  // though the risk classifier calls every unknown executable "elevated".
+  // The approval itself is unchanged — only the label stops claiming a
+  // write that cannot happen. "dangerous" always wins.
+  if (readOnly && riskLevel !== "dangerous") return "READ";
   switch (riskLevel) {
     case "safe":
       return "READ";

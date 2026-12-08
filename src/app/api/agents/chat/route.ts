@@ -14,6 +14,7 @@ import {
   generateProjectStatusAnswer,
   type RuntimeContextSnapshot,
 } from "@/lib/litt-intelligence/runtime-context-injector";
+import { readBrainBridgeSnapshot } from "@/lib/litt-intelligence/brain-bridge-capability";
 import { withRateLimit } from "@/lib/rate-limiter";
 import {
   buildToollessPrompt,
@@ -260,6 +261,8 @@ async function handler(req: NextRequest) {
       activeAgentMode: "standard",
       activeAgentSlug: "litt",
       recentHealthResults: [],
+      // Truthful: unconfigured/offline unless a fresh local heartbeat exists.
+      brainBridge: readBrainBridgeSnapshot(),
     };
 
     // Deterministic project-status answer — bypass LLM for accuracy

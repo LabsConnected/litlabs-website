@@ -76,7 +76,8 @@ export function formatCapabilities(mode: "plan" | "act" | "auto"): string {
   }
 
   const lines: string[] = [
-    "Here's what I can actually do — every item below is a registered tool I can execute right now:",
+    "I'm LiTT, an AI development operating system (LiTTree Lab Studios) running in this terminal — the model serving this session is only the engine, not the product.",
+    "Here's what I can actually do here — every item below is a registered tool I can execute right now:",
     "",
   ];
 

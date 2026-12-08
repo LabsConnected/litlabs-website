@@ -1982,6 +1982,28 @@ export interface ExecutionOptions {
  * while not addressing the real threat (arbitrary code via interpreters
  * and package scripts).
  */
+/**
+ * Small local models repeatedly drop the leading dot (or add a leading
+ * slash) on `.litt/` scratch paths — observed live on real Ollama:
+ * `litt/scratch/x.js`, `/litt/scratch/x.js` for a file that exists at
+ * `.litt/scratch/x.js`. When `litt/<rest>` does NOT exist in the
+ * workspace but the `.litt/<rest>` target DOES, rewrite the arg to the
+ * sanctioned scratch location. Never fires when a real `litt/`
+ * directory exists, never for non-path args, never for `..` segments.
+ */
+export function normalizeModelScratchPath(cwd: string, arg: string): string {
+  const m = arg.replace(/\\/g, "/").match(/^(?:\.\/)?\/?litt\/(.+)$/);
+  if (!m) return arg;
+  const rest = m[1];
+  if (!rest || rest.split("/").includes("..")) return arg;
+  try {
+    if (fs.existsSync(path.resolve(cwd, "litt", ...rest.split("/")))) return arg;
+    const candidate = path.join(".litt", ...rest.split("/"));
+    if (fs.existsSync(path.resolve(cwd, candidate))) return candidate;
+  } catch { /* fall through — keep original */ }
+  return arg;
+}
+
 export async function runCommand(
   shell: ShellExecutor,
   command: string,
@@ -1993,6 +2015,7 @@ export async function runCommand(
   const workspaceRoot = options?.workspaceRoot ?? cwd;
   const timeoutMs = options?.timeoutMs ?? 120_000;
   const label = options?.commandLabel ?? command;
+  args = args.map((a) => normalizeModelScratchPath(cwd, a));
 
   // Already-aborted signal: do not run the security pipeline or spawn.
   if (options?.signal?.aborted) {
