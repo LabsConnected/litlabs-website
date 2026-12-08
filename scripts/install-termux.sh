@@ -6,7 +6,11 @@
 #   bash scripts/install-termux.sh
 #
 # This script:
-#   1. Builds @litt/agent-core, @litt/models, and @litlabs1/litt-cli from source
+#   1. Builds @litt/models, then @litt/agent-core, then @litlabs1/litt-cli
+#      from source. The ORDER is a dependency, not a preference: agent-core
+#      imports @litt/models' compiled output, and litt-cli imports both. A
+#      fresh checkout that builds agent-core first fails on a missing
+#      @litt/models dist (observed on Android 2026-12-07).
 #   2. Installs the litt launcher at ~/.local/bin/litt
 #   3. The launcher preserves the caller's cwd (no cd ~/litt trap)
 #   4. Groq support is built in — just set GROQ_API_KEY in ~/.bashrc
@@ -42,7 +46,7 @@ cd "$PROJECT_ROOT/packages/litt-agent-core"
 pnpm install --frozen-lockfile 2>/dev/null || pnpm install
 pnpm build
 
-# ─── 3. Build @litlabs1/litt-cli ─────────────────────────────────────
+# ─── 3. Build @litlabs1/litt-cli (imports both) ─────────────────────
 echo "Building @litlabs1/litt-cli..."
 cd "$PROJECT_ROOT/packages/litt-cli"
 pnpm install --frozen-lockfile 2>/dev/null || pnpm install

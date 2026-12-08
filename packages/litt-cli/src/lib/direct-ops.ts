@@ -189,11 +189,11 @@ function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
 
 /**
  * A trailing clause after a filename that only asks about the contents
- * ("and tell me what the seed line is", "then report the first line").
- * The read itself already produces the evidence, so these clauses need no
- * extra planning — but they must NOT be allowed to smuggle in new work
- * ("then create out.txt"). Anything with a mutating or execution verb
- * stays off the direct path for the model/sequential lanes.
+ * ("and tell me what the seed line is", "then report the first line",
+ * "what does it say"). The read itself already produces the evidence, so
+ * these clauses need no extra planning — but they must NOT be allowed to
+ * smuggle in new work ("then create out.txt"). Anything with a mutating or
+ * execution verb stays off the direct path for the model/sequential lanes.
  */
 const READ_TAIL_RE =
   /^(?:\s*(?:,|;)?\s*(?:and|then)\s+)?(?:tell\s+me|report|show\s+me|show|print|confirm|verify|check|give\s+me|what)\b/i;
