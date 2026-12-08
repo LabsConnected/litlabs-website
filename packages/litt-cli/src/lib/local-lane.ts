@@ -34,9 +34,30 @@ import {
   type OllamaRouteTier,
   type OllamaRouteCandidate,
 } from "@litt/models";
+import {
+  readNegativeProbe,
+  writeNegativeProbe,
+  clearNegativeProbe,
+  tryAcquireProbeLock,
+  waitForNegativeProbe,
+} from "./probe-cache.js";
 
 /** How long a probe result stays fresh. */
 const PROBE_CACHE_MS = 10_000;
+
+/**
+ * How long a NEGATIVE result stays usable across processes. Short enough
+ * that a daemon started seconds later recovers on its own, long enough that
+ * a burst of `litt ask` processes shares one verdict instead of paying the
+ * probe budget each. Set LITT_OLLAMA_NEGATIVE_TTL_MS=0 to disable, or
+ * LITT_OLLAMA_NEGATIVE_CACHE=0 for a hard off switch.
+ */
+const NEGATIVE_TTL_MS = (() => {
+  const raw = process.env.LITT_OLLAMA_NEGATIVE_TTL_MS;
+  if (raw === undefined || raw.trim() === "") return 30_000;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 30_000;
+})();
 
 /**
  * Overall probe budget for the whole probe, in ms.
@@ -205,46 +226,83 @@ export async function probeLocalLane(
     ? [{ tier: forcedTier, label: OLLAMA_ROUTE_LABELS[forcedTier], endpoint: forcedEndpoint }]
     : undefined;
 
-  let result = await probeOllamaRoute({
-    candidates,
-    fetchImpl: options.fetchImpl,
-    timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS,
-    parallel: PROBE_IN_PARALLEL,
-  });
+  // ─── Cross-process negative cache ───────────────────────────────
+  // Only a real probe is cached, never an injected transport (tests), a
+  // forced endpoint, an explicit refresh, or an opt-out.
+  const negativeCacheable =
+    !options.force &&
+    forcedEndpoint === undefined &&
+    options.fetchImpl === undefined &&
+    NEGATIVE_TTL_MS > 0 &&
+    process.env.LITT_OLLAMA_NEGATIVE_CACHE !== "0";
 
-  // Bounded recovery: a single retry, only when every failure looks like
-  // a timeout/abort (daemon busy swapping models). HTTP errors and
-  // "no models" are deterministic — retrying them wastes 8s for nothing.
-  if (!result.ok && result.attempts.length > 0 &&
-      result.attempts.every((a) => a.error && /abort|timeout/i.test(a.error))) {
-    result = await probeOllamaRoute({
+  if (negativeCacheable) {
+    const remembered = readNegativeProbe(policyKey);
+    if (remembered) {
+      cache = { at: Date.now(), status: remembered, policyKey };
+      return remembered;
+    }
+  }
+
+  // Single-flight across processes: the first process probes, the rest wait
+  // for its verdict rather than each spending a full timeout budget.
+  const lock = negativeCacheable
+    ? tryAcquireProbeLock(policyKey, {
+        staleMs: (options.timeoutMs ?? PROBE_TIMEOUT_MS) * 3,
+      })
+    : null;
+  if (negativeCacheable && !lock) {
+    const shared = await waitForNegativeProbe(policyKey, {
+      timeoutMs: Math.min(2_000, options.timeoutMs ?? PROBE_TIMEOUT_MS),
+    });
+    if (shared) {
+      cache = { at: Date.now(), status: shared, policyKey };
+      return shared;
+    }
+  }
+
+  try {
+    const result = await probeOllamaRoute({
       candidates,
       fetchImpl: options.fetchImpl,
       timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS,
       parallel: PROBE_IN_PARALLEL,
     });
+
+    // NO timeout retry. The probe already races every candidate inside one
+    // budget, so a second pass only doubles the worst case (2 × 8s for the
+    // same unanswered question) and was measured as pure added latency on an
+    // unavailable daemon. Recovery is handled by the negative-cache TTL
+    // instead: a daemon that comes up is seen within one TTL, and a caller
+    // that needs certainty now passes { force: true }.
+    const status: LocalLaneStatus = result.ok
+      ? {
+          available: true,
+          models: result.models,
+          endpoint: result.endpoint as string,
+          reason: null,
+          route: result.tier,
+          routeLabel: result.label,
+        }
+      : {
+          available: false,
+          models: [],
+          endpoint: forcedEndpoint ?? result.attempts[0]?.endpoint ?? "http://localhost:11434",
+          reason: singleCandidateReason(result.attempts) ?? result.reason,
+          route: null,
+          routeLabel: "",
+        };
+
+    cache = { at: Date.now(), status, policyKey };
+    // Recovery detection: ANY successful probe erases the negative evidence
+    // immediately — including a forced one — so no other process reuses a
+    // stale "not running". Only writing needs the cacheability gate.
+    if (status.available) clearNegativeProbe(policyKey);
+    else if (negativeCacheable) writeNegativeProbe(policyKey, status, NEGATIVE_TTL_MS);
+    return status;
+  } finally {
+    lock?.release();
   }
-
-  const status: LocalLaneStatus = result.ok
-    ? {
-        available: true,
-        models: result.models,
-        endpoint: result.endpoint as string,
-        reason: null,
-        route: result.tier,
-        routeLabel: result.label,
-      }
-    : {
-        available: false,
-        models: [],
-        endpoint: forcedEndpoint ?? result.attempts[0]?.endpoint ?? "http://localhost:11434",
-        reason: singleCandidateReason(result.attempts) ?? result.reason,
-        route: null,
-        routeLabel: "",
-      };
-
-  cache = { at: Date.now(), status, policyKey };
-  return status;
 }
 
 /**
@@ -346,6 +404,9 @@ export async function warmLocalModel(
 export function resetLocalLaneCache(): void {
   cache = null;
   infoCache = null;
+  // Drop the on-disk negative entry for the CURRENT policy too, so a reset
+  // really means "probe again" — including for the next process.
+  clearNegativeProbe(routePolicyKey());
 }
 
 // ─── Per-model /api/show facts (context window + capabilities) ──────

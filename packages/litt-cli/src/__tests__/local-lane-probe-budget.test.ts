@@ -102,6 +102,42 @@ describe("probeLocalLane — probe budget", () => {
     expect(elapsed).toBeLessThan(timeoutMs * 1.6);
   });
 
+  it("makes exactly ONE attempt when the daemon times out — no timeout retry", async () => {
+    // Regression: the probe used to re-run the whole route walk when every
+    // failure looked like a timeout, so an unavailable daemon cost 2 × budget
+    // (2 × 8s in production). One attempt, one budget.
+    let localCalls = 0;
+    const fetchImpl = scriptedFetch({
+      "http://localhost:11434": (init) => {
+        localCalls += 1;
+        return hangUntilAbort(init);
+      },
+    });
+
+    const timeoutMs = 250;
+    const start = Date.now();
+    const status = await probeLocalLane({ fetchImpl, force: true, timeoutMs });
+    const elapsed = Date.now() - start;
+
+    expect(status.available).toBe(false);
+    expect(localCalls).toBe(1);
+    expect(elapsed).toBeLessThan(timeoutMs * 1.6);
+  });
+
+  it("does not retry a deterministic HTTP failure", async () => {
+    let calls = 0;
+    const fetchImpl = scriptedFetch({
+      "http://localhost:11434": async () => {
+        calls += 1;
+        return new Response("Unavailable", { status: 503 });
+      },
+    });
+
+    const status = await probeLocalLane({ fetchImpl, force: true, timeoutMs: 250 });
+    expect(status.available).toBe(false);
+    expect(calls).toBe(1);
+  });
+
   it("still prefers local over Tailscale when both answer", async () => {
     process.env.OLLAMA_TAILSCALE_URL = "100.107.123.73:11434";
 
