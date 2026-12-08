@@ -168,7 +168,7 @@ map lives in `lib/scopes.mjs` and is pinned to the provisioner's real API calls 
 
 | Lane | Model (proposed) | Enabled now |
 | --- | --- | --- |
-| QUICK | `litt-hermes-fast:4k` | no (needs owner approval + `BRIDGE_ALLOWED_MODELS`) |
+| QUICK | `litt-opencode:8k` | no (needs owner approval + `BRIDGE_ALLOWED_MODELS`) |
 | CHAT | `litt-builder:8k` | **yes** |
 | BUILD | `litt-builder:8k` | **yes** |
 | CODE | `litt-coder:16k` | no |

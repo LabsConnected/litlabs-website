@@ -210,6 +210,9 @@ test("verification passes only with service-auth policy and an authenticated edg
     config: { hostname: "brain.litlabs.net", accountId: "acc-1" },
     api,
     fetchImpl: async () => ({ status: 401 }),
+    // The local-edge probe must not depend on whatever happens to be listening
+    // on the host's 11435 port. 401 is the expected authenticated-proxy answer.
+    localFetchImpl: async () => ({ status: 401 }),
   });
   assert.equal(result.ok, true, JSON.stringify(result.steps));
 });

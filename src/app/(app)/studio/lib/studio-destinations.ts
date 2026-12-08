@@ -199,7 +199,7 @@ export type MissionMode =
   | "templates";
 
 /** Internal tabs inside the right inspector. */
-export type InspectorTab = "plan" | "changes" | "files" | "preview" | "checks" | "approvals";
+export type InspectorTab = "plan" | "changes" | "history" | "files" | "preview" | "checks" | "approvals";
 
 /** Internal tabs inside the bottom drawer. */
 export type DrawerTab = "activity" | "terminal" | "media";

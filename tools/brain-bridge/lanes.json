@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "updated": "2026-12-06",
+  "updated": "2026-12-08",
   "source_of_truth": "tools/brain-bridge/lanes.json",
   "notes": "Canonical lane -> model map for the Brain Bridge and n8n dispatch. Only bridge_enabled lanes are accepted by the proxy. Enabling a lane requires owner approval and adding its model to BRIDGE_ALLOWED_MODELS (or flipping bridge_enabled here).",
   "lanes": {
     "QUICK": {
-      "model": "litt-hermes-fast:4k",
+      "model": "litt-opencode:8k",
       "priority": 0,
       "bridge_enabled": false,
       "sync": "packages/litt-cli/src/lib/local-model-resolution.ts#FAST_LOCAL_MODEL_PREFERENCE[0]"

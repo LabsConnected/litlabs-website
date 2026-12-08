@@ -97,7 +97,10 @@ export function sanitizeMcpChildEnv(
   base: NodeJS.ProcessEnv = process.env,
   extra: Record<string, string> = {},
 ): NodeJS.ProcessEnv {
-  const cleaned: NodeJS.ProcessEnv = {};
+  // `{}` is a valid empty environment. The cast is required only because
+  // Next.js declares NODE_ENV as a required ProcessEnv member, and the repo
+  // root typecheck compiles this Node-only file with those ambient types.
+  const cleaned = {} as NodeJS.ProcessEnv;
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined) continue;
     if (SENSITIVE_ENV_RE.test(key)) continue;

@@ -14,7 +14,7 @@ export interface BrainBridgeLane {
 }
 
 export const BRAIN_BRIDGE_LANES: BrainBridgeLane[] = [
-  { lane: "QUICK", model: "litt-hermes-fast:4k", enabled: false },
+  { lane: "QUICK", model: "litt-opencode:8k", enabled: false },
   { lane: "CHAT", model: "litt-builder:8k", enabled: true },
   { lane: "BUILD", model: "litt-builder:8k", enabled: true },
   { lane: "CODE", model: "litt-coder:16k", enabled: false },

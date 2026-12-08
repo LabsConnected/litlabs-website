@@ -165,7 +165,11 @@ fi
 LAUNCH_LINE="$(printf '%s\n' "$PATHS_OUT" | grep -i 'Launcher state' | head -1)"
 log "  ${LAUNCH_LINE:-launcher state not reported}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo .)"
-REPO_SHA="$(git -C "$SCRIPT_DIR" rev-parse --short=8 HEAD 2>/dev/null || true)"
+# LITT_EXPECT_SHA is the SHA the binary under test was BUILT from. It exists so
+# the harness can qualify a side-by-side build without sitting inside that
+# build own checkout; it never weakens the comparison — doctor must agree.
+REPO_SHA="${LITT_EXPECT_SHA:-$(git -C "$SCRIPT_DIR" rev-parse --short=8 HEAD 2>/dev/null || true)}"
+REPO_SHA="$(printf "%s" "$REPO_SHA" | cut -c1-8)"
 if [ -n "$REPO_SHA" ]; then
   if printf '%s\n' "$BUILD_LINE" | grep -q "$REPO_SHA"; then
     pass "build SHA matches this checkout ($REPO_SHA)"
@@ -440,6 +444,12 @@ COCKPIT_EOF
   # PTY is resized the way the soft keyboard resizes it (rows lost). This
   # proves the input PATH and reflow — it does not prove the Android
   # keyboard UI (group 14).
+  #
+  # The app MUST stay in the foreground of the PTY. A backgrounded job under
+  # bash gets stdin redirected to /dev/null, so the cockpit correctly refuses
+  # to start ("requires an interactive terminal") even though the surrounding
+  # `script` really did allocate a PTY. That was a harness defect, not a
+  # product defect: the previous version backgrounded the binary.
   group_start 13 "interactive input and resize"
   if command -v script >/dev/null 2>&1 && command -v mkfifo >/dev/null 2>&1; then
     INTERACT_RUN="$TMPWS/interactive-run.sh"
@@ -451,17 +461,13 @@ COCKPIT_EOF
 #!${PREFIX:-/data/data/com.termux/files/usr}/bin/bash
 stty cols 40 rows 24 2>/dev/null || true
 stty size > "$INTERACT_SIZE" 2>&1 || true
-"$LITT_BIN" &
-APP=\$!
-echo \$APP > "$INTERACT_CHILD"
+echo \$\$ > "$INTERACT_CHILD"
 (
-  sleep 8
+  sleep 10
   stty cols 32 rows 16 2>/dev/null || true
   printf 'RESIZED 16 32\n' >> "$INTERACT_SIZE"
-  sleep 45
-  kill -TERM \$APP 2>/dev/null || true
 ) &
-wait \$APP
+exec "$LITT_BIN"
 INTERACT_EOF
     chmod +x "$INTERACT_RUN"
     : > "$INTERACT_LOG"
@@ -486,7 +492,7 @@ INTERACT_EOF
       if [ "$READY" -eq 1 ]; then
         pass "cockpit reached the composer before input"
       else
-        fail "cockpit never reached the composer (see $INTERACT_LOG)"
+        fail "cockpit never reached the composer (see $INTERACT_LOG) — $(tail -2 "$INTERACT_LOG" 2>/dev/null | tr '\n' ' ')"
       fi
 
       printf 'audit-marker' >&9
@@ -526,6 +532,16 @@ INTERACT_EOF
         fail "composer stopped accepting input after the resize (see $INTERACT_LOG)"
       fi
 
+      # Scrolling: with the merged default (native scrollback) the cockpit must
+      # NOT enter the alternate screen buffer, because everything written there
+      # disappears from history and Terminal scrollback is all the user has.
+      # LITT_ALT_SCREEN=1 is the documented opt-in and is a separate renderer.
+      if grep -q '\[?1049h' "$INTERACT_LOG" 2>/dev/null; then
+        fail "cockpit entered the alternate screen buffer by default — scrollback is not preserved"
+      else
+        pass "native scrollback preserved (no alternate-screen switch by default)"
+      fi
+
       if grep -qiE 'cannot find module|uncaught exception|TypeError:' "$INTERACT_LOG" 2>/dev/null; then
         fail "cockpit errored during input/resize (see $INTERACT_LOG)"
       else
@@ -555,37 +571,44 @@ fi
 
 # ─── 14. Keyboard + touch — manual device evidence REQUIRED ───────
 # No renderer test can prove the Android keyboard reopened. A human must
-# record the cycles on the device; this group only verifies the record.
+# record the cycles on the device, and must record WHICH build was observed:
+# evidence for an earlier build says nothing about this one.
 group_start 14 "keyboard and touch (manual device evidence)"
 MANUAL="${LITT_MANUAL_EVIDENCE:-$HOME/litt-android-manual-evidence.md}"
 if [ ! -f "$MANUAL" ]; then
   skip "no manual evidence at $MANUAL — keyboard hide/show, focus after cancel/response, selection, paste and orientations are UNPROVEN"
 else
   log "  manual evidence: $MANUAL"
-  DEVICE_LINE="$(grep -i '^Device:' "$MANUAL" | head -1)"
-  if [ -n "$DEVICE_LINE" ]; then
-    pass "device recorded — $DEVICE_LINE"
-  else
-    fail "manual evidence has no 'Device:' line (which phone/Termux build?)"
-  fi
-  for entry in \
-    "Keyboard hide/show cycles: PASS" \
-    "Focus after cancellation: PASS" \
-    "Focus after completed response: PASS" \
-    "Touch selection: PASS" \
-    "Paste: PASS" \
-    "Portrait: PASS" \
-    "Landscape: PASS"; do
-    if grep -Fqi "$entry" "$MANUAL"; then
-      pass "manual: $entry"
+  EVIDENCE_BUILD="$(grep -oiE 'build[^0-9a-f]{0,4}[0-9a-f]{7,40}' "$MANUAL" | head -1 | grep -oE '[0-9a-f]{7,40}' | head -1)"
+  if [ -n "$REPO_SHA" ] && [ "$EVIDENCE_BUILD" = "$REPO_SHA" ]; then
+    pass "manual evidence was recorded against this build ($REPO_SHA)"
+    DEVICE_LINE="$(grep -i '^Device:' "$MANUAL" | head -1)"
+    if [ -n "$DEVICE_LINE" ]; then
+      pass "device recorded — $DEVICE_LINE"
     else
-      fail "manual evidence missing or not PASS: $entry"
+      fail "manual evidence has no 'Device:' line (which phone/Termux build?)"
     fi
-  done
-  if grep -qE ': (FAIL|TODO|SKIP)' "$MANUAL"; then
-    fail "manual evidence still contains FAIL/TODO/SKIP entries"
+    for entry in \
+      "Keyboard hide/show cycles: PASS" \
+      "Focus after cancellation: PASS" \
+      "Focus after completed response: PASS" \
+      "Touch selection: PASS" \
+      "Paste: PASS" \
+      "Portrait: PASS" \
+      "Landscape: PASS"; do
+      if grep -Fqi "$entry" "$MANUAL"; then
+        pass "manual: $entry"
+      else
+        fail "manual evidence missing or not PASS: $entry"
+      fi
+    done
+    if grep -qE ': (FAIL|TODO|SKIP)' "$MANUAL"; then
+      fail "manual evidence still contains FAIL/TODO/SKIP entries"
+    else
+      pass "manual evidence contains no FAIL/TODO/SKIP entries"
+    fi
   else
-    pass "manual evidence contains no FAIL/TODO/SKIP entries"
+    skip "manual evidence names build ${EVIDENCE_BUILD:-unknown}, not the build under test (${REPO_SHA:-unresolved}) — physical keyboard/touch UNPROVEN for this candidate"
   fi
 fi
 group_end
@@ -597,7 +620,7 @@ log "groups:     $GROUP_PASSED/$GROUPS_TOTAL passed, $GROUP_FAILED not passed"
 log "assertions: $TOTAL_PASS passed, $TOTAL_FAIL failed, $TOTAL_SKIP skipped"
 log "Evidence file: $EVIDENCE"
 if [ "$GROUP_PASSED" -eq "$GROUPS_TOTAL" ] && [ "$TOTAL_FAIL" -eq 0 ] && [ "$TOTAL_SKIP" -eq 0 ]; then
-  log "QUALIFIED on this device: 12/12 groups, 0 failed, 0 skipped."
+  log "QUALIFIED on this device: $GROUP_PASSED/$GROUPS_TOTAL groups, 0 failed, 0 skipped."
   exit 0
 fi
 log "NOT QUALIFIED — all $GROUPS_TOTAL groups must pass with 0 FAIL and 0 SKIP."
