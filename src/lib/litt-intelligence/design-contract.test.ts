@@ -128,11 +128,29 @@ describe("design contract prompt + message", () => {
     expect(block).toContain("Floating glass bar");
   });
 
-  it("the failure message names the broken rule in plain words", () => {
+  // FR-072 (supersedes "names the broken rule in plain words"): the
+  // customer message pins the PLAIN-LANGUAGE contract — the problem
+  // stated as what it means for the page, the write acknowledged as
+  // landed, and zero contract internals (no radii counts, no contract
+  // clauses, no "try again" for a change already in the customer's
+  // files). The judge's raw detail is pinned separately, in the
+  // diagnostics channel (judge-failure-copy.test.ts).
+  it("the failure message states the problem in plain words, without contract internals", () => {
     const message = designContractFailureMessage([
-      { path: "index.html", kind: "radius-anarchy", detail: "the page uses 5 different corner radii" },
+      {
+        path: "index.html",
+        kind: "radius-anarchy",
+        detail:
+          "the page uses 5 different corner radii (2px, 4px, 8px, 12px, 16px) — related elements stop looking related; the contract allows at most 3",
+      },
     ]);
-    expect(message).toContain("breaks the shared design rules");
+    expect(message).toContain("too many different roundings");
     expect(message).toContain("index.html");
+    expect(message).toContain("written with your change in it");
+    expect(message).toContain("stays in your project exactly as written");
+    expect(message).not.toContain("corner radii");
+    expect(message).not.toContain("contract allows");
+    expect(message).not.toContain("can't confirm");
+    expect(message).not.toContain("try again");
   });
 });

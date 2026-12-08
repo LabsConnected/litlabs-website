@@ -183,6 +183,12 @@ describe("checkImageTopics — evidence rules", () => {
 });
 
 describe("imageTopicFailureMessage", () => {
+  // FR-072 (supersedes the "can't confirm it landed" pin): the
+  // message names the file and the offending image's own label in
+  // plain words, acknowledges the write as landed, and carries zero
+  // topic-pack internals (no pack names, no ban mechanics, no "try
+  // again"). The raw detail is pinned separately, in the diagnostics
+  // channel (judge-failure-copy.test.ts).
   it("names the file and the offending descriptor in plain words", () => {
     const message = imageTopicFailureMessage([
       {
@@ -194,6 +200,10 @@ describe("imageTopicFailureMessage", () => {
     ]);
     expect(message).toContain("index.html");
     expect(message).toContain("car repair");
-    expect(message).toContain("can't confirm this build landed as intended");
+    expect(message).toContain("written with your change in it");
+    expect(message).toContain("stays in your project exactly as written");
+    expect(message).not.toContain("pack");
+    expect(message).not.toContain("can't confirm");
+    expect(message).not.toContain("try again");
   });
 });
