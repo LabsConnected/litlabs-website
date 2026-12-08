@@ -6,18 +6,20 @@ verified, what is still unproven, and how to undo all of it.**
 | | |
 |---|---|
 | Candidate branch | `integration/canonical-reconcile-20261208` |
-| Candidate code tip | `5dddc3b80` (all measured evidence in this report) |
+| Candidate code tip | `5dddc3b80` — **frozen** as tag `candidate-5dddc3b80-20261208` |
 | Candidate documentation tip | this commit (docs only on top of `5dddc3b80`) |
 | Worktree | `C:\LiTT\Worktrees\canonical-reconcile-20261208` |
 | Base | refreshed `origin/main` @ `8e796b5cc` (fetched 2026-12-08) |
 | Preserved stabilization | tag `stabilization/6e92dcec8-20261208` → `6e92dcec8` |
 | Canonical worktree | `C:\LiTT\Canonical-2026` @ `6e92dcec8`, clean tracked tree |
 
-**Status: QUALIFIED AS A CANDIDATE — NOT MERGED, NOT PUSHED, NOT DEPLOYED.**
+**Status: FROZEN — NO-GO until physical Android evidence lands. NOT MERGED, NOT
+PUSHED, NOT DEPLOYED.**
 
-One gate remains open and cannot be closed by automation: **physical keyboard/touch
-evidence recorded on this exact build** (§6). Everything else is measured, and every
-claim below names the file or log it comes from.
+Full CI is green on the frozen tree (§4), provenance is pinned (§13), and exactly one
+gate remains open and cannot be closed by automation: **physical keyboard/touch
+evidence recorded on this exact build** (§6). Until that evidence exists, this
+candidate is **NO-GO** regardless of how green everything else is.
 
 ---
 
@@ -78,8 +80,10 @@ Each one blocked a truthful qualification, not cosmetic.
 
 ## 4. Local CI qualification
 
-Mirror of the blocking steps in `.github/workflows/build.yml`, one log per step under
-`C:\LiTT\Diagnostics\ci-local-20261208\`.
+Mirror of the blocking steps in `.github/workflows/build.yml`. The final run was made
+against the frozen tree (`fd449044e`, docs-only on top of `5dddc3b80`); one log per
+step under `C:\LiTT\Diagnostics\ci-final-20261208\`, and **every step exited 0**.
+The earlier phase-2 logs remain under `ci-local-20261208\`.
 
 | Step | Exit | Notes |
 |---|---|---|
@@ -93,8 +97,8 @@ Mirror of the blocking steps in `.github/workflows/build.yml`, one log per step 
 | `terminal-server` suite | 0 | **1038/1038** on rerun |
 | J2b hue gate | 0 | |
 | `litt-shell` typecheck / test / build | 0 / 0 / 0 | |
-| root `pnpm test` | — | **11 952 passed, 124 skipped**; the four suites that previously could not start are covered below |
-| production `pnpm build` | 0 | 193 s |
+| root `pnpm test` | 0 | **11 987 passed, 89 skipped, 0 failed** (588 s) — the 35 Docker/Postgres tests now execute instead of skipping |
+| production `pnpm build` | 0 | 72 s |
 | secret scan | 0 | same nine patterns and excludes as CI; no hits |
 
 ### Docker / PostgreSQL suites (previously blocked)
@@ -128,6 +132,7 @@ require a Supabase-shaped database or real paid inference, both out of scope her
 
 | Check | Result |
 |---|---|
+| Full CI mirror on the frozen tree | all 14 steps + secret scan exit 0 (`ci-final-20261208\summary.txt`) |
 | `npx tsc --noEmit` at `5dddc3b80` | 0 |
 | `preview-manager.test.ts` | 48/48 |
 | `preview-static-token-browser.test.ts` | 8/8 |
@@ -356,3 +361,97 @@ ssh litt-phone 'rm -rf ~/litt-candidate-run-20261208 ~/termux-qualify-candidate.
 | Brain Bridge | `artifacts/brain-bridge/qualification-2026-12-08T08-53-17-742Z.json` |
 | Bridge pre-fix run | `artifacts/brain-bridge/qualification-2026-12-08T08-16-25-337Z.json` |
 | Repetition evidence | `C:\LiTT\Diagnostics\reps-candidate.log` (10/10, median 57 458 ms) |
+| Freeze manifest | `C:\LiTT\Diagnostics\freeze-manifest-5dddc3b80.txt` |
+| Final full CI | `C:\LiTT\Diagnostics\ci-final-20261208\` (`summary.txt`, one log per step) |
+
+## 13. Freeze, provenance, and GO/NO-GO
+
+### Frozen reference
+
+| Item | Value |
+|---|---|
+| Frozen code SHA | `5dddc3b809af4cea135e5a16838fd74394e3d73e` |
+| Annotated tag | `candidate-5dddc3b80-20261208` |
+| Commit tree | `a6bcd6a9eb7f01d8b30f3c98946c5f75e6a41739` |
+| Documentation tip | the commit carrying this file (docs only) |
+| Source delta from the frozen SHA | none — `git diff --stat 5dddc3b80..HEAD -- ':!docs' ':!.devin'` is empty |
+| `origin/main` | `8e796b5cc…`, unchanged; 84 commits ahead, nothing pushed |
+| Canonical worktree | `6e92dcec8…`, tracked tree clean |
+| Manifest | `C:\LiTT\Diagnostics\freeze-manifest-5dddc3b80.txt` |
+
+### Provenance: the documentation commit changes no code
+
+The CLI was built at the frozen SHA and again at the documentation tip. The bundled
+entry is **byte-identical** across both builds:
+
+```text
+dist/index.js sha256  51388dddddec108506bbc8e4a80f51d4c10bce834f02f543b0de9db2b11c8c0a
+                      (identical before and after the docs-only commit)
+```
+
+Only the stamped `sourceSha` inside `dist/.build-meta.json` differs, because the build
+step records `git rev-parse HEAD`. The phone's bundle remains stamped `5dddc3b8`.
+`git fsck` exits 0; its dangling blobs predate this phase (tag/branch history).
+
+### Suites deliberately not run
+
+| Suite | Gate | Why it was not run | How to run when authorized |
+|---|---|---|---|
+| `tests/billing/billing-rpc-privileges.test.ts` | `SUPABASE_DB_URL` / `DATABASE_URL` | Needs a Supabase-shaped database: `service_role` with `BYPASSRLS`, `auth.uid()`, and the SECURITY DEFINER RPCs. A plain `postgres:17` cannot represent those privileges, so a green result there would be misleading. | Point the variable at a disposable Supabase stack (or staging replica) and run `pnpm exec vitest run tests/billing/billing-rpc-privileges.test.ts`. |
+| `tests/billing/billing-rpc-concurrency.test.ts` | same | Same requirement — it races separate connections against the same RPCs. | Same as above. |
+| `tests/billing/billing-reconciliation-refund.test.ts` | same | Same requirement — refund idempotency depends on the real RPCs and constraints. | Same as above. |
+| `tests/premium-agents-phase2.integration.test.ts` | `INTEGRATION_TEST=1` | Requires **real paid inference**; excluded by the no-paid-services constraint. | `INTEGRATION_TEST=1 pnpm exec vitest run tests/premium-agents-phase2.integration.test.ts` with provider keys, only if paid calls are approved. |
+| `tests/growth-engine-smoke.test.ts` | excluded in `vitest.config.ts`; `test:integration` | Needs live Supabase **and** OpenRouter (paid). | `pnpm test:integration` with real credentials. |
+| `tests/terminal-server-smoke.test.ts` | excluded in `vitest.config.ts` | Needs a built terminal server plus the platform-specific `node-pty` binary; it is a prepared-environment smoke test. | Build the terminal server, then run the file directly. |
+| `tests/preview-static-browser.test.ts` | excluded in `vitest.config.ts` | Separate real-Chromium fixture; the token-scoped variant (`preview-static-token-browser.test.ts`) **does** run in-suite and passes 8/8. | `pnpm exec vitest run tests/preview-static-browser.test.ts`. |
+
+These are skips by design, not failures: the root suite reports them as skipped
+(89 total), never as failed.
+
+### Cloudflare Access — outstanding, owner-gated
+
+`node tools/brain-bridge/cloudflare/provision.mjs --verify-only` reports exactly one
+blocking item:
+
+```text
+fail  access_app: no Access application for brain.litlabs.net
+      - Create the Access application for brain.litlabs.net
+```
+
+| Piece | State |
+|---|---|
+| Dedicated `litt-brain` tunnel + ingress to `127.0.0.1:11435` | provisioned |
+| Local security proxy (two auth layers, loopback-only, fail-closed) | implemented and proven (18/18) |
+| Access application for `brain.litlabs.net` | **missing** |
+| Access service token + policy, and the matching credentials in n8n | **missing** |
+
+This does not block promotion of the CLI/Studio candidate; it blocks only the remote
+n8n → bridge path, which stays closed until the Access application exists.
+
+### Non-interference with Devin's recovery operations
+
+No phone process was stopped, signalled or reconfigured at any point in this phase.
+The 08:56Z–08:59Z SSH stall was **waited out** while `litt-backup run gitsnap` packed
+repositories at load 16–18; the harness was then delayed until the pack finished
+(`C:\LiTT\Diagnostics\android-20261208\ssh-recover.log`). The phone's backup scheduler
+is still supervising (`litt-backup-sched supervise`, `litt-backup health`), and the
+device read 29 °C at the last check. The only process stopped anywhere in this phase
+was the PC-side duplicate `ollama serve` squatting on port 11435 (§9).
+
+### GO / NO-GO
+
+**NO-GO.** One condition is unmet and no automation can produce it:
+
+| Condition | State |
+|---|---|
+| Full CI on the frozen tree | **met** — 14 steps + secret scan, all exit 0 |
+| Root suite | **met** — 11 987 passed, 89 skipped, 0 failed |
+| Docker/Postgres suites | **met** — 40/40 |
+| Brain Bridge on its real port | **met** — 18/18, doctor READY |
+| Routing default corrected, overrides preserved | **met** |
+| Provenance frozen and reproducible | **met** |
+| **Physical Android keyboard/touch evidence for `5dddc3b8`** | **NOT MET** — group 14 skipped |
+| Owner authorization to merge/push | pending |
+
+The candidate becomes **GO** only when the harness reports 14/14 with 0 skipped on
+`5dddc3b8`, and only then does the owner's merge authorization apply.

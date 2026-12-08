@@ -21,6 +21,7 @@ reversible; none requires `--force`, `reset --hard`, or touching `origin/main`.
 cd /c/LiTT/Canonical-2026
 git worktree remove "C:/LiTT/Worktrees/canonical-reconcile-20261208"   # no --force
 git branch -D integration/canonical-reconcile-20261208
+git tag -d candidate-5dddc3b80-20261208   # local freeze marker only
 ```
 
 Every commit stays reachable from the preserved tag and from the merged branch refs,
