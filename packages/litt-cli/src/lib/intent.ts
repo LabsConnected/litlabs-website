@@ -539,10 +539,16 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
  * deliberately excluded from this carve-out below: "fix the package.json
  * file" is a real edit request, not an identity question.
  */
+// NOTE: "stack" and bare "scripts" are deliberately excluded here — they
+// collide with unrelated phrasing ("stack trace", "CI scripts") that has
+// nothing to do with package/framework identity. "framework"/"technology"/
+// "technologies" already cover the semantic territory "stack" would have
+// covered, unambiguously. "npm scripts"/"available scripts" stay because
+// they're already qualified and don't collide.
 const PACKAGE_IDENTITY_NOUNS = [
-  "framework", "stack", "technology", "technologies",
+  "framework", "technology", "technologies",
   "package manager", "package-manager",
-  "scripts", "npm scripts", "available scripts",
+  "npm scripts", "available scripts",
   "dependencies", "deps", "dev dependencies", "devdependencies",
   "package", "packages",
   "project name", "project type", "project info",

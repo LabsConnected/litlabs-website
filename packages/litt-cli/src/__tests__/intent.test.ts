@@ -348,6 +348,14 @@ describe("classifyIntent", () => {
       expect(classifyIntent("fix the package.json file")).toBe("mission");
     });
 
+    it("'inspect the stack trace for this error' stays mission (stack trace is not a package-identity question)", () => {
+      expect(classifyIntent("inspect the stack trace for this error")).toBe("mission");
+    });
+
+    it("'diagnose the scripts that are failing in CI' stays mission (CI scripts is not npm-scripts identity)", () => {
+      expect(classifyIntent("diagnose the scripts that are failing in CI")).toBe("mission");
+    });
+
     // Existing boundary tests that must still pass unchanged:
     it("'inspect the project structure' is still mission (no package-identity noun)", () => {
       expect(classifyIntent("inspect the project structure")).toBe("mission");
