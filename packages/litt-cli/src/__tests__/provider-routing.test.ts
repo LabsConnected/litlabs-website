@@ -660,4 +660,62 @@ describe("Ollama local provider request policy", () => {
     await provider.stream([{ role: "user", content: "hi" }], () => {});
     expect("reasoning_effort" in (requestBodies[0] ?? {})).toBe(false);
   });
+
+  it("sends think:false to Ollama by default (FAST)", async () => {
+    const provider = new OpenAICompatibleModelProvider({
+      providerId: "ollama",
+      endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+      credentialless: true,
+      model: "litt-oc-phone:1.7b-8k",
+    });
+    await provider.stream([{ role: "user", content: "hi" }], () => {});
+    expect(requestBodies[0]?.think).toBe(false);
+  });
+
+  it("omits think when reasoning is not fully suppressed (THINK escape)", async () => {
+    process.env.LITT_OLLAMA_REASONING_EFFORT = "auto";
+    const provider = new OpenAICompatibleModelProvider({
+      providerId: "ollama",
+      endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+      credentialless: true,
+      model: "litt-oc-phone:1.7b-8k",
+    });
+    await provider.stream([{ role: "user", content: "hi" }], () => {});
+    expect("think" in (requestBodies[0] ?? {})).toBe(false);
+  });
+
+  it("keeps the 1024-token Ollama ceiling on an :8k window", async () => {
+    const provider = new OpenAICompatibleModelProvider({
+      providerId: "ollama",
+      endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+      credentialless: true,
+      model: "litt-oc-phone:1.7b-8k",
+    });
+    await provider.stream([{ role: "user", content: "hi" }], () => {});
+    // 8k window → ¼ = 2048, but the constructor's 1024 ceiling is lower.
+    expect(requestBodies[0]?.max_tokens).toBe(1024);
+  });
+
+  it("tightens max_tokens below the ceiling on a :2k window", async () => {
+    const provider = new OpenAICompatibleModelProvider({
+      providerId: "ollama",
+      endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+      credentialless: true,
+      model: "litt-fast:2k",
+    });
+    await provider.stream([{ role: "user", content: "hi" }], () => {});
+    // 2k window → ¼ = 512, below the 1024 ceiling.
+    expect(requestBodies[0]?.max_tokens).toBe(512);
+  });
+
+  it("keeps the resolved max_tokens for untagged models", async () => {
+    const provider = new OpenAICompatibleModelProvider({
+      providerId: "ollama",
+      endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+      credentialless: true,
+      model: "litt-oc-phone:1.7b",
+    });
+    await provider.stream([{ role: "user", content: "hi" }], () => {});
+    expect(requestBodies[0]?.max_tokens).toBe(1024);
+  });
 });

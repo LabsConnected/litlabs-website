@@ -45,6 +45,7 @@ import {
 import { checkRunawayGuards, SpendGuardError } from "@/lib/spend-guards";
 import { resolveOllamaEndpoint, ensureOllamaModelResident } from "@litt/models";
 import { preferredLocalToolModel, ollamaKeepAliveSetting, ollamaRouteEligible, ollamaOutputTokenBudget } from "./litt-intelligence/ollama-shared";
+import { detectFastArithmetic } from "./litt-intelligence/fast-arithmetic";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -956,6 +957,47 @@ export async function generateText(
   // Stable id for canonical metering: one usage_event per provider attempt.
   const meteringRequestId = newLlmRequestId();
 
+  // Deterministic FAST lane: a prompt that is entirely arithmetic is
+  // answered by the bounded parser — no provider call, no tokens, the
+  // same answer on every surface (mirrors the CLI utility-lane
+  // calculator). Recorded as an "ollama"/"fast-arithmetic" attempt so
+  // metering and observability see an honest zero-model event.
+  if (task === "chat") {
+    const fastAnswer = detectFastArithmetic(prompt);
+    if (fastAnswer !== null) {
+      const latencyMs = Date.now() - t0;
+      recordLLMCall({
+        provider: "ollama",
+        model: "fast-arithmetic",
+        task,
+        status: "success",
+        latencyMs,
+      });
+      meterLlmAttempt({
+        options,
+        provider: "ollama",
+        model: "fast-arithmetic",
+        status: "success",
+        promptTokens: Math.ceil(((systemPrompt ?? "") + prompt).length / 4),
+        completionTokens: Math.ceil(fastAnswer.length / 4),
+        requestId: meteringRequestId,
+        attemptIndex: 0,
+        startedAt: new Date(t0),
+      });
+      return {
+        text: fastAnswer,
+        provider: "ollama",
+        model: "fast-arithmetic",
+        latencyMs,
+        failover: [],
+        metering: {
+          requestId: meteringRequestId,
+          billableIdempotencyKey: `metering:llm:${meteringRequestId}`,
+        },
+      };
+    }
+  }
+
   // Bounded same-provider retry (opt-in via providerRetries): re-attempt the
   // SAME provider a limited number of times on transient failures (503, 429,
   // timeouts, network errors) before failing over to the next chain entry.
@@ -1215,6 +1257,44 @@ export async function streamText(
     _chunks.push(text);
     onChunk(text);
   };
+
+  // Deterministic FAST lane — same contract as generateText: a prompt
+  // that is entirely arithmetic never reaches a provider.
+  if (task === "chat") {
+    const fastAnswer = detectFastArithmetic(prompt);
+    if (fastAnswer !== null) {
+      wrappedOnChunk(fastAnswer);
+      const latencyMs = Date.now() - t0;
+      recordLLMCall({
+        provider: "ollama",
+        model: "fast-arithmetic",
+        task,
+        status: "success",
+        latencyMs,
+      });
+      meterLlmAttempt({
+        options,
+        provider: "ollama",
+        model: "fast-arithmetic",
+        status: "success",
+        promptTokens: Math.ceil(((systemPrompt ?? "") + prompt).length / 4),
+        completionTokens: Math.ceil(fastAnswer.length / 4),
+        requestId: meteringRequestId,
+        attemptIndex: 0,
+        startedAt: new Date(t0),
+      });
+      return {
+        provider: "ollama",
+        model: "fast-arithmetic",
+        latencyMs,
+        failover: [],
+        metering: {
+          requestId: meteringRequestId,
+          billableIdempotencyKey: `metering:llm:${meteringRequestId}`,
+        },
+      };
+    }
+  }
 
   let lastErr: unknown = null;
   let attempted = 0;
@@ -1734,6 +1814,19 @@ function ollamaAttemptTimeoutMs(timeoutMs: number): number {
   return Math.max(timeoutMs, Number(process.env.OLLAMA_TIMEOUT_MS) || 300_000);
 }
 
+/** Extended reasoning is reserved for explicit THINK opt-in
+ *  (LITT_OLLAMA_THINK=1/true). FAST/default requests always suppress it:
+ *  thinking models otherwise spend the whole output budget in a hidden
+ *  reasoning preamble before a single visible token. */
+function ollamaThinkAllowed(): boolean {
+  return /^(1|true|yes|on)$/i.test(process.env.LITT_OLLAMA_THINK ?? "");
+}
+
+/** Default output-token budget when neither the caller nor the
+ *  small-context policy sets one — bounds decode on CPU-bound local
+ *  hardware instead of running to context exhaustion. */
+const OLLAMA_DEFAULT_MAX_TOKENS = 4096;
+
 async function generateViaOllama(
   p: GenerateParams,
   timeoutMs: number,
@@ -1755,7 +1848,10 @@ async function generateViaOllama(
   // Small-context budget: on ":Nk" models (N ≤ 8K) cap the response at a
   // quarter of the window when the caller didn't set max_tokens, so
   // prompt + tools + transcript + output share one window.
-  const numPredict = p.opts.maxTokens ?? ollamaOutputTokenBudget(modelName) ?? undefined;
+  // Adaptive output budget: caller's explicit maxTokens wins; otherwise
+  // the small-context policy (¼ of a ≤8K ":Nk" window); otherwise a fixed
+  // bound so local decode can never run unbounded to ctx exhaustion.
+  const numPredict = p.opts.maxTokens ?? ollamaOutputTokenBudget(modelName) ?? OLLAMA_DEFAULT_MAX_TOKENS;
 
   const res = await fetchWithTimeout(
     `${endpoint}/api/chat`,
@@ -1765,6 +1861,10 @@ async function generateViaOllama(
       body: JSON.stringify({
         model: modelName,
         stream: false,
+        // FAST default: suppress hidden reasoning. THINK mode is the
+        // explicit LITT_OLLAMA_THINK opt-in, which omits the field and
+        // restores the daemon/model default.
+        ...(ollamaThinkAllowed() ? {} : { think: false }),
         // Keep the local model resident between chat turns — Ollama's
         // default ~5m unload forced a multi-GB reload on every step.
         keep_alive: ollamaKeepAliveSetting(),
@@ -1850,9 +1950,16 @@ async function streamViaOllama(
       { role: "user", content: p.prompt },
     ],
   };
-  // Small-context response budget — same policy as generateViaOllama.
-  const maxTokens = p.opts.maxTokens ?? ollamaOutputTokenBudget(modelName) ?? undefined;
-  if (maxTokens) body.max_tokens = maxTokens;
+  // Adaptive output budget — same policy as generateViaOllama.
+  const maxTokens = p.opts.maxTokens ?? ollamaOutputTokenBudget(modelName) ?? OLLAMA_DEFAULT_MAX_TOKENS;
+  body.max_tokens = maxTokens;
+  // FAST default on the OpenAI bridge: reasoning_effort "none" is the
+  // knob this endpoint understands (same as the CLI adapter); `think` is
+  // accepted and forwarded for daemons that honour the native field.
+  if (!ollamaThinkAllowed()) {
+    body.reasoning_effort = "none";
+    body.think = false;
+  }
   if (p.opts.temperature !== undefined) body.temperature = p.opts.temperature;
 
   const res = await fetchWithTimeout(

@@ -1727,6 +1727,25 @@ describe("callLLMWithTools — Ollama local route", () => {
     expect(lastBodyFor("11434/v1/chat/completions").think).toBeUndefined();
   });
 
+  it("omits think:false on reasoning builds when LITT_OLLAMA_THINK opts into THINK mode", async () => {
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    vi.stubEnv("LITT_OLLAMA_THINK", "1");
+    vi.stubEnv("OLLAMA_MODEL", "litt-hermes-fast:8k");
+    _setOllamaProbeForTests(async () => [
+      { name: "litt-hermes-fast:8k", sizeBytes: 1_300_000_000, families: ["qwen3"] },
+    ]);
+
+    mockFetch
+      .mockResolvedValueOnce(makeOllamaPsResponse(["litt-hermes-fast:8k"]))
+      .mockResolvedValueOnce(makeSuccessResponse("litt-hermes-fast:8k", "direct answer"));
+
+    const result = await callLLMWithTools("sys", [{ role: "user", content: "hi" }], [WRITE_TOOL]);
+    expect(result.provider).toBe("ollama");
+    // THINK opt-in: the think gate is lifted so the model may reason.
+    expect(lastBodyFor("11434/v1/chat/completions").think).toBeUndefined();
+  });
+
   it("prefers the smaller context tag between equal-rank candidates", async () => {
     vi.stubEnv("LITT_DISABLE_OLLAMA", "");
     vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");

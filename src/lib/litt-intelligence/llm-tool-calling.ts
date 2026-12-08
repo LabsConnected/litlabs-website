@@ -1761,6 +1761,14 @@ const OLLAMA_REASONING_FAMILY = /qwen3|deepseek-r1|deepseek-v3\.1|gpt-oss|magist
  *  nothing. */
 const OLLAMA_LITT_THINKING_BUILD = /^litt-hermes-fast/i;
 
+/** Extended reasoning is reserved for explicit THINK opt-in
+ *  (LITT_OLLAMA_THINK=1/true). FAST/default requests always send
+ *  think:false on reasoning-family builds; the opt-in omits the field
+ *  and restores the daemon/model default. */
+function ollamaThinkAllowed(): boolean {
+  return /^(1|true|yes|on)$/i.test(process.env.LITT_OLLAMA_THINK ?? "");
+}
+
 function isOllamaReasoningModel(m: OllamaModelInfo | undefined, name: string): boolean {
   if (OLLAMA_LITT_THINKING_BUILD.test(name)) return true;
   if (OLLAMA_REASONING_FAMILY.test(name)) return true;
@@ -2035,7 +2043,11 @@ async function attemptOllama(
     // unload timer on every Ollama version).
     extraBody: {
       keep_alive: OLLAMA_KEEP_ALIVE,
-      ...(isOllamaReasoningModel(modelInfo, model) ? { think: false } : {}),
+      ...(ollamaThinkAllowed()
+        ? {}
+        : isOllamaReasoningModel(modelInfo, model)
+          ? { think: false }
+          : {}),
     },
     dispatcher: ollamaDispatcher(),
   });

@@ -280,6 +280,25 @@ function resolveOllamaKeepAlive(): string | undefined {
   return v || undefined;
 }
 
+/**
+ * Adaptive output budget for local Ollama models. A ":Nk"/"-Nk" tag
+ * advertises the context window; on windows ≤8K the response is capped
+ * at a quarter of it (same policy as the Nexus
+ * ollamaOutputTokenBudget) so system prompt + tools + transcript +
+ * response share one window. The constructor's 1024-token ceiling
+ * already bounds larger windows; this tightens sub-4K windows further
+ * (e.g. litt-fast:2k → 512). Untagged models keep the resolved budget.
+ */
+function ollamaAdaptiveMaxTokens(model: string, resolved: number): number {
+  // Both tag conventions advertise the window: "litt-coder:8k" and
+  // "litt-oc-phone:1.7b-8k".
+  const m = /[:\-](\d+)k$/i.exec(model);
+  if (!m) return resolved;
+  const ctx = Number(m[1]) * 1024;
+  if (ctx > 8192) return resolved;
+  return Math.min(resolved, Math.max(Math.floor(ctx / 4), 256));
+}
+
 // ─── Max tokens policy ──────────────────────────────────────────────
 //
 // Configurable max response tokens. Previously hardcoded to 4096, which
@@ -1124,7 +1143,12 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
           // still use `max_tokens`. Send the right one per provider.
           ...(this.providerId === "openai"
             ? { max_completion_tokens: this._maxTokens }
-            : { max_tokens: this._maxTokens }),
+            : {
+                max_tokens:
+                  this.providerId === "ollama"
+                    ? ollamaAdaptiveMaxTokens(this._model, this._maxTokens)
+                    : this._maxTokens,
+              }),
           ...(this._tools ? { tools: this._tools, tool_choice: "auto" } : {}),
           // OpenAI reasoning models (gpt-5.x) default to a non-none
           // reasoning_effort that is incompatible with function tools on
@@ -1138,8 +1162,15 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
           // Ollama's OpenAI bridge also accepts reasoning_effort. Phone-sized
           // thinking models otherwise spend the whole output budget in hidden
           // reasoning and appear to stall (~120s observed on this device).
+          // FAST default additionally sends think:false — verified accepted
+          // on the /v1 bridge — whenever reasoning is fully suppressed;
+          // LITT_OLLAMA_REASONING_EFFORT=auto restores daemon defaults
+          // (THINK mode).
           ...(this.providerId === "ollama"
-            ? { reasoning_effort: resolveOllamaReasoningEffort() }
+            ? {
+                reasoning_effort: resolveOllamaReasoningEffort(),
+                ...(resolveOllamaReasoningEffort() === "none" ? { think: false } : {}),
+              }
             : {}),
           // keep_alive only when the operator configured one — unset means
           // the daemon's own default applies (preserves prior behavior).
