@@ -345,8 +345,17 @@ export interface OllamaModelInfo {
 const MODEL_INFO_CACHE_MS = 30_000;
 /** /api/show is cheap on a warm daemon; keep the per-model probe bounded. */
 const MODEL_INFO_TIMEOUT_MS = 5_000;
-/** Cap parallel /api/show calls — a daemon with dozens of models must not stampede it. */
-const MODEL_INFO_CONCURRENCY = 6;
+/**
+ * Cap parallel /api/show calls — a daemon with dozens of models must not
+ * stampede it. Raised from 6: a live `litt ask --json` latency bisection
+ * (LITT_PERF=1, 2026-12-08) measured a realistic 7-model install taking
+ * two sequential waves (6, then 1) at the old cap — pure added latency on
+ * the hot path for every local ask, for no protective benefit at that
+ * install size. 16 still caps a daemon with genuinely "dozens" of models
+ * (the original protective intent) while letting realistic installs
+ * finish in one wave.
+ */
+const MODEL_INFO_CONCURRENCY = 16;
 
 interface ModelInfoCacheEntry {
   at: number;

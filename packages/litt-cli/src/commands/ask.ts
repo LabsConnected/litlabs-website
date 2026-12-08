@@ -92,7 +92,7 @@ import {
 } from "../lib/model-default.js";
 import { getDefaultPrefsPath, loadModelPrefs } from "../lib/provider-registry.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
-import { ok, fail, warn, header, c, detectProject, resolveProjectCwd } from "../lib/utils.js";
+import { ok, fail, warn, info, header, c, detectProject, resolveProjectCwd } from "../lib/utils.js";
 import { resolveActiveProject } from "../lib/active-project.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
@@ -109,6 +109,8 @@ import { toolLabel } from "../lib/tool-labels.js";
 import * as readline from "node:readline/promises";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { performance } from "node:perf_hooks";
+import { perfMark } from "../lib/perf.js";
 import {
   createSession,
   listSessions,
@@ -118,6 +120,18 @@ import {
   sessionPriorMessages,
   type AskSession,
 } from "../lib/ask-session.js";
+
+/**
+ * Attaches wallClockMs (elapsed time since the actual Node process
+ * started, via performance.now()/performance.timeOrigin — no manual
+ * early-capture needed) to any agent-loop-shaped result, alongside the
+ * existing loop-internal durationMs. Diagnostic only: this makes the
+ * CLI-startup/project-detection/model-load time BEFORE the loop starts
+ * visible for the first time; it does not change behavior.
+ */
+export function withWallClock<T extends { durationMs: number }>(result: T): T & { wallClockMs: number } {
+  return { ...result, wallClockMs: Math.round(performance.now()) };
+}
 
 const EXACT_ANSWER_RE = /^\s*(?:reply|respond|answer|say)\s+(?:with\s+)?exactly(?:\s*:\s*|\s+)(.+?)\s*$/i;
 const PROJECT_EVIDENCE_RE = /\b(project|repo|repository|file|path|git|build|test|check|code|command|tool|read|write|edit|search|status|diff|log|package)\b/i;
@@ -368,6 +382,7 @@ If asked who you are, who made you, or what model/company serves this request, a
 const CODE_SYSTEM_PROMPT = buildCodeSystemPrompt;
 
 export async function askCommand(args: string[], session?: RuntimeSession): Promise<number> {
+  perfMark("ask:entry");
   const parsed = parseAskArgs(args);
   const { format, conflict } = parsed;
   const output = createAskOutput(format);
@@ -464,6 +479,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       );
     }
   }
+  perfMark("ask:after-project-detect");
 
   // A credential-less Ollama daemon is a real provider lane. Only drop to
   // heuristic analysis when neither hosted/BYOK credentials nor a proven
@@ -481,7 +497,9 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       ? planDirectOps(question)
       : null;
   const providerConfigured = !strictRouting && hasAnyProviderKey();
+  perfMark("ask:before-local-lane-probe");
   const localLane = localDirectOpsPlan || providerConfigured ? null : await probeLocalLane();
+  perfMark("ask:after-local-lane-probe");
   const resolvedDefault = resolveModelDefault();
   const persistedPrefs = loadModelPrefs(getDefaultPrefsPath());
   // Per-mode model pin: LITT_MODEL_CHAT / LITT_MODEL_CODE / LITT_MODEL_AGENT
@@ -629,7 +647,9 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // TTY-driven ApprovalBridge both need a gateway built for THIS call —
   // createGateway still shares the session's shell/executor/store rather
   // than forking a second host for them.
+  perfMark("ask:before-create-gateway");
   const gateway = sess.createGateway(tools, onApprovalRequired);
+  perfMark("ask:after-create-gateway");
 
   // ─── MCP tools ────────────────────────────────────────────────────
   // Configured MCP servers (see lib/mcp) register into THIS registry, so
@@ -637,7 +657,9 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // built-in tool. No config means one ENOENT read and no child processes.
   // A broken server is reported, never fatal; it simply contributes no
   // tools, and the run continues with real capabilities only.
+  perfMark("ask:before-mcp");
   const mcpReport = directAnswerOnly ? null : await registerMcpTools(tools);
+  perfMark("ask:after-mcp");
   if (mcpReport && mcpReport.degraded) {
     for (const server of mcpReport.servers.filter((s) => !s.connected)) {
       console.error(`${c.yellow}!${c.reset} MCP server ${server.name} unavailable: ${server.error ?? "unknown error"}`);
@@ -927,8 +949,10 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // and whether the REMOTE transport is available. Without this, the
     // agent cannot truthfully answer "am I authenticated?" or "is REMOTE
     // reachable?" — it would guess or say "unable to determine."
+    perfMark("ask:before-authstate");
     const authSession = getAuthSession();
     const authState = await authSession.getAuthState();
+    perfMark("ask:after-authstate");
     abort.signal.throwIfAborted();
     const remoteUrl = getTerminalUrl();
 
@@ -984,11 +1008,14 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     let contextReroute: string | null = null;
     if (modelRuntime && policy.kind === "local-required") {
       // LOCAL mode: route through the local daemon.
+      perfMark("ask:before-local-lane-2");
       const lane = await probeLocalLane();
+      perfMark("ask:after-local-lane-2");
       // Per-model /api/show facts (effective num_ctx + capabilities),
       // cached ~30s — one parallel batch, never throws, empty map when
       // the daemon cannot answer (unknown stays unknown, never guessed).
       const modelInfo = await probeLocalModelInfo(lane);
+      perfMark("ask:after-model-info");
       const neededTokens = estimateAskContextTokens({
         question,
         priorMessages: askSession ? sessionPriorMessages(askSession) : [],
@@ -1695,6 +1722,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       ? matchReadTools(question)
       : null;
     const deterministicRead = readMatch && !readMatch.needsSynthesis ? readMatch : null;
+    perfMark("ask:before-loop");
     const result: AgentLoopResult = identityOnly
       ? {
           content:
@@ -1714,6 +1742,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           : sequentialSteps
             ? await runSequentialSteps(sequentialSteps)
             : await runAgentLoop(question, loopOptions);
+    perfMark("ask:after-loop");
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
     // Identity answers never streamed model deltas — print the
@@ -1879,6 +1908,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         content: result.content,
         rounds: result.rounds,
         durationMs: result.durationMs,
+        wallClockMs: withWallClock(result).wallClockMs,
         // A provider that reports no counts yields 0 from the adapter —
         // say "unavailable" rather than presenting that as a real zero.
         usage: result.usage?.available === true || (result.usage?.total_tokens ?? 0) > 0
@@ -1911,6 +1941,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
               ? `${c.yellow}■${c.reset} Agent stopped (max rounds)`
               : `${c.red}■${c.reset} Agent stopped (error)`;
     console.log(`\n\n${completionLabel} (${result.rounds} rounds, ${result.toolCalls.length} tool calls, ${result.durationMs}ms)`);
+    info(`(${result.durationMs}ms agent execution, ${withWallClock(result).wallClockMs}ms total wall clock since process start)`);
     if (model?.activeModel) {
       console.log(`${c.dim}Served by: ${providerLabel(model.providerId)} | Model: ${model.activeModel}${c.reset}`);
     }
