@@ -25,14 +25,16 @@ import { createRuntimeSession, type RuntimeSession } from "../lib/runtime-sessio
 import { RuntimeClient } from "../lib/runtime-client.js";
 import { ensureConfig } from "../lib/config.js";
 import { detectProject, fail, header, c, resolveProjectCwd } from "../lib/utils.js";
+import { registerMcpTools } from "../lib/mcp/register.js";
 import { resolveActiveProject, activeProjectDisplay } from "../lib/active-project.js";
 import { buildModelState, modelDisplayLabel } from "../lib/model-provider.js";
 import { getGitState } from "../lib/git-state.js";
 import { launchShellWindow, currentCliCommand } from "../lib/window-launcher.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
-import { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered } from "../lib/terminal-teardown.js";
-import { BRACKETED_PASTE_ENABLE, createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES, onPasteRequest } from "../lib/mouse-input.js";
+import { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered, MOUSE_DISABLE_SEQUENCES } from "../lib/terminal-teardown.js";
+import { BRACKETED_PASTE_ENABLE, createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES, onPasteRequest, shouldEnableMouseTracking } from "../lib/mouse-input.js";
 import { readClipboard } from "../lib/clipboard.js";
+import { cockpitRenderOptions } from "../ink/render-options.js";
 import { perfMark } from "../lib/perf.js";
 
 import type { RuntimeSessionOptions } from "../lib/runtime-session.js";
@@ -182,6 +184,24 @@ export async function cockpitCommand(
     }),
   );
   session.installSigintHandler();
+  // MCP tools (if any are configured) join THIS session's canonical
+  // registry, so cockpit runs and `litt ask` share one tool surface and one
+  // approval/evidence path. No config means one ENOENT read and no child
+  // processes; a broken server is reported and contributes nothing.
+  {
+    const mcpReport = await registerMcpTools(session.getDefaultTools());
+    if (mcpReport.degraded) {
+      for (const server of mcpReport.servers.filter((s) => !s.connected)) {
+        console.error(`${c.yellow}!${c.reset} MCP server ${server.name} unavailable: ${server.error ?? "unknown error"}`);
+      }
+      for (const error of mcpReport.configErrors) {
+        console.error(`${c.yellow}!${c.reset} MCP config: ${error}`);
+      }
+    }
+    process.once("exit", () => {
+      void mcpReport.dispose();
+    });
+  }
   perfMark("cockpit:session-created");
 
   // ─── Startup recovery ───
@@ -304,24 +324,39 @@ export async function cockpitCommand(
   // the background (above) and useEventBridge handles the "connecting"
   // and "offline" states.
   perfMark("cockpit:pre-render");
-  // Full-screen terminal ownership: the cockpit renders in the terminal's
-  // alternate screen buffer, so Ink's fixed-height layout (header +
-  // scrollable transcript + bottom composer) never collides with shell
-  // scrollback and the user's prior terminal content is restored on exit.
-  // markAlternateScreenEntered() lets the teardown path emit ?1049l on
-  // abnormal exits (signals, crashes) where Ink's own unmount never runs.
-  if (process.stdout.isTTY) markAlternateScreenEntered();
-  // Mouse wheel → internal transcript scroll. The filtered stdin strips
-  // every mouse-reporting sequence before Ink sees it (a wheel tick can
-  // never type "<64;10;5M" into the composer) and re-emits notches as
-  // scroll events. Ink is handed the PassThrough, so this wrapper owns
-  // process.stdin's raw mode; terminal-teardown restores it on exit and
-  // disables every mouse mode the terminal may have enabled.
+  // NATIVE TERMINAL OWNERSHIP (default). Do not enter the alternate screen
+  // and do not enable mouse reporting: both of those take scrollback, wheel
+  // scrolling, click-drag selection and the terminal's own copy/paste away
+  // from the user. The cockpit still owns raw mode for keys, and bracketed
+  // paste stays enabled so a multi-line paste fills the draft.
+  //
+  // `LITT_ALT_SCREEN=1` restores the previous full-screen, mouse-captured
+  // behavior for anyone who prefers the internal viewport (or needs to
+  // reproduce an older recording). markAlternateScreenEntered() lets the
+  // teardown path emit ?1049l only when LiTT actually entered that buffer.
+  const useAlternateScreen = process.env.LITT_ALT_SCREEN === "1";
+  if (useAlternateScreen && process.stdout.isTTY) markAlternateScreenEntered();
+  // The filtered stdin still strips any mouse sequences (a terminal that
+  // already had reporting enabled cannot leak "<64;10;5M" into the
+  // composer) and still translates bracketed paste. It owns process.stdin's
+  // raw mode; terminal-teardown restores it on exit.
+  //
+  // MOBILE: mouse reporting stays OFF (shouldEnableMouseTracking) even when
+  // the alternate screen is on. While it is on, Termux delivers a tap as a
+  // mouse report instead of focusing the terminal view — so the dismissed
+  // soft keyboard never reopened and long-press selection was eaten. The
+  // wrapper is still installed (paste injection + sequence filtering); only
+  // the enable write is skipped, and any modes leaked by an earlier crashed
+  // run are explicitly turned off.
+  const mouseTracking = useAlternateScreen && shouldEnableMouseTracking();
   const mouseStdin = process.stdin.isTTY
     ? createMouseFilteredStdin({})
     : null;
   if (mouseStdin && process.stdout.isTTY) {
-    process.stdout.write(MOUSE_ENABLE_SEQUENCES + BRACKETED_PASTE_ENABLE);
+    const mouseModes = mouseTracking
+      ? MOUSE_ENABLE_SEQUENCES
+      : MOUSE_DISABLE_SEQUENCES.join("");
+    process.stdout.write(mouseModes + BRACKETED_PASTE_ENABLE);
   }
   // Clipboard paste, driven from the app: a right/middle click while mouse
   // reporting is on, or Ctrl+Shift+V. The clipboard read is bounded and
@@ -353,7 +388,10 @@ export async function cockpitCommand(
       }),
     ),
     {
-      alternateScreen: true,
+      // Native scrollback by default; opt in to the old buffer explicitly.
+      alternateScreen: useAlternateScreen,
+      // Phones repaint slower; 30 fps of full-frame erase+redraw is flicker.
+      ...cockpitRenderOptions(),
       // Ink types stdin as a TTY ReadStream, but it only needs a
       // readable 'data' source — the PassThrough is exactly that.
       // (Raw mode stays owned by createMouseFilteredStdin above.)

@@ -171,14 +171,22 @@ describe("estimateActivityFeedHeight", () => {
     expect(estimateActivityFeedHeight([])).toBe(0);
   });
 
-  it("returns 1 line per visible event (no border, no header)", () => {
+  it("collapses to a single summary row by default (details=false)", () => {
     const events = activityEntries(3);
-    expect(estimateActivityFeedHeight(events)).toBe(3);
+    expect(estimateActivityFeedHeight(events)).toBe(1);
+    // Collapsed height is constant regardless of event count — the
+    // conversation stays the hero; the raw feed is opt-in (Ctrl+O).
+    expect(estimateActivityFeedHeight(activityEntries(10))).toBe(1);
   });
 
-  it("caps at 4 visible events", () => {
+  it("with details=true, returns 1 line per visible event (no border, no header)", () => {
+    const events = activityEntries(3);
+    expect(estimateActivityFeedHeight(events, 4, true)).toBe(3);
+  });
+
+  it("with details=true, caps at 4 visible events", () => {
     const events = activityEntries(10);
-    expect(estimateActivityFeedHeight(events)).toBe(4);
+    expect(estimateActivityFeedHeight(events, 4, true)).toBe(4);
   });
 });
 
@@ -212,8 +220,8 @@ describe("estimateExtraContentHeight", () => {
     const events = activityEntries(3);
     const h = estimateExtraContentHeight(null, null, events, false, "IDLE", false, null, "local", COLS);
     expect(h).toBe(estimateActivityFeedHeight(events, 4, false, COLS) + 1);
-    // The helper itself still works for /activity consumers — bare rows.
-    expect(estimateActivityFeedHeight(events)).toBe(3);
+    // Collapsed by default — a single summary row, not one per event.
+    expect(estimateActivityFeedHeight(events)).toBe(1);
   });
 
   it("sums activity feed + result block + summary when all present", () => {
@@ -262,12 +270,12 @@ describe("100×30 collision regression", () => {
     const mission = failedReadOnlyMission();
     const events = activityEntries(4);
     const extraHeight = estimateExtraContentHeight(null, mission, events, false, "IDLE", false, null, "local", WIDTH);
-    // extraHeight = feed(4 rows) + 1 marginTop + resultBlock(6) + 1 + summary(2) + 1 = 15
-    expect(extraHeight).toBe(15);
+    // extraHeight = feed(1 collapsed row) + 1 marginTop + resultBlock(6) + 1 + summary(2) + 1 = 12
+    expect(extraHeight).toBe(12);
     // Reserve must be subtracted from the budget
     const reserve = extraHeight;
-    const budget = CONTENT_ROWS - reserve; // 22 - 15 = 7
-    expect(budget).toBe(7);
+    const budget = CONTENT_ROWS - reserve; // 22 - 12 = 10
+    expect(budget).toBe(10);
     const vp = computeViewport(messages, layout, budget, null, 0);
     // Messages must fit in the reduced budget
     const messageRows = layout.prefix[vp.end] - layout.prefix[vp.start];

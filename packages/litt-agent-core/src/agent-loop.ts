@@ -55,6 +55,12 @@ import type { VerificationResult } from "./verification-gate.js";
 import type { EvidenceType } from "./missions/mission-types.js";
 import { EVIDENCE_PRODUCER_TOOLS } from "./mission-planner.js";
 import { buildDateContext } from "./date-context.js";
+import { LITT_IDENTITY, LITT_COMPACT_IDENTITY, LITT_HONESTY_RULES } from "./litt-identity.js";
+import {
+  loadProjectMemory,
+  formatProjectMemory,
+  type ProjectMemory,
+} from "./project-memory.js";
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -112,6 +118,11 @@ export interface AgentLoopOptions {
   priorMessages?: ChatMessage[];
   /** System prompt (prepended to the conversation) */
   systemPrompt?: string;
+  /**
+   * Project memory (AGENTS.md / LITT.md) to append to the system prompt.
+   * Omit to load it from `cwd`; pass null to disable it for this run.
+   */
+  projectMemory?: ProjectMemory | null;
   /** Project context to embed in the default system prompt (prevents model hallucination) */
   projectContext?: ProjectContext | null;
   /** Working directory for tool execution */
@@ -430,7 +441,13 @@ function parseToolJson(raw: string): ParsedToolCall | null {
           toolId: tool,
           inputs: typeof inputs === "object" && inputs !== null
             ? inputs as Record<string, unknown>
-            : {},
+            // A model can serialize its arguments as a JSON STRING. Keep the
+            // string here so the pre-dispatch normalizer can parse it; the
+            // old code dropped every argument and the call failed validation
+            // for no recoverable reason (measured 2026-12-08).
+            : typeof inputs === "string" && inputs.trim() !== ""
+              ? (inputs as unknown as Record<string, unknown>)
+              : {},
         };
       }
       // OpenAI/Anthropic native format emitted as text:
@@ -444,7 +461,9 @@ function parseToolJson(raw: string): ParsedToolCall | null {
           toolId: name,
           inputs: typeof args === "object" && args !== null
             ? args as Record<string, unknown>
-            : {},
+            : typeof args === "string" && args.trim() !== ""
+              ? (args as unknown as Record<string, unknown>)
+              : {},
         };
       }
     }
@@ -919,6 +938,22 @@ function canonicalizeToolId(toolId: string, toolDefs: ToolDefinition[]): string 
  * This is a PRE-DISPATCH gate: invalid arguments are rejected BEFORE the
  * tool runs, so no placeholder invocation ever executes.
  */
+/** JSON-schema type predicates used for the pre-dispatch shape check. */
+const ARG_TYPE_CHECKS: Record<string, (v: unknown) => boolean> = {
+  string: (v) => typeof v === "string",
+  number: (v) => typeof v === "number" && Number.isFinite(v),
+  integer: (v) => typeof v === "number" && Number.isInteger(v),
+  boolean: (v) => typeof v === "boolean",
+  array: (v) => Array.isArray(v),
+  object: (v) => typeof v === "object" && v !== null && !Array.isArray(v),
+};
+
+function describeValueType(v: unknown): string {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "array";
+  return typeof v;
+}
+
 export function validateToolCallArgs(
   toolId: string,
   inputs: Record<string, unknown>,
@@ -926,9 +961,22 @@ export function validateToolCallArgs(
 ): string | null {
   // A provider that could not parse the tool-call JSON marks the call
   // with this key — the raw text is never executed, only reported back.
-  const malformed = inputs.__litt_invalid_arguments__;
+  const malformed = (inputs as Record<string, unknown> | null | undefined)
+    ?.__litt_invalid_arguments__;
   if (typeof malformed === "string") {
     return `Malformed tool arguments (invalid JSON): ${malformed}`;
+  }
+
+  // A call whose arguments are not a JSON object cannot be dispatched by
+  // name. This is reachable when a provider hands back a bare array or
+  // scalar (positional recovery lives in normalizeToolCallArgs, but a
+  // scalar has no mapping). Fail with a shape error instead of leaking
+  // `Object.entries("abc")` character keys or a TypeError into dispatch.
+  if (inputs === null || typeof inputs !== "object") {
+    return `Malformed tool arguments: expected a JSON object of named arguments, received ${describeValueType(inputs)}`;
+  }
+  if (Array.isArray(inputs)) {
+    return "Malformed tool arguments: expected a JSON object of named arguments, received an array";
   }
 
   const def = toolDefs.find((t) => t.id === toolId);
@@ -936,6 +984,32 @@ export function validateToolCallArgs(
 
   const props = (def.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
   const required = (def.inputSchema?.required ?? []) as string[];
+
+  // Shape check — a declared property carrying the wrong JSON type is
+  // malformed even when present and non-empty. Without this the tool
+  // fails deep inside execution with a confusing error (or worse,
+  // coerces "30" into a timeout or a string into an argv array).
+  for (const [key, spec] of Object.entries(props)) {
+    const val = inputs[key];
+    if (val === undefined || val === null) continue;
+    const expected = spec?.type;
+    if (!expected) continue;
+    const predicate = ARG_TYPE_CHECKS[expected];
+    if (predicate && !predicate(val)) {
+      return `Argument "${key}" must be ${expected} (received ${describeValueType(val)})`;
+    }
+  }
+
+  // project.run has no shell: every argv element must be a string. A
+  // mixed array (numbers/objects from a weak model) would be silently
+  // filtered at execution time, running a DIFFERENT command than the
+  // model asked for — reject it instead.
+  if (toolId === "project.run" && Array.isArray(inputs.args)) {
+    const badIndex = (inputs.args as unknown[]).findIndex((a) => typeof a !== "string");
+    if (badIndex >= 0) {
+      return `Argument "args" must be an array of strings (element ${badIndex} is ${describeValueType((inputs.args as unknown[])[badIndex])})`;
+    }
+  }
 
   // Check required fields are present and non-empty.
   for (const field of required) {
@@ -946,6 +1020,18 @@ export function validateToolCallArgs(
     if (typeof val === "string" && val.trim() === "") {
       return `Required argument "${field}" is empty`;
     }
+  }
+
+  // ─── An executable name is never a flag ──────────────────────────
+  // A provider that returns a bare positional array (["--version"])
+  // has its first element promoted onto `command` by positional
+  // recovery. Dispatching that runs "--version" as a PROGRAM NAME —
+  // an unintended executable derived from a malformed argument. A
+  // leading dash can only ever be a flag, so reject it as malformed
+  // instead of handing it to the shell.
+  const commandArg = inputs.command;
+  if (typeof commandArg === "string" && commandArg.trim().startsWith("-")) {
+    return `Argument "command" must be an executable name, not a flag ("${commandArg.trim()}")`;
   }
 
   // Check string arguments are not placeholders. Search-pattern args are
@@ -1108,23 +1194,67 @@ function normalizeToolPathArg(
  * the schema arity. Anything else passes through untouched and fails
  * validation exactly as before — nothing is invented.
  */
+interface PositionalProp {
+  name: string;
+  type?: string;
+}
+
 function coercePositionalArgs(
   inputs: Record<string, unknown>,
-  orderedProps: string[],
+  orderedProps: PositionalProp[],
 ): { inputs: Record<string, unknown>; positional: boolean } {
-  if (!Array.isArray(inputs) || inputs.length === 0) {
+  // `inputs: [{...}]` — one already-named argument object wrapped in an
+  // array — is the other shape local models emit. It carries the named
+  // args intact, so unwrap rather than reject.
+  if (
+    Array.isArray(inputs) &&
+    inputs.length === 1 &&
+    typeof inputs[0] === "object" &&
+    inputs[0] !== null &&
+    !Array.isArray(inputs[0])
+  ) {
+    return { inputs: inputs[0] as Record<string, unknown>, positional: true };
+  }
+
+  // `inputs: []` is how several local models spell "this tool takes no
+  // arguments". Left alone it fails validation as "received an array" and
+  // the model retries the identical call until the stagnation guard stops
+  // the run — observed live on project.status during a plain repo
+  // inspection. An empty array carries no positional information, so it
+  // maps to the empty object the schema actually expects.
+  if (Array.isArray(inputs) && inputs.length === 0) {
+    return { inputs: {}, positional: true };
+  }
+  if (!Array.isArray(inputs)) {
     return { inputs, positional: false };
   }
-  if (orderedProps.length === 0 || inputs.length > orderedProps.length) {
+  // A tool that declares NO arguments takes none, whatever array the
+  // model wrapped them in. Left unmapped, `["x"]` reached validation as
+  // "expected a JSON object … received an array" and the model retried
+  // the identical call until the round budget ran out (observed live:
+  // litt-coder:16k emitting `project.build` with a positional array).
+  if (orderedProps.length === 0) {
+    return { inputs: {}, positional: true };
+  }
+  if (inputs.length > orderedProps.length) {
     return { inputs, positional: false };
   }
-  const allScalar = inputs.every(
-    (v) => v === null || ["string", "number", "boolean"].includes(typeof v),
-  );
-  if (!allScalar) return { inputs, positional: false };
+  // Scalar elements map by position. A composite element is accepted
+  // only where the schema itself declares that composite type — the
+  // natural argv shape `["node", ["script.js"]]` is a nested array in
+  // the `args` slot, not a malformed call. Anything else passes through
+  // and fails validation exactly as before.
+  const fitsSchema = inputs.every((v, i) => {
+    if (v === null || ["string", "number", "boolean"].includes(typeof v)) return true;
+    const declared = orderedProps[i]?.type;
+    if (Array.isArray(v)) return declared === "array";
+    if (typeof v === "object") return declared === "object";
+    return false;
+  });
+  if (!fitsSchema) return { inputs, positional: false };
   const mapped: Record<string, unknown> = {};
   inputs.forEach((v, i) => {
-    mapped[orderedProps[i]] = v;
+    mapped[orderedProps[i].name] = v;
   });
   return { inputs: mapped, positional: true };
 }
@@ -1136,18 +1266,31 @@ export function normalizeToolCallArgs(
   cwd?: string,
 ): { inputs: Record<string, unknown>; renames: Array<[string, string]>; changed: boolean } {
   const def = toolDefs.find((t) => t.id === toolId);
-  const unwrapped = unwrapNestedInputs(inputs);
+  // A model that serializes its arguments as a JSON STRING is recoverable:
+  // parse it instead of treating the whole blob as one unknown argument and
+  // failing pre-dispatch validation (measured 2026-12-08, litt-coder:16k).
+  let recovered: unknown = inputs;
+  if (typeof recovered === "string") {
+    try {
+      const parsed = JSON.parse(recovered);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) recovered = parsed;
+    } catch { /* not JSON — leave the original input for validation to reject */ }
+  }
+  const unwrapped = unwrapNestedInputs(recovered as Record<string, unknown>);
   if (!def) return { inputs: unwrapped, renames: [], changed: unwrapped !== inputs };
-  const props = (def.inputSchema?.properties ?? {}) as Record<string, unknown>;
+    const props = (def.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
   const required = (def.inputSchema?.required ?? []) as string[];
   // Positional array → named args, in schema declaration order.
-  const coerced = coercePositionalArgs(unwrapped, Object.keys(props));
+  const positionalProps: PositionalProp[] = Object.entries(props).map(
+    ([name, spec]) => ({ name, type: spec?.type }),
+  );
+  const coerced = coercePositionalArgs(unwrapped, positionalProps);
   const base = coerced.positional ? coerced.inputs : unwrapped;
   const changed = base !== inputs || coerced.positional;
   const out: Record<string, unknown> = { ...base };
   const renames: Array<[string, string]> = [];
-  if (coerced.positional) {
-    renames.push(["<positional-array>", Object.keys(props).slice(0, (unwrapped as unknown as unknown[]).length).join(",")]);
+  if (coerced.positional && (unwrapped as unknown as unknown[]).length > 0) {
+    renames.push(["<positional-array>", positionalProps.slice(0, (unwrapped as unknown as unknown[]).length).map((p) => p.name).join(", ")]);
   }
   for (const field of required) {
     const cur = out[field];
@@ -1283,14 +1426,55 @@ export function filterRedundantToolCalls(
       .filter((tc) => tc.result.success)
       .map((tc) => keyOf(tc.toolId, tc.inputs)),
   );
-  return calls.filter(
-    (c) => !succeededKeys.has(keyOf(c.toolId, c.inputs)),
-  );
+  // Within-batch dedup: a single model turn can emit the SAME tool call
+  // more than once (observed live: a weak local model repeating an
+  // identical project.write_file proposal in one response). Each one
+  // would otherwise reach the gateway/approval flow separately — for a
+  // mutating call that means redundant approval prompts (or, if all
+  // approved, redundant writes/executions) for a call that carries no
+  // new evidence over its own earlier occurrence IN THIS SAME BATCH.
+  // Unconditional on success/failure (unlike the cross-round filter
+  // above): there is no legitimate reason for one turn to contain two
+  // byte-identical calls, so only the first occurrence survives; later
+  // ones are dropped regardless of whether the first has run yet.
+  const seenInBatch = new Set<string>();
+  return calls.filter((c) => {
+    if (succeededKeys.has(keyOf(c.toolId, c.inputs))) return false;
+    const batchKey = keyOf(c.toolId, c.inputs);
+    if (seenInBatch.has(batchKey)) return false;
+    seenInBatch.add(batchKey);
+    return true;
+  });
 }
 
 // ─── Mutation-intent detection ─────────────────────────────────────
 
-const ARTIFACT_FILENAME_RE = /\b[\w.-]+\.(?:ts|tsx|js|jsx|json|md|css|html?|py|rs|go|java|rb|php|sh|yaml|yml|toml)\b/gi;
+/**
+ * Source/config extensions treated as artifact targets by every completion
+ * gate. Kept in ONE place: the lists had drifted, and `.mjs`/`.cjs`/`.mts`/
+ * `.cts` were in none of them — so "create a Node script named x.mjs"
+ * matched no creation AND no mutation gate. Four of ten live repetitions
+ * then reported COMPLETE/exit 0 having created nothing (measured
+ * 2026-12-08, litt-coder:16k). ESM is the default Node format; it must be
+ * in this list.
+ */
+const ARTIFACT_EXT = "ts|tsx|mts|cts|js|jsx|mjs|cjs|json|md|css|html?|py|rs|go|java|rb|php|sh|yaml|yml|toml";
+const ARTIFACT_FILENAME_RE = new RegExp(`\\b[\\w.-]+\\.(?:${ARTIFACT_EXT})\\b`, "gi");
+/**
+ * Path-aware variant for artifact existence checks: captures the FULL
+ * relative path the user named (`.litt/scratch/x.js`, `src/foo.ts`),
+ * not just the basename. Checking only the basename resolved every
+ * artifact at the project root — a correctly-written
+ * `.litt/scratch/litt-test.js` was reported "still does not exist" and
+ * the repair nudge demanded the file at the WRONG path (observed live
+ * on real Ollama, 2026-12-06).
+ */
+const ARTIFACT_PATH_TOKEN_RE =
+  new RegExp(
+    String.raw`(?:[\w.@-]+[\/\\])+[\w.@-]+\.(?:` + ARTIFACT_EXT + String.raw`)\b|[\w.-]+\.(?:` + ARTIFACT_EXT + String.raw`)\b`,
+    "g",
+  );
+const ARTIFACT_DELETE_RE = /\b(?:delete|remove|erase|unlink|discard|clean\s?up)\b/i;
 const CREATION_VERB_RE = /\b(?:create|write|build|scaffold|generate|construct|set\s*up|make)\b/i;
 const CREATION_TARGET_RE = /\b(?:build|scaffold|generate|set\s*up|create|make)\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|this\s+|an\s+)?(?:\w+\s+){0,3}(?:website|web\s*site|web\s*app|webpage|web\s*page|homepage|home\s*page|landing\s*page|app|application|project|server|api)\b/i;
 const MUTATION_REQUEST_RES: readonly RegExp[] = [
@@ -1299,7 +1483,10 @@ const MUTATION_REQUEST_RES: readonly RegExp[] = [
   // "make/apply/perform a tiny/small/safe/visible edit/change"
   /\b(?:make|apply|perform)\s+(?:a\s+|one\s+|the\s+)?(?:tiny\s+|small\s+|safe\s+|visible\s+)?(?:edit|change|modification|update|mutation)\b/i,
   // "edit/change/modify <filename>" — verb followed by a file path
-  /\b(?:edit|change|modify|update|create|write|patch|refactor)\s+\S+\.(?:ts|tsx|js|jsx|json|md|css|html|py|rs|go|java|rb|php|sh|yaml|yml|toml)\b/i,
+  new RegExp(
+    String.raw`\b(?:edit|change|modify|update|create|write|patch|refactor)\s+\S+\.(?:` + ARTIFACT_EXT + String.raw`)\b`,
+    "i",
+  ),
   // "make a tiny safe visible UI change" — the acceptance test phrasing
   /\bmake\s+one\s+tiny\s+safe\s+visible\s+UI\s+change\b/i,
 ];
@@ -1357,6 +1544,106 @@ export function detectCreationRequest(prompt: string): boolean {
 }
 
 /**
+ * Authorized file targets — the boundary that keeps a model's wrong path
+ * from destroying data the request never mentioned.
+ *
+ * Measured live (Windows, 2026-12-06): asked to edit a scratch file, the
+ * model emitted write_file {path: "package.json", content: "beta"} and
+ * replaced a real 6 KB manifest. The truncation guard stopped that exact
+ * shape, but a full-length overwrite of an unrelated file was still
+ * possible. A model confusing the target is a model error; losing a file
+ * the user never named is ours.
+ *
+ * Contract — a project.write_file call is authorized when ANY hold:
+ *   1. the target does not exist yet (creation cannot destroy data);
+ *   2. the target is inside .litt/scratch/ (LiTT's own gitignored box);
+ *   3. the request text names the target (full path or basename);
+ *   4. this run already READ that exact file successfully — the model
+ *      has its real content, so an edit is informed rather than blind;
+ *   5. this run already WROTE that exact file — it is the run's own
+ *      artifact (the per-target write budget bounds the repetition).
+ *
+ * Everything else is refused BEFORE dispatch with an actionable message,
+ * never silently dropped: the model can read the file and re-issue the
+ * edit in one more round. Absolute/traversing paths are left to
+ * resolveSandboxedPath, which already blocks them.
+ */
+export function checkFileTargetAuthorization(
+  toolId: string,
+  inputs: Record<string, unknown>,
+  prompt: string,
+  priorCalls: AgentToolCallRecord[],
+  cwd: string,
+): string | null {
+  if (toolId !== "project.write_file") return null;
+  const rawPath = inputs.path;
+  if (typeof rawPath !== "string" || rawPath.trim() === "") return null;
+  const target = rawPath.trim().split("\\").join("/").replace(/^\.\//, "");
+  // Absolute or escaping paths are the sandbox's job — do not duplicate
+  // (or pre-empt) its refusal here.
+  if (path.isAbsolute(rawPath) || target.split("/").includes("..")) return null;
+  const lower = target.toLowerCase();
+
+  let exists = false;
+  try {
+    exists = fs.statSync(path.resolve(cwd, target)).isFile();
+  } catch {
+    exists = false;
+  }
+
+  const base = target.split("/").pop()!.toLowerCase();
+  // Files the REQUEST names, captured from the same prompt text the
+  // completion gates use. A request that names explicit targets has exactly
+  // those targets: writing a differently-named or differently-located file
+  // is a model error, not a creation (measured 2026-12-08: asked for
+  // rep3.mjs the model wrote .litt/rep3.mjs; asked for rep5.mjs it wrote
+  // dist.js — both reported success).
+  const namedTargets = Array.from(prompt.matchAll(ARTIFACT_PATH_TOKEN_RE))
+    .map((m) => m[0].split("\\").join("/").replace(/^\.\//, "").toLowerCase())
+    .filter((t) => t.length > 0);
+
+  if (!exists) {
+    if (namedTargets.length === 0) {
+      if (lower === ".litt" || lower.startsWith(".litt/scratch/")) return null;
+      return null;
+    }
+    const requestWantsScratch = namedTargets.some((n) => n.startsWith(".litt/"));
+    if ((lower === ".litt" || lower.startsWith(".litt/")) && !requestWantsScratch) {
+      return `Refused: "${target}" is inside .litt/ (LiTT's scratch area), but this request names ` +
+        `${namedTargets.join(", ")}. Write the deliverable to the named path instead.`;
+    }
+    const matchesNamed = namedTargets.some((n) => n === lower || n.split("/").pop() === base);
+    if (!matchesNamed) {
+      return `Refused: this request names ${namedTargets.join(", ")}, but the write targets ` +
+        `"${target}". Write exactly the file the request named — do not invent a differently ` +
+        `named or differently located file.`;
+    }
+    return null;
+  }
+
+  if (lower === ".litt" || lower.startsWith(".litt/scratch/")) return null;
+  const promptText = prompt.toLowerCase().split("\\").join("/");
+  if (promptText.includes(lower) || promptText.includes(base)) return null;
+
+  const samePath = (p: unknown): boolean =>
+    typeof p === "string"
+    && p.trim().split("\\").join("/").replace(/^\.\//, "").toLowerCase() === lower;
+  const alreadySeen = priorCalls.some(
+    (tc) => tc.result.success
+      && (tc.toolId === "project.read_file" || tc.toolId === "project.write_file")
+      && samePath((tc.inputs as { path?: unknown }).path),
+  );
+  if (alreadySeen) return null;
+
+  return (
+    `Write refused: ${target} already exists and this request never mentioned it, ` +
+    `and it has not been read in this run. Nothing was written. ` +
+    `Read it first (project.read_file) if changing it is really intended, ` +
+    `or write the file the user actually named.`
+  );
+}
+
+/**
  * Did the prompt ask for a mutation (edit/create/delete/write)?
  * Negated requests ("do not modify the file", "read-only — don't
  * create a file") return false; only unnegated mutation verbs count.
@@ -1402,10 +1689,22 @@ const EXEC_PROGRAM_RE =
 const EXEC_DIRECT_RE =
   /\b(?:run|execute|exec)\s+(?:the\s+)?(?:`([^`]+)`|"([^"]+)"|'([^']+)'|([\w.@/-]+))/gi;
 
+/**
+ * "then run it", "run that", "execute it" — a pronoun run clause refers
+ * to the artifact the same request just asked for. Without this, "create
+ * x.js, then run it" classified as mutation-only, so a run that wrote
+ * the file and never executed it could stop with COMPLETE after a
+ * refusal loop (measured live: 3 writes, 3 refusals, zero executions,
+ * reported as a completed change).
+ */
+const EXEC_PRONOUN_RE =
+  /\b(?:run|execute|exec)\s+(?:it|that|this|the file|the program)\b/i;
+
 /** Did the prompt ask for a command/test/build to actually execute? */
 export function detectExecRequest(prompt: string): boolean {
   if (EXEC_ADVISORY_RES.some((re) => re.test(prompt))) return false;
   if (hasUnnegatedMatch(prompt, EXEC_REQUEST_RE)) return true;
+  if (hasUnnegatedMatch(prompt, EXEC_PRONOUN_RE)) return true;
   for (const m of prompt.matchAll(EXEC_DIRECT_RE)) {
     const idx = m.index ?? 0;
     // Same clause-scoped negation rule as hasUnnegatedMatch.
@@ -1456,8 +1755,42 @@ const EXEC_CLAIM_RES: readonly RegExp[] = [
 ];
 
 /** Does the final answer claim an execution result it must have observed? */
+
+/**
+ * Epistemic scope guard. Result vocabulary inside a sentence whose prefix
+ * establishes capability, permission, or future/conditional action
+ * ("I can …", "help you with …", "such as …", "how to …", "would …")
+ * describes what LiTT CAN do — it does not assert an observed result.
+ * Without this, a plain "what can you do?" answer listing capabilities
+ * ("… type checking, running tests, building …") trips this gate and a
+ * conversational turn fails (live P0, owner cockpit 2026-12-06).
+ */
+const NON_ASSERTIVE_PREFIX_RE =
+  /\b(?:can|could|may|might|shall|should|will|would|unable to|not able to|helps?|helping|assist(?:s|ing)?|capabilit(?:y|ies)|such as|e\.g\b|for example|how to)\b/i;
+
+function sentenceStartBefore(text: string, index: number): number {
+  for (let i = index - 1; i >= 0; i--) {
+    const ch = text[i];
+    if (ch === "." || ch === "!" || ch === "?" || ch === "\n") return i + 1;
+  }
+  return 0;
+}
+
+const EXEC_CLAIM_RES_GLOBAL = EXEC_CLAIM_RES.map(
+  (re) => new RegExp(re.source, `${re.flags}g`),
+);
+
 export function claimsExecutionResult(content: string): boolean {
-  return EXEC_CLAIM_RES.some((re) => re.test(content));
+  for (const re of EXEC_CLAIM_RES_GLOBAL) {
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(content)) !== null) {
+      const prefix = content.slice(sentenceStartBefore(content, m.index), m.index);
+      if (!NON_ASSERTIVE_PREFIX_RE.test(prefix)) return true;
+      if (m[0].length === 0) re.lastIndex++;
+    }
+  }
+  return false;
 }
 
 // ─── Sequential request decomposition ──────────────────────────────
@@ -1475,7 +1808,7 @@ export function claimsExecutionResult(content: string): boolean {
 // an action verb; 2–4 clauses max. Anything else returns null and the
 // caller uses the normal single-loop path.
 const STEP_ACTION_RE =
-  /\b(?:create|write|run|execute|exec|edit|modify|change|update|delete|remove|read|list|show|search|find|check|test|build|fix|add|move|rename|copy|print|display|tell|report|summari[sz]e|analy[sz]e|inspect|explain|answer|open|fetch|get|make|generate|set\s+up|verify|review|compare|describe|identify|recommend|count|measure|calculate|compute|save|commit|push|pull|install|uninstall|start|stop|restart|launch|kill|clean|format|lint|deploy|publish|replace|substitute|swap)\b/i;
+  /\b(?:create|write|run|execute|exec|edit|modify|change|update|delete|remove|read|list|show|search|find|check|test|build|fix|add|move|rename|copy|print|display|tell|report|summari[sz]e|analy[sz]e|inspect|explain|answer|open|fetch|get|make|generate|set\s+up|verify|review|compare|describe|identify|recommend|count|measure|calculate|compute|save|commit|push|pull|install|uninstall|start|stop|restart|launch|kill|clean|format|lint|deploy|publish|replace|substitute|swap|append|prepend|insert)\b/i;
 
 /**
  * Split a compound sequential request into ordered step prompts.
@@ -1570,7 +1903,7 @@ const FILE_EVIDENCE_TOOL_IDS = new Set([
 const FILE_MENTION_RE = /\b[\w.@-]+(?:\/[\w.@-]+)*\.[A-Za-z0-9]{1,12}\b/;
 const FILE_EVIDENCE_REQUEST_RE =
   /\b(?:read|inspect|check|verify|confirm|open|show|does|do|is|are|exists?|present|missing|find|search|list|look)\b/i;
-const FILE_ABSENCE_MESSAGE_RE =
+export const FILE_ABSENCE_MESSAGE_RE =
   /not found|does not exist|no such file|no .*found|is a directory|cannot find/i;
 
 function promptRequiresFileEvidence(prompt: string): boolean {
@@ -1617,10 +1950,67 @@ export async function runAgentLoop(
    *  failing call is in the same kind of loop as one retrying an invalid
    *  call — both are hard-stopped at MAX_IDENTICAL_INVALID_CALLS. */
   const failedCallCounts = new Map<string, number>();
+  /** Signature → the mutation epoch at which this exact call last
+   *  SUCCEEDED. A repeat at the same epoch cannot produce new evidence,
+   *  so it is refused BEFORE dispatch instead of being executed again.
+   *  Measured live: a model repeating one successful `project.run` had the
+   *  command actually run three times before the stagnation guard fired. */
+  const successfulCallEpochs = new Map<string, number>();
+  /** Bumped on every successful mutation — the only event that can make a
+   *  previously-run command produce a different result. */
+  let mutationEpoch = 0;
+  /** Target path → number of SUCCESSFUL writes this run. A model that
+   *  rewrites one file with slightly different content every round makes
+   *  every call new by signature (and bumps the mutation epoch), so the
+   *  duplicate guard cannot see the loop. Measured live: one scratch
+   *  file rewritten 11 times in 25 s and never executed. Bounded per
+   *  target, not per signature. */
+  const writesPerPath = new Map<string, number>();
+  const MAX_WRITES_PER_PATH = 3;
+  const writePathKey = (inputs: Record<string, unknown>): string | null =>
+    typeof inputs.path === "string" && inputs.path.trim() !== ""
+      ? inputs.path.trim().split("\\").join("/").replace(/^\.\//, "").toLowerCase()
+      : null;
+  /**
+   * Repeated-rewrite refusal: after MAX_WRITES_PER_PATH successful writes
+   * to one target, another write cannot advance the request — it only
+   * replaces content the model already produced. Refused BEFORE dispatch
+   * so nothing is overwritten a fourth time.
+   */
+  const rewriteRefusal = (toolId: string, inputs: Record<string, unknown>): string | null => {
+    if (toolId !== "project.write_file") return null;
+    const key = writePathKey(inputs);
+    if (!key) return null;
+    const count = writesPerPath.get(key) ?? 0;
+    if (count < MAX_WRITES_PER_PATH) return null;
+    return (
+      `Write refused: ${key} has already been written ${count} times this run and nothing ` +
+      `has consumed that content. Writing it again cannot advance the task — run what you ` +
+      `built (project.run) and act on the real output, or report the blocker. Nothing was written.`
+    );
+  };
+
+  /**
+   * Why this exact call must not run again, or null when it may.
+   *
+   * Only a call that already SUCCEEDED at the current mutation epoch is
+   * refused. After a successful mutation the epoch moves, so "run the
+   * tests, edit, run the tests again" still executes the second time —
+   * the state it observes genuinely changed.
+   */
+  const duplicateCallRefusal = (signature: string): string | null => {
+    const epoch = successfulCallEpochs.get(signature);
+    if (epoch === undefined || epoch !== mutationEpoch) return null;
+    return (
+      "Duplicate call refused: this exact tool call already succeeded in this turn and " +
+      "nothing has changed since — running it again cannot produce new evidence. " +
+      "Use the result you already have, or change the request."
+    );
+  };
   /** Set when one repeated-bad-call signature reaches the hard-stop
    *  bound — the loop terminates "failed" instead of burning every
    *  remaining round on a call the model cannot fix. */
-  let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" } | null = null;
+  let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" } | null = null;
   let rounds = 0;
   let totalTokens = 0;
   // Last verification result from the gate (if configured). Returned in
@@ -1633,12 +2023,18 @@ export async function runAgentLoop(
   const providerId = (options.model as { providerId?: string }).providerId;
   const compact = options.compact ?? providerId === "ollama";
   const contextBudget = options.contextBudget ?? (compact ? 2400 : 0);
-  const systemPrompt = options.systemPrompt ?? buildDefaultSystemPrompt(
+  // Repository conventions ride along with whichever base prompt is in
+  // use (default, chat or code) — a project's own rules apply in all of
+  // them. Bounded and optional: no file, no block.
+  const projectMemory = options.projectMemory === null
+    ? null
+    : loadProjectMemory(options.cwd);
+  const systemPrompt = (options.systemPrompt ?? buildDefaultSystemPrompt(
     toolDefs,
     options.projectContext ?? null,
     platform,
     compact,
-  );
+  )) + formatProjectMemory(projectMemory);
 
   // Build the conversation: system prompt, prior turns (context), then
   // the current prompt. See AgentLoopOptions.priorMessages.
@@ -1813,6 +2209,8 @@ export async function runAgentLoop(
     const inputs = normalized.changed ? normalized.inputs : parsed.inputs;
 
     let res: ToolResult;
+    const callSignature = `${parsed.toolId}::${JSON.stringify(inputs)}`;
+    const duplicateRefusal = duplicateCallRefusal(callSignature);
     // ─── Pre-dispatch argument validation ──────────────────────────
     // Reject placeholder/template arguments BEFORE the tool runs. No
     // placeholder invocation should ever execute — the model copied a
@@ -1837,6 +2235,57 @@ export async function runAgentLoop(
             ? ` — this exact call already failed ${seen - 1}× identically; supply every required argument with the documented names or stop retrying this tool.`
             : ""),
         data: {},
+      };
+    } else if (checkFileTargetAuthorization(parsed.toolId, inputs, gatePrompt, toolCalls, options.cwd) !== null) {
+      // An unrequested overwrite of an existing file is refused before
+      // dispatch, so the file on disk keeps its content. The refusal is
+      // actionable and recoverable: read the file and re-issue the edit.
+      const refusal = checkFileTargetAuthorization(parsed.toolId, inputs, gatePrompt, toolCalls, options.cwd)!;
+      const sig = `unauthorized::${writePathKey(inputs) ?? "path"}`;
+      const seen = (invalidCallCounts.get(sig) ?? 0) + 1;
+      invalidCallCounts.set(sig, seen);
+      if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {
+        repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "invalid" };
+      }
+      res = {
+        status: "failed",
+        success: false,
+        message: refusal + (seen > 1 ? ` (refused ${seen}× this turn.)` : ""),
+        data: { code: "UNAUTHORIZED_TARGET", toolCallId: tcId, path: writePathKey(inputs) },
+      };
+    } else if (rewriteRefusal(parsed.toolId, inputs) !== null) {
+      // A rewrite past the per-target budget is counted like a repeated
+      // call: a model that keeps trying hits the hard stop instead of
+      // burning every remaining round on the same file.
+      const refusal = rewriteRefusal(parsed.toolId, inputs)!;
+      const pathKey = writePathKey(inputs) ?? parsed.toolId;
+      const sig = `rewrite::${pathKey}`;
+      const seen = (invalidCallCounts.get(sig) ?? 0) + 1;
+      invalidCallCounts.set(sig, seen);
+      if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {
+        repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "rewrite" };
+      }
+      res = {
+        status: "failed",
+        success: false,
+        message: refusal + (seen > 1 ? ` (refused ${seen}× this turn.)` : ""),
+        data: { code: "REWRITE_REFUSED", toolCallId: tcId, path: pathKey },
+      };
+    } else if (duplicateRefusal !== null) {
+      // Counted like an invalid call so a model that keeps repeating hits
+      // MAX_IDENTICAL_INVALID_CALLS and the loop stops with a truthful
+      // receipt — the command is never executed a second time.
+      const sig = `duplicate::${callSignature}`;
+      const seen = (invalidCallCounts.get(sig) ?? 0) + 1;
+      invalidCallCounts.set(sig, seen);
+      if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {
+        repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "duplicate" };
+      }
+      res = {
+        status: "failed",
+        success: false,
+        message: duplicateRefusal + (seen > 1 ? ` (refused ${seen}× this turn.)` : ""),
+        data: { code: "DUPLICATE_CALL", toolCallId: tcId },
       };
     } else {
     try {
@@ -1978,9 +2427,39 @@ export async function runAgentLoop(
     if (entry.definition.id === "project.run" || entry.definition.id === "project.write_file") {
       if (result.success) {
         mutationSucceeded = true;
+        // A successful mutation can change what a previously-run command
+        // would observe, so it opens a new evidence epoch.
+        mutationEpoch++;
+        if (entry.definition.id === "project.write_file") {
+          const key = writePathKey(call.inputs);
+          if (key) writesPerPath.set(key, (writesPerPath.get(key) ?? 0) + 1);
+        }
       } else {
         mutationFailed = true;
       }
+    }
+
+    // Remember that this exact call succeeded at the current epoch — the
+    // pre-dispatch duplicate check reads this on the next round.
+    //
+    // The key MUST be the NORMALIZED inputs, because that is what the
+    // duplicate check compares against. Storing the raw shape made every
+    // normalized call (positional array, alias rename, argv split) look
+    // like a different call from its own repeat — measured: one
+    // `["node","--version"]` positional call executed three times
+    // because the ledger held an array key and the check computed an
+    // object key.
+    if (result.success) {
+      const canonical = normalizeToolCallArgs(
+        call.toolId,
+        call.inputs,
+        toolDefs,
+        options.cwd,
+      ).inputs;
+      successfulCallEpochs.set(
+        `${call.toolId}::${JSON.stringify(canonical)}`,
+        mutationEpoch,
+      );
     }
 
     return toolCallRecord;
@@ -2174,8 +2653,21 @@ export async function runAgentLoop(
   // Gate classification reads the instruction, not injected history.
   const gatePrompt = options.gatePrompt ?? prompt;
   const mentionedArtifactFiles = Array.from(
-    new Set(Array.from(gatePrompt.matchAll(new RegExp(ARTIFACT_FILENAME_RE.source, "gi")), (m) => m[0])),
+    new Set(
+      Array.from(gatePrompt.matchAll(ARTIFACT_PATH_TOKEN_RE), (m) => {
+        // Skip URL/drive-letter fragments ("…/x.js" inside a URL, "C:\…").
+        const prev = m.index && m.index > 0 ? gatePrompt[m.index - 1] : "";
+        if (prev === "/" || prev === ":") return null;
+        const p = m[0].replace(/\\/g, "/").replace(/^\.\//, "");
+        return p.length > 0 ? p : null;
+      }).filter((f): f is string => typeof f === "string"),
+    ),
   );
+  // Create→run→verify→delete workflows END with the artifact gone —
+  // on-disk existence is the opposite of success there, so the
+  // existence check is exempt whenever the request also asks for a
+  // delete/remove (the goal-contract layer verifies the delete itself).
+  const artifactPresenceMatters = !ARTIFACT_DELETE_RE.test(gatePrompt);
   // Verbs that imply a NEW artifact should come into existence, as
   // opposed to edit/change/modify/update/... which imply a file that
   // already exists. This distinction matters only for the artifact
@@ -2878,7 +3370,7 @@ export async function runAgentLoop(
       // "edit file.ts" request doesn't need (or get, in a mocked/remote
       // tool environment) a real-disk existence proof — only whether
       // the edit tool itself succeeded, which is tracked separately.
-      if (creationRequested && mutationSucceeded && mentionedArtifactFiles.length > 0) {
+      if (creationRequested && mutationSucceeded && artifactPresenceMatters && mentionedArtifactFiles.length > 0) {
         const missingArtifacts = mentionedArtifactFiles.filter(
           (f) => !fs.existsSync(path.resolve(options.cwd, f)),
         );
@@ -2904,8 +3396,8 @@ export async function runAgentLoop(
               `A tool call reported success, but the requested file(s) still do not exist: ` +
               `${missingArtifacts.join(", ")}. A successful exit code is not proof the file was ` +
               `written. Write it to exactly the path the user named — ` +
-              `${missingArtifacts.map((f) => `"${f}" (project root)`).join(", ")} — not to an ` +
-              `invented subdirectory such as src/, then verify with project.read_file. ` +
+              `${missingArtifacts.map((f) => `"${f}"`).join(", ")} — not to an ` +
+              `invented location, then verify with project.read_file. ` +
               `Do not claim success until the file exists.`,
           });
           continue;
@@ -3206,6 +3698,12 @@ export async function runAgentLoop(
     if (callsToExecute.length > 0 && callsToExecute[0].entry === null) {
       unknownToolRetries++;
       const suggestion = suggestToolName(callsToExecute[0].call.toolId, toolDefs);
+      // A filename is not a tool. Weak models emit {"tool": "rep4.mjs"} when
+      // they mean to create that file (measured 2026-12-08, 4 of 10 runs).
+      // Say what it is and name the tool that does the work, so the bounded
+      // correction attempt has something actionable to act on.
+      const unknownId = callsToExecute[0].call.toolId;
+      const looksLikeFilePath = /[\\/]/.test(unknownId) || /\.[A-Za-z0-9]{1,12}$/.test(unknownId);
       if (unknownToolRetries > MAX_UNKNOWN_TOOL_RETRIES) {
         return {
           content:
@@ -3225,11 +3723,17 @@ export async function runAgentLoop(
       messages.push({ role: "assistant", content: modelContent });
       messages.push({
         role: "user",
-        content: `Error: Unknown tool "${callsToExecute[0].call.toolId}". ` +
-          `This tool does not exist and was NOT substituted with another tool. ` +
-          `Available tools: ${toolDefs.map((t) => t.id).join(", ")}.` +
-          (suggestion ? ` Did you mean: ${suggestion}?` : "") +
-          ` Retry with one of the available tools, or state plainly that the task cannot be completed.`,
+        content: looksLikeFilePath
+          ? `Error: "${unknownId}" is a FILE PATH, not a tool name. Nothing was executed. ` +
+            `To create that file, call project.write_file with inputs ` +
+            `{"path": ${JSON.stringify(unknownId)}, "content": "<file content>"}. ` +
+            `Available tools: ${toolDefs.map((t) => t.id).join(", ")}.` +
+            (suggestion ? ` Did you mean: ${suggestion}?` : "")
+          : `Error: Unknown tool "${unknownId}". ` +
+            `This tool does not exist and was NOT substituted with another tool. ` +
+            `Available tools: ${toolDefs.map((t) => t.id).join(", ")}.` +
+            (suggestion ? ` Did you mean: ${suggestion}?` : "") +
+            ` Retry with one of the available tools, or state plainly that the task cannot be completed.`,
       });
       continue;
     }
@@ -3283,6 +3787,31 @@ export async function runAgentLoop(
     // letting the identical-failure bound spend two more calls on it.
     const fatalConfig = execResults.find(({ result }) => result.data?.fatalConfig === true);
     if (fatalConfig && !options.escalation) {
+      // A missing package.json cannot be fixed by another round — but it
+      // also cannot un-complete work the request already proved. Measured
+      // 2026-12-08: "create a script named x.mjs" wrote the correct file,
+      // the model then ran project.check in a bare directory, and the run
+      // reported failure for a task that never asked for tests.
+      const fatalPostconditionSatisfied = mutationSucceeded
+        && (!creationRequested || mentionedArtifactFiles.length === 0
+          || !artifactPresenceMatters
+          || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f))))
+        && !execRequested && !verificationRequested;
+      if (fatalPostconditionSatisfied) {
+        return {
+          content:
+            `The requested change was completed and is on disk` +
+            `${mentionedArtifactFiles.length ? ` (${mentionedArtifactFiles.join(", ")})` : ""}. ` +
+            `${fatalConfig.result.message}. That command was not part of the request, so its ` +
+            `missing configuration does not affect the completed change.`,
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: "complete",
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
+      }
       return {
         content:
           `${fatalConfig.result.message}. No test/build/typecheck command could run, ` +
@@ -3300,7 +3829,7 @@ export async function runAgentLoop(
     // in a retry loop it cannot escape — terminate truthfully now
     // rather than burning the round limit. (Cast: the flag is set inside
     // the dispatchToolCall closure, which CFA cannot see.)
-    const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" } | null;
+    const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" } | null;
     if (invalidStop) {
       // A zero-evidence loop is a failure, but the same loop AFTER the
       // requested work landed is not: the model detoured into unrelated
@@ -3311,6 +3840,7 @@ export async function runAgentLoop(
       // instead, and still refuse when the prompt also required execution
       // or verification that never happened.
       const artifactsPresent = !creationRequested || mentionedArtifactFiles.length === 0
+        || !artifactPresenceMatters
         || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f)));
       const workProven = mutationSucceeded && artifactsPresent
         && !execRequested && !verificationRequested;
@@ -3330,11 +3860,57 @@ export async function runAgentLoop(
           escalations: escalationEvents.length ? escalationEvents : undefined,
         };
       }
-      return {
-        content:
-          `Stopped: the model repeated the same ${invalidStop.kind === "invalid" ? "invalid" : "failing"} ` +
+      // ─── Answer from evidence the model already collected ──────────
+      // A duplicate refusal is not a failure to investigate: the earlier
+      // call SUCCEEDED and its real result is in the ledger. When the
+      // request is a read-only question, the model looping on it must not
+      // turn correct evidence into "the task was NOT completed" —
+      // measured live: project.profile returned repro@1.0.0, the model
+      // repeated the call, and the run reported failure although the
+      // answer was already on hand.
+      const readOnlyQuestion = !mutationRequested && !execRequested && !verificationRequested;
+      if (invalidStop.kind === "duplicate" && readOnlyQuestion) {
+        const answered = toolCalls.filter((tc) => tc.result.success);
+        if (answered.length > 0) {
+          const lines = answered.map((tc) => {
+            const message = tc.result.message.trim();
+            return `${tc.toolName}: ${message}`;
+          });
+          return {
+            content:
+              `Answered from the real tool result already collected ` +
+              `(${answered.length} successful call${answered.length === 1 ? "" : "s"}; ` +
+              `the model repeated the call instead of finishing, so nothing was re-run):\n` +
+              lines.join("\n"),
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "complete",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+      }
+
+      // A duplicate refusal is NOT an invalid call: the earlier call
+      // succeeded, the evidence exists in the transcript, and nothing was
+      // re-executed. Saying "invalid call" here (as the first version did)
+      // reported a falsehood about a perfectly valid invocation, and the
+      // user was told the task failed for the wrong reason.
+      const stopReason = invalidStop.kind === "duplicate"
+        ? `Stopped: the model kept repeating a duplicate ${invalidStop.toolId} call that had already ` +
+          `succeeded ${invalidStop.count} times, after being told nothing had changed. Nothing was ` +
+          `re-executed; the earlier result stands, but the model never produced a final answer, so ` +
+          `the task was NOT completed.`
+        : invalidStop.kind === "rewrite"
+        ? `Stopped: the model kept rewriting the same file after the per-target write limit, ` +
+          `instead of running what it had written. Nothing further was written; content from the ` +
+          `earlier writes stands, but the task was NOT completed.`
+        : `Stopped: the model repeated the same ${invalidStop.kind === "invalid" ? "invalid" : "failing"} ` +
           `${invalidStop.toolId} call ${invalidStop.count} times without producing a ` +
-          `valid invocation. The task was NOT completed.`,
+          `valid invocation. The task was NOT completed.`;
+      return {
+        content: stopReason,
         toolCalls,
         rounds,
         durationMs: Date.now() - startTime,
@@ -3361,6 +3937,7 @@ export async function runAgentLoop(
       // browser.close, which was denied in headless mode, and the whole
       // task reported failure.
       const denialArtifactsPresent = !creationRequested || mentionedArtifactFiles.length === 0
+        || !artifactPresenceMatters
         || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f)));
       const requestedWorkProven = mutationSucceeded && denialArtifactsPresent
         && (!execRequested || hasExecEvidence(toolCalls)) && !verificationRequested;
@@ -3390,6 +3967,21 @@ export async function runAgentLoop(
         escalations: escalationEvents.length ? escalationEvents : undefined,
       };
     }
+
+    // ─── Deterministic postcondition ────────────────────────────────
+    // A mutation that LANDED and satisfied the request's own artifacts is
+    // COMPLETE — no further inference round can add proof. The stagnation
+    // stops below returned verification_failed for exactly this case, so
+    // "create hello.mjs" wrote the correct file and still exited 1
+    // (measured 2026-12-08, litt-builder:8k). Execution or a verification
+    // run the prompt actually asked for still has to be proven, so a
+    // coding task that must pass tests can never be called complete here.
+    const postconditionSatisfied = mutationSucceeded
+      && (!creationRequested || mentionedArtifactFiles.length === 0
+        || !artifactPresenceMatters
+        || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f))))
+      && (!execRequested || hasExecEvidence(toolCalls))
+      && !verificationRequested;
 
     // ─── Stagnation accounting ──────────────────────────────────────
     // A round counts as stale when it produced no successful call with
@@ -3422,19 +4014,21 @@ export async function runAgentLoop(
         // change (five identical project.check calls). Pure read loops are
         // left to the stagnation guard, which owns the round-budget case.
         return {
-          content:
-            `Stopped after repeating the same ${lastSuccessKey?.split("::")[0]} call ` +
-            `${sameSuccessStreak} times with identical inputs — it cannot produce new ` +
-            `evidence. ` +
-            (mutationSucceeded
-              ? "The requested change DID execute (see the tool results above); no success is " +
-                "claimed for any further step."
-              : "The task was NOT completed."),
+          content: postconditionSatisfied
+            ? `The requested change was completed and is on disk` +
+              `${mentionedArtifactFiles.length ? ` (${mentionedArtifactFiles.join(", ")})` : ""}. ` +
+              `The run stopped because the model kept repeating the same ` +
+              `${lastSuccessKey?.split("::")[0]} call ${sameSuccessStreak} times with identical ` +
+              `inputs; that repetition added no evidence and does not affect the completed change.`
+            : `Stopped after repeating the same ${lastSuccessKey?.split("::")[0]} call ` +
+              `${sameSuccessStreak} times with identical inputs — it cannot produce new ` +
+              `evidence. The requested change DID execute (see the tool results above); no success is ` +
+              `claimed for any further step.`,
           toolCalls,
           rounds,
           durationMs: Date.now() - startTime,
           usage: { total_tokens: totalTokens },
-          termination: mutationSucceeded ? "verification_failed" : "failed",
+          termination: postconditionSatisfied ? "complete" : "verification_failed",
           escalations: escalationEvents.length ? escalationEvents : undefined,
         };
       }
@@ -3453,18 +4047,22 @@ export async function runAgentLoop(
     // a clean finish.
     if (staleEvidenceRounds >= STALE_EVIDENCE_STOP_AT) {
       return {
-        content:
-          `Stopped after ${staleEvidenceRounds} consecutive rounds without new tool evidence — ` +
-          `the remaining calls either failed or repeated information already gathered. ` +
-          (mutationSucceeded
-            ? "The requested change DID execute (see the tool results above); no success is " +
-              "claimed for any further step."
-            : "The task was NOT completed."),
+        content: postconditionSatisfied
+          ? `The requested change was completed and is on disk` +
+            `${mentionedArtifactFiles.length ? ` (${mentionedArtifactFiles.join(", ")})` : ""}. ` +
+            `The run stopped after ${staleEvidenceRounds} consecutive rounds without new tool ` +
+            `evidence; those rounds added nothing and do not affect the completed change.`
+          : `Stopped after ${staleEvidenceRounds} consecutive rounds without new tool evidence — ` +
+            `the remaining calls either failed or repeated information already gathered. ` +
+            (mutationSucceeded
+              ? "The requested change DID execute (see the tool results above); no success is " +
+                "claimed for any further step."
+              : "The task was NOT completed."),
         toolCalls,
         rounds,
         durationMs: Date.now() - startTime,
         usage: { total_tokens: totalTokens },
-        termination: mutationSucceeded ? "verification_failed" : "failed",
+        termination: postconditionSatisfied ? "complete" : mutationSucceeded ? "verification_failed" : "failed",
         escalations: escalationEvents.length ? escalationEvents : undefined,
       };
     }
@@ -3612,16 +4210,20 @@ All tool calls execute in this project. Do not assume a different project.`
 
     return `${buildDateContext()}
 
+${LITT_COMPACT_IDENTITY}
 You are LiTT, a coding agent. Be concise and evidence-driven.
 
 Rules:
+${LITT_HONESTY_RULES}
 - If asked who you are, who made you, or what model/company underlies you, answer as LiTT (LiTTree Lab Studios) and name the active local/cloud route if asked which engine is serving the request — never claim a different assistant identity or developer.
 - Use project tools before claiming project, git, build, test, or file state.
 - Discover a path with project.list_files or project.search before project.read_file unless that exact path was already returned earlier in this run.
 - Never invent paths or claim an edit/test/build succeeded without tool evidence.
 - To create or overwrite a file, use project.write_file. For other edits, project.run (${editHint}) — it has no shell, so redirection will not work.
 - Create files at exactly the path the user named. A bare filename (calc.js) means the project root — never invent a src/ or lib/ directory for it.
+- Throwaway files (temp scripts, scratch output to be deleted) go under .litt/scratch/ — LiTT's gitignored workspace. For "outside the repository" requests, .litt/scratch/ is the authorized location.
 - Run project.check, project.build or project.test only when the user asked for a check, build or test. After a requested edit, stop instead of running extra verification.
+- To delete or remove a file, use project.run with the platform delete command (Windows: del; POSIX: rm) and the exact path as an argument — there is no dedicated delete tool.
 - If you intend to take a next step, call the tool in the same reply — never end a reply by announcing what you will do.
 - After edits, use project.diff and project.check or project.build.
 - If a tool fails, report the real failure.
@@ -3632,8 +4234,13 @@ ${toolSection}`;
 
   return `${buildDateContext()}
 
+${LITT_IDENTITY}
+
 You are LiTT, the AI development agent for LiTTree Lab Studios.
 You help users build software by calling tools and providing insights.
+
+ANSWER RULES:
+${LITT_HONESTY_RULES}
 
 CRITICAL OPERATOR RULES:
 - If asked who you are, who made you, or what model/company underlies you, answer as LiTT (LiTTree Lab Studios) and name the active local/cloud route if asked which engine is serving the request — never claim a different assistant identity or developer.
@@ -3646,7 +4253,9 @@ CRITICAL OPERATOR RULES:
 
 HOW TO MAKE EDITS (CRITICAL):
 - To create or overwrite a file, use project.write_file.
+- Throwaway files (temp scripts, scratch output to be deleted) go under .litt/scratch/ — LiTT's gitignored workspace inside the project sandbox. For requests to create files "outside the repository", .litt/scratch/ is the authorized location outside the tracked tree — project.write_file cannot write absolute paths outside the project.
 - For other edits, use project.run with a command that modifies the file. project.run executes one program with arguments — it has NO shell, so redirection and pipes do not write files.
+- To delete or remove a file, use project.run with the platform delete command (Windows: del; POSIX: rm) and the exact path as an argument — there is no dedicated delete tool.
 ${platform === "windows" ? `- You are on WINDOWS. Do NOT use sed, grep, or other Unix-only commands. Use node -e, powershell -Command, or cmd /c for file edits.
   Example: project.run with command "node" and args ["-e", "const fs=require('fs');const f='path/to/file';const c=fs.readFileSync(f,'utf8');fs.writeFileSync(f,'// comment\\n'+c)"]` : `- You are on ${platform ?? "linux"}. Use sed, node -e, or other available commands for file edits.`}
 - NEVER describe an edit in prose without actually running the command. A diff shown in prose is NOT a real edit.
@@ -3679,7 +4288,14 @@ provide a final text answer. Be concise and actionable. If a tool fails,
 explain what went wrong and suggest next steps.`;
 }
 
-function buildToolList(tools: ToolDefinition[], compact: boolean): string {
+/**
+ * The tool list exactly as the prompt renders it. Exported so callers that
+ * ESTIMATE prompt size (context-aware local routing) measure the same bytes
+ * the model actually receives: estimating from the full JSON schemas made
+ * every local agent request look ~4× larger than it was and forced an
+ * 8k -> 16k reroute that was never needed (measured 2026-12-08).
+ */
+export function buildToolList(tools: ToolDefinition[], compact: boolean): string {
   if (!compact) {
     return tools.map((t) => {
       const schema = t.inputSchema as {

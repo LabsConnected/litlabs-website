@@ -237,6 +237,7 @@ const COMMANDS: Record<string, CommandHandler> = {
   workspace: lazy(() => import("./commands/workspace.js"), "workspaceCommand"),
   "workspace-hygiene": lazy(() => import("./commands/workspace-hygiene.js"), "workspaceHygieneCommand"),
   services: lazy(() => import("./commands/services.js"), "servicesCommand"),
+  mcp: lazy(() => import("./commands/mcp.js"), "mcpCommand"),
   // Production operator commands
   "production-doctor": lazy(() => import("./commands/production-doctor.js"), "productionDoctorCommand"),
   "production-finish": lazy(() => import("./commands/production-finish.js"), "productionFinishCommand"),
@@ -316,7 +317,7 @@ const LAZY_COMMANDS = new Set(["cockpit", "shell", "tui"]);
  * features remain auth-gated at the provider level (resolveModelProvider
  * and awaitRemoteReady enforce this at call time, not at the gate).
  */
-const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "workspace-hygiene", "services", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "mission"]);
+const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "workspace-hygiene", "services", "mcp", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "mission"]);
 
 /**
  * LITT_LOCAL_ONLY=1 or LITT_LOCAL_MODE=1 lets the cockpit launch

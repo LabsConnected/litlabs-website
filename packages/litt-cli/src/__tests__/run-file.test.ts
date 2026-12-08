@@ -25,6 +25,13 @@ describe("isPronounRunClause", () => {
       "run the file",
       "execute the script",
       "run the program?",
+      // "run it again" is the natural edit-then-re-run clause. Rejected as
+      // a pronoun before, it fell to the model, which burned 14 rounds
+      // and never executed the file (measured live, 2026-12-06).
+      "run it again",
+      "then run it again",
+      "run it once more",
+      "then run it with node",
     ]) {
       expect(isPronounRunClause(s), s).toBe(true);
     }
@@ -32,7 +39,6 @@ describe("isPronounRunClause", () => {
   it("rejects qualified or literal commands", () => {
     for (const s of [
       "run it now",
-      "run it again",
       "run node calc.js",
       "run the tests",
       "test it",

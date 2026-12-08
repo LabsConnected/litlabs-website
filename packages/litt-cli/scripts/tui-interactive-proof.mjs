@@ -204,7 +204,15 @@ async function main() {
   }
   await sleep(1200); // let Ink install raw mode + first render settle
   log("---- BOOT SCREEN ----\n" + screen.text() + "\n---------------------");
-  check("Header shows LOCAL execution target", /LOCAL|BYOK/i.test(screen.text()));
+  // The compact header's contract is identity + workspace context; the
+  // uppercase LOCAL/TOOLS badges were deliberately removed (ink/header.tsx)
+  // and execution target is now reported by `litt doctor`/`litt status` and
+  // per tool result (observability locus), not by the boot header. Assert
+  // what the header actually guarantees instead of a removed badge.
+  check(
+    "Header renders workspace context (project / branch)",
+    /agent\/cli-remediation-20261206|litlabs-website/i.test(screen.text()),
+  );
 
   // 2. Signed-out local tool missions — seed MANY small messages so the
   //    transcript overflows the region with per-message fit. This exercises
@@ -265,13 +273,20 @@ async function main() {
   //    "Streaming output does not yank a scrolled viewport" applies to an
   //    already-running turn and is covered by the transcript-scroll unit
   //    tests — a fresh submission intentionally re-anchors to live.
+  // Let the scroll keys settle before submitting: an Enter that lands while
+  // the previous key is still being processed can be swallowed.
+  await sleep(700);
   child.write("/local git log --oneline -1");
-  await sleep(250);
+  await sleep(400);
   child.write("\r");
-  const baseline = (outputTail.match(/git log --oneline -1/g) ?? []).length;
-  const done = await waitFor("extra mission completed", () =>
-    (outputTail.match(/git log --oneline -1 — exit 0/g) ?? []).length > baseline, 200);
-  check("Extra mission while scrolled completed", done);
+  // The transcript renders the machine-lane result as the commit hash plus
+  // "Local Machine Lane", not the old single-line "… — exit 0" string, so
+  // the previous assertion failed on a UI that had actually done the work.
+  // Assert the real output: HEAD's hash appears after the submission (it was
+  // not on screen while scrolled up).
+  const headHash = execSync("git rev-parse HEAD", { cwd: repoRoot, encoding: "utf8" }).trim().slice(0, 7);
+  const done = await waitFor("extra mission completed", (t) => t.includes(headHash), 150);
+  check("Extra mission while scrolled completed", done, `head=${headHash}`);
   await sleep(600); // let the post-completion render settle
   const afterNewFrame = screen.rowsText();
   check("New submission returns transcript to live (newest visible)",
@@ -300,6 +315,21 @@ async function main() {
   const endHashes = visibleHashes(endFrame);
   check("Ctrl+End returns to live (newest visible)", endHashes.includes(newestHash),
     `newest=${newestHash} first6=${JSON.stringify(endHashes.slice(0, 6))}`);
+
+  // Model switching: the cockpit's `/models` surface must list installed
+  // models (so a user can see what /model will switch to) and must leave the
+  // composer usable afterwards — no silent lane change and no lock.
+  child.write("/models");
+  await sleep(350);
+  child.write("\r");
+  const modelsOk = await waitFor("models surface", (t) => /litt-(opencode|coder|builder)/.test(t), 120);
+  check("Model switching: /models lists installed models", modelsOk);
+  // /models is a modal picker ("Enter select · Tab routing · Esc close");
+  // the composer is intentionally covered while it is open. Closing it must
+  // return the cockpit to a usable composer.
+  child.write("\x1b");
+  const composerFree = await waitFor("composer usable after /models", (t) => /Ask LiTT anything/.test(t), 100);
+  check("Model switching: Esc closes /models and restores the composer", composerFree);
 
   log("---- FINAL SCREEN ----\n" + screen.text() + "\n-----------------------");
 

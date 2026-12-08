@@ -59,7 +59,7 @@ import { redactSecrets } from "./execution.js";
 // ─── Types ─────────────────────────────────────────────────────────
 
 /** The set of checks the gate can run. */
-export type VerificationCheckId = "typecheck" | "test" | "build" | "browser" | "evidence";
+export type VerificationCheckId = "typecheck" | "test" | "build" | "browser" | "evidence" | "goal_evidence";
 
 /**
  * Per-project verification configuration.
@@ -276,6 +276,7 @@ const CHECK_LABELS: Record<VerificationCheckId, string> = {
   build: "Build",
   browser: "Browser",
   evidence: "Evidence",
+  goal_evidence: "Goal evidence",
 };
 
 /**

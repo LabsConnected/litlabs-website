@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runAgentLoop, detectExecRequest } from "../agent-loop.js";
+import { runAgentLoop, detectExecRequest, claimsExecutionResult } from "../agent-loop.js";
 import { ToolRegistry } from "../tools.js";
 import type {
   ToolResult,
@@ -397,5 +397,53 @@ describe("runAgentLoop — execution completion gate", () => {
     });
     assert.equal(result.termination, "complete");
     assert.equal(result.toolCalls.length, 0);
+  });
+
+  it("a conversational capabilities answer completes — not failed as a fabricated execution claim", async () => {
+    // Live P0 (2026-12-06, owner cockpit, litt-hermes-fast:4k): "What's up?
+    // What can you do?" produced a capability list containing "running
+    // tests, building" — the fabricated-execution gate read gerund
+    // capability phrasing as an observed-result claim, nudged twice, and
+    // terminated FAILED with no actionable reason in the failure view.
+    const registry = makeRegistry([]);
+    const capabilityAnswer =
+      "I cannot run commands directly. However, I can help you with project " +
+      "management tasks such as checking the project status, git diff, log, " +
+      "branch, listing files, reading/writing files, searching files, " +
+      "profiling the project, type checking, running tests, building, or " +
+      "running executables. Let me know how I can assist you today!";
+    const model = mockModelMultiRound([capabilityAnswer]);
+    const result = await runAgentLoop("What's up? What can you do?", {
+      model, tools: registry, shell: null as unknown as any,
+      cwd: mkdtempSync(join(tmpdir(), "litt-chat-cap-")), maxRounds: 4,
+    });
+    assert.equal(result.termination, "complete");
+    assert.equal(result.toolCalls.length, 0);
+    assert.equal(result.content, capabilityAnswer);
+  });
+});
+
+describe("claimsExecutionResult — epistemic context", () => {
+  it("does not flag capability/modal descriptions of what LiTT can do", () => {
+    assert.equal(claimsExecutionResult(
+      "I cannot run commands directly. However, I can help you with project " +
+      "management tasks such as checking the project status, git diff, log, " +
+      "branch, listing files, reading/writing files, searching files, " +
+      "profiling the project, type checking, running tests, building, or " +
+      "running executables. Let me know how I can assist you today!",
+    ), false);
+    assert.equal(claimsExecutionResult(
+      "I can run your tests and build the project when you ask.",
+    ), false);
+    assert.equal(claimsExecutionResult(
+      "To verify the build, I would run the test suite and check the exit code.",
+    ), false);
+  });
+
+  it("still flags asserted execution results", () => {
+    assert.equal(claimsExecutionResult("All 151 tests passed and the build is green."), true);
+    assert.equal(claimsExecutionResult("`node --version` outputs: v14.23.0"), true);
+    assert.equal(claimsExecutionResult("I ran the tests — exit code 0."), true);
+    assert.equal(claimsExecutionResult("The command exited 1 — pnpm test failed."), true);
   });
 });

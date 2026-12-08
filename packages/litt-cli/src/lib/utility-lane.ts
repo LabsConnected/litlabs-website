@@ -202,6 +202,54 @@ const CALC_PREFIX =
   /^(?:what(?:'s| is)|whats|calculate|compute|solve|eval(?:uate)?|how much is)\b[\s:]*/i;
 const PERCENT_OF = /^(?:what(?:'s| is)|whats|how much is)?\s*([\d.]+)\s*%\s+of\s+([\d.]+)\s*\??$/i;
 
+/**
+ * Word forms of the basic operators. Physical Android qualification found
+ * "25 multiplied by 16" answered as 500 by the model: the symbolic path
+ * above only accepts digits and symbols, so the whole query fell through
+ * to inference. These phrases let the same bounded parser answer it.
+ */
+const NATURAL_OPERATORS: ReadonlyArray<[RegExp, string]> = [
+  [/\b(?:multiplied\s+by|multiply\s+by|times)\b/i, "*"],
+  [/\b(?:divided\s+by|divide\s+by|over)\b/i, "/"],
+  [/\b(?:plus|added\s+to)\b/i, "+"],
+  [/\bminus\b/i, "-"],
+  [/\b(?:modulo|mod)\b/i, "%"],
+  [/\bto\s+the\s+power\s+of\b/i, "^"],
+];
+
+/**
+ * Normalize a natural-language arithmetic query ("25 multiplied by 16",
+ * "what is 100 divided by 4?") to a symbolic expression, or null.
+ *
+ * The result must be a COMPLETE parseable expression. Prose that merely
+ * contains a number and an operator word — "the timeout is over 5000",
+ * "how many times did the test fail" — keeps its words and is rejected,
+ * so it falls through untouched instead of being answered as arithmetic.
+ */
+function naturalArithmeticExpression(text: string): string | null {
+  let body = text.replace(CALC_PREFIX, "").trim();
+  body = body
+    .replace(/[?!]+\s*$/, "")
+    .replace(/\s*=\s*$/, "")
+    .replace(/(\d)\.\s*$/, "$1")
+    .trim();
+  if (!/[a-z]/i.test(body)) return null; // symbolic arithmetic is handled above
+
+  let sawWordOperator = false;
+  for (const [pattern, symbol] of NATURAL_OPERATORS) {
+    if (!pattern.test(body)) continue;
+    sawWordOperator = true;
+    body = body.replace(new RegExp(pattern.source, "gi"), ` ${symbol} `);
+  }
+  if (!sawWordOperator) return null;
+
+  const expression = body.replace(/\s+/g, " ").trim();
+  if (!ARITHMETIC_SHAPE.test(expression) || !HAS_OPERATOR.test(expression)) return null;
+  // Only a match that actually computes is worth classifying — otherwise
+  // the lane would claim a query it cannot answer.
+  return evaluateExpression(expression) === null ? null : expression;
+}
+
 /** Strip conversational punctuation/filler that never changes the answer. */
 function normalize(input: string): string {
   return input.trim().replace(/\s+/g, " ");
@@ -230,6 +278,10 @@ export function classifyUtilityIntent(input: string): UtilityMatch | null {
   const calcBody = text.replace(CALC_PREFIX, "").replace(/[?=]+\s*$/, "").trim();
   if (calcBody && ARITHMETIC_SHAPE.test(calcBody) && HAS_OPERATOR.test(calcBody)) {
     return { kind: "calculator", expression: calcBody };
+  }
+  const natural = naturalArithmeticExpression(text);
+  if (natural) {
+    return { kind: "calculator", expression: natural };
   }
 
   // ─── Date ───

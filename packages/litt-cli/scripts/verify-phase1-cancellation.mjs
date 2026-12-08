@@ -51,8 +51,10 @@ async function verify(kind) {
     // Deliver the event in the child over IPC. On Linux use the OS signal.
     const preload = 'data:text/javascript,process.on("message",m=>{if(m==="interrupt")process.emit("SIGINT","SIGINT")})';
     child = fork(fileURLToPath(new URL("../dist/index.js", import.meta.url)), [
-      "ask", "--jsonl", "--mode", "auto",
-      kind === "process" ? "Run the fixture project build." : "Reply with exactly: Started",
+      "ask", "--jsonl", "--mode", "auto", "--yes",
+      // A build request, not an arbitrary `run` argv: --yes deliberately
+      // approves project scripts but never an unassessed shell command.
+      kind === "process" ? "Build the fixture project." : "Reply with exactly: Started",
     ], {
       cwd,
       execArgv: process.platform === "win32" ? ["--import", preload] : [],

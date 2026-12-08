@@ -368,8 +368,8 @@ describe("narrow 55-col rendering", () => {
       null, null, events, false,
       "RUNNING", false, null, "local", NARROW,
     );
-    // compact activity feed: 3 event lines + one marginTop above the feed.
-    expect(h).toBe(4);
+    // Collapsed by default: 1 summary row + one marginTop above the feed.
+    expect(h).toBe(2);
   });
 });
 
@@ -440,8 +440,12 @@ describe("scroll behavior while blocks update", () => {
       readOnly: false,
       missionDeltaFiles: ["a.ts"],
     });
+    // The activity feed is collapsed to a single summary row by default
+    // (Ctrl+O / toolDetails expands it) — so the pathological case that
+    // once needed only a terminal mission + many events to nearly fill
+    // the region now also needs the feed EXPANDED to reach that size.
     const extra = estimateExtraContentHeight(
-      null, m, events, false, "IDLE", false, null, "local", WIDTH,
+      null, m, events, true, "IDLE", false, null, "local", WIDTH,
     );
     // When extra >= contentRows, the shell forces fits=false (natural flow).
     // We only assert the estimate is large; the shell's fits=false branch is

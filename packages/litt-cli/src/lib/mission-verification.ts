@@ -19,7 +19,11 @@
  * repair/revalidation loop then works unchanged for both kinds.
  */
 
-import { classifyCommand, toolToEvidenceType } from "@litt/agent-core";
+import {
+  classifyCommand,
+  toolToEvidenceType,
+  FILE_ABSENCE_MESSAGE_RE,
+} from "@litt/agent-core";
 import type {
   VerificationGateLike,
   VerificationResult,
@@ -28,6 +32,72 @@ import type {
   RuntimeStore,
   RuntimeEventEmitter,
 } from "@litt/agent-core";
+
+// ─── Goal-scoped evidence contracts ────────────────────────────────
+// The step planner infers per-step evidence, but the GOAL itself can
+// explicitly demand operations — "create the file, run it, verify the
+// output, then delete it". Each demanded operation class must be
+// independently proven by real tool evidence before the mission may
+// report success; a step passing on unrelated evidence must not let a
+// skipped operation through (live residual: file written, run/verify/
+// delete silently dropped, mission still reported complete).
+
+export type GoalOperationKind = "write" | "execute" | "verify" | "delete";
+
+export interface GoalOperationContract {
+  kind: GoalOperationKind;
+  /** Human label used in failure messages. */
+  label: string;
+}
+
+export interface GoalContractState extends GoalOperationContract {
+  satisfied: boolean;
+  /** Why it is unsatisfied — shown to the model for repair. */
+  detail: string;
+}
+
+const GOAL_FILEISH_RE =
+  /\b(?:file|script|document|fixture|program|\.litt|[\w.@-]+\.(?:txt|js|jsx|ts|tsx|mjs|cjs|json|md|py|sh|bash|html|css|ya?ml|toml|env|log|csv|xml))\b/i;
+
+const GOAL_WRITE_RE =
+  /\b(?:create|write|save|generate|make|produce|add|put|draft|scaffold)\b/i;
+const GOAL_EXECUTE_RE =
+  /\b(?:run|execute|exec|launch|start|invoke|call)\b/i;
+const GOAL_EXECUTE_OBJECT_RE =
+  /\b(?:script|file|command|program|it|them|that|node|nodejs|python|python3|deno|bun|ruby|perl|php|cat|type|echo|sh|bash|\.js|\.jsx|\.ts|\.tsx|\.mjs|\.cjs|\.py|\.sh|\.bash)\b/i;
+const GOAL_VERIFY_RES =
+  /\b(?:verify|confirm|ensure|validate|double-?check|check)\b[^.?!]{0,60}\b(?:output|result|results|print|prints|printed|expect|expected|correct|value|values|content|contents|works?|passes?|passed|says?|contain|contains|equal|match|matches|be)\b|\bexpect(?:ed|s|ing)?\b|\bshould\s+(?:print|output|say|show|contain|equal|be|return|give)\b|\bprints?\s*[`'"]?\s*[\w"']/i;
+const GOAL_DELETE_RE =
+  /\b(?:delete|remove|erase|unlink|clean\s?up|cleanup|discard|drop)\b|\brm\s+[\w.@/-]/i;
+
+/**
+ * Derive the goal-level operation contracts explicitly requested by the
+ * user's prompt. Conservative: only fires on unambiguous operation
+ * language; conversational text produces no contracts.
+ */
+export function deriveGoalEvidenceContracts(
+  goal: string | null | undefined,
+): GoalOperationContract[] {
+  if (!goal) return [];
+  const text = goal.trim();
+  if (!text) return [];
+  const contracts: GoalOperationContract[] = [];
+  const hasFile = GOAL_FILEISH_RE.test(text);
+
+  if (GOAL_WRITE_RE.test(text) && hasFile) {
+    contracts.push({ kind: "write", label: "write the requested file/script" });
+  }
+  if (GOAL_EXECUTE_RE.test(text) && (GOAL_EXECUTE_OBJECT_RE.test(text) || /\bit\b|\bthat\b/i.test(text))) {
+    contracts.push({ kind: "execute", label: "execute the requested script/command" });
+  }
+  if (GOAL_VERIFY_RES.test(text)) {
+    contracts.push({ kind: "verify", label: "independently verify the requested outcome" });
+  }
+  if (GOAL_DELETE_RE.test(text) && (hasFile || /\b(it|them|that|file|script|temp|temporary|scratch)\b/i.test(text))) {
+    contracts.push({ kind: "delete", label: "delete/remove the requested file" });
+  }
+  return contracts;
+}
 
 // ─── Verification scope ────────────────────────────────────────────
 
@@ -146,6 +216,73 @@ export function isMutatingToolCall(
   return mutationTools.has(toolId);
 }
 
+/**
+ * File-writing tools whose target path is visible in `inputs`.
+ * `.litt/` is LiTT's own gitignored workspace — writes confined there
+ * (scratch scripts, mission state) never mutate PROJECT source, so they
+ * must not escalate verification to the full repo check gate.
+ */
+const SCRATCH_FILE_TOOLS: ReadonlySet<string> = new Set([
+  "project.write_file",
+  "project.edit_file",
+]);
+const SCRATCH_PATH_RE = /^(?:\.\/)?\.litt(\/|\\)/;
+
+/** Interpreters whose script operand can be path-checked for scratch confinement. */
+const SCRIPT_INTERPRETERS: ReadonlySet<string> = new Set([
+  "node", "nodejs", "python", "python3", "deno", "bun", "ruby", "perl",
+]);
+
+export function isScratchConfinedCall(
+  toolId: string,
+  inputs?: Record<string, unknown> | null,
+): boolean {
+  if (!inputs) return false;
+  if (SCRATCH_FILE_TOOLS.has(toolId)) {
+    const p =
+      typeof inputs.path === "string" ? inputs.path
+      : typeof inputs.file === "string" ? inputs.file
+      : null;
+    return p !== null && SCRATCH_PATH_RE.test(p);
+  }
+  // project.run <interpreter> <script-under-.litt/> — the script itself
+  // was written into LiTT's gitignored workspace; running it cannot be
+  // proven to touch project source, but it is the authorized scratch
+  // execution path and must not trigger repo-wide verification.
+  // Inline code (`node -e ...`) and unknown commands stay mutating.
+  if (toolId === "project.run") {
+    const command = typeof inputs.command === "string" ? inputs.command.toLowerCase() : "";
+    if (!SCRIPT_INTERPRETERS.has(command)) return false;
+    const args = Array.isArray(inputs.args)
+      ? inputs.args.filter((a): a is string => typeof a === "string")
+      : [];
+    const script = args.find((a) => !a.startsWith("-"));
+    return script !== undefined && SCRATCH_PATH_RE.test(script);
+  }
+  return false;
+}
+
+/**
+ * True when every explicit path the goal mentions lives under `.litt/`
+ * (LiTT's gitignored scratch workspace). Such goals mutate only scratch
+ * state — project-health checks (typecheck/test/build) are not
+ * proportional and must not be planned or acquired.
+ *
+ * Conservative: requires at least one `.litt/` path AND no other
+ * path-like token outside `.litt/`. Goals with no paths at all return
+ * false — an unscoped mutation may touch project source.
+ */
+const GOAL_PATH_TOKEN_RE =
+  /(?:\.{1,2}\/|\/|\\)?[\w.@-]+(?:[\/\\][\w.@-]+)+\.[A-Za-z0-9]{1,12}\b|\.litt[\/\\][\w./\\-]+/g;
+
+export function goalConfinedToScratch(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const tokens = text.match(GOAL_PATH_TOKEN_RE) ?? [];
+  const littPaths = tokens.filter((t) => /(^|[\/\\])\.litt([\/\\]|$)/.test(t) || t.startsWith(".litt/"));
+  if (littPaths.length === 0) return false;
+  return tokens.every((t) => /(^|[\/\\])\.litt([\/\\]|$)/.test(t) || t.startsWith(".litt/"));
+}
+
 export interface MissionVerificationGateOptions {
   /** The full gate — used when the mission mutated the project. */
   fullGate: VerificationGateLike;
@@ -204,6 +341,22 @@ export interface MissionVerificationGateOptions {
   hasFailedHealthCheck?: () => boolean;
   /** Human summary of failed optional health checks. */
   healthSummary?: () => string;
+  /**
+   * Goal-scoped operation contracts (write/execute/verify/delete)
+   * derived from the user's request. Each must be independently proven
+   * by tool evidence — checked BEFORE either gate path so an unmet
+   * contract fails fast with a truthful, repairable message instead of
+   * burning a full repo check or passing on unrelated evidence.
+   */
+  goalContracts?: () => GoalContractState[];
+  /**
+   * True when the goal's mutations are confined to LiTT's scratch
+   * workspace (.litt/). Such missions verify proportionally — goal
+   * contracts plus tool evidence — even when a run call (e.g. inline
+   * `node -e`) is conservatively classified as mutating. Repo-wide
+   * health checks are not the requested objective.
+   */
+  scratchScoped?: () => boolean;
 }
 
 export class MissionVerificationGate implements VerificationGateLike {
@@ -228,6 +381,8 @@ export class MissionVerificationGate implements VerificationGateLike {
   private readonly _healthRequested: () => boolean;
   private readonly _hasFailedHealthCheck: () => boolean;
   private readonly _healthSummary: () => string;
+  private readonly _goalContracts: (() => GoalContractState[]) | null;
+  private readonly _scratchScoped: (() => boolean) | null;
 
   constructor(options: MissionVerificationGateOptions) {
     this._fullGate = options.fullGate;
@@ -247,11 +402,72 @@ export class MissionVerificationGate implements VerificationGateLike {
     this._healthRequested = options.healthRequested ?? (() => false);
     this._hasFailedHealthCheck = options.hasFailedHealthCheck ?? (() => false);
     this._healthSummary = options.healthSummary ?? (() => "");
+    this._goalContracts = options.goalContracts ?? null;
+    this._scratchScoped = options.scratchScoped ?? null;
   }
 
   async verify(): Promise<VerificationResult> {
-    // Mutating missions keep the full runtime gate — nothing changes.
-    if (!this._isReadOnly()) {
+    // ─── Goal-scoped contracts — checked before EITHER gate path ────
+    // An explicitly requested write/execute/verify/delete that lacks
+    // its own evidence means the goal was not fulfilled, regardless of
+    // what the steps or the project-health gate say. Failing here is
+    // also cheaper: no full typecheck/test/build for an unmet op.
+    const unmetGoals = (this._goalContracts?.() ?? []).filter((s) => !s.satisfied);
+    if (unmetGoals.length > 0) {
+      const runId = `verify_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const t0 = Date.now();
+      const message =
+        `Unmet goal requirements: ${unmetGoals
+          .map((g) => `${g.label} (${g.detail})`)
+          .join("; ")}`;
+      const check: CheckResult = {
+        id: "goal_evidence",
+        status: "failed",
+        success: false,
+        exitCode: 1,
+        message,
+        durationMs: 0,
+        runId,
+        toolCallId: "",
+      };
+      this._emit("verification_start", { runId, checks: ["goal_evidence"] }, runId);
+      if (this._store) this._store.setPhase("verifying");
+      this._emit(
+        "verification_check_start",
+        { runId, toolCallId: "", check: "goal_evidence", label: "Goal evidence" },
+        runId,
+        "",
+      );
+      this._emit(
+        "verification_check_result",
+        { runId, toolCallId: "", check: "goal_evidence", status: "failed", success: false, exitCode: 1, durationMs: 0 },
+        runId,
+        "",
+      );
+      const result: VerificationResult = {
+        proven: false,
+        status: "failed",
+        checks: [check],
+        totalDurationMs: Date.now() - t0,
+        message,
+        runId,
+        ranChecks: ["goal_evidence"],
+        skippedChecks: [],
+      };
+      this._emit(
+        "verification_result",
+        { runId, proven: false, status: "failed", ranChecks: result.ranChecks, skippedChecks: [], message, totalDurationMs: result.totalDurationMs },
+        runId,
+      );
+      if (this._store) this._store.setPhase("failed");
+      return result;
+    }
+
+    // Mutating missions keep the full runtime gate — nothing changes —
+    // EXCEPT scratch-scoped goals: their mutations live in .litt/ and
+    // repo health checks were never the requested objective, so they
+    // verify proportionally through the evidence path below.
+    if (!this._isReadOnly() && !(this._scratchScoped?.() ?? false)) {
       return this._fullGate.verify();
     }
 
@@ -511,6 +727,13 @@ export interface MissionEvidenceTracker {
   failedSummary(): string;
   /** Human summary of failed optional health checks. */
   healthSummary(): string;
+  /**
+   * Goal-scoped operation contracts derived from the user's request.
+   * Each explicitly requested write/execute/verify/delete must be
+   * independently proven — a passed step on unrelated evidence does
+   * not satisfy them.
+   */
+  goalContractStates(contracts: readonly GoalOperationContract[]): GoalContractState[];
 }
 
 /**
@@ -622,6 +845,84 @@ export interface MissionEvidenceTrackerOptions {
   onMutation?: () => void;
 }
 
+// ─── Goal-contract evidence classification ─────────────────────────
+// Tool-level predicates for the goal-scoped contracts. EvidenceType is
+// too coarse here: project.write_file and project.run BOTH map to
+// "command_result", so a write and an execute are indistinguishable by
+// type alone — the contract check reads the recorded call inputs.
+
+const GOAL_WRITE_TOOLS: ReadonlySet<string> = new Set([
+  "project.write_file",
+  "project.edit_file",
+]);
+/** Evidence types that prove something was actually executed. */
+const GOAL_EXECUTE_EVIDENCE: ReadonlySet<EvidenceType> = new Set([
+  "command_result",
+  "test_result",
+  "build_result",
+  "typecheck_result",
+]);
+/** Read-only observe tools whose "not found" failure can prove a delete. */
+const GOAL_OBSERVE_TOOLS: ReadonlySet<string> = new Set([
+  "project.read_file",
+  "project.search",
+]);
+/** `project.run` commands that write file content without write_file. */
+const GOAL_WRITE_RUN_RE =
+  /writeFileSync|writeFile|createWriteStream|Set-Content|Out-File|fs\.write/i;
+/** Fallback delete-command match when classifyCommand misses a shell. */
+const GOAL_DELETE_CMD_RE =
+  /\b(?:rm|del|erase|unlink|rmdir|remove-item|rd|ri)\b/i;
+
+function runArgsText(inputs: Record<string, unknown> | null | undefined): string {
+  if (!inputs) return "";
+  const command = typeof inputs.command === "string" ? inputs.command : "";
+  const args = Array.isArray(inputs.args)
+    ? inputs.args.filter((a): a is string => typeof a === "string")
+    : [];
+  return [command, ...args].join(" ");
+}
+
+/** Is this recorded call/result a file write? */
+function isWriteEvidence(
+  toolId: string,
+  success: boolean,
+  inputs: Record<string, unknown> | null,
+): boolean {
+  if (!success) return false;
+  if (GOAL_WRITE_TOOLS.has(toolId)) return true;
+  return toolId === "project.run" && GOAL_WRITE_RUN_RE.test(runArgsText(inputs));
+}
+
+/** Is this recorded call/result an execution? */
+function isExecuteEvidence(
+  toolId: string,
+  success: boolean,
+  evidenceType: EvidenceType,
+): boolean {
+  if (!success) return false;
+  if (toolId === "project.run") return true;
+  return GOAL_EXECUTE_EVIDENCE.has(evidenceType) && toolId !== "project.write_file" && toolId !== "project.edit_file";
+}
+
+/** Is this `project.run` call a delete/remove operation? */
+function isDeleteRunCall(
+  toolId: string,
+  inputs: Record<string, unknown> | null,
+  cwd?: string,
+): boolean {
+  if (toolId !== "project.run" || !inputs) return false;
+  const command = typeof inputs.command === "string" ? inputs.command : "";
+  if (!command) return false;
+  const args = Array.isArray(inputs.args)
+    ? inputs.args.filter((a): a is string => typeof a === "string")
+    : [];
+  try {
+    if (classifyCommand(command, args, cwd).capability === "destructive") return true;
+  } catch { /* fall through to pattern match */ }
+  return GOAL_DELETE_CMD_RE.test(runArgsText(inputs));
+}
+
 export function createMissionEvidenceTracker(
   mutationTools: ReadonlySet<string>,
   options?: MissionEvidenceTrackerOptions,
@@ -637,15 +938,29 @@ export function createMissionEvidenceTracker(
    * classifies with inputs (project.run needs the actual command);
    * recordToolResult consumes one entry per result so a DENIED or
    * cancelled mutation attempt never counts as an executed mutation.
+   * `scratch` marks calls confined to `.litt/` — LiTT's own gitignored
+   * workspace — which never counts as a PROJECT mutation.
    */
-  const pendingMutationCalls: string[] = [];
+  const pendingMutationCalls: { toolId: string; scratch: boolean }[] = [];
   let executedMutations = 0;
   /**
-   * Failures that prove the command NEVER ran — approval denied or
-   * cancelled before spawn. Anything else (exit codes, timeouts,
-   * partial output) may have changed the project and stays conservative.
+   * Failures that prove the command NEVER ran — approval denied,
+   * cancelled before spawn, or refused by a pre-execution gate
+   * ("Blocked: ... outside the project sandbox"). Anything else
+   * (exit codes, timeouts, partial output) may have changed the
+   * project and stays conservative. A sandbox-blocked write_file
+   * provably wrote nothing — counting it as a mutation sent a
+   * trivial temp-file mission into the full repo check gate.
    */
-  const NON_EXECUTION_RE = /approval denied|cancelled by user|not available/i;
+  const NON_EXECUTION_RE = /approval denied|cancelled by user|not available|blocked:/i;
+  /**
+   * Call inputs awaiting their result, in call order — same consumption
+   * pattern as pendingMutationCalls but for EVERY tool, so goal
+   * contracts can classify what a `project.run` actually ran (a delete
+   * is a destructive-classified command, a write is a file-mutating
+   * one). Bounded; the loop is sequential so depth stays tiny.
+   */
+  const pendingCallInputs: { toolId: string; inputs: Record<string, unknown> | null; consumed: boolean }[] = [];
   const results: {
     toolId: string;
     evidenceType: EvidenceType;
@@ -653,14 +968,50 @@ export function createMissionEvidenceTracker(
     success: boolean;
     message: string;
     health: boolean;
+    inputs: Record<string, unknown> | null;
+    /** Failed read/search whose message reports the target absent —
+     *  a deletion-proof candidate, exempt from failure accounting ONLY
+     *  when a destructive command succeeded before it. */
+    absenceCandidate: boolean;
   }[] = [];
+
+  // ─── Goal-contract predicates ──────────────────────────────────
+  // An absence-reporting read ("file not found") is NOT a failure when
+  // it is the requested proof that a delete happened: a destructive
+  // command succeeded earlier, and this read confirms the target is
+  // gone. Without the exemption the verification step itself would
+  // count as an unrecovered failure and fail the mission it proved.
+  const isExemptAbsenceProof = (idx: number): boolean => {
+    const r = results[idx];
+    if (!r?.absenceCandidate) return false;
+    for (let j = 0; j < idx; j++) {
+      const prior = results[j];
+      if (prior.success && isDeleteRunCall(prior.toolId, prior.inputs, cwd)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const isCountedFailure = (r: (typeof results)[number], idx: number): boolean =>
+    !r.success && !r.health && !(r.absenceCandidate && isExemptAbsenceProof(idx));
 
   return {
     recordToolCall(toolId: string, inputs?: Record<string, unknown> | null): void {
       if (isHealthCheckTool(toolId, inputs)) healthTools.add(toolId);
+      pendingCallInputs.push({
+        toolId,
+        inputs: inputs ?? null,
+        consumed: false,
+      });
+      if (pendingCallInputs.length > 200) {
+        let drop = 0;
+        while (drop < pendingCallInputs.length && pendingCallInputs[drop].consumed) drop++;
+        pendingCallInputs.splice(0, drop === 0 ? 1 : drop);
+      }
       if (isMutatingToolCall(toolId, mutationTools, inputs, cwd)) {
-        pendingMutationCalls.push(toolId);
-        if (!mutated) {
+        const scratch = isScratchConfinedCall(toolId, inputs);
+        pendingMutationCalls.push({ toolId, scratch });
+        if (!mutated && !scratch) {
           mutated = true;
           onMutation?.();
         }
@@ -672,9 +1023,11 @@ export function createMissionEvidenceTracker(
       message: string,
       stepId?: string | null,
     ): void {
-      const idx = pendingMutationCalls.indexOf(toolId);
-      const wasMutatingAttempt = idx !== -1;
-      if (wasMutatingAttempt) pendingMutationCalls.splice(idx, 1);
+      const idx = pendingMutationCalls.findIndex((e) => e.toolId === toolId);
+      const pending = idx !== -1 ? pendingMutationCalls[idx] : undefined;
+      if (pending) pendingMutationCalls.splice(idx, 1);
+      const wasScratchAttempt = pending?.scratch === true;
+      const wasMutatingAttempt = pending !== undefined && !wasScratchAttempt;
 
       // The mission counts as MUTATING only when a mutation could have
       // actually changed the project: a success, or a failure that is
@@ -688,10 +1041,18 @@ export function createMissionEvidenceTracker(
       // on any non-denied result.
       const mutatingResult =
         wasMutatingAttempt ||
-        (toolId !== "project.run" && mutationTools.has(toolId));
+        (toolId !== "project.run" && mutationTools.has(toolId) && !wasScratchAttempt);
       if (mutatingResult && (success || !NON_EXECUTION_RE.test(message))) {
         executedMutations++;
       }
+
+      // Attach this result to its call's inputs (first unconsumed match)
+      // so goal contracts can classify what actually ran.
+      const callIdx = pendingCallInputs.findIndex(
+        (c) => !c.consumed && c.toolId === toolId,
+      );
+      const callInputs = callIdx !== -1 ? pendingCallInputs[callIdx].inputs : null;
+      if (callIdx !== -1) pendingCallInputs[callIdx].consumed = true;
 
       results.push({
         toolId,
@@ -700,6 +1061,11 @@ export function createMissionEvidenceTracker(
         success,
         message: message.slice(0, 200),
         health: healthTools.has(toolId),
+        inputs: callInputs,
+        absenceCandidate:
+          !success &&
+          GOAL_OBSERVE_TOOLS.has(toolId) &&
+          FILE_ABSENCE_MESSAGE_RE.test(message),
       });
       if (results.length > MAX_EVIDENCE_RESULTS) results.shift();
     },
@@ -726,8 +1092,12 @@ export function createMissionEvidenceTracker(
     hasFailedEvidence(): boolean {
       // Only UNRECOVERED failures count — a tool that failed and later
       // succeeded is recorded history, not an outstanding objective.
+      // Exempt: absence-proof reads that verified a requested delete.
       const succeeded = new Set(results.filter((r) => r.success).map((r) => r.toolId));
-      return results.some((r) => !r.success && !r.health && !succeeded.has(r.toolId));
+      return results.some(
+        (r, i) =>
+          isCountedFailure(r, i) && !succeeded.has(r.toolId),
+      );
     },
     evidenceTypeState(type: EvidenceType): { attempted: boolean; succeeded: boolean; failed: boolean; lastFailureMessage: string } {
       // Required-evidence tracking sees every record of the type —
@@ -748,7 +1118,9 @@ export function createMissionEvidenceTracker(
     },
     failedSummary(): string {
       const succeeded = new Set(results.filter((r) => r.success).map((r) => r.toolId));
-      const failed = results.filter((r) => !r.success && !r.health && !succeeded.has(r.toolId));
+      const failed = results.filter(
+        (r, i) => isCountedFailure(r, i) && !succeeded.has(r.toolId),
+      );
       if (failed.length === 0) return "";
       return failed
         .map((r) => `${r.toolId}: ${r.message.slice(0, 100)}`)
@@ -760,6 +1132,95 @@ export function createMissionEvidenceTracker(
       return failed
         .map((r) => `${r.toolId}: ${r.message.slice(0, 100)}`)
         .join("; ");
+    },
+    goalContractStates(
+      contracts: readonly GoalOperationContract[],
+    ): GoalContractState[] {
+      if (contracts.length === 0) return [];
+
+      // First index of any successful action-class result — write,
+      // execute, or delete. "verify" needs an observation AFTER the
+      // work began, not after the LAST action ("verify output, then
+      // delete" must not require a post-delete observation).
+      const firstActionIdx = results.findIndex(
+        (r) =>
+          r.success &&
+          (isWriteEvidence(r.toolId, true, r.inputs) ||
+            isExecuteEvidence(r.toolId, true, r.evidenceType) ||
+            isDeleteRunCall(r.toolId, r.inputs, cwd)),
+      );
+      const hasPostActionObservation = results.some(
+        (r, i) => i > firstActionIdx && r.success && !r.health,
+      );
+      // A check execution (tests/build/typecheck) IS its own
+      // verification — "run tests and verify they pass" needs no
+      // second observation. An arbitrary script run does: its exit
+      // code proves it ran, not that its output was checked.
+      const execIsSelfVerifying =
+        contracts.every((c) => c.kind === "execute" || c.kind === "verify") &&
+        results.some(
+          (r) =>
+            r.success &&
+            (r.evidenceType === "test_result" ||
+              r.evidenceType === "build_result" ||
+              r.evidenceType === "typecheck_result"),
+        );
+
+      const writeOk = results.some((r) =>
+        isWriteEvidence(r.toolId, r.success, r.inputs),
+      );
+      const executeOk = results.some((r) =>
+        isExecuteEvidence(r.toolId, r.success, r.evidenceType),
+      );
+      const deleteOk = results.some(
+        (r) => r.success && isDeleteRunCall(r.toolId, r.inputs, cwd),
+      );
+
+      const hasActionContracts = contracts.some((c) => c.kind !== "verify");
+      // Verify = an independent observation after the action work.
+      // When the goal asks ONLY to verify ("verify the tests pass"),
+      // the executing check IS the verification — no extra step.
+      const verifyOk = !hasActionContracts
+        ? executeOk
+        : hasPostActionObservation || execIsSelfVerifying;
+
+      const satisfiedFor = (kind: GoalOperationKind): { ok: boolean; detail: string } => {
+        switch (kind) {
+          case "write":
+            return {
+              ok: writeOk,
+              detail: writeOk
+                ? ""
+                : "no successful file write recorded — project.write_file/edit_file or a file-writing command must succeed",
+            };
+          case "execute":
+            return {
+              ok: executeOk,
+              detail: executeOk
+                ? ""
+                : "no successful execution recorded — the script/command must actually run",
+            };
+          case "verify":
+            return {
+              ok: verifyOk,
+              detail: verifyOk
+                ? ""
+                : "no observation after the last action — re-check the output/result explicitly (read the file or re-run and inspect)",
+            };
+          case "delete":
+            return {
+              ok: deleteOk,
+              detail: deleteOk
+                ? ""
+                : "no successful delete/remove recorded — a destructive command (rm/del/Remove-Item/etc.) must succeed",
+            };
+        }
+      };
+
+      return contracts.map((c) => {
+        const { ok, detail } = satisfiedFor(c.kind);
+        return { ...c, satisfied: ok, detail };
+      });
     },
     summary(): string {
       if (results.length === 0) return "no tool evidence collected";

@@ -16,6 +16,8 @@
  * whether to plan, not whether to mission.
  */
 
+import { decomposeSequentialRequest } from "@litt/agent-core";
+
 export type MissionComplexity = "simple" | "complex";
 
 /**
@@ -34,6 +36,16 @@ export type MissionComplexity = "simple" | "complex";
  */
 export function classifyMissionComplexity(input: string): MissionComplexity {
   const lower = input.toLowerCase().trim();
+
+  // ─── Compound requests are NEVER simple ───
+  // A request the sequential decomposer can split into ordered steps
+  // ("create X, then run Y, then delete Z") is compound by definition.
+  // The single-step shortcut would collapse it into one mission step
+  // and let the model silently skip required operations — observed
+  // live: file written, run/verify/delete dropped, mission reported
+  // complete. Such requests always take the planning path so every
+  // operation gets its own step and evidence contract.
+  if (decomposeSequentialRequest(input) !== null) return "complex";
 
   // ─── Complex signals — multi-step, architecture, open-ended ───
   const complexSignals = [
@@ -80,6 +92,15 @@ export function classifyMissionComplexity(input: string): MissionComplexity {
   for (const signal of simpleSignals) {
     if (lower.includes(signal)) return "simple";
   }
+
+  // ── Straightforward single-answer asks ──
+  // One question with one answer does not need a planning round; the lane
+  // still gathers evidence with read tools, it only skips the planner. The
+  // complex signals above are checked first, so "explain how to implement
+  // auth" (architecture/implement) and "scan the repo" stay planned.
+  const directQuestion =
+    /^\s*(?:what|what's|whats|where|which|who|when|why|how many|how much|list|show|tell me|give me|explain|describe)\b/;
+  if (directQuestion.test(lower) && lower.length <= 120) return "simple";
 
   // ─── Heuristic fallback ───
   // Long requests (>80 chars) tend to be multi-step → complex.

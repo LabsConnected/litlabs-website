@@ -159,6 +159,16 @@ test("detectMutationRequest honors negation guards", () => {
   assert.equal(detectMutationRequest("do not touch tests, but edit src/a.ts"), true);
   assert.equal(detectCreationRequest("build me a website"), true);
   assert.equal(detectCreationRequest("don't build me a website"), false);
+  // ESM/CJS targets count as artifacts. They were missing from every
+  // extension list, so "create a script named x.mjs" matched NO creation
+  // and NO mutation gate and a run that created nothing reported COMPLETE
+  // (measured 4/10 live repetitions, 2026-12-08).
+  assert.equal(detectCreationRequest("Create a Node script named rep4.mjs whose only output is ok"), true);
+  assert.equal(detectMutationRequest("Create a Node script named rep4.mjs whose only output is ok"), true);
+  assert.equal(detectCreationRequest("create rep4.cjs that prints hi"), true);
+  assert.equal(detectCreationRequest("create tools/build.mts"), true);
+  // A read-only question about an .mjs file asks for no mutation.
+  assert.equal(detectMutationRequest("what is in rep4.mjs?"), false);
 });
 
 // ─── Path normalization ────────────────────────────────────────────

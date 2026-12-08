@@ -20,8 +20,11 @@ import {
   detectExecRequest,
   ToolRegistry,
   buildDateContext,
+  LITT_COMPACT_IDENTITY,
+  LITT_HONESTY_RULES,
   type AgentLoopResult,
   type AgentLoopOptions,
+  buildToolList,
   type ChatMessage,
   type RuntimeEvent,
   type StreamChunk,
@@ -33,6 +36,20 @@ import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane
 import { isConversationalPrompt, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
 import { isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import {
+  executeReadTools,
+  formatDeterministicReadAnswer,
+  matchReadTools,
+  type ReadMatch,
+} from "../lib/read-lane.js";
+import {
+  matchMachineLane,
+  refusalReason,
+  formatMachineResult,
+  commandFromInputs,
+  isProvablyReadOnly,
+  type MachineCommandResult,
+} from "../lib/machine-lane.js";
+import {
   firstAvailableRuntime,
   isPronounRunClause,
   lastWrittenPath,
@@ -41,6 +58,19 @@ import {
 } from "../lib/run-file.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
+import { registerMcpTools } from "../lib/mcp/register.js";
+import {
+  isEditRequest,
+  missingEditTarget,
+  snapshotExistingTargets,
+  unmodifiedTargets,
+} from "../lib/request-verification.js";
+import {
+  collectFileReadEvidence,
+  isFileContentQuestion,
+  missingReadPaths,
+  verifyRepositoryFileRead,
+} from "../lib/file-read-evidence.js";
 import { createToolCallStreamFilter } from "../lib/tool-call-stream.js";
 import { createAskOutput } from "../lib/ask-output.js";
 import { hasAnyProviderKey, resolveProviderAdapter, providerLabel, resolveIdleStallMs } from "../lib/model-provider.js";
@@ -262,35 +292,38 @@ export function parseAskArgs(args: string[]): ParsedAskArgs {
       execMode = value;
     }
   };
-  while (rest.length > 0) {
-    const head = rest[0]!;
-    if (head === "--chat") { execMode = "chat"; rest.shift(); continue; }
-    if (head === "--code") { execMode = "code"; rest.shift(); continue; }
-    if (head === "--agent") { execMode = "agent"; rest.shift(); continue; }
-    if (head === "--yes" || head === "-y") { yes = true; rest.shift(); continue; }
-    if (head === "--json" || head === "--jsonl") { rest.shift(); continue; }
-    if (head === "--sessions" || head === "--list-sessions") { sessionsList = true; rest.shift(); continue; }
-    if (head === "--new" || head === "--new-session") { newSession = true; rest.shift(); continue; }
-    if (head === "--prompt-file" && rest.length > 1) {
-      promptFile = rest[1];
-      rest.splice(0, 2);
+  // Flags are recognised ANYWHERE before "--", not only in a leading run.
+  // `litt ask "append hello to notes.md" --yes` used to leave "--yes" inside
+  // the question, which defeated deterministic routing (the planner saw a
+  // trailing flag and gave up) and sent the raw flag to the model as prompt
+  // text. Literal text that looks like a flag can be passed after "--".
+  const questionWords: string[] = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const head = rest[i]!;
+    if (head === "--chat") { execMode = "chat"; continue; }
+    if (head === "--code") { execMode = "code"; continue; }
+    if (head === "--agent") { execMode = "agent"; continue; }
+    if (head === "--yes" || head === "-y") { yes = true; continue; }
+    if (head === "--json" || head === "--jsonl") continue;
+    if (head === "--sessions" || head === "--list-sessions") { sessionsList = true; continue; }
+    if (head === "--new" || head === "--new-session") { newSession = true; continue; }
+    if (head === "--prompt-file" && i + 1 < rest.length) {
+      promptFile = rest[i + 1];
+      i += 1;
       continue;
     }
-    if ((head === "--session" || head === "--resume") && rest.length > 1) {
-      session = rest[1];
-      rest.splice(0, 2);
+    if ((head === "--session" || head === "--resume") && i + 1 < rest.length) {
+      session = rest[i + 1];
+      i += 1;
       continue;
     }
-    if ((head === "--exec" || head === "--mode-exec") && rest.length > 1) {
-      takeMode(rest[1]);
-      rest.splice(0, 2);
+    if ((head === "--exec" || head === "--mode-exec") && i + 1 < rest.length) {
+      takeMode(rest[i + 1]);
+      i += 1;
       continue;
     }
-    break;
+    questionWords.push(head);
   }
-  // --json/--jsonl are flags wherever they appear before "--" (same
-  // contract as lib/ask-output.ts), not just in the leading-flag run.
-  const questionWords = rest.filter((a) => a !== "--json" && a !== "--jsonl");
   if (separator >= 0) questionWords.push(...args.slice(separator + 1));
   return {
     question: questionWords.join(" ").trim(),
@@ -318,11 +351,21 @@ export function modelEnvForMode(mode: AskExecMode): string {
 
 // Date context is built per-call inside chatSystemPrompt()/CODE prompt —
 // a long-lived process must never serve a stale calendar.
-const CODE_SYSTEM_PROMPT = () => `${buildDateContext()}
+/**
+ * CODE-mode system prompt.
+ *
+ * Exported so the identity/answer rules are testable exactly as the model
+ * receives them — the "answers are generated, not executed" contract is a
+ * prompt guarantee, not a post-hoc string edit.
+ */
+export const buildCodeSystemPrompt = () => `${buildDateContext()}
 
+${LITT_COMPACT_IDENTITY}
 You are LiTT in CODE mode. The user wants code produced directly in this reply.
 Output the complete, runnable code plus a brief explanation. No tools are available: do not inspect the project, do not emit tool calls, and do not ask for files. If the request genuinely requires changing the project, say so plainly instead of pretending to edit anything.
+${LITT_HONESTY_RULES}
 If asked who you are, who made you, or what model/company serves this request, answer as LiTT (LiTTree Lab Studios) and name the serving provider/model — never claim a different assistant identity or developer.`;
+const CODE_SYSTEM_PROMPT = buildCodeSystemPrompt;
 
 export async function askCommand(args: string[], session?: RuntimeSession): Promise<number> {
   const parsed = parseAskArgs(args);
@@ -475,6 +518,21 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // Use the detected project root (walks upward from cwd)
   const projectRoot = project.rootDir;
 
+  // ─── Request verification (pre-flight) ──────────────────────────
+  // An edit request that names a file which does not exist is a request
+  // error. Left to the model, the measured behaviour was to invent the
+  // file (`missing-file.js`, 29 junk bytes) and run a build.
+  const missingEditPath = missingEditTarget(question, projectRoot);
+  if (missingEditPath) {
+    fail(`Cannot edit ${missingEditPath}: no such file in ${projectRoot}.`);
+    console.log(`${c.dim}  Name an existing file, or ask to create it. Nothing was changed.${c.reset}`);
+    return 1;
+  }
+  // Snapshot the request's own existing targets so completion can be
+  // checked against the user's actual request, not just tool success.
+  const requestedEdit = isEditRequest(question);
+  const requestedTargets = requestedEdit ? snapshotExistingTargets(question, projectRoot) : [];
+
   // Persistent conversation: --session NAME resumes stored history,
   // --new starts the named session over. History is replayed through
   // compactHistory so small context windows stay bounded.
@@ -525,15 +583,25 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     closeApprovalPrompt = driveApprovalBridgeFromTty(approvalBridge);
     onApprovalRequired = (request, risk) => approvalBridge.request(request, risk);
   } else if (explicitYes) {
+    // --yes is explicit operator authorization for approval-required work on
+    // this invocation. Dangerous/destructive risk is NEVER auto-approved.
+    //
+    // Non-shell mutating tools arrive with risk=null, so risk alone cannot
+    // decide them. `project.run` stays outside this allowlist on purpose: an
+    // arbitrary argv with no risk assessment is exactly the case where an
+    // automatic yes must not substitute for a human. Project-script tools
+    // (build/check/test) and write_file (path-safety enforced by its handler)
+    // are approved, which is what a headless deterministic run needs.
+    const explicitlyApprovedTools = new Set([
+      "project.write_file",
+      "project.build",
+      "project.check",
+      "project.test",
+    ]);
     onApprovalRequired = async (request, risk) => {
-      // --yes is explicit operator authorization for approval-required
-      // work on this invocation. Dangerous/destructive risk is NEVER
-      // auto-approved; non-shell mutating tools arrive with risk=null
-      // and only project.write_file is approved (path safety is enforced
-      // by its handler).
       if (risk?.level === "dangerous") return false;
       if (risk) return true;
-      return request.toolId === "project.write_file";
+      return explicitlyApprovedTools.has(request.toolId);
     };
   } else {
     onApprovalRequired = async () => false;
@@ -562,6 +630,147 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // createGateway still shares the session's shell/executor/store rather
   // than forking a second host for them.
   const gateway = sess.createGateway(tools, onApprovalRequired);
+
+  // ─── MCP tools ────────────────────────────────────────────────────
+  // Configured MCP servers (see lib/mcp) register into THIS registry, so
+  // their tools go through the same gateway/approval/policy path as every
+  // built-in tool. No config means one ENOENT read and no child processes.
+  // A broken server is reported, never fatal; it simply contributes no
+  // tools, and the run continues with real capabilities only.
+  const mcpReport = directAnswerOnly ? null : await registerMcpTools(tools);
+  if (mcpReport && mcpReport.degraded) {
+    for (const server of mcpReport.servers.filter((s) => !s.connected)) {
+      console.error(`${c.yellow}!${c.reset} MCP server ${server.name} unavailable: ${server.error ?? "unknown error"}`);
+    }
+    for (const error of mcpReport.configErrors) {
+      console.error(`${c.yellow}!${c.reset} MCP config: ${error}`);
+    }
+  }
+  if (mcpReport) {
+    process.once("exit", () => {
+      void mcpReport.dispose();
+    });
+  }
+
+  // ─── MACHINE lane — parity with the cockpit ────────────────────────
+  // The identical request used to behave differently by entry point:
+  // "check my PC health" ran real local commands in the TUI and went to
+  // the model in `litt ask`. The lane, the refusal rules and the
+  // read-only auto-approval boundary are the SAME code the cockpit uses;
+  // only the rendering differs.
+  const machineMatch = matchMachineLane(question);
+  if (machineMatch) {
+    const machineReadOnly = machineMatch.readOnly === true;
+    const machineGateway = machineReadOnly
+      ? sess.createGateway(tools, async (request, approvalRisk) => {
+          if (request.toolId === "project.run") {
+            const requested = commandFromInputs(request.inputs);
+            if (requested && isProvablyReadOnly(requested)) return true;
+          }
+          return onApprovalRequired(request, approvalRisk);
+        })
+      : gateway;
+    const machineStartedAt = Date.now();
+    const results: MachineCommandResult[] = [];
+    for (const cmd of machineMatch.commands) {
+      const refusal = refusalReason(cmd, { readOnly: machineReadOnly });
+      if (refusal) {
+        results.push({
+          command: cmd,
+          result: {
+            status: "failed",
+            success: false,
+            message: `Refused: ${refusal}`,
+            data: { code: machineReadOnly ? "READ_ONLY_REFUSED" : "DESTRUCTIVE_REFUSED" },
+          },
+          ms: 0,
+          locus: "local",
+        });
+        continue;
+      }
+      const t0 = Date.now();
+      let result: ToolResult;
+      try {
+        const gr = await machineGateway.execute({
+          toolId: "project.run",
+          inputs: { command: cmd.command, args: cmd.args },
+          cwd: projectRoot,
+          mode,
+          identity: {
+            tenantId: "cli-tenant",
+            userId: "cli-user",
+            actorId: "cli-user",
+            trusted: false,
+            // Headless with no approver means SEC-4 refuses before any
+            // callback is consulted, which would make every local
+            // diagnostic fail in `litt ask` while the same request works
+            // in the cockpit. For this lane the approver below IS the
+            // consent channel, and it grants ONLY commands proven
+            // read-only; anything else is handed to onApprovalRequired,
+            // which still refuses without --yes.
+            interaction: machineReadOnly ? "interactive" : (interactive || explicitYes ? "interactive" : "headless"),
+          },
+        });
+        result = gr.result;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        result = { status: "failed", success: false, message: msg, data: { error: msg } };
+      }
+      results.push({ command: cmd, result, ms: Date.now() - t0, locus: "local" });
+    }
+
+    const machineText = results.map(formatMachineResult).join("\n\n");
+    const machineOk = results.every((r) => r.result.success);
+    const machineDurationMs = Date.now() - machineStartedAt;
+
+    if (askSession) {
+      askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+      askSession.messages.push({
+        role: "assistant",
+        content: machineText,
+        ts: Date.now(),
+        termination: machineOk ? "complete" : "failed",
+      });
+      if (askSession.messages.length > 400) {
+        askSession.messages = askSession.messages.slice(-400);
+      }
+      try {
+        if (parsed.newSession) saveSession(askSession);
+        else saveSessionTurn(askSession);
+      } catch { /* session save must not fail the ask */ }
+    }
+
+    if (output.structured) {
+      for (const r of results) {
+        output.event("tool.result", {
+          toolId: "project.run",
+          success: r.result.success,
+          message: r.result.message,
+          durationMs: r.ms,
+        });
+      }
+      return output.finish(machineOk ? 0 : 1, machineOk ? "complete" : "failed", {
+        content: machineText,
+        rounds: 0,
+        durationMs: machineDurationMs,
+        usage: { total_tokens: 0, available: true },
+        provider: "local-machine-lane",
+        model: "local-machine-lane",
+        toolCalls: results.map(({ command, result, ms }) => ({
+          toolId: "project.run",
+          toolCallId: `machine_${command.raw}`,
+          durationMs: ms,
+          status: result.status,
+          success: result.success,
+          message: result.message,
+        })),
+        filesChanged: [],
+      });
+    }
+    console.log(`${c.dim}LOCAL machine lane — no model call (${machineDurationMs}ms)${c.reset}`);
+    console.log(machineText);
+    return machineOk ? 0 : 1;
+  }
 
   // ─── UTILITY lane — the same direct-lookup fast path the TUI uses ───
   // Trivial factual lookups (weather/time/date/calculator/business-
@@ -783,7 +992,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       const neededTokens = estimateAskContextTokens({
         question,
         priorMessages: askSession ? sessionPriorMessages(askSession) : [],
-        toolsJson: JSON.stringify(tools.list()),
+        // Measure the tool list the way the prompt renders it (compact for
+        // every local Ollama lane). Estimating from the full JSON schemas
+        // overstated the request ~4× and forced an unnecessary 8k -> 16k
+        // context reroute on every agent turn (measured 2026-12-08).
+        toolsJson: buildToolList(tools.list(), true),
         execMode,
       });
       // Context-aware routing: when the resolved model's PROVEN window is
@@ -1108,6 +1321,82 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           }
           continue;
         }
+        if (op.kind === "file_append") {
+          const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
+          if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
+          const current = typeof read.data.content === "string" ? read.data.content : "";
+          // Append never replaces: existing bytes stay byte-for-byte, and the
+          // new line goes after a separating newline when needed.
+          const separator = current.length > 0 && !current.endsWith("\n") ? "\n" : "";
+          const next = `${current}${separator}${op.content}\n`;
+          const write = await execOne("project.write_file", { path: op.path, content: next }, op.label);
+          if (!write.success) { allOk = false; lines.push(`✗ ${op.label}: ${write.message}`); continue; }
+          const verify = await execOne("project.read_file", { path: op.path }, `Verifying ${op.path}`);
+          const after = verify.success && typeof verify.data.content === "string" ? verify.data.content : null;
+          if (after === null || !after.startsWith(current) || !after.includes(op.content)) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: written content did not match — existing bytes or appended text missing`);
+            continue;
+          }
+          lines.push(`✓ ${op.label}: appended ${op.content.length} bytes, ${after.length} total`);
+          continue;
+        }
+        if (op.kind === "file_rename_symbol") {
+          const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
+          if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
+          const current = typeof read.data.content === "string" ? read.data.content : "";
+          const escaped = op.from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const pattern = new RegExp(`\\b${escaped}\\b`, "g");
+          const occurrences = (current.match(pattern) ?? []).length;
+          if (occurrences === 0) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: symbol "${op.from}" not found — file left unchanged`);
+            continue;
+          }
+          const next = current.replace(pattern, op.to);
+          const write = await execOne("project.write_file", { path: op.path, content: next }, op.label);
+          if (!write.success) { allOk = false; lines.push(`✗ ${op.label}: ${write.message}`); continue; }
+          const verify = await execOne("project.read_file", { path: op.path }, `Verifying ${op.path}`);
+          const after = verify.success && typeof verify.data.content === "string" ? verify.data.content : null;
+          const oldLeft = after ? (after.match(pattern) ?? []).length : -1;
+          const newCount = after ? (after.match(new RegExp(`\\b${op.to.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g")) ?? []).length : 0;
+          const preservedLines = after !== null && after.split("\n").length === current.split("\n").length;
+          if (oldLeft !== 0 || newCount < occurrences || !preservedLines) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: verification failed (old refs left: ${oldLeft}, new refs: ${newCount}, expected ≥${occurrences})`);
+            continue;
+          }
+          lines.push(`✓ ${op.label}: ${occurrences} reference${occurrences === 1 ? "" : "s"} updated`);
+          continue;
+        }
+        if (op.kind === "file_insert") {
+          const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
+          if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
+          const current = typeof read.data.content === "string" ? read.data.content : "";
+          const fileLines = current.split("\n");
+          const anchorIndex = fileLines.findIndex((line) => line.includes(op.anchor));
+          if (anchorIndex === -1) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: anchor line not found ("${op.anchor}") — file left unchanged`);
+            continue;
+          }
+          const insertAt = op.position === "before" ? anchorIndex : anchorIndex + 1;
+          const nextLines = [...fileLines.slice(0, insertAt), op.content, ...fileLines.slice(insertAt)];
+          const write = await execOne("project.write_file", { path: op.path, content: nextLines.join("\n") }, op.label);
+          if (!write.success) { allOk = false; lines.push(`✗ ${op.label}: ${write.message}`); continue; }
+          const verify = await execOne("project.read_file", { path: op.path }, `Verifying ${op.path}`);
+          const after = verify.success && typeof verify.data.content === "string" ? verify.data.content : null;
+          // Evidence, not a claim: the anchor and every previous line must
+          // still be present, plus exactly one new line.
+          const preserved = after !== null && current.split("\n").every((line) => after.includes(line));
+          if (!preserved || !after.includes(op.content) || after.split("\n").length !== fileLines.length + 1) {
+            allOk = false;
+            lines.push(`✗ ${op.label}: written content did not match — insertion or preservation failed`);
+            continue;
+          }
+          lines.push(`✓ ${op.label}: inserted ${op.position} "${op.anchor}"`);
+          continue;
+        }
         if (op.kind === "file_replace") {
           const read = await execOne("project.read_file", { path: op.path }, `Reading ${op.path}`);
           if (!read.success) { allOk = false; lines.push(`✗ read ${op.path}: ${read.message}`); continue; }
@@ -1125,6 +1414,19 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           continue;
         }
         const r = await execOne(op.toolId, op.args, op.label);
+        // The point of "read X and tell me …" is the file's real content.
+        // runDirectOps already carries it in result.content (the structured
+        // path and scripts consume it), but text mode only printed the tool
+        // result line — measured on Android, the answer said "N chars from
+        // fixture.txt" and never surfaced the requested seed line. Print
+        // the actual bytes here, bounded like command output.
+        if (!output.structured && op.toolId === "project.read_file" && r.success) {
+          const text = typeof r.data?.content === "string" ? r.data.content : "";
+          if (text.trim()) {
+            const cap = text.length > 4000 ? `${text.slice(0, 4000)}\n… (truncated)` : text;
+            console.log(cap);
+          }
+        }
         // A write that reports success must leave a real file behind —
         // verify before letting a later "run it" trust the path.
         const wroteMissing =
@@ -1161,6 +1463,95 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         content: `${header}\n\n${lines.join("\n")}${detailLines.join("")}`,
         toolCalls,
         rounds: toolCalls.length,
+        durationMs: Date.now() - startedAt,
+        usage: { total_tokens: 0, available: true },
+        termination: allOk ? "complete" : "failed",
+      };
+    };
+
+    /**
+     * Deterministic READ lane for `litt ask` — the same bounded
+     * read-only path the cockpit uses (packages/litt-cli/src/lib/
+     * read-lane.ts), so one entry point cannot answer a metadata
+     * question differently from another.
+     *
+     * Measured live (2026-12-06, real Ollama): "what package manager and
+     * framework does this project use?" ran project.profile successfully
+     * (real answer: repro@1.0.0), then the model repeated the identical
+     * call, the duplicate guard refused it, and the run stopped with
+     * "the task was NOT completed" — correct evidence, wrong answer. A
+     * single bounded read has a deterministic formatter; there is no
+     * reason to ask a model to restate it (or to pay its context).
+     *
+     * Only used when NO synthesis is required: a compound read request
+     * still goes to the agent lane with real evidence, unchanged.
+     */
+    const runReadLane = async (match: ReadMatch): Promise<AgentLoopResult> => {
+      const startedAt = Date.now();
+      const toolCalls: AgentLoopResult["toolCalls"] = [];
+      const results = await executeReadTools(match.calls, async (toolId, args) => {
+        const toolCallId = `read_${Date.now()}_${toolCalls.length}`;
+        const label = match.calls.find((call) => call.toolId === toolId)?.label ?? toolId;
+        if (output.structured) {
+          output.event("tool.requested", { toolId, toolCallId });
+        } else {
+          console.log(`\n${c.blue}○${c.reset} ${c.bold}${label}${c.reset} ${c.dim}(${toolId})${c.reset}`);
+        }
+        const t0 = Date.now();
+        let result: ToolResult;
+        try {
+          const gr = await gateway.execute({
+            toolId,
+            inputs: args,
+            cwd: projectRoot,
+            mode,
+            identity: {
+              tenantId: "cli-tenant",
+              userId: "cli-user",
+              actorId: "cli-user",
+              trusted: false,
+              interaction: interactive || explicitYes ? "interactive" : "headless",
+            },
+            toolCallId,
+          });
+          result = gr.result;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          result = { status: "failed", success: false, message: msg, data: { error: msg } };
+        }
+        const durationMs = Date.now() - t0;
+        toolCalls.push({
+          toolCallId,
+          toolId,
+          toolName: toolId,
+          inputs: args,
+          result,
+          durationMs,
+        });
+        if (output.structured) {
+          output.event("tool.result", {
+            toolId,
+            success: result.success,
+            message: result.message,
+            durationMs,
+            toolCallId,
+          });
+        } else {
+          const icon = result.success ? `${c.green}✓${c.reset}` : `${c.red}✗${c.reset}`;
+          console.log(`${icon} ${toolId}: ${result.message}`);
+        }
+        return result;
+      });
+
+      const deterministic = formatDeterministicReadAnswer(results);
+      const allOk = results.every((r) => r.result.success);
+      const fallback = results
+        .map((r) => `${r.label}: ${r.result.success ? r.result.message : `FAILED — ${r.result.message}`}`)
+        .join("\n");
+      return {
+        content: deterministic ?? fallback,
+        toolCalls,
+        rounds: results.length,
         durationMs: Date.now() - startedAt,
         usage: { total_tokens: 0, available: true },
         termination: allOk ? "complete" : "failed",
@@ -1297,6 +1688,13 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     const sequentialSteps = !identityOnly && !directAnswerOnly && !directOpsPlan
       ? decomposeSequentialRequest(question)
       : null;
+    // Single, fully-covered read requests are answered from the tool's
+    // own result. Compound reads need synthesis and stay on the agent
+    // lane; anything mutating was already planned by planDirectOps.
+    const readMatch = !identityOnly && !directAnswerOnly && !directOpsPlan && !sequentialSteps
+      ? matchReadTools(question)
+      : null;
+    const deterministicRead = readMatch && !readMatch.needsSynthesis ? readMatch : null;
     const result: AgentLoopResult = identityOnly
       ? {
           content:
@@ -1311,15 +1709,80 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
         }
       : directOpsPlan
         ? await runDirectOps(directOpsPlan)
-        : sequentialSteps
-          ? await runSequentialSteps(sequentialSteps)
-          : await runAgentLoop(question, loopOptions);
+        : deterministicRead
+          ? await runReadLane(deterministicRead)
+          : sequentialSteps
+            ? await runSequentialSteps(sequentialSteps)
+            : await runAgentLoop(question, loopOptions);
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
     // Identity answers never streamed model deltas — print the
     // deterministic content so text output isn't silently empty.
     if (identityOnly && !output.structured) {
       console.log(result.content);
+    }
+
+    // ─── File-read grounding (post-flight) ─────────────────────────
+    // A read-only answer about a named repository file is checked against
+    // the bytes the read returned — or a fresh disk read when the model
+    // never opened the file. Invented content is never presented: the
+    // answer is replaced with the file's actual contents and the run is
+    // reported as failed. Mutating runs are exempt (a proposed fix may
+    // legitimately quote code that is not in the file yet).
+    if (result.termination === "complete" && !interrupted) {
+      const mutated = result.toolCalls.some(
+        (tc) => tc.toolId === "project.write_file" || tc.toolId === "project.edit_file",
+      );
+      const readOnly = !requestedEdit && !mutated;
+      if (readOnly && isFileContentQuestion(question)) {
+        const evidence = collectFileReadEvidence(result.toolCalls);
+        // A named file the model never opened is read through the SAME
+        // gateway as every other tool call — workspace ownership, path
+        // confinement, secret redaction and approvals are not bypassed by
+        // this fallback. A refused read yields no evidence, which the
+        // verdict reports as unverified rather than inventing contents.
+        for (const relative of missingReadPaths(question, evidence, projectRoot)) {
+          try {
+            const read = await gateway.execute({
+              toolId: "project.read_file",
+              inputs: { path: relative },
+              cwd: projectRoot,
+              mode,
+              identity: {
+                tenantId: "cli-tenant",
+                userId: "cli-user",
+                actorId: "cli-user",
+                trusted: false,
+                interaction: interactive || explicitYes ? "interactive" : "headless",
+              },
+              toolCallId: `read_grounding_${evidence.length}`,
+            });
+            const content = read.result.data?.content;
+            if (read.result.success && typeof content === "string") {
+              evidence.push({ path: relative, content });
+            }
+          } catch {
+            // No evidence — the verdict reports the file as unread.
+          }
+        }
+        const readVerdict = verifyRepositoryFileRead({
+          question,
+          answer: result.content,
+          evidence,
+          root: projectRoot,
+          readOnly,
+        });
+        if (readVerdict.checked && !readVerdict.verified) {
+          result.termination = "failed";
+          result.content = readVerdict.content;
+          if (!output.structured) {
+            fail(
+              `Read answer rejected: ${readVerdict.reason ?? "it did not match the file"}. ` +
+                `Showing the file's actual contents.`,
+            );
+          }
+        }
+      }
     }
 
     // Terminal failure/completion receipt must be truthful about what
@@ -1365,7 +1828,52 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       } catch { /* stats are best-effort */ }
     }
 
+    // ─── Request verification (post-flight) ─────────────────────────
+    // "complete" means the run claims it did the work. If the file the
+    // request named still has its pre-run content, that claim is false —
+    // measured: a 22-byte write to a NEW src/js/app.js, described as
+    // success while the requested app.js was never touched.
+    if (result.termination === "complete" && requestedTargets.length > 0) {
+      const untouched = unmodifiedTargets(requestedTargets, projectRoot);
+      if (untouched.length === requestedTargets.length) {
+        result.termination = "failed";
+        result.content =
+          `The requested file${untouched.length === 1 ? "" : "s"} ${untouched.join(", ")} ` +
+          `did not change. ${result.content}`;
+        if (!output.structured) {
+          fail(`Request NOT satisfied: ${untouched.join(", ")} is unchanged.`);
+        }
+      }
+    }
+
     const exitCode = interrupted || result.termination === "cancelled" ? 130 : result.termination === "complete" ? 0 : 1;
+
+    // Persist the turn BEFORE any output branch returns. The structured
+    // (--json/--jsonl) branch used to return above this block, so every
+    // machine-readable `ask --session` silently forgot the conversation:
+    // the next turn was context-free and `--sessions` never listed it.
+    // Stored history is capped — compaction handles the model-side budget.
+    if (askSession) {
+      askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+      if (result.content?.trim()) {
+        askSession.messages.push({
+          role: "assistant",
+          content: result.content,
+          ts: Date.now(),
+          termination: result.termination,
+        });
+      }
+      if (askSession.messages.length > 400) {
+        askSession.messages = askSession.messages.slice(-400);
+      }
+      try {
+        // --new intentionally overwrites; resumed sessions merge so a
+        // concurrent writer's turns are never silently lost.
+        if (parsed.newSession) saveSession(askSession);
+        else saveSessionTurn(askSession);
+      } catch { /* session save must not fail the ask */ }
+    }
+
     if (output.structured) {
       return output.finish(exitCode, interrupted ? "cancelled" : result.termination, {
         content: result.content,
@@ -1378,6 +1886,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           : { total_tokens: null, available: false },
         provider: model?.providerId ?? "local",
         model: model?.activeModel || model?.configuredModel || null,
+        // The model the caller ASKED for, and every transition away from it
+        // with its reason. A configured alias must never be reported as
+        // the served model, and a context reroute must not look silent.
+        modelRequested: selectedModel ?? null,
+        modelTransition: contextReroute,
         toolCalls: result.toolCalls.map(({ toolId, toolCallId, result: tool, durationMs }) => ({
           toolId, toolCallId, durationMs, status: tool.status, success: tool.success, message: tool.message,
           exitCode: typeof tool.data?.exitCode === "number" ? tool.data.exitCode : undefined,
@@ -1419,30 +1932,6 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       console.log(`${c.dim}Reason: ${result.content}${c.reset}`);
     }
 
-    // Persist the turn so the next --session ask sees this conversation.
-    // Stored history is capped — compaction handles the model-side budget.
-    if (askSession) {
-      askSession.messages.push({ role: "user", content: question, ts: Date.now() });
-      if (result.content?.trim()) {
-        askSession.messages.push({
-          role: "assistant",
-          content: result.content,
-          ts: Date.now(),
-          termination: result.termination,
-        });
-      }
-      if (askSession.messages.length > 400) {
-        askSession.messages = askSession.messages.slice(-400);
-      }
-      try {
-        // --new intentionally overwrites; resumed sessions merge so a
-        // concurrent writer's turns are never silently lost.
-        if (parsed.newSession) saveSession(askSession);
-        else saveSessionTurn(askSession);
-      } catch { /* session save must not fail the ask */ }
-    }
-
-
     return exitCode;
   } catch (err) {
     if (interrupted) return cancelled();
@@ -1465,12 +1954,21 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // fail for up to 15 minutes (observed: 92s stall, then
   // "ollama stream stalled" on a healthy daemon).
   const CANCEL_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  const onCancelSignal = () => {
+  let cancelSignalCount = 0;
+  const onCancelSignal = (sig: string) => {
+    cancelSignalCount += 1;
     interrupt();
-    // If an awaited step ignores the abort, do not become unkillable: the
-    // signal handler suppressed the default terminate, so exit shortly
-    // after the interrupt has had a chance to unwind.
-    setTimeout(() => process.exit(130), 5_000).unref();
+    // A second signal is an explicit "stop now". Re-aborting and waiting
+    // again is why a background run could ignore repeated interrupts for
+    // ten seconds on Android: every press only restarted the grace timer.
+    if (cancelSignalCount > 1) {
+      if (!output.structured) console.error(`\n${c.red}Force exit${c.reset} (${sig}).`);
+      process.exit(130);
+    }
+    // One signal: give cooperative cancellation a bounded window (fetch
+    // abort + child-process tree kill are immediate; this only covers a
+    // provider that ignores the abort). Never become unkillable.
+    setTimeout(() => process.exit(130), 3_000).unref();
   };
   for (const sig of CANCEL_SIGNALS) process.on(sig, onCancelSignal);
   try {

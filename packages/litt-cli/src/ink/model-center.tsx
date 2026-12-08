@@ -332,15 +332,34 @@ export function ModelCenter({
 
           {discoveryState !== "loading" && modelsByProvider.size > 0 && (
             <Box flexDirection="column">
-              {[...modelsByProvider.entries()].map(([provider, providerModels]) => {
-                const providerStatus = statuses.find((s) => s.providerId === provider);
-                const viaOpenRouter = providerStatus?.servedBy === "openrouter" && provider !== "openrouter";
-                return (
+              {(() => {
+                // Scroll window over the flattened model rows (provider
+                // headers don't count). The cursor row is
+                // selectableModels[modelIdx]; keep it inside the window
+                // so the highlight can never leave the screen.
+                const VISIBLE_ROWS = 12;
+                const flatAll: ModelDefinition[] = [];
+                for (const [, pms] of modelsByProvider) flatAll.push(...pms);
+                const cursorId = selectableModels[modelIdx]?.canonicalId;
+                const cursorRenderIdx = Math.max(0, flatAll.findIndex((m) => m.canonicalId === cursorId));
+                const maxStart = Math.max(0, flatAll.length - VISIBLE_ROWS);
+                const winStart = Math.min(Math.max(0, cursorRenderIdx - Math.floor(VISIBLE_ROWS / 2)), maxStart);
+                const winEnd = winStart + VISIBLE_ROWS;
+                let rowCursor = -1;
+                return [...modelsByProvider.entries()].map(([provider, providerModels]) => {
+                  const providerStatus = statuses.find((s) => s.providerId === provider);
+                  const viaOpenRouter = providerStatus?.servedBy === "openrouter" && provider !== "openrouter";
+                  const visibleModels = providerModels.filter(() => {
+                    rowCursor++;
+                    return rowCursor >= winStart && rowCursor < winEnd;
+                  });
+                  if (visibleModels.length === 0) return null;
+                  return (
                   <Box key={provider} flexDirection="column" marginBottom={0}>
                     <Text dimColor bold>
                       {provider.toUpperCase()}{viaOpenRouter ? " · via OpenRouter" : ""}
                     </Text>
-                    {providerModels.map((model) => {
+                    {visibleModels.map((model) => {
                       const isOnline = model.availability === "online";
                       const isOffline = model.availability === "offline";
                       const statusIcon = isOnline ? "✓" : isOffline ? "✗" : "?";
@@ -380,7 +399,8 @@ export function ModelCenter({
                     })}
                   </Box>
                 );
-              })}
+              })
+              })()}
             </Box>
           )}
         </Box>

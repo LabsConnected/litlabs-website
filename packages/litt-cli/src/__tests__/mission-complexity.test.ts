@@ -81,6 +81,20 @@ describe("classifyMissionComplexity", () => {
         "I need you to look into the authentication flow, check the database schema, and then fix the user session handling"
       )).toBe("complex");
     });
+
+    it("decomposable compound requests are NEVER simple (single-step shortcut guard)", () => {
+      // The skip-planning path creates ONE step for the whole request —
+      // a compound request there can silently drop required operations.
+      expect(classifyMissionComplexity(
+        "Create .litt/scratch/litt-test.js that prints 42, run it, verify the output is 42, then delete the file"
+      )).toBe("complex");
+      expect(classifyMissionComplexity(
+        "Write a script hello.js then run it"
+      )).toBe("complex");
+      expect(shouldSkipPlanning(
+        "Create .litt/scratch/litt-test.js that prints 42, run it, verify the output is 42, then delete the file"
+      )).toBe(false);
+    });
   });
 
   describe("shouldSkipPlanning", () => {

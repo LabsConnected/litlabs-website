@@ -15,7 +15,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import type { ShellExecutor, ProjectContext, ToolContext, ToolResult } from "./types.js";
-import { detectUnsupportedShellSyntax } from "./execution.js";
+import { detectUnsupportedShellSyntax, normalizeModelScratchPath } from "./execution.js";
 import { summarizePorcelain, type PorcelainSummary } from "./git-porcelain.js";
 
 // ─── Project Detection ────────────────────────────────────────────
@@ -434,7 +434,10 @@ export async function listFiles(
   // traversal, and — since this walks the REAL, symlink-resolved path —
   // an existing symlink inside the project that points outside it, so
   // this directory listing can't escape the project sandbox either way.
-  const normalizedDirPath = dirPath.trim() === "" ? "." : dirPath;
+  const normalizedDirPath = normalizeModelScratchPath(
+    shell.cwd,
+    dirPath.trim() === "" ? "." : dirPath,
+  );
   const resolved = resolveSandboxedPath(shell.cwd, normalizedDirPath);
   if (!resolved.ok) {
     return {
@@ -512,6 +515,7 @@ export async function readFile(
   filePath: string,
   maxBytes = 100_000,
 ): Promise<ToolResult> {
+  filePath = normalizeModelScratchPath(shell.cwd, filePath);
   // Path safety — blocks sensitive files AND an existing symlink inside
   // the project that resolves outside it (see resolveSandboxedPath()).
   const resolved = resolveSandboxedPath(shell.cwd, filePath);
@@ -577,6 +581,7 @@ export async function writeFile(
   content: string,
   maxBytes = 5_000_000,
 ): Promise<ToolResult> {
+  filePath = normalizeModelScratchPath(shell.cwd, filePath);
   const resolved = resolveSandboxedPath(shell.cwd, filePath);
   if (!resolved.ok) {
     return {

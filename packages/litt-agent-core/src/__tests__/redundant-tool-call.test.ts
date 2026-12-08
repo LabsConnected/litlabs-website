@@ -163,6 +163,48 @@ describe("filterRedundantToolCalls", () => {
     ];
     assert.deepEqual(filterRedundantToolCalls(calls, prior, [RUN_DEF]), calls);
   });
+
+  // Live repro (2026-12-06): a weak local model emitted the SAME
+  // project.write_file proposal (identical path + content) more than once
+  // in a SINGLE turn, before either had run or succeeded — the cross-round
+  // success filter above does nothing here since neither is in `prior`
+  // yet. Each surviving duplicate would otherwise reach the gateway/
+  // approval flow separately: redundant approval prompts, or (if all
+  // approved) the same mutation applied more than once.
+  it("drops an exact duplicate write_file proposal WITHIN the same batch, with no prior history", () => {
+    const calls: ParsedToolCall[] = [
+      { toolId: "project.write_file", inputs: { path: "calc.js", content: "console.log(2+3)" } },
+      { toolId: "project.write_file", inputs: { path: "calc.js", content: "console.log(2+3)" } },
+    ];
+    assert.deepEqual(filterRedundantToolCalls(calls, []), [calls[0]]);
+  });
+
+  it("keeps the first of 3 identical in-batch duplicates and drops the other 2", () => {
+    const one: ParsedToolCall = { toolId: "project.write_file", inputs: { path: "a.txt", content: "x" } };
+    const calls: ParsedToolCall[] = [one, { ...one }, { ...one }];
+    assert.deepEqual(filterRedundantToolCalls(calls, []), [one]);
+  });
+
+  it("in-batch dedup does not affect genuinely DIFFERENT calls in the same batch", () => {
+    const calls: ParsedToolCall[] = [
+      { toolId: "project.write_file", inputs: { path: "a.txt", content: "x" } },
+      { toolId: "project.write_file", inputs: { path: "b.txt", content: "y" } },
+    ];
+    assert.deepEqual(filterRedundantToolCalls(calls, []), calls);
+  });
+
+  it("in-batch dedup composes with the cross-round success filter", () => {
+    const prior = [succeeded("project.log", {})];
+    const calls: ParsedToolCall[] = [
+      { toolId: "project.log", inputs: {} }, // redundant vs. prior success
+      { toolId: "project.write_file", inputs: { path: "a.txt", content: "x" } },
+      { toolId: "project.write_file", inputs: { path: "a.txt", content: "x" } }, // in-batch dup
+    ];
+    assert.deepEqual(
+      filterRedundantToolCalls(calls, prior),
+      [{ toolId: "project.write_file", inputs: { path: "a.txt", content: "x" } }],
+    );
+  });
 });
 
 // ─── Integration: runAgentLoop must not swallow prose ───────────────

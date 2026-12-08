@@ -57,7 +57,8 @@ export function DiffViewer({ cwd, files, onClose, onRevert, onOpen, onAccept }: 
   const [confirmRevert, setConfirmRevert] = useState(false);
   const [detailDiff, setDetailDiff] = useState<string | null>(null);
 
-  const selected = files[selectedIdx] ?? null;
+  const clampedIdx = files.length === 0 ? 0 : Math.min(selectedIdx, files.length - 1);
+  const selected = files[clampedIdx] ?? null;
 
   // Fetch the diff text for the detail view (refetched per file — cheap).
   useEffect(() => {
@@ -171,25 +172,32 @@ export function DiffViewer({ cwd, files, onClose, onRevert, onOpen, onAccept }: 
         </Box>
       ) : (
         // ── File list ──
+        // Scroll window keeps the highlight visible on long diffs.
         <Box flexDirection="column" marginTop={1}>
-          {files.map((f, idx) => {
-            const isSelected = idx === selectedIdx;
-            const sg = STATUS_GLYPH[f.status] ?? { glyph: f.status, color: COLORS.secondary };
-            return (
-              <Box key={f.path}>
-                <Text color={isSelected ? COLORS.brand : COLORS.secondaryDim}>
-                  {isSelected ? ">" : " "}
-                </Text>
-                <Text color={sg.color}>{sg.glyph}</Text>
-                <Text color={isSelected ? COLORS.brand : COLORS.text} bold={isSelected}>
-                  {` ${f.path}`}
-                </Text>
-                {f.additions + f.deletions > 0 && (
-                  <Text dimColor>{`  +${f.additions} -${f.deletions}`}</Text>
-                )}
-              </Box>
-            );
-          })}
+          {(() => {
+            const VISIBLE = 12;
+            const maxStart = Math.max(0, files.length - VISIBLE);
+            const start = Math.min(Math.max(0, clampedIdx - Math.floor(VISIBLE / 2)), maxStart);
+            return files.slice(start, start + VISIBLE).map((f, offset) => {
+              const idx = start + offset;
+              const isSelected = idx === clampedIdx;
+              const sg = STATUS_GLYPH[f.status] ?? { glyph: f.status, color: COLORS.secondary };
+              return (
+                <Box key={f.path}>
+                  <Text color={isSelected ? COLORS.brand : COLORS.secondaryDim}>
+                    {isSelected ? ">" : " "}
+                  </Text>
+                  <Text color={sg.color}>{sg.glyph}</Text>
+                  <Text color={isSelected ? COLORS.brand : COLORS.text} bold={isSelected}>
+                    {` ${f.path}`}
+                  </Text>
+                  {f.additions + f.deletions > 0 && (
+                    <Text dimColor>{`  +${f.additions} -${f.deletions}`}</Text>
+                  )}
+                </Box>
+              );
+            });
+          })()}
           <Box marginTop={1}>
             <Text dimColor>A Accept · R Revert · O Open · Enter detail · ↑↓ navigate · Esc close</Text>
           </Box>

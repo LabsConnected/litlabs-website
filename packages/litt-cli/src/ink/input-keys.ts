@@ -91,6 +91,11 @@ const BS = "\b";
 const HOME_SEQUENCES = new Set(["\x1b[H", "\x1b[1~", "\x1bOH", "\x1b[7~"]);
 const END_SEQUENCES = new Set(["\x1b[F", "\x1b[4~", "\x1bOF", "\x1b[8~"]);
 const DELETE_SEQUENCES = new Set(["\x1b[3~"]);
+// Page Up/Down — xterm/Termux standard, plus the rxvt/linux variants.
+// Ink sets key.pageUp/pageDown for these, but normalizeKey is the
+// canonical layer and must not depend on the parser's flag coverage.
+const PAGE_UP_SEQUENCES = new Set(["\x1b[5~", "\x1b[[5~", "\x1b[5$", "\x1b[5^"]);
+const PAGE_DOWN_SEQUENCES = new Set(["\x1b[6~", "\x1b[[6~", "\x1b[6$", "\x1b[6^"]);
 
 /**
  * Normalize a raw Ink input event into a canonical NormalizedKeyEvent.
@@ -195,9 +200,9 @@ export function normalizeKey(input: string, key: KeyInfo): NormalizedKeyEvent {
     return { kind: "MOVE_END", raw: input };
   }
 
-  // Page Up / Down
-  if (key.pageUp === true) return { kind: "PAGE_UP", raw: input };
-  if (key.pageDown === true) return { kind: "PAGE_DOWN", raw: input };
+  // Page Up / Down — flag first, then raw-sequence fallback
+  if (key.pageUp === true || PAGE_UP_SEQUENCES.has(input)) return { kind: "PAGE_UP", raw: input };
+  if (key.pageDown === true || PAGE_DOWN_SEQUENCES.has(input)) return { kind: "PAGE_DOWN", raw: input };
 
   // ─── Printable text / paste ─────────────────────────────────────
   // Must NOT be a control key, meta key, or special key. Paste arrives

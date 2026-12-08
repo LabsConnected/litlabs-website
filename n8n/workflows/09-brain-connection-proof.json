@@ -1,0 +1,188 @@
+{
+  "name": "LiTT Brain — Connection Proof",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## LiTT Brain — Connection Proof\n\n**Keep this workflow INACTIVE.** It is the gate for every other bridge workflow.\n\nRequired: one n8n **Custom Auth** credential named *LiTT Brain Bridge — Access + shared secret* holding:\n- `CF-Access-Client-Id`\n- `CF-Access-Client-Secret`\n- `X-LiTT-Bridge-Secret`\n\nNo secret is stored in this JSON. Run only from the Railway n8n instance, never locally.",
+        "height": 260,
+        "width": 360,
+        "color": 3
+      },
+      "id": "note-1",
+      "name": "Read me",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [180, 60]
+    },
+    {
+      "parameters": {},
+      "id": "brain-manual",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 380]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { started_at: new Date().toISOString(), started_ms: Date.now() } }];"
+      },
+      "id": "start-clock",
+      "name": "Start Clock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 380]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://brain.litlabs.net/api/tags",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "options": {
+          "timeout": 15000,
+          "response": { "response": { "neverError": true } }
+        }
+      },
+      "credentials": {
+        "httpCustomAuth": {
+          "id": "brain-bridge-custom-auth",
+          "name": "LiTT Brain Bridge — Access + shared secret"
+        }
+      },
+      "id": "model-list",
+      "name": "Bridge — Model List",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 380],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json ?? {};\nconst models = Array.isArray(res.models) ? res.models.map((m) => m && m.name).filter(Boolean) : [];\nreturn [{ json: { has_builder: models.includes('litt-builder:8k'), model_count: models.length } }];"
+      },
+      "id": "verify-registry",
+      "name": "Verify litt-builder:8k",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 380]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "builder-present",
+              "leftValue": "={{ $json.has_builder }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "builder-if",
+      "name": "Builder Available?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1100, 380]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://brain.litlabs.net/api/chat",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'litt-builder:8k', stream: false, options: { num_predict: 24, temperature: 0 }, messages: [{ role: 'user', content: 'Connection proof: reply with the single word pong.' }] }) }}",
+        "options": {
+          "timeout": 240000,
+          "response": { "response": { "neverError": true } }
+        }
+      },
+      "credentials": {
+        "httpCustomAuth": {
+          "id": "brain-bridge-custom-auth",
+          "name": "LiTT Brain Bridge — Access + shared secret"
+        }
+      },
+      "id": "chat-inference",
+      "name": "Bridge — Chat Inference",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1320, 260],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json ?? {};\nconst content = typeof (res.message && res.message.content) === 'string' ? res.message.content : '';\nconst trimmed = content.trim();\nreturn [{ json: { ok: trimmed.length > 0, content_length: trimmed.length, content_preview: trimmed.slice(0, 80) } }];"
+      },
+      "id": "validate-response",
+      "name": "Validate Generated Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 260]
+    },
+    {
+      "parameters": {
+        "jsCode": "const start = $('Start Clock').first().json;\nconst v = $input.first().json ?? {};\nconst ok = v.ok === true;\nreturn [{ json: {\n  workflow: 'LiTT Brain — Connection Proof',\n  status: ok ? 'PASS' : 'FAIL',\n  checked_at: new Date().toISOString(),\n  duration_ms: Date.now() - start.started_ms,\n  model: 'litt-builder:8k',\n  model_discovery: 'ok',\n  inference: ok ? 'ok' : 'failed',\n  response_chars: v.content_length ?? 0,\n  response_preview: v.content_preview ?? '',\n  note: 'Executed from n8n on Railway; credentials supplied by the n8n credential manager.'\n} }];"
+      },
+      "id": "record-success",
+      "name": "Record Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1760, 260]
+    },
+    {
+      "parameters": {
+        "jsCode": "const start = $('Start Clock').first().json;\nreturn [{ json: {\n  workflow: 'LiTT Brain — Connection Proof',\n  status: 'FAIL',\n  checked_at: new Date().toISOString(),\n  duration_ms: Date.now() - start.started_ms,\n  model: 'litt-builder:8k',\n  model_discovery: 'litt-builder:8k missing from /api/tags',\n  inference: 'not attempted',\n  response_chars: 0,\n  response_preview: '',\n  note: 'No downstream workflow may depend on the bridge until this returns PASS.'\n} }];"
+      },
+      "id": "record-failure",
+      "name": "Record Failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 500]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [[{ "node": "Start Clock", "type": "main", "index": 0 }]]
+    },
+    "Start Clock": {
+      "main": [[{ "node": "Bridge — Model List", "type": "main", "index": 0 }]]
+    },
+    "Bridge — Model List": {
+      "main": [[{ "node": "Verify litt-builder:8k", "type": "main", "index": 0 }]]
+    },
+    "Verify litt-builder:8k": {
+      "main": [[{ "node": "Builder Available?", "type": "main", "index": 0 }]]
+    },
+    "Builder Available?": {
+      "main": [
+        [{ "node": "Bridge — Chat Inference", "type": "main", "index": 0 }],
+        [{ "node": "Record Failure", "type": "main", "index": 0 }]
+      ]
+    },
+    "Bridge — Chat Inference": {
+      "main": [[{ "node": "Validate Generated Response", "type": "main", "index": 0 }]]
+    },
+    "Validate Generated Response": {
+      "main": [[{ "node": "Record Result", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "bridge": "brain.litlabs.net",
+    "auth_layers": ["cloudflare-access-service-token", "shared-secret-header"],
+    "default_model": "litt-builder:8k"
+  }
+}

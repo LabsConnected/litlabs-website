@@ -68,6 +68,13 @@ export interface MachineMatch {
   summary: string;
   /** The execution locus for every command in this match (always "local"). */
   locus: ExecutionLocus;
+  /**
+   * The request declared read-only intent ("read only", "do not modify
+   * anything", or a system diagnostic). The lane then enforces the strict
+   * read-only allowlist — any command with a write side effect is refused
+   * before the gateway sees it.
+   */
+  readOnly?: boolean;
 }
 
 /** Result of a single machine command execution. */
@@ -87,6 +94,14 @@ export interface MachineCommandResult {
 const LOCAL_INTENT_PHRASES = [
   "execute locally",
   "run locally",
+  // Plural/demonstrative forms are how people actually paste a command
+  // list: "Run these locally:" followed by one command per line. Without
+  // these the request missed this lane entirely and fell to the mission
+  // planner, which is not a local-command executor.
+  "run these locally",
+  "run this locally",
+  "execute these locally",
+  "execute this locally",
   "do not use remote",
   "don't use remote",
   "no remote",
@@ -114,6 +129,90 @@ const TRAILING_POLICY_PATTERNS = [
 function hasLocalIntent(input: string): boolean {
   const lower = input.toLowerCase();
   return LOCAL_INTENT_PHRASES.some((p) => lower.includes(p));
+}
+
+/**
+ * True when the request itself declares a read-only posture. Such a
+ * request opts into the STRICT read-only allowlist: only commands with no
+ * side effects may run, even though the gateway would otherwise permit a
+ * mutating command in ACT mode.
+ */
+export function declaresReadOnly(input: string): boolean {
+  return TRAILING_POLICY_PATTERNS.some((p) => p.test(input));
+}
+
+// ─── Natural-language system diagnostics ───────────────────────────
+
+/**
+ * Hardware/machine nouns. A request naming one of these is about the
+ * COMPUTER, not the repository — the fallback planner already classifies
+ * such goals as "system" and refuses to plan repository steps for them.
+ * The machine lane answers them with real local inspection commands.
+ */
+const SYSTEM_NOUN_RE =
+  /\b(?:pc|computer|laptop|desktop|workstation|machine|system|windows|macos|linux|ubuntu|cpu|processor|memory|ram|hard drive|hdd|ssd|disk|drive space|startup|startup programs|processes|process list|performance|resource monitor|task manager)\b/i;
+
+/**
+ * Diagnostic/performance intent. Only these phrasings name inspection —
+ * "use my machine to run the tests" names a machine but is not a system
+ * diagnostic.
+ */
+const SYSTEM_DIAGNOSTIC_INTENT_RE =
+  /\b(?:diagnos\w*|check\w*|inspect\w*|analy[sz]\w*|assess\w*|benchmark\w*|why\s+(?:is|are|does)|what'?s\s+(?:slowing|making|eating)|slow(?:ing|ness|ed)?\s+down|slow|performance|health|bottleneck|high\s+(?:cpu|memory|disk)|memory\s+usage|disk\s+usage|overheat\w*|freezing|lag(?:ging)?|taking\s+forever)\b/i;
+
+/**
+ * Definitional questions about a machine concept ("what is a CPU",
+ * "explain what RAM is", "how does a hard drive work") are CHAT, not
+ * local execution. They qualify as diagnostics only when they also carry
+ * a self-reference ("what is slow on my PC").
+ */
+const SYSTEM_SELF_REFERENCE_RE =
+  /\b(?:my|this|our|the)\s+(?:pc|computer|laptop|desktop|workstation|machine|system|windows|macos|linux|cpu|processor|memory|ram|disk|drive)\b/i;
+const DEFINITIONAL_RE =
+  /^\s*(?:explain|define|what\s+(?:is|are)|how\s+(?:does|do)|why\s+(?:is|are|does|do))\b/i;
+
+/** Leading mutation verbs — "fix my slow PC" needs the mission path. */
+const SYSTEM_MUTATION_LEAD_RE =
+  /^\s*(?:fix|repair|clean|cleanup|delete|remove|uninstall|install|update|upgrade|replace|reset|optimize|boost|free)\b/i;
+
+/**
+ * True when the natural-language request asks for a LOCAL system
+ * diagnostic ("why is my PC slow", "check my computer performance",
+ * "diagnose this machine"). These are answerable with real read-only
+ * local commands, so they route through the machine lane instead of a
+ * model that has no access to the machine and can only guess.
+ */
+export function isSystemDiagnosticRequest(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed) return false;
+  if (SYSTEM_MUTATION_LEAD_RE.test(trimmed)) return false;
+  if (!SYSTEM_NOUN_RE.test(trimmed)) return false;
+  if (!SYSTEM_DIAGNOSTIC_INTENT_RE.test(trimmed)) return false;
+  if (DEFINITIONAL_RE.test(trimmed) && !SYSTEM_SELF_REFERENCE_RE.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Read-only diagnostic commands for the current platform. Every command
+ * here only READS machine state — no service changes, no cleanup, no
+ * registry writes. Platform is injectable for tests.
+ */
+export function systemDiagnosticCommands(
+  platform: NodeJS.Platform = process.platform,
+): MachineCommand[] {
+  if (platform === "win32") {
+    return [
+      { command: "systeminfo", args: [], raw: "systeminfo" },
+      { command: "tasklist", args: [], raw: "tasklist" },
+    ];
+  }
+  return [
+    { command: "uname", args: ["-a"], raw: "uname -a" },
+    { command: "ps", args: ["aux"], raw: "ps aux" },
+    { command: "df", args: ["-h"], raw: "df -h" },
+  ];
 }
 
 // ─── Command parsing ───────────────────────────────────────────────
@@ -261,6 +360,11 @@ function looksLikeCommand(line: string): boolean {
     "rg", "where", "which", "type", "cat", "ls", "dir", "echo", "head", "tail",
     "wc", "find", "grep", "whoami", "hostname", "uname", "pwd", "env", "printenv",
     "tsc", "eslint", "prettier", "vitest", "jest", "tsx",
+    // Windows service / network inspection. `sc query <svc>` is a plain
+    // diagnostic; without it here the line was not even recognized as a
+    // command, so a pasted "sc query sshd" silently disappeared from the
+    // request instead of being run or explicitly refused.
+    "sc", "tailscale", "systeminfo", "tasklist", "ipconfig", "netstat", "net",
   ]);
   if (known.has(firstToken.toLowerCase())) return true;
   // get-/stop-/start- PowerShell cmdlet shape
@@ -283,38 +387,86 @@ function looksLikeCommand(line: string): boolean {
  * Returns null otherwise (the controller falls through to the normal
  * READ/MISSION/CHAT path, which may contact the remote model server).
  */
+/**
+ * Collapse byte-identical commands into their first occurrence.
+ *
+ * A request that lists the same command twice would otherwise EXECUTE it
+ * twice through the gateway — two real process runs, two approval prompts
+ * for a mutating call, and duplicate output in the transcript. The lane
+ * has no new evidence to gain from a repeat, so the repeat is dropped
+ * before dispatch (the same rule the agent loop applies to repeated tool
+ * calls). Comparison is on the normalized executable + structured argv,
+ * never the raw line, so `git status` and `git   status` are one command.
+ */
+export function dedupeCommands(commands: MachineCommand[]): {
+  commands: MachineCommand[];
+  dropped: number;
+} {
+  const seen = new Set<string>();
+  const kept: MachineCommand[] = [];
+  for (const command of commands) {
+    const key = `${normalizeCommand(command.command)}::${JSON.stringify(command.args)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(command);
+  }
+  return { commands: kept, dropped: commands.length - kept.length };
+}
+
+/** Build the standard machine-lane summary for a deduplicated command list. */
+function summarizeCommands(commandList: MachineCommand[], dropped: number): string {
+  const base = commandList.length === 1
+    ? `LOCAL · ${commandList[0].raw}`
+    : `LOCAL · ${commandList.length} commands`;
+  return dropped > 0 ? `${base} · ${dropped} duplicate(s) skipped` : base;
+}
+
 export function matchMachineLane(input: string): MachineMatch | null {
   // ─── /local slash command ───────────────────────────────────────
   if (input.startsWith("/local ") || input === "/local") {
     const body = input.slice("/local".length).trim();
     if (body === "") return null;
     // /local supports multi-line: each line is a separate command.
-    const commands: MachineCommand[] = [];
+    const parsed: MachineCommand[] = [];
     for (const line of body.split(/\r?\n/)) {
-      const parsed = parseCommandLine(line);
-      if (parsed) commands.push(parsed);
+      const command = parseCommandLine(line);
+      if (command) parsed.push(command);
     }
-    if (commands.length === 0) return null;
+    if (parsed.length === 0) return null;
+    const { commands, dropped } = dedupeCommands(parsed);
     return {
       commands,
-      summary: commands.length === 1
-        ? `LOCAL · ${commands[0].raw}`
-        : `LOCAL · ${commands.length} commands`,
+      summary: summarizeCommands(commands, dropped),
       locus: "local",
+    };
+  }
+
+  // ─── Natural-language system diagnostic ─────────────────────────
+  // "Why is my PC slow" / "check my computer performance" / "diagnose
+  // this machine" are answerable with real local inspection — a model has
+  // no access to the machine and can only invent numbers. Route them
+  // through this lane with read-only commands.
+  if (isSystemDiagnosticRequest(input)) {
+    const commands = systemDiagnosticCommands();
+    return {
+      commands,
+      summary: `LOCAL · system diagnostic (${commands.length} read-only commands)`,
+      locus: "local",
+      readOnly: true,
     };
   }
 
   // ─── Natural language with explicit local intent ────────────────
   if (!hasLocalIntent(input)) return null;
-  const commands = extractCommands(input);
-  if (!commands || commands.length === 0) return null;
+  const extracted = extractCommands(input);
+  if (!extracted || extracted.length === 0) return null;
+  const { commands, dropped } = dedupeCommands(extracted);
 
   return {
     commands,
-    summary: commands.length === 1
-      ? `LOCAL · ${commands[0].raw}`
-      : `LOCAL · ${commands.length} commands`,
+    summary: summarizeCommands(commands, dropped),
     locus: "local",
+    readOnly: declaresReadOnly(input) || undefined,
   };
 }
 
@@ -354,28 +506,239 @@ const FASTBOOT_DESTRUCTIVE_SUBS = new Set([
   "flash", "erase", "format", "wipe", "reboot-bootloader",
 ]);
 
+// ─── Strict read-only enforcement ──────────────────────────────────
+
 /**
- * Should this command be refused by the machine lane up front?
+ * Executables that only READ local state. Commands not on this list are
+ * refused when the request itself declared read-only intent — the lane
+ * then guarantees "nothing was changed" instead of trusting the gateway's
+ * ACT-mode approval policy for a request that explicitly asked for none.
+ */
+const READ_ONLY_BINARIES = new Set([
+  "where", "where.exe", "which", "type", "cat", "ls", "dir", "head", "tail",
+  "wc", "grep", "rg", "find", "findstr", "pwd", "whoami", "hostname",
+  "uname", "df", "du", "ps", "tasklist", "systeminfo", "lsof", "netstat",
+  "ipconfig", "ifconfig", "echo", "printenv", "env", "test", "stat",
+  "npm", "pnpm", "yarn", "node", "python", "python3", "pip", "git", "adb",
+  "fastboot", "docker", "sc", "tailscale",
+]);
+
+/**
+ * `sc <sub>` subcommands that only READ service state. `sc query` is the
+ * Windows way to ask "is this service installed / running" — a pure
+ * diagnostic. Everything else (start, stop, create, delete, config) is a
+ * system modification and stays off the read-only list.
+ */
+const SC_READ_SUBCOMMANDS = new Set([
+  "query", "queryex", "qc", "qdescription", "getdisplayname", "getkeyname",
+]);
+
+/**
+ * `tailscale <sub>` subcommands that only READ node/network state.
+ * `up`, `down`, `set`, `logout`, `serve`, `file` all change the node and
+ * are never read-only.
+ */
+const TAILSCALE_READ_SUBCOMMANDS = new Set(["status", "ip", "version", "netcheck"]);
+
+/**
+ * PowerShell cmdlet verbs that only READ state. Everything else — Set-,
+ * New-, Remove-, Start-, Stop-, Restart-, Invoke-, Register-, … — changes
+ * the machine and is never read-only.
+ */
+const PS_READ_ONLY_VERBS = new Set([
+  "get", "test", "select", "measure", "where", "resolve", "split", "join",
+  "compare", "convertto", "convertfrom", "format", "sort", "group", "find",
+  "show", "out",
+]);
+
+/**
+ * Characters that turn a single cmdlet into a script. A semicolon, pipe,
+ * call operator, subexpression or brace can chain an arbitrary mutation
+ * onto an apparently harmless `Get-`, so any of them disqualifies the
+ * invocation from the read-only allowlist.
+ */
+const PS_SCRIPT_UNSAFE_RE = /[;|&<>`{}]|\$\(/;
+
+/**
+ * True when a PowerShell invocation runs exactly ONE read-only cmdlet.
+ *
+ * The machine lane cannot prove an arbitrary script safe, but it CAN
+ * prove `powershell -NoProfile -Command "Get-Service sshd"` safe: one
+ * cmdlet, a read verb, no chaining. This keeps the idiomatic Windows
+ * diagnostics usable without opening a hole where
+ * `Get-Service x; Remove-Item y` passes as read-only.
+ */
+export function isReadOnlyPowerShellInvocation(args: string[]): boolean {
+  const flagIdx = args.findIndex((a) => /^-(?:command|c)$/i.test(a));
+  if (flagIdx < 0) return false;
+  const rest = args.slice(flagIdx + 1);
+  if (rest.length === 0) return false;
+  const script = rest.join(" ").trim().replace(/^["']|["']$/g, "").trim();
+  if (!script || PS_SCRIPT_UNSAFE_RE.test(script)) return false;
+  // The FIRST token must be a bare `Verb-Noun` cmdlet; its parameters are
+  // arguments, not new statements (chaining characters were already
+  // rejected above). A path- or module-qualified cmdlet is out of scope.
+  const firstToken = script.split(/\s+/)[0] ?? "";
+  const match = /^([A-Za-z]+)-[A-Za-z][\w-]*$/.exec(firstToken);
+  if (!match) return false;
+  return PS_READ_ONLY_VERBS.has(match[1].toLowerCase());
+}
+
+/** `git <sub>` subcommands that never modify the repository. */
+const GIT_READ_SUBCOMMANDS = new Set([
+  "status", "log", "diff", "show", "rev-parse", "branch", "remote", "tag",
+  "describe", "ls-files", "ls-tree", "cat-file", "blame", "shortlog",
+  "grep", "config", "--version", "-v", "--exec-path", "--show-toplevel",
+  "--git-dir", "--is-inside-work-tree",
+]);
+
+/** `adb <sub>` subcommands that never modify the device or host. */
+const ADB_READ_SUBCOMMANDS = new Set([
+  "devices", "get-state", "get-serialno", "get-devpath", "getprop", "version",
+  "wait-for-device", "help",
+]);
+
+/** `fastboot <sub>` subcommands that never modify the device. */
+const FASTBOOT_READ_SUBCOMMANDS = new Set(["devices", "getvar", "help"]);
+
+/** Package-manager subcommands that only list/verify installed state. */
+const PKG_MANAGER_READ_SUBCOMMANDS = new Set([
+  "--version", "-v", "ls", "list", "why", "outdated", "view", "info", "config", "root", "bin",
+]);
+
+const PKG_MANAGERS = new Set(["npm", "pnpm", "yarn"]);
+
+/**
+ * True when the command can only READ local state: no writes, no service
+ * changes, no installs, no process termination. Unknown executables are
+ * NOT read-only (fail closed) — a read-only request must never run an
+ * arbitrary program whose side effects the lane cannot bound.
+ *
+ * Subcommands are checked where the binary itself is multi-purpose:
+ *   - `git status` read / `git checkout` not
+ *   - `git branch` read / `git branch -D` not
+ *   - `adb devices` read / `adb install` not
+ *   - `npm ls` read / `npm install` not
+ */
+export function isReadOnlyCommand(command: MachineCommand): boolean {
+  const cmd = normalizeCommand(command.command);
+  const args = command.args.map((a) => a.toLowerCase());
+  const sub = args[0] ?? "";
+
+  if (cmd === "git") {
+    if (!sub) return false; // bare `git` prints usage; treat as non-read
+    if (!GIT_READ_SUBCOMMANDS.has(sub)) return false;
+    // `branch`/`remote`/`tag`/`config` can mutate with flags or a write arg.
+    if (sub === "branch") return !args.some((a) => /^-[dDcCmM]$|^--(?:delete|move|copy|set-upstream)/.test(a));
+    if (sub === "remote") return !args.some((a) => ["add", "remove", "rm", "set-url", "rename", "prune"].includes(a));
+    if (sub === "tag") return args.length === 1 || args.some((a) => a === "-l" || a === "--list");
+    if (sub === "config") return args.some((a) => ["--get", "--get-all", "--list", "-l", "--get-regexp"].includes(a));
+    return true;
+  }
+
+  if (cmd === "adb") return ADB_READ_SUBCOMMANDS.has(sub);
+  if (cmd === "fastboot") return FASTBOOT_READ_SUBCOMMANDS.has(sub);
+  if (cmd === "sc") return SC_READ_SUBCOMMANDS.has(sub);
+  if (cmd === "tailscale") return TAILSCALE_READ_SUBCOMMANDS.has(sub);
+  if (cmd === "powershell" || cmd === "powershell.exe" || cmd === "pwsh" || cmd === "pwsh.exe") {
+    return isReadOnlyPowerShellInvocation(args);
+  }
+
+  if (PKG_MANAGERS.has(cmd)) {
+    // `node --version` / `python --version` are version probes.
+    return PKG_MANAGER_READ_SUBCOMMANDS.has(sub);
+  }
+  if (cmd === "node" || cmd === "python" || cmd === "python3" || cmd === "pip") {
+    return sub === "--version" || sub === "-v" || sub === "-V";
+  }
+  if (cmd === "docker") return sub === "ps" || sub === "images" || sub === "info" || sub === "version";
+
+  return READ_ONLY_BINARIES.has(cmd);
+}
+
+/**
+ * Why this command must be refused up front, or null when allowed.
  *
  * The machine lane is a read-only local inspection path. Destructive
  * commands (rm, format, fastboot flash, etc.) are refused here — they
  * require the full mission + approval flow, not a deterministic lane.
- * The gateway still enforces mode/approval for anything that passes.
+ * When the request ALSO declared read-only intent, the much stricter
+ * allowlist applies: anything that could modify state is refused, not
+ * merely the known-destructive set.
  *
- * fastboot is handled by subcommand: `fastboot devices` / `fastboot
- * getvar` are read-only discovery and allowed; `fastboot flash` /
- * `fastboot erase` / `fastboot wipe` are device-destructive and refused.
+ * The gateway still enforces mode/approval for anything that passes.
  */
-export function shouldRefuseUpFront(command: MachineCommand): boolean {
+export function refusalReason(
+  command: MachineCommand,
+  opts?: { readOnly?: boolean },
+): string | null {
   const cmd = normalizeCommand(command.command);
-  if (DESTRUCTIVE_NORMALIZED.has(cmd)) return true;
+  if (DESTRUCTIVE_NORMALIZED.has(cmd)) {
+    return `destructive command (${cmd}) not allowed in the local machine lane`;
+  }
   if (cmd === "fastboot" && command.args.length > 0) {
     const sub = command.args[0].toLowerCase();
     if (FASTBOOT_DESTRUCTIVE_SUBS.has(sub)) {
-      return true;
+      return `device-destructive fastboot ${sub} not allowed in the local machine lane`;
     }
   }
-  return false;
+  if (opts?.readOnly && !isReadOnlyCommand(command)) {
+    return `read-only request refused "${command.raw}" — it can modify system state (not a read-only command)`;
+  }
+  return null;
+}
+
+/**
+ * Should this command be refused by the machine lane up front?
+ *
+ * Pass `readOnly: true` when the user's request declared read-only intent
+ * ("read only", "do not modify anything") — the strict allowlist is then
+ * enforced in addition to the always-refused destructive set.
+ */
+export function shouldRefuseUpFront(
+  command: MachineCommand,
+  opts?: { readOnly?: boolean },
+): boolean {
+  return refusalReason(command, opts) !== null;
+}
+
+/**
+ * Rebuild a MachineCommand from `project.run` inputs.
+ *
+ * The gateway hands the approval callback the raw request inputs; the lane
+ * needs the same { command, args } shape the refusal checks use so it can
+ * judge the EXACT command being approved instead of the whole request.
+ * Returns null when no executable was supplied — never a partial command.
+ */
+export function commandFromInputs(
+  inputs: Record<string, unknown> | null | undefined,
+): MachineCommand | null {
+  const command = inputs?.command;
+  if (typeof command !== "string" || command.trim() === "") return null;
+  const rawArgs = inputs?.args;
+  const args = Array.isArray(rawArgs) ? rawArgs.map((a) => String(a)) : [];
+  return {
+    command: command.trim(),
+    args,
+    raw: [command.trim(), ...args].join(" "),
+  };
+}
+
+/**
+ * True when the command is PROVABLY side-effect free: it passes the same
+ * strict read-only allowlist the lane refuses on, and is not in the
+ * always-destructive set.
+ *
+ * This is the only class of command the machine lane may execute without
+ * a human approval round-trip. The check is deliberately identical to
+ * the refusal path — one allowlist, no second opinion — so a command can
+ * never be "read-only enough to auto-run" yet "too dangerous to allow".
+ * Anything else (mutations, unknown executables, `npm install`, `sc`, a
+ * `git checkout`) is NOT provably read-only and still requires a human.
+ */
+export function isProvablyReadOnly(command: MachineCommand): boolean {
+  if (refusalReason(command, { readOnly: true }) !== null) return false;
+  return isReadOnlyCommand(command);
 }
 
 // ─── Result formatting ─────────────────────────────────────────────
