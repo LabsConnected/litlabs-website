@@ -130,6 +130,42 @@ test("scratch files and the run's own artifacts are authorized", () => {
   );
 });
 
+test("a named target makes every other new path unauthorized", () => {
+  // Measured 2026-12-08: asked for rep3.mjs the model wrote .litt/rep3.mjs;
+  // asked for rep5.mjs it wrote dist.js — both reported success.
+  const dir = tmpProject();
+  const prompt = "Create a Node script named rep5.mjs that prints the sum of 5 and 5";
+
+  const scratch = checkFileTargetAuthorization(
+    "project.write_file", { path: ".litt/rep5.mjs", content: "x" }, prompt, [], dir);
+  assert.match(String(scratch), /inside \.litt\//);
+
+  const unrelated = checkFileTargetAuthorization(
+    "project.write_file", { path: "dist.js", content: "x" }, prompt, [], dir);
+  assert.match(String(unrelated), /but the write targets "dist\.js"/);
+
+  // The named file itself is authorized, at the root or in a subdirectory.
+  assert.equal(
+    checkFileTargetAuthorization(
+      "project.write_file", { path: "rep5.mjs", content: "x" }, prompt, [], dir),
+    null,
+  );
+  assert.equal(
+    checkFileTargetAuthorization(
+      "project.write_file", { path: "out/rep5.mjs", content: "x" }, prompt, [], dir),
+    null,
+  );
+});
+
+ test("a request that names no file may still create any new file", () => {
+  const dir = tmpProject();
+  assert.equal(
+    checkFileTargetAuthorization(
+      "project.write_file", { path: "dist.js", content: "x" }, "bundle the project", [], dir),
+    null,
+  );
+});
+
 test("non-write tools are never blocked by the target boundary", () => {
   const dir = tmpProject();
   fs.writeFileSync(path.join(dir, "package.json"), "{}", "utf8");

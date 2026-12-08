@@ -221,6 +221,7 @@ export {
   validateToolCallArgs,
   filterRedundantToolCalls,
   buildDefaultSystemPrompt,
+  buildToolList,
   classifyAgentFailure,
   sanitizePriorMessages,
   detectMutationRequest,

@@ -15,6 +15,20 @@ describe("planDirectOps", () => {
     ]);
   });
 
+  it("refuses a filename that is really the rest of the sentence", () => {
+    // Measured 2026-12-08: this prompt created a 0-byte file named
+    // "hello-iso4.mjs that prints iso-pass-4 with console.log" and reported
+    // complete. An ambiguous path belongs to the model lane, never to a
+    // direct write.
+    expect(planDirectOps("Create hello-iso4.mjs that prints iso-pass-4 with console.log")).toBeNull();
+    expect(planDirectOps("create my notes.txt with hi")).toBeNull();
+    // "that prints <expression>" needs real code. Falling through to the
+    // generic write would put the PROSE in the file (a script that prints
+    // nothing) — measured 2026-12-08.
+    expect(planDirectOps("create calc.mjs that prints the sum of 2 and 3")).toBeNull();
+    expect(planDirectOps("create report.py which prints the total of 4 and 5")).toBeNull();
+  });
+
   it("plans append as append, never as create", () => {
     expect(planDirectOps("append hello to notes.md")).toEqual([
       { kind: "file_append", path: "notes.md", content: "hello", label: "Appending to notes.md" },

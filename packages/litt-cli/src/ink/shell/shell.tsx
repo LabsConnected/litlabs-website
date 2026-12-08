@@ -95,6 +95,8 @@ export interface LiTTShellProps {
   composerFocusEpoch: number;
   /** Typing while scrolled returns to live + restores focus. */
   onComposerReturnToLive: () => void;
+  /** Messages queued during the active run (shown in the composer hint). */
+  composerQueuedCount?: number;
 
   // Transcript scroll wiring
   /** null = live (auto-follow); else index of the top visible message. */
@@ -151,7 +153,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     gitModified, gitUntracked, toolProgress, toolDetails = false,
     expandedActivityIds,
     executionTarget, canonicalMission, workstream,
-    composerValue, onComposerChange, onSubmit, onNavigateHistory,
+    composerValue, onComposerChange, onSubmit, onNavigateHistory, composerQueuedCount = 0,
     onOpenPalette, onClosePalette, onOpenContext, onOpenFailureView, composerDisabled,
     composerScrolled, composerFocusEpoch, onComposerReturnToLive,
     transcriptAnchor, onTranscriptPageChange, onTranscriptAnchorChange, onLiveViewportStart,
@@ -484,6 +486,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           scrolled={composerScrolled}
           focusEpoch={composerFocusEpoch}
           onReturnToLive={onComposerReturnToLive}
+          queuedCount={composerQueuedCount}
         />
         {/* The single-line bottom bar — mode·permission + runtime/hints.
             Dropped on a short viewport (keyboard open) so the composer line

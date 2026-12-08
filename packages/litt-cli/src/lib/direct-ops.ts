@@ -131,6 +131,7 @@ function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
   const printable = clause.match(PRINT_PAYLOAD_RE);
   if (printable) {
     const path = printable[1].trim();
+    if (/\s/.test(path)) return null;
     const content = printStatementFor(path, printable[2]);
     if (content !== null) {
       ctx.lastWritePath = path;
@@ -142,6 +143,12 @@ function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
       };
     }
   }
+  // "create x.mjs that prints <expression>" is a CODE request. When the
+  // deterministic print planner above declined (the payload needs
+  // computation, not a literal), falling through here writes the PROSE
+  // into the file — a script that cannot print anything. Measured
+  // 2026-12-08. Refuse the plan so the model lane writes real code.
+  if (/\b(?:that|which)\s+(?:prints?|outputs?|logs?|displays?|writes?)\b/i.test(clause)) return null;
   const m = clause.match(
     new RegExp(
       String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:create|write|make|add|save|generate|put)\s+` +
@@ -153,6 +160,13 @@ function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
   );
   if (!m) return null;
   const path = m[1].trim();
+  // A single path token, never a clause. Measured 2026-12-08: "Create
+  // hello-iso4.mjs that prints iso-pass-4 with console.log" was planned as
+  // a write to a file literally named after the rest of the sentence — it
+  // created that 0-byte file and reported complete. A path containing
+  // prose is ambiguous, so the plan is refused and the model lane resolves
+  // the real target through the gateway instead.
+  if (/\s/.test(path)) return null;
   // A captured "path" containing a space-separated "to" is the ambiguity
   // that produced a file literally named "second line to notes.md": the
   // user described an edit, the planner read it as a filename. Refuse the
