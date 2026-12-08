@@ -497,8 +497,36 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       ? planDirectOps(question)
       : null;
   const providerConfigured = !strictRouting && hasAnyProviderKey();
+  // ─── Deterministic lane resolution (before ANY provider probe) ────
+  // A request that a deterministic lane can answer in full never needs a
+  // model, so it must never pay for the provider probe (up to
+  // PROBE_TIMEOUT_MS, and on Android that was the dominant cold-start cost).
+  // Resolve all three deterministic shapes here, once, and reuse them at
+  // dispatch time so the decision made before the probe is the same one
+  // that runs the lane:
+  //   1. direct-ops   — calculator, git status, fully-bound commands
+  //   2. sequential   — a decomposed multi-step request of known tools
+  //   3. read lane    — a single request fully covered by read tools
+  const deterministicOpsPlan = localDirectOpsPlan ??
+    (!identityOnly && !directAnswerOnly ? planDirectOps(question) : null);
+  const deterministicSequential = !identityOnly && !directAnswerOnly && !deterministicOpsPlan
+    ? decomposeSequentialRequest(question)
+    : null;
+  const deterministicReadMatch =
+    !identityOnly && !directAnswerOnly && !deterministicOpsPlan && !deterministicSequential
+      ? matchReadTools(question)
+      : null;
+  const deterministicReadPlan =
+    deterministicReadMatch && !deterministicReadMatch.needsSynthesis ? deterministicReadMatch : null;
+  // Only model-FREE lanes may skip the probe. Two neighbours stay out:
+  //   - a sequential request is decomposed deterministically but each step
+  //     still runs through runAgentLoop, so it keeps probe + modelRuntime;
+  //   - the identity answer is template text, but the cockpit prints the
+  //     routed provider/model line with it (ask-model-selection asserts that
+  //     contract), so it keeps the route it has always had.
+  const deterministicOnly = Boolean(deterministicOpsPlan || deterministicReadPlan);
   perfMark("ask:before-local-lane-probe");
-  const localLane = localDirectOpsPlan || providerConfigured ? null : await probeLocalLane();
+  const localLane = deterministicOnly || providerConfigured ? null : await probeLocalLane();
   perfMark("ask:after-local-lane-probe");
   const resolvedDefault = resolveModelDefault();
   const persistedPrefs = loadModelPrefs(getDefaultPrefsPath());
@@ -513,12 +541,12 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // resolvedDefault.source === "environment"): the strict router validates
   // it and fails without substitution, so the stored-selection block
   // below only applies when no explicit override is in effect.
-  if (!localDirectOpsPlan && !modeModelOverride) {
+  if (!deterministicOnly && !modeModelOverride) {
     const selectionIssue = modelSelectionResolutionIssue(resolvedDefault, executionTarget);
     if (selectionIssue) return problem(selectionIssue);
   }
 
-  if (!localDirectOpsPlan && !providerConfigured && !localLane?.available) {
+  if (!deterministicOnly && !providerConfigured && !localLane?.available) {
     if (strictRouting) {
       fail(`PC inference unavailable: ${localLane?.reason ?? "No permitted endpoint reachable"}`);
       return 1;
@@ -974,7 +1002,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       process.env.MISTRAL_API_KEY
     );
     const localOnly = resolveLocalOnly();
-    const modelRuntime = localDirectOpsPlan ? null : new ModelRuntime(authState.signedIn && !hasLocalKey);
+    // Deterministic lanes need no model, no catalog and no context window;
+    // a modelRuntime here would only re-probe the daemon (policy.kind ===
+    // "local-required") before the deterministic dispatch, which is exactly
+    // the redundant probe this change removes.
+    const modelRuntime = deterministicOnly ? null : new ModelRuntime(authState.signedIn && !hasLocalKey);
 
     // Determine whether the local daemon must serve this request.
     // When executionTarget=local (LITT_LOCAL_MODE=1, --local, or default),
@@ -1707,21 +1739,18 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       };
     };
 
-    const directOpsPlan = localDirectOpsPlan ??
-      (!identityOnly && !directAnswerOnly ? planDirectOps(question) : null);
+    // Resolved before the provider probe (see `deterministicOnly` above) so
+    // the lane that skipped the probe is the lane that runs here.
+    const directOpsPlan = deterministicOpsPlan;
     // Pronoun follow-ups ("then run it") no longer suppress decomposition:
     // the sequential runner resolves them to the file the earlier steps
     // wrote instead of letting the model execute a literal "it".
-    const sequentialSteps = !identityOnly && !directAnswerOnly && !directOpsPlan
-      ? decomposeSequentialRequest(question)
-      : null;
+    const sequentialSteps = deterministicSequential;
     // Single, fully-covered read requests are answered from the tool's
     // own result. Compound reads need synthesis and stay on the agent
     // lane; anything mutating was already planned by planDirectOps.
-    const readMatch = !identityOnly && !directAnswerOnly && !directOpsPlan && !sequentialSteps
-      ? matchReadTools(question)
-      : null;
-    const deterministicRead = readMatch && !readMatch.needsSynthesis ? readMatch : null;
+    const readMatch = deterministicReadMatch;
+    const deterministicRead = deterministicReadPlan;
     perfMark("ask:before-loop");
     const result: AgentLoopResult = identityOnly
       ? {
