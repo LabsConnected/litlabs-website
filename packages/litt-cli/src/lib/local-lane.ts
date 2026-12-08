@@ -38,11 +38,30 @@ import {
 /** How long a probe result stays fresh. */
 const PROBE_CACHE_MS = 10_000;
 
-/** Per-candidate timeout — the probe may try up to three hosts.
- *  Phase-3: raised 3s→8s; a busy Ollama swapping models can stall
- *  /api/tags past 3s (observed live in endurance iter-155). */
-/** Override the Ollama probe timeout via LITT_OLLAMA_TIMEOUT env var (ms). Default 8_000 when unset. */
+/**
+ * Overall probe budget for the whole probe, in ms.
+ *
+ * The probe races its candidates (local → LAN → Tailscale) in parallel, so
+ * this bounds the ENTIRE probe rather than each hop. Phase-3 raised it 3s→8s
+ * because a busy Ollama swapping models can stall /api/tags past 3s (observed
+ * live in endurance iter-155) — a slow-but-alive daemon still gets its full
+ * budget here.
+ *
+ * Why this matters: when the probe ran sequentially, a phone whose PC was
+ * asleep paid this timeout once per hung hop (up to 3 × 8s = 24s), all of it
+ * before the agent loop started and therefore invisible to `durationMs`. That
+ * was the ~16–24s pre-loop stall behind the reported "23s total / 2.8s agent".
+ *
+ * Override via LITT_OLLAMA_TIMEOUT (ms). Default 8_000 when unset.
+ */
 const PROBE_TIMEOUT_MS = Number(process.env.LITT_OLLAMA_TIMEOUT ?? "") || 8_000;
+
+/**
+ * Probe all candidate routes at once. Priority still decides which route is
+ * reported (local > LAN > Tailscale when several answer) — see
+ * ProbeOllamaRouteOptions.parallel.
+ */
+const PROBE_IN_PARALLEL = true;
 
 export interface LocalLaneStatus {
   /** True only when the daemon answered AND has at least one model. */
@@ -190,6 +209,7 @@ export async function probeLocalLane(
     candidates,
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS,
+    parallel: PROBE_IN_PARALLEL,
   });
 
   // Bounded recovery: a single retry, only when every failure looks like
@@ -201,6 +221,7 @@ export async function probeLocalLane(
       candidates,
       fetchImpl: options.fetchImpl,
       timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS,
+      parallel: PROBE_IN_PARALLEL,
     });
   }
 
