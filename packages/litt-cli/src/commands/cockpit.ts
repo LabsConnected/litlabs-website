@@ -323,24 +323,29 @@ export async function cockpitCommand(
   // the background (above) and useEventBridge handles the "connecting"
   // and "offline" states.
   perfMark("cockpit:pre-render");
-  // Full-screen terminal ownership: the cockpit renders in the terminal's
-  // alternate screen buffer, so Ink's fixed-height layout (header +
-  // scrollable transcript + bottom composer) never collides with shell
-  // scrollback and the user's prior terminal content is restored on exit.
-  // markAlternateScreenEntered() lets the teardown path emit ?1049l on
-  // abnormal exits (signals, crashes) where Ink's own unmount never runs.
-  if (process.stdout.isTTY) markAlternateScreenEntered();
-  // Mouse wheel → internal transcript scroll. The filtered stdin strips
-  // every mouse-reporting sequence before Ink sees it (a wheel tick can
-  // never type "<64;10;5M" into the composer) and re-emits notches as
-  // scroll events. Ink is handed the PassThrough, so this wrapper owns
-  // process.stdin's raw mode; terminal-teardown restores it on exit and
-  // disables every mouse mode the terminal may have enabled.
+  // NATIVE TERMINAL OWNERSHIP (default). Do not enter the alternate screen
+  // and do not enable mouse reporting: both of those take scrollback, wheel
+  // scrolling, click-drag selection and the terminal's own copy/paste away
+  // from the user. The cockpit still owns raw mode for keys, and bracketed
+  // paste stays enabled so a multi-line paste fills the draft.
+  //
+  // `LITT_ALT_SCREEN=1` restores the previous full-screen, mouse-captured
+  // behavior for anyone who prefers the internal viewport (or needs to
+  // reproduce an older recording). markAlternateScreenEntered() lets the
+  // teardown path emit ?1049l only when LiTT actually entered that buffer.
+  const useAlternateScreen = process.env.LITT_ALT_SCREEN === "1";
+  if (useAlternateScreen && process.stdout.isTTY) markAlternateScreenEntered();
+  // The filtered stdin still strips any mouse sequences (a terminal that
+  // already had reporting enabled cannot leak "<64;10;5M" into the
+  // composer) and still translates bracketed paste. It owns process.stdin's
+  // raw mode; terminal-teardown restores it on exit.
   const mouseStdin = process.stdin.isTTY
     ? createMouseFilteredStdin({})
     : null;
   if (mouseStdin && process.stdout.isTTY) {
-    process.stdout.write(MOUSE_ENABLE_SEQUENCES + BRACKETED_PASTE_ENABLE);
+    process.stdout.write(
+      (useAlternateScreen ? MOUSE_ENABLE_SEQUENCES : "") + BRACKETED_PASTE_ENABLE,
+    );
   }
   // Clipboard paste, driven from the app: a right/middle click while mouse
   // reporting is on, or Ctrl+Shift+V. The clipboard read is bounded and
@@ -372,7 +377,8 @@ export async function cockpitCommand(
       }),
     ),
     {
-      alternateScreen: true,
+      // Native scrollback by default; opt in to the old buffer explicitly.
+      alternateScreen: useAlternateScreen,
       // Ink types stdin as a TTY ReadStream, but it only needs a
       // readable 'data' source — the PassThrough is exactly that.
       // (Raw mode stays owned by createMouseFilteredStdin above.)

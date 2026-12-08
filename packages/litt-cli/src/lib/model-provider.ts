@@ -1159,6 +1159,14 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
       }
 
       let content = "";
+      // Hidden reasoning channel. Verified on this daemon (2026-12-08):
+      // litt-tools:4k is a thinking model whose OpenAI-bridge stream puts
+      // the whole answer in delta.reasoning and leaves delta.content empty
+      // until reasoning finishes — a 96-token cap therefore produced ZERO
+      // visible content. LiTT sends reasoning_effort:"none" by default,
+      // which restores content; this buffer is the fallback for daemons and
+      // models that ignore that field.
+      let reasoning = "";
       let totalTokens = 0;
       const isPinned = this._routingMode === "fixed";
       let resolvedModel = this._model;
@@ -1210,6 +1218,12 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
               content += delta.content;
               emit({ type: "delta", text: delta.content });
             }
+            const reasoningDelta = typeof delta?.reasoning === "string"
+              ? delta.reasoning
+              : typeof delta?.reasoning_content === "string"
+                ? delta.reasoning_content
+                : "";
+            if (reasoningDelta) reasoning += reasoningDelta;
             accumulateToolCalls(delta?.tool_calls);
             accumulateToolCalls(parsed.choices?.[0]?.message?.tool_calls);
             if (parsed.model) {
@@ -1229,6 +1243,14 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
             // Skip malformed/unparseable chunks
           }
         }
+      }
+
+      // Reasoning-only completion: the model produced an answer, just not on
+      // the visible channel. Reporting empty content would look like a failure
+      // and, for a tool-capable model, hide the only output it gave.
+      if (!content.trim() && reasoning.trim()) {
+        content = reasoning;
+        emit({ type: "delta", text: reasoning });
       }
 
       // Native tool_calls → internal fence format (same as OpenRouter).

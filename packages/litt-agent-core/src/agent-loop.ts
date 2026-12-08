@@ -440,7 +440,13 @@ function parseToolJson(raw: string): ParsedToolCall | null {
           toolId: tool,
           inputs: typeof inputs === "object" && inputs !== null
             ? inputs as Record<string, unknown>
-            : {},
+            // A model can serialize its arguments as a JSON STRING. Keep the
+            // string here so the pre-dispatch normalizer can parse it; the
+            // old code dropped every argument and the call failed validation
+            // for no recoverable reason (measured 2026-12-08).
+            : typeof inputs === "string" && inputs.trim() !== ""
+              ? (inputs as unknown as Record<string, unknown>)
+              : {},
         };
       }
       // OpenAI/Anthropic native format emitted as text:
@@ -454,7 +460,9 @@ function parseToolJson(raw: string): ParsedToolCall | null {
           toolId: name,
           inputs: typeof args === "object" && args !== null
             ? args as Record<string, unknown>
-            : {},
+            : typeof args === "string" && args.trim() !== ""
+              ? (args as unknown as Record<string, unknown>)
+              : {},
         };
       }
     }
@@ -1257,7 +1265,17 @@ export function normalizeToolCallArgs(
   cwd?: string,
 ): { inputs: Record<string, unknown>; renames: Array<[string, string]>; changed: boolean } {
   const def = toolDefs.find((t) => t.id === toolId);
-  const unwrapped = unwrapNestedInputs(inputs);
+  // A model that serializes its arguments as a JSON STRING is recoverable:
+  // parse it instead of treating the whole blob as one unknown argument and
+  // failing pre-dispatch validation (measured 2026-12-08, litt-coder:16k).
+  let recovered: unknown = inputs;
+  if (typeof recovered === "string") {
+    try {
+      const parsed = JSON.parse(recovered);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) recovered = parsed;
+    } catch { /* not JSON — leave the original input for validation to reject */ }
+  }
+  const unwrapped = unwrapNestedInputs(recovered as Record<string, unknown>);
   if (!def) return { inputs: unwrapped, renames: [], changed: unwrapped !== inputs };
     const props = (def.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
   const required = (def.inputSchema?.required ?? []) as string[];
@@ -1430,7 +1448,17 @@ export function filterRedundantToolCalls(
 
 // ─── Mutation-intent detection ─────────────────────────────────────
 
-const ARTIFACT_FILENAME_RE = /\b[\w.-]+\.(?:ts|tsx|js|jsx|json|md|css|html?|py|rs|go|java|rb|php|sh|yaml|yml|toml)\b/gi;
+/**
+ * Source/config extensions treated as artifact targets by every completion
+ * gate. Kept in ONE place: the lists had drifted, and `.mjs`/`.cjs`/`.mts`/
+ * `.cts` were in none of them — so "create a Node script named x.mjs"
+ * matched no creation AND no mutation gate. Four of ten live repetitions
+ * then reported COMPLETE/exit 0 having created nothing (measured
+ * 2026-12-08, litt-coder:16k). ESM is the default Node format; it must be
+ * in this list.
+ */
+const ARTIFACT_EXT = "ts|tsx|mts|cts|js|jsx|mjs|cjs|json|md|css|html?|py|rs|go|java|rb|php|sh|yaml|yml|toml";
+const ARTIFACT_FILENAME_RE = new RegExp(`\\b[\\w.-]+\\.(?:${ARTIFACT_EXT})\\b`, "gi");
 /**
  * Path-aware variant for artifact existence checks: captures the FULL
  * relative path the user named (`.litt/scratch/x.js`, `src/foo.ts`),
@@ -1441,7 +1469,10 @@ const ARTIFACT_FILENAME_RE = /\b[\w.-]+\.(?:ts|tsx|js|jsx|json|md|css|html?|py|r
  * on real Ollama, 2026-12-06).
  */
 const ARTIFACT_PATH_TOKEN_RE =
-  /(?:[\w.@-]+[\/\\])+[\w.@-]+\.(?:ts|tsx|js|jsx|json|md|css|html?|py|rs|go|java|rb|php|sh|yaml|yml|toml)\b|[\w.-]+\.(?:ts|tsx|js|jsx|json|md|css|html?|py|rs|go|java|rb|php|sh|yaml|yml|toml)\b/g;
+  new RegExp(
+    String.raw`(?:[\w.@-]+[\/\\])+[\w.@-]+\.(?:` + ARTIFACT_EXT + String.raw`)\b|[\w.-]+\.(?:` + ARTIFACT_EXT + String.raw`)\b`,
+    "g",
+  );
 const ARTIFACT_DELETE_RE = /\b(?:delete|remove|erase|unlink|discard|clean\s?up)\b/i;
 const CREATION_VERB_RE = /\b(?:create|write|build|scaffold|generate|construct|set\s*up|make)\b/i;
 const CREATION_TARGET_RE = /\b(?:build|scaffold|generate|set\s*up|create|make)\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|this\s+|an\s+)?(?:\w+\s+){0,3}(?:website|web\s*site|web\s*app|webpage|web\s*page|homepage|home\s*page|landing\s*page|app|application|project|server|api)\b/i;
@@ -1451,7 +1482,10 @@ const MUTATION_REQUEST_RES: readonly RegExp[] = [
   // "make/apply/perform a tiny/small/safe/visible edit/change"
   /\b(?:make|apply|perform)\s+(?:a\s+|one\s+|the\s+)?(?:tiny\s+|small\s+|safe\s+|visible\s+)?(?:edit|change|modification|update|mutation)\b/i,
   // "edit/change/modify <filename>" — verb followed by a file path
-  /\b(?:edit|change|modify|update|create|write|patch|refactor)\s+\S+\.(?:ts|tsx|js|jsx|json|md|css|html|py|rs|go|java|rb|php|sh|yaml|yml|toml)\b/i,
+  new RegExp(
+    String.raw`\b(?:edit|change|modify|update|create|write|patch|refactor)\s+\S+\.(?:` + ARTIFACT_EXT + String.raw`)\b`,
+    "i",
+  ),
   // "make a tiny safe visible UI change" — the acceptance test phrasing
   /\bmake\s+one\s+tiny\s+safe\s+visible\s+UI\s+change\b/i,
 ];
@@ -1548,7 +1582,6 @@ export function checkFileTargetAuthorization(
   // (or pre-empt) its refusal here.
   if (path.isAbsolute(rawPath) || target.split("/").includes("..")) return null;
   const lower = target.toLowerCase();
-  if (lower === ".litt" || lower.startsWith(".litt/scratch/")) return null;
 
   let exists = false;
   try {
@@ -1556,9 +1589,38 @@ export function checkFileTargetAuthorization(
   } catch {
     exists = false;
   }
-  if (!exists) return null;
 
   const base = target.split("/").pop()!.toLowerCase();
+  // Files the REQUEST names, captured from the same prompt text the
+  // completion gates use. A request that names explicit targets has exactly
+  // those targets: writing a differently-named or differently-located file
+  // is a model error, not a creation (measured 2026-12-08: asked for
+  // rep3.mjs the model wrote .litt/rep3.mjs; asked for rep5.mjs it wrote
+  // dist.js — both reported success).
+  const namedTargets = Array.from(prompt.matchAll(ARTIFACT_PATH_TOKEN_RE))
+    .map((m) => m[0].split("\\").join("/").replace(/^\.\//, "").toLowerCase())
+    .filter((t) => t.length > 0);
+
+  if (!exists) {
+    if (namedTargets.length === 0) {
+      if (lower === ".litt" || lower.startsWith(".litt/scratch/")) return null;
+      return null;
+    }
+    const requestWantsScratch = namedTargets.some((n) => n.startsWith(".litt/"));
+    if ((lower === ".litt" || lower.startsWith(".litt/")) && !requestWantsScratch) {
+      return `Refused: "${target}" is inside .litt/ (LiTT's scratch area), but this request names ` +
+        `${namedTargets.join(", ")}. Write the deliverable to the named path instead.`;
+    }
+    const matchesNamed = namedTargets.some((n) => n === lower || n.split("/").pop() === base);
+    if (!matchesNamed) {
+      return `Refused: this request names ${namedTargets.join(", ")}, but the write targets ` +
+        `"${target}". Write exactly the file the request named — do not invent a differently ` +
+        `named or differently located file.`;
+    }
+    return null;
+  }
+
+  if (lower === ".litt" || lower.startsWith(".litt/scratch/")) return null;
   const promptText = prompt.toLowerCase().split("\\").join("/");
   if (promptText.includes(lower) || promptText.includes(base)) return null;
 
@@ -3635,6 +3697,12 @@ export async function runAgentLoop(
     if (callsToExecute.length > 0 && callsToExecute[0].entry === null) {
       unknownToolRetries++;
       const suggestion = suggestToolName(callsToExecute[0].call.toolId, toolDefs);
+      // A filename is not a tool. Weak models emit {"tool": "rep4.mjs"} when
+      // they mean to create that file (measured 2026-12-08, 4 of 10 runs).
+      // Say what it is and name the tool that does the work, so the bounded
+      // correction attempt has something actionable to act on.
+      const unknownId = callsToExecute[0].call.toolId;
+      const looksLikeFilePath = /[\\/]/.test(unknownId) || /\.[A-Za-z0-9]{1,12}$/.test(unknownId);
       if (unknownToolRetries > MAX_UNKNOWN_TOOL_RETRIES) {
         return {
           content:
@@ -3654,11 +3722,17 @@ export async function runAgentLoop(
       messages.push({ role: "assistant", content: modelContent });
       messages.push({
         role: "user",
-        content: `Error: Unknown tool "${callsToExecute[0].call.toolId}". ` +
-          `This tool does not exist and was NOT substituted with another tool. ` +
-          `Available tools: ${toolDefs.map((t) => t.id).join(", ")}.` +
-          (suggestion ? ` Did you mean: ${suggestion}?` : "") +
-          ` Retry with one of the available tools, or state plainly that the task cannot be completed.`,
+        content: looksLikeFilePath
+          ? `Error: "${unknownId}" is a FILE PATH, not a tool name. Nothing was executed. ` +
+            `To create that file, call project.write_file with inputs ` +
+            `{"path": ${JSON.stringify(unknownId)}, "content": "<file content>"}. ` +
+            `Available tools: ${toolDefs.map((t) => t.id).join(", ")}.` +
+            (suggestion ? ` Did you mean: ${suggestion}?` : "")
+          : `Error: Unknown tool "${unknownId}". ` +
+            `This tool does not exist and was NOT substituted with another tool. ` +
+            `Available tools: ${toolDefs.map((t) => t.id).join(", ")}.` +
+            (suggestion ? ` Did you mean: ${suggestion}?` : "") +
+            ` Retry with one of the available tools, or state plainly that the task cannot be completed.`,
       });
       continue;
     }
@@ -3712,6 +3786,31 @@ export async function runAgentLoop(
     // letting the identical-failure bound spend two more calls on it.
     const fatalConfig = execResults.find(({ result }) => result.data?.fatalConfig === true);
     if (fatalConfig && !options.escalation) {
+      // A missing package.json cannot be fixed by another round — but it
+      // also cannot un-complete work the request already proved. Measured
+      // 2026-12-08: "create a script named x.mjs" wrote the correct file,
+      // the model then ran project.check in a bare directory, and the run
+      // reported failure for a task that never asked for tests.
+      const fatalPostconditionSatisfied = mutationSucceeded
+        && (!creationRequested || mentionedArtifactFiles.length === 0
+          || !artifactPresenceMatters
+          || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f))))
+        && !execRequested && !verificationRequested;
+      if (fatalPostconditionSatisfied) {
+        return {
+          content:
+            `The requested change was completed and is on disk` +
+            `${mentionedArtifactFiles.length ? ` (${mentionedArtifactFiles.join(", ")})` : ""}. ` +
+            `${fatalConfig.result.message}. That command was not part of the request, so its ` +
+            `missing configuration does not affect the completed change.`,
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: "complete",
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
+      }
       return {
         content:
           `${fatalConfig.result.message}. No test/build/typecheck command could run, ` +
@@ -3868,6 +3967,21 @@ export async function runAgentLoop(
       };
     }
 
+    // ─── Deterministic postcondition ────────────────────────────────
+    // A mutation that LANDED and satisfied the request's own artifacts is
+    // COMPLETE — no further inference round can add proof. The stagnation
+    // stops below returned verification_failed for exactly this case, so
+    // "create hello.mjs" wrote the correct file and still exited 1
+    // (measured 2026-12-08, litt-builder:8k). Execution or a verification
+    // run the prompt actually asked for still has to be proven, so a
+    // coding task that must pass tests can never be called complete here.
+    const postconditionSatisfied = mutationSucceeded
+      && (!creationRequested || mentionedArtifactFiles.length === 0
+        || !artifactPresenceMatters
+        || mentionedArtifactFiles.every((f) => fs.existsSync(path.resolve(options.cwd, f))))
+      && (!execRequested || hasExecEvidence(toolCalls))
+      && !verificationRequested;
+
     // ─── Stagnation accounting ──────────────────────────────────────
     // A round counts as stale when it produced no successful call with
     // a signature not already seen. Successful signatures are recorded
@@ -3899,19 +4013,21 @@ export async function runAgentLoop(
         // change (five identical project.check calls). Pure read loops are
         // left to the stagnation guard, which owns the round-budget case.
         return {
-          content:
-            `Stopped after repeating the same ${lastSuccessKey?.split("::")[0]} call ` +
-            `${sameSuccessStreak} times with identical inputs — it cannot produce new ` +
-            `evidence. ` +
-            (mutationSucceeded
-              ? "The requested change DID execute (see the tool results above); no success is " +
-                "claimed for any further step."
-              : "The task was NOT completed."),
+          content: postconditionSatisfied
+            ? `The requested change was completed and is on disk` +
+              `${mentionedArtifactFiles.length ? ` (${mentionedArtifactFiles.join(", ")})` : ""}. ` +
+              `The run stopped because the model kept repeating the same ` +
+              `${lastSuccessKey?.split("::")[0]} call ${sameSuccessStreak} times with identical ` +
+              `inputs; that repetition added no evidence and does not affect the completed change.`
+            : `Stopped after repeating the same ${lastSuccessKey?.split("::")[0]} call ` +
+              `${sameSuccessStreak} times with identical inputs — it cannot produce new ` +
+              `evidence. The requested change DID execute (see the tool results above); no success is ` +
+              `claimed for any further step.`,
           toolCalls,
           rounds,
           durationMs: Date.now() - startTime,
           usage: { total_tokens: totalTokens },
-          termination: mutationSucceeded ? "verification_failed" : "failed",
+          termination: postconditionSatisfied ? "complete" : "verification_failed",
           escalations: escalationEvents.length ? escalationEvents : undefined,
         };
       }
@@ -3930,18 +4046,22 @@ export async function runAgentLoop(
     // a clean finish.
     if (staleEvidenceRounds >= STALE_EVIDENCE_STOP_AT) {
       return {
-        content:
-          `Stopped after ${staleEvidenceRounds} consecutive rounds without new tool evidence — ` +
-          `the remaining calls either failed or repeated information already gathered. ` +
-          (mutationSucceeded
-            ? "The requested change DID execute (see the tool results above); no success is " +
-              "claimed for any further step."
-            : "The task was NOT completed."),
+        content: postconditionSatisfied
+          ? `The requested change was completed and is on disk` +
+            `${mentionedArtifactFiles.length ? ` (${mentionedArtifactFiles.join(", ")})` : ""}. ` +
+            `The run stopped after ${staleEvidenceRounds} consecutive rounds without new tool ` +
+            `evidence; those rounds added nothing and do not affect the completed change.`
+          : `Stopped after ${staleEvidenceRounds} consecutive rounds without new tool evidence — ` +
+            `the remaining calls either failed or repeated information already gathered. ` +
+            (mutationSucceeded
+              ? "The requested change DID execute (see the tool results above); no success is " +
+                "claimed for any further step."
+              : "The task was NOT completed."),
         toolCalls,
         rounds,
         durationMs: Date.now() - startTime,
         usage: { total_tokens: totalTokens },
-        termination: mutationSucceeded ? "verification_failed" : "failed",
+        termination: postconditionSatisfied ? "complete" : mutationSucceeded ? "verification_failed" : "failed",
         escalations: escalationEvents.length ? escalationEvents : undefined,
       };
     }
@@ -4160,7 +4280,14 @@ provide a final text answer. Be concise and actionable. If a tool fails,
 explain what went wrong and suggest next steps.`;
 }
 
-function buildToolList(tools: ToolDefinition[], compact: boolean): string {
+/**
+ * The tool list exactly as the prompt renders it. Exported so callers that
+ * ESTIMATE prompt size (context-aware local routing) measure the same bytes
+ * the model actually receives: estimating from the full JSON schemas made
+ * every local agent request look ~4× larger than it was and forced an
+ * 8k -> 16k reroute that was never needed (measured 2026-12-08).
+ */
+export function buildToolList(tools: ToolDefinition[], compact: boolean): string {
   if (!compact) {
     return tools.map((t) => {
       const schema = t.inputSchema as {

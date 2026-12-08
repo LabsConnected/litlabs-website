@@ -1059,6 +1059,42 @@ function refreshBranch(cwd: string, previousBranch: string, setBranch: (b: strin
 /**
  * Truncate text for activity feed conciseness.
  */
+/**
+ * Make a model transition visible in-session (§1 of the stabilization
+ * brief). A configured selection is not the served model when the runtime
+ * reroutes — context budget, availability, or a mid-run escalation. The
+ * footer already shows the SERVED tag; this activity says the two differ,
+ * names both, and gives the reason class. Announced once per distinct pair
+ * so a long session does not fill the feed with the same line.
+ */
+let lastServedModelKey: string | null = null;
+function noteServedModel(
+  addActivity: (entry: {
+    id: string; ts: number; type: "info"; tag: string; text: string;
+  }) => void,
+  requested: string | null | undefined,
+  served: string | null | undefined,
+): void {
+  if (!served) return;
+  const norm = (m: string): string => m.replace(/^[a-z-]+:/i, "").toLowerCase().trim();
+  const req = requested ? norm(requested) : "";
+  const srv = norm(served);
+  if (!req || !srv || req === srv || req === "auto") return;
+  const key = `${req}->${srv}`;
+  if (lastServedModelKey === key) return;
+  lastServedModelKey = key;
+  addActivity({
+    id: `act_${Date.now()}_reroute`,
+    ts: Date.now(),
+    type: "info",
+    tag: "MODEL",
+    text:
+      `Model rerouted: requested ${requested}, served ${served} — ` +
+      `the runtime served a different model for this request ` +
+      `(context budget, availability, or escalation).`,
+  });
+}
+
 function truncateActivity(text: string, max = 80): string {
   const single = text.replace(/\n/g, " ").replace(/\s+/g, " ").trim();
   if (single.length <= max) return single;
@@ -3107,6 +3143,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             // The ACTIVE model is whatever the adapter actually served —
             // routed.label is only the routing decision.
             store.actions.setActiveModel(adapter.activeModel ?? routed.label);
+            noteServedModel(store.actions.addActivity, store.state.selectedModel, adapter.activeModel ?? routed.label);
             store.actions.finalizeAssistantMessage(readAssistantMsgId!, {
               content: synthesized || modelResult.content || "No synthesis produced.",
               status: "complete",
@@ -3449,7 +3486,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           if (chatTail && chatAssistantMsgId) {
             store.actions.appendAssistantDelta(chatAssistantMsgId, chatTail);
           }
-          if (model.activeModel) store.actions.setActiveModel(model.activeModel);
+          if (model.activeModel) {
+            store.actions.setActiveModel(model.activeModel);
+            // Visible in-session transition: the configured selection is not
+            // what answered. The footer shows the served tag; this line says
+            // the two differ and why, once per distinct pair.
+            noteServedModel(store.actions.addActivity, store.state.selectedModel, model.activeModel);
+          }
           // Re-affirm the served provider post-completion. The value was
           // already set pre-stream from model.providerId (execution truth,
           // not routed.servedBy intent); this is an idempotent no-op that

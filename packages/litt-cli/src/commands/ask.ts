@@ -22,6 +22,7 @@ import {
   buildDateContext,
   type AgentLoopResult,
   type AgentLoopOptions,
+  buildToolList,
   type ChatMessage,
   type RuntimeEvent,
   type StreamChunk,
@@ -979,7 +980,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       const neededTokens = estimateAskContextTokens({
         question,
         priorMessages: askSession ? sessionPriorMessages(askSession) : [],
-        toolsJson: JSON.stringify(tools.list()),
+        // Measure the tool list the way the prompt renders it (compact for
+        // every local Ollama lane). Estimating from the full JSON schemas
+        // overstated the request ~4× and forced an unnecessary 8k -> 16k
+        // context reroute on every agent turn (measured 2026-12-08).
+        toolsJson: buildToolList(tools.list(), true),
         execMode,
       });
       // Context-aware routing: when the resolved model's PROVEN window is
@@ -1829,6 +1834,33 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     }
 
     const exitCode = interrupted || result.termination === "cancelled" ? 130 : result.termination === "complete" ? 0 : 1;
+
+    // Persist the turn BEFORE any output branch returns. The structured
+    // (--json/--jsonl) branch used to return above this block, so every
+    // machine-readable `ask --session` silently forgot the conversation:
+    // the next turn was context-free and `--sessions` never listed it.
+    // Stored history is capped — compaction handles the model-side budget.
+    if (askSession) {
+      askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+      if (result.content?.trim()) {
+        askSession.messages.push({
+          role: "assistant",
+          content: result.content,
+          ts: Date.now(),
+          termination: result.termination,
+        });
+      }
+      if (askSession.messages.length > 400) {
+        askSession.messages = askSession.messages.slice(-400);
+      }
+      try {
+        // --new intentionally overwrites; resumed sessions merge so a
+        // concurrent writer's turns are never silently lost.
+        if (parsed.newSession) saveSession(askSession);
+        else saveSessionTurn(askSession);
+      } catch { /* session save must not fail the ask */ }
+    }
+
     if (output.structured) {
       return output.finish(exitCode, interrupted ? "cancelled" : result.termination, {
         content: result.content,
@@ -1841,6 +1873,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           : { total_tokens: null, available: false },
         provider: model?.providerId ?? "local",
         model: model?.activeModel || model?.configuredModel || null,
+        // The model the caller ASKED for, and every transition away from it
+        // with its reason. A configured alias must never be reported as
+        // the served model, and a context reroute must not look silent.
+        modelRequested: selectedModel ?? null,
+        modelTransition: contextReroute,
         toolCalls: result.toolCalls.map(({ toolId, toolCallId, result: tool, durationMs }) => ({
           toolId, toolCallId, durationMs, status: tool.status, success: tool.success, message: tool.message,
           exitCode: typeof tool.data?.exitCode === "number" ? tool.data.exitCode : undefined,
@@ -1881,30 +1918,6 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       // stopped, instead of just "Agent stopped (error)" with no context.
       console.log(`${c.dim}Reason: ${result.content}${c.reset}`);
     }
-
-    // Persist the turn so the next --session ask sees this conversation.
-    // Stored history is capped — compaction handles the model-side budget.
-    if (askSession) {
-      askSession.messages.push({ role: "user", content: question, ts: Date.now() });
-      if (result.content?.trim()) {
-        askSession.messages.push({
-          role: "assistant",
-          content: result.content,
-          ts: Date.now(),
-          termination: result.termination,
-        });
-      }
-      if (askSession.messages.length > 400) {
-        askSession.messages = askSession.messages.slice(-400);
-      }
-      try {
-        // --new intentionally overwrites; resumed sessions merge so a
-        // concurrent writer's turns are never silently lost.
-        if (parsed.newSession) saveSession(askSession);
-        else saveSessionTurn(askSession);
-      } catch { /* session save must not fail the ask */ }
-    }
-
 
     return exitCode;
   } catch (err) {

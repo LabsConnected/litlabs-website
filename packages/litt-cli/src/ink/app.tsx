@@ -278,6 +278,16 @@ export function CockpitApp({
     },
   });
 
+  // ─── Queued messages ────────────────────────────────────────────
+  // The composer accepts input during inference (owner requirement
+  // 2026-12-08). Enter while a run is active QUEUES the message instead of
+  // firing it into submit()'s re-entrancy guard, which used to drop it
+  // with "Submit ignored". Queued text is released as soon as the active
+  // run settles naturally; an explicit interruption holds it instead of
+  // executing it behind the operator's back.
+  const queuedRef = useRef<string[]>([]);
+  const [queuedCount, setQueuedCount] = useState(0);
+
   // Full cancel of whatever is executing — shared by Esc, Ctrl+C, and
   // the approval panel's Esc ("deny + stop the mission"). Aborts the
   // agent loop, kills remote model streams and shell process trees, and
@@ -299,6 +309,24 @@ export function CockpitApp({
     store.actions.clearMission();
     store.actions.clearToolProgress();
     store.actions.stopBusy();
+    // An interrupted run does NOT auto-send queued text — the operator
+    // stopped deliberately. The first queued message goes back into the
+    // composer so nothing typed is lost; the rest are reported, never
+    // silently executed.
+    const held = queuedRef.current;
+    queuedRef.current = [];
+    setQueuedCount(0);
+    if (held.length > 0) {
+      store.actions.setComposerValue(held[0]);
+      store.actions.addActivity({
+        id: `act_${Date.now()}_queue_held`,
+        ts: Date.now(),
+        type: "info",
+        tag: "QUEUE",
+        text: `Run stopped — ${held.length} queued message${held.length === 1 ? "" : "s"} not sent. ` +
+          `The first is back in the composer.`,
+      });
+    }
   }, [session, controller, approvalBridge, store]);
 
   // ─── Mouse wheel → transcript scroll ────────────────────────────
@@ -410,6 +438,66 @@ export function CockpitApp({
     || store.state.holoState === "PLANNING" || store.state.holoState === "READING"
     || store.state.holoState === "EDITING" || store.state.holoState === "TESTING"
     || store.state.holoState === "VERIFYING" || store.state.holoState === "APPROVAL";
+
+  // One queued message is released each time a run settles to idle. The
+  // loop runs inside the effect (submit() resolves only when the whole
+  // turn ends), so a second message never races the first turn's teardown.
+  useEffect(() => {
+    if (runActive || queuedRef.current.length === 0) return;
+    let cancelled = false;
+    const drain = async () => {
+      while (!cancelled && queuedRef.current.length > 0) {
+        const next = queuedRef.current.shift() as string;
+        setQueuedCount(queuedRef.current.length);
+        try {
+          await submit(next);
+        } catch (err) {
+          store.actions.addActivity({
+            id: `act_${Date.now()}_queue_err`,
+            ts: Date.now(),
+            type: "error",
+            tag: "QUEUE",
+            text: `Queued message failed: ${err instanceof Error ? err.message : String(err)}`,
+          });
+          break;
+        }
+      }
+    };
+    void drain();
+    return () => { cancelled = true; };
+  }, [runActive, submit, store]);
+
+  const handleComposerSubmit = useCallback((value: string) => {
+    if (runActive) {
+      queuedRef.current.push(value);
+      setQueuedCount(queuedRef.current.length);
+      store.actions.setComposerValue("");
+      store.actions.addActivity({
+        id: `act_${Date.now()}_queued`,
+        ts: Date.now(),
+        type: "info",
+        tag: "QUEUE",
+        text: `Queued while LiTT is working (${queuedRef.current.length} waiting): ${value.slice(0, 80)}`,
+      });
+      return;
+    }
+    // Preserve the draft until submit is accepted. If submit throws
+    // synchronously (before adding any chat message), the draft is
+    // restored so the user doesn't lose their text.
+    const draft = store.state.composerValue;
+    void submit(value).catch((err) => {
+      // submit() is async. Handle rejected promises explicitly; a
+      // synchronous try/catch cannot catch errors from it.
+      store.actions.setComposerValue(draft);
+      store.actions.addActivity({
+        id: `act_${Date.now()}_submit_err`,
+        ts: Date.now(),
+        type: "error",
+        tag: "SUBMIT",
+        text: `Submit failed: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    });
+  }, [runActive, submit, store]);
 
   const handleModelSelect = useCallback((selected: ModelChoice) => {
     // Picking an explicit model switches routing to FIXED — in "auto" mode
@@ -649,24 +737,7 @@ export function CockpitApp({
             workstream={store.state.workstream}
             composerValue={store.state.composerValue}
             onComposerChange={(v) => store.actions.setComposerValue(v)}
-            onSubmit={(v) => {
-              // Preserve the draft until submit is accepted. If submit
-              // throws synchronously (before adding any chat message),
-              // the draft is restored so the user doesn't lose their text.
-              const draft = store.state.composerValue;
-              void submit(v).catch((err) => {
-                // submit() is async. Handle rejected promises explicitly;
-                // a synchronous try/catch cannot catch errors from it.
-                store.actions.setComposerValue(draft);
-                store.actions.addActivity({
-                  id: `act_${Date.now()}_submit_err`,
-                  ts: Date.now(),
-                  type: "error",
-                  tag: "SUBMIT",
-                  text: `Submit failed: ${err instanceof Error ? err.message : String(err)}`,
-                });
-              });
-            }}
+            onSubmit={handleComposerSubmit}
             onNavigateHistory={store.actions.navigateHistory}
             onOpenPalette={controller.openPalette}
             onClosePalette={closeOverlay}
@@ -675,6 +746,7 @@ export function CockpitApp({
             composerDisabled={disabled}
             composerScrolled={store.state.transcriptAnchor !== null}
             composerFocusEpoch={store.state.focusEpoch}
+            composerQueuedCount={queuedCount}
             onComposerReturnToLive={() => {
               // Typing while scrolled: return to live AND restore the
               // caret exactly once (the allowed explicit focus moment).
