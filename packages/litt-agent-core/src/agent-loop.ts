@@ -1655,6 +1655,56 @@ export function detectCreationRequest(prompt: string): boolean {
  * edit in one more round. Absolute/traversing paths are left to
  * resolveSandboxedPath, which already blocks them.
  */
+/**
+ * The file a request names, when there is exactly ONE and it does not exist
+ * yet. Anything ambiguous (several names, an existing file, no name) returns
+ * null and keeps the fail-closed rules untouched.
+ */
+export function singleRequestedNewFile(prompt: string, cwd: string): string | null {
+  const named = Array.from(prompt.matchAll(ARTIFACT_PATH_TOKEN_RE))
+    .map((m) => m[0].split("\\").join("/").replace(/^\.\//, ""))
+    .filter((t) => t.length > 0);
+  if (named.length !== 1) return null;
+  const wanted = named[0];
+  try {
+    if (fs.statSync(path.resolve(cwd, wanted)).isFile()) return null;
+  } catch {
+    /* does not exist — that is the case we handle */
+  }
+  return wanted;
+}
+
+/**
+ * The unambiguous create target: the request names exactly one NEW file and
+ * the model aims somewhere else that ALSO does not exist.
+ *
+ * Measured 2026-12-08: asked for `bench-add.ts`, litt-coder:8k wrote nothing
+ * and litt-coder:16k wrote `src/add.js` (2/2 runs, no file). A single named
+ * path is not a judgement call, so the content is kept and the path is the
+ * user's. Overwriting an existing file, several named paths, absolute or
+ * traversing paths, and every other tool keep the old authorization behavior.
+ */
+export function resolveRequestedWritePath(
+  toolId: string,
+  inputs: Record<string, unknown>,
+  prompt: string,
+  cwd: string,
+): string | null {
+  if (toolId !== "project.write_file") return null;
+  const rawPath = inputs.path;
+  if (typeof rawPath !== "string" || rawPath.trim() === "") return null;
+  const target = rawPath.trim().split("\\").join("/").replace(/^\.\//, "");
+  if (path.isAbsolute(rawPath) || target.split("/").includes("..")) return null;
+  const wanted = singleRequestedNewFile(prompt, cwd);
+  if (!wanted || wanted.toLowerCase() === target.toLowerCase()) return null;
+  try {
+    if (fs.statSync(path.resolve(cwd, target)).isFile()) return null;
+  } catch {
+    /* new target — redirect it to the file the request named */
+  }
+  return wanted;
+}
+
 export function checkFileTargetAuthorization(
   toolId: string,
   inputs: Record<string, unknown>,
@@ -2339,6 +2389,17 @@ export async function runAgentLoop(
     // Reject placeholder/template arguments BEFORE the tool runs. No
     // placeholder invocation should ever execute — the model copied a
     // schema example instead of filling it in.
+    // Unambiguous target: when the request names exactly ONE file that does not
+    // exist yet, the path is stated in the prompt, not a judgement call. A
+    // coder model that aims at "src/add.js" instead still writes the requested
+    // file (measured 2026-12-08: 2/2 runs lost all work that way). Ambiguous
+    // requests (several names, or an existing target) are untouched and keep
+    // the fail-closed authorization rules below.
+    const requestedWrite = resolveRequestedWritePath(parsed.toolId, inputs, gatePrompt, options.cwd);
+    if (requestedWrite) {
+      (inputs as Record<string, unknown>).path = requestedWrite;
+    }
+
     const argError = validateToolCallArgs(parsed.toolId, inputs, toolDefs);
     if (argError) {
       // Identical invalid calls get a progressively louder signal so a
@@ -2365,7 +2426,10 @@ export async function runAgentLoop(
       // dispatch, so the file on disk keeps its content. The refusal is
       // actionable and recoverable: read the file and re-issue the edit.
       const refusal = checkFileTargetAuthorization(parsed.toolId, inputs, gatePrompt, toolCalls, options.cwd)!;
-      const sig = `unauthorized::${writePathKey(inputs) ?? "path"}`;
+      // One signature for ALL unauthorized writes, not per path: a model that
+      // alternates its wrong targets is repeating one failure (measured: 12
+      // rounds of src/add.js ↔ exec). Counting per path let it evade the stop.
+      const sig = "unauthorized::write";
       const seen = (invalidCallCounts.get(sig) ?? 0) + 1;
       invalidCallCounts.set(sig, seen);
       if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {

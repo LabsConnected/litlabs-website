@@ -147,14 +147,12 @@ test("a mutation that keeps failing stops after two corrections, not maxRounds",
   }
 });
 
-test("a wrong-path write stops quickly and names both paths", async () => {
+test("a single named file is written at that exact path even when the model aims elsewhere", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "litt-bound-path-"));
   try {
-    // Every WRITE lands on a different wrong path (lib/util1.ts, …), so each
-    // call is new: the duplicate guard cannot fire and only the artifact check
-    // can stop the run.
-    let n = 0;
-    const { model } = scriptedModel(() => writeCall(`lib/util${n++}.ts`));
+    // Measured 2026-12-08: litt-coder:16k writes src/add.js when asked for
+    // bench-add.ts (2/2 runs, no file). One named path is not a judgement call.
+    const { model } = scriptedModel(() => writeCall("lib/util1.ts"));
     const result = await runAgentLoop("create util.ts that exports add", {
       model,
       tools: registryOf([writeToRequestedPath(dir)]),
@@ -163,11 +161,35 @@ test("a wrong-path write stops quickly and names both paths", async () => {
       maxRounds: 12,
     });
 
+    assert.equal(result.termination, "complete");
+    assert.equal(fs.existsSync(path.join(dir, "util.ts")), true, "the requested file must exist");
+    assert.equal(
+      fs.existsSync(path.join(dir, "lib/util1.ts")),
+      false,
+      "the invented path must not be created",
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an ambiguous request still fails closed instead of redirecting", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "litt-bound-ambig-"));
+  try {
+    // Two named files: the target is a judgement call, so nothing is rewritten.
+    const { model } = scriptedModel(() => writeCall("lib/util1.ts"));
+    const result = await runAgentLoop("create a.ts and b.ts sharing a helper", {
+      model,
+      tools: registryOf([writeToRequestedPath(dir)]),
+      shell: null as unknown as never,
+      cwd: dir,
+      maxRounds: 8,
+    });
+
     assert.equal(result.termination, "failed");
-    assert.ok(result.rounds <= 6, `ran ${result.rounds} rounds — the repair loop is not bounded`);
-    assert.match(result.content, /NOT completed|not completed/);
-    // The named path must never be claimed as created.
-    assert.equal(fs.existsSync(path.join(dir, "util.ts")), false);
+    assert.equal(fs.existsSync(path.join(dir, "a.ts")), false);
+    assert.equal(fs.existsSync(path.join(dir, "b.ts")), false);
+    assert.equal(fs.existsSync(path.join(dir, "lib/util1.ts")), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
