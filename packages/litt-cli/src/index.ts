@@ -616,12 +616,14 @@ async function main(): Promise<number> {
   // ASK can operate completely credential-free when a real local model lane
   // exists. Probe only when needed; cockpit and remote commands do not pay
   // for this localhost request.
+  perfMark("main:before-local-probe");
   let localProviderAvailable =
     command === "ask" &&
     localTarget &&
     !byokKeyPresent
       ? (await (await import("./lib/local-lane.js")).probeLocalLane()).available
       : false;
+  perfMark("main:after-local-probe");
 
   // Local lane down on a machine that HAS the dependency: give the shared
   // service manager one silent, deduplicated chance to start it, then
@@ -788,7 +790,20 @@ async function main(): Promise<number> {
     const startCwd = resolveProjectCwd(dispatch.cwd);
     // detectProject shells out to git (branch/sha/remote/status) — calling
     // it three times here tripled that cost on every session command.
+    //
+    // Measured (LITT_PERF=1 bisection, 2026-12-08): this call costs
+    // ~150-160ms on Windows (four git subprocess spawns) and this call
+    // site only reads rootDir/hasPackageJson/isSelfInstall below — the
+    // git fields are unused HERE. A skipGit variant was tried and
+    // reverted: ask.ts's own later detectProject() call on the same dir
+    // genuinely needs the full git info, and detectProjectCache (TTL
+    // below) already serves it that result for free from THIS call.
+    // Splitting the two calls onto separate cache keys just moved the
+    // same unavoidable ~150ms cost onto ask.ts instead of removing it —
+    // confirmed by a real before/after measurement showing no net change.
+    perfMark("main:before-detect");
     const detected = detectProject(startCwd);
+    perfMark("main:after-detect");
     let projectRoot = detected.rootDir;
     if (!structuredAsk && (!detected.hasPackageJson || detected.isSelfInstall)) {
       // A picker cannot be answered without a TTY (--json/--jsonl, --yes
@@ -801,12 +816,15 @@ async function main(): Promise<number> {
         projectRoot = resolved.project.rootDir;
       }
     }
+    perfMark("main:before-create-session");
     const { createRuntimeSession } = await import("./lib/runtime-session.js");
     session = createRuntimeSession({ cwd: projectRoot, mode });
+    perfMark("main:after-create-session");
     // Install Ctrl+C handler for all session commands
     if (command !== "ask") session.installSigintHandler();
   }
 
+  perfMark("main:before-handler");
   try {
     return await handler(rest, session, { mode });
   } catch (error) {
