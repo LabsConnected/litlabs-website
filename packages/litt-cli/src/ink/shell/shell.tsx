@@ -26,7 +26,7 @@ import React, { useEffect, useMemo } from "react";
 import { Box, useStdout } from "ink";
 import { Welcome } from "./welcome.js";
 import { TranscriptArea, layoutTranscript, computeViewport, SCROLL_INDICATOR_ROWS, estimateExtraContentHeight } from "./transcript.js";
-import { clipTextToRows } from "../scroll-model.js";
+import { clipTextToRows, clipTextToRowsHead } from "../scroll-model.js";
 import { Composer } from "./composer.js";
 import { StatusBar } from "../status-bar.js";
 import { CONTENT_MEASURE } from "../chat-transcript.js";
@@ -301,13 +301,35 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   }, [toolProgress, missionState, activityLog, toolDetails,
       holoState, isProcessing, canonicalMission, executionTarget, columns, workstream, hasWorkstream]);
 
+  // At very short viewports the observability blocks (activity feed +
+  // FAILED/COMPLETE proof) could claim almost the whole region, leaving the
+  // answer itself one clipped row. Cap their claim so the conversation keeps
+  // a readable window; the unconsumed blocks are cropped at the region edge
+  // (the footer + `v View` overlay still carry the same evidence).
+  const MIN_CONTENT_ROWS = 6;
+  const extraBudget = Math.min(
+    extraHeight,
+    Math.max(0, contentRows - MIN_CONTENT_ROWS),
+  );
+
+  // Rows the scroll-position indicator claims in LIVE mode. It is shown
+  // whenever older messages exist, so its height must be part of the
+  // viewport budget BEFORE the viewport is computed — otherwise every long
+  // conversation painted 2 rows past the fixed region and Ink scrolled the
+  // frame, which is what clipped the first transcript line and shifted the
+  // header. Scrolled mode already reserves SCROLL_INDICATOR_ROWS.
+  const liveIndicatorRows = layout.total > Math.max(4, contentRows - extraBudget)
+    ? SCROLL_INDICATOR_ROWS
+    : 0;
+
   const viewport = useMemo(() => {
     if (messages.length === 0) {
       return { start: 0, end: 0, atBottom: true, hasAbove: false, belowCount: 0, fits: extraHeight < contentRows };
     }
-    // Reserve rows for extra content (tool progress + result block + feed).
-    // In scrolled mode, extra content is not rendered, so reserve = 0.
-    const reserve = anchor === null ? extraHeight : 0;
+    // Reserve rows for extra content (tool progress + result block + feed)
+    // and, in live mode, the position indicator. In scrolled mode, extra
+    // content is not rendered, so reserve = 0.
+    const reserve = anchor === null ? extraBudget + liveIndicatorRows : 0;
     // If the extra content (observability + workstream dock) alone exceeds
     // the region, fall back to natural flow (terminal scrollback) instead
     // of overflowing the fixed Box — never invent a scroll anchor jump.
@@ -322,40 +344,59 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
       anchor,
       anchor === null ? 0 : SCROLL_INDICATOR_ROWS,
     );
-  }, [messages, layout, contentRows, anchor, extraHeight]);
+  }, [messages, layout, contentRows, anchor, extraBudget, liveIndicatorRows]);
 
   // A single message taller than the region used to switch the shell to
-  // natural flow, which is a desktop-scrollback assumption: in the
-  // alternate screen it makes the frame taller than the terminal and the
-  // composer scrolls away (the phone "input vanished while streaming"
-  // report, and the same thing when the keyboard shrinks the viewport).
-  // Keep the frame ours: clip the oversized message to its newest rows and
-  // render the normal fixed-height region.
+  // natural flow. That assumption breaks the pinned-composer contract: the
+  // frame grows past the terminal, Ink/terminal scrolls it, and the input
+  // line (and the first transcript rows) leave the screen — the reported
+  // "systeminfo pushed my composer away" on Windows and "input vanished"
+  // on the phone. Keep the frame ours on EVERY width:
+  //   live      → tail of the message (newest output) + "earlier clipped"
+  //   scrolled  → head of the same message + "later clipped"
+  // so the whole logical message stays reachable via PgUp/PgDn while the
+  // composer and header never move. The activity feed keeps the full tool
+  // text for Ctrl+O.
   const rendered = useMemo(() => {
-    if (viewport.fits || !narrow) return { messages, viewport };
+    if (viewport.fits) return { messages, viewport };
     const slice = messages.slice(viewport.start, viewport.end);
     if (slice.length === 0) return { messages, viewport };
     const last = slice[slice.length - 1];
+    // Live mode also paints the activity feed / result blocks BELOW the
+    // messages inside the same fixed region, so the clip must leave their
+    // rows alone — clipping to the full region cut the newest lines of the
+    // answer, which is the opposite of following the output.
+    const maxRows = Math.max(1, contentRows - (anchor === null ? extraBudget : 0) - 2);
     const clipped = {
       ...last,
-      content: clipTextToRows(last.content, Math.max(1, contentRows - 2), contentWidth),
+      content: anchor === null
+        ? clipTextToRows(last.content, maxRows, contentWidth)
+        : clipTextToRowsHead(last.content, maxRows, contentWidth),
     };
     const next = [...slice.slice(0, -1), clipped];
     return {
       messages: next,
       viewport: { ...viewport, start: 0, end: next.length },
     };
-  }, [messages, viewport, contentRows, contentWidth, narrow]);
+  }, [messages, viewport, contentRows, contentWidth, anchor, extraBudget]);
 
   // Page size for PgUp/PgDn = the number of messages the LIVE viewport
   // shows. Synced on every render.
   useEffect(() => {
     if (messages.length === 0) return;
-    const live = computeViewport(messages, layout, contentRows, null, 0);
+    // Same budget the live viewport actually renders with, so a page-up
+    // moves exactly one screenful of messages.
+    const live = computeViewport(
+      messages,
+      layout,
+      Math.max(4, contentRows - extraBudget - liveIndicatorRows),
+      null,
+      0,
+    );
     onPageChange(Math.max(1, live.end - live.start));
     onLiveStart(live.start);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages, layout, contentRows]);
+  }, [messages, layout, contentRows, extraBudget, liveIndicatorRows]);
 
   // Auto-return to live: when the anchored viewport naturally reaches
   // the newest content, drop the anchor (auto-follow resumes). This
@@ -374,7 +415,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     // Compute atBottom using the live-mode budget (with extraHeight).
     // If the live-mode viewport from this anchor would be at the bottom,
     // auto-return is safe — the user won't see a visual jump.
-    const liveReserve = liveExtraHeight;
+    const liveReserve = Math.min(liveExtraHeight, Math.max(0, contentRows - MIN_CONTENT_ROWS)) + liveIndicatorRows;
     if (liveReserve >= contentRows) return; // natural flow — no auto-return
     const liveViewport = computeViewport(
       messages,
@@ -400,12 +441,12 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
         height={
           hasWorkstream
             ? (workstreamContentRows <= contentRows ? contentRows : undefined)
-            // Desktop keeps its long-standing natural-flow fallback (terminal
-            // scrollback exists); a phone column has no scrollback, so the
-            // frame stays ours and the oversized message is tail-clipped.
-            : (narrow || viewport.fits ? contentRows : undefined)
+            // The fixed region is the contract on every width; oversized
+            // messages are clipped by `rendered` above, never allowed to
+            // grow the frame and push the composer off-screen.
+            : contentRows
         }
-        overflowY={!hasWorkstream && narrow ? "hidden" : undefined}
+        overflowY={!hasWorkstream ? "hidden" : undefined}
       >
         {hasWorkstream ? (
           <Box flexDirection="column">

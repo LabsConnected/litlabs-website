@@ -719,7 +719,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       results.push({ command: cmd, result, ms: Date.now() - t0, locus: "local" });
     }
 
-    const machineText = results.map(formatMachineResult).join("\n\n");
+    const machineText = results.map((r) => formatMachineResult(r)).join("\n\n");
     const machineOk = results.every((r) => r.result.success);
     const machineDurationMs = Date.now() - machineStartedAt;
 

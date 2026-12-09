@@ -324,16 +324,21 @@ export async function cockpitCommand(
   // the background (above) and useEventBridge handles the "connecting"
   // and "offline" states.
   perfMark("cockpit:pre-render");
-  // NATIVE TERMINAL OWNERSHIP (default). Do not enter the alternate screen
-  // and do not enable mouse reporting: both of those take scrollback, wheel
-  // scrolling, click-drag selection and the terminal's own copy/paste away
-  // from the user. The cockpit still owns raw mode for keys, and bracketed
-  // paste stays enabled so a multi-line paste fills the draft.
+  // NATIVE TERMINAL OWNERSHIP (default). Do not enter the alternate screen:
+  // the terminal keeps the scrollback the cockpit printed into, and Ink only
+  // repaints its own fixed frame. The cockpit still owns raw mode for keys,
+  // and bracketed paste stays enabled so a multi-line paste fills the draft.
   //
-  // `LITT_ALT_SCREEN=1` restores the previous full-screen, mouse-captured
-  // behavior for anyone who prefers the internal viewport (or needs to
-  // reproduce an older recording). markAlternateScreenEntered() lets the
-  // teardown path emit ?1049l only when LiTT actually entered that buffer.
+  // Wheel scrolling IS enabled on desktop terminals (shouldEnableMouseTracking)
+  // because the transcript lives in a fixed-height viewport: the terminal has
+  // no scrollback of it, so a wheel notch must scroll the transcript itself.
+  // Native drag-selection is still available with Shift held — the standard
+  // convention once an app claims the mouse. Phones keep mouse reporting OFF
+  // (a Termux tap would be eaten and the soft keyboard could not reopen).
+  //
+  // `LITT_ALT_SCREEN=1` restores the previous full-screen buffer; mouse mode
+  // is still governed by the desktop/mobile rule and LITT_MOUSE. markAlternateScreenEntered()
+  // lets the teardown path emit ?1049l only when LiTT actually entered that buffer.
   const useAlternateScreen = process.env.LITT_ALT_SCREEN === "1";
   if (useAlternateScreen && process.stdout.isTTY) markAlternateScreenEntered();
   // The filtered stdin still strips any mouse sequences (a terminal that
@@ -344,11 +349,12 @@ export async function cockpitCommand(
   // MOBILE: mouse reporting stays OFF (shouldEnableMouseTracking) even when
   // the alternate screen is on. While it is on, Termux delivers a tap as a
   // mouse report instead of focusing the terminal view — so the dismissed
-  // soft keyboard never reopened and long-press selection was eaten. The
-  // wrapper is still installed (paste injection + sequence filtering); only
-  // the enable write is skipped, and any modes leaked by an earlier crashed
-  // run are explicitly turned off.
-  const mouseTracking = useAlternateScreen && shouldEnableMouseTracking();
+  // soft keyboard never reopened and long-press selection was eaten. Touch
+  // scrolling there stays the terminal's own gesture, and PgUp/PgDn (Termux
+  // extra keys) page the transcript. The wrapper is still installed (paste
+  // injection + sequence filtering) either way; any modes leaked by an
+  // earlier crashed run are explicitly turned off on mobile startup.
+  const mouseTracking = shouldEnableMouseTracking();
   const mouseStdin = process.stdin.isTTY
     ? createMouseFilteredStdin({})
     : null;

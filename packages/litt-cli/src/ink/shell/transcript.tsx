@@ -20,7 +20,14 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { ChatMessageView } from "../chat-transcript.js";
-import { layoutTranscript, computeViewport, SCROLL_INDICATOR_ROWS, type ViewportResult } from "../scroll-model.js";
+import {
+  layoutTranscript,
+  computeViewport,
+  scrollPositionLabel,
+  SCROLL_INDICATOR_ROWS,
+  type ViewportResult,
+} from "../scroll-model.js";
+import { truncateHead } from "../text-wrap.js";
 import type { ActivityEntry, ChatMessage, MissionState, CanonicalMissionProjection } from "../cockpit-store.js";
 import type { ToolProgressSnapshot } from "../tool-progress-store.js";
 import type { WorkstreamSnapshot } from "../workstream-store.js";
@@ -185,22 +192,21 @@ export function TranscriptArea({
         </Box>
       )}
 
-      {/* Scroll indicator — scrolled mode only */}
+      {/* Scroll position indicator — scrolled mode only. Tells the reader
+       *  WHERE they are in history (counts, bar, percent), not just that
+       *  older content exists; truncated to the content measure so the
+       *  fixed region can never be widened by it. */}
       {scrolled && (
         <Box flexDirection="column" marginTop={1}>
-          {viewport.hasAbove && viewport.atBottom && (
-            <Text dimColor>{"  ↑ older messages · Ctrl+End latest"}</Text>
-          )}
-          {viewport.hasAbove && !viewport.atBottom && (
-            <Text dimColor>
-              {`  ↑ older messages · ↓ ${viewport.belowCount} new · Ctrl+End latest`}
-            </Text>
-          )}
-          {!viewport.hasAbove && !viewport.atBottom && (
-            <Text dimColor>
-              {`  ↓ ${viewport.belowCount} new · Ctrl+End latest`}
-            </Text>
-          )}
+          <Text dimColor>
+            {"  "}
+            {truncateHead(
+              scrollPositionLabel(viewport, messages.length, {
+                barWidth: contentWidth < 50 ? 6 : 8,
+              }),
+              Math.max(8, contentWidth - 2),
+            )}
+          </Text>
         </Box>
       )}
     </Box>

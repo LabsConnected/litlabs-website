@@ -387,7 +387,10 @@ export function ActivityFeedRow({ entry, metrics, details = false, expandedIds }
           {detailLines
             .slice(0, DETAIL_MAX_LINES)
             .map((line, i) => (
-              <Text key={i} color={COLORS.secondary}>{line}</Text>
+              // A blank source line still owns one row (Ink gives an empty
+              // Text zero height) — otherwise expanded output loses its
+              // paragraph structure and the height math drifts.
+              <Text key={i} color={COLORS.secondary}>{line.length === 0 ? " " : line}</Text>
             ))}
           {detailLines.length > DETAIL_MAX_LINES && (
             <Text color={COLORS.secondary}>…</Text>

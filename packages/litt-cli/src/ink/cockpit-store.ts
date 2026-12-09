@@ -1121,13 +1121,18 @@ export function useCockpitStore() {
   }, []);
 
   // ─── Transcript scroll (viewport position — never mutates history) ──
+  // PgUp from LIVE starts at the live viewport's TOP message, not at the
+  // message count: `chatTranscript.length` is one past the end, so the
+  // first page-up used to land at the bottom of history and look like the
+  // key did nothing (or jumped past a whole screen).
   const scrollPgUp = useCallback(() => {
     const page = Math.max(1, transcriptPage);
+    const len = chatTranscript.length;
     setTranscriptAnchor((prev) => {
-      const base = prev ?? chatTranscript.length;
-      return Math.max(0, base - page);
+      const base = prev ?? Math.min(transcriptLiveStart, Math.max(0, len - 1));
+      return Math.max(0, Math.min(base, Math.max(0, len - 1)) - page);
     });
-  }, [transcriptPage, chatTranscript.length]);
+  }, [transcriptPage, chatTranscript.length, transcriptLiveStart]);
 
   const scrollPgDn = useCallback(() => {
     const page = Math.max(1, transcriptPage);
@@ -1142,18 +1147,19 @@ export function useCockpitStore() {
   const scrollEnd = useCallback(() => setTranscriptAnchor(null), []);
   const resetTranscriptScroll = useCallback(() => setTranscriptAnchor(null), []);
 
-  // ─── Mouse wheel — one notch moves a few messages, never a page ──
+  // ─── Mouse wheel — ONE message per notch (smooth on Windows) ──
   // Wheel-up from LIVE anchors just above the live window's top (the
-  // shell reports it as transcriptLiveStart) so each notch reveals a
-  // little more history. Wheel-down returns to live at the bottom.
-  const MOUSE_WHEEL_STEP = 2;
+  // shell reports it as transcriptLiveStart) so the first notch reveals a
+  // single older message instead of half a screen. Wheel-down returns to
+  // live exactly when the newest content is reached.
+  const MOUSE_WHEEL_STEP = 1;
   const scrollWheel = useCallback((direction: "up" | "down") => {
     setTranscriptAnchor((prev) => {
       const len = chatTranscript.length;
       if (len === 0) return prev ?? null;
       if (direction === "up") {
-        const base = prev ?? transcriptLiveStart;
-        return Math.max(0, base - MOUSE_WHEEL_STEP);
+        const base = prev ?? Math.min(transcriptLiveStart, len - 1);
+        return Math.max(0, Math.min(base, len - 1) - MOUSE_WHEEL_STEP);
       }
       if (prev === null) return null;
       const next = prev + MOUSE_WHEEL_STEP;

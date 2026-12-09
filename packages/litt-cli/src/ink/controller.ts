@@ -607,14 +607,16 @@ async function runMachineLane(
       results.push(res);
 
       // ─── Surface the result with locus ───────────────────────────
+      // The conversation gets the CLIPPED form (long listings such as
+      // systeminfo/tasklist must not flood the turn); the activity entry
+      // keeps the complete stdout/stderr so Ctrl+O expands the real
+      // diagnostic instead of a truncated one-liner.
       const formatted = formatMachineResult(res);
+      const formattedFull = formatMachineResult(res, { inline: false });
       store.actions.appendAssistantDelta(
         streamMsgId,
         results.length > 1 ? `\n\n${formatted}` : formatted,
       );
-      // fullText carries the COMPLETE command output (stdout/stderr), so
-      // the activity entry's expand action shows the real diagnostic
-      // instead of a truncated one-liner.
       store.actions.addActivity({
         id: `act_${Date.now()}_mres_${Math.random().toString(36).slice(2, 6)}`,
         ts: Date.now(),
@@ -622,7 +624,7 @@ async function runMachineLane(
         tag: "MACHINE",
         semantic: result.success ? "success" : "failed",
         text: truncateActivity(formatted, 120),
-        fullText: formatted,
+        fullText: formattedFull,
       });
       if (!result.success) allOk = false;
     }
@@ -632,7 +634,7 @@ async function runMachineLane(
     // formatting of the real tool results, each tagged with its locus.
     // The streamed deltas already contain every result; finalizing with
     // the same canonical text guarantees the persisted turn is complete.
-    const output = results.map(formatMachineResult).join("\n\n");
+    const output = results.map((r) => formatMachineResult(r)).join("\n\n");
     store.actions.finalizeAssistantMessage(streamMsgId, {
       content: output,
       status: "complete",
@@ -672,7 +674,7 @@ async function runMachineLane(
     // Never leave the streamed assistant message stuck in "streaming".
     store.actions.finalizeAssistantMessage(streamMsgId, {
       content: results.length > 0
-        ? `${results.map(formatMachineResult).join("\n\n")}\n\nMachine lane error: ${errText}`
+        ? `${results.map((r) => formatMachineResult(r)).join("\n\n")}\n\nMachine lane error: ${errText}`
         : `Machine lane error: ${errText}`,
       status: "error",
       servedModel: "local-machine-lane",

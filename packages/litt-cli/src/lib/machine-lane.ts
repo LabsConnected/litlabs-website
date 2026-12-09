@@ -743,25 +743,59 @@ export function isProvablyReadOnly(command: MachineCommand): boolean {
 
 // ─── Result formatting ─────────────────────────────────────────────
 
+/** How many output rows one command result may take in the CONVERSATION.
+ *  `systeminfo`/`tasklist` emit hundreds of lines; pasted whole into the
+ *  assistant turn they bury the answer and push the composer's history
+ *  out of reach. The activity feed keeps the full text for Ctrl+O. */
+export const INLINE_OUTPUT_MAX_LINES = 18;
+
+/**
+ * Head+tail clip for command output shown inline. Head keeps the start of
+ * the listing (headers, first rows), tail keeps the conclusion, and the
+ * omitted count is stated rather than pretending the output was short.
+ * Pure — the full text never leaves the caller.
+ */
+export function clipOutputForInline(text: string, maxLines = INLINE_OUTPUT_MAX_LINES): string {
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = normalized.split("\n");
+  if (maxLines <= 0 || lines.length <= maxLines) return normalized;
+  const head = Math.max(1, Math.ceil(maxLines * 0.6));
+  const tail = Math.max(1, maxLines - head - 1);
+  const omitted = lines.length - head - tail;
+  return [
+    ...lines.slice(0, head),
+    `… ${omitted} more line${omitted === 1 ? "" : "s"} hidden · Ctrl+O in the activity feed shows all`,
+    ...lines.slice(-tail),
+  ].join("\n");
+}
+
 /**
  * Format a single command result for the transcript / activity feed.
  * Includes the execution locus so the user can see WHERE it ran.
+ *
+ * Inline results are clipped to INLINE_OUTPUT_MAX_LINES; pass
+ * `{ inline: false }` to keep the complete output (activity fullText).
  */
-export function formatMachineResult(res: MachineCommandResult): string {
+export function formatMachineResult(
+  res: MachineCommandResult,
+  opts: { inline?: boolean } = {},
+): string {
   const locus = res.locus.toUpperCase();
   const cmd = res.command.raw;
+  const clip = (text: string): string =>
+    opts.inline === false ? text : clipOutputForInline(text);
   if (res.result.success) {
     const stdout = typeof res.result.data?.stdout === "string"
       ? (res.result.data.stdout as string).trim()
       : "";
-    const tail = stdout ? `\n${stdout}` : "";
+    const tail = stdout ? `\n${clip(stdout)}` : "";
     return `${locus} · ${cmd} — exit 0 (${res.ms}ms)${tail}`;
   }
   // Failed / not found — report honestly, never infer availability
   const stderr = typeof res.result.data?.stderr === "string"
     ? (res.result.data.stderr as string).trim()
     : "";
-  const tail = stderr ? `\n${stderr}` : "";
+  const tail = stderr ? `\n${clip(stderr)}` : "";
   return `${locus} · ${cmd} — ${res.result.message}${tail}`;
 }
 
