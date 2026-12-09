@@ -15,7 +15,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import type { ShellExecutor, ProjectContext, ToolContext, ToolResult } from "./types.js";
-import { detectUnsupportedShellSyntax, normalizeModelScratchPath } from "./execution.js";
+import { detectUnsupportedShellSyntax, normalizeModelScratchPath, redactSecrets } from "./execution.js";
 import { summarizePorcelain, type PorcelainSummary } from "./git-porcelain.js";
 
 // ─── Project Detection ────────────────────────────────────────────
@@ -491,11 +491,24 @@ export async function listFiles(
       name: e.name,
       type: e.isDirectory() ? "dir" : "file",
     }));
+    // The message is the ONLY thing several surfaces show (activity feed,
+    // direct-op reports, and the model's tool-result block). A bare count
+    // ("42 entr(y/ies)") told the model nothing about the directory and
+    // read to the user as "a match count instead of files". Name the real
+    // entries, bounded so a huge directory cannot flood the prompt.
+    const MAX_NAMED = 40;
+    const named = files
+      .slice(0, MAX_NAMED)
+      .map((f) => (f.type === "dir" ? `${f.name}/` : f.name));
+    const hidden = files.length - named.length;
     return {
       status: "success",
     success: true,
-      message: `${files.length} entr(y/ies)`,
-      data: { files },
+      message: files.length === 0
+        ? `${normalizedDirPath} is empty`
+        : `${files.length} entr${files.length === 1 ? "y" : "ies"} in ${normalizedDirPath}: ` +
+          `${named.join(", ")}${hidden > 0 ? ` … +${hidden} more` : ""}`,
+      data: { files, path: normalizedDirPath, count: files.length },
     };
   } catch (err) {
     return {
@@ -549,11 +562,20 @@ export async function readFile(
       };
     }
     const content = fs.readFileSync(root, "utf8");
+    // The message carries the actual bytes, bounded — the same fix the
+    // `litt ask` text lane needed. A message of "N chars from X" is not a
+    // file read to any surface that prints only the message: the user (and
+    // a model reading the tool block) saw a byte count and concluded the
+    // file could not be read. data.content stays complete for synthesis.
+    const MAX_INLINE = 4_000;
+    const inline = content.length > MAX_INLINE
+      ? `${content.slice(0, MAX_INLINE)}\n… ${content.length - MAX_INLINE} more chars (read the file directly for the rest)`
+      : content;
     return {
       status: "success",
     success: true,
-      message: `${content.length} chars from ${filePath}`,
-      data: { content, size: stat.size },
+      message: `${filePath} (${stat.size} bytes):\n${inline}`,
+      data: { content, size: stat.size, path: filePath },
     };
   } catch (err) {
     return {
@@ -708,16 +730,44 @@ export async function inspectPackageJson(
   try {
     const raw = fs.readFileSync(pkgPath, "utf8");
     const pkg = JSON.parse(raw);
+    const scripts = pkg.scripts ?? {};
+    const dependencies = Object.keys(pkg.dependencies ?? {});
+    const devDependencies = Object.keys(pkg.devDependencies ?? {});
+    const peerDependencies = Object.keys(pkg.peerDependencies ?? {});
+    // `workspaces` is either an array or { packages: [...] } — both shapes
+    // are in the wild, and reporting neither is what made "analyze the
+    // package" answers incomplete on monorepos.
+    const workspaces: string[] = Array.isArray(pkg.workspaces)
+      ? pkg.workspaces.filter((w: unknown): w is string => typeof w === "string")
+      : Array.isArray(pkg.workspaces?.packages)
+        ? pkg.workspaces.packages.filter((w: unknown): w is string => typeof w === "string")
+        : [];
+    const name = pkg.name ?? "unnamed";
+    const version = pkg.version ?? "0.0.0";
     return {
       status: "success",
     success: true,
-      message: `${pkg.name ?? "unnamed"}@${pkg.version ?? "0.0.0"}`,
+      message:
+        `${name}@${version} — ${Object.keys(scripts).length} scripts, ` +
+        `${dependencies.length} dependencies, ${devDependencies.length} devDependencies` +
+        `${workspaces.length > 0 ? `, ${workspaces.length} workspaces` : ""}` +
+        `${pkg.description ? ` — ${pkg.description}` : ""}`,
       data: {
         name: pkg.name,
         version: pkg.version,
-        scripts: pkg.scripts ?? {},
-        dependencies: Object.keys(pkg.dependencies ?? {}),
-        devDependencies: Object.keys(pkg.devDependencies ?? {}),
+        description: pkg.description,
+        private: pkg.private === true,
+        type: pkg.type,
+        main: pkg.main,
+        module: pkg.module,
+        license: pkg.license,
+        packageManager: pkg.packageManager,
+        engines: pkg.engines ?? {},
+        scripts,
+        dependencies,
+        devDependencies,
+        peerDependencies,
+        workspaces,
       },
     };
   } catch (err) {
@@ -805,13 +855,28 @@ export async function runCommand(
   // The shell executor sets status="timeout" and exitCode=-1 when the
   // process is killed after timeoutMs — without this, the message would
   // say "exit -1" which is indistinguishable from a crash.
+  // A failing command's message must carry WHY it failed. The structured
+  // data has stdout/stderr, but every text surface (activity feed, direct-op
+  // report, `litt ask`) prints only the message — so a failing test run
+  // reported "exit 1" with no diagnostic at all and the failure could not be
+  // diagnosed from the transcript. Bounded tail, redacted here because this
+  // message is built BEFORE the gateway redacts the result payload.
+  const failureOutput = (): string => {
+    const raw = result.stderr?.trim() || result.stdout?.trim() || "";
+    if (!raw) return "";
+    const MAX = 1_500;
+    const tail = raw.length > MAX
+      ? `… ${raw.length - MAX} chars omitted\n${raw.slice(-MAX)}`
+      : raw;
+    return `\n${redactSecrets(tail)}`;
+  };
   const message = result.ok
     ? `${command} ${args.join(" ")} — exit 0 (${result.durationMs}ms)`
     : result.status === "timeout"
-      ? `${command} ${args.join(" ")} — TIMEOUT after ${timeoutMs}ms (${result.durationMs}ms)`
+      ? `${command} ${args.join(" ")} — TIMEOUT after ${timeoutMs}ms (${result.durationMs}ms)${failureOutput()}`
       : result.status === "cancelled"
         ? `${command} ${args.join(" ")} — cancelled (${result.durationMs}ms)`
-        : `${command} ${args.join(" ")} — exit ${result.exitCode} (${result.durationMs}ms)`;
+        : `${command} ${args.join(" ")} — exit ${result.exitCode} (${result.durationMs}ms)${failureOutput()}`;
 
   return {
     status: result.status,

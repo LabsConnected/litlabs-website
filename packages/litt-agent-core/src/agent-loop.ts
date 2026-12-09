@@ -1183,6 +1183,55 @@ function normalizeToolPathArg(
 }
 
 /**
+ * Argument keys that name a filesystem target. Two calls that reach the
+ * same file must share one duplicate-detection key.
+ */
+const PATH_ARG_KEYS: ReadonlySet<string> = new Set([
+  "path", "file", "filepath", "file_path", "dir", "directory", "cwd",
+]);
+
+/** Canonical spelling of a path argument, for comparison only. */
+function canonicalPathForCompare(value: string): string {
+  let p = value
+    .trim()
+    .replace(/^["'`]+|["'`]+$/g, "")
+    .replace(/\\/g, "/")
+    .replace(/\/{2,}/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/\/+$/, "");
+  if (p === "" || p === ".") return ".";
+  // Windows paths are case-insensitive; POSIX paths are not.
+  return process.platform === "win32" ? p.toLowerCase() : p;
+}
+
+/**
+ * Canonical identity of a tool call for duplicate detection.
+ *
+ * Two calls that reach the same evidence must share ONE key, or a model
+ * can "repeat" a successful call merely by respelling its path. Measured
+ * live: `project.read_file` with "README.md", then "./README.md", then
+ * "readme.md" all executed, because the ledger compared raw strings.
+ * Path-like arguments are canonicalized (separators, leading "./", case
+ * on Windows); every other argument is compared by normalized JSON with
+ * sorted keys so insertion order cannot produce a false mismatch.
+ */
+export function canonicalToolCallKey(
+  toolId: string,
+  inputs: Record<string, unknown>,
+): string {
+  const canonical: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(inputs)) {
+    canonical[key] = typeof value === "string" && PATH_ARG_KEYS.has(key)
+      ? canonicalPathForCompare(value)
+      : value;
+  }
+  const sorted = Object.fromEntries(
+    Object.entries(canonical).sort(([a], [b]) => a.localeCompare(b)),
+  );
+  return `${toolId}::${JSON.stringify(sorted)}`;
+}
+
+/**
  * Positional-arguments recovery. Weak local models sometimes emit
  * `"arguments": ["greeting.txt", "hello litt"]` — a bare JSON array in
  * schema-declaration order — instead of `{"path": ..., "content": ...}`
@@ -1416,10 +1465,9 @@ export function filterRedundantToolCalls(
     const norm = toolDefs
       ? normalizeToolCallArgs(toolId, inputs, toolDefs, cwd).inputs
       : inputs;
-    const sorted = Object.fromEntries(
-      Object.entries(norm).sort(([a], [b]) => a.localeCompare(b)),
-    );
-    return `${toolId}::${JSON.stringify(sorted)}`;
+    // Same canonical key the pre-dispatch duplicate guard uses, so a
+    // respelled path ("README.md" vs "./README.md") is one call here too.
+    return canonicalToolCallKey(toolId, norm);
   };
   const succeededKeys = new Set(
     priorCalls
@@ -1819,10 +1867,30 @@ export function decomposeSequentialRequest(prompt: string): string[] | null {
   if (!trimmed || trimmed.length > 2000) return null;
   // Split on "then" (any case, optional punctuation), semicolons, and
   // sentence breaks followed by a capital letter.
-  const raw = trimmed
+  const base = trimmed
     .split(/\bthen\b\s*[,.]?\s*|;\s*|\.\s+(?=[A-Z])/gi)
     .map((s) => s.trim())
     .filter(Boolean);
+
+  // "create a.mjs and create b.mjs" is two independent writes. Without
+  // an "and" boundary the whole sentence reached ONE write clause, so
+  // the second path was swallowed and only the first file was created.
+  //
+  // The boundary is deliberately narrow: the fragment after "and" must
+  // start a create/edit verb AND name its own file target. That keeps
+  // payload conjunctions ("apples and oranges"), read/report follow-ups
+  // ("read x and summarize it") and continuation phrases on one
+  // instruction ("rename greet ... and update its call") untouched.
+  const AND_SPLIT_RE =
+    /,?\s+and\s+(?=(?:create|write|make|add|save|generate|edit|modify|update|append|prepend|insert|replace)\b)/i;
+  const NAMED_TARGET_RE = /(?:[\w.-]+[\\/][\w.\\/-]+|\b[\w-]+\.[a-z0-9]{1,8}\b)/i;
+  const raw = base.flatMap((segment) => {
+    const parts = segment.split(AND_SPLIT_RE);
+    if (parts.length < 2) return [segment];
+    // Every fragment after the first must name its own target; otherwise
+    // this is one instruction continued by "and" and stays whole.
+    return parts.slice(1).every((p) => NAMED_TARGET_RE.test(p)) ? parts : [segment];
+  });
   if (raw.length < 2 || raw.length > 4) return null;
   // Fold fragments without an action verb into the previous clause —
   // "create a file called foo.txt. Then run cat" can leave ".txt"-style
@@ -2209,7 +2277,10 @@ export async function runAgentLoop(
     const inputs = normalized.changed ? normalized.inputs : parsed.inputs;
 
     let res: ToolResult;
-    const callSignature = `${parsed.toolId}::${JSON.stringify(inputs)}`;
+    // Canonical (path-spelling-insensitive) signature — see
+    // canonicalToolCallKey. The ledger below stores the same key, so a
+    // repeat that only respells its path is refused instead of re-run.
+    const callSignature = canonicalToolCallKey(parsed.toolId, inputs);
     const duplicateRefusal = duplicateCallRefusal(callSignature);
     // ─── Pre-dispatch argument validation ──────────────────────────
     // Reject placeholder/template arguments BEFORE the tool runs. No
@@ -2279,6 +2350,12 @@ export async function runAgentLoop(
       const seen = (invalidCallCounts.get(sig) ?? 0) + 1;
       invalidCallCounts.set(sig, seen);
       if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {
+        repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "duplicate" };
+      }
+      // Read-only turn + at least one successful call already collected:
+      // the evidence IS the answer. Stop now instead of paying another
+      // inference round for the model to restate what the runtime has.
+      if (readOnlyTurn && !repeatedInvalidCall && toolCalls.some((tc) => tc.result.success)) {
         repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "duplicate" };
       }
       res = {
@@ -2457,7 +2534,7 @@ export async function runAgentLoop(
         options.cwd,
       ).inputs;
       successfulCallEpochs.set(
-        `${call.toolId}::${JSON.stringify(canonical)}`,
+        canonicalToolCallKey(call.toolId, canonical),
         mutationEpoch,
       );
     }
@@ -2687,6 +2764,17 @@ export async function runAgentLoop(
     && VERIFICATION_ASK_RE.test(gatePrompt)
     && VERIFICATION_TARGET_RE.test(gatePrompt)
     && VERIFICATION_OUTCOME_RE.test(gatePrompt);
+  /**
+   * A turn that asks for no mutation, execution or verification is
+   * answered by its read evidence. When the model then repeats a call
+   * that already succeeded, nothing further can be learned — the loop
+   * stops on the FIRST duplicate refusal instead of spending more
+   * inference rounds re-asking (see the duplicate branch below).
+   * Mutating/executing turns keep the bounded 3-strike window because a
+   * legitimate follow-up may depend on state an earlier call changed.
+   */
+  const readOnlyTurn = !creationRequested && !mutationRequested && !execRequested
+    && !verificationRequested;
   let mutationSucceeded = false;
   let mutationFailed = false;
 
@@ -3447,6 +3535,42 @@ export async function runAgentLoop(
         }
       }
 
+      // An EMPTY final answer is not a completed task. Measured live:
+      // "Analyze the project structure" had project.profile's real result in
+      // the transcript, the model returned no prose, and the run reported
+      // "Agent completed" with nothing shown — a false success with the
+      // answer already on hand. Answer from the evidence that was actually
+      // collected, or say plainly that nothing was produced.
+      if (cleanContent.trim() === "") {
+        const answered = toolCalls.filter((tc) => tc.result.success);
+        if (answered.length > 0) {
+          return {
+            content:
+              `Answered from the real tool result already collected ` +
+              `(${answered.length} successful call${answered.length === 1 ? "" : "s"}; ` +
+              `the model returned no final text, so nothing was re-run):\n` +
+              answered.map((tc) => `${tc.toolName}: ${tc.result.message.trim()}`).join("\n"),
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "complete",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
+        }
+        return {
+          content:
+            "The model returned no final answer and no tool evidence was collected. " +
+            "The task was NOT completed.",
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: "failed",
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
+      }
+
       if (!options.verificationGate) {
         // No gate — preserve original behavior (model "done" = complete)
         // Record success — the model gave a non-empty final answer.
@@ -3871,17 +3995,24 @@ export async function runAgentLoop(
       const readOnlyQuestion = !mutationRequested && !execRequested && !verificationRequested;
       if (invalidStop.kind === "duplicate" && readOnlyQuestion) {
         const answered = toolCalls.filter((tc) => tc.result.success);
+        const failed = toolCalls.filter((tc) => !tc.result.success && tc.result.data?.code !== "DUPLICATE_CALL");
         if (answered.length > 0) {
           const lines = answered.map((tc) => {
             const message = tc.result.message.trim();
             return `${tc.toolName}: ${message}`;
           });
+          const failedBlock = failed.length === 0
+            ? ""
+            : `\n\nFailed evidence already collected:\n` +
+              failed.map((tc) => `${tc.toolName}: ${tc.result.message.trim()}`).join("\n") +
+              `\n\nI did not verify the project as fully healthy.`;
           return {
             content:
               `Answered from the real tool result already collected ` +
               `(${answered.length} successful call${answered.length === 1 ? "" : "s"}; ` +
               `the model repeated the call instead of finishing, so nothing was re-run):\n` +
-              lines.join("\n"),
+              lines.join("\n") +
+              failedBlock,
             toolCalls,
             rounds,
             durationMs: Date.now() - startTime,

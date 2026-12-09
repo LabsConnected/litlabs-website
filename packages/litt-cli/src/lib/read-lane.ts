@@ -76,7 +76,7 @@ export interface ReadMatch {
  * phrasings are excluded for the same reasons.
  */
 const LIST_MODIFIER =
-  "(?:the\\s+|my\\s+|all\\s+|some\\s+|any\\s+|top[-\\s]?level\\s+|root\\s+|project\\s+|workspace\\s+|repo\\s+|repository\\s+|current\\s+|first\\s+|last\\s+|up\\s+to\\s+|around\\s+|about\\s+|\\d+\\s+)*";
+  "(?:the\\s+|my\\s+|all\\s+|some\\s+|any\\s+|actual\\s+|real\\s+|full\\s+|complete\\s+|entire\\s+|top[-\\s]?level\\s+|root\\s+|project\\s+|workspace\\s+|repo\\s+|repository\\s+|current\\s+|first\\s+|last\\s+|up\\s+to\\s+|around\\s+|about\\s+|\\d+\\s+)*";
 const LIST_IMPERATIVE = new RegExp(
   `^(?:list|show|display)\\s+(?:me\\s+)?${LIST_MODIFIER}(?:files?|folders?|director(?:y|ies))\\b`,
 );
@@ -139,6 +139,67 @@ export function matchWorkspaceListing(lower: string): WorkspaceListingMatch | nu
   };
 }
 
+// ─── Explicit single-file reads ────────────────────────────────────
+//
+// "read README.md", "show me package.json", "what's in AGENTS.md",
+// "read and summarize README.md". These are the most common real
+// requests and this lane had NO deterministic path for them: intent.ts
+// classified them READ, matchReadTools returned null, and the request
+// fell through to a chat turn where a weak local model answered from
+// memory or refused outright (observed live: "I can't access the
+// filesystem"). A named file is answerable from the file itself.
+
+/** A path-shaped token with an extension — never a bare word. */
+const FILE_TOKEN = String.raw`["']?([\w./~-]+\.[A-Za-z0-9]{1,10})["']?`;
+
+const FILE_READ_PATTERNS: RegExp[] = [
+  // "read and summarize README.md" / "open and explain src/app.ts"
+  new RegExp(
+    String.raw`^(?:read|open|show|view|cat)\s+(?:and\s+)?(?:summari[sz]e|explain|describe|analy[sz]e)\s+(?:the\s+)?(?:file\s+)?` + FILE_TOKEN,
+    "i",
+  ),
+  // "summarize README.md" / "explain package.json"
+  new RegExp(
+    String.raw`^(?:summari[sz]e|explain|describe|analy[sz]e)\s+(?:the\s+)?(?:file\s+)?` + FILE_TOKEN,
+    "i",
+  ),
+  // "read README.md" / "show me package.json" / "cat src/app.ts"
+  new RegExp(
+    String.raw`^(?:read|cat|print|show|display|open|view|dump)\s+(?:me\s+)?(?:the\s+|my\s+|this\s+|file\s+)?` + FILE_TOKEN,
+    "i",
+  ),
+  // "what's in README.md?" / "what does package.json contain?"
+  new RegExp(
+    String.raw`^what(?:'s| is| are)\s+(?:in|inside)\s+(?:the\s+)?` + FILE_TOKEN,
+    "i",
+  ),
+  new RegExp(
+    String.raw`^what\s+does\s+(?:the\s+(?:file\s+)?)?` + FILE_TOKEN + String.raw`\s+(?:say|contain|include|have|hold|read)\b`,
+    "i",
+  ),
+];
+
+/**
+ * Extract the file a read-intent query names, or null. Absolute and
+ * traversal paths are refused here (the tool would reject them anyway,
+ * but a sandbox escape must never be dispatched at all).
+ */
+function fileReadPath(input: string): string | null {
+  // Match against the ORIGINAL text, never the lowercased copy: the
+  // captured path must keep its real case or "README.md" becomes
+  // "readme.md" and fails on every case-sensitive filesystem (Termux,
+  // macOS, Linux). The patterns themselves are case-insensitive.
+  for (const re of FILE_READ_PATTERNS) {
+    const m = re.exec(input);
+    if (!m) continue;
+    const p = (m[1] ?? "").replace(/^["'`]+|["'`]+$/g, "").trim();
+    if (!p) continue;
+    if (/^([a-zA-Z]:[\\/]|\/|~)/.test(p) || p.split("/").includes("..")) return null;
+    return p;
+  }
+  return null;
+}
+
 /**
  * Map a read-intent query to canonical read-only tool calls.
  * Returns null if the query doesn't match any read pattern (shouldn't
@@ -146,6 +207,39 @@ export function matchWorkspaceListing(lower: string): WorkspaceListingMatch | nu
  */
 export function matchReadTools(input: string): ReadMatch | null {
   const lower = input.toLowerCase().trim();
+
+  // ─── Explicit single-file read ────────────────────────────────────
+  // Checked FIRST: a named file is a read of THAT file, even when the
+  // filename happens to contain another signal word ("package.json").
+  const fileRead = fileReadPath(input);
+  if (fileRead) {
+    // Analysis asks need the model to work over the REAL content; a plain
+    // read is answered deterministically from the bytes. Either way the
+    // tool runs first — the model never answers a file question from
+    // memory.
+    const wantsAnalysis =
+      /\b(?:summari[sz]e|explain|describe|analy[sz]e|review|why|how|what\s+does)\b/i.test(lower);
+    const fileSignals: RegExp[] = [
+      /[\w./~-]+\.[a-z0-9]{1,10}/i,
+      // The coverage guard strips punctuation before testing, so
+      // "agents.md" reaches it as "agents md" — the extension must also
+      // count as its own token or a plain content question is rejected.
+      /\b(?:md|markdown|json|jsonc|ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|txt|yml|yaml|toml|css|html?|lock)\b/i,
+      /\b(?:read|open|show|cat|view|display|print|dump|summari[sz]e|explain|describe|analy[sz]e|what|file|contents?)\b/i,
+    ];
+    // Coverage guard: "read README.md and fix the bug" must not run only
+    // the read and drop the fix.
+    if (!isFullyCoveredRequest(lower, fileSignals)) return null;
+    return {
+      calls: [{
+        toolId: "project.read_file",
+        args: { path: fileRead },
+        label: `Read ${fileRead}`,
+      }],
+      needsSynthesis: wantsAnalysis,
+      summary: `Read ${fileRead}`,
+    };
+  }
 
   // ─── Package inspection (framework, package manager, scripts, deps) ───
   const packageSignals = [
@@ -247,13 +341,13 @@ export function matchReadTools(input: string): ReadMatch | null {
     return null;
   }
 
-  // Only COMPOUND queries need synthesis — a single bounded tool result
-  // is formatted deterministically by formatDeterministicReadAnswer
-  // (git status, project profile, ...). Single-call package queries used
-  // to force a model round-trip here; project.profile already returns
-  // interpreted identity evidence, so synthesis added latency without
-  // adding facts.
-  needsSynthesis = calls.length >= 2;
+  // Only COMPOUND queries need synthesis — and only when at least one
+  // result has no deterministic formatter. Every tool this lane dispatches
+  // (status, branch, log, profile, listing, file read) renders its own
+  // evidence, so "show git status and list the files" was paying a full
+  // model round-trip to restate two results the runtime could print. That
+  // round-trip is a large share of the 32–75s simple-request latency.
+  needsSynthesis = calls.length >= 2 && !calls.every((c) => DETERMINISTIC_TOOL_IDS.has(c.toolId));
 
   // ─── Coverage guard ───────────────────────────────────────────────
   // Keyword presence is not coverage: a compound query like "what
@@ -355,6 +449,35 @@ export function formatReadResultsForSynthesis(
 }
 
 
+/** Tools whose results this module can render without a model. */
+const DETERMINISTIC_TOOL_IDS: ReadonlySet<string> = new Set([
+  "project.status",
+  "project.branch",
+  "project.log",
+  "project.profile",
+  "project.list_files",
+  "project.read_file",
+]);
+
+/**
+ * Multi-result deterministic answer: every result rendered by its own
+ * formatter, joined. Returns null when ANY result has no formatter (the
+ * caller then uses synthesis or its generic fallback) — a partial answer
+ * that silently drops one tool's evidence is worse than a model call.
+ */
+export function formatDeterministicReadAnswers(
+  results: ReadToolResult[],
+): string | null {
+  if (results.length === 0) return null;
+  const parts: string[] = [];
+  for (const result of results) {
+    const one = formatDeterministicReadAnswer([result]);
+    if (one === null) return null;
+    parts.push(one);
+  }
+  return parts.join("\n\n");
+}
+
 /**
  * Produce a precise user-facing answer for read results that do not need
  * model synthesis. Returns null when no specialized deterministic formatter
@@ -366,6 +489,7 @@ export function formatDeterministicReadAnswer(
   if (results.length !== 1) return null;
 
   const entry = results[0];
+  if (entry.toolId === "project.read_file") return formatFileReadAnswer(entry);
   if (entry.toolId === "project.profile") return formatProjectProfileAnswer(entry);
   if (entry.toolId === "project.branch") return formatBranchAnswer(entry);
   if (entry.toolId === "project.log") return formatLogAnswer(entry);
@@ -447,6 +571,31 @@ export function formatDeterministicReadAnswer(
   }
 
   return lines.join("\n");
+}
+
+/**
+ * Single `project.read_file` result → the file's real bytes, bounded.
+ *
+ * The tool's message already carries the content; this renders it as the
+ * answer so a plain "read X" never needs a model round-trip (and can
+ * never be answered from memory).
+ */
+function formatFileReadAnswer(entry: ReadToolResult): string | null {
+  if (!entry.result.success) return null;
+  const data = entry.result.data;
+  if (!data || typeof data !== "object") return null;
+  const record = data as Record<string, unknown>;
+  const content = typeof record.content === "string" ? record.content : null;
+  if (content === null) return null;
+  const filePath = typeof record.path === "string"
+    ? record.path
+    : entry.label.replace(/^Read\s+/, "");
+  const size = typeof record.size === "number" ? record.size : content.length;
+  const MAX = 4_000;
+  const body = content.length > MAX
+    ? `${content.slice(0, MAX)}\n… ${content.length - MAX} more chars`
+    : content;
+  return `\`${filePath}\` (${size} bytes):\n\n${body}`;
 }
 
 /**

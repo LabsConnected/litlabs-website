@@ -33,7 +33,7 @@ import {
   type ToolResult,
 } from "@litt/agent-core";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
-import { isConversationalPrompt, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
+import { isConversationalPrompt, needsWorkspaceAccess, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
 import { isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import {
   executeReadTools,
@@ -249,7 +249,14 @@ export function resolveAskExecMode(
   // run that answered from memory still reported termination "complete".
   if (detectExecRequest(question)) return "agent";
   if (isCodeGenPrompt(question)) return "code";
-  if (isExactAnswerPrompt(question) || isConversationalPrompt(question)) return "chat";
+  // A conversational SHAPE is not a zero-tool request. "List the actual
+  // directory contents." reads like a question, so it was classified chat,
+  // stripped of every tool, given the "you have no filesystem" system
+  // prompt, and answered with a refusal — the exact false refusal this
+  // build exists to remove. Anything that names workspace access keeps the
+  // agent lane (and its tools).
+  if (isExactAnswerPrompt(question)) return "chat";
+  if (isConversationalPrompt(question) && !needsWorkspaceAccess(question)) return "chat";
   return "agent";
 }
 
@@ -471,7 +478,12 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   const strictRouting = process.env.OLLAMA_ROUTE_STRICT === "1";
   const executionTarget = resolveExecutionTarget();
   const identityOnly = isIdentityQuestion(question);
-  const directAnswerOnly = execMode !== "agent" || isExactAnswerPrompt(question);
+  // Same rule one level down: a chat/code lane may answer directly ONLY
+  // when the request does not need the workspace. Otherwise the read lane
+  // and the tool list are nulled out and the model is asked to answer a
+  // filesystem question from memory.
+  const directAnswerOnly =
+    (execMode !== "agent" && !needsWorkspaceAccess(question)) || isExactAnswerPrompt(question);
   // The CLI entrypoint's auth gate remains authoritative. After admission,
   // a fully bound LOCAL plan needs only the existing ExecutionGateway, not
   // a model/catalog/context window. Strict endpoint and REMOTE modes keep
@@ -1077,8 +1089,15 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     }
 
     const toolCallFilter = createToolCallStreamFilter();
+    // Did any model prose actually reach the terminal? A synthesized answer
+    // (evidence fallback, duplicate refusal, max-rounds receipt) is NOT
+    // streamed — it only exists in result.content. Measured live: "Analyze
+    // the project structure" answered from project.profile's real result and
+    // printed nothing, so a correct answer looked like a silent failure.
+    let streamedAny = false;
     const writeDelta = (text: string) => {
       if (!text || abort.signal.aborted) return;
+      streamedAny = true;
       if (output.structured) output.event("model.delta", { text });
       else process.stdout.write(text);
     };
@@ -1447,10 +1466,15 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       // Report actual tool output for read/run ops — truncated, real.
       const detailLines: string[] = [];
       for (const tc of toolCalls) {
+        // stderr is the LAST fallback, not an omission: a failing test run
+        // writes its diagnostic there, and reading only stdout printed the
+        // vitest banner while hiding "No test files found" — the one line
+        // needed to diagnose the failure.
         const out =
-          typeof tc.result.data?.stdout === "string" ? tc.result.data.stdout :
-          typeof tc.result.data?.content === "string" ? tc.result.data.content :
-          typeof tc.result.data?.output === "string" ? tc.result.data.output : "";
+          typeof tc.result.data?.stdout === "string" && tc.result.data.stdout.trim() ? tc.result.data.stdout :
+          typeof tc.result.data?.content === "string" && tc.result.data.content.trim() ? tc.result.data.content :
+          typeof tc.result.data?.output === "string" && tc.result.data.output.trim() ? tc.result.data.output :
+          typeof tc.result.data?.stderr === "string" ? tc.result.data.stderr : "";
         if (out.trim()) {
           const truncated = out.length > 2000 ? `${out.slice(0, 2000)}\n… (truncated)` : out;
           detailLines.push(`\n--- ${tc.toolId} output ---\n${truncated}`);
@@ -1717,8 +1741,10 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     const streamTail = toolCallFilter.flush();
     writeDelta(streamTail);
     // Identity answers never streamed model deltas — print the
-    // deterministic content so text output isn't silently empty.
-    if (identityOnly && !output.structured) {
+    // deterministic content so text output isn't silently empty. The same
+    // holds for any answer the loop synthesized instead of streaming
+    // (evidence fallback, duplicate refusal, max-rounds receipt).
+    if (!output.structured && result.content?.trim() && (identityOnly || !streamedAny)) {
       console.log(result.content);
     }
 

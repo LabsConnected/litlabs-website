@@ -72,7 +72,7 @@ import {
 } from "../lib/latency-routing.js";
 import { matchLocalFastPath } from "../lib/local-fast-lane.js";
 import { formatPriorConversationContext } from "../lib/conversation-continuity.js";
-import { isConversationalPrompt, chatSystemPrompt } from "../lib/conversational.js";
+import { isConversationalPrompt, needsWorkspaceAccess, chatSystemPrompt } from "../lib/conversational.js";
 import {
   matchMachineLane,
   classifyMachineCommand,
@@ -92,6 +92,7 @@ import {
   resolveModelArg,
   preferredFastLocalModel,
   remoteSelectionOf,
+  pendingLocalBrainLabel,
   type LocalRoutePolicy,
 } from "../lib/local-model-resolution.js";
 import {
@@ -99,6 +100,7 @@ import {
   executeReadTools,
   formatReadResultsForSynthesis,
   formatDeterministicReadAnswer,
+  formatDeterministicReadAnswers,
   buildFullInspectionMatch,
   formatInspectionForSynthesis,
   readCompletionActivityType,
@@ -270,6 +272,25 @@ function routeForTarget(
     );
   }
   return modelRuntime.route(store.state.routingMode, store.state.selectedModel, input, profileHint);
+}
+
+/**
+ * The brain label to show for THIS session.
+ *
+ * In LOCAL mode a persisted REMOTE selection (e.g. "gpt-5.6-sol" left over
+ * from an earlier /remote session) is not what will serve the request —
+ * routeForTarget picks an installed local model. Rendering the catalog
+ * name anyway is how a local session reported "GPT-5.6 Sol" as its model.
+ * pendingLocalBrainLabel() returns the neutral "Local model" placeholder
+ * for exactly that window; anything else falls through to the real label.
+ */
+function requestedBrainLabel(
+  store: CockpitStore,
+  modelRuntime: ModelRuntime,
+  signedIn: boolean | null | undefined,
+): string {
+  return pendingLocalBrainLabel(resolveRoutePolicy(store, signedIn), store.state.selectedModel)
+    ?? modelRuntime.brainLabel(store.state.routingMode, store.state.selectedModel);
 }
 
 /** The local-vs-catalog policy for the cockpit's current state. */
@@ -3155,7 +3176,8 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             // No model synthesis — prefer a precise deterministic formatter.
             // Generic structured output remains only as a defensive fallback
             // for read tools without a specialized presentation.
-            const deterministicAnswer = formatDeterministicReadAnswer(readResults);
+            const deterministicAnswer =
+              formatDeterministicReadAnswers(readResults) ?? formatDeterministicReadAnswer(readResults);
             const fallbackAnswer = deterministicAnswer ?? readResults.map((r) => {
               const d = r.result.data;
               const lines = [`${r.label}:`];
@@ -3307,7 +3329,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // differ, fallbackReason explains why (AUTO selection, escalation,
           // availability fallback, etc.). The routing class suffix shows
           // which latency-aware lane steered AUTO selection.
-          const requestedModel = modelRuntime.brainLabel(store.state.routingMode, store.state.selectedModel);
+          const requestedModel = requestedBrainLabel(store, modelRuntime, signedIn);
           store.actions.addActivity({
             id: `act_${Date.now()}_route`,
             ts: Date.now(),
@@ -3417,7 +3439,15 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
           // and default system prompt even after classifyIntent correctly
           // called them chat — a P0 regression (model would call a tool it
           // didn't need, or stall on the heavy default prompt).
-          const conversationalChat = intent === "chat" || isConversationalPrompt(modelInput);
+          // ...but a request that NAMES a file, the README, or a
+          // file/directory/repo noun must keep its tools. The previous
+          // `intent === "chat" ||` made this unconditionally true inside
+          // the chat branch, so "read and summarize README.md" reached the
+          // model with a zero-tool registry and the model answered that it
+          // could not access the filesystem (observed live).
+          const conversationalChat =
+            !needsWorkspaceAccess(modelInput) &&
+            (intent === "chat" || isConversationalPrompt(modelInput));
           const result = await runAgentLoop(modelInput, {
             model, tools: conversationalChat ? EMPTY_CHAT_TOOL_REGISTRY : tools, shell: session.getShell(),
             gateway,
@@ -3713,7 +3743,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // Routing trace — requested (brain/policy) vs resolved (route()).
         // The routing class suffix shows which latency-aware lane
         // steered AUTO selection (same convention as the CHAT path).
-        const requestedModel = modelRuntime.brainLabel(store.state.routingMode, store.state.selectedModel);
+        const requestedModel = requestedBrainLabel(store, modelRuntime, signedIn);
         store.actions.addActivity({
           id: `act_${Date.now()}_route`,
           ts: Date.now(),

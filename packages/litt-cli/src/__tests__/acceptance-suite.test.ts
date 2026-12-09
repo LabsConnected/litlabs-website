@@ -511,10 +511,16 @@ describe("LiTT ACCEPTANCE SUITE — 20 tests against real runtime", () => {
     const store = new RuntimeStore({ projectRoot: tmpDir });
     const tools = createDefaultRegistry();
 
-    // Model that keeps calling tools forever
-    const model = createScriptedModel(
-      Array(20).fill('```tool_call\n{ "tool": "project.status", "inputs": {} }\n```'),
-    );
+    // Model that keeps calling tools forever. Each call is genuinely new
+    // (distinct input): an exact repeat of a successful read-only call now
+    // stops early on the duplicate-evidence path, which is a different
+    // guard from the maxRounds bound this test covers.
+    const model = createScriptedModel([
+      '```tool_call\n{ "tool": "project.status", "inputs": { "probe": 1 } }\n```',
+      '```tool_call\n{ "tool": "project.status", "inputs": { "probe": 2 } }\n```',
+      '```tool_call\n{ "tool": "project.status", "inputs": { "probe": 3 } }\n```',
+      ...Array(20).fill('```tool_call\n{ "tool": "project.log", "inputs": {} }\n```'),
+    ]);
 
     const result = await runAgentLoop("Keep checking", {
       model, tools, shell, store, cwd: tmpDir,

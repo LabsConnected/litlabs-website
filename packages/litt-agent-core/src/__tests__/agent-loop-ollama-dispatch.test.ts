@@ -1011,9 +1011,13 @@ describe("P. Max rounds guard", () => {
     const shell = new NodeShellExecutor(process.cwd());
     const store = new RuntimeStore(() => {});
     const tools = createDefaultRegistry();
-    // Model keeps calling tools forever.
+    // Model keeps calling tools, never giving a final answer. Each call
+    // is genuinely new (distinct input) so the duplicate-evidence stop
+    // does not apply — this test is about the maxRounds bound itself.
     const model = makeMockModel([
-      '```tool_call\n{ "tool": "project.status", "inputs": {} }\n```',
+      '```tool_call\n{ "tool": "project.status", "inputs": { "probe": 1 } }\n```',
+      '```tool_call\n{ "tool": "project.status", "inputs": { "probe": 2 } }\n```',
+      '```tool_call\n{ "tool": "project.status", "inputs": { "probe": 3 } }\n```',
     ]);
 
     const result = await runAgentLoop("Check status.", {
