@@ -1685,9 +1685,10 @@ export function checkFileTargetAuthorization(
   // is a model error, not a creation (measured 2026-12-08: asked for
   // rep3.mjs the model wrote .litt/rep3.mjs; asked for rep5.mjs it wrote
   // dist.js — both reported success).
-  const namedTargets = Array.from(prompt.matchAll(ARTIFACT_PATH_TOKEN_RE))
-    .map((m) => m[0].split("\\").join("/").replace(/^\.\//, "").toLowerCase())
+  const namedRaw = Array.from(prompt.matchAll(ARTIFACT_PATH_TOKEN_RE))
+    .map((m) => m[0].split("\\").join("/").replace(/^\.\//, ""))
     .filter((t) => t.length > 0);
+  const namedTargets = namedRaw.map((t) => t.toLowerCase());
 
   if (!exists) {
     if (namedTargets.length === 0) {
@@ -1701,9 +1702,14 @@ export function checkFileTargetAuthorization(
     }
     const matchesNamed = namedTargets.some((n) => n === lower || n.split("/").pop() === base);
     if (!matchesNamed) {
-      return `Refused: this request names ${namedTargets.join(", ")}, but the write targets ` +
+      // Measured 2026-12-08 (litt-coder:16k): told only that the write was
+      // refused, the model repeated the same wrong target three times — it had
+      // no idea WHAT to call instead. The correction must carry the exact call.
+      return `Refused: this request names ${namedRaw.join(", ")}, but the write targets ` +
         `"${target}". Write exactly the file the request named — do not invent a differently ` +
-        `named or differently located file.`;
+        `named or differently located file. Next call: project.write_file with ` +
+        `path "${namedRaw[0]}" (cwd-relative, exactly as written in the request) and the ` +
+        `requested content.`;
     }
     return null;
   }
