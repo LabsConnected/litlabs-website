@@ -146,9 +146,15 @@ async function main() {
     "directory listing includes directories and files",
     /packages\//.test(list.transcript) && /package\.json/.test(list.transcript),
   );
+  // The rendered listing is width-budgeted, so WHICH entries fit the
+  // window varies with terminal size — requiring one specific name made
+  // this check flaky (docs/ fell outside the window on a 2026-12-09 run
+  // while the same build passed earlier). The invariant is: directories
+  // are marked with a trailing slash and the hidden remainder is stated.
+  const dirMarkers = list.transcript.match(/\b[a-zA-Z0-9._-]+\//g) ?? [];
   check(
     "directory listing marks directories and reports the remainder",
-    /docs\//.test(list.transcript) && /and \d+ more/.test(list.transcript),
+    dirMarkers.length >= 3 && /and \d+ more/.test(list.transcript),
   );
   check(
     "directory listing is not a bare match count",

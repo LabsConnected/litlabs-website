@@ -4,7 +4,7 @@ PASS  read README.md is served by read tools, not a model
 PASS  read README.md does not answer with a byte count only
 PASS  read README.md reports the tool actions it ran
 ---- read transcript tail ----
-hat` and `/agent-chat` redirect into the consolidated Studio experience. Core
+chat` and `/agent-chat` redirect into the consolidated Studio experience. Core
 
     application code lives in `src/app`, `src/components`, and `src/lib`. Database changes
 
@@ -58,7 +58,7 @@ hat` and `/agent-chat` redirect into the consolidated Studio experience. Core
 
     T H I N K . B U I L D .
 
-  litlabs-website / main · 20 modified · 6 untracked
+  litlabs-website / main · 3 modified · 1 untracked
 
   ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -120,7 +120,7 @@ PASS  directory listing includes directories and files
 PASS  directory listing marks directories and reports the remainder
 PASS  directory listing is not a bare match count
 ---- listing transcript tail ----
-──────────
+──────────────────────────────────────────────────────────────
 
   ›  Ask LiTT anything...
 
@@ -136,43 +136,43 @@ PASS  directory listing is not a bare match count
 
     T H I N K . B U I L D .
 
-  litlabs-website / main · 20 modified · 6 untracked
+  litlabs-website / main · 3 modified · 1 untracked
 
   ────────────────────────────────────────────────────────────────────────────────────────
 
-  ◈  .litt-bench-runs/  .muse/  .next/  .npmrc  .playwright-mcp/  .pre-commit-config.yaml
+  ◈ .github/  .gitignore  .gitleaks.baseline  .gitleaks.toml  .gitleaksignore  .hg/
 
-    .qwen/  .sl/  .vscode/  .windsurf/  .workspaces.json  .worktrees/  2026-11-25/
+    .litt/
 
-    2026-11-26/  2026-12-01/  ACCEPTANCE-MATRIX.md  AGENTS.md  architecture.manifest.json
+     .muse/  .next/  .npmrc  .playwright-mcp/  .pre-commit-config.yaml  .qwen/  .sl/
 
-    artifacts/  cf-www-redirect/  cli/  config.json  DECISION_TREE.md
+    .vscode/  .windsurf/  .workspaces.json  .worktrees/  2026-11-25/  2026-11-26/
 
-    dependency-graph.json  DEPLOY_NOW.md  devin.config.json  docker/  docker-compose.yml
+    2026-12-01/  ACCEPTANCE-MATRIX.md  AGENTS.md  architecture.manifest.json  artifacts/
 
-    Dockerfile  docs/  e2e-live/  eslint.config.mjs  evidence/  FINAL_STATUS.md  GEMINI.md
+    cf-www-redirect/  cli/  config.json  DECISION_TREE.md  dependency-graph.json
 
-    grafana/  ha-addon/  MARKETING-CLAIM-MATRIX.md  memory/  MISSION-STATE.md
+    e2e-live/  eslint.config.mjs  evidence/  FINAL_STATUS.md  GEMINI.md  grafana/cs/
 
-    music-worker/  n8n/  next-env.d.ts  next.config.ts  nixpacks.toml  node_modules/  nul
+    ha-addon/  MARKETING-CLAIM-MATRIX.md  memory/  MISSION-STATE.md  music-worker/  n8n/
 
-    outputs/  P0-INFRASTRUCTURE-REALITY-CHECK.md  package.json  packages/
+    next-env.d.ts  next.config.ts  nixpacks.toml  node_modules/  nul  outputs/
 
-    PHASE0_ARCHITECTURE_MAP.md  playwright-report/  playwright.config.ts  pnpm-lock.yaml
+    P0-INFRASTRUCTURE-REALITY-CHECK.md  package.json  packages/
 
-    pnpm-workspace.yaml  postcss.config.mjs  pr-body.md  pr-body.txt  prds/
+    PHASE0_ARCHITECTURE_MAP.md
 
-    PRODUCTION_READY_CHECKLIST.md  prompts/  public/
+     playwright-report/  playwright.config.ts  pnpm-lock.yaml  pnpm-workspace.yaml
 
-    QUALIFICATION-EVIDENCE-claude-20261203.md  QUALIFICATION-RESULTS.json  RAILWAY.md
+    postcss.config.mjs  pr-body.md  pr-body.txt  prds/  PRODUCTION_READY_CHECKLIST.md
 
-    README.md  RELEASE-COMPLETION-LEDGER.md  scripts/  SECURITY_INVENTORY.md
+    QUALIFICATION-RESULTS.json  RAILWAY.md  README.md  RELEASE-COMPLETION-LEDGER.md
 
-    sentry.client.config.ts  sentry.server.config.ts  SETTINGS_AUDIT.md  setup-link.sh
+    scripts/  SECURITY_INVENTORY.md  sentry.client.config.ts  sentry.server.config.ts
 
-    SETUP.md
+    SETTINGS_AUDIT.md  setup-link.sh  SETUP.md  SITE_REFERENCE.md
 
-    … and 25 more
+    … and 24 more
 
     Read Tools
 
@@ -197,7 +197,7 @@ PASS  summarize request produces a grounded summary
 PASS  summarize request is served by the local model
 PASS  summary does not claim the filesystem is inaccessible
 ---- summary transcript tail ----
-   █    █       █   
+       █    █       █   
 
     █▄▄▄▄   █    █       █   
 
@@ -205,73 +205,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     T H I N K . B U I L D .
 
-  litlabs-website / main · 20 modified · 6 untracked
-
-  ────────────────────────────────────────────────────────────────────────────────────────
-
-  ◭ LiTT ◑ RUNNING · 0:00
-
-
-
-  ● Project.Read File
-
-
-
-    → READ       Read and summarize README.md.
-
-    ✓ PASS     + Project.Read File · 3ms
-
-    ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  ────────────────────────────────────────────────────────────────────────────────────────
-
-  › LiTT is working…Esc to stop
-
-  Act · ask before changes◆ Running · 0:00
-
-    ▄       ▪  ▄▄▄▄▄▄  ▄▄▄▄▄▄litt-builder:8k · Ollama · local
-
-    █       █    █       █   
-
-    █▄▄▄▄   █    █       █   
-
-    ╰─────────────────────╼ ◆
-
-    T H I N K . B U I L D .
-
-  litlabs-website / main · 20 modified · 6 untracked
+  litlabs-website / main · 3 modified · 1 untracked
 
   ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -285,7 +219,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     → READ       Read and summarize README.md.
 
-    ✓ PASS     + Project.Read File · 3ms
+    ✓ PASS     + Project.Read File · 4ms
 
     ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
 
@@ -337,7 +271,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     T H I N K . B U I L D .
 
-  litlabs-website / main · 20 modified · 6 untracked
+  litlabs-website / main · 3 modified · 1 untracked
 
   ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -351,7 +285,73 @@ PASS  summary does not claim the filesystem is inaccessible
 
     → READ       Read and summarize README.md.
 
-    ✓ PASS     + Project.Read File · 3ms
+    ✓ PASS     + Project.Read File · 4ms
+
+    ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  › LiTT is working…Esc to stop
+
+  Act · ask before changes◆ Running · 0:00
+
+    ▄       ▪  ▄▄▄▄▄▄  ▄▄▄▄▄▄litt-builder:8k · Ollama · local
+
+    █       █    █       █   
+
+    █▄▄▄▄   █    █       █   
+
+    ╰─────────────────────╼ ◆
+
+    T H I N K . B U I L D .
+
+  litlabs-website / main · 3 modified · 1 untracked
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  ◬ LiTT ◒ RUNNING · 0:00
+
+
+
+  ● Project.Read File
+
+
+
+    → READ       Read and summarize README.md.
+
+    ✓ PASS     + Project.Read File · 4ms
 
     ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
 
@@ -403,7 +403,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     T H I N K . B U I L D .
 
-  litlabs-website / main · 20 modified · 6 untracked
+  litlabs-website / main · 3 modified · 1 untracked
 
   ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -417,7 +417,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     → READ       Read and summarize README.md.
 
-    ✓ PASS     + Project.Read File · 3ms
+    ✓ PASS     + Project.Read File · 4ms
 
     ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
 
@@ -460,75 +460,3 @@ PASS  summary does not claim the filesystem is inaccessible
   Act · ask before changes◆ Running · 0:01
 
 
-
-================================================================
-2026-12-09 — LiTT CORE final integration (duplicate calls, multi-file, model default)
-================================================================
-
-1. Duplicate tool calls — stop redundant inference on sufficient evidence
-   - Read-only turn: first duplicate refusal of an already-successful call
-     terminates with the evidence already collected (no 3-strike wait).
-   - Mutating/executing turns keep the bounded window so legitimate
-     follow-up calls after a state change still run.
-   - Evidence answer now also lists failed evidence + "I did not verify
-     the project as fully healthy" when a failure was collected.
-   - Tests: redundant-tool-call.test.ts (new early-stop test),
-     phase3c-agent-loop.test.ts (1 refusal, complete), maxRounds tests
-     use genuinely novel calls so the maxRounds bound is still covered.
-
-2. Multi-file planner — "and"-joined create/edit requests
-   - decomposeSequentialRequest splits "create A and create B" only when
-     the second fragment starts a create/edit verb AND names its own file
-     target; payloads ("apples and oranges") and continuations
-     ("rename ... and update its call") stay whole.
-   - Windows (real launcher, project root resolved to git root):
-       "create .litt-multi/a.txt containing alpha and create .litt-multi/b.txt containing beta"
-         -> Completed 2 operations (direct execution — no model call)
-       "append ONE to .litt-multi/a.txt and append TWO to .litt-multi/b.txt"
-         -> Completed 2 operations (direct execution — no model call)
-       contents: a=[alpha|ONE] b=[beta|TWO]
-   - Android (isolated ~/bin/litt-core, Termux, node v24.23.0):
-       create -> direct execution, contents alpha/beta exact
-       append -> direct execution, a=[alpha|ONE] b=[beta|TWO]
-       read a.txt -> alpha
-       list -> "entries in .: .litt/, a.txt, b.txt, c.log, e.log, l.log, r.log"
-
-3. Model default benchmark — litt-builder:8k vs litt-opencode:8k
-   Task (agent lane, LITT_LOCAL_ONLY=1, 180 s deadline, 3 reps each):
-     "create <dir>/even.mjs that prints the even numbers from 1 to 10, then run it"
-   Verification: artifact on disk + `node even.mjs` output.
-
-   model             correct artifact   clean exit 0   wall time (s)
-   litt-builder:8k        3 / 3              1 / 3      156, 180*, 181*
-   litt-opencode:8k       2 / 3              1 / 3      128, 180*, 181*
-   (* hit the benchmark's 180 s deadline after the artifact was written;
-    opencode rep2 never emitted write_file and produced NO_FILE.)
-
-   Outputs: builder 2 4 6 8 10 (rep1 "2, 4, 6, 8, 10");
-            opencode 2 4 6 8 10 (rep1 prefixed "Even numbers from 1 to 10:").
-   Decision: keep ollama:litt-builder:8k as the built-in coding default —
-   3/3 reliable artifacts vs 2/3; opencode is faster only on its clean run.
-
-4. Strictly local execution (no paid fallback)
-   `litt doctor` with LITT_LOCAL_ONLY=1:
-     Execution: LOCAL
-     LocalOnly: ON (emergency/offline mode — remote/cloud blocked)
-     Active Provider: Ollama
-     Model: litt-builder:8k (prefs) / Routing: fixed
-     Remote credentials configured but unused (OpenAI, Groq, OpenRouter)
-   Benchmark runs reported "Provider: Ollama | Model: litt-builder:8k"
-   and "Provider: Ollama | Model: litt-opencode:8k".
-
-5. Installed runtimes and provenance
-   Windows: C:\nvm4w\nodejs\litt -> node_modules/@litlabs1/litt-cli (symlink
-   to packages/litt-cli); doctor CLI Path resolves to that dist/index.js;
-   `litt --version` -> 0.1.1; real `litt ask` read README.md (5727 bytes of
-   output, deterministic) and listed 125 real entries.
-   Android: ~/bin/litt-core execs ~/litt-core-20261209/dist/index.js;
-   doctor CLI Path = /data/data/com.termux/files/home/litt-core-20261209/dist/index.js;
-   frozen install ~/litt-6c98b8481/dist/index.js untouched (2026-12-08 21:17).
-
-6. Regression + acceptance
-   litt-agent-core: typecheck 0, build 0, tests 1302/1302 pass.
-   litt-cli: typecheck 0, build 0, 3937 passed / 6 skipped / 0 failed.
-   Real PTY cockpit proof: 12/12 PASS (scripts/litt-core-proof.mjs).
