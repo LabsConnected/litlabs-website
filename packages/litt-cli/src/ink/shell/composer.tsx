@@ -55,9 +55,13 @@ const INPUT_DEBUG = process.env.LITT_INPUT_DEBUG === "1";
 const INPUT_DEBUG_FILE = process.env.LITT_INPUT_DEBUG_FILE
   ?? (process.platform === "android" ? "/sdcard/litt-input-debug.log" : "./litt-input-debug.log");
 let inputDebugCount = 0;
+// Cap is env-tunable because a whole test file shares one process: the first
+// 50 events can all be consumed by earlier tests, hiding the keys under
+// investigation. Default stays 50.
+const INPUT_DEBUG_MAX = Number(process.env.LITT_INPUT_DEBUG_MAX ?? "") || 50;
 function debugInput(msg: string): void {
   if (!INPUT_DEBUG) return;
-  if (inputDebugCount >= 50) return; // cap at 50 events
+  if (inputDebugCount >= INPUT_DEBUG_MAX) return;
   inputDebugCount++;
   try {
     const line = `[${new Date().toISOString()}] #${inputDebugCount} ${msg}\n`;
@@ -123,7 +127,16 @@ export function Composer({
   // LiTT works and Enter queues it. Only a pending approval owns the
   // keyboard — the approval panel answers a/d/Esc for that keypress.
   const approvalOwnsKeys = runtime === "waiting_for_approval";
-  const inputLocked = approvalOwnsKeys || (disabled && !isBusyState(runtime));
+  // Input acceptance is owned by `runtime` alone — NOT by the raw `disabled`
+  // flag. `disabled` stays true from the moment a turn starts until the idle
+  // timer fires (settle() schedules IDLE ~1.5s after the answer lands), while
+  // runtimeState is already "completed" in that window and isBusyState() is
+  // false for it. Consulting `disabled` here therefore dropped exactly the
+  // first keystroke an operator typed immediately after a response — measured
+  // on the cockpit suite: `input="o" disabled=true value=""` was discarded and
+  // the draft became "k thanks". Typing during a run is supported by design
+  // (Enter queues), and only a pending approval owns the keyboard.
+  const inputLocked = approvalOwnsKeys;
 
   const [caret, setCaret] = React.useState(() => {
     // Initialize caret in grapheme coordinates. A code-unit split would
@@ -218,8 +231,8 @@ export function Composer({
     // Debug: trace first key events for first-backspace investigation
     debugInput(`useInput input=${JSON.stringify(input)} key.backspace=${key.backspace} key.return=${key.return} key.escape=${key.escape} key.ctrl=${key.ctrl} key.meta=${key.meta} disabled=${disabledRef.current} value=${JSON.stringify(valueRef.current)} caret=${caretRef.current}`);
 
-    if (disabledRef.current && !isBusyState(runtime)) {
-      debugInput(`SKIPPED: disabled=true`);
+    if (inputLocked) {
+      debugInput(`SKIPPED: approval owns the keyboard`);
       return;
     }
 
