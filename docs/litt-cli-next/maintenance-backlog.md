@@ -59,6 +59,12 @@ and after two further fixes landed on top:
   unchanged) so the contextual runtime state stays the visually dominant
   element — the "no permanently dominant Act label" requirement.
 
+**Superseded same day** by the PR #1259 integration below — `3b6cac2eb` was
+briefly frozen (immediately above) before the release-consolidation pass
+caught two more real, pre-existing issues during CI and folded their fixes
+into the same release. Left here for the audit trail; see "Release
+consolidation" for the actual final baseline.
+
 **New freeze baseline — both platforms, `3b6cac2eb37ddf36a94752e90cdaa97a7b91b262`:**
 
 | | Windows | Android (Termux) |
@@ -74,6 +80,67 @@ match, `realpath` containment, `--version`, `doctor --paths` (`Build: fresh @
 3b6cac2e`), and a real SSH-PTY cockpit boot through the live `litt` launcher
 (clean single render, personalized greeting, composer, nav; Ctrl+C exited
 cleanly with terminal modes fully restored).
+
+## Release consolidation (2026-12-10) — PR #1259, merge `6f234e14d`
+
+Larry authorized pushing the 10 local commits to `origin/main` subject to
+explicit gates (secret review, non-destructive-integration check, no
+production-deploy trigger, CI-green confirmation, provenance match,
+preservation of rollbacks/Nexus V6/backup supervisors). All gates verified
+before and through the push:
+
+- **Secrets:** `gitleaks detect` across all 10 commits + a manual pattern
+  sweep found nothing; CI's own `gitleaks` job later confirmed the same.
+  Two pre-existing, non-secret items from Larry's own earlier `62b777a61`
+  checkpoint commit were noted (harmless LiTT Studio blank-template
+  `index.html` files under per-user session dirs; a `.workspaces.json` local
+  executor cache mixing synthetic test fixtures with a handful of real Clerk
+  user IDs and local paths) — flagged, not altered; not this session's to
+  rewrite another author's commit.
+- **Non-destructive / no production deploy:** `origin/main` was confirmed an
+  ancestor of the push (clean fast-forward, nothing force-pushed). Checked
+  live via the Railway MCP: all three real production services
+  (`@litlabs/litt-shell`, `terminal-server` in `litlabs-website`, and
+  `litlabs-terminal-server`) have Railway auto-deploy `watchPatterns` scoped
+  to `__release-frozen_*__/**` — none of which this release touches, so the
+  push could not and did not trigger a production redeploy. No
+  `supabase/migrations/**` paths touched.
+- **Integration workflow:** a direct push to `main` was correctly rejected by
+  branch protection (5 required status checks) — opened PR #1259 instead,
+  the actual approved path. CI caught two real, pre-existing bugs that only
+  surfaced once both merged branches' code was linted/typechecked together:
+  a stray, unreferenced, non-compiling `src/retry.ts` at the repo root (from
+  `62b777a61`; deleted — commit `ff6524b3d`), and a `prefer-const` ESLint
+  error in `agent-loop.ts`'s `canonicalPathForCompare` (one-line fix, no
+  behavior change — commit `9a64758cc`). Both root-caused, fixed, reverified
+  green before merge.
+- **Post-integration CI, on `main`'s new HEAD `6f234e14d`:** Build and Type
+  Check, Companion, and Secret scanning all green (confirmed directly via
+  `gh run list`, not assumed from the PR).
+- **Preserved, confirmed untouched:** every existing Windows and Android
+  rollback tree (back through `862674fb`, `litt-rc-u8`, `05231e762`, and
+  others); Nexus V6 (the startup fix removed only the duplicate legacy
+  render, never Nexus itself); the Windows `LiTT-BackupSupervisor` scheduled
+  task (confirmed running, last result `0`); the Android
+  `litt-backup-sched supervise` process (confirmed alive, pid unchanged).
+
+**Final freeze baseline — both platforms, `6f234e14d642d4a1d9df69ae0f0002dc6c12366f`:**
+
+| | Windows | Android (Termux) |
+| --- | --- | --- |
+| Entry | `C:\LiTT\Canonical-2026\packages\litt-cli\dist\index.js` (junction, rebuilt in place) | `~/litt-6f234e14/dist/index.js` via `~/bin/litt` (fresh directory) |
+| `sha256(dist/index.js)` | `f05bed46d18134fc127204b828aa1badb518988fe2f24fbbeb90d880eee26711` | same (verified via `sha256sum` on-device) |
+| `node_modules/yoga-layout` | pnpm workspace symlink | 3.2.1, real directory, dereferenced, `realpath` confirmed inside the package |
+
+Both platforms are now provenance-matched to the exact commit merged and
+CI-verified on `origin/main` — not a commit behind it. Android rollback added
+for this final promotion: `~/bin/litt.bak-6f234e14-<timestamp>`,
+`~/.litt-install-path.sh.bak-6f234e14-<timestamp>`, on top of every prior one
+(including the `3b6cac2e` backup from immediately before it), all preserved.
+`litt-core-proof.mjs`: 12/12 after the final rebuild.
+
+**Mission closed.** The six MB-2 human gesture tests below remain the only
+outstanding item, and need Larry on the physical device.
 
 **Known pre-existing `doctor --paths` false positive (both platforms, not
 fixed here — out of scope for this pass):** reports `Launcher: ... differs`
