@@ -52,8 +52,29 @@ function normalizeForCompare(value: string): string {
   return api === win32 ? normalized.toLowerCase() : normalized;
 }
 
+/**
+ * Canonical form for comparison: resolve symlinks and junctions first.
+ *
+ * A Windows launcher invokes the package through a junction
+ * (`node_modules/@litlabs1/litt-cli`), so the running entry and the
+ * authoritative entry are the same bytes under two strings. Comparing raw
+ * strings reported that as a conflict on every Windows install, and the
+ * Termux `~/bin/litt` dispatcher was compared with itself. Resolving both
+ * sides (falling back to the raw path when a side does not exist) is the
+ * semantic comparison the check was always meant to make.
+ */
+function canonicalForCompare(value: string): string {
+  try {
+    return existsSync(value) ? realpathSync(value) : value;
+  } catch {
+    return value;
+  }
+}
+
 function samePath(left: string, right: string): boolean {
-  return normalizeForCompare(left) === normalizeForCompare(right);
+  if (normalizeForCompare(left) === normalizeForCompare(right)) return true;
+  return normalizeForCompare(canonicalForCompare(left)) ===
+    normalizeForCompare(canonicalForCompare(right));
 }
 
 /** Resolve the dist/index.js embedded in pnpm's cmd, ps1, or sh shim. */

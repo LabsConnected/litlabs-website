@@ -2130,8 +2130,14 @@ export const FILE_ABSENCE_MESSAGE_RE =
  * `project.status`) is not an inspection of the repository. The loop uses
  * this to require multi-file evidence before accepting an answer.
  */
+//
+// Deliberately narrow: asking for the project, branch and status is an
+// INSPECTION (one status call answers it), not an analysis. Requiring a
+// findings-shaped request keeps the evidence bundle from taking over every
+// "inspect the repo" turn — measured 2026-12-10, the earlier broad verb
+// match made a three-line status request gather five files first.
 const REPO_ANALYSIS_REQUEST_RE =
-  /\b(?:inspect|analy[sz]e|review|audit|scan|examine|explore|assess|evaluate)\w*\b[^.?!]{0,120}\b(?:repo(?:sitory)?|code\s?base|project|structure)\b|\b(?:repo(?:sitory)?|code\s?base)\s+(?:structure|analysis|review|audit)\b|\b(?:identify|find|suggest|recommend|propose)\s+(?:up\s+to\s+)?(?:\d+|two|three|four|five|several)\s+(?:[\w-]+\s+){0,3}(?:improvements?|issues?|problems?|risks?|findings?)\b/i;
+  /\b(?:identify|find|suggest|recommend|propose|list)\s+(?:up\s+to\s+)?(?:\d+|two|three|four|five|six|several|a few)\s+(?:[\w-]+\s+){0,3}(?:improvements?|issues?|problems?|risks?|findings?|weakness(?:es)?|opportunities)\b|\b(?:analy[sz]e|audit|review|assess|evaluate|examine)\w*\b[^.?!]{0,120}\b(?:repo(?:sitory)?|code\s?base|architecture|structure)\b[^.?!]{0,120}\b(?:quality|improve\w*|weakness\w*|risk\w*|finding\w*|recommend\w*|issue\w*|problem\w*|strength\w*)\b/i;
 
 function promptRequiresFileEvidence(prompt: string): boolean {
   return FILE_MENTION_RE.test(prompt) && FILE_EVIDENCE_REQUEST_RE.test(prompt);
@@ -3124,10 +3130,21 @@ export async function runAgentLoop(
     // Two real, high-signal files: the manifest and the readme. More
     // would only inflate the prompt (AGENTS.md alone is often >8 KB),
     // and a small local model answers worse, not better, with it.
+    // `alreadySucceeded` is per TOOL, not per path: after the manifest was
+    // read it silently skipped the README entirely (measured 2026-12-10),
+    // leaving every citation pointed at package.json. Deduplicate by the
+    // exact path instead.
+    const pathAlreadyRead = (path: string): boolean =>
+      toolCalls.some(
+        (tc) =>
+          tc.toolId === "project.read_file" &&
+          tc.result.success &&
+          (tc.inputs as Record<string, unknown> | undefined)?.path === path,
+      );
     const manifest = ["package.json", "README.md"];
     for (const name of manifest) {
       if (!rootFiles.includes(name)) continue;
-      if (alreadySucceeded("project.read_file")) continue;
+      if (pathAlreadyRead(name)) continue;
       await runOnce("project.read_file", { path: name });
     }
     const analysisDirs = rootDirs
@@ -3168,46 +3185,100 @@ export async function runAgentLoop(
         return rendered.length > 1_500 ? `${rendered.slice(0, 1_500)}\n… (truncated)` : rendered;
       })
       .join("\n\n");
-    let text = "";
-    // Bounded inference: the synthesis must never hold the turn open. If
-    // the model does not finish in two minutes the caller keeps the
-    // existing truthful evidence-dump path instead.
-    const synthAbort = new AbortController();
-    const onRunAbort = () => synthAbort.abort();
-    options.abortSignal?.addEventListener("abort", onRunAbort, { once: true });
-    const synthTimer = setTimeout(() => synthAbort.abort(), 120_000);
-    try {
-      await options.model.stream(
-        [
-          {
-            role: "system",
-            content:
-              "You are LiTT. You are given verified tool results from a repository inspection. " +
-              "Answer in plain prose. Do not emit tool calls, tool_call blocks, or JSON. " +
-              "Use ONLY the evidence provided.",
+    // The FILES the evidence actually contains. Every finding must name one
+    // of these; a plausible path that was never read is not evidence, and a
+    // directory listing (`.`, `src`) is not a file the finding can be about.
+    const inspectedPaths = [
+      ...new Set(
+        succeeded.flatMap((record) => {
+          if (record.toolId !== "project.read_file") return [];
+          const inputs = record.inputs as Record<string, unknown> | undefined;
+          const path = typeof inputs?.path === "string" ? inputs.path : null;
+          return path && /\.[A-Za-z0-9]+$/.test(path) ? [path.replace(/^\.\//, "")] : [];
+        }),
+      ),
+    ];
+    const requestedCount = Math.min(
+      5,
+      (() => {
+        const match = /\b(\d+|two|three|four|five)\b/i.exec(prompt);
+        if (!match) return 3;
+        const words: Record<string, number> = { two: 2, three: 3, four: 4, five: 5 };
+        return words[match[1].toLowerCase()] ?? Number(match[1]) ?? 3;
+      })(),
+    );
+
+    const runSynthesis = async (text: { value: string }, correction?: string): Promise<boolean> => {
+      // Bounded inference: the synthesis must never hold the turn open. If
+      // the model does not finish in two minutes the caller keeps the
+      // existing truthful evidence-dump path instead.
+      const synthAbort = new AbortController();
+      const onRunAbort = () => synthAbort.abort();
+      options.abortSignal?.addEventListener("abort", onRunAbort, { once: true });
+      const synthTimer = setTimeout(() => synthAbort.abort(), 120_000);
+      try {
+        await options.model.stream(
+          [
+            {
+              role: "system",
+              content:
+                "You are LiTT. You are given verified tool results from a repository inspection. " +
+                "Answer in plain prose. Do not emit tool calls, tool_call blocks, or JSON. " +
+                "Use ONLY the evidence provided.",
+            },
+            {
+              role: "user",
+              content:
+                `Request: ${prompt}\n\nVerified evidence:\n${evidence}\n\n` +
+                (correction ? `${correction}\n\n` : "") +
+                `Answer the request now from this evidence. Give exactly ${requestedCount} numbered improvements. ` +
+                `Each point is a CHANGE that would make the repository better, quoting the real script, ` +
+                `dependency, or path it concerns — never praise for the existing layout. ` +
+                `Each numbered point must end with a line \`File: <path>\` naming one of these inspected files: ` +
+                `${inspectedPaths.length > 0 ? inspectedPaths.join(", ") : "(none)"}. ` +
+                `A point about something you did not read must say "no evidence" instead of inventing a file.`,
+            },
+          ],
+          (event) => {
+            if (event.type === "delta") text.value += event.text;
           },
-          {
-            role: "user",
-            content:
-              `Request: ${prompt}\n\nVerified evidence:\n${evidence}\n\n` +
-              `Answer the request now from this evidence. Name the exact file each point relies on. ` +
-              `If the request asks for a specific number of improvements, give exactly that many. ` +
-              `Do not describe a file that is not in the evidence.`,
-          },
-        ],
-        (event) => {
-          if (event.type === "delta") text += event.text;
-        },
-        synthAbort.signal,
-      );
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(synthTimer);
-      options.abortSignal?.removeEventListener("abort", onRunAbort);
+          synthAbort.signal,
+        );
+        return true;
+      } catch {
+        return false;
+      } finally {
+        clearTimeout(synthTimer);
+        options.abortSignal?.removeEventListener("abort", onRunAbort);
+      }
+    };
+
+    const draft = { value: "" };
+    if (!(await runSynthesis(draft))) return null;
+    const cleanDraft = stripToolCallBlocks(draft.value).trim();
+    if (cleanDraft.length === 0) return null;
+
+    // Evidence contract: the answer must NAMED-CITE the files it was given.
+    // A finding with no inspected path behind it is a guess, so one repair
+    // pass names the real files and asks for the missing citations. The
+    // repair never invents evidence — it only re-states what was read.
+    const cited = inspectedPaths.filter((path) => cleanDraft.includes(path.split("/").pop() ?? path));
+    const numberedPoints = cleanDraft.split(/\r?\n/).filter((line) => /^\s*(?:\d+[.)]|\*\*\d+[.)]\*\*)\s+/.test(line)).length;
+    const requiredCitations = Math.min(2, inspectedPaths.length);
+    if (inspectedPaths.length >= 2 && (cited.length < requiredCitations || numberedPoints < requestedCount)) {
+      const repair = { value: "" };
+      const correction =
+        `Your previous draft failed the evidence check: it had ${numberedPoints} numbered point(s) ` +
+        `and named ${cited.length} of the ${inspectedPaths.length} inspected file(s) ` +
+        `(${inspectedPaths.join(", ")}). Rewrite it as ${requestedCount} numbered IMPROVEMENTS — each a concrete ` +
+        `change citing a real script/dependency/path — and cite at least ${requiredCitations} of those files. ` +
+        `Do not praise the existing structure, and do not cite a directory as a file.`;
+      if (await runSynthesis(repair, correction)) {
+        const repaired = stripToolCallBlocks(repair.value).trim();
+        if (repaired.length > 0) return repaired;
+      }
     }
-    const clean = stripToolCallBlocks(text).trim();
-    return clean.length > 0 ? clean : null;
+    return cleanDraft;
   };
 
   // Ground a repository-analysis request BEFORE the first model round.
@@ -3235,7 +3306,9 @@ export async function runAgentLoop(
           `${rendered}\n\n` +
           `Answer the request from THESE results only. Name every file you relied on. ` +
           `If the request asks for a specific number of improvements, give exactly that many, ` +
-          `each tied to a real file and a real observation from the results above. ` +
+          `each tied to a real file and a real observation from the results above, and end it ` +
+          `with a line \`File: <path>\` naming that file. ` +
+          `If the evidence does not show something, say "no evidence" rather than inferring it. ` +
           `Do not describe a file that is not in the results.`,
       });
       // Answer analysis requests in ONE prose pass over the evidence. The

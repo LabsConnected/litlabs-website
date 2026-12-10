@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { win32 } from "node:path";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, win32 } from "node:path";
 
 import {
   assessLauncherProvenance,
@@ -29,6 +31,28 @@ describe("launcher provenance", () => {
     expect(parseLauncherShimTarget(shim, content)).toBe(
       "C:\\nvm4w\\nodejs\\node_modules\\@litlabs1\\litt-cli\\dist\\index.js",
     );
+  });
+
+  it("treats a junction alias of the package entry as the same runtime", () => {
+    const root = mkdtempSync(join(tmpdir(), "litt-link-"));
+    const installed = join(root, "litt-cli");
+    mkdirSync(join(installed, "dist"), { recursive: true });
+    writeFileSync(join(installed, "dist", "index.js"), "// cli\n");
+    const alias = join(root, "node_modules-alias");
+    try {
+      symlinkSync(installed, alias, process.platform === "win32" ? "junction" : "dir");
+    } catch {
+      // Some CI sandboxes forbid links; the string comparison is covered above.
+      return;
+    }
+
+    const report = assessLauncherProvenance({
+      packageDir: installed,
+      runningEntry: join(alias, "dist", "index.js"),
+      candidates: [{ path: join(root, "bin", "litt"), target: join(alias, "dist", "index.js") }],
+    });
+
+    expect(report.status).toBe("canonical");
   });
 
   it("reports a clean canonical runtime when every launcher executes the same entry", () => {
