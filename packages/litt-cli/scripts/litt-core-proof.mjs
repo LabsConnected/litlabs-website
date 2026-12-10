@@ -152,9 +152,14 @@ async function main() {
   // while the same build passed earlier). The invariant is: directories
   // are marked with a trailing slash and the hidden remainder is stated.
   const dirMarkers = list.transcript.match(/\b[a-zA-Z0-9._-]+\//g) ?? [];
+  // The remainder line only exists when the directory is LARGER than the
+  // rendered window. Asserting it unconditionally made the check depend on
+  // how many entries this checkout happens to have (a fresh worktree root
+  // landed on exactly 100 and had nothing to truncate).
+  const shownCount = Number(/Top-level entries \((\d+)\)/.exec(list.transcript)?.[1] ?? 0);
   check(
     "directory listing marks directories and reports the remainder",
-    dirMarkers.length >= 3 && /and \d+ more/.test(list.transcript),
+    dirMarkers.length >= 3 && (shownCount <= 100 || /and \d+ more/.test(list.transcript)),
   );
   check(
     "directory listing is not a bare match count",
