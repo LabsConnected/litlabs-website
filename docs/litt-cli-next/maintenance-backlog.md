@@ -180,10 +180,67 @@ benchmarked in this pass, and no model routing was changed — the benchmark
 scripts exist (`scripts/bench-models.mjs`) but running them loads every
 installed model, so routing stays as-is until a measured comparison exists.
 
-Still requiring Larry: interactive cockpit confirmation of the per-turn
-verdict reset (calculator after a failed mission) and promotion of this
-build to the Windows/Android launchers — the installed join still points at
-the scrolling candidate `4891bed3`, which predates these fixes.
+## Intelligence-layer remediation (2026-12-10, commit `130a33f27`)
+
+Closes the routing gap the section above left open. Scrolling, Ctrl+C,
+composer anchoring, contextual footer, deterministic lanes, Nexus V6,
+backups and security controls are untouched.
+
+**Benchmark** (`scripts/bench-models.mjs --repeat 1`, local Ollama, no
+downloads; artifact `packages/litt-cli/.litt/scratch/model-benchmark-*.json`):
+
+| model | instruction | tool choice | reasoning | instr latency |
+| --- | --- | --- | --- | --- |
+| `litt-tools:4k` | 0% | 0% | 0% | 5542ms |
+| `litt-opencode:8k` | 100% | 100% | 100% | 6968ms |
+| `litt-builder:8k` | 100% | 100% | 100% | 448ms |
+| `litt-hermes:64k` | 100% | 100% | 100% | 11119ms |
+| `litt-coder:16k` | 100% | 0% | 100% | 4928ms |
+
+| Reported defect | Root cause | Fix |
+| --- | --- | --- |
+| Complex repository analysis routed to `litt-tools:4k` | `resolveMissionLocalModelRequest` always preferred the tool-churn build, regardless of goal complexity | complex missions select the strongest installed build (`MISSION_STRONG_LOCAL_PREFERENCE`); simple missions keep the tools default; the general local preference order now leads with the measured 100% builds |
+| Analysis ended after a single tool result | The model called `project.status` once (or repeated it), and the duplicate stop returned the raw dump — no findings, no second file | analysis requests get a bounded multi-file read-only bundle (profile, status, real root listing, the manifest/README the listing proves exist, two source dirs) through the normal dispatch path, then ONE prose-only synthesis pass over that evidence, with the verification gate run before returning. Duplicates in analysis turns are refused instead of ending the turn |
+| Failed read displayed as an empty successful block | `formatFileReadAnswer` returned null for a failure and the controller fallback printed only the label; the message was finalized `complete` | "File not found: `path`. Nothing was read…" (or the tool's real error), zero-byte files stated as empty, message finalized `error` when any read failed |
+| `- a required mutation failed` on a failed read | `ask` printed one fixed mutation sentence for every `failed` termination, repeating the tool message | names the tool that failed, and stays quiet when the answer already printed it |
+| "run the tests; if they fail, fix them" stopped after one run | `planDirectOps`/`decomposeSequentialRequest` claimed the conditional repair loop as a fixed operation list | `isConditionalRepairRequest()` keeps conditional repair on the agent lane; the loop now repairs and re-runs |
+| Read-only mission reported "no successful tool evidence" when only the verdict was missing | controller fallback asserted no evidence for any loop return without a gate result | gate runs for the analysis return; the fallback now says the inspection ended without a verdict |
+
+**Live verification** (Windows, built entry and installed launcher):
+
+| Check | Result |
+| --- | --- |
+| Acceptance prompt (exact) | three improvements, each tied to `package.json` scripts / root listing; 6 real tool results; `complete` |
+| `Read missing-acceptance-file.md verbatim` | `File not found: …` — one honest failure line, 3ms, exit 1 |
+| `hello` | deterministic greeting, no model call, ~0.3s |
+| multi-file coding | `alpha.mjs` + `beta.mjs` created with the requested bytes |
+| editing | `append world to notes.md` → `hello\nworld` |
+| testing | `run the tests` → fixture suite exit 0, ~0.5s |
+| self-correction | failing assertion → `math.mjs` fixed (`a + b`) → suite green → `complete` (7 rounds, 165s) |
+
+Automated: `litt-cli` suite 232 files / 3997 tests passed (4 files, 6 tests
+skipped), both package typechecks clean, eslint clean on changed files.
+`litt-agent-core`'s own vitest suite cannot load in this checkout
+(`packages/litt-agent-core/tests/setup.ts` is absent — pre-existing).
+
+**Windows install:** launcher junction `C:\nvm4w\nodejs\node_modules\@litlabs1\litt-cli`
+repointed to `C:\LiTT\Canonical-2026\packages\litt-cli`; previous target
+(`C:\LiTT\Worktrees\cockpit-scroll-reopen-20261210\packages\litt-cli`)
+recorded in `packages/litt-cli/litt-cli.link-target-20261210T172452Z.txt`
+and left intact on disk. Build `130a33f2` fresh (no `dirty`),
+`sha256(dist/index.js)` = `83b83028f3466dccc45ffd343ea27ea9718a15e483d209850258b90513717988`,
+identical through the launcher. `doctor --paths` still reports the known
+cosmetic `conflict` (junction path compared to the dereferenced entry as
+strings; both launcher candidates resolve to the same file).
+
+**Android: NOT installed.** No device is attached to this machine
+(`adb devices` empty) and no Termux host was reachable, so the matching
+Android build was not deployed. The previous on-device build stays in place;
+`scripts/install-termux.sh` (or the documented `~/litt-<sha>/` + `~/bin/litt`
+procedure) installs `130a33f2` on the device when one is connected.
+
+Still requiring Larry: interactive cockpit confirmation on his physical
+Windows device, plus the Android install and MB-2 gesture rows.
 
 ## MB-1 — Packaging safeguards
 
