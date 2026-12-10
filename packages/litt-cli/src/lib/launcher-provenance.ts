@@ -9,6 +9,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 
 export type LauncherKind = "file" | "function";
@@ -80,11 +81,19 @@ function samePath(left: string, right: string): boolean {
 /** Resolve the dist/index.js embedded in pnpm's cmd, ps1, or sh shim. */
 export function parseLauncherShimTarget(shimPath: string, content: string): string | null {
   const quoted = [...content.matchAll(/["']([^"'\r\n]+)["']/g)].map((match) => match[1]);
-  const raw = quoted.find((value) => /(?:^|[\\/])litt-cli[\\/]dist[\\/]index\.js$/i.test(value));
+  let raw = quoted.find((value) => /(?:^|[\\/])litt-cli[\\/]dist[\\/]index\.js$/i.test(value)) ?? null;
+  // The Termux dispatcher assigns its target without quotes
+  // (`REAL_LITT=/data/.../litt-cli/dist/index.js`), which no quoted token
+  // matches — the doctor then compared the shim with itself and reported a
+  // permanent conflict on a correct install.
+  if (!raw) {
+    const bare = /(?:^|[=\s])((?:~|\/)[^\s"'`;|)]*litt-cli[\\/]dist[\\/]index\.js)/m.exec(content);
+    raw = bare?.[1] ?? null;
+  }
   if (!raw) return null;
 
   const api = pathApi(shimPath);
-  let candidate = raw
+  let candidate = (raw.startsWith("~") ? api.join(homedir(), raw.slice(1)) : raw)
     .replace(/^%~dp0[\\/]?/i, "")
     .replace(/^%dp0%[\\/]?/i, "")
     .replace(/^\$basedir[\\/]?/i, "");

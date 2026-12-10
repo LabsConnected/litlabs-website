@@ -33,6 +33,19 @@ describe("launcher provenance", () => {
     );
   });
 
+  it("resolves the Termux dispatcher's unquoted assignment", () => {
+    const shim = "/data/data/com.termux/files/home/bin/litt";
+    const content = [
+      "#!/data/data/com.termux/files/usr/bin/bash",
+      "REAL_LITT=/data/data/com.termux/files/home/litt-e4485c113/packages/litt-cli/dist/index.js",
+      'exec "$REAL_LITT" "$@"',
+    ].join("\n");
+
+    expect(parseLauncherShimTarget(shim, content)).toBe(
+      "/data/data/com.termux/files/home/litt-e4485c113/packages/litt-cli/dist/index.js",
+    );
+  });
+
   it("treats a junction alias of the package entry as the same runtime", () => {
     const root = mkdtempSync(join(tmpdir(), "litt-link-"));
     const installed = join(root, "litt-cli");
