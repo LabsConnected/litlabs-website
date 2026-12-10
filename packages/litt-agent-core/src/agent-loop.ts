@@ -1208,7 +1208,7 @@ const PATH_ARG_KEYS: ReadonlySet<string> = new Set([
 
 /** Canonical spelling of a path argument, for comparison only. */
 function canonicalPathForCompare(value: string): string {
-  let p = value
+  const p = value
     .trim()
     .replace(/^["'`]+|["'`]+$/g, "")
     .replace(/\\/g, "/")
