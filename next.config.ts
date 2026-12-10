@@ -31,8 +31,13 @@ export const nextConfig: NextConfig = {
   // PERFORMANCE OPTIMIZATIONS
   // ============================================
 
-  // Allow local browser previews and proxy origins in dev
-  allowedDevOrigins: ["127.0.0.1", "localhost", "192.168.0.77"],
+  // Allow local browser previews and proxy origins in dev.
+  // 100.107.123.73 is Larry's PC on his Tailscale tailnet: without it,
+  // Next dev blocks the HMR websocket (and chunk requests carrying an
+  // Origin header) for phone previews over http://100.107.123.73:<port>,
+  // which leaves the page unhydrated -- dead hamburger menu, no Clerk
+  // sign-in form (verified 2026-12-10, local-first preview).
+  allowedDevOrigins: ["127.0.0.1", "localhost", "192.168.0.77", "100.107.123.73"],
 
   // Avoid Windows EPERM errors during .next cleanup
   cleanDistDir: false,
