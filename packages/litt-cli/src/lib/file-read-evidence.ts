@@ -51,6 +51,13 @@ export interface RepositoryReadVerdict {
   /** The answer to present — the original when verified, real bytes otherwise. */
   content: string;
   reason?: string;
+  /**
+   * True when the presented content is the file's own bytes because the
+   * request asked for them verbatim and the answer did not contain them.
+   * The requested work IS satisfied — this is a presentation correction,
+   * not a failed run.
+   */
+  replaced?: boolean;
 }
 
 /** Read verbs that ask for a file's contents. Deliberately narrow. */
@@ -167,8 +174,14 @@ export function verifyRepositoryFileRead(params: {
   root: string;
   /** False for runs that mutate files (a proposed fix may quote new code). */
   readOnly: boolean;
+  /**
+   * The request asked for the file itself ("verbatim", "in full", "word for
+   * word"). A summary is then not an acceptable answer even if it is
+   * grounded: the project's own words are the deliverable.
+   */
+  verbatim?: boolean;
 }): RepositoryReadVerdict {
-  const { question, answer, evidence, root, readOnly } = params;
+  const { question, answer, evidence, root, readOnly, verbatim = false } = params;
   if (!readOnly || !isFileContentQuestion(question)) {
     return { checked: false, verified: true, content: answer };
   }
@@ -190,6 +203,27 @@ export function verifyRepositoryFileRead(params: {
   const files = evidence.filter((entry) =>
     named.some((relative) => samePath(entry.path, relative, root)),
   );
+
+  // Verbatim request: the answer must CONTAIN the file's bytes. Measured
+  // live: "Read package.json verbatim" returned a package summary — a
+  // grounded paraphrase is still not the file the user asked to see.
+  if (verbatim && files.length > 0) {
+    const complete = files.every((file) => answer.includes(file.content.trim()));
+    if (complete) return { checked: true, verified: true, content: answer };
+    const raw = files
+      .map((file) => (files.length === 1
+        ? file.content
+        : `--- ${file.path} (${file.content.length} bytes) ---\n${file.content}`))
+      .join("\n");
+    return {
+      checked: true,
+      verified: true,
+      replaced: true,
+      content: raw.length > 40_000 ? `${raw.slice(0, 40_000)}\n… (truncated)` : raw,
+      reason: `${files.map((f) => f.path).join(", ")} was summarized instead of returned verbatim`,
+    };
+  }
+
   const failures: Array<{ path: string; claim: string }> = [];
   for (const file of files) {
     for (const claim of unverifiedClaims(answer, file.content)) {

@@ -196,7 +196,7 @@ function planWriteFile(clause: string, ctx: PlanContext): DirectOp | null {
  * execution verb stays off the direct path for the model/sequential lanes.
  */
 const READ_TAIL_RE =
-  /^(?:\s*(?:,|;)?\s*(?:and|then)\s+)?(?:tell\s+me|report|show\s+me|show|print|confirm|verify|check|give\s+me|what)\b/i;
+  /^(?:\s*(?:,|;)?\s*(?:and|then)\s+)?(?:tell\s+me|report|show\s+me|show|print|confirm|verify|check|give\s+me|what|verbatim|word\s+for\s+word|exactly\s+as\s+(?:it|written|is)|in\s+full|as[\s-]is|please\s+return|return\s+the\s+(?:full|entire|exact)|(?:no|do\s+not|don'?t)\s+summari[sz]e)\b/i;
 const READ_TAIL_DENY_RE =
   /\b(?:write|create|edit|replace|delete|remove|run|execute|build|install|commit|push|fix|save|append|overwrite)\b/i;
 
@@ -249,11 +249,16 @@ function planReadFile(clause: string, ctx: PlanContext): DirectOp | null {
   const m = clause.match(
     new RegExp(
       String.raw`^\s*(?:please\s+)?(?:can you\s+)?(?:read|show|display|print|cat|output|dump|view|open|tell me|give me|what(?:'s| is| are) in|whats in)\s+` +
-        String.raw`(?:me\s+)?(?:the\s+)?(?:contents?\s+(?:of|in|for)\s+|file\s+)?["'\`]?(` + FILE_PATH_RE + String.raw`)["'\`]?\s*(?:back|again)?\s*(.*?)\s*[?.!]*\s*$`,
+        String.raw`(?:me\s+)?(?:the\s+)?(?:full\s+|entire\s+|whole\s+)?(?:contents?\s+(?:of|in|for)\s+|file\s+)?["'\`]?(` + FILE_PATH_RE + String.raw`)["'\`]?\s*(?:back|again)?\s*(.*?)\s*[?.!]*\s*$`,
       "i",
     ),
   );
   if (!m) return null;
+  // A path is ONE token. The old planner captured "full contents of
+  // package.json" as a literal path and dispatched a read of a file that
+  // does not exist.
+  const readPath = m[1].trim();
+  if (/\s/.test(readPath)) return null;
   // The tail may ask about what was read ("and tell me the seed line");
   // it may not introduce another operation. Without this guard a tail like
   // "then create out.txt" would be silently dropped and the plan would
@@ -262,17 +267,37 @@ function planReadFile(clause: string, ctx: PlanContext): DirectOp | null {
   return {
     kind: "tool",
     toolId: "project.read_file",
-    args: { path: m[1].trim() },
-    label: `Reading ${m[1].trim()}`,
+    args: { path: readPath },
+    label: `Reading ${readPath}`,
   };
+}
+
+/**
+ * Reduce the words after a location preposition to ONE relative path.
+ * "packages" → packages; "the packages folder" → packages; workspace nouns
+ * and phrases → "" (the project root).
+ */
+function cleanListTarget(raw: string): string {
+  let tok = raw.trim().replace(/^["'`]+|["'`.,;:)\]]+$/g, "");
+  tok = tok.replace(/^(?:the|my|our|this|that)\s+/i, "");
+  tok = tok.replace(/^(?:folder|directory|dir)\s+/i, "");
+  tok = tok.replace(/\s+(?:folder|directory|dir)\s*$/i, "");
+  if (/^(?:this|the|my|that|current|here|project|repo|repository|workspace|codebase|cwd|root)$/i.test(tok)) {
+    return "";
+  }
+  // A path token, never a phrase: the lazy separator used to read
+  // "directories inside packages" as the literal path "side packages"
+  // (alternation matched "in" first), which listed nothing.
+  if (/\s/.test(tok)) return "";
+  return tok;
 }
 
 function planListFiles(clause: string): DirectOp | null {
   const m = clause.match(
-    /^\s*(?:please\s+)?(?:can you\s+)?(?:list|show|display)\s+(?:me\s+)?(?:the\s+|all\s+)?(?:files|file list|directories|dirs|contents|folders|files and folders|top.level (?:files|directories|dirs))\s*(?:in|of|inside|under|for|at)?\s*["'`]?([\w.@\/\\~ -]*)["'`]?\s*[?.!]*\s*$/i,
+    /^\s*(?:please\s+)?(?:can you\s+)?(?:list|show|display)\s+(?:me\s+)?(?:the\s+|all\s+)?(?:files and folders|files|file list|directories|dirs|contents|folders|top.level (?:files|directories|dirs))\s*(?:inside|in|of|under|for|at)?\s*["'`]?([\w.@\/\\~ -]*)["'`]?\s*[?.!]*\s*$/i,
   );
   if (!m) return null;
-  const dir = (m[1] ?? "").trim();
+  const dir = cleanListTarget(m[1] ?? "");
   return {
     kind: "tool",
     toolId: "project.list_files",

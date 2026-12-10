@@ -2540,10 +2540,19 @@ export async function runAgentLoop(
       if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {
         repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "duplicate" };
       }
-      // Read-only turn + at least one successful call already collected:
-      // the evidence IS the answer. Stop now instead of paying another
-      // inference round for the model to restate what the runtime has.
-      if (readOnlyTurn && !repeatedInvalidCall && toolCalls.some((tc) => tc.result.success)) {
+      // A duplicate means this EXACT call already succeeded at the current
+      // evidence epoch — repeating it cannot produce new information. Stop
+      // instead of paying another inference round for the model to restate
+      // what the runtime already has. Applies to read-only turns and to a
+      // repeated read-only tool inside any turn (a re-read AFTER a write is
+      // a new epoch and therefore not a duplicate), which is the "models
+      // still repeat successful tool calls" defect.
+      const duplicateIsReadOnly = entry.definition.readOnly === true;
+      if (
+        !repeatedInvalidCall &&
+        (readOnlyTurn || duplicateIsReadOnly) &&
+        toolCalls.some((tc) => tc.result.success)
+      ) {
         repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "duplicate" };
       }
       res = {

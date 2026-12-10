@@ -76,14 +76,22 @@ describe("directory-listing routing (P0 regression)", () => {
     expect(matchWorkspaceListing("list directories in /tmp")).toBeNull();
   });
 
-  it("explicit subdirectory/non-workspace locations stay MISSION (sandbox path)", () => {
-    // Same rule intent.ts applies: only workspace-self locations
-    // ("in this project", "inside here") get the deterministic read;
-    // explicit paths may sit outside the sandbox → agent loop decides.
-    expect(classifyIntent("list files in src")).toBe("mission");
-    expect(matchWorkspaceListing("list files in src")).toBeNull();
-    expect(matchWorkspaceListing("show me the folders under packages")).toBeNull();
+  it("relative subdirectories are workspace-scoped READ; absolute ones stay MISSION", () => {
+    // A RELATIVE path is resolved INSIDE the sandbox by project.list_files
+    // (absolute and `..` paths are refused), so "list directories inside
+    // packages" is a bounded read — not a model mission. Measured live
+    // 2026-12-10: it took 11.1s and answered "13 matches" (a repo search)
+    // instead of the directory names.
+    expect(classifyIntent("list files in src")).toBe("read");
+    expect(matchWorkspaceListing("list files in src")?.path).toBe("src");
+    expect(matchWorkspaceListing("show me the folders under packages")?.path).toBe("packages");
+    expect(matchWorkspaceListing("list directories inside packages")?.path).toBe("packages");
+    expect(matchWorkspaceListing("list directories inside packages")?.dirsOnly).toBe(true);
     expect(matchWorkspaceListing("list directories in this project")?.path).toBe(".");
+    // Locations that can leave the sandbox keep the agent lane.
+    expect(classifyIntent("list directories in /tmp")).toBe("mission");
+    expect(classifyIntent("list files in ../other-repo")).toBe("mission");
+    expect(matchWorkspaceListing("list directories in /tmp")).toBeNull();
     expect(matchWorkspaceListing("what changed")).toBeNull();
     expect(matchWorkspaceListing("what framework is this")).toBeNull();
   });

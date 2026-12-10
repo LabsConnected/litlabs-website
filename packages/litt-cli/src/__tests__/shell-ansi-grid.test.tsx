@@ -250,7 +250,7 @@ describe("shell ANSI-grid regression", () => {
         { stdout: out, stdin: makeStdin(), exitOnCtrlC: false, patchConsole: false, interactive: true },
       );
       try {
-        await waitForBytes(() => out.bytes, "Act");
+        await waitForBytes(() => out.bytes, "Failed");
         await new Promise((r) => setTimeout(r, 150));
         inst.unmount();
         await new Promise((r) => setTimeout(r, 100));
@@ -260,7 +260,7 @@ describe("shell ANSI-grid regression", () => {
           // takes priority over the raw dirty count in the status bar.
           // (Pre-redesign the sentinel was "! failed"; the runtime-state
           // consolidation renamed it to the shared glyph vocabulary.)
-          footer: ["Act", "× Failed"],
+          footer: ["× Failed"],
           body: [
             "Web search failed (status 200)",
             // Tail line of the long answer — historically shredded first.
@@ -288,7 +288,7 @@ describe("shell ANSI-grid regression", () => {
           // COMPLETE missions show "✓ Complete" — terminal state now takes
           // precedence over the raw git dirty count ("+2"), mirroring the
           // FAILED-over-dirty precedence the overflow scenario asserts.
-          footer: ["Act", "✓ Complete"],
+          footer: ["✓ Complete"],
           body: ["COMPLETE", "tests passed"],
         });
       } finally {
@@ -340,7 +340,7 @@ describe("shell ANSI-grid regression", () => {
       await waitForBytes(() => out.bytes, "Running command");
       await new Promise((r) => setTimeout(r, 150));
       assertCleanFrame(emulate(out.bytes), 120, {
-        footer: ["Act"],
+        footer: ["Running"],
         body: ["Running command"],
       });
       out.reset();
@@ -349,7 +349,7 @@ describe("shell ANSI-grid regression", () => {
       out.resize(80, 24);
       await new Promise((r) => setTimeout(r, 300));
       assertCleanFrame(emulate(out.bytes), 80, {
-        footer: ["Act"],
+        footer: ["Running"],
         body: ["Running command"],
       });
       out.reset();
@@ -358,7 +358,7 @@ describe("shell ANSI-grid regression", () => {
       out.resize(150, 40);
       await new Promise((r) => setTimeout(r, 300));
       assertCleanFrame(emulate(out.bytes), 150, {
-        footer: ["Act"],
+        footer: ["Running"],
         body: ["Running command"],
       });
       out.reset();
@@ -369,7 +369,7 @@ describe("shell ANSI-grid regression", () => {
       inst.unmount();
       await new Promise((r) => setTimeout(r, 100));
       assertCleanFrame(emulate(out.bytes), 120, {
-        footer: ["Act"],
+        footer: ["Running"],
         body: ["Running command"],
       });
     } finally {
@@ -428,10 +428,10 @@ describe("shell ANSI-grid regression", () => {
       // a real terminal keeps those rows exactly as the accumulated
       // stream describes.
       // Phase 1: small
-      await waitForBytes(() => out.bytes, "Act");
+      await waitForBytes(() => out.bytes, "× Failed");
       await new Promise((r) => setTimeout(r, 150));
       assertCleanFrame(emulate(out.bytes), 80, {
-        footer: ["Act"],
+        footer: ["× Failed"],
         body: ["I did not verify the project as fully healthy."],
       });
 
@@ -439,7 +439,7 @@ describe("shell ANSI-grid regression", () => {
       out.resize(120, 36);
       await new Promise((r) => setTimeout(r, 300));
       assertCleanFrame(emulate(out.bytes), 120, {
-        footer: ["Act", "× Failed"],
+        footer: ["× Failed"],
       });
 
       // Phase 3: shrink back
@@ -448,7 +448,7 @@ describe("shell ANSI-grid regression", () => {
       inst.unmount();
       await new Promise((r) => setTimeout(r, 100));
       assertCleanFrame(emulate(out.bytes), 80, {
-        footer: ["Act", "× Failed"],
+        footer: ["× Failed"],
         body: ["I did not verify the project as fully healthy."],
       });
     } finally {

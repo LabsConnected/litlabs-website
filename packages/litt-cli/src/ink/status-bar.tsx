@@ -2,16 +2,19 @@
  * StatusBar — the LiTT shell's single-line bottom bar.
  *
  * ```
- *   Act · ask before changes                    / commands  ? help
- *   Plan · read-only                            ◆ Running · 0:12
- *   Act · ask before changes                    ⚠ APPROVAL · waiting 0:40
- *   Act · ask before changes                    × failed · v View
+ *                                             / commands  ? help   Tab · mode
+ *   Plan · read-only                          ◆ Running · 0:12
+ *   Approve · ask before changes              ⚠ APPROVAL · waiting 0:40
+ *                                             × failed · v View
  * ```
  *
- * Left: the mode and the permission it actually grants — "Plan" means
- * read-only (mutations are denied at the gateway), "Act" means the run
- * executes with approval prompts at restricted actions. "Act" alone
- * never implies unrestricted execution.
+ * Left: permission context, only when it is actually different from the
+ * default. "Act" (execute, ask before changes) is the default policy and
+ * is therefore NOT printed on every render — a permanent mode label was
+ * the dominant-footer defect. "Plan · read-only" appears only while plan
+ * mode is active (mutations are denied at the gateway), and the approval
+ * policy appears only while a change is actually waiting for consent.
+ * The mode stays one keystroke away (Tab) and is listed in `? help`.
  *
  * Right: the ONE authoritative runtime state (runtime-state.ts) while
  * a run is live or terminal; the quiet `/ commands ? help` hints when
@@ -141,21 +144,34 @@ export function StatusBar({
         <Text color={COLORS.secondary}>  v View</Text>
       </Text>
     );
+  } else if (width >= 72) {
+    right = (
+      <Text color={COLORS.secondary}>{"/ commands  ? help  Tab · mode"}</Text>
+    );
   } else {
     right = (
       <Text color={COLORS.secondary}>{width >= 60 ? "/ commands  ? help" : "? help"}</Text>
     );
   }
 
-  // Left: mode + the permission it actually grants — kept available, but
-  // never bold/brand. The runtime state on the right is the thing worth
-  // drawing the eye to; a permanently-bold "Act" competing with it every
-  // single render was the dominant-permanent-label defect this fixes.
+  // Left: permission context ONLY when it differs from the default policy.
+  // Act mode (execute, ask before changes) is the default, so a permanent
+  // "Act" label added no information and dominated every frame — the
+  // reported defect. Plan mode grants less, and a pending approval is a
+  // live restriction, so both are shown while they are true.
+  const permissionLabel =
+    mode === "plan"
+      ? "Plan · read-only"
+      : hasApproval
+        ? "Approve · ask before changes"
+        : null;
   return (
     <Box justifyContent="space-between">
-      <Text color={COLORS.secondary}>
-        {mode === "plan" ? "Plan · read-only" : "Act · ask before changes"}
-      </Text>
+      {permissionLabel ? (
+        <Text color={COLORS.secondary}>{permissionLabel}</Text>
+      ) : (
+        <Text> </Text>
+      )}
       {right}
     </Box>
   );

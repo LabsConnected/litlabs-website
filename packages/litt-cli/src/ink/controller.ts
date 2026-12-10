@@ -2517,6 +2517,16 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     //   command  — slash commands (handled above)
     const projectRoot = session.getCwd();
 
+    // ─── Fresh turn: reset the PREVIOUS turn's terminal truth ────────────
+    // Every lane below (local fast lane, machine, utility, read, chat,
+    // mission) owns its own result. Only the chat lane used to call
+    // beginTurn(), so a calculator answered by the utility lane left the
+    // PREVIOUS mission's terminal state on screen — the reported "correct
+    // answer 6000, but the interface still says FAILED / inspection not
+    // verified". Verification state is per turn: a new request starts with
+    // no inherited failure, no inherited mission verdict.
+    store.actions.beginTurn();
+
     // ─── Local Fast Lane — deterministic local queries (no model) ───────
     // A NARROW, explicit fast-path that answers a fixed set of canonical
     // phrasings from local runtime state BEFORE model routing. No model

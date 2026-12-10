@@ -38,6 +38,7 @@ import { isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.
 import {
   executeReadTools,
   formatDeterministicReadAnswer,
+  isVerbatimReadRequest,
   matchReadTools,
   type ReadMatch,
 } from "../lib/read-lane.js";
@@ -531,10 +532,13 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // read through the model for several rounds. Measured live 2026-12-08: 3
   // redundant inspect_package calls, 6 rounds. A fully-covered read is the
   // more specific classification and takes precedence below.
+  // Computed even when direct ops also matched: a fully-covered READ is
+  // presented by the read lane's own formatters (real file bytes, real
+  // directory names), which is strictly better than a bare tool message.
+  // A read match can only cover read-only clauses, so it never shadows a
+  // mutation the direct planner would perform.
   const deterministicReadMatch =
-    !identityOnly && !directAnswerOnly && !deterministicOpsPlan
-      ? matchReadTools(question)
-      : null;
+    !identityOnly && !directAnswerOnly ? matchReadTools(question) : null;
   const deterministicReadPlan =
     deterministicReadMatch && !deterministicReadMatch.needsSynthesis ? deterministicReadMatch : null;
   // Only model-FREE lanes may skip the probe. Two neighbours stay out:
@@ -1795,10 +1799,10 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           usage: { total_tokens: 0, available: true },
           termination: "complete",
         }
-      : directOpsPlan
-        ? await runDirectOps(directOpsPlan)
-        : deterministicRead
-          ? await runReadLane(deterministicRead)
+      : deterministicRead
+        ? await runReadLane(deterministicRead)
+        : directOpsPlan
+          ? await runDirectOps(directOpsPlan)
           : sequentialSteps
             ? await runSequentialSteps(sequentialSteps)
             : await runAgentLoop(question, loopOptions);
@@ -1868,8 +1872,20 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           evidence,
           root: projectRoot,
           readOnly,
+          verbatim: isVerbatimReadRequest(question),
         });
-        if (readVerdict.checked && !readVerdict.verified) {
+        if (readVerdict.replaced) {
+          // The request WAS satisfied — with the file's real bytes instead
+          // of a summary. Not a failed run.
+          result.content = readVerdict.content;
+          if (!output.structured) {
+            console.log(
+              `${c.dim}Showing the file's actual contents — ` +
+                `${readVerdict.reason ?? "the answer was not the requested verbatim contents"}.${c.reset}`,
+            );
+            console.log(readVerdict.content);
+          }
+        } else if (readVerdict.checked && !readVerdict.verified) {
           result.termination = "failed";
           result.content = readVerdict.content;
           if (!output.structured) {
@@ -2054,6 +2070,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // "ollama stream stalled" on a healthy daemon).
   const CANCEL_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
   let cancelSignalCount = 0;
+  let forceExitTimer: ReturnType<typeof setTimeout> | null = null;
   const onCancelSignal = (sig: string) => {
     cancelSignalCount += 1;
     interrupt();
@@ -2067,7 +2084,8 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // One signal: give cooperative cancellation a bounded window (fetch
     // abort + child-process tree kill are immediate; this only covers a
     // provider that ignores the abort). Never become unkillable.
-    setTimeout(() => process.exit(130), 3_000).unref();
+    forceExitTimer = setTimeout(() => process.exit(130), 3_000);
+    forceExitTimer.unref();
   };
   for (const sig of CANCEL_SIGNALS) process.on(sig, onCancelSignal);
   try {
@@ -2081,6 +2099,15 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     return problem(err instanceof Error ? err.message : String(err));
   } finally {
     for (const sig of CANCEL_SIGNALS) process.off(sig, onCancelSignal);
+    // The run has settled: a pending force-exit from an earlier signal must
+    // not kill the process three seconds later. Measured in the full test
+    // suite: a SIGINT test left this timer armed and it terminated the
+    // whole runner. Same defect class in a long-lived host — a cancelled
+    // ask must never exit the cockpit after it has already finished.
+    if (forceExitTimer) {
+      clearTimeout(forceExitTimer);
+      forceExitTimer = null;
+    }
     closeApprovalPrompt?.();
   }
 }

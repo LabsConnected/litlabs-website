@@ -31,6 +31,7 @@ import type { ToolResult } from "@litt/agent-core";
 import { parsePorcelainEntries } from "./git-state.js";
 import { isFullyCoveredRequest } from "./local-tool-mission.js";
 import { NON_WORKSPACE_FILE_LOCATION } from "./intent.js";
+import { extractFilePaths } from "./request-verification.js";
 
 // ─── Types ─────────────────────────────────────────────────────────
 
@@ -40,6 +41,8 @@ export interface ReadToolCall {
   args: Record<string, unknown>;
   /** Human-readable label for UI display. */
   label: string;
+  /** Listing only: the request asked for directories, so files are omitted. */
+  dirsOnly?: boolean;
 }
 
 /** Result of a read tool call. */
@@ -48,6 +51,8 @@ export interface ReadToolResult {
   label: string;
   result: ToolResult;
   ms: number;
+  /** Listing only: render directories only (see ReadToolCall.dirsOnly). */
+  dirsOnly?: boolean;
 }
 
 /** Outcome of matching a query to read tools. */
@@ -97,18 +102,38 @@ const LIST_PATH_STOPWORDS =
  * project root). The tool itself sandbox-resolves the path, so a bad
  * guess fails honestly rather than escaping the project.
  */
-function listingPath(lower: string): string {
-  const m = /\b(?:in|inside|under|from)\s+([^\s,;.?!]+)/.exec(lower);
-  if (!m) return ".";
-  const tok = m[1].replace(/^["'`]+|["'`.,;:)\]]+$/g, "");
-  if (!tok || LIST_PATH_STOPWORDS.test(tok)) return ".";
-  if (!/^[.\w~/-]+$/.test(tok)) return ".";
+/**
+ * Reduce the words after a location preposition to ONE relative path token.
+ * "packages" → "packages"; "the packages folder" → "packages"; workspace
+ * nouns and phrases → null (the project root).
+ */
+function cleanListingTarget(raw: string): string | null {
+  let tok = raw.trim().replace(/^["'`]+|["'`.,;:)\]]+$/g, "");
+  tok = tok.replace(/^(?:the|my|our|this|that)\s+/i, "");
+  tok = tok.replace(/^(?:folder|directory|dir)\s+/i, "");
+  tok = tok.replace(/\s+(?:folder|directory|dir)\s*$/i, "");
+  if (!tok) return null;
+  if (LIST_PATH_STOPWORDS.test(tok)) return null;
+  // A path token, never a phrase. "inside packages" beats "side packages".
+  if (/\s/.test(tok)) return null;
+  if (!/^[.\w~/-]+$/.test(tok)) return null;
   return tok;
+}
+
+function listingPath(lower: string): string {
+  // Longest alternatives first: `in` used to match the first two letters of
+  // "inside", so "list directories inside packages" resolved the target to
+  // "side packages" — a path that does not exist.
+  const m = /\b(?:inside|in|under|from)\s+(.+)$/.exec(lower);
+  if (!m) return ".";
+  return cleanListingTarget(m[1]) ?? ".";
 }
 
 interface WorkspaceListingMatch {
   path: string;
   label: string;
+  /** The request asked for directories, not a combined file listing. */
+  dirsOnly: boolean;
 }
 
 /**
@@ -133,9 +158,16 @@ export function matchWorkspaceListing(lower: string): WorkspaceListingMatch | nu
   if (path !== "." && (/^([a-zA-Z]:[\\/]|\/|~)/.test(path) || path.split("/").includes(".."))) {
     return null;
   }
+  // "list directories inside packages" wants directory NAMES — a combined
+  // file listing is not the answer it asked for (measured live: the model
+  // fell back to a repo search and reported "13 matches").
+  const dirsOnly =
+    /\b(?:directories|directory|folders?|dirs?)\b/i.test(lower) &&
+    !/\bfiles?\b/i.test(lower);
   return {
     path,
     label: path === "." ? "List project root" : `List ${path}`,
+    dirsOnly,
   };
 }
 
@@ -180,6 +212,45 @@ const FILE_READ_PATTERNS: RegExp[] = [
 ];
 
 /**
+ * "read package.json verbatim" / "print it word for word" / "show the
+ * complete file" — the user wants the BYTES, not a summary. Exported so the
+ * answer path can guarantee the file itself is what gets presented.
+ */
+const VERBATIM_READ_RE =
+  /\b(?:verbatim|word\s+for\s+word|exactly\s+as\s+(?:it|written|is)|in\s+full|as[\s-]is|no\s+summari[sz]e|do\s+not\s+summari[sz]e|don'?t\s+summari[sz]e|full\s+contents?|entire\s+contents?|whole\s+file)\b/i;
+
+export function isVerbatimReadRequest(input: string): boolean {
+  return VERBATIM_READ_RE.test(input);
+}
+
+/**
+ * A leading read verb plus exactly ONE named workspace file. This is the
+ * truth-preserving catch-all: whatever qualifier follows ("verbatim",
+ * "please, exactly as written"), a named file with a read verb is
+ * answerable from that file — never from the model's memory.
+ */
+function namedFileReadFallback(input: string, lower: string): ReadMatch | null {
+  if (!/^(?:please\s+)?(?:can\s+you\s+)?(?:read|cat|print|show|display|open|view|dump|output)\b/i.test(lower)) {
+    return null;
+  }
+  // Another operation in the same sentence keeps the request on the agent
+  // lane (its tools can still read the file; this lane would drop the work).
+  if (/\b(?:fix|edit|change|write|create|delete|remove|run|execute|build|install|commit|push|update|rename|append|replace|refactor)\b/i.test(lower)) {
+    return null;
+  }
+  const named = extractFilePaths(input).filter(
+    (p) => !/^(?:[a-zA-Z]:[\\/]|\/|~)/.test(p) && !p.split("/").includes(".."),
+  );
+  if (named.length !== 1) return null;
+  const path = named[0]!;
+  return {
+    calls: [{ toolId: "project.read_file", args: { path }, label: `Read ${path}` }],
+    needsSynthesis: false,
+    summary: `Read ${path}`,
+  };
+}
+
+/**
  * Extract the file a read-intent query names, or null. Absolute and
  * traversal paths are refused here (the tool would reject them anyway,
  * but a sandbox escape must never be dispatched at all).
@@ -217,7 +288,11 @@ export function matchReadTools(input: string): ReadMatch | null {
     // read is answered deterministically from the bytes. Either way the
     // tool runs first — the model never answers a file question from
     // memory.
-    const wantsAnalysis =
+    // A verbatim request is never a synthesis request — summarizing it is
+    // the exact failure reported ("Read package.json verbatim" returned a
+    // package summary instead of the bytes).
+    const verbatim = isVerbatimReadRequest(input);
+    const wantsAnalysis = !verbatim &&
       /\b(?:summari[sz]e|explain|describe|analy[sz]e|review|why|how|what\s+does)\b/i.test(lower);
     const fileSignals: RegExp[] = [
       /[\w./~-]+\.[a-z0-9]{1,10}/i,
@@ -228,8 +303,11 @@ export function matchReadTools(input: string): ReadMatch | null {
       /\b(?:read|open|show|cat|view|display|print|dump|summari[sz]e|explain|describe|analy[sz]e|what|file|contents?)\b/i,
     ];
     // Coverage guard: "read README.md and fix the bug" must not run only
-    // the read and drop the fix.
-    if (!isFullyCoveredRequest(lower, fileSignals)) return null;
+    // the read and drop the fix. A verbatim read is the exception — its
+    // qualifier ("verbatim", "word for word") adds no second operation.
+    if (!verbatim && !isFullyCoveredRequest(lower, fileSignals)) {
+      return namedFileReadFallback(input, lower);
+    }
     return {
       calls: [{
         toolId: "project.read_file",
@@ -240,6 +318,14 @@ export function matchReadTools(input: string): ReadMatch | null {
       summary: `Read ${fileRead}`,
     };
   }
+
+  // ─── Named-file read fallback ──────────────────────────────────────
+  // "Show me the full contents of package.json" / "read config.ts please"
+  // name one file and a read verb. The strict patterns above did not match,
+  // and the old code fell through to a tool-less chat answer — the model
+  // then answered from memory.
+  const namedFallback = namedFileReadFallback(input, lower);
+  if (namedFallback) return namedFallback;
 
   // ─── Package inspection (framework, package manager, scripts, deps) ───
   const packageSignals = [
@@ -286,11 +372,20 @@ export function matchReadTools(input: string): ReadMatch | null {
   let needsSynthesis = false;
 
   // Check for compound queries (framework + branch, etc.)
-  const wantsPackage = packageSignals.some((s) => lower.includes(s));
+  let wantsPackage = packageSignals.some((s) => lower.includes(s));
   const wantsStatus = statusSignals.some((s) => lower.includes(s));
   const wantsLog = logSignals.some((s) => lower.includes(s));
   const wantsBranch = branchSignals.some((s) => lower.includes(s));
   const listing = matchWorkspaceListing(lower);
+
+  // "List directories inside packages" names a DIRECTORY that happens to be
+  // called "packages" — it is not a request for package identity. Without
+  // this, every listing of that folder also ran project.profile and printed
+  // a package summary next to the directory names.
+  if (wantsPackage && listing && listing.path !== "." &&
+      !/\b(?:framework|stack|technolog(?:y|ies)|package\s+manager|scripts?|dependenc(?:y|ies)|deps|dev\s*dependencies|project\s+(?:name|type|info)|build\s+tool|bundler|version)\b/i.test(lower)) {
+    wantsPackage = false;
+  }
 
   if (wantsPackage) {
     // project.profile is the ONE bounded repository-identity evidence
@@ -334,6 +429,7 @@ export function matchReadTools(input: string): ReadMatch | null {
       toolId: "project.list_files",
       args: { path: listing.path },
       label: listing.label,
+      dirsOnly: listing.dirsOnly,
     });
   }
 
@@ -397,7 +493,7 @@ export async function executeReadTools(
       const t0 = Date.now();
       const result = await execute(call.toolId, call.args);
       const ms = Date.now() - t0;
-      return { toolId: call.toolId, label: call.label, result, ms };
+      return { toolId: call.toolId, label: call.label, result, ms, dirsOnly: call.dirsOnly };
     }),
   );
   return results;
@@ -689,8 +785,14 @@ function formatListFilesAnswer(entry: ReadToolResult): string | null {
   if (!entry.result.success) return null;
   const data = entry.result.data;
   if (!data || typeof data !== "object") return null;
-  const files = (data as Record<string, unknown>).files;
+  const record = data as Record<string, unknown>;
+  const files = record.files;
   if (!Array.isArray(files)) return null;
+
+  // "list directories inside packages" asks for directory NAMES. Presenting
+  // every file in the folder (or a repo-wide search count) is a different
+  // answer to a different question.
+  const dirsOnly = entry.dirsOnly === true;
 
   const names = files
     .map((f) => {
@@ -698,15 +800,27 @@ function formatListFilesAnswer(entry: ReadToolResult): string | null {
       const rec = f as Record<string, unknown>;
       const name = typeof rec.name === "string" ? rec.name : null;
       if (!name) return null;
+      if (dirsOnly && rec.type !== "dir") return null;
       return rec.type === "dir" ? `${name}/` : name;
     })
     .filter((n): n is string => n !== null);
 
-  if (names.length === 0) return "The directory is empty.";
+  const dirPath = typeof record.path === "string" && record.path.trim() ? record.path.trim() : null;
+  const subdir = dirPath !== null && dirPath !== ".";
+  const where = subdir ? ` in \`${dirPath}\`` : "";
+
+  if (names.length === 0) {
+    return dirsOnly
+      ? `No subdirectories${where}.`
+      : `The directory${where} is empty.`;
+  }
 
   const MAX_SHOW = 100;
   const shown = names.slice(0, MAX_SHOW);
-  const header = `Top-level entries (${names.length}):`;
+  const label = dirsOnly
+    ? (subdir ? "Subdirectories" : "Directories")
+    : (subdir ? "Entries" : "Top-level entries");
+  const header = `${label}${where} (${names.length}):`;
   const body = shown.join("  ");
   const tail = names.length > MAX_SHOW ? `\n… and ${names.length - MAX_SHOW} more` : "";
   return `${header}\n${body}${tail}`;

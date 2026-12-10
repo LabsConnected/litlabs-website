@@ -152,6 +152,39 @@ shim's own path against itself). Both are cosmetic — confirmed via direct
 canonical in both cases — but worth a follow-up fix so the diagnostic itself
 doesn't cry wolf.
 
+## Core intelligence / performance / verification fixes (2026-12-10)
+
+Live-usage defects reported after the scrolling acceptance (scrolling itself
+unchanged — the candidate's row-granular viewport is untouched).
+
+| Reported defect | Root cause | Fix |
+| --- | --- | --- |
+| "Read package.json verbatim" took 35.6s and returned a package summary | A qualifier after a named file ("verbatim", "in full", "full contents of") was not a recognized read, so the request could fall out of the read lane to a model answer | `read-lane` gains `isVerbatimReadRequest` + a named-file read catch-all; `direct-ops` accepts verbatim tails and rejects multi-word "paths"; `ask` replaces a summarized verbatim answer with the file's real bytes |
+| "List directories inside packages" took 11.1s and answered "13 matches" | Two bugs: the location alternation matched `in` inside `inside` (target `"side packages"`), and `NON_WORKSPACE_FILE_LOCATION` treated a relative subdirectory as out-of-sandbox, sending the turn to the mission/model lane | longest-alternative-first parsing + one-token target cleanup in both planners; relative subdirectories are bounded reads (absolute/`..` still mission); listings requested as directories render directory names only |
+| Models still repeated successful tool calls | The early stop on a duplicate (already-succeeded) call only applied to read-only turns | a duplicate of a read-only tool stops the loop in any turn; a re-read after a write is a new epoch and is unaffected |
+| Correct calculator answer shown as FAILED / inspection not verified | Verification state was per SESSION for lanes that return early (utility/machine/read/local fast lane): only the chat lane called `beginTurn()` | `beginTurn()` runs at the start of every submitted request, so no turn inherits the previous turn's mission verdict or failure record |
+| Footer permanently displayed `Act` | Static mode label on the status bar's left | left shows permission context only when it differs from the default (plan mode, or an approval actually waiting); idle hint names `Tab · mode` |
+| Malformed / duplicated verification text | `Inspection verified: REQUESTED TASK VERIFIED — Evidence collected: …`; `Verification not proven: <same failure>`; empty `Collected: `; pending inspection steps stuck at `working` so a PROVEN inspection was reported incomplete | one normalizer for gate messages, reason text that does not repeat its own verdict, empty-detail clauses omitted, and `markInspectionStepsComplete` re-reads the step status after transition |
+
+Measured locally with the built entry (`ask --local`, Windows, warm):
+
+| Prompt | Result | Agent execution | Total wall clock |
+| --- | --- | --- | --- |
+| `Read package.json verbatim` | real 6329 bytes of package.json | 3ms | ~0.6s |
+| `List directories inside packages` | the 5 package directory names | 3–5ms | ~0.5s |
+| `What is 5000 + 1000` | `6000` (utility lane, no model) | ~0ms | ~0.4s |
+| `git status` | real working-tree state | 107ms | ~0.6s |
+
+Not claimed: model-lane latency (cold vs warm inference) was not
+benchmarked in this pass, and no model routing was changed — the benchmark
+scripts exist (`scripts/bench-models.mjs`) but running them loads every
+installed model, so routing stays as-is until a measured comparison exists.
+
+Still requiring Larry: interactive cockpit confirmation of the per-turn
+verdict reset (calculator after a failed mission) and promotion of this
+build to the Windows/Android launchers — the installed join still points at
+the scrolling candidate `4891bed3`, which predates these fixes.
+
 ## MB-1 — Packaging safeguards
 
 Apply to every future Android/Termux package built from this tree.
@@ -194,3 +227,54 @@ before touching the frozen runtime.
 
 Close each row with the date, device and what was observed; move it to a
 documented failure item if the expectation does not hold.
+
+## Scrolling reopen candidate install (2026-12-10, pre-acceptance)
+
+Installed the row-granular scrolling candidate on both devices so Larry can run
+his physical acceptance. Branch `fix/cockpit-scroll-reopen-20261210`, commit
+`4891bed33560a842a6797cfd1b55c0ab81e118fe`, built `2026-12-10T18:33:09.903Z`.
+This is an install record only: nothing was merged, the `6f234e14d` freeze is
+unchanged, and no acceptance is claimed until Larry confirms on his devices.
+
+| | Windows | Android (Termux) |
+| --- | --- | --- |
+| Entry | `C:\nvm4w\nodejs\litt` / `litt.cmd` / `litt.ps1` → junction `C:\nvm4w\nodejs\node_modules\@litlabs1\litt-cli` → `C:\LiTT\Worktrees\cockpit-scroll-reopen-20261210\packages\litt-cli\dist\index.js` | `~/litt-4891bed3/dist/index.js` via `~/bin/litt` (`REAL_LITT=`) and `~/.litt-install-path.sh` (`LITT_CLI_ENTRY=`) |
+| `sha256(dist/index.js)` | `da57614f74e8bfedf1fee0add309c5f648de3dc3d5569b26a69f9b96c8159d12` | same (verified with `sha256sum` on-device) |
+| `sourceSha` / build | `4891bed3`, fresh (no `dirty`) | same |
+| Dependencies | `node_modules` resolves in place; `yoga-layout` realpath inside the worktree, WASM binary present | only `node_modules/yoga-layout` needed; copied dereferenced, `realpath` inside `~/litt-4891bed3`, `yoga-wasm-base64-esm.js` present |
+
+**Rollbacks preserved (nothing deleted):**
+
+- Windows: `litt-cli.backup-20261210-134344` → `C:\LiTT\Canonical-2026\packages\litt-cli`
+  (the previous default, `6f234e14d`), plus
+  `litt-cli.link-target-20261210-134344.txt`; the older
+  `litt-cli.backup-20261208-205350` (`probe-budget`) is also intact. The
+  canonical `dist` was not modified (`6f234e14d`,
+  `f05bed46d18134fc127204b828aa1badb518988fe2f24fbbeb90d880eee26711`).
+- Android: previous default `~/litt-6f234e14` untouched; new backups
+  `~/bin/litt.bak-4891bed3-20261210T185347Z` and
+  `~/.litt-install-path.sh.bak-4891bed3-20261210T185347Z`. All prior trees
+  still present (`~/litt-6c98b8481`, `~/litt-3b6cac2e`, `~/litt-05231e762`,
+  `~/litt-862674fb`, and older).
+
+**`doctor --paths` launcher conflict — confirmed cosmetic, not a runtime
+mismatch:**
+
+- Windows reports `conflict` because the running entry is the junction path
+  `C:\nvm4w\nodejs\node_modules\@litlabs1\litt-cli\dist\index.js` while the
+  authoritative entry is the dereferenced worktree path. Both listed launcher
+  candidates (`litt`, `litt.cmd`) resolve to the same worktree entry, and the
+  executed bytes hash to `da57614f…`. Same string-vs-realpath comparison
+  already recorded for `6f234e14d`.
+- Android reports `conflict` because the dispatcher shim is compared with
+  itself (`~/bin/litt -> ~/bin/litt`, `/usr/bin/litt -> ~/bin/litt`), also as
+  recorded for `6f234e14d`. `CLI executable` is the candidate entry and
+  `Build` is `fresh @ 4891bed3`.
+
+**Smoke checks:** `litt --version` → `0.1.1` on both. Android cockpit booted
+through the live `~/bin/litt` launcher over Tailscale SSH (welcome screen,
+composer, `Ollama · local`; `/exit` accepted and the SSH session closed
+cleanly). Windows cockpit booted from the installed entry under a real ConPTY
+(welcome/composer rendered); its clean-exit keystroke is left to the physical
+session. All MB-2 rows and Larry's ten P0 bullets remain **not run** — both
+devices now point at the candidate and are ready for that test.

@@ -570,30 +570,37 @@ export class MissionVerificationGate implements VerificationGateLike {
     this._emit("verification_start", { runId, checks: ["evidence"] }, runId);
     if (this._store) this._store.setPhase("verifying");
 
+    // Every branch only appends a detail clause when there IS a detail —
+    // "No successful tool evidence — " and "Collected: " with nothing
+    // after them were the malformed verdicts reported in live use.
+    const collected = summary.trim();
+    const failedDetail = failedSummary.trim();
     let message: string;
     if (failedRequiredEvidence.length > 0) {
       message =
         `Required check failed: ${failedEvidenceDetails.length > 0 ? failedEvidenceDetails.join("; ") : failedRequiredEvidence.join(", ")}`;
     } else if (missingRequiredEvidence.length > 0) {
       message =
-        `Missing required evidence: ${missingRequiredEvidence.join(", ")}. ` +
-        `Collected: ${summary}`;
+        `Missing required evidence: ${missingRequiredEvidence.join(", ")}` +
+        (collected ? `. Collected: ${collected}` : ".");
     } else if (uncoveredSteps.length > 0) {
       message = `Steps without evidence: ${uncoveredSteps.join(", ")}`;
     } else if (proven && healthFailed) {
       // Requirement: never silently redefine an inspection mission as
       // "project fully healthy". Report both facts, separately.
       message =
-        `REQUESTED TASK VERIFIED — Evidence collected: ${summary}. ` +
+        `REQUESTED TASK VERIFIED — Evidence collected: ${collected || "the requested inspection"}. ` +
         `OPTIONAL PROJECT HEALTH CHECK FAILED (not required by this request): ${healthSummary}`;
     } else if (proven) {
-      message = `REQUESTED TASK VERIFIED — Evidence collected: ${summary}`;
+      message = `REQUESTED TASK VERIFIED — Evidence collected: ${collected || "the requested inspection"}`;
     } else if (hasSuccess && hasFailures) {
-      message = `Partial success — some objectives failed: ${failedSummary}. Succeeded: ${summary}`;
+      message =
+        `Partial success — some objectives failed: ${failedDetail || "see failed checks"}` +
+        (collected ? `. Succeeded: ${collected}` : "");
     } else if (hasFailures) {
-      message = `All tool evidence failed: ${failedSummary}`;
+      message = `All tool evidence failed${failedDetail ? `: ${failedDetail}` : ""}`;
     } else {
-      message = `No successful tool evidence — ${summary}`;
+      message = `No successful tool evidence was collected${collected ? ` — ${collected}` : ""}`;
     }
 
     const check: CheckResult = {
@@ -822,7 +829,12 @@ export async function markInspectionStepsComplete(
       ).catch(() => {});
     }
 
-    if (step.status === "working" || step.status === "verifying") {
+    // Re-read after the transition: `step` is the pre-transition snapshot,
+    // so testing it again left every pending step stuck at "working" —
+    // completeMission() then refused and a PROVEN inspection was reported
+    // as failed ("Verification proved but mission steps incomplete").
+    const current = store.getMission()?.steps.find((s) => s.id === step.id);
+    if (current?.status === "working" || current?.status === "verifying") {
       await store.updateMissionStepStatus(step.id, "passed", {
         verificationPassed: true,
         verificationEvidence: reason,

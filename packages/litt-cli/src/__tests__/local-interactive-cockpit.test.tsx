@@ -430,8 +430,9 @@ describe("interactive LOCAL cockpit — signed out, Ollama reachable", () => {
 
       const tail = c.output().slice(-6000);
       expect(tail).toContain("/resume");
-      expect(tail).toContain("Act ·");
-      expect(tail).not.toContain("Plan ·");
+      // Act mode is the default policy and no longer prints a permanent
+      // mode label; switching to plan mode is what must NOT happen here.
+      expect(tail).not.toContain("Plan · read-only");
     } finally {
       c.cleanup();
     }

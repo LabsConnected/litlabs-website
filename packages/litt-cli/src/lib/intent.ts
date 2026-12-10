@@ -440,10 +440,19 @@ const READ_NOUNS = [
  * project", "in my workspace", "inside here") is NOT excluded: it means
  * the workspace root — a bounded project.list_files read.
  */
+//
+// A RELATIVE subdirectory ("directories inside packages", "files in src") is
+// NOT such a location: it names a directory inside the workspace, which
+// project.list_files resolves inside the sandbox (absolute and `..` paths are
+// refused by the tool and by the read lane). Treating a relative subdirectory
+// as non-workspace sent "List directories inside packages" through the model,
+// which searched the repo and summarized "13 matches" instead of listing the
+// directory (measured 2026-12-10).
 export const NON_WORKSPACE_FILE_LOCATION = new RegExp(
-  "\\b(?:files?|folders?|directories|directory)\\b[^.?!]*" +
+  "\\b(?:files?|folders?|directories|directory|contents?)\\b[^.?!]*" +
   "\\b(?:in|inside|on|under|from)\\s+" +
-  "(?!(?:(?:this|the|my|that|current)\\s+){1,2}(?:directory|folder|dir|project|repo|repository|workspace|codebase|cwd)\\b|here\\b)",
+  "(?!(?:(?:this|the|my|that|current)\\s+){1,2}(?:directory|folder|dir|project|repo|repository|workspace|codebase|cwd)\\b|here\\b)" +
+  "(?=[a-zA-Z]:[\\\\/]|[\\\\/]|~|\\.\\.|(?:my\\s+|the\\s+)?[A-Za-z]\\s+drive\\b)",
   "i",
 );
 

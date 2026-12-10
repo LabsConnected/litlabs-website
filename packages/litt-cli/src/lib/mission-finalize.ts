@@ -175,6 +175,32 @@ async function markWorkedMissionStepsPassed(
   }
 }
 
+/**
+ * Normalize a VerificationGate message for operator display.
+ *
+ * The gate's own message already opens with its verdict
+ * ("REQUESTED TASK VERIFIED — Evidence collected: …"). Repeating it inside
+ * another verdict produced malformed, doubled text — measured:
+ * "Inspection verified: REQUESTED TASK VERIFIED — Evidence collected: …"
+ * and "Verified by VerificationGate: REQUESTED TASK VERIFIED — …".
+ */
+function cleanVerificationText(text: string): string {
+  return text
+    .replace(/^\s*REQUESTED TASK VERIFIED\s*[—:-]\s*/i, "")
+    .replace(/^\s*Evidence collected:\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** A failure reason that does not repeat the failure it is describing. */
+function failureReasonText(summary: string): string {
+  const clean = cleanVerificationText(summary);
+  if (!clean) return "Verification produced no result.";
+  return /^(?:Verification|Mission|Requested task|Inspection|Repository|No successful tool evidence|All tool evidence failed|Partial success|Required check failed|Missing required evidence|Steps without evidence)\b/i.test(clean)
+    ? clean
+    : `Verification failed — ${clean}`;
+}
+
 export async function finalizeMissionRun(
   args: FinalizeMissionRunArgs,
 ): Promise<FinalizeMissionRunResult> {
@@ -189,27 +215,20 @@ export async function finalizeMissionRun(
   const mission = store.getMission();
 
   if (verification?.proven) {
-    const summary = verification.message;
+    const clean = cleanVerificationText(verification.message) || "all requested evidence was collected";
+    const verdict = readOnly ? "Inspection verified" : "Verification passed";
+    const verdictLine = `${verdict} — ${clean.slice(0, 200)}`;
     if (readOnly) {
-      await markInspectionStepsComplete(
-        store,
-        `Inspection verified: ${summary.slice(0, 120)}`,
-      );
+      await markInspectionStepsComplete(store, verdictLine.slice(0, 200));
     } else {
-      await markSynthesisStepsPassed(
-        store,
-        `Verification proved: ${summary.slice(0, 120)}`,
-      );
+      await markSynthesisStepsPassed(store, verdictLine.slice(0, 200));
       await markWorkedMissionStepsPassed(
         store,
-        `Verification proved: ${summary.slice(0, 120)}`,
+        verdictLine.slice(0, 200),
         gateProvenEvidenceTypes(verification),
       );
     }
-    await store.completeMission(
-      `Verified by VerificationGate: ${summary.slice(0, 200)}`,
-      summary,
-    );
+    await store.completeMission(verdictLine, clean);
     // completeMission() refuses SILENTLY when a step remains
     // non-terminal — returning "complete" here anyway would show the
     // operator COMPLETE while the persisted mission stays "verifying"
@@ -217,13 +236,15 @@ export async function finalizeMissionRun(
     // actually landed; if it did not, fail honestly with the reason.
     const after = store.getMission();
     if (after?.status === "complete") {
-      return { outcome: "complete", summary };
+      return { outcome: "complete", summary: verdictLine };
     }
     const stuck = (after?.steps ?? [])
       .filter((s) => s.status !== "passed" && s.status !== "skipped")
       .map((s) => `${s.title} (${s.status})`)
       .join(", ");
-    const reason = `Verification proved but mission steps incomplete: ${stuck || "unknown"}`;
+    const reason = stuck
+      ? `Verification proved but mission steps incomplete: ${stuck}`
+      : "Verification proved but the mission could not transition to complete";
     for (const step of after?.steps ?? []) {
       if (step.status === "working" || step.status === "verifying") {
         await store.updateMissionStepStatus(step.id, "failed", {
@@ -243,6 +264,7 @@ export async function finalizeMissionRun(
   const summary =
     verification?.message ??
     `Mission ended without verification (${termination})`;
+  const failureReason = failureReasonText(summary);
 
   // Steps still in flight are failed with the real reason; pending
   // steps stay pending — a step never shows "passed" without evidence.
@@ -256,9 +278,7 @@ export async function finalizeMissionRun(
     }
   }
 
-  await store.failMission(
-    `Verification not proven: ${summary.slice(0, 200)}`,
-    summary,
-  );
-  return { outcome: "failed", summary };
+  // One honest reason, not "Verification not proven: <the same failure>".
+  await store.failMission(failureReason.slice(0, 240), failureReason);
+  return { outcome: "failed", summary: failureReason };
 }
