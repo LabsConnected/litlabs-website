@@ -70,6 +70,10 @@ tsc-output.txt
 dist/
 terminal-server/dist/
 cli/dist/
+# Timestamped dist backups are rollback artifacts, not source: an untracked
+# one must never dirty the package's build provenance (write-build-meta.mjs
+# scopes `git status -- .` to the package) or be committed by accident.
+dist.backup-*/
 
 # Lint / output files
 eslint-full.txt
