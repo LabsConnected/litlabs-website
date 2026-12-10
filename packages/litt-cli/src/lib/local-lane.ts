@@ -348,9 +348,16 @@ export function selectLocalModel(models: string[], preferred?: string): string |
  * then known-good general local models.
  */
 const LOCAL_MODEL_PREFERENCE = [
-  // LiTT's own tuned Qwen builds — what the Windows install ships.
-  // litt-fast is the general/interactive pick; litt-tools is tool-tuned.
+  // Order is benchmark-driven (scripts/bench-models.mjs, 2026-12-10,
+  // local Ollama, no downloads): litt-opencode:8k and litt-builder:8k
+  // scored 100% on instruction following, correct tool choice and
+  // reasoning; litt-tools:4k scored 0% on all three. The strongest
+  // qualified builds lead; lightweight builds keep the bounded,
+  // interactive tasks they are fit for (see FAST_LOCAL_MODEL_PREFERENCE).
+  "litt-opencode",
+  "litt-builder",
   "litt-fast",
+  "litt-hermes",
   "litt-tools",
   "litt-coder:8k",
   "litt-coder:fast",

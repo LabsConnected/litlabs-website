@@ -677,7 +677,18 @@ export function formatDeterministicReadAnswer(
  * never be answered from memory).
  */
 function formatFileReadAnswer(entry: ReadToolResult): string | null {
-  if (!entry.result.success) return null;
+  const labelPath = entry.label.replace(/^Read\s+/, "");
+  if (!entry.result.success) {
+    // A failed read is NEVER rendered as an empty success. The generic
+    // fallback used to print only "Read missing.md:" with no content for
+    // a failed read whose data was `{}` — an empty block that read like a
+    // successful (if blank) file. The tool's own message is the answer.
+    const message = entry.result.message.trim();
+    if (/not found|does not exist|no such file|ENOENT/i.test(message)) {
+      return `File not found: \`${labelPath}\`. Nothing was read and no contents are being reported.`;
+    }
+    return `Read failed for \`${labelPath}\`: ${message || "the tool returned no detail"}.`;
+  }
   const data = entry.result.data;
   if (!data || typeof data !== "object") return null;
   const record = data as Record<string, unknown>;
@@ -685,8 +696,14 @@ function formatFileReadAnswer(entry: ReadToolResult): string | null {
   if (content === null) return null;
   const filePath = typeof record.path === "string"
     ? record.path
-    : entry.label.replace(/^Read\s+/, "");
+    : labelPath;
   const size = typeof record.size === "number" ? record.size : content.length;
+  // A zero-byte (or whitespace-only) read is a real result, but printing
+  // it as "(0 bytes):" with nothing after the colon reads as a missing
+  // answer. State it plainly.
+  if (content.trim().length === 0) {
+    return `\`${filePath}\` is empty (${size} bytes) — it contains no text.`;
+  }
   const MAX = 4_000;
   const body = content.length > MAX
     ? `${content.slice(0, MAX)}\n… ${content.length - MAX} more chars`

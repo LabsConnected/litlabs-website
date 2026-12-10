@@ -94,8 +94,19 @@ describe("formatDeterministicReadAnswer — file content", () => {
     expect(answer).toContain("27 bytes");
   });
 
-  it("returns null for a failed read so the failure is reported honestly", () => {
-    expect(formatDeterministicReadAnswer([readResult({}, false)])).toBeNull();
+  it("states \"File not found\" for a failed read instead of an empty result", () => {
+    const answer = formatDeterministicReadAnswer([readResult({}, false)]);
+    expect(answer).toContain("File not found");
+    expect(answer).toContain("README.md");
+    expect(answer).not.toMatch(/^`README\.md` \(0 bytes\):$/m);
+  });
+
+  it("states plainly that a zero-byte file is empty", () => {
+    const answer = formatDeterministicReadAnswer([
+      readResult({ content: "", size: 0, path: "empty.txt" }),
+    ]);
+    expect(answer).toContain("empty.txt");
+    expect(answer).toContain("is empty");
   });
 
   it("renders a compound read without a model round-trip", () => {

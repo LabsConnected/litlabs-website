@@ -106,6 +106,43 @@ export const MISSION_DEFAULT_LOCAL_MODEL = "ollama:litt-tools:4k";
 export const MISSION_MODEL_ENV = "LITT_MISSION_MODEL";
 
 /**
+ * Ordered candidates that serve COMPLEX missions (repository analysis,
+ * multi-file reasoning, architecture review) when they are installed.
+ *
+ * Measured 2026-12-10 with `scripts/bench-models.mjs --repeat 1` on the
+ * local Ollama daemon (no downloads):
+ *
+ *   litt-tools:4k      instr   0%  tool   0% (parsable   0%)  reason   0%
+ *   litt-opencode:8k   instr 100%  tool 100% (parsable 100%)  reason 100%
+ *   litt-builder:8k    instr 100%  tool 100%                 reason 100%
+ *
+ * The mission lane used litt-tools:4k for EVERY mission, so the request
+ * "inspect the repository and identify three improvements" was answered
+ * by the one installed model that scored zero on instruction following,
+ * tool selection and reasoning. Complex missions now prefer the
+ * strongest installed build above; litt-tools:4k stays the default for
+ * simple single-tool missions, which is what it was chosen for.
+ */
+export const MISSION_STRONG_LOCAL_PREFERENCE = [
+  "litt-opencode:8k",
+  "litt-builder:8k",
+  "litt-hermes:64k",
+  "litt-coder:16k",
+  "litt-opencode",
+  "litt-builder",
+] as const;
+
+/** Optional goal shape for the mission-lane model request. */
+export interface MissionModelRequestOptions {
+  /**
+   * True when classifyMissionComplexity() rates the goal complex —
+   * multi-step, multi-file, or open-ended repository analysis. Such a
+   * goal needs the strongest installed model, not the tool-churn build.
+   */
+  complex?: boolean;
+}
+
+/**
  * Resolve which local model a MISSION should request.
  *
  * Precedence:
@@ -125,16 +162,33 @@ export const MISSION_MODEL_ENV = "LITT_MISSION_MODEL";
 export function resolveMissionLocalModelRequest(
   lane: LocalLaneStatus | null,
   prefsSelectedModel: string | null | undefined,
+  options: MissionModelRequestOptions = {},
 ): string | null {
   const missionEnv = process.env[MISSION_MODEL_ENV]?.trim();
   if (missionEnv) return missionEnv;
   const env = process.env.LITT_MODEL?.trim();
   if (env) return env;
+  const isInstalled = (tag: string): boolean =>
+    lane?.available === true && lane.models.some(
+      (m) => m === tag || (!tag.includes(":") && m.startsWith(`${tag}:`)),
+    );
+  const strongest = (): string | null =>
+    MISSION_STRONG_LOCAL_PREFERENCE.find(isInstalled) ?? null;
+  // Complex missions need the strongest qualified build that is actually
+  // installed — repository analysis is a reasoning + tool-orchestration
+  // task, not the bounded tool churn litt-tools:4k was tuned for.
+  if (options.complex) {
+    const strong = strongest();
+    if (strong) return `${OLLAMA_CANONICAL_PREFIX}${strong}`;
+  }
   const toolsTag = ollamaTagOf(MISSION_DEFAULT_LOCAL_MODEL);
-  const installed = lane?.available === true && lane.models.some(
-    (m) => m === toolsTag || m.startsWith(`${toolsTag}:`),
-  );
-  if (installed) return MISSION_DEFAULT_LOCAL_MODEL;
+  if (isInstalled(toolsTag)) return MISSION_DEFAULT_LOCAL_MODEL;
+  // The tools build is absent: a complex mission still must not fall to
+  // an arbitrary small model when a strong one is installed.
+  if (options.complex) {
+    const strong = strongest();
+    if (strong) return `${OLLAMA_CANONICAL_PREFIX}${strong}`;
+  }
   return resolveRequestedLocalModel(prefsSelectedModel).model;
 }
 

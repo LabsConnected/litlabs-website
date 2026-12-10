@@ -690,9 +690,31 @@ function planSingleOp(clause: string, ctx: PlanContext): DirectOp | null {
  * Plan a whole request as deterministic ops. Returns null unless EVERY
  * clause of the (possibly decomposed) request maps to a concrete op.
  */
+/**
+ * A conditional repair loop — "run the tests; if they fail, fix the code
+ * and run them again until they pass".
+ *
+ * Measured 2026-12-10: this exact request was planned as a bare
+ * project.test run, which reported the failure and stopped — no fix was
+ * ever attempted. Anything that asks the runtime to REACT to a result
+ * needs the agent loop's repair path, not a fixed operation sequence, so
+ * every deterministic lane (direct ops, sequential decomposition) must
+ * decline it.
+ */
+export function isConditionalRepairRequest(prompt: string): boolean {
+  const text = prompt.trim();
+  if (!text) return false;
+  return (
+    /\bif\b[^.?!]{0,80}\b(?:fail(?:s|ed)?|error(?:s)?|broken)\b/i.test(text) ||
+    /\buntil\b[^.?!]{0,60}\bpass(?:es|ed)?\b/i.test(text) ||
+    /\b(?:fix|repair|debug)\b[^.?!]{0,40}\b(?:and|then)\b[^.?!]{0,40}\b(?:run|retry|re-?run|test|verify)\b/i.test(text)
+  );
+}
+
 export function planDirectOps(prompt: string): DirectOp[] | null {
   const trimmed = prompt.trim();
   if (!trimmed || trimmed.length > 2000) return null;
+  if (isConditionalRepairRequest(trimmed)) return null;
   const clauses = decomposeSequentialRequest(trimmed) ?? [trimmed];
   if (clauses.length > 4) return null;
   const ctx: PlanContext = { lastWritePath: null };

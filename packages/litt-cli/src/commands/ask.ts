@@ -34,7 +34,7 @@ import {
 } from "@litt/agent-core";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
 import { isConversationalPrompt, needsWorkspaceAccess, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
-import { isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
+import { isConditionalRepairRequest, isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import {
   executeReadTools,
   formatDeterministicReadAnswer,
@@ -522,9 +522,14 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   //   3. read lane    — a single request fully covered by read tools
   const deterministicOpsPlan = localDirectOpsPlan ??
     (!identityOnly && !directAnswerOnly ? planDirectOps(question) : null);
-  const deterministicSequential = !identityOnly && !directAnswerOnly && !deterministicOpsPlan
-    ? decomposeSequentialRequest(question)
-    : null;
+  // A conditional repair loop ("run the tests; if they fail, fix them")
+  // is not a fixed sequence of known operations: decomposing it made the
+  // run execute the first step, report the failure and stop. Those requests
+  // go to the agent loop, which can actually repair and re-verify.
+  const deterministicSequential =
+    !identityOnly && !directAnswerOnly && !deterministicOpsPlan && !isConditionalRepairRequest(question)
+      ? decomposeSequentialRequest(question)
+      : null;
   // Read coverage is checked even when the prompt also decomposes into
   // clauses: a single read-only inspection often contains several sentences
   // ("Read package.json …. Identify the name and build scripts. Do not modify
@@ -2039,7 +2044,20 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       warn("Stopped at max rounds — agent may not have finished.");
     }
     if (result.termination === "failed") {
-      warn("The requested task was not completed — a required mutation failed or was not performed.");
+      // Name the thing that actually failed. The old line always blamed a
+      // "required mutation", which is false for a failed READ (a missing
+      // file reported as a mutation problem) and repeated the tool's own
+      // message that the lane had already printed.
+      const failedTool = result.toolCalls.find((tc) => !tc.result.success);
+      const alreadyShown = failedTool !== undefined &&
+        (result.content ?? "").includes(failedTool.result.message);
+      if (!alreadyShown) {
+        warn(
+          failedTool
+            ? `The requested task was not completed — ${failedTool.toolId} failed: ${failedTool.result.message}`
+            : "The requested task was not completed — no successful progress was recorded.",
+        );
+      }
     }
     if (result.termination === "error" && result.content) {
       // Surface the actual error/reason so the user can see why the agent

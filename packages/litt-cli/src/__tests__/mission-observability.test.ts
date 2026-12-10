@@ -173,6 +173,38 @@ describe("resolveMissionLocalModelRequest — mission lane default", () => {
       "ollama:litt-coder:8k",
     );
   });
+
+  it("complex missions use the strongest installed model, not litt-tools:4k", () => {
+    // Benchmark 2026-12-10: litt-tools:4k scored 0% on instruction, tool
+    // choice and reasoning; litt-opencode:8k scored 100% on all three.
+    const lane: LocalLaneStatus = {
+      ...LANE_WITH_TOOLS,
+      models: ["litt-tools:4k", "litt-opencode:8k", "litt-builder:8k"],
+    };
+    expect(resolveMissionLocalModelRequest(lane, null, { complex: true })).toBe(
+      "ollama:litt-opencode:8k",
+    );
+  });
+
+  it("simple missions keep the tool-tuned default", () => {
+    const lane: LocalLaneStatus = {
+      ...LANE_WITH_TOOLS,
+      models: ["litt-tools:4k", "litt-opencode:8k"],
+    };
+    expect(resolveMissionLocalModelRequest(lane, null, { complex: false })).toBe(
+      MISSION_DEFAULT_LOCAL_MODEL,
+    );
+  });
+
+  it("complex missions skip unavailable strong builds rather than failing", () => {
+    const lane: LocalLaneStatus = {
+      ...LANE_WITH_TOOLS,
+      models: ["litt-tools:4k", "litt-builder:8k"],
+    };
+    expect(resolveMissionLocalModelRequest(lane, null, { complex: true })).toBe(
+      "ollama:litt-builder:8k",
+    );
+  });
 });
 
 describe("verificationTimeoutFromEnv — configurable gate timeout", () => {

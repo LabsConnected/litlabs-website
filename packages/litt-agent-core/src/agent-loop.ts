@@ -2122,6 +2122,17 @@ const FILE_EVIDENCE_REQUEST_RE =
 export const FILE_ABSENCE_MESSAGE_RE =
   /not found|does not exist|no such file|no .*found|is a directory|cannot find/i;
 
+/**
+ * Requests that ask for an ANALYSIS of the repository itself — structure,
+ * codebase review, or a specific number of findings/improvements.
+ *
+ * These need more than one tool result: a single search hit (or a bare
+ * `project.status`) is not an inspection of the repository. The loop uses
+ * this to require multi-file evidence before accepting an answer.
+ */
+const REPO_ANALYSIS_REQUEST_RE =
+  /\b(?:inspect|analy[sz]e|review|audit|scan|examine|explore|assess|evaluate)\w*\b[^.?!]{0,120}\b(?:repo(?:sitory)?|code\s?base|project|structure)\b|\b(?:repo(?:sitory)?|code\s?base)\s+(?:structure|analysis|review|audit)\b|\b(?:identify|find|suggest|recommend|propose)\s+(?:up\s+to\s+)?(?:\d+|two|three|four|five|several)\s+(?:[\w-]+\s+){0,3}(?:improvements?|issues?|problems?|risks?|findings?)\b/i;
+
 function promptRequiresFileEvidence(prompt: string): boolean {
   return FILE_MENTION_RE.test(prompt) && FILE_EVIDENCE_REQUEST_RE.test(prompt);
 }
@@ -2551,7 +2562,15 @@ export async function runAgentLoop(
       if (
         !repeatedInvalidCall &&
         (readOnlyTurn || duplicateIsReadOnly) &&
-        toolCalls.some((tc) => tc.result.success)
+        toolCalls.some((tc) => tc.result.success) &&
+        // A repository-analysis request is answered by a SYNTHESIS of
+        // several files, not by the raw dump of whichever call the model
+        // happened to repeat. Measured 2026-12-10: the acceptance prompt
+        // called project.status twice and the duplicate stop ended the
+        // turn after ONE result. Refuse the duplicate and keep going;
+        // the stagnation guard still bounds a model that will not make
+        // a distinct call.
+        !isRepositoryAnalysisRequest
       ) {
         repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "duplicate" };
       }
@@ -3014,6 +3033,246 @@ export async function runAgentLoop(
    */
   const readOnlyTurn = !creationRequested && !mutationRequested && !execRequested
     && !verificationRequested;
+
+  // ─── Repository-analysis evidence bundle ─────────────────────────
+  // "Inspect the repository structure and identify three meaningful
+  // improvements. Use actual file evidence." answered from ONE tool
+  // result is not repository analysis. Measured live 2026-12-10: the
+  // mission lane sent complex requests to litt-tools:4k (0% tool /
+  // reasoning on this machine's benchmark), which called one read tool
+  // and then answered prose that no file backed.
+  //
+  // When an analysis request still has fewer than
+  // ANALYSIS_MIN_DISTINCT_READS distinct successful reads, the runtime
+  // gathers a bounded read-only bundle itself — profile, git status,
+  // the real root listing, the manifest files the listing PROVES exist,
+  // and up to two source directories — through the same dispatch path
+  // (and lifecycle events) as any model-selected call. Exactly once per
+  // run, never for a mutating goal, and never guessing a path.
+  const isRepositoryAnalysisRequest =
+    !options.directAnswer && REPO_ANALYSIS_REQUEST_RE.test(prompt);
+  const ANALYSIS_MIN_DISTINCT_READS = 3;
+  const distinctSuccessfulReads = (): number =>
+    new Set(
+      toolCalls
+        .filter((tc) => tc.result.success && FILE_EVIDENCE_TOOL_IDS.has(tc.toolId))
+        .map((tc) => `${tc.toolId}::${JSON.stringify(tc.inputs ?? {})}`),
+    ).size;
+  let analysisBundleAttempted = false;
+  const acquireRepositoryAnalysisEvidence = async (): Promise<AgentToolCallRecord[]> => {
+    if (analysisBundleAttempted) return [];
+    analysisBundleAttempted = true;
+    const records: AgentToolCallRecord[] = [];
+    const runOnce = async (
+      toolId: string,
+      inputs: Record<string, unknown>,
+    ): Promise<AgentToolCallRecord | null> => {
+      const entry = options.tools.get(toolId);
+      if (!entry) return null;
+      const call: ParsedToolCall = { toolId, inputs };
+      let record: AgentToolCallRecord;
+      try {
+        const exec = await withTotalDeadline(
+          dispatchToolCall(call, entry),
+          "repository analysis",
+          () => void options.shell.cancel(),
+        );
+        record = recordToolOutcome(call, entry, exec);
+      } catch (err) {
+        if (!(err instanceof AgentDeadlineError)) throw err;
+        record = {
+          toolCallId: `tc_${Date.now()}_analysis_deadline`,
+          toolId,
+          toolName: entry.definition.name,
+          inputs,
+          result: {
+            status: "timeout",
+            success: false,
+            message: `Agent timed out after ${totalTimeoutMs}ms while gathering repository evidence`,
+            data: {},
+          },
+          durationMs: Date.now() - startTime,
+        };
+      }
+      records.push(record);
+      return record;
+    };
+    const alreadySucceeded = (toolId: string): boolean =>
+      toolCalls.some((tc) => tc.toolId === toolId && tc.result.success);
+
+    if (!alreadySucceeded("project.profile")) await runOnce("project.profile", {});
+    if (!alreadySucceeded("project.status")) await runOnce("project.status", {});
+
+    // The REAL root listing decides which files may be read. Reading a
+    // guessed README would manufacture a "File not found" failure that
+    // then counts against the mission — evidence must be requested only
+    // for paths the listing proves exist.
+    let rootFiles: string[] = [];
+    let rootDirs: string[] = [];
+    if (!alreadySucceeded("project.list_files")) {
+      const listing = await runOnce("project.list_files", { path: "." });
+      const files = (listing?.result.data as { files?: unknown } | undefined)?.files;
+      if (Array.isArray(files)) {
+        for (const item of files) {
+          const rec = item as { name?: unknown; type?: unknown };
+          if (typeof rec?.name !== "string") continue;
+          if (rec.type === "dir") rootDirs.push(rec.name);
+          else rootFiles.push(rec.name);
+        }
+      }
+    }
+    // Two real, high-signal files: the manifest and the readme. More
+    // would only inflate the prompt (AGENTS.md alone is often >8 KB),
+    // and a small local model answers worse, not better, with it.
+    const manifest = ["package.json", "README.md"];
+    for (const name of manifest) {
+      if (!rootFiles.includes(name)) continue;
+      if (alreadySucceeded("project.read_file")) continue;
+      await runOnce("project.read_file", { path: name });
+    }
+    const analysisDirs = rootDirs
+      .filter((dir) => ["src", "packages", "lib", "apps"].includes(dir))
+      .slice(0, 2);
+    for (const dir of analysisDirs) {
+      await runOnce("project.list_files", { path: dir });
+    }
+    return records;
+  };
+
+  /**
+   * Answer a repository-analysis request from the evidence already
+   * collected, in ONE prose-only model pass.
+   *
+   * Why: measured 2026-12-10, the model repeated project.status three
+   * times instead of writing findings, and the duplicate stop returned a
+   * raw tool dump — no analysis. The model DOES produce grounded findings
+   * from the same evidence when it is asked for prose and not for a tool
+   * call. This is that ask: same adapter, same evidence ledger, no new
+   * source of truth. Returns null when the model produced no text, and the
+   * caller keeps the existing evidence-dump fallback in that case.
+   */
+  const synthesizeAnalysisFromEvidence = async (): Promise<string | null> => {
+    const succeeded = toolCalls.filter(
+      (tc) => tc.result.success && FILE_EVIDENCE_TOOL_IDS.has(tc.toolId),
+    );
+    if (succeeded.length < ANALYSIS_MIN_DISTINCT_READS) return null;
+    // Bounded evidence: a full package.json plus listings is thousands of
+    // tokens, and a small local model stalls on it. 1500 chars per result
+    // keeps the real bytes (script names, file names) without the bulk.
+    const evidence = succeeded
+      .map((record) => {
+        const entry = options.tools.get(record.toolId);
+        const rendered = entry
+          ? renderToolResult(entry, record.result)
+          : `Tool "${record.toolName}" returned:\n${record.result.message}`;
+        return rendered.length > 1_500 ? `${rendered.slice(0, 1_500)}\n… (truncated)` : rendered;
+      })
+      .join("\n\n");
+    let text = "";
+    // Bounded inference: the synthesis must never hold the turn open. If
+    // the model does not finish in two minutes the caller keeps the
+    // existing truthful evidence-dump path instead.
+    const synthAbort = new AbortController();
+    const onRunAbort = () => synthAbort.abort();
+    options.abortSignal?.addEventListener("abort", onRunAbort, { once: true });
+    const synthTimer = setTimeout(() => synthAbort.abort(), 120_000);
+    try {
+      await options.model.stream(
+        [
+          {
+            role: "system",
+            content:
+              "You are LiTT. You are given verified tool results from a repository inspection. " +
+              "Answer in plain prose. Do not emit tool calls, tool_call blocks, or JSON. " +
+              "Use ONLY the evidence provided.",
+          },
+          {
+            role: "user",
+            content:
+              `Request: ${prompt}\n\nVerified evidence:\n${evidence}\n\n` +
+              `Answer the request now from this evidence. Name the exact file each point relies on. ` +
+              `If the request asks for a specific number of improvements, give exactly that many. ` +
+              `Do not describe a file that is not in the evidence.`,
+          },
+        ],
+        (event) => {
+          if (event.type === "delta") text += event.text;
+        },
+        synthAbort.signal,
+      );
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(synthTimer);
+      options.abortSignal?.removeEventListener("abort", onRunAbort);
+    }
+    const clean = stripToolCallBlocks(text).trim();
+    return clean.length > 0 ? clean : null;
+  };
+
+  // Ground a repository-analysis request BEFORE the first model round.
+  // The analysis is a property of the RUN, not of the model's willingness
+  // to call tools: leaving it to the model produced one project.status
+  // result followed by a duplicate refusal and no findings (measured
+  // 2026-12-10). The bundle executes through the same dispatch path as a
+  // model-selected call and its results are handed over as real evidence.
+  if (isRepositoryAnalysisRequest && !mutationRequested) {
+    const bundle = await acquireRepositoryAnalysisEvidence();
+    const succeeded = bundle.filter((record) => record.result.success);
+    if (succeeded.length > 0) {
+      const rendered = succeeded
+        .map((record) => {
+          const entry = options.tools.get(record.toolId);
+          return entry
+            ? renderToolResult(entry, record.result)
+            : `Tool "${record.toolName}" returned:\n${record.result.message}`;
+        })
+        .join("\n\n");
+      messages.push({
+        role: "user",
+        content:
+          `LiTT inspected the repository directly — these are verified runtime results, not claims:\n\n` +
+          `${rendered}\n\n` +
+          `Answer the request from THESE results only. Name every file you relied on. ` +
+          `If the request asks for a specific number of improvements, give exactly that many, ` +
+          `each tied to a real file and a real observation from the results above. ` +
+          `Do not describe a file that is not in the results.`,
+      });
+      // Answer analysis requests in ONE prose pass over the evidence. The
+      // tool loop is designed for follow-up work; measured 2026-12-10 it
+      // spent every round re-calling project.status instead of writing
+      // findings, so the run ended on a raw dump. The synthesis call runs
+      // before the loop (the adapter's first call in this run), still uses
+      // the canonical evidence ledger, and falls through to the loop when
+      // it produces no text.
+      const analysisAnswer = await synthesizeAnalysisFromEvidence();
+      if (analysisAnswer) {
+        // This return bypasses the loop's normal gate call, so run the
+        // gate here: a read-only inspection must carry its real verdict
+        // (the evidence it just collected) rather than being reported as
+        // "inspection did not complete".
+        let verification: VerificationResult | undefined;
+        if (options.verificationGate) {
+          try {
+            verification = await options.verificationGate.verify();
+          } catch {
+            verification = undefined;
+          }
+        }
+        return {
+          content: analysisAnswer,
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: "complete",
+          verification,
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
+      }
+    }
+  }
+
   let mutationSucceeded = false;
   let mutationFailed = false;
 
@@ -3287,6 +3546,62 @@ export async function runAgentLoop(
             "raw protocol markup as your answer.",
         });
         continue;
+      }
+
+      // ─── Repository analysis rests on multiple real files ────────────
+      // A model that answered a repository-analysis request from a single
+      // search result (or from no result at all) is re-grounded on a real
+      // multi-file evidence bundle before its answer is accepted. This is
+      // what makes "three improvements, use actual file evidence" an
+      // inspection instead of a plausible-sounding paragraph.
+      if (
+        isRepositoryAnalysisRequest &&
+        !mutationRequested &&
+        distinctSuccessfulReads() < ANALYSIS_MIN_DISTINCT_READS &&
+        !analysisBundleAttempted &&
+        round < maxRounds - 1
+      ) {
+        const bundle = await acquireRepositoryAnalysisEvidence();
+        const succeeded = bundle.filter((record) => record.result.success);
+        if (succeeded.length > 0) {
+          const rendered = succeeded
+            .map((record) => {
+              const entry = options.tools.get(record.toolId);
+              return entry
+                ? renderToolResult(entry, record.result)
+                : `Tool "${record.toolName}" returned:\n${record.result.message}`;
+            })
+            .join("\n\n");
+          messages.push({ role: "assistant", content: modelContent });
+          messages.push({
+            role: "user",
+            content:
+              `LiTT inspected the repository directly — these are verified runtime results, not claims:\n\n` +
+              `${rendered}\n\n` +
+              `Answer the request from THESE results only. Name every file you relied on. ` +
+              `If the request asks for a specific number of improvements, give exactly that many, ` +
+              `each tied to a real file and a real observation from the results above. ` +
+              `Do not describe a file that is not in the results.`,
+          });
+          continue;
+        }
+        // The inspection itself could not run: that is a TOOL EXECUTION
+        // failure, and it is reported as one — not as an analysis with
+        // nothing to say.
+        const last = bundle[bundle.length - 1];
+        return {
+          content:
+            `Repository inspection failed — no analysis is being reported. ` +
+            (last
+              ? `The last read-only tool returned: ${last.result.message}`
+              : "No read-only inspection tool is registered for this workspace."),
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: "verification_failed",
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
       }
 
       if (requiresProjectEvidence && !hasSuccessfulToolEvidence) {

@@ -3191,7 +3191,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
             const fallbackAnswer = deterministicAnswer ?? readResults.map((r) => {
               const d = r.result.data;
               const lines = [`${r.label}:`];
-              if (d && typeof d === "object") {
+              if (!r.result.success) {
+                // A failed read must state the tool's real message. This
+                // fallback used to print the label followed by nothing when
+                // `data` was `{}` — a blank block that looked like a
+                // successful read of an empty file.
+                lines.push(`  FAILED — ${r.result.message || "the tool returned no detail"}`);
+              } else if (d && typeof d === "object" && Object.keys(d).length > 0) {
                 for (const [k, v] of Object.entries(d)) {
                   lines.push(`  ${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`);
                 }
@@ -3209,7 +3215,8 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
               role: "assistant",
               content: fallbackAnswer,
               ts: Date.now(),
-              status: "complete",
+              // A failed read is never presented as a completed answer.
+              status: readResults.every((r) => r.result.success) ? "complete" : "error",
               servedModel: "read-tools",
             });
           }
@@ -3746,7 +3753,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         // remote/catalog routing is untouched.
         const routed = routeForTarget(
           store, modelRuntime, signedIn, localLane, modelInput,
-          resolveMissionLocalModelRequest(localLane, store.state.selectedModel),
+          // Complex missions (repository analysis, multi-file reasoning)
+          // need the strongest installed model; simple single-tool missions
+          // keep the tool-tuned default. See MISSION_STRONG_LOCAL_PREFERENCE.
+          resolveMissionLocalModelRequest(localLane, store.state.selectedModel, {
+            complex: !shouldSkipPlanning(input),
+          }),
           profileHint,
         );
         perf.mark("route");
@@ -4448,7 +4460,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
                   status: "failed",
                   checks: [],
                   totalDurationMs: 0,
-                  message: `Repository inspection did not complete (${result.termination}) — no successful tool evidence was collected.${loopDetail}`,
+                  // The loop ended without producing a verification
+                  // verdict. Say exactly that — the old wording asserted
+                  // "no successful tool evidence was collected" even when
+                  // evidence HAD been collected and only the verdict was
+                  // missing (measured 2026-12-10).
+                  message: `Repository inspection ended without a verification verdict (${result.termination}) — no success is being claimed.${loopDetail}`,
                   runId: "verify_not_run",
                   ranChecks: [],
                   skippedChecks: [],
