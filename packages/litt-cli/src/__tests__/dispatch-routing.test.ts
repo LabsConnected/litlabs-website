@@ -133,6 +133,29 @@ describe("Entry routing — litt / litt shell / litt desktop", () => {
     expect(d.mode).toBe("act");
   });
 
+  it("`litt ask --local --mode auto \"<question>\"` resolves mode=auto and never leaks \"auto\" into rest", () => {
+    // --local removed first shifts every later index left by one; --mode's
+    // position was then looked up in that shifted array but read out of the
+    // original, unshifted one. "--mode" itself (not "auto") was read as the
+    // mode value — defaulting mode to "act" and leaking the literal word
+    // "auto" into the question text, which also broke the deterministic-ops
+    // fast path and sent a trivial file-creation request through the full
+    // model loop (the reported "30+ seconds planning" symptom).
+    const d = resolveDispatch(["ask", "--local", "--mode", "auto", "Create a file named hello.txt"]);
+    expect(d.command).toBe("ask");
+    expect(d.mode).toBe("auto");
+    expect(d.targetOverride).toBe("local");
+    expect(d.rest).toEqual(["Create a file named hello.txt"]);
+  });
+
+  it("`litt ask --mode auto --local \"<question>\"` also resolves correctly (flag order reversed)", () => {
+    const d = resolveDispatch(["ask", "--mode", "auto", "--local", "Create a file named hello.txt"]);
+    expect(d.command).toBe("ask");
+    expect(d.mode).toBe("auto");
+    expect(d.targetOverride).toBe("local");
+    expect(d.rest).toEqual(["Create a file named hello.txt"]);
+  });
+
   it("`litt desktop --remote` sets useRemote and dispatches to Desktop", () => {
     const d = resolveDispatch(["desktop", "--remote"]);
     expect(d.command).toBe("desktop");

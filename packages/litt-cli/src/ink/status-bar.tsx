@@ -147,12 +147,14 @@ export function StatusBar({
     );
   }
 
-  // Left: mode + the permission it actually grants.
+  // Left: mode + the permission it actually grants — kept available, but
+  // never bold/brand. The runtime state on the right is the thing worth
+  // drawing the eye to; a permanently-bold "Act" competing with it every
+  // single render was the dominant-permanent-label defect this fixes.
   return (
     <Box justifyContent="space-between">
-      <Text>
-        <Text color={COLORS.brand} bold>{mode === "plan" ? "Plan" : "Act"}</Text>
-        <Text color={COLORS.secondary}>{mode === "plan" ? " · read-only" : " · ask before changes"}</Text>
+      <Text color={COLORS.secondary}>
+        {mode === "plan" ? "Plan · read-only" : "Act · ask before changes"}
       </Text>
       {right}
     </Box>
