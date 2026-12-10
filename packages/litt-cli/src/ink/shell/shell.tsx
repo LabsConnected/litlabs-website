@@ -441,10 +441,15 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
         height={
           hasWorkstream
             ? (workstreamContentRows <= contentRows ? contentRows : undefined)
-            // The fixed region is the contract on every width; oversized
-            // messages are clipped by `rendered` above, never allowed to
-            // grow the frame and push the composer off-screen.
-            : contentRows
+            // The fixed region is the contract on every width once a
+            // conversation exists; oversized messages are clipped by
+            // `rendered` above, never allowed to grow the frame and push
+            // the composer off-screen. The idle Welcome state has nothing
+            // to protect scroll position for, so it is excluded here —
+            // fixing the excessive blank-space defect without reintroducing
+            // the natural-flow/block-jumping behavior the fixed region
+            // exists to eliminate.
+            : (hasConversation ? contentRows : undefined)
         }
         overflowY={!hasWorkstream ? "hidden" : undefined}
       >

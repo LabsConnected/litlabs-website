@@ -66,6 +66,20 @@ export function cockpitRuntimeSessionOptions(
   };
 }
 
+/**
+ * The literal Ink render() options cockpitCommand uses, extracted so the
+ * Ctrl+C fix is unit-testable without spinning up a real PTY. exitOnCtrlC
+ * MUST be false — Ink's default true path kills the process before
+ * app.tsx's own cancelActiveWork() ever sees the keypress.
+ */
+export function buildCockpitInkRenderOptions(useAlternateScreen: boolean) {
+  return {
+    alternateScreen: useAlternateScreen,
+    exitOnCtrlC: false,
+    ...cockpitRenderOptions(),
+  };
+}
+
 export async function cockpitCommand(
   args: string[],
   _session?: RuntimeSession,
@@ -395,9 +409,8 @@ export async function cockpitCommand(
     ),
     {
       // Native scrollback by default; opt in to the old buffer explicitly.
-      alternateScreen: useAlternateScreen,
       // Phones repaint slower; 30 fps of full-frame erase+redraw is flicker.
-      ...cockpitRenderOptions(),
+      ...buildCockpitInkRenderOptions(useAlternateScreen),
       // Ink types stdin as a TTY ReadStream, but it only needs a
       // readable 'data' source — the PassThrough is exactly that.
       // (Raw mode stays owned by createMouseFilteredStdin above.)

@@ -1160,15 +1160,31 @@ const PROJECT_ROOT_PATH_ALIASES: ReadonlySet<string> = new Set([
  *   - absolute path outside cwd → unchanged (the sandbox still blocks it)
  * Returns null when no normalization applied.
  */
+/** Tools whose `path` is a DIRECTORY containing a package.json. */
+const PACKAGE_DIR_TOOLS = new Set(["project.inspect_package", "project.profile"]);
+
 function normalizeToolPathArg(
   toolId: string,
   raw: string,
   cwd?: string,
 ): string | null {
-  if (toolId !== "project.list_files" && toolId !== "project.read_file") {
+  const isPathTool = toolId === "project.list_files" || toolId === "project.read_file";
+  const isPackageDirTool = PACKAGE_DIR_TOOLS.has(toolId);
+  if (!isPathTool && !isPackageDirTool) {
     return null;
   }
   const trimmed = raw.trim().replace(/^["'`]+|["'`]+$/g, "");
+  // project.inspect_package takes a DIRECTORY. A model that names the file
+  // ("package.json", "packages/cli/package.json") gets the containing
+  // directory instead of a path the handler cannot read. Nothing is invented:
+  // only the trailing package.json segment is removed.
+  if (isPackageDirTool) {
+    const fileMatch = /^(.*?)package\.json$/i.exec(trimmed);
+    if (fileMatch) {
+      const dir = fileMatch[1].replace(/[\\/]+$/, "");
+      return dir === "" ? "." : dir;
+    }
+  }
   if (trimmed !== raw && trimmed === "") return ".";
   if (PROJECT_ROOT_PATH_ALIASES.has(trimmed.toLowerCase())) return ".";
   if (cwd && /^[a-z]:[\\/]|^\\\\|^\//i.test(trimmed)) {
@@ -1341,6 +1357,26 @@ export function normalizeToolCallArgs(
   if (coerced.positional && (unwrapped as unknown as unknown[]).length > 0) {
     renames.push(["<positional-array>", positionalProps.slice(0, (unwrapped as unknown as unknown[]).length).map((p) => p.name).join(", ")]);
   }
+  // A tool whose `path` is OPTIONAL never reached the donor-rename loop above,
+  // so a weak model's file-ish key ({"file":"package.json"}) silently became
+  // "no path" and the root package was reported as the answer. Promote a
+  // single nonempty alias to `path`; two or more stay untouched (ambiguous).
+  if (PACKAGE_DIR_TOOLS.has(toolId) && out.path === undefined) {
+    const pathAliases = [
+      "file", "filepath", "file_path", "filePath", "filename", "file_name", "fileName",
+      "package", "packagejson", "package_json", "packageJson", "manifest",
+      "dir", "directory", "folder", "target",
+    ];
+    const present = pathAliases.filter(
+      (key) => typeof out[key] === "string" && (out[key] as string).trim() !== "",
+    );
+    if (present.length === 1) {
+      out.path = out[present[0]];
+      delete out[present[0]];
+      renames.push([present[0], "path"]);
+    }
+  }
+
   for (const field of required) {
     const cur = out[field];
     if (cur !== undefined && cur !== null && !(typeof cur === "string" && cur.trim() === "")) continue;
@@ -1523,8 +1559,29 @@ const ARTIFACT_PATH_TOKEN_RE =
     "g",
   );
 const ARTIFACT_DELETE_RE = /\b(?:delete|remove|erase|unlink|discard|clean\s?up)\b/i;
-const CREATION_VERB_RE = /\b(?:create|write|build|scaffold|generate|construct|set\s*up|make)\b/i;
-const CREATION_TARGET_RE = /\b(?:build|scaffold|generate|set\s*up|create|make)\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|this\s+|an\s+)?(?:\w+\s+){0,3}(?:website|web\s*site|web\s*app|webpage|web\s*page|homepage|home\s*page|landing\s*page|app|application|project|server|api)\b/i;
+// NOTE: "build" is deliberately absent. "build" is far more often a NOUN in
+// a read-only inspection ("available build scripts", "build tool", "the build
+// failed"), and as a bare creation verb it turned "Identify the available
+// build scripts" about package.json into a creation request — the completion
+// gate then demanded a mutation the user had explicitly forbidden (measured
+// live 2026-12-08, "Request NOT satisfied: package.json is unchanged"). The
+// genuine "build a website/app" phrasing is still covered by
+// CREATION_TARGET_RE below, which requires the artifact noun after it.
+const CREATION_VERB_RE = /\b(?:create|write|scaffold|generate|construct|set\s*up|make)\b/i;
+/** Non-global twin of ARTIFACT_FILENAME_RE for repeated clause tests. */
+const ARTIFACT_FILENAME_SINGLE_RE = new RegExp(`\\b[\\w.-]+\\.(?:${ARTIFACT_EXT})\\b`, "i");
+/**
+ * Creation verb as the OPENING of a clause — the imperative shape that
+ * actually requests work ("Build me a page with index.html", "create
+ * hello.mjs"). A verb appearing mid-clause is usually a noun modifier:
+ * "Show me the build output for app.js" must not read as creation.
+ */
+const CREATION_IMPERATIVE_RE =
+  /^\s*(?:please\s+|now\s+|then\s+|also\s+|first\s+|next\s+|and\s+)?(?:create|write|build|scaffold|generate|construct|make|set\s*up)\b/i;
+
+/** A clause that only FORBIDS something is not a step and not a mutation. */
+const PROHIBITION_CLAUSE_RE = /^(?:do\s+not|don'?t|never|without|no\s+need)\b/i;
+const CREATION_TARGET_RE = /\b(?:build|scaffold|generate|set\s*up|create|make)\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|this\s+|an\s+)?(?:\w+\s+){0,3}(?:website|web\s*site|web\s*app|webpage|web\s*page|homepage|home\s*page|landing\s*page|app|application|project|server|api)(?![.\w])/i;
 const MUTATION_REQUEST_RES: readonly RegExp[] = [
   // "edit/change/modify ... file/component/function/module/code/UI"
   /\b(?:edit|change|modify|update|create|write|add|delete|remove|refactor|patch|insert|replace|rename|move)\s+(?:a\s+|the\s+|this\s+|one\s+)?(?:file|component|function|module|code|line|class|interface|type|variable|constant|export|import|UI)\b/i,
@@ -1566,6 +1623,16 @@ function hasCoordinatedNegation(clause: string): boolean {
   return CLAUSE_COORDINATOR_RE.test(clause.slice(lastNegEnd));
 }
 
+/**
+ * A mutation-verb match does not count when the clause containing it is
+ * a QUESTION about something named with a mutation-shaped word, not a
+ * command to perform the mutation — "what does the update function do?",
+ * "how does the create endpoint work?". Checked against the WHOLE clause
+ * up to the match (the interrogative sits at the clause's start, unlike
+ * negation which sits right before the matched verb).
+ */
+const INFO_QUESTION_LEAD_RE = /^\s*(?:what|how|why|when|where|which|who)\b/i;
+
 function hasUnnegatedMatch(prompt: string, re: RegExp): boolean {
   for (const m of prompt.matchAll(new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"))) {
     const idx = m.index ?? 0;
@@ -1573,6 +1640,10 @@ function hasUnnegatedMatch(prompt: string, re: RegExp): boolean {
     // edit the file" is still a mutation request. Take the text after
     // the last clause delimiter and look at its last ~3 words only.
     const clause = prompt.slice(0, idx).split(CLAUSE_DELIMITER_RE).pop() ?? "";
+    // A question about a mutation-shaped noun ("what does the update
+    // function do?") is not a mutation request — checked against the
+    // whole clause, since the interrogative sits at its start.
+    if (INFO_QUESTION_LEAD_RE.test(clause.trim())) continue;
     const words = clause.trim().split(/\s+/).filter(Boolean).slice(-3).join(" ");
     if (!NEGATION_RE.test(words) && !hasCoordinatedNegation(clause)) return true;
   }
@@ -1586,9 +1657,25 @@ function hasUnnegatedMatch(prompt: string, re: RegExp): boolean {
  * on-disk artifact existence check.
  */
 export function detectCreationRequest(prompt: string): boolean {
-  const mentioned = prompt.match(ARTIFACT_FILENAME_RE) !== null;
-  return hasUnnegatedMatch(prompt, CREATION_TARGET_RE)
-    || (mentioned && hasUnnegatedMatch(prompt, CREATION_VERB_RE));
+  if (hasUnnegatedMatch(prompt, CREATION_TARGET_RE)) return true;
+  // The creation verb must govern the artifact in the SAME clause. Testing
+  // the whole prompt let any creation verb anywhere combine with any filename
+  // anywhere, so "Read package.json … available build scripts" counted as
+  // "create package.json". Clause-scoped and negation-aware: "create x.mjs"
+  // still matches, "do not modify package.json" still does not.
+  // NOTE: clauses cannot be derived with CLAUSE_DELIMITER_RE here — extensions
+  // contain dots, so "create hello.mjs" would split between "hello" and
+  // "mjs". Instead, look BACKWARD from each artifact mention to the last real
+  // sentence boundary, and require the creation verb in that same clause.
+  for (const match of prompt.matchAll(ARTIFACT_FILENAME_RE)) {
+    const before = prompt.slice(0, match.index ?? 0);
+    const clause = before.split(/[;\n]|\.\s+(?=[A-Z])/).pop() ?? "";
+    if (
+      CREATION_IMPERATIVE_RE.test(clause) &&
+      hasUnnegatedMatch(clause, CREATION_IMPERATIVE_RE)
+    ) return true;
+  }
+  return false;
 }
 
 /**
@@ -1616,6 +1703,56 @@ export function detectCreationRequest(prompt: string): boolean {
  * edit in one more round. Absolute/traversing paths are left to
  * resolveSandboxedPath, which already blocks them.
  */
+/**
+ * The file a request names, when there is exactly ONE and it does not exist
+ * yet. Anything ambiguous (several names, an existing file, no name) returns
+ * null and keeps the fail-closed rules untouched.
+ */
+export function singleRequestedNewFile(prompt: string, cwd: string): string | null {
+  const named = Array.from(prompt.matchAll(ARTIFACT_PATH_TOKEN_RE))
+    .map((m) => m[0].split("\\").join("/").replace(/^\.\//, ""))
+    .filter((t) => t.length > 0);
+  if (named.length !== 1) return null;
+  const wanted = named[0];
+  try {
+    if (fs.statSync(path.resolve(cwd, wanted)).isFile()) return null;
+  } catch {
+    /* does not exist — that is the case we handle */
+  }
+  return wanted;
+}
+
+/**
+ * The unambiguous create target: the request names exactly one NEW file and
+ * the model aims somewhere else that ALSO does not exist.
+ *
+ * Measured 2026-12-08: asked for `bench-add.ts`, litt-coder:8k wrote nothing
+ * and litt-coder:16k wrote `src/add.js` (2/2 runs, no file). A single named
+ * path is not a judgement call, so the content is kept and the path is the
+ * user's. Overwriting an existing file, several named paths, absolute or
+ * traversing paths, and every other tool keep the old authorization behavior.
+ */
+export function resolveRequestedWritePath(
+  toolId: string,
+  inputs: Record<string, unknown>,
+  prompt: string,
+  cwd: string,
+): string | null {
+  if (toolId !== "project.write_file") return null;
+  const rawPath = inputs.path;
+  if (typeof rawPath !== "string" || rawPath.trim() === "") return null;
+  const target = rawPath.trim().split("\\").join("/").replace(/^\.\//, "");
+  if (path.isAbsolute(rawPath) || target.split("/").includes("..")) return null;
+  const wanted = singleRequestedNewFile(prompt, cwd);
+  if (!wanted || wanted.toLowerCase() === target.toLowerCase()) return null;
+  try {
+    if (fs.statSync(path.resolve(cwd, target)).isFile()) return null;
+  } catch {
+    /* new target — redirect it to the file the request named */
+  }
+  return wanted;
+}
+
 export function checkFileTargetAuthorization(
   toolId: string,
   inputs: Record<string, unknown>,
@@ -1646,9 +1783,10 @@ export function checkFileTargetAuthorization(
   // is a model error, not a creation (measured 2026-12-08: asked for
   // rep3.mjs the model wrote .litt/rep3.mjs; asked for rep5.mjs it wrote
   // dist.js — both reported success).
-  const namedTargets = Array.from(prompt.matchAll(ARTIFACT_PATH_TOKEN_RE))
-    .map((m) => m[0].split("\\").join("/").replace(/^\.\//, "").toLowerCase())
+  const namedRaw = Array.from(prompt.matchAll(ARTIFACT_PATH_TOKEN_RE))
+    .map((m) => m[0].split("\\").join("/").replace(/^\.\//, ""))
     .filter((t) => t.length > 0);
+  const namedTargets = namedRaw.map((t) => t.toLowerCase());
 
   if (!exists) {
     if (namedTargets.length === 0) {
@@ -1662,9 +1800,14 @@ export function checkFileTargetAuthorization(
     }
     const matchesNamed = namedTargets.some((n) => n === lower || n.split("/").pop() === base);
     if (!matchesNamed) {
-      return `Refused: this request names ${namedTargets.join(", ")}, but the write targets ` +
+      // Measured 2026-12-08 (litt-coder:16k): told only that the write was
+      // refused, the model repeated the same wrong target three times — it had
+      // no idea WHAT to call instead. The correction must carry the exact call.
+      return `Refused: this request names ${namedRaw.join(", ")}, but the write targets ` +
         `"${target}". Write exactly the file the request named — do not invent a differently ` +
-        `named or differently located file.`;
+        `named or differently located file. Next call: project.write_file with ` +
+        `path "${namedRaw[0]}" (cwd-relative, exactly as written in the request) and the ` +
+        `requested content.`;
     }
     return null;
   }
@@ -1870,7 +2013,12 @@ export function decomposeSequentialRequest(prompt: string): string[] | null {
   const base = trimmed
     .split(/\bthen\b\s*[,.]?\s*|;\s*|\.\s+(?=[A-Z])/gi)
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    // A pure prohibition ("Do not modify anything") is a constraint on the
+    // other steps, never a step of its own. Measured live: it became step 3
+    // of a read-only package inspection, so the run decomposed into model
+    // rounds and then failed the mutation gate on a change it had forbidden.
+    .filter((frag) => !PROHIBITION_CLAUSE_RE.test(frag));
 
   // "create a.mjs and create b.mjs" is two independent writes. Without
   // an "and" boundary the whole sentence reached ONE write clause, so
@@ -1995,6 +2143,32 @@ function toolCallHasFileEvidence(
 export const MAX_IDENTICAL_INVALID_CALLS = 3;
 
 /**
+ * Same-tool streak breaker (ported from Studio's agent-loop-v2.ts,
+ * commit 513c11ed — the "image.stock x4 with varying inputs" incident
+ * class). duplicateCallRefusal only catches a BYTE-IDENTICAL repeat; this
+ * catches the same tool called repeatedly with DIFFERENT inputs, every
+ * call succeeding, with no intervening write — a loop no other breaker
+ * governs. project.write_file never counts: a successful write IS the
+ * progress that should reset any streak, so counting it would be wrong.
+ */
+export const SAME_TOOL_STREAK_LIMIT = 3;
+
+export function countSameToolNonWritingStreak(
+  records: AgentToolCallRecord[],
+  toolId: string,
+): number {
+  if (toolId === "project.write_file") return 0;
+  let streak = 0;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
+    if (record.toolId !== toolId) return streak;
+    if (record.result.success !== true) return streak;
+    streak += 1;
+  }
+  return streak;
+}
+
+/**
  * Run the agent loop.
  *
  * The loop calls the model, parses tool calls, dispatches them through
@@ -2078,7 +2252,7 @@ export async function runAgentLoop(
   /** Set when one repeated-bad-call signature reaches the hard-stop
    *  bound — the loop terminates "failed" instead of burning every
    *  remaining round on a call the model cannot fix. */
-  let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" } | null = null;
+  let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" | "streak" } | null = null;
   let rounds = 0;
   let totalTokens = 0;
   // Last verification result from the gate (if configured). Returned in
@@ -2286,6 +2460,17 @@ export async function runAgentLoop(
     // Reject placeholder/template arguments BEFORE the tool runs. No
     // placeholder invocation should ever execute — the model copied a
     // schema example instead of filling it in.
+    // Unambiguous target: when the request names exactly ONE file that does not
+    // exist yet, the path is stated in the prompt, not a judgement call. A
+    // coder model that aims at "src/add.js" instead still writes the requested
+    // file (measured 2026-12-08: 2/2 runs lost all work that way). Ambiguous
+    // requests (several names, or an existing target) are untouched and keep
+    // the fail-closed authorization rules below.
+    const requestedWrite = resolveRequestedWritePath(parsed.toolId, inputs, gatePrompt, options.cwd);
+    if (requestedWrite) {
+      (inputs as Record<string, unknown>).path = requestedWrite;
+    }
+
     const argError = validateToolCallArgs(parsed.toolId, inputs, toolDefs);
     if (argError) {
       // Identical invalid calls get a progressively louder signal so a
@@ -2312,7 +2497,10 @@ export async function runAgentLoop(
       // dispatch, so the file on disk keeps its content. The refusal is
       // actionable and recoverable: read the file and re-issue the edit.
       const refusal = checkFileTargetAuthorization(parsed.toolId, inputs, gatePrompt, toolCalls, options.cwd)!;
-      const sig = `unauthorized::${writePathKey(inputs) ?? "path"}`;
+      // One signature for ALL unauthorized writes, not per path: a model that
+      // alternates its wrong targets is repeating one failure (measured: 12
+      // rounds of src/add.js ↔ exec). Counting per path let it evade the stop.
+      const sig = "unauthorized::write";
       const seen = (invalidCallCounts.get(sig) ?? 0) + 1;
       invalidCallCounts.set(sig, seen);
       if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {
@@ -2467,6 +2655,20 @@ export async function runAgentLoop(
       durationMs,
     };
     toolCalls.push(toolCallRecord);
+
+    // ─── Same-tool streak breaker ───────────────────────────────────
+    // Catches the same tool called repeatedly with DIFFERENT inputs,
+    // every call succeeding, with no intervening write — a loop the
+    // byte-identical duplicateCallRefusal never sees. Scoped to
+    // non-read-only tools: read-only varied research (e.g. repeated
+    // lookups while investigating) is legitimate and governed by a
+    // different mechanism, mirroring Studio's call-site scoping.
+    if (!entry.definition.readOnly && !repeatedInvalidCall) {
+      const streak = countSameToolNonWritingStreak(toolCalls, call.toolId);
+      if (streak >= SAME_TOOL_STREAK_LIMIT) {
+        repeatedInvalidCall = { toolId: call.toolId, count: streak, kind: "streak" };
+      }
+    }
 
     // Emit agent_tool_result event
     if (options.emitter) {
@@ -2697,6 +2899,34 @@ export async function runAgentLoop(
    *  fires); this bound stops the run with a truthful receipt instead. */
   const STALE_EVIDENCE_STOP_AT = 6;
   const seenSuccessKeys = new Set<string>();
+  // Bounded missing-artifact repair. A weak model answers the same
+  // "write it to exactly the path I named" correction by writing ANOTHER
+  // path each round, so every round is a new call and no repeated-call bound
+  // fires — only the round budget stopped it (measured live 2026-12-08:
+  // 12 rounds, 42s, for "create util.ts" written to src/util.ts). Two
+  // corrections is enough to prove the model cannot satisfy the named path.
+  let missingArtifactRepairs = 0;
+  const MAX_MISSING_ARTIFACT_REPAIRS = 2;
+  // Sibling of the bound above: when the model answers a mutation request
+  // with prose and NO tool call, the same repair is re-sent every round and
+  // only the round budget stops it (measured live 2026-12-08: 12 rounds,
+  // 23s, zero tool calls, the identical correction printed four times).
+  let noMutationRepairs = 0;
+  const MAX_NO_MUTATION_REPAIRS = 2;
+  // Third and last repair bound: a mutation that FAILED and was never
+  // recovered. Weak models answer the correction with another failing call
+  // (often a new wrong path), so no repeated-call bound fires and the run
+  // burns the whole round budget (measured live 2026-12-08: 12 rounds,
+  // 31s, 3 tool calls for "create util.ts" written to src/util.ts).
+  let mutationFailureRepairs = 0;
+  const MAX_MUTATION_FAILURE_REPAIRS = 2;
+  // Fourth repair bound: the prompt asked for a command to RUN and the model
+  // keeps narrating instead of dispatching. Measured live 2026-12-08 on
+  // Android: "run node --version and report the output" burned 12 rounds /
+  // 9.7s with ZERO tool calls and an invented version (v20.3.6 on v24.23.0).
+  // It failed honestly, but two corrections are enough to prove it will not.
+  let execEvidenceRepairs = 0;
+  const MAX_EXEC_EVIDENCE_REPAIRS = 2;
   let staleEvidenceRounds = 0;
   let staleEvidenceNudged = false;
   // Consecutive repeats of one successful call — a weak local model can
@@ -3286,12 +3516,35 @@ export async function runAgentLoop(
         // A required mutation failed and was never recovered. Feed the
         // real failure back to the model — do not silently continue as
         // if successful.
-        if (round >= maxRounds - 1) {
+        mutationFailureRepairs += 1;
+        if (mutationFailureRepairs > MAX_MUTATION_FAILURE_REPAIRS || round >= maxRounds - 1) {
+          const failures = toolCalls
+            .filter((tc) => !tc.result.success)
+            .slice(-4)
+            .map((tc) => `- ${tc.toolId}: ${tc.result.message}`);
+          // Name the requested path AND where the run actually wrote, so a
+          // wrong-path write is reported as a path error, not a mystery.
+          const writtenPaths = [...new Set(
+            toolCalls
+              .filter((tc) => tc.toolId === "project.write_file" && tc.result.success)
+              .map((tc) => String((tc.inputs as { path?: unknown }).path ?? ""))
+              .filter(Boolean),
+          )];
+          const requested = mentionedArtifactFiles.length ? mentionedArtifactFiles.join(", ") : null;
+          const pathNote = requested && writtenPaths.length > 0
+            ? ` The request named ${requested}; files were written to ${writtenPaths.join(", ")}. ` +
+              `That is a target-path mismatch, not a completed change.`
+            : requested
+              ? ` The request named ${requested}; nothing was written there.`
+              : "";
           return {
             content:
-              `The requested mutation failed and was not recovered before the round limit. ` +
-              `The task was NOT completed. No success is being claimed.\n\n` +
-              cleanContent,
+              `The requested mutation failed and was not recovered after ` +
+              `${mutationFailureRepairs - 1} correction ` +
+              `${mutationFailureRepairs - 1 === 1 ? "attempt" : "attempts"}. ` +
+              `The task was NOT completed. No success is being claimed.${pathNote}` +
+              (failures.length ? `\n\nFailed tool calls:\n${failures.join("\n")}` : "") +
+              `\n\n${cleanContent}`,
             toolCalls,
             rounds,
             durationMs: Date.now() - startTime,
@@ -3316,7 +3569,8 @@ export async function runAgentLoop(
         // The user asked for a mutation but no mutation tool was even
         // attempted. The model gave a final answer without making the
         // requested edit. This is NON-COMPLETION.
-        if (round >= maxRounds - 1) {
+        noMutationRepairs += 1;
+        if (noMutationRepairs > MAX_NO_MUTATION_REPAIRS || round >= maxRounds - 1) {
           return {
             content:
               `The requested edit/mutation was not performed. No mutation evidence exists ` +
@@ -3353,7 +3607,8 @@ export async function runAgentLoop(
       // accepting "done". A command that ran and exited nonzero still
       // counts — reporting that failure is a legitimate completion.
       if (execRequested && !hasExecEvidence(toolCalls)) {
-        if (round >= maxRounds - 1) {
+        execEvidenceRepairs += 1;
+        if (execEvidenceRepairs > MAX_EXEC_EVIDENCE_REPAIRS || round >= maxRounds - 1) {
           return {
             content:
               `The requested command/test/build was never actually executed — no ` +
@@ -3463,11 +3718,22 @@ export async function runAgentLoop(
           (f) => !fs.existsSync(path.resolve(options.cwd, f)),
         );
         if (missingArtifacts.length > 0) {
-          if (round >= maxRounds - 1) {
+          missingArtifactRepairs += 1;
+          if (missingArtifactRepairs > MAX_MISSING_ARTIFACT_REPAIRS || round >= maxRounds - 1) {
+            const writtenPaths = toolCalls
+              .filter((tc) => tc.toolId === "project.write_file" && tc.result.success)
+              .map((tc) => String((tc.inputs as { path?: unknown }).path ?? ""))
+              .filter(Boolean);
+            const elsewhere = writtenPaths.length
+              ? ` Files WERE written, but to: ${[...new Set(writtenPaths)].join(", ")} — not the ` +
+                `path the request named.`
+              : "";
             return {
               content:
                 `A mutation tool reported success, but the requested file(s) still do not ` +
-                `exist on disk: ${missingArtifacts.join(", ")}. The task was NOT completed. ` +
+                `exist on disk: ${missingArtifacts.join(", ")}.${elsewhere} The task was NOT ` +
+                `completed after ${missingArtifactRepairs - 1} correction ` +
+                `${missingArtifactRepairs - 1 === 1 ? "attempt" : "attempts"}. ` +
                 `No success is being claimed.\n\n${cleanContent}`,
               toolCalls,
               rounds,
@@ -3953,7 +4219,7 @@ export async function runAgentLoop(
     // in a retry loop it cannot escape — terminate truthfully now
     // rather than burning the round limit. (Cast: the flag is set inside
     // the dispatchToolCall closure, which CFA cannot see.)
-    const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" } | null;
+    const invalidStop = repeatedInvalidCall as { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" | "streak" } | null;
     if (invalidStop) {
       // A zero-evidence loop is a failure, but the same loop AFTER the
       // requested work landed is not: the model detoured into unrelated
@@ -4037,6 +4303,11 @@ export async function runAgentLoop(
         ? `Stopped: the model kept rewriting the same file after the per-target write limit, ` +
           `instead of running what it had written. Nothing further was written; content from the ` +
           `earlier writes stands, but the task was NOT completed.`
+        : invalidStop.kind === "streak"
+        ? `${invalidStop.toolId} succeeded ${invalidStop.count} times in a row with different inputs ` +
+          `and no file was ever written — the results are already in the transcript. Stop calling ` +
+          `${invalidStop.toolId} again; use what was already fetched to make the change now, or state ` +
+          `plainly that the task could not be completed.`
         : `Stopped: the model repeated the same ${invalidStop.kind === "invalid" ? "invalid" : "failing"} ` +
           `${invalidStop.toolId} call ${invalidStop.count} times without producing a ` +
           `valid invocation. The task was NOT completed.`;

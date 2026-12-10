@@ -171,6 +171,15 @@ test("detectMutationRequest honors negation guards", () => {
   assert.equal(detectMutationRequest("what is in rep4.mjs?"), false);
 });
 
+test("detectMutationRequest ignores questions ABOUT a mutation-shaped noun, not commands to mutate", () => {
+  assert.equal(detectMutationRequest("What does the update function do?"), false);
+  assert.equal(detectMutationRequest("How does the create endpoint work?"), false);
+  assert.equal(detectMutationRequest("Why does the delete button fail?"), false);
+  // Real imperative mutation requests must still be detected — unaffected.
+  assert.equal(detectMutationRequest("update the function to return null"), true);
+  assert.equal(detectMutationRequest("edit src/a.ts"), true);
+});
+
 // ─── Path normalization ────────────────────────────────────────────
 test("list_files path aliases and in-root absolutes normalize to relative", () => {
   const defs: ToolDefinition[] = [{

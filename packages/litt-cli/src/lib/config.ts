@@ -21,6 +21,13 @@ export interface LittConfig {
   defaultModel: string;
   /** Whether the user has completed first-run */
   initialized: boolean;
+  /**
+   * Per-machine Ollama runtime knobs (num_gpu, num_ctx, num_thread, ...).
+   * Written by the operator from measured benchmarks; the hardware differs per
+   * device, so this is deliberately NOT a shared default. Unset means the
+   * request carries no options at all.
+   */
+  ollamaOptions?: Record<string, number | string>;
 }
 
 const DEFAULT_CONFIG: LittConfig = {
@@ -92,4 +99,30 @@ export function ensureConfig(): LittConfig {
  */
 export function hasConfig(): boolean {
   return existsSync(getConfigPath());
+}
+
+/**
+ * Read this machine's Ollama runtime knobs from ~/.litt/config.json.
+ *
+ * Tolerant by design: a missing file, corrupt JSON or a non-object value all
+ * mean "no options", which leaves the request exactly as it was before this
+ * existed. Only finite numbers and strings survive — Ollama rejects anything
+ * else, and a bad value must never break a run.
+ */
+export function readOllamaOptions(): Record<string, number | string> | undefined {
+  let parsed: unknown;
+  try {
+    if (!existsSync(getConfigPath())) return undefined;
+    parsed = JSON.parse(readFileSync(getConfigPath(), "utf-8"));
+  } catch {
+    return undefined;
+  }
+  const raw = (parsed as LittConfig | null)?.ollamaOptions;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, number | string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+    else if (typeof value === "string" && value.trim()) out[key] = value;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }

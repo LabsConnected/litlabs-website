@@ -547,6 +547,43 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
 ];
 
 /**
+ * Bounded package/framework identity nouns answerable in one deterministic
+ * call to project.inspect_package / project.profile. When one of these is
+ * present, an investigative verb (inspect/scan/audit/analyze/diagnose)
+ * must not force MISSION — that is exactly what those tools exist to
+ * answer. Mutation-flavored verbs (repair/fix/implement/refactor) are
+ * deliberately excluded from this carve-out below: "fix the package.json
+ * file" is a real edit request, not an identity question.
+ */
+// NOTE: "stack" and bare "scripts" are deliberately excluded here — they
+// collide with unrelated phrasing ("stack trace", "CI scripts") that has
+// nothing to do with package/framework identity. "framework"/"technology"/
+// "technologies" already cover the semantic territory "stack" would have
+// covered, unambiguously. "npm scripts"/"available scripts" stay because
+// they're already qualified and don't collide.
+const PACKAGE_IDENTITY_NOUNS = [
+  "framework", "technology", "technologies",
+  "package manager", "package-manager",
+  "npm scripts", "available scripts",
+  "dependencies", "deps", "dev dependencies", "devdependencies",
+  "package", "packages",
+  "project name", "project type", "project info",
+  "build tool", "bundler",
+];
+
+/**
+ * Whole-codebase scope ("this/my/our/the repo/project/codebase/workspace/
+ * monorepo") — keeps inspect/scan/analyze/... as MISSION even when a
+ * package-identity noun also appears later in the same sentence
+ * ("inspect this repo and tell me the framework").
+ */
+const WHOLE_CODEBASE_SCOPE_RE =
+  /\b(?:this|my|our|the)\s+(?:repo|repository|codebase|code\s*base|project|workspace|monorepo)\b/i;
+
+const INVESTIGATIVE_VERB_RE = /\b(?:inspect|scan|audit|analyze|diagnose)\b/i;
+const MUTATION_FLAVORED_VERB_RE = /\b(?:repair|fix|implement|refactor)\b/i;
+
+/**
  * Determine if a query is a bounded read-only project inspection.
  * Returns true only when the query asks about project state answerable
  * with canonical read-only tools. Does NOT catch complex analysis
@@ -555,9 +592,17 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
  */
 function isReadIntent(lower: string, core: string): boolean {
   // Mission-complex words override READ — "inspect this repo" is MISSION
-  // even though it might mention project-state nouns.
-  if (/\b(inspect|scan|audit|analyze|diagnose|repair|fix|implement|refactor)\b/.test(lower)) {
-    return false;
+  // even though it might mention project-state nouns. A bounded package/
+  // framework identity question ("inspect the auth package", "analyze
+  // the package manager") is NOT disqualified: project.inspect_package
+  // exists specifically to answer it in one deterministic call.
+  const missionWord = /\b(inspect|scan|audit|analyze|diagnose|repair|fix|implement|refactor)\b/.test(lower);
+  if (missionWord) {
+    const investigativeOnly = INVESTIGATIVE_VERB_RE.test(lower) && !MUTATION_FLAVORED_VERB_RE.test(lower);
+    const boundedPackageIdentity = investigativeOnly && PACKAGE_IDENTITY_NOUNS.some((n) => lower.includes(n));
+    if (!boundedPackageIdentity || WHOLE_CODEBASE_SCOPE_RE.test(lower)) {
+      return false;
+    }
   }
   // Check explicit read patterns
   for (const { test } of READ_PATTERNS) {
@@ -570,6 +615,13 @@ function isReadIntent(lower: string, core: string): boolean {
     if (!/^what\s+(is|are|does|do|happened)\b/.test(core)) {
       return true;
     }
+  }
+  // A bounded package-identity question phrased with an investigative
+  // verb instead of "what" ("inspect the package manager", "analyze the
+  // dependencies") resolves to READ — same evidence, different verb.
+  if (missionWord && INVESTIGATIVE_VERB_RE.test(lower) && !MUTATION_FLAVORED_VERB_RE.test(lower)
+      && PACKAGE_IDENTITY_NOUNS.some((n) => lower.includes(n))) {
+    return true;
   }
   return false;
 }

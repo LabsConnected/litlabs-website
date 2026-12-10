@@ -519,6 +519,46 @@ describe("probeLocalModelInfo", () => {
     expect(info.has("a:1")).toBe(false);
     expect(info.get("b:2")?.contextWindow).toBe(2048);
   });
+
+  /**
+   * Latency regression (Task 5, P0 runtime repair, 2026-12-08): a live
+   * `litt ask --json` bisection (LITT_PERF=1) measured ~48-52ms for the
+   * per-model /api/show batch with 7 models installed — two sequential
+   * waves at the old concurrency cap of 6 (6, then 1) instead of one. A
+   * realistic install (7-16 models) should complete in a single wave.
+   * The cap still exists to protect a daemon with genuinely "dozens" of
+   * models (the original intent) — only the threshold moved.
+   */
+  it("batches realistic installs (up to 16 models) in a single wave, not several", async () => {
+    const manyModels = Array.from({ length: 16 }, (_, i) => `model-${i}`);
+    const manyLane: LocalLaneStatus = {
+      available: true,
+      models: manyModels,
+      endpoint: "http://127.0.0.1:11434",
+      reason: null,
+    };
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fetchImpl = (async (url: unknown, init?: { body?: string }) => {
+      const u = String(url);
+      if (!u.endsWith("/api/show")) throw new Error(`unexpected fetch ${u}`);
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      const model = JSON.parse(init?.body ?? "{}").model;
+      return {
+        ok: true,
+        json: async () => ({ parameters: "num_ctx 8192", capabilities: ["tools"] }),
+      } as Response;
+    }) as typeof fetch;
+
+    const info = await probeLocalModelInfo(manyLane, { fetchImpl, force: true });
+    expect(info.size).toBe(16);
+    // The regression: with the old cap of 6, maxInFlight would be 6 (two
+    // waves of 6 + 4). All 16 running at once proves it's a single wave.
+    expect(maxInFlight).toBe(16);
+  });
 });
 
 describe("preferredFastLocalModel — casual-turn model preference", () => {
