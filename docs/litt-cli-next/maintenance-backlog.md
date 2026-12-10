@@ -7,7 +7,15 @@ daily use.
 
 ## Freeze baseline
 
-Both installed runtimes are frozen at `6c98b8481` (see
+**Superseded 2026-12-09/10** — see "Daily-driver qualification" below. The
+`6c98b8481` freeze below is kept for history; both runtimes now run
+`3b6cac2eb` (Windows junction rebuilt in place; Android moved from the
+intermediate `litt-core-20261209` candidate — SHA `340c27599`, itself a later
+install than the `6c98b8481` this section originally froze — to a fresh
+`~/litt-3b6cac2e/` directory). Every prior rollback tree is still preserved;
+none were deleted.
+
+Previously frozen at `6c98b8481` (see
 `docs/litt-cockpit-android-acceptance-2026-12-08.md`):
 
 | | Windows | Android (Termux) |
@@ -16,9 +24,66 @@ Both installed runtimes are frozen at `6c98b8481` (see
 | `sourceSha` | `6c98b8481942af23196e5312257254ee90b793ff` | same |
 | `sha256(dist/index.js)` | `2743292f77e4b36510df662f0b7beab67c47bde375f8975a07d1098300c2251d` | same |
 
-Documentation-only commits do not invalidate this provenance: they do not change
-`sourceSha`, `builtAt`, `version` or the entry hash, and do not add `dirty`.
-Do not rebuild or re-stamp the binaries to "refresh" documentation.
+Documentation-only commits do not invalidate provenance by themselves: they
+do not change `sourceSha`, `builtAt`, `version` or the entry hash, and do not
+add `dirty`. A rebuild/re-stamp is still warranted — as it was here — when a
+real, evidence-driven fix lands, not merely to "refresh" documentation.
+
+## Daily-driver qualification (2026-12-09/10)
+
+Local `main` and `origin/main` had diverged after `3438ea3cb` into two
+independent repair lines: the cockpit scrolling/rendering work (frozen above
+at `6c98b8481`) stayed local-only, while PR #1257 ("p0-runtime-repair",
+21 commits) and PR #1258 ("probe-budget") — containing the Ctrl+C-races-Ink's-
+own-exit fix, the dropped-first-keystroke fix, bounded Ollama-probe/repair-
+loop fixes, the same-tool streak breaker port, and the idle-Welcome
+full-height-reservation fix — were already merged on `origin/main` and never
+reconciled back. Merged via `git merge origin/main` (commit `b5c27bde2`),
+resolving 3 real conflicts (`agent-loop.ts`'s sequential-decompose filter
+chain, `ask.ts`'s deterministic-lane print condition, `shell.tsx`'s fixed-
+height ternary) by keeping both sides' fixes rather than picking one. Full
+`litt-cli` suite green after (231 files, 3980+ passed, 0 failed) both before
+and after two further fixes landed on top:
+
+- **`fix(cli): correct --mode parsing when --local precedes it`** (commit
+  `3b6cac2eb`) — `resolveDispatch()` computed `--mode`'s index against
+  `argsWithoutLocal` but read/sliced `argsWithoutRemote`; whenever `--local`
+  preceded `--mode` the index was off by one, silently defaulting mode to
+  `act` and leaking the mode word into the question text. This also broke
+  the deterministic-ops fast path, so `litt ask --local --mode auto "Create a
+  file named hello.txt..."` took ~33s through a full model round trip instead
+  of the <500ms deterministic path — the reported "30+ seconds planning for
+  an exact file creation request." Reproduced live, fixed, reverified live
+  (file written correctly in <500ms with `--yes`).
+- Status bar's permanent `Plan`/`Act` badge dropped `bold`/brand styling (text
+  unchanged) so the contextual runtime state stays the visually dominant
+  element — the "no permanently dominant Act label" requirement.
+
+**New freeze baseline — both platforms, `3b6cac2eb37ddf36a94752e90cdaa97a7b91b262`:**
+
+| | Windows | Android (Termux) |
+| --- | --- | --- |
+| Entry | `C:\LiTT\Canonical-2026\packages\litt-cli\dist\index.js` (junction install, rebuilt in place) | `~/litt-3b6cac2e/dist/index.js` via `~/bin/litt` (fresh directory) |
+| `sha256(dist/index.js)` | `473cf47b3f55bb3f011089cb87c3753a044a182d32f8a7fcbc8c101e018c5f1e` | same (verified via `sha256sum` on-device) |
+| `node_modules/yoga-layout` | pnpm workspace symlink (fine on Windows) | 3.2.1, real directory, dereferenced from the pnpm store, `realpath` confirmed inside the package |
+
+Android rollback added for this promotion (on top of every prior one, all
+still preserved): `~/bin/litt.bak-3b6cac2e-20261210T011735Z`,
+`~/.litt-install-path.sh.bak-3b6cac2e-20261210T011735Z`. Verified: `sha256sum`
+match, `realpath` containment, `--version`, `doctor --paths` (`Build: fresh @
+3b6cac2e`), and a real SSH-PTY cockpit boot through the live `litt` launcher
+(clean single render, personalized greeting, composer, nav; Ctrl+C exited
+cleanly with terminal modes fully restored).
+
+**Known pre-existing `doctor --paths` false positive (both platforms, not
+fixed here — out of scope for this pass):** reports `Launcher: ... differs`
+on Windows (comparing the junction-relative invocation path against the
+dereferenced canonical path as plain strings, not realpaths) and `Launcher:
+... targets another entry` on Android (comparing the `~/bin/litt` dispatcher
+shim's own path against itself). Both are cosmetic — confirmed via direct
+`sha256sum`/`Get-FileHash` that the bytes actually executed are identical to
+canonical in both cases — but worth a follow-up fix so the diagnostic itself
+doesn't cry wolf.
 
 ## MB-1 — Packaging safeguards
 
