@@ -4,7 +4,9 @@ PASS  read README.md is served by read tools, not a model
 PASS  read README.md does not answer with a byte count only
 PASS  read README.md reports the tool actions it ran
 ---- read transcript tail ----
-chat` and `/agent-chat` redirect into the consolidated Studio experience. Core
+uch as
+
+    `/chat` and `/agent-chat` redirect into the consolidated Studio experience. Core
 
     application code lives in `src/app`, `src/components`, and `src/lib`. Database changes
 
@@ -58,7 +60,7 @@ chat` and `/agent-chat` redirect into the consolidated Studio experience. Core
 
     T H I N K . B U I L D .
 
-  litlabs-website / main · 3 modified · 1 untracked
+  litlabs-website / main · 1 modified
 
   ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -120,7 +122,7 @@ PASS  directory listing includes directories and files
 PASS  directory listing marks directories and reports the remainder
 PASS  directory listing is not a bare match count
 ---- listing transcript tail ----
-──────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────
 
   ›  Ask LiTT anything...
 
@@ -136,7 +138,7 @@ PASS  directory listing is not a bare match count
 
     T H I N K . B U I L D .
 
-  litlabs-website / main · 3 modified · 1 untracked
+  litlabs-website / main · 1 modified
 
   ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -197,7 +199,9 @@ PASS  summarize request produces a grounded summary
 PASS  summarize request is served by the local model
 PASS  summary does not claim the filesystem is inaccessible
 ---- summary transcript tail ----
-       █    █       █   
+▪  ▄▄▄▄▄▄  ▄▄▄▄▄▄litt-builder:8k · Ollama · local
+
+    █       █    █       █   
 
     █▄▄▄▄   █    █       █   
 
@@ -205,7 +209,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     T H I N K . B U I L D .
 
-  litlabs-website / main · 3 modified · 1 untracked
+  litlabs-website / main · 1 modified
 
   ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -219,7 +223,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     → READ       Read and summarize README.md.
 
-    ✓ PASS     + Project.Read File · 4ms
+    ✓ PASS     + Project.Read File · 3ms
 
     ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
 
@@ -271,7 +275,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     T H I N K . B U I L D .
 
-  litlabs-website / main · 3 modified · 1 untracked
+  litlabs-website / main · 1 modified
 
   ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -285,7 +289,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     → READ       Read and summarize README.md.
 
-    ✓ PASS     + Project.Read File · 4ms
+    ✓ PASS     + Project.Read File · 3ms
 
     ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
 
@@ -337,7 +341,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     T H I N K . B U I L D .
 
-  litlabs-website / main · 3 modified · 1 untracked
+  litlabs-website / main · 1 modified
 
   ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -351,7 +355,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     → READ       Read and summarize README.md.
 
-    ✓ PASS     + Project.Read File · 4ms
+    ✓ PASS     + Project.Read File · 3ms
 
     ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
 
@@ -403,7 +407,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     T H I N K . B U I L D .
 
-  litlabs-website / main · 3 modified · 1 untracked
+  litlabs-website / main · 1 modified
 
   ────────────────────────────────────────────────────────────────────────────────────────
 
@@ -417,7 +421,7 @@ PASS  summary does not claim the filesystem is inaccessible
 
     → READ       Read and summarize README.md.
 
-    ✓ PASS     + Project.Read File · 4ms
+    ✓ PASS     + Project.Read File · 3ms
 
     ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
 
