@@ -23,7 +23,13 @@ try {
   version = pkgJson.version ?? "unknown";
 } catch { /* ignore */ }
 
-// Get the source git SHA
+// Get the source git SHA.
+//
+// LITT_SOURCE_SHA is for builds from a source archive (the Android/Termux
+// install ships a tree, not the 1.6 GB history): the caller knows the commit
+// it exported and states it here, so the stamp names what was actually built
+// instead of the useless "unknown". The git lookup stays authoritative
+// whenever a repository is present — the env var cannot override it.
 let sourceSha = "unknown";
 try {
   sourceSha = execSync("git rev-parse HEAD", {
@@ -31,7 +37,9 @@ try {
     encoding: "utf8",
     timeout: 5000,
   }).trim();
-} catch { /* not a git repo or git missing */ }
+} catch {
+  sourceSha = process.env.LITT_SOURCE_SHA?.trim() || "unknown";
+}
 
 // Detect a dirty tree: HEAD SHA alone can't describe uncommitted builds.
 //
