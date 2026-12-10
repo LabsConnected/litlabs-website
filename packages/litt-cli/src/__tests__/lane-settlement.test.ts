@@ -87,6 +87,10 @@ describe("directory-listing routing (P0 regression)", () => {
     expect(matchWorkspaceListing("show me the folders under packages")?.path).toBe("packages");
     expect(matchWorkspaceListing("list directories inside packages")?.path).toBe("packages");
     expect(matchWorkspaceListing("list directories inside packages")?.dirsOnly).toBe(true);
+    // "directory contents" means files too — the narrower reading hid the
+    // manifest from a root listing.
+    expect(matchReadTools("List the actual directory contents.")?.calls[0]?.dirsOnly).toBe(false);
+    expect(matchReadTools("list the folder contents")?.calls[0]?.dirsOnly).toBe(false);
     expect(matchWorkspaceListing("list directories in this project")?.path).toBe(".");
     // Locations that can leave the sandbox keep the agent lane.
     expect(classifyIntent("list directories in /tmp")).toBe("mission");

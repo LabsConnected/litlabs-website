@@ -161,9 +161,15 @@ export function matchWorkspaceListing(lower: string): WorkspaceListingMatch | nu
   // "list directories inside packages" wants directory NAMES — a combined
   // file listing is not the answer it asked for (measured live: the model
   // fell back to a repo search and reported "13 matches").
+  // "the directory CONTENTS" asks for files as well — treating the word
+  // "directory" as a directories-only request answered a narrower question
+  // than the one asked (measured live in the core-functionality proof:
+  // a root listing showed 35 directory names and never package.json).
+  const asksForContents = /\b(?:contents?|entries|listing|everything)\b/i.test(lower);
   const dirsOnly =
     /\b(?:directories|directory|folders?|dirs?)\b/i.test(lower) &&
-    !/\bfiles?\b/i.test(lower);
+    !/\bfiles?\b/i.test(lower) &&
+    !asksForContents;
   return {
     path,
     label: path === "." ? "List project root" : `List ${path}`,
@@ -839,7 +845,18 @@ function formatListFilesAnswer(entry: ReadToolResult): string | null {
     : (subdir ? "Entries" : "Top-level entries");
   const header = `${label}${where} (${names.length}):`;
   const body = shown.join("  ");
-  const tail = names.length > MAX_SHOW ? `\n… and ${names.length - MAX_SHOW} more` : "";
+  // A bounded listing that silently hides the manifest is worse than no
+  // listing: the repository root has ~160 entries and `package.json` sorts
+  // past the first hundred. The remainder still states its size, and names
+  // the root manifests it is hiding, so the answer never drops the file the
+  // question was really about.
+  const hidden = names.slice(MAX_SHOW);
+  const hiddenManifests = hidden.filter((name) =>
+    /^(?:package\.json|README\.md|AGENTS\.md|pnpm-lock\.yaml|tsconfig\.json|next\.config\.[a-z]+)$/i.test(name),
+  );
+  const tail = hidden.length > 0
+    ? `\n… and ${hidden.length} more${hiddenManifests.length > 0 ? ` (incl. ${hiddenManifests.slice(0, 4).join(", ")})` : ""}`
+    : "";
   return `${header}\n${body}${tail}`;
 }
 
