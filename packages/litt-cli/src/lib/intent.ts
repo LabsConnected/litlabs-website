@@ -496,7 +496,7 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
   // outside workspace nouns ("files in C:\") stay MISSION via
   // NON_WORKSPACE_FILE_LOCATION — they may escape the project sandbox.
   { test: (_l, c) =>
-      /^(?:list|show)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|first\s+|up\s+to\s+|around\s+|about\s+|\d+\s+|project\s+|workspace\s+|repo\s+|repository\s+)*files?\b/.test(c)
+      /^(?:list|show)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|actual\s+|real\s+|full\s+|complete\s+|entire\s+|first\s+|up\s+to\s+|around\s+|about\s+|\d+\s+|project\s+|workspace\s+|repo\s+|repository\s+)*files?\b/.test(c)
       && !NON_WORKSPACE_FILE_LOCATION.test(c) },
   { test: (_l, c) =>
       /^what\s+(?:files?|folders?|directories)\b/.test(c)
@@ -512,10 +512,10 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
   // MISSION via NON_WORKSPACE_FILE_LOCATION — they may escape the
   // project sandbox and need the agent loop's authorization path.
   { test: (_l, c) =>
-      /^(?:list|show|display)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|any\s+|top[-\s]?level\s+|root\s+|project\s+|workspace\s+|repo\s+|repository\s+|current\s+|first\s+|last\s+|\d+\s+)*director(?:y|ies)\b/.test(c)
+      /^(?:list|show|display)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|any\s+|actual\s+|real\s+|full\s+|complete\s+|entire\s+|top[-\s]?level\s+|root\s+|project\s+|workspace\s+|repo\s+|repository\s+|current\s+|first\s+|last\s+|\d+\s+)*director(?:y|ies)\b/.test(c)
       && !NON_WORKSPACE_FILE_LOCATION.test(c) },
   { test: (_l, c) =>
-      /^(?:list|show|display)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|any\s+|top[-\s]?level\s+|root\s+|project\s+|workspace\s+|repo\s+|repository\s+|current\s+|first\s+|last\s+|\d+\s+)*folders?\b/.test(c)
+      /^(?:list|show|display)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|any\s+|actual\s+|real\s+|full\s+|complete\s+|entire\s+|top[-\s]?level\s+|root\s+|project\s+|workspace\s+|repo\s+|repository\s+|current\s+|first\s+|last\s+|\d+\s+)*folders?\b/.test(c)
       && !NON_WORKSPACE_FILE_LOCATION.test(c) },
   // "what's inside this directory" / "what is in the project/workspace"
   { test: (_l, c) =>
@@ -528,6 +528,22 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
   // extension) so "read the logs"/"show me the diff" don't match.
   { test: (_l, c) =>
       /^(?:read|cat|print|show)\s+(?:me\s+)?(?:the\s+|my\s+|this\s+|file\s+)?["']?[\w./~-]+\.[a-z0-9]{1,10}["']?\b/i.test(c) },
+  // "read and summarize README.md" / "open and explain src/app.ts" — the
+  // leading verb is a read, the second verb describes what to do with the
+  // bytes. Without this the prompt classified CHAT, reached the model with
+  // no tools, and the model answered that it could not access the
+  // filesystem (observed live on the README acceptance request).
+  { test: (_l, c) =>
+      /^(?:read|open|show|view|cat)\s+(?:and\s+)?(?:summari[sz]e|explain|describe|analy[sz]e)\s+(?:the\s+)?(?:file\s+)?["']?[\w./~-]+\.[a-z0-9]{1,10}["']?\b/i.test(c) },
+  // "summarize README.md" / "explain package.json" — a named file is a
+  // bounded read of THAT file, not general knowledge.
+  { test: (_l, c) =>
+      /^(?:summari[sz]e|explain|describe)\s+(?:the\s+)?(?:file\s+)?["']?[\w./~-]+\.[a-z0-9]{1,10}["']?\b/i.test(c) },
+  // "what's in AGENTS.md?" / "what does package.json contain?" — a
+  // content question about one named file.
+  { test: (_l, c) =>
+      /^what(?:'s| is| are)\s+(?:in|inside)\s+(?:the\s+)?["']?[\w./~-]+\.[a-z0-9]{1,10}["']?\b/i.test(c)
+      || /^what\s+does\s+(?:the\s+(?:file\s+)?)?["']?[\w./~-]+\.[a-z0-9]{1,10}["']?\s+(?:say|contain|include|have|hold|read)\b/i.test(c) },
 ];
 
 /**

@@ -144,6 +144,20 @@ describe("ask execution-mode classification", () => {
     expect(resolveAskExecMode("Hello, how are you?")).toBe("chat");
   });
 
+  it("keeps a question-shaped workspace request on the agent lane", () => {
+    // Live false refusal (2026-12-09): "List the actual directory contents."
+    // reads like a question, so it was classified chat, stripped of every
+    // tool, given the "no filesystem" system prompt, and answered with
+    // "I cannot list ... I do not have access to the file system" — while
+    // the same request in the cockpit listed 125 real entries.
+    expect(resolveAskExecMode("List the actual directory contents.")).toBe("agent");
+    expect(resolveAskExecMode("What files are in this directory?")).toBe("agent");
+    expect(resolveAskExecMode("Can you read README.md and summarize it?")).toBe("agent");
+    // Pure conversation keeps the zero-tool lane.
+    expect(resolveAskExecMode("What is a monad?")).toBe("chat");
+    expect(resolveAskExecMode("Explain closures in JavaScript")).toBe("chat");
+  });
+
   it("routes a conversational question with a prohibition clause to chat", () => {
     // Release-blocking defect (2026-12-05): "Explain what a REST API is in
     // three sentences. Do not modify any files or execute commands." was

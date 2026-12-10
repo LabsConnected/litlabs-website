@@ -2144,6 +2144,18 @@ export async function runCommand(
   const stdout = redactSecrets(result.stdout);
   const stderr = redactSecrets(result.stderr);
 
+  // A failing command must say WHY. The structured data carries stdout and
+  // stderr, but every text surface (activity feed, direct-op report,
+  // `litt ask`) prints only the message — so a failing test run reported
+  // "exit 1" with no diagnostic at all. Bounded tail; both streams are
+  // already redacted above.
+  const failureTail = (): string => {
+    const raw = stderr.trim() || stdout.trim();
+    if (!raw) return "";
+    const MAX = 1_500;
+    return `\n${raw.length > MAX ? `… ${raw.length - MAX} chars omitted\n${raw.slice(-MAX)}` : raw}`;
+  };
+
   const toolResult: ToolResult = {
     status: result.status,
     success: result.status === "success",
@@ -2152,8 +2164,8 @@ export async function runCommand(
       : result.status === "cancelled"
         ? `${command} ${args.join(" ")} — cancelled (${durationMs}ms)`
         : result.status === "timeout"
-          ? `${command} ${args.join(" ")} — timeout after ${timeoutMs}ms`
-          : `${command} ${args.join(" ")} — exit ${result.exitCode} (${durationMs}ms)`,
+          ? `${command} ${args.join(" ")} — timeout after ${timeoutMs}ms${failureTail()}`
+          : `${command} ${args.join(" ")} — exit ${result.exitCode} (${durationMs}ms)${failureTail()}`,
     data: {
       command,
       args,
