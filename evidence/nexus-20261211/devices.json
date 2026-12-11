@@ -1,0 +1,66 @@
+{
+  "localId": "pc",
+  "thisProcessRunsOn": "Windows PC",
+  "devices": [
+    {
+      "deviceId": "pc",
+      "label": "Windows PC",
+      "os": "windows",
+      "local": true,
+      "transportDetail": "this device",
+      "connection": {
+        "ok": true,
+        "detail": "local process",
+        "ms": 0
+      },
+      "execution": {
+        "ok": true,
+        "detail": "command execution permitted",
+        "ms": 0
+      },
+      "filesystem": {
+        "ok": true,
+        "detail": "workspace readable (636ms)",
+        "ms": 636,
+        "workspace": "C:/LiTT/Canonical-2026",
+        "toplevel": "C:/LiTT/Canonical-2026"
+      },
+      "inference": {
+        "reachable": true,
+        "endpoint": "http://100.107.123.73:11434",
+        "models": [],
+        "detail": "daemon up · no model loaded"
+      }
+    },
+    {
+      "deviceId": "phone",
+      "label": "Android phone",
+      "os": "android",
+      "local": false,
+      "transportDetail": "u0_a235@100.96.125.123:8022",
+      "connection": {
+        "ok": true,
+        "detail": "ssh round trip ok",
+        "ms": 674
+      },
+      "execution": {
+        "ok": true,
+        "detail": "command execution permitted",
+        "ms": 674
+      },
+      "filesystem": {
+        "ok": true,
+        "detail": "workspace readable (666ms)",
+        "ms": 666,
+        "workspace": "/data/data/com.termux/files/home/litt-canonical",
+        "toplevel": "/data/data/com.termux/files/home/litt-canonical"
+      },
+      "inference": {
+        "reachable": true,
+        "endpoint": "http://127.0.0.1:11434",
+        "models": [],
+        "detail": "daemon up · no model loaded"
+      }
+    }
+  ]
+}

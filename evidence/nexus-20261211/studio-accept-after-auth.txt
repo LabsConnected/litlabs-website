@@ -1,0 +1,38 @@
+
+[1m[35mLiTT Studio Acceptance[0m
+[90m──────────────────────────[0m
+
+[1mPre-flight Checks[0m
+  [32m✓[0m Production health [2m— healthy @ 194654f8[0m
+  [33m![0m Production SHA [2m— deployed 194654f8 ≠ expected a09f9010[0m
+
+[2mChecking Studio routes...[0m
+  [32m✓[0m /studio [2m— HTTP 307[0m
+
+[2mChecking Clerk auth...[0m
+  [32m✓[0m /sign-in [2m— HTTP 200[0m
+
+[2mChecking terminal service...[0m
+  [32m✓[0m Terminal service [2m— URLs configured (NEXT_PUBLIC_TERMINAL_WS_URL)[0m
+
+[2mChecking API endpoints...[0m
+  [32m✓[0m /api/health [2m— HTTP 200[0m
+
+[32m[1m✓ Pre-flight checks passed[0m
+
+[1mOwner Browser Acceptance[0m
+[2m  Open: https://www.litlabs.net/studio[0m
+
+  [90m○[0m 1. Sign in
+  [90m○[0m 2. Create project
+  [90m○[0m 3. Studio Ready
+  [90m○[0m 4. Ask LiTT
+  [90m○[0m 5. File read/write
+  [90m○[0m 6. Approval
+  [90m○[0m 7. Terminal
+  [90m○[0m 8. Preview
+  [90m○[0m 9. Persistence
+
+[2mAfter completing each step, mark it PASS or FAIL.[0m
+[2mOn failure, LiTT will capture: stage, timestamp, project, run ID, correlation ID.[0m
+[2mFull script: STUDIO_OWNER_ACCEPTANCE.md[0m

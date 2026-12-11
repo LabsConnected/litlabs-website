@@ -93,3 +93,42 @@ pagination at the tool layer.
   `litt-vision-prefill:4k`, `litt-vision-prefill2:4k` are extra local tags built
   from the same blob and can be removed with `ollama rm <tag>`.
 - Permissions/security gates were not weakened.
+
+## 2026-12-11 — `devices` restored, auth-wipe root-caused (commit `a09f90102`)
+
+- "Unknown command: devices" was genuine: no top-level `devices` registration
+  existed, only the cockpit `/devices` slash command. The earlier
+  "Authentication required" was the auth gate firing before dispatch.
+- Installed Windows dist, repo dist and the phone's executed worktree
+  (`~/litt-f645ebd9`, the wrapper's `REAL_LITT`) are now the same bundle
+  (`index.js` sha256 prefix `26625b9`). The phone had been running
+  `48328f6aa`/`82afb6d7`; both stale copies were backed up
+  (`dist.bak-20261211`, `dist.prev-final`) before replacement.
+- New `litt devices` (text + `--json`) runs the four probes independently:
+  Windows PC local all-ok; Android phone SSH round trip + execution +
+  filesystem ok.
+- Root cause of the disappearing Clerk session: `remote-fail-closed.test.ts`
+  simulates `auth_expired`/`auth_revoked`; `executeCommand` then called the
+  real `getAuthSession().logout()`, deleting the keychain credential on every
+  suite run. Credential clearing is now injectable (`clearCredentials`);
+  the test injects a spy and asserts it was called. 149 focused tests pass.
+- Phone: signed in, final candidate, native `17*23=391`, PC-assisted vision
+  exact text in 16.6 s over Tailscale.
+- PC: credential was destroyed before the fix; one `litt login` restores it.
+  After that, re-run the full suite to prove the session survives.
+
+## Final state (2026-12-11, after re-auth)
+
+- `litt devices` text + `--json`: PASS on PC and from the phone.
+  PC and phone both report connection / execution / filesystem / inference.
+- Final candidate `index.js` sha256 `26625b947430a4fe25043ca59965f6fdfbdc78fd13fbba17d70955949e753fdc`
+  (`26625b9`) on Windows, repo and the phone worktree the launcher executes.
+- Full CLI suite AFTER the credential-clearing fix: 4249 passed, 6 skipped,
+  0 failed (256 files). `litt whoami` remains signed in afterwards — the
+  regression that deleted the keychain is gone.
+- Phone PC-assisted vision on the final bundle: exact text, 17.9 s,
+  `PC-ASSISTED` over Tailscale.
+- `litt studio acceptance`: pre-flight PASS. Deployed SHA `194654f8` differs
+  from local `a09f9010` because the repair commits are not pushed; the
+  nine owner browser steps remain for the owner to execute against
+  production (creating projects/approvals is a production change).

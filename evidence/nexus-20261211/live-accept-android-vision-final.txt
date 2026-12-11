@@ -1,0 +1,10 @@
+[33m![0m No project found — running this task in /data/data/com.termux/files/home as a standalone workspace.
+
+[1m[35mLiTT Ask[0m
+[90m────────────[0m
+[2mvision lane — loading 1 image(s)[0m
+[2mlitt-vision:4k · PC-ASSISTED · 4096 ctx[0m
+Quarterly Report 42
+Revenue grew 18 percent.
+[2mlitt-vision:4k (litt-vision:4k) · PC-ASSISTED · http://100.107.123.73:11434 · 4096 ctx · 1 image · 17.9s · 14.9 tok/s[0m
+[2mPC-assisted inference over Tailscale — this device runs no vision model itself[0m
