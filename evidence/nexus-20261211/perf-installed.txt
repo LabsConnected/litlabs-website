@@ -21,3 +21,5 @@ nexus-warm3 258 ms
 installed-nexus-warm1 4504 ms
 installed-nexus-warm2 495 ms
 installed-nexus-warm3 523 ms
+peakRSS_MB=0 cpuSec=0.6 wallSec=4.4
+peakRSS_MB=65 cpuSec=0.8
