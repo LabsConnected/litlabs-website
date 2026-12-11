@@ -55,10 +55,6 @@ import "@/app/homepage-mockup.css";
      offers ($50 / $150 / $20-mo / $400).
    ============================================================ */
 
-/** The live Grand Haven Roofing site — the showcase's lead build. */
-const GRAND_HAVEN_SITE_URL =
-  "https://www.litlabs.net/sites/e15fb697-03a1-43c5-a4d4-71f163ef2d79/";
-
 /**
  * Done-for-you checkout target for the $400 package CTA — the
  * live Stripe payment link for the Done-For-You Website Build
@@ -118,45 +114,13 @@ function MpSectionHead({
   );
 }
 
-/**
- * A clean visual card for the live Grand Haven Roofing site.
- * It is a labeled link to the real site — not a screenshot and
- * not a recording — and it carries no invented metrics.
- */
-function GrandHavenSiteCard({
-  blurb = "A roofing company site with services up front and one clear call to action — designed, written, and published by LiTT from a single brief. Live today, hosted on LiTT.",
-}: {
-  blurb?: string;
-}) {
-  return (
-    <a
-      href={GRAND_HAVEN_SITE_URL}
-      target="_blank"
-      rel="noreferrer"
-      className="group block overflow-hidden rounded-3xl border border-white/15 bg-[#161618] shadow-2xl"
-    >
-      <div className="p-6 sm:p-8">
-        <p className="hm-mono text-[11px] uppercase tracking-[0.22em] text-zinc-500">Grand Haven, Michigan</p>
-        <p className="mt-3 text-3xl font-black leading-tight sm:text-4xl">
-          Grand Haven Roofing
-        </p>
-        <p className="mt-2 text-xl font-bold text-[var(--hm-green)]">“Your Roof, Our Priority.”</p>
-        <p className="mt-4 max-w-md text-sm leading-relaxed text-zinc-400">{blurb}</p>
-        <span className="hm-btn-ghost mt-6 inline-flex items-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold group-hover:border-white/40">
-          Visit the live site <ArrowUpRight size={18} />
-        </span>
-      </div>
-    </a>
-  );
-}
-
 /* ── 1. Hero — the two-path door ─────────────────────────── */
 
 function HeroSection() {
   return (
     <section className="hm-noise hm-grid-bg relative overflow-hidden border-b border-white/10">
-      <div className="mx-auto grid max-w-[1280px] items-center gap-10 px-4 pb-14 pt-28 sm:px-6 sm:pb-16 lg:grid-cols-[1.2fr_.8fr] lg:py-20 lg:pt-32">
-        <div>
+      <div className="mx-auto max-w-[1280px] px-4 pb-14 pt-28 sm:px-6 sm:pb-16 lg:py-20 lg:pt-32">
+        <div className="max-w-3xl">
           <MpPill>
             <MapPin size={13} /> Spring Lake, Michigan · Serving Grand Haven
           </MpPill>
@@ -190,7 +154,6 @@ function HeroSection() {
           </p>
         </div>
 
-        <GrandHavenSiteCard />
       </div>
     </section>
   );
@@ -453,14 +416,14 @@ const SHOWCASE_CATEGORIES: ShowcaseCategory[] = [
   {
     category: "Roofing",
     build: {
-      name: "Grand Haven Roofing",
-      trade: "Roofing company website",
-      location: "Grand Haven, Michigan",
-      label: "Example build",
+      name: "AAA Roofing LLC",
+      trade: "Roofing",
+      location: "Spring Lake, Michigan",
+      label: "Preview build",
       blurb:
-        "Example build: a roofing site LiTT designed, wrote and published from one brief. Open it, it’s live. Services up front, one clear call to action: request a free estimate. The site is hosted on LiTT.",
-      url: GRAND_HAVEN_SITE_URL,
-      screenshot: "/showcase/hero-grand-haven-roofing.jpg",
+        "A preview build for a Spring Lake roofing company: services, the towns it serves, click-to-call, and a quote form — a simple, professional one-visit read.",
+      url: "https://litt-preview-aaa-roofing.netlify.app/",
+      screenshot: "/showcase/aaa-roofing.png",
     },
   },
   {
