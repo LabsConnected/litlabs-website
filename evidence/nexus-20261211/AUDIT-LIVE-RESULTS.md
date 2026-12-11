@@ -55,3 +55,29 @@ version + SSH verified earlier; bridge transport not exercised here.
 
 No visible terminal or browser window was created (headless Chrome). No
 process was stopped. Focus stealing was not observed during these runs.
+
+## P0 update — duplicate guard (2026-12-11, later)
+
+Changed the guard from "stop on first duplicate" to a progress-aware bound:
+
+- first duplicate without new evidence: refused and the turn continues, so a
+  different next step can run;
+- second duplicate with no successful call in between: hard stop;
+- any successful call resets the streak; mutation-epoch and rewrite limits are
+  unchanged; a refused duplicate no longer counts as a failed task step when
+  the model claims completion.
+
+Tests: `redundant-tool-call` (navigate → duplicate → screenshot executes),
+phase3c expectations updated; all **1339** agent-core tests pass.
+
+Live retry of the screenshot task: the 8B model repeated `browser.navigate`
+twice even with the explicit hint, so the turn still ended without a
+screenshot (64.5 s). The guard gave it the extra chance; the model did not take
+it.
+
+Direct infrastructure check: calling `browser.navigate` then
+`browser.screenshot` through the real tool handlers produced
+`.litt/browser/direct-check.png` (48,082 bytes) and closed the browser. The tool
+and headless Chrome are PROVEN; **model tool-selection is the blocker** for the
+`ask` path. Next fix options: a deterministic explicit-screenshot route, or a
+stronger tool-calling model.

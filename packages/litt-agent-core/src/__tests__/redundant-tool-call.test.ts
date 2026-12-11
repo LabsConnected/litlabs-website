@@ -297,7 +297,47 @@ describe("runAgentLoop — prose attached to a redundant tool call is not swallo
     assert.match(result.content, /Latest technology coverage/);
   });
 
-  it("stops inference on the first duplicate refusal of a read-only turn", async () => {
+  it("allows a different next step after one duplicate refusal (navigate → screenshot)", async () => {
+    const nav = makeTool("browser.navigate", {
+      status: "success",
+      success: true,
+      message: "navigated to https://example.com/",
+      data: { url: "https://example.com/" },
+    });
+    const shot = makeTool("browser.screenshot", {
+      status: "success",
+      success: true,
+      message: "screenshot saved to .litt/browser/shot.png",
+      data: { path: ".litt/browser/shot.png" },
+    });
+    // The loop verifies the screenshot artifact through the project tool
+    // surface; the fake registry must expose the read used for that check.
+    const read = makeTool("project.read_file", {
+      status: "success",
+      success: true,
+      message: "read .litt/browser/shot.png",
+      data: { path: ".litt/browser/shot.png", content: "PNG" },
+    });
+    const registry = makeRegistry([nav, shot, read]);
+    const navCall = '```tool_call\n{ "tool": "browser.navigate", "inputs": { "url": "https://example.com" } }\n```';
+    const shotCall = '```tool_call\n{ "tool": "browser.screenshot", "inputs": {} }\n```';
+    // Models measured live repeat the successful navigate before moving on.
+    const model = mockModelMultiRound([navCall, navCall, shotCall, "Screenshot saved to .litt/browser/shot.png."]);
+
+    const result = await runAgentLoop(
+      "Open https://example.com and take a screenshot.",
+      { model, tools: registry, shell: null as unknown as any, cwd: process.cwd(), maxRounds: 6 },
+    );
+
+    assert.equal(result.termination, "complete");
+    assert.match(result.content, /Screenshot saved/);
+    assert.ok(
+      result.toolCalls.some((tc) => tc.toolId === "browser.screenshot" && tc.result.success),
+      "the next step must execute after one duplicate refusal",
+    );
+  });
+
+  it("stops inference after the second duplicate refusal with no new evidence", async () => {
     const listTool = makeTool("project.list_files", {
       status: "success",
       success: true,
@@ -313,16 +353,18 @@ describe("runAgentLoop — prose attached to a redundant tool call is not swallo
       { model, tools: registry, shell: null as unknown as any, cwd: process.cwd(), maxRounds: 6 },
     );
 
-    // One execution + one duplicate refusal — not a 3-strike wait.
-    assert.equal(result.rounds, 2);
+    // One execution + a nudge refusal + the hard-stop refusal. The nudge
+    // exists so a multi-step task can take its next step; without new
+    // evidence the second refusal ends the run.
+    assert.equal(result.rounds, 3);
     assert.equal(result.termination, "complete");
     assert.match(result.content, /Answered from the real tool result already collected/);
     assert.match(result.content, /packages, src, tests/);
-    // The second record is the refusal receipt, not a second execution.
+    // Refusal receipts only — the tool never executes a second time.
     assert.equal(result.toolCalls.filter((tc) => tc.result.success).length, 1);
     assert.equal(
       result.toolCalls.filter((tc) => tc.result.data?.code === "DUPLICATE_CALL").length,
-      1,
+      2,
     );
   });
 });

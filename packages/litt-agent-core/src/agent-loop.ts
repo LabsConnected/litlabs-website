@@ -2168,6 +2168,16 @@ function toolCallHasFileEvidence(
 export const MAX_IDENTICAL_INVALID_CALLS = 3;
 
 /**
+ * Duplicate refusals allowed before a hard stop when no new evidence has
+ * been produced. One refusal is a nudge: the model can still run the NEXT
+ * step of a multi-step task (navigate → screenshot/extract/click). A second
+ * refusal with no successful call in between is an unproductive loop and
+ * terminates. Browser state changes are not tracked as evidence, so this is
+ * deliberately a small bound, not a blanket allowance.
+ */
+export const MAX_DUPLICATE_REFUSALS_WITHOUT_PROGRESS = 2;
+
+/**
  * Same-tool streak breaker (ported from Studio's agent-loop-v2.ts,
  * commit 513c11ed — the "image.stock x4 with varying inputs" incident
  * class). duplicateCallRefusal only catches a BYTE-IDENTICAL repeat; this
@@ -2278,6 +2288,8 @@ export async function runAgentLoop(
    *  bound — the loop terminates "failed" instead of burning every
    *  remaining round on a call the model cannot fix. */
   let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" | "streak" } | null = null;
+  /** Reset by any successful call: only unproductive repeats accumulate. */
+  let duplicateRefusalsWithoutProgress = 0;
   let rounds = 0;
   /** Bounded recovery nudges after a final answer that acknowledged a
    *  failed tool call but promised — rather than performed — the fix. */
@@ -2562,42 +2574,31 @@ export async function runAgentLoop(
         data: { code: "REWRITE_REFUSED", toolCallId: tcId, path: pathKey },
       };
     } else if (duplicateRefusal !== null) {
-      // Counted like an invalid call so a model that keeps repeating hits
-      // MAX_IDENTICAL_INVALID_CALLS and the loop stops with a truthful
-      // receipt — the command is never executed a second time.
+      // Counted like an invalid call, but ONE refusal is a nudge rather than
+      // a stop: a multi-step task legitimately repeats a call before moving
+      // to a different tool (measured live: navigate succeeded, the model
+      // repeated navigate, and the turn ended before browser.screenshot).
+      // The hard stop needs a SECOND refusal with no successful call in
+      // between. The command is never executed a second time.
       const sig = `duplicate::${callSignature}`;
       const seen = (invalidCallCounts.get(sig) ?? 0) + 1;
       invalidCallCounts.set(sig, seen);
-      if (seen >= MAX_IDENTICAL_INVALID_CALLS && !repeatedInvalidCall) {
-        repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "duplicate" };
-      }
-      // A duplicate means this EXACT call already succeeded at the current
-      // evidence epoch — repeating it cannot produce new information. Stop
-      // instead of paying another inference round for the model to restate
-      // what the runtime already has. Applies to read-only turns and to a
-      // repeated read-only tool inside any turn (a re-read AFTER a write is
-      // a new epoch and therefore not a duplicate), which is the "models
-      // still repeat successful tool calls" defect.
-      const duplicateIsReadOnly = entry.definition.readOnly === true;
+      duplicateRefusalsWithoutProgress += 1;
       if (
+        duplicateRefusalsWithoutProgress >= MAX_DUPLICATE_REFUSALS_WITHOUT_PROGRESS &&
         !repeatedInvalidCall &&
-        (readOnlyTurn || duplicateIsReadOnly) &&
-        toolCalls.some((tc) => tc.result.success) &&
-        // A repository-analysis request is answered by a SYNTHESIS of
-        // several files, not by the raw dump of whichever call the model
-        // happened to repeat. Measured 2026-12-10: the acceptance prompt
-        // called project.status twice and the duplicate stop ended the
-        // turn after ONE result. Refuse the duplicate and keep going;
-        // the stagnation guard still bounds a model that will not make
-        // a distinct call.
-        !isRepositoryAnalysisRequest
+        toolCalls.some((tc) => tc.result.success)
       ) {
         repeatedInvalidCall = { toolId: parsed.toolId, count: seen, kind: "duplicate" };
       }
       res = {
         status: "failed",
         success: false,
-        message: duplicateRefusal + (seen > 1 ? ` (refused ${seen}× this turn.)` : ""),
+        message:
+          duplicateRefusal +
+          ` Do not repeat it. If the task has remaining steps, take the next one with a different tool ` +
+          `(for example browser.screenshot after browser.navigate); otherwise answer from the result already collected.` +
+          (seen > 1 ? ` (refused ${seen}× this turn.)` : ""),
         data: { code: "DUPLICATE_CALL", toolCallId: tcId },
       };
     } else {
@@ -4283,7 +4284,13 @@ export async function runAgentLoop(
       // though it succeeded. Later successful read-only checks must
       // not erase an earlier unrecovered failure.
       if (!options.verificationGate) {
-        const failedTools = toolCalls.filter((tc) => !tc.result.success);
+        // A refused duplicate is a nudge, not a failed task step: it must
+        // not block an otherwise legitimate answer (measured: navigate →
+        // duplicate navigate → screenshot succeeded, but the refusal made
+        // the final answer count as "claimed success despite failure").
+        const failedTools = toolCalls.filter(
+          (tc) => !tc.result.success && tc.result.data?.code !== "DUPLICATE_CALL",
+        );
         if (failedTools.length > 0) {
           // Check if the model's response acknowledges the failure.
           const acknowledgesFailure = /\b(could not|couldn't|failed|failing|failure|unable|not able|did not (?:run|execute|succeed)|was not (?:run|executed|successful)|not found|does not exist|no such file|missing|error|not completed|did not (?:complete|succeed))\b/i.test(cleanContent);
@@ -4296,7 +4303,9 @@ export async function runAgentLoop(
           // followed by a promise to act later, is an unfinished task: take
           // the corrective call now, or report the blocker and fail honestly.
           const lastToolCall = toolCalls[toolCalls.length - 1];
-          const lastCallFailed = lastToolCall !== undefined && !lastToolCall.result.success;
+          const lastCallFailed = lastToolCall !== undefined &&
+            !lastToolCall.result.success &&
+            lastToolCall.result.data?.code !== "DUPLICATE_CALL";
           const defersAction = /\b(?:i(?:'ll| will)(?: now)?|let me(?: now)?)\s+(?:create|write|run|fix|update|implement|correct|retry|try|apply|rewrite|generate|produce|make|edit|patch|repair|re-?run)\b/i.test(cleanContent);
           if (lastCallFailed && defersAction) {
             if (failureNudges < 1 && round < maxRounds - 1) {
@@ -4812,6 +4821,9 @@ export async function runAgentLoop(
     for (let i = 0; i < execResults.length; i++) {
       const { call, entry } = callsToExecute[i];
       recordToolOutcome(call, entry!, execResults[i]);
+      // Any new successful evidence breaks the duplicate streak: a model may
+      // legitimately revisit a call after doing something else.
+      if (execResults[i].result.success) duplicateRefusalsWithoutProgress = 0;
       // Identical FAILED executions get the same hard-stop treatment as
       // identical INVALID calls: same tool + same inputs + same failure
       // message repeated past the bound is a retry loop, not progress.
