@@ -135,15 +135,6 @@ function GrandHavenSiteCard({
       rel="noreferrer"
       className="group block overflow-hidden rounded-3xl border border-white/15 bg-[#161618] shadow-2xl"
     >
-      <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-        <i aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--hm-green)] shadow-[0_0_12px_var(--hm-green)]" />
-        <span className="hm-mono truncate px-3 text-[10px] uppercase tracking-widest text-zinc-400">
-          litlabs.net — live site
-        </span>
-        <span className="rounded-full bg-[var(--hm-green)]/15 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--hm-green)]">
-          Live
-        </span>
-      </div>
       <div className="p-6 sm:p-8">
         <p className="hm-mono text-[11px] uppercase tracking-[0.22em] text-zinc-500">Grand Haven, Michigan</p>
         <p className="mt-3 text-3xl font-black leading-tight sm:text-4xl">
