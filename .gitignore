@@ -74,6 +74,9 @@ cli/dist/
 # one must never dirty the package's build provenance (write-build-meta.mjs
 # scopes `git status -- .` to the package) or be committed by accident.
 dist.backup-*/
+# Launcher link-target records are rollback artifacts, not source, for the
+# same reason: they must not dirty the package's build provenance.
+litt-cli.link-target-*.txt
 
 # Lint / output files
 eslint-full.txt
