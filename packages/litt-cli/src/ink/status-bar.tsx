@@ -209,7 +209,10 @@ export function StatusBar({
       : hasApproval
         ? "Approve · ask before changes"
         : null;
-  const narrowIdentity = permissionLabel === null && width < 60
+  // Only a fallback for the case where the consolidated strip is NOT
+  // painted. When it is (phones included, since 2026-12-12), repeating
+  // model · locus here printed the same facts twice on one screen.
+  const narrowIdentity = permissionLabel === null && !showContextRow && width < 60
     ? `${shortModelName(activeModel ?? brain) || "model pending"} · ${locus}`
     : null;
 

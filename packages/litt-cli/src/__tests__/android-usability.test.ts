@@ -27,11 +27,16 @@ import { buildCodeSystemPrompt } from "../commands/ask.js";
 import { formatCapabilities } from "../lib/capability-answer.js";
 import { classifyMissionComplexity } from "../lib/mission-complexity.js";
 
-describe("mouse reporting is off on phone terminals", () => {
-  it("is disabled in Termux and on android", () => {
-    expect(shouldEnableMouseTracking({ env: { TERMUX_VERSION: "0.118" }, platform: "android" })).toBe(false);
-    expect(shouldEnableMouseTracking({ env: { PREFIX: "/data/data/com.termux/files/usr" }, platform: "linux" })).toBe(false);
-    expect(shouldEnableMouseTracking({ env: {}, platform: "android" })).toBe(false);
+describe("touch/mouse reporting on phone terminals", () => {
+  // Reversed 2026-12-12: touch scrolling is now a REQUIREMENT on Android.
+  // A one-finger drag is the only natural way to read a long answer on a
+  // phone, and the transcript viewport is row-granular, so a drag decodes
+  // into continuous scroll. The old "off on mobile" rule existed only
+  // because scrolling moved one whole message per notch.
+  it("is enabled in Termux and on android", () => {
+    expect(shouldEnableMouseTracking({ env: { TERMUX_VERSION: "0.118" }, platform: "android" })).toBe(true);
+    expect(shouldEnableMouseTracking({ env: { PREFIX: "/data/data/com.termux/files/usr" }, platform: "linux" })).toBe(true);
+    expect(shouldEnableMouseTracking({ env: {}, platform: "android" })).toBe(true);
   });
 
   it("stays enabled on desktop terminals", () => {
@@ -42,6 +47,8 @@ describe("mouse reporting is off on phone terminals", () => {
   it("honors the explicit override in both directions", () => {
     expect(shouldEnableMouseTracking({ env: { LITT_MOUSE: "1", TERMUX_VERSION: "0.118" }, platform: "android" })).toBe(true);
     expect(shouldEnableMouseTracking({ env: { LITT_MOUSE: "off" }, platform: "win32" })).toBe(false);
+    // The phone opt-out restores Termux's tap-to-focus behaviour.
+    expect(shouldEnableMouseTracking({ env: { LITT_TOUCH_SCROLL: "0", TERMUX_VERSION: "0.118" }, platform: "android" })).toBe(false);
   });
 });
 
@@ -94,14 +101,16 @@ describe("desktop mouse keeps every mode, mobile turns them all off", () => {
     }
   });
 
-  it("the mobile startup write is the disable set, not the enable set", () => {
+  it("the mobile startup write is the enable set (drag scrolling works)", () => {
     const mobile = shouldEnableMouseTracking({ env: { TERMUX_VERSION: "0.118" }, platform: "android" });
     const desktop = shouldEnableMouseTracking({ env: {}, platform: "win32" });
+    const optOut = shouldEnableMouseTracking({ env: { LITT_TOUCH_SCROLL: "0", TERMUX_VERSION: "0.118" }, platform: "android" });
     const write = (enabled: boolean) =>
       enabled ? MOUSE_ENABLE_SEQUENCES : MOUSE_DISABLE_SEQUENCES.join("");
-    expect(write(mobile)).not.toContain("\x1b[?1002h");
-    expect(write(mobile)).toContain("\x1b[?1002l");
+    expect(write(mobile)).toContain("\x1b[?1002h");
+    expect(write(mobile)).toContain("\x1b[?1006h");
     expect(write(desktop)).toContain("\x1b[?1002h");
+    expect(write(optOut)).toContain("\x1b[?1002l");
   });
 });
 

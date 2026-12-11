@@ -61,6 +61,13 @@ export interface ReadMatch {
   calls: ReadToolCall[];
   /** Whether a synthesis model call is needed to combine/format results. */
   needsSynthesis: boolean;
+  /**
+   * Run THIS call set even though synthesis is required. Without it, a
+   * synthesizing match fell back to the agent loop, where the model chose
+   * one tool (project.profile) and answered "inspect this repository" from
+   * that single line. Evidence-first: the calls run, the model explains.
+   */
+  forceDeterministicEvidence?: boolean;
   /** Human-readable summary of what was matched. */
   summary: string;
 }
@@ -277,6 +284,67 @@ function fileReadPath(input: string): string | null {
   return null;
 }
 
+/** "Inspect/scan/audit/analyse this repo" — whole-repository evidence. */
+const REPO_INSPECTION_RE =
+  /^(?:inspect|scan|audit|analy[sz]e)\s+(?:this|the|my|our)\s+(?:repo|repository|project|codebase|code\s*base|workspace|monorepo)\b/;
+
+/**
+ * "Explain what is inside the packages directory" / "what does src/
+ * contain" — a bounded listing of the named directory plus synthesis from
+ * the REAL entries, never a model invention and never a filesystem search
+ * pattern request.
+ */
+function matchDirectoryExplanation(lower: string): ReadMatch | null {
+  if (NON_WORKSPACE_FILE_LOCATION.test(lower)) return null;
+  const patterns: RegExp[] = [
+    /^(?:explain|describe|break\s+down|tell\s+me\s+about)\s+(?:what(?:'s|\s+is)?\s+(?:inside|in)\s+)?(?:the\s+|my\s+|this\s+)?([\w./-]+)\s+(?:directory|folder)\b/,
+    /^what\s+(?:is|'s)\s+(?:inside|in)\s+(?:the\s+|my\s+|this\s+)?([\w./-]+)\s+(?:directory|folder)\b/,
+    /^what\s+does\s+(?:the\s+)?([\w./-]+)\s+(?:directory|folder)\s+(?:contain|include|hold)\b/,
+    /^(?:explain|describe)\s+(?:the\s+)?([\w./-]+)\s+(?:directory|folder)\b/,
+  ];
+  for (const re of patterns) {
+    const m = lower.match(re);
+    if (!m) continue;
+    const raw = (m[1] ?? "").replace(/[.,;:!?]+$/, "");
+    if (!raw || /^(?:this|that|the|my|a|an|current)$/.test(raw)) continue;
+    const path = raw === "." || raw === "./" ? "." : raw.replace(/\/+$/, "");
+    const where = path === "." ? "the project root" : `\`${path}/\``;
+    return {
+      calls: [{
+        toolId: "project.list_files",
+        args: { path },
+        label: path === "." ? "List project root" : `List ${path}/`,
+      }],
+      // The listing is evidence; the EXPLANATION is the answer.
+      needsSynthesis: true,
+      forceDeterministicEvidence: true,
+      summary: `Explain ${where}`,
+    };
+  }
+  return null;
+}
+
+/**
+ * Whole-repository inspection evidence. project.profile alone answers
+ * "what package is this", not "what is this repository" — this match adds
+ * branch, git state, recent commits and the root listing so the answer is
+ * an actual analysis of the repo instead of a repeated identity line.
+ */
+export function buildRepoInspectionMatch(): ReadMatch {
+  return {
+    calls: [
+      { toolId: "project.profile", args: {}, label: "Project profile" },
+      { toolId: "project.branch", args: {}, label: "Current branch" },
+      { toolId: "project.status", args: {}, label: "Git status" },
+      { toolId: "project.log", args: { count: 5 }, label: "Recent commits" },
+      { toolId: "project.list_files", args: { path: "." }, label: "Root directory" },
+    ],
+    needsSynthesis: true,
+    forceDeterministicEvidence: true,
+    summary: "Repository inspection",
+  };
+}
+
 /**
  * Map a read-intent query to canonical read-only tool calls.
  * Returns null if the query doesn't match any read pattern (shouldn't
@@ -332,6 +400,24 @@ export function matchReadTools(input: string): ReadMatch | null {
   // then answered from memory.
   const namedFallback = namedFileReadFallback(input, lower);
   if (namedFallback) return namedFallback;
+
+  // ─── Directory explanation ────────────────────────────────────────
+  // "Explain what is inside the packages directory" was CHAT: the model
+  // produced a generic essay about what directories usually contain and
+  // made zero tool calls (measured live, 2026-12-11). A directory
+  // explanation is a bounded read of THAT directory: list it, hand the
+  // real entries to the synthesizer, and answer from them.
+  const directoryExplanation = matchDirectoryExplanation(lower);
+  if (directoryExplanation) return directoryExplanation;
+
+  // ─── Whole-repository inspection ──────────────────────────────────
+  // "Inspect this repository and tell me its structure and stack" only
+  // returned project.profile's bare identity line (and repeated it as the
+  // answer). Inspection is multi-signal evidence: identity, branch, git
+  // state, recent commits, and the real root listing, synthesized once.
+  if (REPO_INSPECTION_RE.test(lower)) {
+    return buildRepoInspectionMatch();
+  }
 
   // ─── Package inspection (framework, package manager, scripts, deps) ───
   const packageSignals = [

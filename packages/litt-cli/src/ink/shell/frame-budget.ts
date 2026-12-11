@@ -73,9 +73,13 @@ export function computeFrameBudget(
   // must not compete with the workstream dock. 3 chrome rows (margin +
   // divider + composer) + the status bar otherwise leave the content
   // region its accepted height. The spare row is kept whenever it fits.
-  const canAffordStrip = !options.compactStatus
-    && available >= 20
-    && (options.columns ?? 999) >= 60;
+  // One consolidated status strip (model · provider · locus · workspace)
+  // is the ONLY place that information lives — the header no longer
+  // carries a second copy. It is therefore kept on narrow terminals too:
+  // dropping it on a phone removed the project/execution context entirely.
+  // formatStatusContext truncates to the terminal width, so this costs a
+  // row, never a wrapped line.
+  const canAffordStrip = !options.compactStatus && available >= 18;
   const statusRows: StatusRows = canAffordStrip ? 2 : available >= 9 ? 1 : 0;
   const slack = available >= 16 ? 1 : 0;
   const chromeRows = 3 + statusRows + slack;

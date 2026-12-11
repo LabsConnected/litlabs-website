@@ -28,7 +28,15 @@
 
 import type { ChatMessage } from "./cockpit-store.js";
 
-export const MAX_CHAT_MESSAGES = 50;
+/**
+ * No message-count ceiling. The old 50-message bound dropped earlier
+ * turns from the logical transcript ("previous responses" disappeared
+ * mid-conversation). Scrolling can only show what is still stored, so
+ * preserving the complete conversation is a scrolling requirement, not
+ * a nicety. Memory is bounded per turn elsewhere (max-rounds, session
+ * persistence), not by silently deleting history here.
+ */
+export const MAX_CHAT_MESSAGES = Number.POSITIVE_INFINITY;
 
 export class ChatTranscriptStore {
   private messages: ChatMessage[] = [];
@@ -70,7 +78,7 @@ export class ChatTranscriptStore {
    */
   add(msg: Omit<ChatMessage, "id">): string {
     const id = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    this.messages = [...this.messages.slice(-(MAX_CHAT_MESSAGES - 1)), { ...msg, id }];
+    this.messages = [...this.messages, { ...msg, id }];
     return id;
   }
 

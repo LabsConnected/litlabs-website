@@ -26,7 +26,6 @@
 
 import React from "react";
 import { Box, Text, useStdout } from "ink";
-import { COLORS } from "./colors.js";
 import type { ExecutionTarget } from "../lib/execution-target.js";
 import { SectionDivider, classifyWidth, formatGitDirty, truncateMid } from "./ui-primitives.js";
 import { FUSION_ART, FUSION_COMPACT, FusionLockup, type FusionActivity } from "./fusion-brand.js";
@@ -54,8 +53,15 @@ export function formatHeaderLaneText(
   laneError: string | null | undefined,
   executionTarget: ExecutionTarget,
   narrow: boolean,
+  locus?: "LOCAL" | "PC-ASSISTED" | "REMOTE",
 ): string {
-  const target = executionTarget === "remote" ? "remote" : "local";
+  // The lane label must agree with the status strip's execution locus.
+  // The header used to print a config-derived "local" even when the
+  // probe had answered over Tailscale (status strip: PC-ASSISTED) — the
+  // same screen said two different things about where inference ran.
+  const target = executionTarget === "remote"
+    ? "REMOTE"
+    : (locus ?? "LOCAL");
   const laneCore = laneReady
     ? `${providerLane} · ${target}`
     : laneError
@@ -105,6 +111,8 @@ export interface HeaderProps {
   connected: boolean;
   /** The CONFIGURED execution target (see lib/execution-target.ts). */
   executionTarget: ExecutionTarget;
+  /** Where the MODEL executes — must match the status strip. */
+  locus?: "LOCAL" | "PC-ASSISTED" | "REMOTE";
   localRuntime: string;
   remoteRuntime: string;
   mode: string;
@@ -125,12 +133,6 @@ export interface HeaderProps {
 export function Header({
   project,
   branch,
-  brain,
-  activeModel,
-  providerLane,
-  laneReady,
-  laneError,
-  executionTarget,
   gitModified = 0,
   gitUntracked = 0,
   activity = "idle",
@@ -138,16 +140,20 @@ export function Header({
   const { stdout } = useStdout();
   const width = stdout?.columns ?? 80;
   const w = classifyWidth(width);
-  // Shared content column — identical to LiTTShell's contentWidth so the
-  // header, divider, transcript, composer, and footer share left/right edges.
-  const contentWidth = Math.max(32, Math.min(CONTENT_MEASURE, width - 4));
+  // Shared content column — the SAME derivation LiTTShell uses, so the
+  // header, divider, transcript, composer and footer share left/right
+  // edges at every width. The old `width - 4` with a 32-column floor was
+  // wider than the shell's column on narrow terminals, and on a very
+  // narrow one it exceeded the terminal itself: the wordmark row wrapped,
+  // grew past `headerRowsForColumns`, and collided with the transcript.
+  const gutter = w === "narrow" ? 2 : 4;
+  const contentWidth = Math.max(20, Math.min(CONTENT_MEASURE, width - gutter));
 
-  // Right side: "{model} · {lane} · {target}" — the model the next turn
-  // will actually use (the compact header detail), the probed lane, and
-  // the configured target. On narrow terminals the model drops first.
-  // See formatHeaderLaneText for the derivation (shared with its tests).
-  const laneColor = laneReady ? COLORS.secondary : laneError ? COLORS.error : COLORS.warning;
-  const laneText = formatHeaderLaneText(brain, activeModel, providerLane, laneReady, laneError, executionTarget, w === "narrow");
+  // The right-hand model/provider/locus label is GONE from the header.
+  // Model, provider, execution location and workspace now live in exactly
+  // one place — the status strip under the composer — so the two can never
+  // disagree and the wordmark can never be squeezed by a long label.
+  // formatHeaderLaneText stays exported for its unit contract.
 
   const dirtyLabel = formatGitDirty(gitModified, gitUntracked);
   const projectLine = branch && branch !== "unknown"
@@ -157,16 +163,14 @@ export function Header({
   return (
     <Box flexDirection="column" paddingX={w === "narrow" ? 1 : 2}>
       <Box flexDirection="column" width={contentWidth}>
-        {/* Two rows of identity: the Fusion wordmark on the left, the
-            lane the next turn will actually use on the right. The lane
-            keeps its top alignment so the 5-row mark never pushes it
-            off the first line. */}
-        <Box justifyContent="space-between" alignItems="flex-start">
+        {/* The lockup owns its rows alone. Nothing shares the row with
+            the 27-column wordmark, so it can never be pushed or wrapped
+            by a status label (the "logo/header collision"). */}
+        <Box flexDirection="column">
           <FusionLockup
             variant={w === "narrow" ? "compact" : "full"}
             activity={activity}
           />
-          <Text color={laneColor} wrap="truncate-middle">{laneText}</Text>
         </Box>
         {w !== "narrow" && projectLine.length > 0 && (
           <Text dimColor>{truncateMid(projectLine, contentWidth - (dirtyLabel ? dirtyLabel.length + 3 : 0))}{dirtyLabel ? ` · ${dirtyLabel}` : ""}</Text>

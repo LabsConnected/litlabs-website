@@ -108,10 +108,36 @@ export function estimateMessageHeight(msg: ChatMessage, width: number): number {
 function fenceRuleText(width: number, lang?: string): string {
   const w = Math.max(8, width);
   if (!lang) return "─".repeat(w);
-  const tag = ` ${lang} `;
+  // The rule MUST be exactly `width` columns. A long language tag (or one
+  // wrapped inside a narrow phone column) used to overflow the row, Ink
+  // wrapped it into a second physical line the height estimator never
+  // counted, the fixed region overflowed, and the frame scrolled — which
+  // is what looked like "corrupted code blocks". Truncate the tag, keep
+  // the rule one row.
   const left = 2;
-  const right = Math.max(2, w - left - tag.length);
-  return "─".repeat(left) + tag + "─".repeat(right);
+  const maxTag = Math.max(1, w - left - 2);
+  let tag = lang.length + 2 > maxTag ? lang.slice(0, Math.max(1, maxTag - 3)) + "…" : lang;
+  const text = ` ${tag} `;
+  const right = Math.max(0, w - left - text.length);
+  return "─".repeat(left) + text + "─".repeat(right);
+}
+
+/** Row clip for a message that straddles the viewport edge — the second
+ *  half of row-granular scrolling (scroll-model.ts). Both fields count
+ *  CONTENT rows, never the routing footer or the margin. */
+export interface RowClip {
+  /** Rows skipped at the top of this message. */
+  skip?: number;
+  /** Rows shown (null/undefined = to the end). */
+  limit?: number | null;
+}
+
+/** Slice a message's wrapped rows to the clip, clamping to what exists. */
+function clipLines(total: number, clip?: RowClip): { skip: number; end: number } {
+  if (!clip || (clip.skip == null && clip.limit == null)) return { skip: 0, end: total };
+  const skip = Math.max(0, Math.min(Math.max(0, total - 1), clip.skip ?? 0));
+  const limit = clip.limit == null ? total - skip : Math.max(1, clip.limit);
+  return { skip, end: Math.min(total, skip + limit) };
 }
 
 /**
@@ -137,29 +163,38 @@ function ThinkingIndicator({ startedAt }: { startedAt: number }): React.ReactEle
   );
 }
 
-function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): React.ReactElement {
+function AssistantMessage({ msg, width, clip }: { msg: ChatMessage; width: number; clip?: RowClip }): React.ReactElement {
   const isStreaming = msg.status === "streaming";
   const isError = msg.status === "error";
   const bodyColor = isError ? COLORS.error : COLORS.text;
   const bodyWidth = Math.max(8, width - 2);
   // Collapse excess blank rows and expand tabs before wrapping/measuring.
   const body = normalizeMessageBody(msg.content);
-  const lines = body.length === 0
+  const allLines = body.length === 0
     ? []
     : wrapText(body, bodyWidth);
-  const footer = routingFooter(msg);
+  // Row window: the whole message when standalone, an inner line range
+  // when it straddles the viewport edge.
+  const window = clipLines(allLines.length, clip);
+  const lines = allLines.slice(window.skip, window.end);
+  const clippedTop = window.skip > 0;
+  const showsTail = window.end >= allLines.length;
+  const footer = showsTail ? routingFooter(msg) : null;
 
   // Render the body as styled markdown segments per line (code-fence
   // state threaded across lines). Errors render plain (never styled —
-  // the error text is the message).
+  // the error text is the message). Rows outside the window still pass
+  // through the fence scanner (without painting) so a code block that
+  // started above the window keeps its styling and its closing rule.
   const rendered = useMemo(() => {
     if (isError) return null;
     let inCode = false;
     let lang: string | undefined;
-    return lines.map((line, i) => {
+    return allLines.map((line, i) => {
       const res = cachedMarkdownLine(line, inCode, lang);
       inCode = res.inCode;
       lang = res.lang;
+      if (i < window.skip || i >= window.end) return null;
       if (res.isFence) {
         // The fence delimiter becomes the code block's top/bottom edge —
         // a distinct, readable container boundary with the language
@@ -181,7 +216,7 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
       // pushed a full-width row two columns past the box, Ink wrapped it
       // again, and the extra frame rows were what clipped the top of the
       // transcript and split leading characters away from their line.
-      const caret = isStreaming && i === lines.length - 1 && line.length < bodyWidth ? "▋" : "";
+      const caret = isStreaming && i === allLines.length - 1 && line.length < bodyWidth ? "▋" : "";
       return (
         <Text key={i} color={bodyColor}>
           {res.segments.map((seg, j) => (
@@ -192,13 +227,13 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
       );
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [msg.content, width, isStreaming, isError]);
+  }, [msg.content, width, isStreaming, isError, window.skip, window.end]);
 
   const plainBody = isError || rendered === null;
   return (
     <Box flexDirection="column">
       <Box flexDirection="row">
-        <Text bold color={COLORS.brand}>◈ </Text>
+        <Text bold color={COLORS.brand}>{clippedTop ? "  " : "◈ "}</Text>
         <Box flexDirection="column" flexGrow={1}>
           {lines.length === 0 ? (
             isStreaming
@@ -206,9 +241,9 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
               : <Text color={bodyColor} dimColor={!isError}>…</Text>
           ) : plainBody ? (
             lines.map((line, i) => (
-              <Text key={i} color={bodyColor}>
+              <Text key={window.skip + i} color={bodyColor}>
                 {line.length === 0 ? " " : line}
-                {isStreaming && i === lines.length - 1 && line.length < bodyWidth ? "▋" : ""}
+                {isStreaming && window.skip + i === allLines.length - 1 && line.length < bodyWidth ? "▋" : ""}
               </Text>
             ))
           ) : (
@@ -239,17 +274,19 @@ function StyledSegment({ seg }: { seg: MarkdownSegment }): React.ReactElement {
   return <Text>{seg.text}</Text>;
 }
 
-function UserMessage({ msg, width }: { msg: ChatMessage; width: number }): React.ReactElement {
+function UserMessage({ msg, width, clip }: { msg: ChatMessage; width: number; clip?: RowClip }): React.ReactElement {
   // User messages echo single-line (collapse newlines), wrapped to the
   // same measure as assistant content, led by the › prompt marker.
   const single = singleLine(msg.content);
-  const lines = wrapText(single, Math.max(8, width - 2));
+  const all = wrapText(single, Math.max(8, width - 2));
+  const window = clipLines(all.length, clip);
+  const lines = all.slice(window.skip, window.end);
   return (
     <Box flexDirection="row">
-      <Text bold color={COLORS.brand}>› </Text>
+      <Text bold color={COLORS.brand}>{window.skip > 0 ? "  " : "› "}</Text>
       <Box flexDirection="column" flexGrow={1}>
         {lines.map((line, i) => (
-          <Text key={i} color={COLORS.textBright}>{line}</Text>
+          <Text key={window.skip + i} color={COLORS.textBright}>{line}</Text>
         ))}
       </Box>
     </Box>
@@ -260,17 +297,19 @@ export interface ChatMessageViewProps {
   msg: ChatMessage;
   /** Content width (defaults to the reading measure). */
   width?: number;
+  /** Row window inside this message (row-granular scrolling). */
+  clip?: RowClip;
 }
 
 /**
  * Single chat message — unbordered, for embedding in any surface.
  */
-function ChatMessageViewImpl({ msg, width = CONTENT_MEASURE }: ChatMessageViewProps): React.ReactElement {
+function ChatMessageViewImpl({ msg, width = CONTENT_MEASURE, clip }: ChatMessageViewProps): React.ReactElement {
   return (
     <Box flexDirection="column">
       {msg.role === "user"
-        ? <UserMessage msg={msg} width={width} />
-        : <AssistantMessage msg={msg} width={width} />}
+        ? <UserMessage msg={msg} width={width} clip={clip} />
+        : <AssistantMessage msg={msg} width={width} clip={clip} />}
     </Box>
   );
 }
@@ -285,7 +324,9 @@ function ChatMessageViewImpl({ msg, width = CONTENT_MEASURE }: ChatMessageViewPr
  */
 export const ChatMessageView = React.memo(
   ChatMessageViewImpl,
-  (prev, next) => prev.msg === next.msg && prev.width === next.width,
+  (prev, next) => prev.msg === next.msg && prev.width === next.width
+    && prev.clip?.skip === next.clip?.skip
+    && prev.clip?.limit === next.clip?.limit,
 );
 
 export interface ChatTranscriptProps {

@@ -526,6 +526,16 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
   { test: (_l, c) =>
       /^(?:list|show|display)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|any\s+|actual\s+|real\s+|full\s+|complete\s+|entire\s+|top[-\s]?level\s+|root\s+|project\s+|workspace\s+|repo\s+|repository\s+|current\s+|first\s+|last\s+|\d+\s+)*folders?\b/.test(c)
       && !NON_WORKSPACE_FILE_LOCATION.test(c) },
+  // "explain what is inside the packages directory" / "describe src/" —
+  // a bounded listing of the named directory. Without this the request
+  // classified CHAT: the model answered with a generic essay about what
+  // directories usually contain and made zero tool calls (measured live).
+  { test: (_l, c) =>
+      /^(?:explain|describe|break\s+down|tell\s+me\s+about)\b.*\b(?:directory|folder)\b/.test(c)
+      && !NON_WORKSPACE_FILE_LOCATION.test(c) },
+  { test: (_l, c) =>
+      /^what\s+(?:is|'s)\s+(?:inside|in)\s+(?:the\s+|my\s+|this\s+)?[\w./-]+\s+(?:directory|folder)\b/.test(c)
+      && !NON_WORKSPACE_FILE_LOCATION.test(c) },
   // "what's inside this directory" / "what is in the project/workspace"
   { test: (_l, c) =>
       /^what'?s?\s+(?:inside|in)\s+(?:this|the|my|current)\s+(?:directory|folder|dir|project|repo|repository|workspace|codebase|cwd)\b/.test(c)

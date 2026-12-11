@@ -42,6 +42,7 @@ import {
   formatDeterministicReadAnswer,
   isVerbatimReadRequest,
   matchReadTools,
+  formatReadResultsForSynthesis,
   type ReadMatch,
 } from "../lib/read-lane.js";
 import {
@@ -546,15 +547,28 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // mutation the direct planner would perform.
   const deterministicReadMatch =
     !identityOnly && !directAnswerOnly ? matchReadTools(question) : null;
+  // Inspection and directory-explanation matches carry their own evidence
+  // set and MUST run it: left to the agent loop, the model picked a single
+  // identity tool and answered from that. A forced match keeps the
+  // deterministic calls and still asks the model to explain them.
   const deterministicReadPlan =
-    deterministicReadMatch && !deterministicReadMatch.needsSynthesis ? deterministicReadMatch : null;
+    deterministicReadMatch && (!deterministicReadMatch.needsSynthesis || deterministicReadMatch.forceDeterministicEvidence)
+      ? deterministicReadMatch
+      : null;
   // Only model-FREE lanes may skip the probe. Two neighbours stay out:
   //   - a sequential request is decomposed deterministically but each step
   //     still runs through runAgentLoop, so it keeps probe + modelRuntime;
   //   - the identity answer is template text, but the cockpit prints the
   //     routed provider/model line with it (ask-model-selection asserts that
   //     contract), so it keeps the route it has always had.
-  const deterministicOnly = Boolean(deterministicOpsPlan || deterministicReadPlan);
+  // A forced-evidence match is NOT model-free: its calls are deterministic
+  // but the ANSWER is an explanation the model must write over that
+  // evidence. Counting it as deterministic skipped the provider probe,
+  // left `model` null, and printed the raw listing as the "explanation".
+  const deterministicOnly = Boolean(
+    deterministicOpsPlan ||
+    (deterministicReadPlan && !deterministicReadPlan.forceDeterministicEvidence),
+  );
   perfMark("ask:before-local-lane-probe");
   const localLane = deterministicOnly || providerConfigured ? null : await probeLocalLane();
   perfMark("ask:after-local-lane-probe");
@@ -1749,13 +1763,36 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
       const fallback = results
         .map((r) => `${r.label}: ${r.result.success ? r.result.message : `FAILED — ${r.result.message}`}`)
         .join("\n");
+      // Optional synthesis over the REAL evidence. Inspection and
+      // directory-explanation matches exist because the answer is prose
+      // about the evidence — printing the tool lines as the "explanation"
+      // both duplicated the tool output and answered nothing. The prompt
+      // contains only the evidence and forbids fabrication.
+      let synthesized: AgentLoopResult | null = null;
+      if (match.forceDeterministicEvidence && model) {
+        const synthesisPrompt = formatReadResultsForSynthesis(question, results);
+        // ONE round: the evidence is already gathered. Without the cap the
+        // model re-ran list_files/status/check on top of the evidence and
+        // the answer took 225s instead of explaining what it was given.
+        synthesized = await runAgentLoop(synthesisPrompt, { ...loopOptions, maxRounds: 1 });
+      }
+      const synthesizedText = synthesized?.content?.trim() ?? "";
+      const content = synthesizedText || deterministic || fallback;
+      // A synthesis that RETURNED prose is the answer. The loop's
+      // max-rounds verdict describes the tool loop, not whether the user
+      // got an explanation — reporting it as a failed run made a correct,
+      // complete answer exit 1 and print "agent may not have finished".
+      const complete = synthesizedText.length > 0 || allOk;
       return {
-        content: deterministic ?? fallback,
+        content,
+        // The evidence calls are THIS lane's receipt. A synthesis round
+        // that re-listed the same directory is not additional work the
+        // operator should see repeated in the tool count.
         toolCalls,
-        rounds: results.length,
+        rounds: results.length + (synthesized?.rounds ?? 0),
         durationMs: Date.now() - startedAt,
-        usage: { total_tokens: 0, available: true },
-        termination: allOk ? "complete" : "failed",
+        usage: synthesized?.usage ?? { total_tokens: 0, available: true },
+        termination: !allOk ? "failed" : complete ? "complete" : "failed",
       };
     };
 
@@ -1926,7 +1963,11 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // fallback, duplicate refusal, max-rounds receipt).
     const deterministicLane =
       identityOnly || directOpsPlan !== null || deterministicRead !== null;
-    if (!output.structured && result.content?.trim() && (deterministicLane || !streamedAny)) {
+    // Print only when nothing was streamed. A forced-evidence lane now
+    // synthesizes through the same streaming path, so re-printing
+    // `result.content` after it produced the SAME answer twice on screen
+    // (the duplicate-response defect).
+    if (!output.structured && result.content?.trim() && !streamedAny) {
       console.log(result.content);
     }
 

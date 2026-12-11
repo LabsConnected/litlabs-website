@@ -389,6 +389,16 @@ export function CockpitApp({
       if (!store.state.isProcessing) controller.toggleMode();
       return;
     }
+    // Esc while scrolled into history — return to the live conversation
+    // and put the caret back in the composer. Reading a long inspection
+    // answer must never be a trap: one Esc is the way out on every
+    // keyboard (phones have no Ctrl+End), and it is the only behavior Esc
+    // has when idle except the composer's own draft clear (next press).
+    if (key.escape && !runActive && store.state.transcriptAnchor !== null) {
+      store.actions.setTranscriptAnchor(null);
+      store.actions.bumpFocus();
+      return;
+    }
     // Esc while working — cancel the active mission/chat (the composer
     // shows "Esc to stop"; this makes it true). Esc when idle is the
     // composer's own "clear draft" — the app handler ignores it here.
@@ -460,7 +470,7 @@ export function CockpitApp({
     } else if (input === "?") {
       if (!store.state.isProcessing) store.actions.setOverlay("help");
     }
-  }, [controller, session, store, approvalBridge, exit, cancelActiveWork]);
+  }, [controller, session, store, approvalBridge, exit, cancelActiveWork, runActive]);
 
   const disabled = store.state.isProcessing
     || store.state.holoState === "RUNNING"
@@ -586,7 +596,7 @@ export function CockpitApp({
 
   return (
     <OverlayKeyboardProvider appShortcutHandler={appShortcutHandler} busyRef={busyRef}>
-    <Box flexDirection="column">
+    <Box flexDirection="column" width="100%">
       {/* Header — the compact identity bar: mark + lane · target,
           project / branch, one divider. Diagnostic badges live in
           /status; real tool work shows in the transcript. */}
@@ -614,6 +624,7 @@ export function CockpitApp({
         }
         connected={store.state.connected}
         executionTarget={store.state.executionTarget}
+        locus={statusLocus}
         localRuntime={store.state.localRuntime}
         remoteRuntime={store.state.remoteRuntime}
         mode={store.state.mode}
@@ -787,6 +798,7 @@ export function CockpitApp({
             transcriptAnchor={store.state.transcriptAnchor}
             onTranscriptPageChange={store.actions.setTranscriptPage}
             onLiveViewportStart={store.actions.setTranscriptLiveStart}
+            onTranscriptRowTotalChange={store.actions.setTranscriptRowTotal}
             onTranscriptAnchorChange={store.actions.setTranscriptAnchor}
             project={store.state.project}
             branch={store.state.branch}

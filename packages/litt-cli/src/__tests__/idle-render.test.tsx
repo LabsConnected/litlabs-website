@@ -171,21 +171,20 @@ describe("idle cockpit does not repaint", () => {
 });
 
 describe("idle cockpit layout", () => {
-  it("idle Welcome state does not reserve full-height blank space", async () => {
+  it("idle Welcome claims the full viewport with the composer pinned at the bottom", async () => {
     process.env.LITT_MODEL = INSTALLED;
     const c = await mount();
     try {
-      // The byte stream shaped by the real ANSI emulator — the true final
-      // frame (cursor moves/erases replayed), not several writes pasted
-      // together. See emulateAnsiFrame and its header comment.
+      // Reversed 2026-12-12: the idle shell must occupy the WHOLE terminal
+      // instead of a short frame pinned to the top ("LiTT appears small and
+      // constrained"). The content region now claims its full accepted
+      // height in the Welcome state too, and the composer sits on the last
+      // rows exactly as it does mid-conversation.
       const grid = emulateAnsiFrame(c.raw());
-      // Count blank lines anywhere in the idle frame — the bug reserves
-      // a ~10-line dead block under the Welcome screen because the swap
-      // container is given the FULL content height even though Welcome
-      // only has a handful of lines to show. A natural-flow Welcome
-      // should produce at most a couple of spacer lines.
-      const blankRun = grid.filter((l) => l.trim() === "").length;
-      expect(blankRun).toBeLessThan(6);
+      const promptRow = grid.findIndex((l) => l.includes("›"));
+      expect(promptRow, "composer prompt missing").toBeGreaterThan(0);
+      expect(promptRow, "composer is not anchored at the bottom").toBeGreaterThanOrEqual(grid.length - 8);
+      expect(grid.some((l) => l.includes("What do you want to build?"))).toBe(true);
     } finally {
       c.cleanup();
     }

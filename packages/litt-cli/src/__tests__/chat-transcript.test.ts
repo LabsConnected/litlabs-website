@@ -374,8 +374,8 @@ describe("Chat transcript — finalize safety", () => {
   });
 });
 
-describe("Chat transcript — bounding", () => {
-  it("bounds the transcript to the last MAX_CHAT_MESSAGES entries", () => {
+describe("Chat transcript — complete history", () => {
+  it("never drops earlier responses from the logical transcript", () => {
     const store = new ChatTranscriptStore();
     // Add well over the cap (alternating user/assistant pairs).
     for (let i = 0; i < 60; i++) {
@@ -387,12 +387,11 @@ describe("Chat transcript — bounding", () => {
         status: "complete",
       });
     }
-    // The transcript is bounded — older messages are dropped, but the
-    // most recent responses remain (the response does not disappear
-    // after the next command, but unbounded growth is prevented).
-    expect(store.length()).toBeLessThanOrEqual(50);
+    // Scrolling can only reach what is still stored. The old 50-message
+    // bound silently deleted earlier exchanges mid-conversation.
+    expect(store.length()).toBe(120);
     const snap = store.snapshot();
-    // The most recent messages are preserved.
+    expect(snap[0].content).toBe("q0");
     expect(snap[snap.length - 1].content).toBe("a59");
     expect(snap[snap.length - 2].content).toBe("q59");
   });

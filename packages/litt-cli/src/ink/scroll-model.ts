@@ -178,6 +178,121 @@ export function endAnchor(): null {
   return null;
 }
 
+// ─── Row-granular viewport (2026-12-12) ────────────────────────────
+// The message-level `computeViewport` above is still correct for budget
+// math, but it is the wrong unit for READING: a 60-line answer moved the
+// viewport by the whole block, and anything taller than the region could
+// only show its head (scrolled) or its tail (live) — the middle was
+// unreachable, which is what made long inspections feel trapped. A row
+// window slices the SAME layout at line granularity, so wheel notches and
+// finger drags move a few lines and every line of a long answer is
+// reachable.
+
+/** Rows a single wheel notch / drag notch moves. Small enough to feel
+ *  continuous on a phone, large enough not to need dozens of swipes. */
+export const SCROLL_ROWS_PER_NOTCH = 3;
+
+/** A row-granular viewport: which messages to render, and how much of the
+ *  first/last one is visible. Indices are absolute in the logical
+ *  transcript; `skipRows`/`limitRows` only affect the edge messages. */
+export interface RowWindow {
+  /** First rendered message index. */
+  start: number;
+  /** Exclusive end message index. */
+  end: number;
+  /** Content rows skipped at the top of messages[start]. */
+  skipRows: number;
+  /** Content rows shown of messages[end-1] (null = the whole message). */
+  limitRows: number | null;
+  /** Absolute row index of the first painted row (for the position label). */
+  topRow: number;
+  /** Rows actually painted. */
+  shownRows: number;
+  atBottom: boolean;
+  hasAbove: boolean;
+  /** Rows hidden below the window. */
+  belowRows: number;
+}
+
+const EMPTY_WINDOW: RowWindow = {
+  start: 0, end: 0, skipRows: 0, limitRows: null,
+  topRow: 0, shownRows: 0, atBottom: true, hasAbove: false, belowRows: 0,
+};
+
+/**
+ * Compute the row window for the region.
+ *
+ * @param anchor absolute row index of the top visible row, or null for
+ *               LIVE (follow the newest rows).
+ * @param reserveRows rows kept free below the window (scroll indicator).
+ */
+export function computeRowWindow(
+  messages: ChatMessage[],
+  layout: TranscriptLayout,
+  regionHeight: number,
+  anchor: number | null,
+  reserveRows = 0,
+): RowWindow {
+  const n = messages.length;
+  if (n === 0) return EMPTY_WINDOW;
+  const budget = Math.max(4, Math.floor(regionHeight) - Math.max(0, reserveRows));
+  const total = layout.total;
+
+  const topRow = anchor === null
+    ? Math.max(0, total - budget)
+    : Math.max(0, Math.min(Math.floor(anchor), Math.max(0, total - 1)));
+
+  // Locate the message that owns topRow. prefix[i+1] - prefix[i] covers the
+  // message's content rows plus its one-row top margin (i > 0), so a
+  // window that starts on the margin simply begins at that message's
+  // first content row.
+  let idx = 0;
+  while (idx < n - 1 && layout.prefix[idx + 1] <= topRow) idx++;
+  const contentTop = layout.prefix[idx] + (idx > 0 ? 1 : 0);
+  const skipRows = Math.max(0, Math.min(Math.max(0, layout.heights[idx] - 1), topRow - contentTop));
+
+  let used = layout.heights[idx] - skipRows;
+  let end = idx + 1;
+  let limitRows: number | null = null;
+  // The anchored message alone can be taller than the region (the exact
+  // case that used to be unreachable): show the next `budget` rows of it.
+  if (used > budget) {
+    limitRows = budget;
+    used = budget;
+    end = idx + 1;
+  }
+  while (limitRows === null && end < n) {
+    const h = layout.heights[end];
+    if (used + 1 + h <= budget) {
+      used += 1 + h;
+      end++;
+      continue;
+    }
+    // Fill the remaining rows with the head of the next message rather
+    // than leaving a gap — this is what makes scrolling continuous.
+    const partial = budget - used - 1;
+    if (partial >= 2) {
+      used += 1 + partial;
+      end++;
+      limitRows = partial;
+    }
+    break;
+  }
+
+  const atBottom = end === n;
+  return {
+    start: idx,
+    end,
+    skipRows,
+    limitRows,
+    topRow,
+    shownRows: used,
+    atBottom,
+    hasAbove: topRow > 0,
+    belowRows: Math.max(0, total - (topRow + used)),
+  };
+}
+
 /** Scrollbar track glyphs — filled / empty. */
 const BAR_FILLED = "█";
 const BAR_EMPTY = "░";
@@ -205,7 +320,10 @@ export function scrollPositionLabel(
   if (viewport.hasAbove) parts.push(`↑ ${viewport.start} older`);
   if (viewport.belowCount > 0) parts.push(`↓ ${viewport.belowCount} new`);
   parts.push(`${bar} ${percent}%`);
-  const hint = options.hint ?? "Ctrl+End latest";
+  // Esc is the one key present on every phone keyboard and desktop
+  // terminal — the escape hatch out of scrolled history ("never trapped
+  // in inspection mode"). Ctrl+End still works as the explicit jump.
+  const hint = options.hint ?? "Esc latest";
   if (hint) parts.push(hint);
   return parts.join(" · ");
 }

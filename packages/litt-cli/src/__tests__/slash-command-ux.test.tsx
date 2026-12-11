@@ -488,8 +488,13 @@ describe("CLI-PC welcome header", () => {
     // it to "Litt Builder:8k" while Ollama served "litt-builder:8k"
     // (shortModelName, ink/text-wrap.ts). header-badge.test.ts asserts the
     // same contract for formatHeaderModel.
+    // Header and status strip must agree: the locus is the uppercase
+    // execution location (LOCAL / PC-ASSISTED / REMOTE), not a config
+    // word. A phone whose PC answered still reads PC-ASSISTED here.
     const text = formatHeaderLaneText("litt-builder:8k", null, "Ollama", true, null, "local", false);
-    expect(text).toBe("litt-builder:8k · Ollama · local");
+    expect(text).toBe("litt-builder:8k · Ollama · LOCAL");
+    const pc = formatHeaderLaneText("litt-builder:8k", null, "Ollama", true, null, "local", false, "PC-ASSISTED");
+    expect(pc).toBe("litt-builder:8k · Ollama · PC-ASSISTED");
     expect(text).not.toContain("[account]");
   });
 });

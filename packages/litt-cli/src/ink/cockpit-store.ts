@@ -15,6 +15,7 @@ import { ChatTranscriptStore } from "./chat-transcript-store.js";
 import { ToolProgressStore, type ToolProgressSnapshot } from "./tool-progress-store.js";
 import { WorkstreamStore, type WorkstreamSnapshot } from "./workstream-store.js";
 import { FocusEpochTracker } from "./focus-state.js";
+import { SCROLL_ROWS_PER_NOTCH } from "./scroll-model.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
 import {
   loadModelPrefs,
@@ -335,17 +336,20 @@ export interface CockpitUIState {
   /** When the shell entered a busy state (chat/mission) — for the
    *  status bar's "◉ Working · Ns" timer. Null when idle. */
   busySince: number | null;
-  /** Transcript scroll anchor — index of the top visible message.
+  /** Transcript scroll anchor — index of the top visible ROW (rows are the
+   *  unit of scrolling: wrapped line, markdown line, code line).
    *  null = LIVE (auto-follow the newest). The logical transcript is
    *  NEVER mutated by the viewport; this is pure scroll position. */
   transcriptAnchor: number | null;
-  /** Page size (messages per PgUp/PgDn) — set by the shell from the
-   *  live-mode visible count. */
+  /** Page size (ROWS per PgUp/PgDn) — set by the shell from the
+   *  live-mode visible row count, so a page moves exactly one screen. */
   transcriptPage: number;
-  /** Index of the top visible message in LIVE mode — reported by the
-   *  shell so mouse-wheel scrolls reveal older content one notch at a
+  /** Absolute row index of the live window's first row — reported by the
+   *  shell so wheel/drag scrolls reveal older content a few rows at a
    *  time instead of jumping a full page. */
   transcriptLiveStart: number;
+  /** Total rendered rows of the transcript — the wheel's bottom clamp. */
+  transcriptRowTotal: number;
   /** Focus epoch — bumped EXACTLY ONCE per composer-restoration
    *  transition (overlay close, run settle, explicit return-to-live).
    *  The composer restarts its steady caret on change. Never bumped by
@@ -573,8 +577,9 @@ export function useCockpitStore() {
   const [focusTracker] = useState<FocusEpochTracker>(() => new FocusEpochTracker({ overlay: "none" }));
   const focusTrackerRef = useRef<FocusEpochTracker>(focusTracker);
   const [focusEpoch, setFocusEpoch] = useState<number>(() => focusTracker.epoch);
-  const [transcriptPage, setTranscriptPage] = useState(5);
+  const [transcriptPage, setTranscriptPage] = useState(10);
   const [transcriptLiveStart, setTranscriptLiveStart] = useState(0);
+  const [transcriptRowTotal, setTranscriptRowTotal] = useState(0);
   // The transcript is owned by a pure ChatTranscriptStore (testable in
   // node env without a React renderer). The hook mirrors its snapshot
   // into React state so renders stay reactive. useState with a lazy
@@ -1181,51 +1186,50 @@ export function useCockpitStore() {
   }, []);
 
   // ─── Transcript scroll (viewport position — never mutates history) ──
-  // PgUp from LIVE starts at the live viewport's TOP message, not at the
-  // message count: `chatTranscript.length` is one past the end, so the
-  // first page-up used to land at the bottom of history and look like the
-  // key did nothing (or jumped past a whole screen).
+  // Row-granular: the anchor and the page size count RENDERED ROWS. PgUp
+  // from LIVE starts at the live window's top row, not at row 0 — the
+  // first page-up moves one screen, not to the beginning of the chat.
   const scrollPgUp = useCallback(() => {
     const page = Math.max(1, transcriptPage);
-    const len = chatTranscript.length;
     setTranscriptAnchor((prev) => {
-      const base = prev ?? Math.min(transcriptLiveStart, Math.max(0, len - 1));
-      return Math.max(0, Math.min(base, Math.max(0, len - 1)) - page);
+      const base = prev ?? Math.max(0, transcriptLiveStart);
+      return Math.max(0, base - page);
     });
-  }, [transcriptPage, chatTranscript.length, transcriptLiveStart]);
+  }, [transcriptPage, transcriptLiveStart]);
 
   const scrollPgDn = useCallback(() => {
     const page = Math.max(1, transcriptPage);
     setTranscriptAnchor((prev) => {
       if (prev === null) return null;
       const next = prev + page;
-      return next >= chatTranscript.length ? null : next;
+      return transcriptRowTotal > 0 && next >= transcriptRowTotal ? null : next;
     });
-  }, [transcriptPage, chatTranscript.length]);
+  }, [transcriptPage, transcriptRowTotal]);
+
+  /** Row-exact scroll — the wheel and a touch drag both speak rows. */
+  const scrollRows = useCallback((delta: number) => {
+    if (!Number.isFinite(delta) || delta === 0) return;
+    setTranscriptAnchor((prev) => {
+      const base = prev ?? Math.max(0, transcriptLiveStart);
+      const next = base + Math.trunc(delta);
+      if (next <= 0) return 0;
+      if (transcriptRowTotal > 0 && next >= transcriptRowTotal) return null;
+      return next;
+    });
+  }, [transcriptLiveStart, transcriptRowTotal]);
 
   const scrollHome = useCallback(() => setTranscriptAnchor(0), []);
   const scrollEnd = useCallback(() => setTranscriptAnchor(null), []);
   const resetTranscriptScroll = useCallback(() => setTranscriptAnchor(null), []);
 
-  // ─── Mouse wheel — ONE message per notch (smooth on Windows) ──
-  // Wheel-up from LIVE anchors just above the live window's top (the
-  // shell reports it as transcriptLiveStart) so the first notch reveals a
-  // single older message instead of half a screen. Wheel-down returns to
-  // live exactly when the newest content is reached.
-  const MOUSE_WHEEL_STEP = 1;
+  // ─── Mouse wheel / touch drag — a few ROWS per notch ──
+  // One message per notch was the "jumping between blocks" defect: a
+  // 60-line answer moved by its whole height. Three rows per notch feels
+  // continuous while still crossing a screen in ~10 ticks. Wheel-down
+  // returns to live exactly when the newest rows are reached.
   const scrollWheel = useCallback((direction: "up" | "down") => {
-    setTranscriptAnchor((prev) => {
-      const len = chatTranscript.length;
-      if (len === 0) return prev ?? null;
-      if (direction === "up") {
-        const base = prev ?? Math.min(transcriptLiveStart, len - 1);
-        return Math.max(0, Math.min(base, len - 1) - MOUSE_WHEEL_STEP);
-      }
-      if (prev === null) return null;
-      const next = prev + MOUSE_WHEEL_STEP;
-      return next >= len ? null : next;
-    });
-  }, [chatTranscript.length, transcriptLiveStart]);
+    scrollRows(direction === "up" ? -SCROLL_ROWS_PER_NOTCH : SCROLL_ROWS_PER_NOTCH);
+  }, [scrollRows]);
 
   // Auto-clear approval prompt when holoState transitions away from APPROVAL
   useEffect(() => {
@@ -1355,6 +1359,9 @@ export function useCockpitStore() {
       setTranscriptAnchor,
       setTranscriptPage,
       setTranscriptLiveStart,
+      setTranscriptRowTotal,
+      transcriptRowTotal,
+      scrollRows,
       scrollPgUp,
       scrollPgDn,
       scrollHome,

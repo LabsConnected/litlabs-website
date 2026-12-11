@@ -455,5 +455,76 @@ describe("shell ANSI-grid regression", () => {
       inst.unmount();
     }
   });
+
+  /**
+   * Startup viewport — LiTT must open using the FULL terminal, not a
+   * short frame pinned to the top with the composer halfway up the
+   * screen. The idle Welcome previously had no fixed height at all, so
+   * the whole shell was 10-12 rows on a 30-row terminal.
+   */
+  it("idle startup fills the terminal viewport", async () => {
+    const out = makeStdout(100, 30);
+    const inst = render(
+      React.createElement(LiTTShell, defaultProps()),
+      { stdout: out, stdin: makeStdin(), exitOnCtrlC: false, patchConsole: false, interactive: true },
+    );
+    try {
+      await waitForBytes(() => out.bytes, "What do you want to build?");
+      await new Promise((r) => setTimeout(r, 150));
+      inst.unmount();
+      await new Promise((r) => setTimeout(r, 100));
+
+      const grid = emulate(out.bytes);
+      assertCleanFrame(grid, 100, {
+        footer: ["litlabs-website"],
+        body: ["What do you want to build?"],
+      });
+      // The idle Welcome claims the same fixed content region a
+      // conversation does, so the composer sits at the BOTTOM of the
+      // terminal instead of right under the greeting (the old short
+      // frame that made LiTT look constrained at startup).
+      const idleComposerRow = grid.findIndex((l) => l.includes("›"));
+      expect(idleComposerRow, "composer missing in idle frame").toBeGreaterThanOrEqual(30 - 12);
+    } finally {
+      inst.unmount();
+    }
+  });
+
+  /**
+   * A code fence with a long language tag inside a narrow (phone) column
+   * must render as a ONE-row rule. It used to overflow the measure, Ink
+   * wrapped it into a second physical row the height estimate never
+   * counted, and the frame scrolled — "corrupted code block".
+   */
+  it("long fence language tags never widen a narrow frame", async () => {
+    const longTag = [
+      "Here is the config:",
+      "```typescript-module-augmentation-very-long-tag",
+      "const x = 1;",
+      "```",
+      "Done.",
+    ].join("\n");
+    const out = makeStdout(42, 24);
+    const inst = render(
+      React.createElement(LiTTShell, defaultProps({
+        messages: [msg({ id: "a1", role: "assistant", content: longTag })],
+      })),
+      { stdout: out, stdin: makeStdin(), exitOnCtrlC: false, patchConsole: false, interactive: true },
+    );
+    try {
+      await waitForBytes(() => out.bytes, "Here is the config");
+      await new Promise((r) => setTimeout(r, 150));
+      inst.unmount();
+      await new Promise((r) => setTimeout(r, 100));
+      assertCleanFrame(emulate(out.bytes), 42, {
+        // Narrow viewport: the status bar carries model · locus instead of
+        // the project strip, and the composer must still be on screen.
+        footer: ["›"],
+        body: ["Here is the config:", "const x = 1;"],
+      });
+    } finally {
+      inst.unmount();
+    }
+  });
 });
 

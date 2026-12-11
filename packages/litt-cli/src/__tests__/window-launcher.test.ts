@@ -69,10 +69,12 @@ function firstExecutableArg(args: string[]): string | null {
 }
 
 describe("buildWtArgs — exact vector", () => {
-  it("produces the exact sized vector (global --size BEFORE nt)", () => {
+  it("produces the exact sized vector (globals BEFORE nt)", () => {
     const args = buildWtArgs(LAUNCH, CWD, { useSizing: true, size: LITT_WINDOW_SIZE });
     expect(args).toEqual([
       "-w", "new",
+      // A dedicated LiTT window opens MAXIMIZED so it owns the screen.
+      "--maximized",
       "--size", LITT_WINDOW_SIZE,
       "nt",
       "--title", LITT_WINDOW_TITLE,
@@ -80,6 +82,16 @@ describe("buildWtArgs — exact vector", () => {
       "--startingDirectory", CWD,
       NODE, ENTRY, "shell",
     ]);
+  });
+
+  it("--maximized is a global option and can be dropped for old WT builds", () => {
+    const withFlag = buildWtArgs(LAUNCH, CWD, { useSizing: false, maximized: true });
+    expect(withFlag.slice(0, 3)).toEqual(["-w", "new", "--maximized"]);
+    expect(withFlag.indexOf("--maximized")).toBeLessThan(withFlag.indexOf("nt"));
+
+    const compat = buildWtArgs(LAUNCH, CWD, { useSizing: false, maximized: false });
+    expect(compat).not.toContain("--maximized");
+    expect(compat[0]).toBe("-w");
   });
 
   it("P0 REGRESSION: --size is a WT GLOBAL option — it appears before nt", () => {

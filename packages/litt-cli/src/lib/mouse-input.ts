@@ -33,25 +33,35 @@ const FALSY = new Set(["0", "false", "no", "off"]);
 /**
  * Whether LiTT should ask the terminal to report mouse events.
  *
- * OFF on phone terminals, ON everywhere else, with `LITT_MOUSE=1|0` as the
- * explicit override.
+ * ON everywhere, phones included, with `LITT_TOUCH_SCROLL=0` or
+ * `LITT_MOUSE=0` as the explicit opt-outs.
  *
- * Why: while mouse reporting is active, Termux hands a TAP to the app as a
- * mouse report instead of treating it as "focus the terminal view". The
- * soft keyboard is shown by focus, so a dismissed keyboard could not be
- * reopened by tapping the screen — the reported P0. The same reports eat the
- * long-press that starts native text selection. On a phone, PgUp/PgDn still
- * scroll the transcript (Termux extra keys) and paste works through bracketed
- * paste, so the phone keeps its input affordances and loses only wheel-drag.
+ * Phones were excluded while the transcript scrolled one whole message per
+ * notch: claiming the touch stream cost Termux its tap-to-focus gesture and
+ * bought an unusable coarse scroll. Now that the viewport is row-granular,
+ * a one-finger drag is the ONLY natural way to read a long answer on a
+ * phone, so reporting is on and the drag is decoded as continuous rows.
+ * PgUp/PgDn still work; the Termux "KEYBOARD" extra key reopens the soft
+ * keyboard without needing to tap the screen.
  */
 export function shouldEnableMouseTracking(
   options: { env?: NodeJS.ProcessEnv; platform?: string } = {},
 ): boolean {
   const env = options.env ?? process.env;
+  // Phone touch scrolling is the same reporting stream as a mouse: a
+  // one-finger vertical drag arrives as press + motion. `LITT_TOUCH_SCROLL=0`
+  // restores the old tap-to-focus behaviour for anyone who prefers it.
+  const touch = env.LITT_TOUCH_SCROLL?.trim().toLowerCase();
+  if (touch && FALSY.has(touch)) return false;
+  if (touch && TRUTHY.has(touch)) return true;
   const raw = env.LITT_MOUSE?.trim().toLowerCase();
   if (raw && TRUTHY.has(raw)) return true;
   if (raw && FALSY.has(raw)) return false;
-  return !isMobileTerminal({ env, platform: options.platform });
+  // Default: on. A non-mobile terminal gets wheel scrolling; a mobile one
+  // gets drag scrolling. `isMobileTerminal` is kept for callers/tests that
+  // still want to distinguish the platform.
+  void isMobileTerminal({ env, platform: options.platform });
+  return true;
 }
 
 /** Bracketed-paste mode — the terminal wraps pasted text in
@@ -115,6 +125,20 @@ export interface FilteredMouseInput {
 }
 
 /**
+ * Drag-scroll tracker — Termux touch scrolling arrives as a left-button
+ * press followed by SGR MOTION reports (button bit 32) with increasing or
+ * decreasing Y. The wheel decoder ignores motion, so on a phone a drag
+ * used to do nothing. This state carries the last Y across stdin chunks.
+ */
+export interface DragScrollState {
+  lastY: number | null;
+  /** Fractional rows carried between motion reports. A slow drag reports
+   *  one row at a time; rounding each event down to zero notches made the
+   *  finger do nothing, so the remainder accumulates instead. */
+  carry?: number;
+}
+
+/**
  * Strip mouse-reporting sequences from one stdin chunk and report wheel
  * notches. Pure — unit-testable without a TTY.
  */
@@ -123,6 +147,7 @@ export function filterMouseInput(
   pendingIn: string,
   onWheel: WheelListener,
   onButton?: ButtonListener,
+  drag?: DragScrollState,
 ): FilteredMouseInput {
   const buffer = pendingIn + chunk;
   let out = "";
@@ -144,14 +169,38 @@ export function filterMouseInput(
 
     out += buffer.slice(pos, index);
     if (m === sgr) {
-      // Act on press only — terminals emit a release ('m') per notch too.
+      // Act on press and motion — terminals emit a release ('m') per notch
+      // too. Motion (bit 32) is a touch DRAG on Termux: every reported row
+      // of finger travel becomes scroll, so a slow swipe is not rounded
+      // away to nothing (the drag carry keeps the remainder).
       if (m[4] === "M") {
         const cb = parseInt(m[1], 10);
+        const y = parseInt(m[3], 10);
         const dir = wheelDirectionFromButton(cb);
-        if (dir) onWheel(dir);
-        else {
+        if (dir) {
+          onWheel(dir);
+        } else if ((cb & 32) !== 0 && (cb & 3) === 0 && drag) {
+          if (drag.lastY !== null && Number.isFinite(y)) {
+            const rows = drag.lastY - y; // finger up = scroll toward newer
+            const total = (drag.carry ?? 0) + rows;
+            const steps = Math.trunc(total);
+            drag.carry = total - steps;
+            if (steps !== 0) {
+              const capped = Math.max(-6, Math.min(6, steps));
+              for (let s = 0; s < Math.abs(capped); s++) onWheel(capped > 0 ? "down" : "up");
+            }
+          }
+          if (Number.isFinite(y)) drag.lastY = y;
+        } else {
           const button = pasteButtonFromCb(cb);
           if (button) onButton?.(button);
+          if (drag && (cb & 3) === 0) drag.lastY = y; // press: start a drag
+        }
+      } else if (m[4] === "m" && drag) {
+        const cb = parseInt(m[1], 10);
+        if ((cb & 3) === 0) {
+          drag.lastY = null; // release ends the drag
+          drag.carry = 0;
         }
       }
     } else {
@@ -276,6 +325,7 @@ export function createMouseFilteredStdin(options: {
   const onButton = options.onButton ?? defaultButton;
   const stream = asInkStdin(new PassThrough());
   let pending = "";
+  const drag: DragScrollState = { lastY: null, carry: 0 };
 
   // ─── Bracketed-paste state machine ──────────────────────────────
   // Markers and paste bodies may split across stdin chunks, so the
@@ -309,7 +359,7 @@ export function createMouseFilteredStdin(options: {
 
   const emitNormal = (text: string): void => {
     if (!text) return;
-    const { text: clean, pending: next } = filterMouseInput(text, pending, onWheel, onButton);
+    const { text: clean, pending: next } = filterMouseInput(text, pending, onWheel, onButton, drag);
     pending = next;
     if (clean.length > 0) stream.write(clean);
   };

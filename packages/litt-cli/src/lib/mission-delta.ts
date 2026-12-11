@@ -89,17 +89,46 @@ export function computeMissionDelta(
   return { added, removed, changed: [...added, ...removed], generated };
 }
 
-/** A bounded content-change baseline for projects that are not in Git. */
-export type FilesystemMissionBaseline = Map<string, string>;
+/** A bounded content-change baseline for projects that are not in Git.
+ *
+ * `truncated` records that the scan hit its safety cap. A truncated
+ * baseline can only ever prove changes to files it actually observed —
+ * it must never report the unvisited remainder as "added" or "removed". */
+export interface FilesystemMissionBaseline extends Map<string, string> {
+  truncated?: boolean;
+}
+
+/** Hard limits for the non-Git baseline scan.
+ *
+ * Without them, `litt ask` launched from a home directory (or any huge
+ * tree) walked EVERY file with a stat before the first model call: the
+ * CLI printed "Asking:" and then sat silent for minutes with no answer
+ * and no error — indistinguishable from an incomplete generation. The cap
+ * is far above a real project's authored file count; generated trees
+ * (node_modules, dist, .git…) are already skipped.
+ */
+export const FILESYSTEM_BASELINE_MAX_ENTRIES = 50_000;
+export const FILESYSTEM_BASELINE_MAX_MS = 600;
 
 /**
  * Snapshot regular files without following symlinks. Generated/cache trees
  * are skipped up front so a build cannot be reported as authored work.
+ * Bounded by entry count AND wall clock so it can never stall a turn.
  */
-export function captureFilesystemMissionBaseline(root: string): FilesystemMissionBaseline {
+export function captureFilesystemMissionBaseline(
+  root: string,
+  options: { maxEntries?: number; maxMs?: number } = {},
+): FilesystemMissionBaseline {
+  const maxEntries = options.maxEntries ?? FILESYSTEM_BASELINE_MAX_ENTRIES;
+  const deadline = Date.now() + (options.maxMs ?? FILESYSTEM_BASELINE_MAX_MS);
   const baseline: FilesystemMissionBaseline = new Map();
 
   const visit = (directory: string, relativeDirectory: string): void => {
+    if (baseline.truncated) return;
+    if (baseline.size >= maxEntries || Date.now() > deadline) {
+      baseline.truncated = true;
+      return;
+    }
     let entries;
     try {
       entries = readdirSync(directory, { withFileTypes: true });
@@ -119,6 +148,10 @@ export function captureFilesystemMissionBaseline(root: string): FilesystemMissio
         continue;
       }
       if (!entry.isFile()) continue;
+      if (baseline.size >= maxEntries || Date.now() > deadline) {
+        baseline.truncated = true;
+        return;
+      }
       try {
         const stat = statSync(absolutePath);
         baseline.set(relativePath, `${stat.size}:${stat.mtimeMs}`);
@@ -137,7 +170,14 @@ export function computeFilesystemMissionDelta(
   baseline: FilesystemMissionBaseline,
   current: FilesystemMissionBaseline,
 ): MissionDelta {
-  const changed = [...new Set([...baseline.keys(), ...current.keys()])]
+  // A truncated snapshot never observed part of the tree, so it cannot
+  // prove an addition or a removal. Only files present in BOTH snapshots
+  // are comparable; everything else is unknown, not "changed".
+  const truncated = baseline.truncated || current.truncated;
+  const paths = truncated
+    ? [...baseline.keys()].filter((path) => current.has(path))
+    : [...new Set([...baseline.keys(), ...current.keys()])];
+  const changed = paths
     .filter((path) => baseline.get(path) !== current.get(path))
     .filter((path) => !isGeneratedArtifact(path))
     .sort();

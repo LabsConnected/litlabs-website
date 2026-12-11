@@ -89,8 +89,13 @@ export interface TranscriptAreaProps {
   messages: ChatMessage[];
   /** Live-mode semantic events — rendered as the compact ActivityStream. */
   events: ActivityEntry[];
-  /** Viewport slice (start/end indices). */
+  /** Row-granular viewport position (rows, not messages). */
   viewport: ViewportResult;
+  /** Rows skipped at the top of the FIRST message and shown of the LAST —
+   *  the edge clipping that makes arbitrary line windows possible. */
+  clip?: { skipRows: number; limitRows: number | null };
+  /** Total rows in the logical transcript (for the position indicator). */
+  totalRows?: number;
   /** Content width (reading measure). */
   contentWidth: number;
   mission: MissionState | null;
@@ -118,6 +123,8 @@ export function TranscriptArea({
   messages,
   events,
   viewport,
+  clip,
+  totalRows,
   contentWidth,
   mission,
   gitModified,
@@ -125,9 +132,11 @@ export function TranscriptArea({
   toolDetails = false,
   expandedIds,
 }: TranscriptAreaProps): React.ReactElement | null {
-  if (messages.length === 0 || viewport.start >= viewport.end) return null;
+  // The shell already sliced the row window, so these ARE the visible
+  // messages — never slice again (viewport counts rows now, not items).
+  if (messages.length === 0) return null;
 
-  const visible = messages.slice(viewport.start, viewport.end);
+  const visible = messages;
   const terminalMission = mission
     && (mission.state === "COMPLETE" || mission.state === "FAILED"
       || mission.state === "CANCELLED" || mission.state === "TIMEOUT");
@@ -138,12 +147,27 @@ export function TranscriptArea({
   const summaryProps = viewport.atBottom ? projectSummaryBlock(mission) : null;
 
   return (
-    <Box flexDirection="column">
-      {visible.map((msg, idx) => (
-        <Box key={msg.id} flexDirection="column" marginTop={idx === 0 ? 0 : 1}>
-          <ChatMessageView msg={msg} width={contentWidth} />
-        </Box>
-      ))}
+    // flexShrink={0}: the row window already decided exactly how many rows
+    // this area may paint. Ink's default flexShrink=1 let the sibling live
+    // blocks (activity feed, result block) squeeze it, and a squeezed
+    // transcript clips its OWN bottom — the newest lines of the answer —
+    // instead of letting the region crop those siblings at its edge.
+    <Box flexDirection="column" flexShrink={0}>
+      {visible.map((msg, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === visible.length - 1;
+        const rowClip = clip && (isFirst || isLast)
+          ? {
+            skip: isFirst ? clip.skipRows : 0,
+            limit: isLast ? clip.limitRows : null,
+          }
+          : undefined;
+        return (
+          <Box key={msg.id} flexDirection="column" marginTop={idx === 0 ? 0 : 1}>
+            <ChatMessageView msg={msg} width={contentWidth} clip={rowClip} />
+          </Box>
+        );
+      })}
 
       {/* Live operator activity stream — real tool/runtime events only.
        *  COLLAPSED by default to a single summary row: the conversation
@@ -201,7 +225,7 @@ export function TranscriptArea({
           <Text dimColor>
             {"  "}
             {truncateHead(
-              scrollPositionLabel(viewport, messages.length, {
+              scrollPositionLabel(viewport, totalRows ?? messages.length, {
                 barWidth: contentWidth < 50 ? 6 : 8,
               }),
               Math.max(8, contentWidth - 2),

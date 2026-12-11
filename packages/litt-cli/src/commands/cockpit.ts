@@ -354,6 +354,15 @@ export async function cockpitCommand(
   // is still governed by the desktop/mobile rule and LITT_MOUSE. markAlternateScreenEntered()
   // lets the teardown path emit ?1049l only when LiTT actually entered that buffer.
   const useAlternateScreen = process.env.LITT_ALT_SCREEN === "1";
+  // Clear ONCE before the first frame. Anything printed above the cockpit
+  // (project notices, the phone wrapper's lane banner) otherwise scrolls
+  // the frame up by exactly that many rows, so the bottom rows fall off a
+  // phone screen and the viewport is no longer the full terminal. This is
+  // NOT the alternate screen: the conversation stays in the normal buffer
+  // and remains selectable/copyable.
+  if (process.stdout.isTTY) {
+    process.stdout.write("\x1b[2J\x1b[H");
+  }
   if (useAlternateScreen && process.stdout.isTTY) markAlternateScreenEntered();
   // The filtered stdin still strips any mouse sequences (a terminal that
   // already had reporting enabled cannot leak "<64;10;5M" into the

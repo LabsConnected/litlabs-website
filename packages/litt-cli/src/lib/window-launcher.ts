@@ -223,11 +223,17 @@ export function resolveWindowsTerminal(env: LauncherEnv = {}): string | null {
 export function buildWtArgs(
   launch: LaunchCommand,
   cwd: string,
-  options: { title?: string; size?: string; useSizing: boolean },
+  options: { title?: string; size?: string; useSizing: boolean; maximized?: boolean },
 ): string[] {
   const args = ["-w", "new"];
 
-  // WT GLOBAL option — MUST be before `nt`.
+  // WT GLOBAL options — MUST be before `nt`.
+  //
+  // --maximized: a dedicated LiTT window must USE the screen it opens on,
+  // not inherit an arbitrarily sized previous window. The launcher's
+  // ladder retries without this flag on Windows Terminal builds that
+  // predate it, so an old WT still gets a window.
+  if (options.maximized !== false) args.push("--maximized");
   if (options.useSizing && options.size) {
     args.push("--size", options.size);
   }
@@ -313,9 +319,10 @@ export function launchShellWindow(
     return { ok: false, path: "failed", wt, ps: null };
   }
 
-  // Ladder 1: PRIMARY — WT with the documented --size vector.
+  // Ladder 1: PRIMARY — WT maximized, with the documented --size vector
+  // when a size was requested.
   if (wt && useSizing) {
-    const wtArgs = buildWtArgs(launch, cwd, { useSizing: true, size: LITT_WINDOW_SIZE });
+    const wtArgs = buildWtArgs(launch, cwd, { useSizing: true, size: LITT_WINDOW_SIZE, maximized: true });
     try {
       spawnImpl(wt, wtArgs, { cwd, detached: true, stdio: "ignore", shell: false, windowsHide: true });
       return { ok: true, path: "wt-sized", wt, ps };
@@ -324,9 +331,20 @@ export function launchShellWindow(
     }
   }
 
-  // Ladder 2: COMPATIBILITY — WT without --size (any WT version).
+  // Ladder 2: COMPATIBILITY — WT maximized, no --size (WT >= 1.18).
   if (wt) {
-    const wtArgs = buildWtArgs(launch, cwd, { useSizing: false });
+    const wtArgs = buildWtArgs(launch, cwd, { useSizing: false, maximized: true });
+    try {
+      spawnImpl(wt, wtArgs, { cwd, detached: true, stdio: "ignore", shell: false, windowsHide: true });
+      return { ok: true, path: "wt-unsized", wt, ps };
+    } catch {
+      // fall through to the oldest-WT vector
+    }
+  }
+
+  // Ladder 3: OLDEST WT — no global options at all (predates --maximized).
+  if (wt) {
+    const wtArgs = buildWtArgs(launch, cwd, { useSizing: false, maximized: false });
     try {
       spawnImpl(wt, wtArgs, { cwd, detached: true, stdio: "ignore", shell: false, windowsHide: true });
       return { ok: true, path: "wt-unsized", wt, ps };
@@ -335,7 +353,7 @@ export function launchShellWindow(
     }
   }
 
-  // Ladder 3: plain PowerShell window — must be VISIBLE (windowsHide:false).
+  // Ladder 4: plain PowerShell window — must be VISIBLE (windowsHide:false).
   try {
     spawnImpl(ps, buildFallbackArgs(launch), { cwd, detached: true, stdio: "ignore", shell: false, windowsHide: false });
     return { ok: true, path: "powershell", wt, ps };
