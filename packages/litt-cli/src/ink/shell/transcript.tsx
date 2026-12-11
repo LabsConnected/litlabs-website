@@ -34,7 +34,11 @@ import type { WorkstreamSnapshot } from "../workstream-store.js";
 import type { ExecutionTarget } from "../../lib/execution-target.js";
 import { MissionResultBlock } from "./summary.js";
 import { SummaryBlock } from "../observability.js";
-import { ActivityStream, visibleEvents as pickVisibleEvents, wrapText } from "../activity-stream.js";
+import { ActivityStream, visibleEvents as pickVisibleEvents, wrapText, SEMANTIC_GLYPH, semanticOf } from "../activity-stream.js";
+import {
+  TURN_ACTIVITY_EXPANDED_MAX,
+  turnActivitySummary,
+} from "../timeline.js";
 import {
   projectSummaryBlock,
   estimateSummaryHeight,
@@ -89,6 +93,12 @@ export interface TranscriptAreaProps {
   messages: ChatMessage[];
   /** Live-mode semantic events — rendered as the compact ActivityStream. */
   events: ActivityEntry[];
+  /**
+   * Settled turns' activity, attributed by timestamp (timeline.ts).
+   * Rendered inline beneath the turn that produced it — chronological
+   * history, collapsed to one row unless the operator expands it.
+   */
+  turnActivities?: ReadonlyMap<string, ActivityEntry[]>;
   /** Row-granular viewport position (rows, not messages). */
   viewport: ViewportResult;
   /** Rows skipped at the top of the FIRST message and shown of the LAST —
@@ -122,6 +132,7 @@ export interface TranscriptAreaProps {
 export function TranscriptArea({
   messages,
   events,
+  turnActivities,
   viewport,
   clip,
   totalRows,
@@ -162,9 +173,30 @@ export function TranscriptArea({
             limit: isLast ? clip.limitRows : null,
           }
           : undefined;
+        const turnEntries = turnActivities?.get(msg.id) ?? [];
         return (
           <Box key={msg.id} flexDirection="column" marginTop={idx === 0 ? 0 : 1}>
             <ChatMessageView msg={msg} width={contentWidth} clip={rowClip} />
+            {turnEntries.length > 0 && (
+              <Box flexDirection="column">
+                <Text dimColor>
+                  {truncateHead(
+                    `  → ${turnActivitySummary(turnEntries)}` +
+                      (toolDetails ? "" : " · Ctrl+O to show"),
+                    Math.max(8, contentWidth - 2),
+                  )}
+                </Text>
+                {toolDetails &&
+                  turnEntries.slice(-TURN_ACTIVITY_EXPANDED_MAX).map((entry) => (
+                    <Text key={entry.id} dimColor>
+                      {truncateHead(
+                        `    ${SEMANTIC_GLYPH[semanticOf(entry)]} ${entry.text}`,
+                        Math.max(8, contentWidth - 2),
+                      )}
+                    </Text>
+                  ))}
+              </Box>
+            )}
           </Box>
         );
       })}

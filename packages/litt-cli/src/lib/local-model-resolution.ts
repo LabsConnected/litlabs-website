@@ -437,23 +437,34 @@ export function resolveLocalModel(
  * match wins; a bare name matches "name" or "name:<tag>" exactly like
  * resolveLocalModel's request matching.
  *
- * Order is benchmark-driven (scripts/bench-models.mjs, 2026-12-06, local
- * Ollama, no downloads). Measured on this machine:
+ * Order is benchmark-driven (scripts/bench-models.mjs). Measured on this
+ * machine 2026-12-11 (bench-results.md, local Ollama, no downloads):
  *
- *   litt-opencode:8k   instr 100% @1.2s, correct tool 100%   <- best
- *   litt-builder:8k    instr 100% @6.2s, correct tool 100%
- *   litt-coder:16k     instr 100% @4.2s, correct tool   0%
- *   litt-coder:8k      instr 100% @3.8s, correct tool   0%
- *   litt-hermes-fast:4k instr  0% (empty content), tool  0%
- *   litt-tools:4k      instr  0% (empty content), reason  0%
+ *   model                tok/s (warm)  accuracy  tool call  placement
+ *   litt-coder:16k          43.4        3/3        no      100% GPU
+ *   litt-coder:8k           43.3        3/3        no      100% GPU
+ *   litt-opencode:8k         9.7        3/3        yes     57% CPU
+ *   litt-builder:8k         12.4        3/3        yes     57% CPU
+ *   litt-hermes-fast:4k     41.8        1/3        yes     100% GPU
  *
- * The previous order led with litt-hermes-fast:4k, so casual turns were
- * served by the one model that returned EMPTY content in every measured
- * probe. A fast model that answers nothing is not fast, it is broken.
- * The hermes/tools builds stay as last-resort fallbacks because they are
- * installed on other machines and are harmless when nothing better exists.
+ * The casual lane needs ACCURATE, FAST text and no tool calling at all
+ * (chat and read-synthesis turns are served with an empty tool
+ * registry), so the coder builds now lead: same 3/3 accuracy as
+ * opencode, ~4.5× the throughput, and entirely on the GPU instead of
+ * spilling to CPU. Tool-capable builds stay next for machines where the
+ * coder builds are not installed.
+ *
+ * This list is NEVER used for a turn that executes tools — callers gate
+ * on the chat lane (controller: profileHint "fast"; ask: execMode
+ * "chat"), and mission/agent lanes use the tool-capable preference.
+ *
+ * The previous order led with litt-hermes-fast:4k, which returned EMPTY
+ * content in every measured probe and still scores 1/3 accuracy; it is
+ * kept near the end as a last resort for other machines.
  */
 export const FAST_LOCAL_MODEL_PREFERENCE = [
+  "litt-coder:16k",
+  "litt-coder:8k",
   "litt-opencode:8k",
   "litt-hermes-fast:8k",
   "litt-fast:2k",

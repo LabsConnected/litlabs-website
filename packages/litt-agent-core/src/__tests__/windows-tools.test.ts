@@ -58,6 +58,37 @@ test("system.services.list honours a filter without interpolating it", { skip: !
   assert.ok(items.every((s) => String(s.Name ?? "").toLowerCase().includes("sshd")));
 });
 
+test("system.services.list matches the DISPLAY name, not just the service Name", { skip: !win }, async () => {
+  // Measured live 2026-12-11: "Is the Windows Print Spooler service running?"
+  // ran a filter on "Print Spooler", but Get-Service's Name is "Spooler" — a
+  // Name-only filter returned zero for a service that was installed and
+  // running, and the model reported "no match" against a real service.
+  const all = await createDefaultRegistry().execute("system.services.list", ctx(), {});
+  assert.equal(all.success, true, all.message);
+  const rows = all.data.items as Array<{ Name?: string; DisplayName?: string }>;
+  // Pick a display name the filter sanitizer leaves intact.
+  const sample = rows.find((s) => typeof s.DisplayName === "string" && /^[\w .-]+$/.test(s.DisplayName));
+  assert.ok(sample, "expected at least one service with a plain display name");
+
+  const result = await createDefaultRegistry().execute("system.services.list", ctx(), {
+    filter: String(sample!.DisplayName),
+  });
+  assert.equal(result.success, true, result.message);
+  const items = result.data.items as Array<{ DisplayName?: string }>;
+  assert.ok(items.length > 0, `display name "${sample!.DisplayName}" must match`);
+});
+
+test("a zero-match filter proves presence, never absence", { skip: !win }, async () => {
+  const result = await createDefaultRegistry().execute("system.services.list", ctx(), {
+    filter: "zzz-no-such-service-zzz",
+  });
+  assert.equal(result.success, true, result.message);
+  assert.equal(result.data.count, 0);
+  assert.ok((result.data.total as number) > 0, "the unfiltered population must be reported");
+  assert.match(result.message, /0 of \d+/);
+  assert.match(result.message, /NOT that nothing exists/i);
+});
+
 test("system.processes.list returns structured process rows", { skip: !win }, async () => {
   const result = await createDefaultRegistry().execute("system.processes.list", ctx(), {});
   assert.equal(result.success, true, result.message);

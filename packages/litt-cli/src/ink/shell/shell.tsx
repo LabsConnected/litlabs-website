@@ -27,6 +27,7 @@ import { Box, useStdout } from "ink";
 import { Welcome } from "./welcome.js";
 import { TranscriptArea, layoutTranscript, SCROLL_INDICATOR_ROWS, estimateExtraContentHeight } from "./transcript.js";
 import { computeRowWindow } from "../scroll-model.js";
+import { activitiesByTurn, turnActivityRows } from "../timeline.js";
 import { Composer } from "./composer.js";
 import { StatusBar } from "../status-bar.js";
 import { CONTENT_MEASURE } from "../chat-transcript.js";
@@ -283,7 +284,26 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     ? dockRows + (activityFeed.rows > 0 ? activityFeed.rows + 1 : 0)
     : 0;
 
-  const layout = useMemo(() => layoutTranscript(messages, contentWidth), [messages, contentWidth]);
+  // ONE chronological timeline: each settled assistant turn owns the
+  // activity that happened inside it (timeline.ts attributes entries by
+  // the turn's real timestamps). The rows are counted in the layout so
+  // the viewport budget, the row window and the frame agree.
+  const turnActivities = useMemo(
+    () => activitiesByTurn(messages, activityLog),
+    [messages, activityLog],
+  );
+  const turnActivityRowMap = useMemo(() => {
+    const rows = new Map<string, number>();
+    for (const [id, entries] of turnActivities) {
+      rows.set(id, turnActivityRows(entries, toolDetails));
+    }
+    return rows;
+  }, [turnActivities, toolDetails]);
+
+  const layout = useMemo(
+    () => layoutTranscript(messages, contentWidth, { activityRows: turnActivityRowMap }),
+    [messages, contentWidth, turnActivityRowMap],
+  );
 
   // Status-strip inputs. The session name is the opening user turn (the
   // same anchor the resume list uses); the context estimate uses the
@@ -490,6 +510,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           <TranscriptArea
             messages={visibleMessages}
             events={activityLog}
+            turnActivities={turnActivities}
             viewport={viewport}
             clip={{ skipRows: window.skipRows, limitRows: window.limitRows }}
             totalRows={layout.total}

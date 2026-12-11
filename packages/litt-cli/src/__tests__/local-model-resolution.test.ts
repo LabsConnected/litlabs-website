@@ -566,12 +566,20 @@ describe("preferredFastLocalModel — casual-turn model preference", () => {
     available: true, models, endpoint: ENDPOINT, reason: null,
   });
 
-  it("prefers the measured-reliable litt-opencode:8k", () => {
-    // Benchmark (scripts/bench-models.mjs): opencode answered 100% of
-    // instruction probes in 1205ms and chose the correct tool 100% of the
-    // time — faster and more reliable than builder:8k, and unlike the coder
-    // builds it emits real tool calls.
+  it("prefers the fastest measured-accurate build for the tool-free casual lane", () => {
+    // Benchmark 2026-12-11 (scripts/bench-models.mjs, bench-results.md):
+    // coder:8k 43.3 tok/s and coder:16k 43.4 tok/s both scored 3/3 on the
+    // accuracy probes, against opencode:8k's 9.7 tok/s (57% CPU) and
+    // builder:8k's 12.4 tok/s. Casual turns never execute tools, so the
+    // coder builds' lack of tool-calling is not a cost here — throughput
+    // and accuracy are the only criteria. Tool-capable builds remain in
+    // the list for machines without a coder build.
     const lane = laneWith(["litt-builder:8k", "litt-opencode:8k", "litt-coder:8k"]);
+    expect(preferredFastLocalModel(lane)).toBe("litt-coder:8k");
+  });
+
+  it("falls back to a tool-capable build when no coder build is installed", () => {
+    const lane = laneWith(["litt-builder:8k", "litt-opencode:8k"]);
     expect(preferredFastLocalModel(lane)).toBe("litt-opencode:8k");
   });
 

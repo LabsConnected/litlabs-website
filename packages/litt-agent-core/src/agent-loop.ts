@@ -202,6 +202,14 @@ export interface AgentLoopOptions {
    */
   totalTimeoutMs?: number;
   /**
+   * Maximum number of times a NOT PROVEN verification result is fed back
+   * to the model for repair. Defaults to 3 — the canonical mission
+   * RetryBudget.repairAttempts. The loop terminates `verification_failed`
+   * once the budget is exhausted, instead of re-running the expensive
+   * gate every remaining round.
+   */
+  maxVerificationRepairs?: number;
+  /**
    * Platform override for the system prompt. When set, the model is told
    * which platform it's on so it uses platform-appropriate commands (e.g.
    * no `sed` on Windows). Default: auto-detected from process.platform.
@@ -2778,13 +2786,85 @@ export async function runAgentLoop(
     return toolCallRecord;
   };
 
+  /**
+   * Alternative tools that answer the same class of question as a failed
+   * one. Bounded and explicit — a hint, never a silent substitution.
+   *
+   * This is the recovery half of the failed-call path. The duplicate and
+   * repeated-invalid bounds stop a model from RE-ISSUING the failure;
+   * this tells it what a productive next call looks like, which is what
+   * the bounds alone cannot do. Only tools that are actually registered
+   * in this run are ever named.
+   */
+  const ALTERNATIVE_TOOL_HINTS: Readonly<Record<string, string[]>> = {
+    "system.services.list": ["system.processes.list", "system.network.status"],
+    "system.tasks.list": ["system.services.list", "system.processes.list"],
+    "system.processes.list": ["system.services.list", "system.network.status"],
+    "system.network.status": ["system.processes.list", "system.services.list"],
+    "project.status": ["project.diff", "project.branch"],
+    "project.diff": ["project.status"],
+    "project.read_file": ["project.list_files", "project.search"],
+    "project.list_files": ["project.search", "project.read_file"],
+    "project.search": ["project.list_files", "project.read_file"],
+    "project.typecheck": ["project.check", "project.build"],
+    "project.check": ["project.typecheck", "project.build"],
+    "project.test": ["project.check"],
+    "project.build": ["project.check"],
+  };
+
+  /** Actionable recovery line for a failed result, or "" when none applies. */
+  const alternativeHint = (toolId: string, result: ToolResult): string => {
+    if (result.success) return "";
+    const alternatives = (ALTERNATIVE_TOOL_HINTS[toolId] ?? []).filter(
+      (id) => id !== toolId && options.tools.get(id) !== undefined,
+    );
+    if (alternatives.length === 0) return "";
+    return (
+      `\n\nRecovery: ${toolId} did not return usable evidence. Do not repeat the same call. ` +
+      `Select an alternative tool that can answer the same question: ${alternatives.join(", ")}. ` +
+      `If none can, state plainly what could not be determined.`
+    );
+  };
+
+  /**
+   * Human-readable evidence lines for a fallback answer.
+   *
+   * When a weak model loops instead of answering, the runtime answers from
+   * the results it already has. Printing `${toolName}: ${message}` produced
+   * doubled labels and no actual evidence ("services: services: 1",
+   * measured 2026-12-11 through `litt ask`). Structured rows are rendered
+   * as rows; scalar results fall back to the message without repeating a
+   * label it already carries.
+   */
+  const evidenceLines = (records: AgentToolCallRecord[]): string[] =>
+    records.map((tc) => {
+      const rows = Array.isArray(tc.result.data?.items)
+        ? (tc.result.data.items as Array<Record<string, unknown>>)
+        : null;
+      if (rows && rows.length > 0 && rows.length <= 5) {
+        return `- ${tc.toolId}: ${rows
+          .map((row) =>
+            Object.entries(row)
+              .filter(([, value]) => value !== null && value !== undefined && value !== "")
+              .map(([key, value]) => `${key}=${String(value)}`)
+              .join(", "),
+          )
+          .join("; ")}`;
+      }
+      const message = tc.result.message.trim();
+      const body = message.toLowerCase().startsWith(tc.toolName.toLowerCase())
+        ? message
+        : `${tc.toolName}: ${message}`;
+      return `- ${tc.toolId}: ${body}`;
+    });
+
   /** Render a tool outcome the way the model already sees tool results. */
   const renderToolResult = (entry: ToolEntry, result: ToolResult): string =>
     `Tool "${entry.definition.name}" returned:\n${JSON.stringify({
       status: result.status,
       message: result.message,
       data: compactToolResultData(result.data, compact),
-    }, null, 2)}`;
+    }, null, 2)}` + alternativeHint(entry.definition.id, result);
 
   // ─── Deterministic repository-evidence acquisition ──────────────
   // A repository-evidence request must not depend on the model
@@ -2961,6 +3041,18 @@ export async function runAgentLoop(
   // It failed honestly, but two corrections are enough to prove it will not.
   let execEvidenceRepairs = 0;
   const MAX_EXEC_EVIDENCE_REPAIRS = 2;
+  // Fifth repair bound — the VERIFICATION repair loop. The gate is the
+  // runtime truth boundary, and the loop feeds a NOT PROVEN result back
+  // to the model so it can repair. Without a bound that feedback is
+  // unbounded: a model that answers every gate failure with another
+  // "done" re-runs the full check suite (typecheck/test/build) each
+  // round until maxRounds, paying minutes of real execution for zero
+  // progress. The budget mirrors the mission's canonical
+  // RetryBudget.repairAttempts (default 3). After it, the run ends
+  // `verification_failed` with the gate's own failures — never
+  // "complete", never a silent max_rounds.
+  let verificationRepairs = 0;
+  const MAX_VERIFICATION_REPAIRS = options.maxVerificationRepairs ?? 3;
   let staleEvidenceRounds = 0;
   let staleEvidenceNudged = false;
   // Consecutive repeats of one successful call — a weak local model can
@@ -4212,7 +4304,7 @@ export async function runAgentLoop(
               `Answered from the real tool result already collected ` +
               `(${answered.length} successful call${answered.length === 1 ? "" : "s"}; ` +
               `the model returned no final text, so nothing was re-run):\n` +
-              answered.map((tc) => `${tc.toolName}: ${tc.result.message.trim()}`).join("\n"),
+              evidenceLines(answered).join("\n"),
             toolCalls,
             rounds,
             durationMs: Date.now() - startTime,
@@ -4300,6 +4392,42 @@ export async function runAgentLoop(
 
       // Gate failed — feed the failures back to the model for repair.
       // This is the V1 observe-failures → repair loop.
+      //
+      // It is BOUNDED. Each repair round can re-run the project's real
+      // checks (typecheck/test/build), so an unbounded loop spends
+      // minutes of execution per round on a model that keeps re-answering
+      // "done" without changing anything. Once the repair budget is
+      // exhausted the run ends truthfully as verification_failed.
+      verificationRepairs += 1;
+      if (verificationRepairs > MAX_VERIFICATION_REPAIRS) {
+        const failedChecks = verification.checks.filter(
+          (c) => c.status !== "skipped" && c.status !== "success",
+        );
+        if (missionId && escalation) {
+          escalation.recordFailure(missionId, "reasoning", verification.message);
+        }
+        return {
+          content:
+            `Verification was NOT PROVEN after ${MAX_VERIFICATION_REPAIRS} repair ` +
+            `${MAX_VERIFICATION_REPAIRS === 1 ? "attempt" : "attempts"}. ` +
+            `The task was NOT completed and no success is being claimed.\n\n` +
+            `${verification.message}` +
+            (failedChecks.length
+              ? `\n\nFailed checks:\n${failedChecks
+                  .map((c) => `- ${c.id}: ${c.status} — ${c.message}`)
+                  .join("\n")}`
+              : "") +
+            (cleanContent ? `\n\n${cleanContent}` : ""),
+          toolCalls,
+          rounds,
+          durationMs: Date.now() - startTime,
+          usage: { total_tokens: totalTokens },
+          termination: "verification_failed",
+          verification,
+          escalations: escalationEvents.length ? escalationEvents : undefined,
+        };
+      }
+
       if (options.emitter) {
         options.emitter({
           type: "litt_event",
@@ -4660,10 +4788,7 @@ export async function runAgentLoop(
         const answered = toolCalls.filter((tc) => tc.result.success);
         const failed = toolCalls.filter((tc) => !tc.result.success && tc.result.data?.code !== "DUPLICATE_CALL");
         if (answered.length > 0) {
-          const lines = answered.map((tc) => {
-            const message = tc.result.message.trim();
-            return `${tc.toolName}: ${message}`;
-          });
+          const lines = evidenceLines(answered);
           const failedBlock = failed.length === 0
             ? ""
             : `\n\nFailed evidence already collected:\n` +

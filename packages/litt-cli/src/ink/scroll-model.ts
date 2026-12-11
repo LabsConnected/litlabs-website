@@ -36,8 +36,25 @@ export interface TranscriptLayout {
   total: number;
 }
 
-export function layoutTranscript(messages: ChatMessage[], width: number): TranscriptLayout {
-  const heights = messages.map((m) => estimateMessageHeight(m, width));
+export interface TranscriptLayoutOptions {
+  /**
+   * Extra rows rendered directly beneath a message — the collapsed (or
+   * expanded) per-turn activity summary, keyed by message id. See
+   * timeline.ts. Counted here so the viewport budget, the row window and
+   * the rendered frame agree: a row the layout does not know about is a
+   * row that pushes the composer off a phone screen.
+   */
+  activityRows?: ReadonlyMap<string, number>;
+}
+
+export function layoutTranscript(
+  messages: ChatMessage[],
+  width: number,
+  options: TranscriptLayoutOptions = {},
+): TranscriptLayout {
+  const heights = messages.map(
+    (m) => estimateMessageHeight(m, width) + (options.activityRows?.get(m.id) ?? 0),
+  );
   const prefix: number[] = [0];
   for (let i = 0; i < heights.length; i++) {
     // Each message after the first has marginTop={1} in TranscriptArea.

@@ -947,6 +947,17 @@ function toolToScope(toolId: string): string | null {
   if (toolId === "project.run") {
     return "act";
   }
+  // System/PC inspection tools (Windows registry) — the system-domain
+  // plan's phases. Without this mapping a `system.services.list` call
+  // attached to the first pending step regardless of what it inspects,
+  // so a "diagnose slowdown" phase could be marked passed by a service
+  // listing that diagnosed nothing.
+  if (toolId.startsWith("system.")) {
+    if (toolId === "system.processes.list" || toolId === "system.network.status") {
+      return "diagnose";
+    }
+    return "inspect";
+  }
   return null;
 }
 
