@@ -1,0 +1,71 @@
+
+[1m[35mLiTT Doctor — System Health Check[0m
+[90m─────────────────────────────────────[0m
+[32m✓[0m Node.js v22.22.3
+[32m✓[0m Git: git version 2.55.0.windows.3
+[32m✓[0m pnpm: v10.33.4
+[32m✓[0m npm: v10.9.8
+[32m✓[0m yarn: v1.22.22
+
+[1m[35mNetwork[0m
+[90m───────────[0m
+[32m✓[0m litlabs.net reachable
+
+[1m[35mProject[0m
+[90m───────────[0m
+[32m✓[0m package.json found at C:\LiTT\Canonical-2026
+[32m✓[0m Framework: Next.js
+[32m✓[0m Package manager: pnpm
+[32m✓[0m TypeScript configured
+[32m✓[0m Git branch: wip/core-intelligence-on-main
+[33m![0m 2 modified · 40 untracked (42 total)
+  [90m M .workspaces.json[0m
+  [90m M user_3NJeAJXVZCbzhtA7m8tacAI64Ib/f6d4e5a1-988a-4b57-a05f-566b32119601/index.html[0m
+  [90m?? evidence/nexus-20261211/before.err[0m
+  [90m?? evidence/nexus-20261211/before.json[0m
+  [90m?? evidence/nexus-20261211/cockpit-boot-after.json[0m
+  [90m?? evidence/nexus-20261211/detail.ps1[0m
+  [90m?? evidence/nexus-20261211/detail.txt[0m
+  [90m?? evidence/nexus-20261211/doctor-baseline.txt[0m
+  [90m?? evidence/nexus-20261211/fixture-check.ps1[0m
+  [90m?? evidence/nexus-20261211/fixture-tree.mjs[0m
+  [2m... and 32 more[0m
+
+[1m[35mEnvironment[0m
+[90m───────────────[0m
+[32m✓[0m OPENAI_API_KEY: set
+[32m✓[0m OPENROUTER_API_KEY: set
+[32m✓[0m GROQ_API_KEY: set
+[32m✓[0m LITT_TERMINAL_URL: set
+[32m✓[0m LITT_MODE: set
+
+[1m[35mFirst-Run Config[0m
+[90m────────────────────[0m
+[32m✓[0m Config: C:\Users\litbi\.litt\config.json
+[2m  mode: act | model: auto | initialized: true[0m
+
+[1m[35mTerminal Server[0m
+[90m───────────────────[0m
+[32m✓[0m Terminal server: reachable at https://terminal.litlabs.net
+
+[1m[35mRuntime Identity[0m
+[90m────────────────────[0m
+[2mCLI Version:    [0m [32m0.1.1[0m
+[2mCLI Path:       [0m [2mC:\nvm4w\nodejs\node_modules\@litlabs1\litt-cli\dist\index.js[0m
+[2mNode:           [0m [2mv22.22.3[0m
+[2magent-core:     [0m [2m0.1.0[0m
+[2mExecutionGateway:[0m [32mavailable[0m
+[2mProvider keys:  [0m [32mOpenAI, Groq, OpenRouter[0m [2m(active provider reported below)[0m
+[2mMode:           [0m [2mlocal[0m
+
+[1m[35mCanonical Main Protection[0m
+[90m─────────────────────────────[0m
+[31m✗[0m WORKTREE MISMATCH: canonical main on "wip/core-intelligence-on-main" (expected "main")
+[2m  WORKTREE MISMATCH: canonical main (C:\LiTT\Canonical-2026) is on branch "wip/core-intelligence-on-main" but expected "main". This worktree must stay on main. Run: git switch main[0m
+
+[1m[35mWorktree Lease[0m
+[90m──────────────────[0m
+[32m✓[0m Worktree available (no active lease)
+
+[1m[35mBuild Freshness[0m
+[90m───────────────────[0m

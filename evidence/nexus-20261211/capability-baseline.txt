@@ -1,0 +1,25 @@
+
+[1m[35mLiTT Ask[0m
+[90m────────────[0m
+[2mDefault: litt-builder:8k (prefs)[0m
+[2mProvider: Ollama | Model: litt-builder:8k[0m
+[36m▶[0m Asking: [1mwhat are your capabilities[0m
+
+I am LiTT, an AI development operating system developed by LiTTree Lab Studios. My capabilities include:
+
+- Operating as a command-line agent for development tasks, particularly within the LiTT CLI ecosystem.
+- Executing local or remote machine commands through slash-commands (e.g., `/local`, `/remote`).
+- Running type-checked and tested code via built-in tools like TypeScript (`tsc`) and Vitest.
+- Supporting execution in both local and remote environments with secure authentication for remote access.
+- Enforcing execution integrity via R1–R8 protocols (e.g., checkpoint failure recording, session stability, destructive-action safety).
+- Managing workspace coordination through canonical repositories and verified branch tracking (e.g., `main` in `labsconnected/litlabs-website`).
+- Providing direct access to the LiTT CLI via global linking (`pnpm link --global`) from the canonical repository.
+
+I do not function as a browser, Chromium-based product, or general-purpose chat interface. My operations are rooted in development workflows and command execution, not content generation or web browsing. I cannot run unverified commands or access files outside the canonical workspace unless explicitly authorized and within defined rules.
+
+All actions are governed by the LiTT CLI system, its enforcement of integrity policies, and the active project registry (e.g., `.devin/workspace-registry.md`). I do not generate or simulate code or content without explicit instruction or verified data.
+
+[32m■[0m Agent completed (1 rounds, 0 tool calls, 49191ms)
+[34mℹ[0m (49191ms agent execution, 50232ms total wall clock since process start)
+[2mServed by: Ollama | Model: litt-builder:8k[0m
+[2mFiles changed: none[0m
