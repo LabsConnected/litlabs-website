@@ -246,6 +246,8 @@ const COMMANDS: Record<string, CommandHandler> = {
   "stripe-sandbox": lazy(() => import("./commands/stripe-sandbox.js"), "stripeSandboxCommand"),
   "deploy-verify": lazy(() => import("./commands/deploy-verify.js"), "deployVerifyCommand"),
   "studio-acceptance": lazy(() => import("./commands/studio-acceptance.js"), "studioAcceptanceCommand"),
+  // NEXUS resource manager (live process inspection, KEEP/STOP/ON-DEMAND)
+  nexus: lazy(() => import("./commands/nexus.js"), "nexusCommand"),
   // PC performance controller (nested: litt pc status / perf / tasks)
   "pc-status": lazy(() => import("./commands/pc-status.js"), "pcStatusCommand"),
   "pc-perf": lazy(() => import("./commands/pc-perf.js"), "pcPerfCommand"),
@@ -317,7 +319,7 @@ const LAZY_COMMANDS = new Set(["cockpit", "shell", "tui"]);
  * features remain auth-gated at the provider level (resolveModelProvider
  * and awaitRemoteReady enforce this at call time, not at the gate).
  */
-const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "workspace-hygiene", "services", "mcp", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "mission"]);
+const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "workspace-hygiene", "services", "mcp", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "nexus", "mission"]);
 
 /**
  * LITT_LOCAL_ONLY=1 or LITT_LOCAL_MODE=1 lets the cockpit launch
@@ -1018,6 +1020,11 @@ Production operator commands:
   litt studio acceptance     Pre-flight + owner browser acceptance
 
 Workstation performance:
+  litt nexus                 Resource manager: KEEP / STOP / ON-DEMAND + why
+  litt nexus manage          Interactive controls (no background worker)
+  litt nexus startup         Startup apps: unnecessary / review / keep
+  litt nexus stop <pid>      Graceful stop after confirmation (--force to hard-kill)
+  litt nexus restart <pid>   Restart a running process, or start a stopped one
   litt pc status             Workstation health snapshot (RAM/CPU/GPU/AI/Dex)
   litt pc perf <mode>        Switch mode: light | dev | max (--dry-run, --yes, --preload)
   litt pc tasks              Scheduled-task health: state, results, live process truth

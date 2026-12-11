@@ -1,0 +1,23 @@
+
+[1m[35mStartup applications (9)[0m
+[90m────────────────────────────[0m
+  [31mUNNECESSARY[0m GoogleChromeAutoLaunch_88F1594FD5CF4778C8D4EA90E30E0320 [90mpreloads Chrome at logon with no window — pure boot cost; Chrome starts fast enough on demand[0m
+              [2mHKU\S-1-5-21-874523251-3271301306-1089992369-1001\SOFTWARE\Microsoft\Windows\CurrentVersion\Run · "C:\Program Files\Google\Chrome\Application\chrome.exe" --no-startup-window /prefetch:5[0m
+  [31mUNNECESSARY[0m nefarius_HidHide_Updater             [90mvendor updater — the app can check for updates when it actually runs[0m
+              [2mHKU\S-1-5-21-874523251-3271301306-1089992369-1001\SOFTWARE\Microsoft\Windows\CurrentVersion\Run · "C:\Program Files\Nefarius Software Solutions\HidHide\x64\nefarius_HidHide_Updater.exe" --autostart[0m
+  [33mREVIEW     [0m Everything                           [90mindexer — ~500 MB and sustained CPU; enable only when instant search is worth it[0m
+              [2mHKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run · "C:\Program Files\Everything\Everything.exe" -startup[0m
+  [33mREVIEW     [0m OneDrive                             [90mcloud sync — keep only if this machine syncs files continuously[0m
+              [2mHKU\S-1-5-21-874523251-3271301306-1089992369-1001\SOFTWARE\Microsoft\Windows\CurrentVersion\Run · "C:\Program Files\Microsoft OneDrive\OneDrive.exe" /background[0m
+  [33mREVIEW     [0m RustDesk Tray                        [90mremote desktop tray — keep only if unattended access is used[0m
+              [2mCommon Startup · C:\PROGRA~1\RustDesk\rustdesk.exe --tray[0m
+  [32mKEEP       [0m RtkAudUService                       [90maudio driver service — needed for sound[0m
+              [2mHKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run · "C:\WINDOWS\System32\RtkAudUService64.exe" -background[0m
+  [32mKEEP       [0m SecurityHealth                       [90msecurity component — protected by policy[0m
+              [2mHKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run · %windir%\system32\SecurityHealthSystray.exe[0m
+  [32mKEEP       [0m Tailscale                            [90mnetworking / remote access — required to reach this machine[0m
+              [2mCommon Startup · C:\PROGRA~1\Tailscale\tailscale-ipn.exe [0m
+  [32mKEEP       [0m WavesSvc                             [90maudio driver service — needed for sound[0m
+              [2mHKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run · "C:\WINDOWS\System32\DriverStore\FileRepository\wavesapo77ac.inf_amd64_0772736e3b1d119b\WavesSvc64.exe" -Jack[0m
+
+  [2mNEXUS only reports. Remove an entry in Task Manager > Startup (or Settings > Apps > Startup); it is reversible there and takes effect at the next logon.[0m

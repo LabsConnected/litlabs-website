@@ -1,0 +1,66 @@
+
+[1m[35mNEXUS — Resource Manager[0m
+[90m────────────────────────────[0m
+[2mCPU:            [0m [0m21%[0m   [2mRAM:            [0m [0m17.0 GB / 31.8 GB (53%)[0m   [2mDisk:           [0m [0m0% busy[0m   [2mGPU:            [0m [0mNVIDIA GeForce GTX 1050 1% · VRAM 440/3072 MiB[0m
+[2mUptime:         [0m [0m1.7h[0m   [2mDisks:          [0m [0mC: 252.3/930.3 GB free  ·  E: 735.9/1863 GB free[0m
+[2mOllama:         [0m [0mno model resident[0m
+[2mProcesses:      [0m [0m277[0m   [2mby verdict:     [0m [31mSTOP 1[0m · [33mON-DEMAND 6[0m · [32mKEEP 270[0m   [90mnode procs: 26[0m
+[90mmemory held: STOP 0.1 GB · ON-DEMAND 1.8 GB · KEEP 10.6 GB[0m
+[90mcolumns: RAM · CPU at sample · uptime · tree = process + every descendant[0m
+
+[1m[35mSTOP candidates — confirmed inactive/nonessential (1)[0m
+[90m─────────────────────────────────────────────────────────[0m
+  [31mSTOP[0m  17692  node.exe               82 MB    0% cpu      19m  orphaned — parent pid 4732 no longer exists and it holds no port
+         [90mNode/runtime process with no server port and no live parent.[0m
+  [2mstop: litt nexus stop <pid> [--yes]   (graceful; --force only if refused)[0m
+
+[1m[35mON-DEMAND — heavy but restorable (6)[0m
+[90m────────────────────────────────────────[0m
+  [33mON-DEMAND[0m   5428  node.exe             1198 MB    0% cpu        ?  dev-server · :3100,:5025,:5027,:15195,:15196,:15197,:15201,:15203,:24695,:50398,:50399,:55902
+         [90mdev/app server — can be stopped and started again when needed[0m
+         [90mtree: 12 procs · 1.7 GB · 0s CPU[0m
+  [33mON-DEMAND[0m  14604  Everything.exe        497 MB    0% cpu   1h 37m  indexer
+         [90mindexing service — high sustained CPU; can be paused and resumed[0m
+         [90mrestart: start "" "C:\Program Files\Everything\Everything.exe" -startup[0m
+  [33mON-DEMAND[0m  12148  node.exe               47 MB    0% cpu      30m  dev-server
+         [90mdev/app server — can be stopped and started again when needed[0m
+         [90mtree: 2 procs · 0.1 GB · 1s CPU[0m
+         [90mrestart: C:\nvm4w\nodejs\node.exe C:\LiTT\Worktrees\bridge-agent-stabilize-20261129\node_modules\tsx\dist\cli.mjs bridge-relay/se[0m
+  [33mON-DEMAND[0m   9932  ollama.exe             44 MB    0% cpu        ?  model-runtime · :11434
+         [90mlocal model runtime — free its RAM/VRAM; reloads on the next request[0m
+         [90mrestart: ollama serve[0m
+  [33mON-DEMAND[0m   4460  Everything.exe         11 MB    0% cpu        ?  indexer
+         [90mindexing service — high sustained CPU; can be paused and resumed[0m
+         [90mrestart: start "" "C:\Program Files\Everything\Everything.exe" -startup[0m
+  [33mON-DEMAND[0m   9592  node.exe                3 MB    0% cpu        ?  dev-server · :3000
+         [90mdev/app server — can be stopped and started again when needed[0m
+
+[1m[35mKEEP — protected or in use (showing top 8 by memory)[0m
+[90m────────────────────────────────────────────────────────[0m
+  [32mKEEP[0m   2672  Memory Compression    948 MB  [90mno safe-stop signal — left alone[0m
+  [32mKEEP[0m  18132  chrome.exe            389 MB  [90mbrowser renderer — user-facing; close the tab instead of killing it[0m
+  [32mKEEP[0m   9860  claude.exe            384 MB  [90mactive agent session tree (root 9860 claude.exe)[0m
+  [32mKEEP[0m  15784  freebuff.exe          379 MB  [90mancestor of this session (protects the active run)[0m
+  [32mKEEP[0m   6580  WindowsTerminal.exe    317 MB  [90mancestor of this session (protects the active run)[0m
+  [32mKEEP[0m   4536  endpointprotection.exe    282 MB  [90msecurity component — protected[0m
+  [32mKEEP[0m   5160  explorer.exe          282 MB  [90mancestor of this session (protects the active run)[0m
+  [32mKEEP[0m  17460  chrome.exe            279 MB  [90mbrowser renderer — user-facing; close the tab instead of killing it[0m
+
+[1m[35mIntegrity checks[0m
+[90m────────────────────[0m
+[33m![0m :2222 (*) served by 2 pids (3276, 7632 — sshd.exe + sshd.exe)
+[33m![0m 1 orphaned runtime process(es): 17692
+[32m✓[0m No duplicate agent runtimes
+[32m✓[0m 10 session/ancestor process(es) protected (this agent cannot kill itself)
+
+[1m[35mStartup applications (9)[0m
+[90m────────────────────────────[0m
+  [31munnecessary 2[0m · [33mreview 3[0m · [32mkeep 4[0m   [2mdetail: litt nexus startup[0m
+  [31mUNNECESSARY[0m nefarius_HidHide_Updater           [90mvendor updater — the app can check for updates when it actually runs[0m
+  [31mUNNECESSARY[0m GoogleChromeAutoLaunch_88F1594FD5CF4778C8D4EA90E30E0320 [90mpreloads Chrome at logon with no window — pure boot cost; Chrome starts fast enough on demand[0m
+  [33mREVIEW[0m OneDrive                           [90mcloud sync — keep only if this machine syncs files continuously[0m
+  [33mREVIEW[0m RustDesk Tray                      [90mremote desktop tray — keep only if unattended access is used[0m
+  [33mREVIEW[0m Everything                         [90mindexer — ~500 MB and sustained CPU; enable only when instant search is worth it[0m
+  [2mNEXUS never edits startup entries — remove them in Task Manager > Startup.[0m
+
+[2mAct on demand only: litt nexus stop <pid> | litt nexus restart <pid> | litt nexus manage[0m

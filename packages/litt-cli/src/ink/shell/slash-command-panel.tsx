@@ -38,6 +38,7 @@ export const SLASH_COMMANDS: readonly SlashCommandEntry[] = [
   { command: "/status", display: "/status", description: "Runtime details" },
   { command: "/activity", display: "/activity", description: "Activity feed" },
   { command: "/doctor", display: "/doctor", description: "Diagnose LiTT" },
+  { command: "/nexus", display: "/nexus", description: "Resources: KEEP / STOP / ON-DEMAND" },
   { command: "/settings", display: "/settings", description: "Shell settings" },
   { command: "/run", display: "/run <cmd> [args]", description: "Run arbitrary command" },
   { command: "/route", display: "/route", description: "Routing information" },

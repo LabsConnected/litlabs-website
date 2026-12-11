@@ -10,9 +10,21 @@
  *    probe to the Ollama API and one tailscale CLI call.
  *  - Command lines are sanitized (secrets redacted, truncated) before
  *    they ever reach stdout or state files.
+ *
+ * Latency notes (measured 2026-12-11 on the i5-9300H / 32 GB box):
+ *  - `Get-Counter` blocks ~1-2 s per sample; Win32_PerfFormattedData is
+ *    ready immediately, so CPU now costs no extra wall time.
+ *  - `Get-Process -Id` inside the per-process loop cost one provider
+ *    round-trip per candidate. A single `Get-Process` snapshot map is
+ *    ~5x cheaper.
+ *  - `wsl.exe -l -v` can block for seconds and is not needed for a
+ *    process report, so it is opt-in via `includeWsl`.
+ *  - Use `probeWindowsAsync` when more than one probe runs: with
+ *    spawnSync the event loop is blocked and probes serialize.
  */
 
 import { exec } from "./utils.js";
+import { execAsync } from "./exec-async.js";
 
 export interface PcProc {
   pid: number;
@@ -80,14 +92,28 @@ export interface TailscaleSnapshot {
   peers: TailscalePeer[];
 }
 
-/** PowerShell probe — single spawn, emits JSON. */
-const PS_PROBE = `
+/**
+ * PowerShell probe — single spawn, emits JSON.
+ * `includeWsl` is interpolated so the wsl.exe call is not paid by callers
+ * that only need process + memory numbers.
+ */
+function psProbeScript(includeWsl: boolean): string {
+  const wsl = includeWsl
+    ? `$wsl = (((wsl.exe -l -v 2>$null) -replace "\\0",'') | Out-String).Trim()`
+    : `$wsl = ''`;
+  return `
 $ErrorActionPreference = 'SilentlyContinue'
 $os = Get-CimInstance Win32_OperatingSystem
 $cpu = $null
-try { $cpu = [math]::Round((Get-Counter '\\Processor(_Total)\\% Processor Time' -ErrorAction Stop).CounterSamples[0].CookedValue, 1) } catch {}
+$perf = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1
+if ($perf) { $cpu = [math]::Round([double]$perf.PercentProcessorTime, 1) }
 $pf = $null
-try { $pf = [math]::Round((Get-Counter '\\Paging File(_Total)\\% Usage' -ErrorAction Stop).CounterSamples[0].CookedValue, 2) } catch {}
+$pfRows = @(Get-CimInstance Win32_PageFileUsage)
+if ($pfRows.Count -gt 0) {
+  $tot = ($pfRows | Measure-Object AllocatedBaseSize -Sum).Sum
+  $use = ($pfRows | Measure-Object CurrentUsage -Sum).Sum
+  if ($tot -gt 0) { $pf = [math]::Round(($use / $tot) * 100, 2) }
+}
 $scheme = $null; $guid = $null
 $schemeLine = (powercfg /getactivescheme) -join ' '
 if ($schemeLine -match 'GUID:\\s*([0-9a-fA-F-]+)\\s*\\((.+)\\)') { $guid = $Matches[1]; $scheme = $Matches[2].Trim() }
@@ -100,30 +126,40 @@ if ($nv) {
     if ($parts.Count -ge 4) { $gpu = @{ name=$parts[0]; vramUsedMb=[int]$parts[1]; vramTotalMb=[int]$parts[2]; utilPct=[int]$parts[3] } }
   }
 }
+# One CIM query carries the memory numbers too (WorkingSetSize /
+# PrivatePageCount), so no Get-Process pass is needed at all.
 $names = @('node','ollama','llama','devin','codex','vmmem','cmd','pwsh','conhost')
-$procs = @(Get-CimInstance Win32_Process | Where-Object {
-  $n = $_.Name.ToLower()
+$procs = @()
+$vmmem = 0
+foreach ($c in (Get-CimInstance Win32_Process)) {
+  $n = $c.Name.ToLower()
   $hit = $false
   foreach ($p in $names) { if ($n.StartsWith($p)) { $hit = $true; break } }
-  $hit
-} | ForEach-Object {
-  $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
-  $cl = $_.CommandLine
+  if (-not $hit) { continue }
+  if ($n.StartsWith('vmmem')) { $vmmem = $vmmem + [int64]$c.WorkingSetSize }
+  $cl = $c.CommandLine
   if ($cl) {
     $cl = $cl -replace '(KEY|TOKEN|SECRET|PASSWORD|PASS)=([^\\s"'']+)','$1=[R]'
     if ($cl.Length -gt 140) { $cl = $cl.Substring(0,140) }
   }
-  @{ pid=$_.ProcessId; name=$_.Name; ppid=$_.ParentProcessId;
-     ws= $(if ($p) { [int]($p.WorkingSet64/1MB) } else { 0 });
-     priv= $(if ($p) { [int]($p.PrivateMemorySize64/1MB) } else { 0 });
+  $procs += @{ pid=$c.ProcessId; name=$c.Name; ppid=$c.ParentProcessId;
+     ws= $(if ($c.WorkingSetSize) { [int]($c.WorkingSetSize/1MB) } else { 0 });
+     priv= $(if ($c.PrivatePageCount) { [int]($c.PrivatePageCount/1MB) } else { 0 });
      cmd=$cl }
-})
+}
+# netstat is a native call (~0.1 s) — Get-NetTCPConnection cost ~2.5 s on
+# this box for the same information.
 $ports = @(3000,3001,3002,3003,4000,4001,5173,8000,8001,8022,8080,8443,11434)
-$listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $ports -contains $_.LocalPort } | ForEach-Object {
-  @{ port=$_.LocalPort; addr=$_.LocalAddress.ToString(); pid=$_.OwningProcess }
-})
-$vmmem = (Get-Process vmmem* | Measure-Object WorkingSet64 -Sum).Sum
-$wsl = ((wsl.exe -l -v 2>$null) -replace "\\0",'' | Out-String).Trim()
+$listeners = @()
+foreach ($line in (netstat -ano)) {
+  if ($line -match '^\s*TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$') {
+    $lp = [int]$Matches[2]
+    if ($ports -contains $lp) {
+      $listeners += @{ port=$lp; addr=$Matches[1]; pid=[int]$Matches[3] }
+    }
+  }
+}
+${wsl}
 @{
   totalGb=[math]::Round($os.TotalVisibleMemorySize/1MB,1);
   freeGb=[math]::Round($os.FreePhysicalMemory/1MB,1);
@@ -135,16 +171,12 @@ $wsl = ((wsl.exe -l -v 2>$null) -replace "\\0",'' | Out-String).Trim()
   wsl=$wsl
 } | ConvertTo-Json -Depth 6 -Compress
 `;
+}
 
-export function probeWindows(): WinSnapshot | null {
-  if (process.platform !== "win32") return null;
-  const r = exec(PS_PROBE, { timeout: 20_000 });
-  // Don't gate on exitCode: $LASTEXITCODE in the wrapper reflects the last
-  // native call inside the script (wsl -l -v), which may be nonzero while
-  // the JSON payload still printed fine. stdout is the real contract.
-  if (!r.stdout) return null;
+function parseWinSnapshot(stdout: string): WinSnapshot | null {
+  if (!stdout) return null;
   try {
-    const j = JSON.parse(r.stdout);
+    const j = JSON.parse(stdout);
     return {
       totalGb: j.totalGb ?? 0,
       freeGb: j.freeGb ?? 0,
@@ -178,6 +210,24 @@ export function probeWindows(): WinSnapshot | null {
   } catch {
     return null;
   }
+}
+
+export function probeWindows(opts: { includeWsl?: boolean; timeout?: number } = {}): WinSnapshot | null {
+  if (process.platform !== "win32") return null;
+  const r = exec(psProbeScript(opts.includeWsl ?? true), { timeout: opts.timeout ?? 20_000 });
+  // Don't gate on exitCode: $LASTEXITCODE in the wrapper reflects the last
+  // native call inside the script (wsl -l -v), which may be nonzero while
+  // the JSON payload still printed fine. stdout is the real contract.
+  return parseWinSnapshot(r.stdout);
+}
+
+/** Same snapshot, non-blocking — use when probing concurrently. */
+export async function probeWindowsAsync(
+  opts: { includeWsl?: boolean; timeout?: number } = {},
+): Promise<WinSnapshot | null> {
+  if (process.platform !== "win32") return null;
+  const r = await execAsync(psProbeScript(opts.includeWsl ?? true), { timeout: opts.timeout ?? 20_000 });
+  return parseWinSnapshot(r.stdout);
 }
 
 export async function probeOllama(timeoutMs = 1_500): Promise<OllamaSnapshot> {

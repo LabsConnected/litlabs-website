@@ -38,6 +38,7 @@ const SLASH_COMMANDS: SlashCommand[] = [
   { cmd: "/models", description: "Model center" },
   { cmd: "/route", description: "Routing information" },
   { cmd: "/doctor", description: "Diagnose LiTT" },
+  { cmd: "/nexus", description: "Resources: keep/stop/on-demand" },
   { cmd: "/ship", description: "Verify + prepare release" },
   { cmd: "/clear", description: "Clear activity" },
   { cmd: "/help", description: "Commands" },

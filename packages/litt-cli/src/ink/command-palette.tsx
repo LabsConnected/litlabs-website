@@ -254,6 +254,7 @@ export const DEFAULT_ACTIONS: PaletteAction[] = [
   { id: "/status", label: "Runtime details", group: "LiTT" },
   { id: "/activity", label: "Activity feed - live mission events", group: "LiTT" },
   { id: "/doctor", label: "Diagnose LiTT", group: "LiTT" },
+  { id: "/nexus", label: "Resource manager — KEEP / STOP / ON-DEMAND", group: "LiTT" },
   { id: "/settings", label: "Shell settings", group: "LiTT" },
   { id: "/run", label: "Run arbitrary command", group: "SHELL" },
   { id: "/route", label: "Routing information", group: "SHELL" },

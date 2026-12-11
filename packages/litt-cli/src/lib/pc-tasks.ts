@@ -17,6 +17,7 @@
  */
 
 import { exec } from "./utils.js";
+import { execAsync } from "./exec-async.js";
 
 // ─── Types ──────────────────────────────────────────────────────────
 
@@ -562,13 +563,10 @@ function arr<T>(x: T | T[] | null | undefined): T[] {
   return Array.isArray(x) ? x : [x];
 }
 
-/** One PowerShell spawn → full scheduled-task snapshot. Null on failure. */
-export function probeScheduledTasks(): TaskSnapshot | null {
-  if (process.platform !== "win32") return null;
-  const r = exec(PS_TASKS, { timeout: 45_000 });
-  if (!r.stdout) return null;
+function parseTaskSnapshot(stdout: string): TaskSnapshot | null {
+  if (!stdout) return null;
   try {
-    const j = JSON.parse(r.stdout);
+    const j = JSON.parse(stdout);
     return {
       boot: typeof j.boot === "string" ? j.boot : null,
       ports: arr<number>(j.ports).map((p) => Number(p) || 0),
@@ -615,4 +613,22 @@ export function probeScheduledTasks(): TaskSnapshot | null {
   } catch {
     return null;
   }
+}
+
+/** One PowerShell spawn → full scheduled-task snapshot. Null on failure. */
+export function probeScheduledTasks(): TaskSnapshot | null {
+  if (process.platform !== "win32") return null;
+  const r = exec(PS_TASKS, { timeout: 45_000 });
+  return parseTaskSnapshot(r.stdout);
+}
+
+/**
+ * Non-blocking variant — this is the slowest probe (~10 s cold: every task's
+ * actions, tokens, live processes and script paths are resolved), so it must
+ * run concurrently with the OS/Ollama/Tailscale probes, not after them.
+ */
+export async function probeScheduledTasksAsync(): Promise<TaskSnapshot | null> {
+  if (process.platform !== "win32") return null;
+  const r = await execAsync(PS_TASKS, { timeout: 45_000 });
+  return parseTaskSnapshot(r.stdout);
 }

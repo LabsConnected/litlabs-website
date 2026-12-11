@@ -1,0 +1,17 @@
+{
+  "label": "r6-nexus-final",
+  "host": "windows",
+  "backend": "pty",
+  "terminal": {
+    "cols": 120,
+    "rows": 34
+  },
+  "versionWarmMs": 142.5,
+  "bootsMs": [
+    877.6,
+    664.6,
+    651,
+    682.2
+  ],
+  "medianMs": 682.2
+}

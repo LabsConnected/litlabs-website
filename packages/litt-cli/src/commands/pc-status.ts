@@ -8,17 +8,18 @@
 
 import { ok, fail, warn, info, header, label, value, c } from "../lib/utils.js";
 import {
-  probeWindows,
+  probeWindowsAsync,
   probeOllama,
   probeOllamaPsCli,
   probeTailscale,
   type PcProc,
 } from "../lib/pc-probe.js";
 import {
-  probeScheduledTasks,
+  probeScheduledTasksAsync,
   classifyTaskHealth,
   isManagedTask,
 } from "../lib/pc-tasks.js";
+import { cachedAsync, CACHE_TTL } from "../lib/metrics-cache.js";
 import { readPcState, PC_MODES } from "../lib/pc-state.js";
 import { MODE_META } from "../lib/pc-plan.js";
 
@@ -61,18 +62,37 @@ function shortCmd(cmd: string | null): string {
   return s.length > 60 ? s.slice(0, 60) + "…" : s;
 }
 
-export async function pcStatusCommand(_args: string[]): Promise<number> {
+export async function pcStatusCommand(args: string[] = []): Promise<number> {
+  const refresh = args.includes("--refresh");
   header("PC Status");
 
   if (process.platform !== "win32") {
     info("pc status currently reports Windows metrics only (probes return what they can).");
   }
 
-  const win = probeWindows();
-  const ollama = await probeOllama();
-  const ollamaCli = probeOllamaPsCli();
-  const ts = probeTailscale();
+  // All probes at once, then cached snapshot reuse. Before 2026-12-11 this
+  // was five serial spawnSync probes: 19-22 s wall clock. The sum is still
+  // paid on the very first run, but it is the slowest probe (Task
+  // Scheduler, ~10 s) that sets the latency, and the disk cache makes the
+  // next 60 s of runs ~0.2 s.
+  const [winHit, ollamaHit, ollamaCliHit, tsHit, taskHit] = await Promise.all([
+    cachedAsync("windows", CACHE_TTL.windows, () => probeWindowsAsync(), { force: refresh }),
+    cachedAsync("ollama", CACHE_TTL.ollama, () => probeOllama(), { force: refresh }),
+    cachedAsync("ollama-ps", CACHE_TTL.ollama, async () => probeOllamaPsCli(), { force: refresh }),
+    cachedAsync("tailscale", CACHE_TTL.tailscale, async () => probeTailscale(), { force: refresh }),
+    cachedAsync("tasks", CACHE_TTL.tasks, () => probeScheduledTasksAsync(), { force: refresh }),
+  ]);
+  const win = winHit.value;
+  const ollama = ollamaHit.value;
+  const ollamaCli = ollamaCliHit.value;
+  const ts = tsHit.value;
+  const taskSnap = taskHit.value;
   const state = readPcState();
+  const ages = [winHit, ollamaHit, ollamaCliHit, tsHit, taskHit].filter((h) => h.fromCache).map((h) => h.ageMs);
+  if (ages.length > 0) {
+    const oldest = Math.round(Math.max(...ages) / 1000);
+    console.log(`${c.gray}snapshot cached ${oldest}s ago — pass --refresh for live sampling${c.reset}`);
+  }
 
   // ── Mode ─────────────────────────────────────────────────────────
   if (state) {
@@ -188,7 +208,6 @@ export async function pcStatusCommand(_args: string[]): Promise<number> {
   }
 
   // ── Scheduled Tasks ──────────────────────────────────────────────
-  const taskSnap = probeScheduledTasks();
   header("Scheduled Tasks");
   if (!taskSnap) {
     info("Task Scheduler probe unavailable (non-Windows or query failed)");

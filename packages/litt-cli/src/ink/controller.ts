@@ -2196,6 +2196,57 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       }
       return;
     }
+    // ─── NEXUS resource manager (read-only in the cockpit) ─────────
+    // Probing is safe here; stop/restart deliberately stay in the CLI so
+    // every action keeps its confirmation and identity revalidation.
+    if (input === "/nexus" || input.startsWith("/nexus ")) {
+      const sub = input.slice(6).trim().toLowerCase();
+      if (sub && sub !== "now") {
+        act(store, `NEXUS: actions run in a terminal — litt nexus ${sub}`, "info", undefined, "NEXUS");
+        act(store, "Stop/restart require confirmation and an identity check, so they are never executed from inside the cockpit.", "info", undefined, "NEXUS");
+        return;
+      }
+      act(store, "NEXUS: sampling process table (live)…", "info", undefined, "NEXUS");
+      void (async () => {
+        try {
+          const [{ probeNexus }, { classifyProcesses, ensureSelf, sortForDisplay }] = await Promise.all([
+            import("../lib/nexus-probe.js"),
+            import("../lib/nexus-classify.js"),
+          ]);
+          const snap = await probeNexus();
+          if (!snap) {
+            act(store, "NEXUS: process tables are Windows-only — no sample on this platform.", "info", undefined, "NEXUS");
+            return;
+          }
+          const procs = ensureSelf(snap.procs, {
+            pid: process.pid,
+            ppid: process.ppid,
+            name: basename(process.execPath),
+            wsMb: 0,
+            cpuSec: 0,
+            cmd: null,
+            startedAt: null,
+          });
+          const report = classifyProcesses(procs, snap.listeners, process.pid);
+          const gb = (mb: number) => (mb / 1024).toFixed(1);
+          const t = report.totals;
+          act(store, `NEXUS: CPU ${snap.cpuPct ?? "?"}% · RAM ${gb(snap.ramUsedMb)}/${gb(snap.ramTotalMb)} GB · disk ${snap.diskPct ?? "?"}% busy`, "info", undefined, "NEXUS");
+          act(store, `Verdicts: STOP ${t.byDecision.STOP} · ON-DEMAND ${t.byDecision["ON-DEMAND"]} · KEEP ${t.byDecision.KEEP}`, "info", undefined, "NEXUS");
+          const rows = sortForDisplay(report.entries).filter((e) => e.decision !== "KEEP").slice(0, 5);
+          if (rows.length === 0) {
+            act(store, "No stoppable or restorable process is running.", "info", undefined, "NEXUS");
+          }
+          for (const e of rows) {
+            const tree = e.tree.procs > 1 ? ` · tree ${e.tree.procs} procs / ${gb(e.tree.wsMb)} GB` : "";
+            act(store, `${e.decision} ${e.name} pid ${e.pid} · ${e.wsMb} MB${tree} · ${e.reason}`, "info", undefined, "NEXUS");
+          }
+          act(store, "Actions (terminal, confirmed): litt nexus manage · litt nexus stop <pid> · litt nexus restart <pid>", "info", undefined, "NEXUS");
+        } catch (err) {
+          act(store, `NEXUS probe failed: ${err instanceof Error ? err.message : String(err)}`, "error", "failed", "NEXUS");
+        }
+      })();
+      return;
+    }
     if (input === "/settings") {
       act(store, "Settings: ~/.litt/config.json", "info", undefined, "SETTINGS");
       act(store, "Workspaces: ~/.litt/workspaces.json ({\"dirs\": [...]})", "info", undefined, "SETTINGS");

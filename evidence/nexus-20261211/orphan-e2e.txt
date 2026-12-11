@@ -1,0 +1,13 @@
+orphan parent=15752 child=18064
+stop exit=0 parentAlive=false childAlive=false listening=false
+  [33mON-DEMAND[0m  15752  node.exe  58 MB    0% cpu  up 0m  tree 3 procs · 0.1 GB  — dev/app server — can be stopped and started again when needed
+         [90mbring it back: C:\nvm4w\nodejs\node.exe C:\LiTT\Canonical-2026\evidence\nexus-20261211\fixture-tree.mjs C:/LiTT/Canonical-2026/evidence[0m
+[33m![0m force-killed 15752 (node.exe) — graceful close was refused
+restart exit=0 listening=true envMarker=marker-1 newPid=18572 alive=true
+[1m[35mNEXUS — restart plan[0m
+         [90mworking directory: C:\LiTT\Canonical-2026\packages\litt-cli[0m
+         [90menv: LITT_TEST_MARK (values hidden)[0m
+[32m✓[0m restart issued for node.exe (C:\nvm4w\nodejs\node.exe C:\LiTT\Canonical-2026\evidence\nexus-20261211\fixture-)
+actualArgv=C:\nvm4w\nodejs\node.exe  C:\LiTT\Canonical-2026\evidence\nexus-20261211\fixture-tree.mjs C:/LiTT/Canonical-2026/evidence/nexus-20261211/orphan-pids.txt
+argvPreserved=true
+envValueHidden=true

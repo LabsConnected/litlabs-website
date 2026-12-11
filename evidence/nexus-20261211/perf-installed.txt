@@ -1,0 +1,20 @@
+{
+  "label": "r7-installed",
+  "host": "windows",
+  "backend": "pty",
+  "terminal": {
+    "cols": 120,
+    "rows": 34
+  },
+  "versionWarmMs": 182.5,
+  "bootsMs": [
+    1382,
+    905.9,
+    966.8,
+    914.3
+  ],
+  "medianMs": 966.8
+}
+nexus-warm1 282 ms
+nexus-warm2 251 ms
+nexus-warm3 258 ms

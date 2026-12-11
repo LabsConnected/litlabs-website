@@ -1,0 +1,17 @@
+{
+  "label": "r8-quiet",
+  "host": "windows",
+  "backend": "pty",
+  "terminal": {
+    "cols": 120,
+    "rows": 34
+  },
+  "versionWarmMs": 182.9,
+  "bootsMs": [
+    915.2,
+    865.2,
+    849,
+    898.4
+  ],
+  "medianMs": 898.4
+}

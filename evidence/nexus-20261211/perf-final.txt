@@ -1,0 +1,25 @@
+--- nexus cold/warm ---
+cold1 3051 ms
+cold2 2978 ms
+warm1 218 ms
+warm2 216 ms
+warm3 208 ms
+warm4 211 ms
+warm5 207 ms
+{
+  "label": "r6-nexus-final",
+  "host": "windows",
+  "backend": "pty",
+  "terminal": {
+    "cols": 120,
+    "rows": 34
+  },
+  "versionWarmMs": 142.5,
+  "bootsMs": [
+    877.6,
+    664.6,
+    651,
+    682.2
+  ],
+  "medianMs": 682.2
+}

@@ -1,0 +1,4 @@
+stop exit=1
+[31m✗[0m refusing pid 13404 (node.exe): protected: active agent session tree (root 14948 freebuff.exe)
+fixture still alive=true listening=true
+refused=true

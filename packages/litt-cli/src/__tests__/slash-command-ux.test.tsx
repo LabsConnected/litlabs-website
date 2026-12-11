@@ -177,7 +177,7 @@ describe("slash-command UX: composer keeps slash input local", () => {
       "/verify", "/diff", "/ship", "/pr", "/build", "/check", "/test",
       "/workspace", "/branch", "/files", "/attach", "/detach",
       "/model", "/models", "/routing", "/refresh", "/status", "/activity",
-      "/doctor", "/settings",
+      "/doctor", "/nexus", "/settings",
       "/run",       "/route", "/providers", "/local", "/devices", "/pc", "/phone",
       "/remote", "/litt", "/palette", "/menu", "/clear", "/exit", "/help",
     ]);
