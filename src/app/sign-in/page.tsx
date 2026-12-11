@@ -6,6 +6,7 @@ import { SignIn } from "@clerk/nextjs";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Suspense } from "react";
+import AuthSubmitWatchdog from "@/components/AuthSubmitWatchdog";
 import {
   getSafeRedirectUrl,
   redirectPreservingAuthUrl,
@@ -59,6 +60,7 @@ function SignInContent() {
           </p>
         </div>
 
+        <AuthSubmitWatchdog label="Sign-in">
         <div
           className="rounded-xl p-1"
           style={{ backgroundColor: "#1a1a24", border: "1px solid #2a2a3a" }}
@@ -120,6 +122,7 @@ function SignInContent() {
             }}
           />
         </div>
+        </AuthSubmitWatchdog>
 
         <div className="text-center mt-5">
           <Link

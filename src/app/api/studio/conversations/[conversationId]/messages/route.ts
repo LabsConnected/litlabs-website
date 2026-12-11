@@ -49,7 +49,7 @@ import {
 import { shouldEnableQualityLoop } from "@/lib/litt-intelligence/quality-loop-flow";
 import { ProgressEmitter, type ProgressEvent } from "@/lib/litt-intelligence/progress-events";
 import { createWorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
-import { createPausedRun, getLatestPausedRunForConversation, getPendingPausedRunForConversation, pausedRunBelongsToMessage } from "@/lib/litt-intelligence/paused-run-store";
+import { createPausedRun, getApprovedBuildScopeGrant, getLatestPausedRunForConversation, getPendingPausedRunForConversation, pausedRunBelongsToMessage } from "@/lib/litt-intelligence/paused-run-store";
 import { getActiveExecution, registerExecution, unregisterExecution } from "@/lib/studio/execution-registry";
 import { getOwnerAwareEntitlements } from "@/lib/entitlements";
 import type { SimulatedPlan } from "@/lib/owner";
@@ -1213,7 +1213,33 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
    * (V1 markup hit naming workspace tools with a verified workspace in
    * context) can construct the same config the normal V2 path uses.
    */
+  // FR-091: explicit Retry of a failed turn carries the build-scope
+  // grant the user already approved for that build, so the card's
+  // "you will not be asked again" promise holds across the retry.
+  // Verified server-side: the named message must be the latest settled
+  // assistant message in this conversation and failed, and an approved
+  // build-scope grant must exist for same user + conversation +
+  // project. Ordinary sends never inherit scope.
+  let retryBuildScopeApproved = false;
+  if (typeof body.retryOfMessageId === "string" && body.retryOfMessageId && runProjectId) {
+    const settledAssistant = [...allMessages].reverse().find(
+      (m) => m.role === "assistant" && m.status !== "pending" && m.status !== "streaming",
+    );
+    if (settledAssistant?.id === body.retryOfMessageId && settledAssistant.status === "failed") {
+      const grant = await getApprovedBuildScopeGrant(conversation.id, userId, runProjectId)
+        .catch(() => null);
+      retryBuildScopeApproved = grant !== null;
+      if (retryBuildScopeApproved) {
+        studioLog("message:retry_build_scope_carried", {
+          conversationId: conversation.id,
+          projectId: runProjectId,
+        });
+      }
+    }
+  }
+
   const buildV2Config = (): Partial<AgentLoopConfig> => ({
+    buildScopeApproved: retryBuildScopeApproved || undefined,
     systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock +
       (createdProjectNote ? "\n" + createdProjectNote : ""),
     // The run's target project name — approval reasons carry it so the

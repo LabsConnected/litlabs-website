@@ -61,6 +61,9 @@ const SYNONYMS: Record<string, string[]> = {
   bicycle: ["bike"],
   car: ["automobile"],
   automobile: ["car"],
+  shop: ["workshop", "store"],
+  workshop: ["shop"],
+  store: ["shop"],
 };
 
 function stem(word: string): string {
@@ -139,6 +142,19 @@ export function scoreRelevance(
       reasons: ["candidate carried no relevance signals"],
     };
   }
+  // FR-093: a person/face candidate never satisfies a non-person topic
+  // (a portrait tagged "wild" landed on a cake card), and the head noun
+  // (last topic token — the item itself, e.g. "cake") must match.
+  const PERSON_TOKENS = ["person", "people", "face", "portrait", "woman", "man", "girl", "boy", "selfie", "headshot"];
+  const topicHasPerson = wanted.some((t) => PERSON_TOKENS.includes(t));
+  if (!topicHasPerson && PERSON_TOKENS.some((t) => weighted.has(t))) {
+    return {
+      score: 0,
+      accept: false,
+      unknown: false,
+      reasons: ["candidate signals a person/portrait for a non-person topic"],
+    };
+  }
   let covered = 0;
   let maxWeight = 0;
   const matched: string[] = [];
@@ -154,7 +170,12 @@ export function scoreRelevance(
   // tokens counts for less than one backed by tags/title/alt text.
   const coverage = covered / wanted.length;
   const score = coverage * (maxWeight >= 2 ? 1 : 0.5);
-  const accept = score >= threshold;
+  const rawTokens = tokenize(topic.replace(/,/g, " "));
+  const headNoun = rawTokens[rawTokens.length - 1];
+  const headNounMatched =
+    headNoun !== undefined &&
+    (weighted.has(headNoun) || (SYNONYMS[headNoun] ?? []).some((syn) => weighted.has(syn)));
+  const accept = score >= threshold && headNounMatched;
   return {
     score,
     accept,

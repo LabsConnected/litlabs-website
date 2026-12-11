@@ -732,6 +732,32 @@ export async function getLatestPausedRunForConversation(
   return recoverStaleRun(record);
 }
 
+/** FR-091: newest APPROVED paused run carrying a build-scope grant for
+ *  this conversation + project. Used only to carry the grant into an
+ *  explicit Retry of the failed turn it belonged to. */
+export async function getApprovedBuildScopeGrant(
+  conversationId: string,
+  userId: string,
+  projectId: string,
+): Promise<PausedRunRecord | null> {
+  if (!supabaseAdmin) return null;
+  const { data, error } = await supabaseAdmin
+    .from(TABLE)
+    .select("*")
+    .eq("conversation_id", conversationId)
+    .eq("user_id", userId)
+    .eq("project_id", projectId)
+    .eq("status", "approved")
+    .order("created_at", { ascending: false })
+    .limit(5);
+  if (error || !data) return null;
+  for (const row of data as PausedRunRow[]) {
+    const record = rowToRecord(row);
+    if (record.buildScope?.grants || record.buildScope?.authorized) return record;
+  }
+  return null;
+}
+
 export async function resolvePausedRun(
   pausedRunId: string,
   userId: string,

@@ -161,6 +161,7 @@ vi.mock("@/lib/litt-intelligence/paused-run-store", async (importOriginal) => {
     createPausedRun: vi.fn(),
     getPendingPausedRunForConversation: vi.fn(),
     getLatestPausedRunForConversation: vi.fn(),
+    getApprovedBuildScopeGrant: vi.fn(async () => null),
     // Use the real recency rule — these reconciliation tests must exercise
     // the production gate logic, not bypass it.
     pausedRunBelongsToMessage: actual.pausedRunBelongsToMessage,

@@ -21,9 +21,47 @@ export interface CookieConsentState {
 
 const CONSENT_KEY = "cookie-consent";
 
-/** Returns the raw consent state from localStorage, or null if not set. */
+/**
+ * FR-094: consent is a real cookie (Domain=.litlabs.net on our hosts)
+ * mirrored to localStorage. localStorage alone is per-origin, so a
+ * dismissal on www/apex/localhost reappeared in Studio on another
+ * origin. The cookie is the cross-subdomain record; localStorage is
+ * the same-origin mirror older code paths read.
+ */
+export function saveConsent(state: CookieConsentState): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(CONSENT_KEY, JSON.stringify(state));
+  } catch { /* mirror is best-effort */ }
+  try {
+    const host = window.location.hostname;
+    const domain = host === "litlabs.net" || host.endsWith(".litlabs.net")
+      ? "; Domain=.litlabs.net"
+      : "";
+    document.cookie =
+      `${CONSENT_KEY}=${encodeURIComponent(JSON.stringify(state))}` +
+      `; Path=/; Max-Age=${60 * 60 * 24 * 365}; SameSite=Lax${domain}`;
+  } catch { /* cookie write is best-effort */ }
+}
+
+function readConsentCookie(): CookieConsentState | null {
+  try {
+    const prefix = `${CONSENT_KEY}=`;
+    for (const part of document.cookie.split(";")) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        return JSON.parse(decodeURIComponent(trimmed.slice(prefix.length))) as CookieConsentState;
+      }
+    }
+  } catch { /* fall through to localStorage */ }
+  return null;
+}
+
+/** Returns the raw consent state (cookie first), or null if not set. */
 export function getConsent(): CookieConsentState | null {
   if (typeof window === "undefined") return null;
+  const fromCookie = readConsentCookie();
+  if (fromCookie) return fromCookie;
   try {
     const raw = localStorage.getItem(CONSENT_KEY);
     if (!raw) return null;

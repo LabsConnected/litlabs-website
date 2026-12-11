@@ -2361,7 +2361,13 @@ export async function callLLMWithTools(
     const capabilities = options?.fileGenerationBudget
       ? findModelRecord(route.provider, model)?.capabilities : undefined;
     const profile = capabilities?.fileGenerationOutput;
-    const contextWindow = route.contextWindows?.[model] ?? capabilities?.contextWindow;
+    // FR-090: the Ollama adapter clamps output to the real num_ctx
+    // headroom itself; exempt it from the registry context-window skip
+    // so a large build prompt attempts local and fails honestly (with
+    // cloud fallback behind it) instead of silently skipping local.
+    const contextWindow = route.adapter === "ollama"
+      ? undefined
+      : route.contextWindows?.[model] ?? capabilities?.contextWindow;
     const ceiling = Math.min(profile?.retryCeilingTokens ?? declaredMaxTokens,
       (route.requestTokenCeiling ?? Infinity) - estimatedInputTokens,
       (contextWindow ?? Infinity) - contextAdjustedInputTokens);

@@ -1,6 +1,7 @@
 "use client";
 
 import { AlertTriangle } from "lucide-react";
+import { customerToolLabel } from "../stores/useExecutionStore";
 
 /* ── Types ────────────────────────────────────────────────────────── */
 
@@ -254,7 +255,7 @@ const DESTINATION_KEYS = ["sitePath", "destinationPath", "destination", "outputP
 /** Keys that must never be rendered from inputs: internal ids and
  *  credential-shaped values. The card shows WHAT is being approved, never
  *  bookkeeping identifiers or secrets. */
-const HIDDEN_PARAM_KEY = /id$|key|token|secret|password|auth|credential/i;
+const HIDDEN_PARAM_KEY = /id$|key|token|secret|password|auth|credential|allowOverwrite/i;
 
 /** Keys whose values are payload bodies, not parameters. */
 const BODY_PARAM_KEY = /^(content|body|html|code|css|script)$/i;
@@ -506,7 +507,8 @@ export function ApprovalCard({
   mode,
   projectName,
 }: ApprovalCardProps) {
-  const toolLabel = approval.toolId.replace(/_/g, " ");
+  // FR-091: plain words, never the raw tool id (code.writeFile).
+  const toolLabel = customerToolLabel(approval.toolId);
   const affectedCount = countAffectedFiles(approval.inputs);
   const affectedFiles = listAffectedFiles(approval.inputs);
   const isBatch = affectedFiles.length > 1;

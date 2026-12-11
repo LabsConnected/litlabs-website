@@ -2202,14 +2202,18 @@ async function providedFactsForFabricationCheck(
   cfg: AgentLoopConfig,
 ): Promise<string | undefined> {
   try {
+    // FR-093: the user's own request is provided facts too — prices or
+    // hours they typed in chat must trace, not false-flag as invented.
+    const userRequest = cfg.qualityLoop?.userRequest?.trim() || undefined;
     const projectId = cfg.qualityLoop?.projectId;
     const userId = cfg.qualityLoop?.userId;
-    if (!projectId || !userId) return undefined;
+    if (!projectId || !userId) return userRequest;
     const { getBusinessProfile } = await import("@/lib/business-profile-server");
     const profile = await getBusinessProfile({ userId, projectId }).catch(() => null);
-    return providedFactsText(profile);
+    const parts = [providedFactsText(profile), userRequest].filter(Boolean);
+    return parts.length > 0 ? parts.join("\n") : undefined;
   } catch {
-    return undefined;
+    return cfg.qualityLoop?.userRequest?.trim() || undefined;
   }
 }
 

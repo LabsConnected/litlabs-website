@@ -563,3 +563,49 @@ describe("fabricationFailureMessage + helpers (FR-074)", () => {
     expect(text).toContain("Roof repair");
   });
 });
+
+describe("validateNoFabricatedContent — FR-093 prices/hours/placeholders", () => {
+  const bakery = `<h1>Spring Lake Bakery</h1><p>Wild Berry Vanilla Cake $18.00</p><p>Sourdough $6.50</p><p>Closed Mondays for baking research</p>`;
+
+  it("flags invented menu prices and closed day when facts were provided", () => {
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", bakery)],
+      providedFacts: "Spring Lake Bakery. Build me a website for my bakery.",
+    });
+    const sections = result.violations.map((v) => v.section);
+    expect(sections).toContain("Prices");
+    expect(sections).toContain("Opening hours");
+  });
+
+  it("passes prices/hours the user actually provided", () => {
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", bakery)],
+      providedFacts: "Cake is $18.00, sourdough $6.50. Closed Mondays.",
+    });
+    expect(result.violations.map((v) => v.section)).not.toContain("Prices");
+    expect(result.violations.map((v) => v.section)).not.toContain("Opening hours");
+  });
+
+  it("honest placeholders pass settlement but block at publish", () => {
+    const html = `<p>Cake [Your price]</p><p>[Your opening hours]</p>`;
+    const settle = validateNoFabricatedContent({
+      files: [file("index.html", html)],
+      providedFacts: "Bakery",
+    });
+    expect(settle.ok).toBe(true);
+    const publish = validateNoFabricatedContent({
+      files: [file("index.html", html)],
+      providedFacts: "Bakery",
+      flagUnresolvedPlaceholders: true,
+    });
+    expect(publish.ok).toBe(false);
+    expect(publish.violations[0].section).toBe("Unfinished details");
+  });
+
+  it("does not price-flag when no facts were supplied at all", () => {
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", bakery)],
+    });
+    expect(result.violations.map((v) => v.section)).not.toContain("Prices");
+  });
+});

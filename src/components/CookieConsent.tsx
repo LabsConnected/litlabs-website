@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { useTheme } from "@/context/ThemeContext";
+import { getConsent, saveConsent } from "@/lib/cookie-consent";
 
 export default function CookieConsent() {
   const { resolvedColors: T } = useTheme();
@@ -11,7 +12,7 @@ export default function CookieConsent() {
   const [animateIn, setAnimateIn] = useState(false);
 
   useEffect(() => {
-    setVisible(!localStorage.getItem("cookie-consent"));
+    setVisible(getConsent() === null);
   }, []);
 
   useEffect(() => {
@@ -22,31 +23,25 @@ export default function CookieConsent() {
   }, [visible]);
 
   const acceptAll = () => {
-    localStorage.setItem(
-      "cookie-consent",
-      JSON.stringify({
-        essential: true,
-        preferences: true,
-        analytics: true,
-        marketing: true,
-        timestamp: Date.now(),
-      }),
-    );
+    saveConsent({
+      essential: true,
+      preferences: true,
+      analytics: true,
+      marketing: true,
+      timestamp: Date.now(),
+    });
     setAnimateIn(false);
     setTimeout(() => setVisible(false), 300);
   };
 
   const acceptEssential = () => {
-    localStorage.setItem(
-      "cookie-consent",
-      JSON.stringify({
-        essential: true,
-        preferences: false,
-        analytics: false,
-        marketing: false,
-        timestamp: Date.now(),
-      }),
-    );
+    saveConsent({
+      essential: true,
+      preferences: false,
+      analytics: false,
+      marketing: false,
+      timestamp: Date.now(),
+    });
     setAnimateIn(false);
     setTimeout(() => setVisible(false), 300);
   };

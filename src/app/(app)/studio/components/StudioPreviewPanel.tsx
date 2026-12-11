@@ -890,7 +890,12 @@ export default function StudioPreviewPanel({
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail;
       if (detail?.projectId === projectId) {
+        // FR-092: reload the frame and re-read workspace truth
+        // immediately; do not strand the refresh behind a status
+        // transition that may never come (steady-ready static view).
         reloadFrameOnNextReadyRef.current = true;
+        setFrameKey((k) => k + 1);
+        setStatusTick((t) => t + 1);
         void loadStatus(true);
       }
     };

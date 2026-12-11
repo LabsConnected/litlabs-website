@@ -469,7 +469,17 @@ function providerDefs(requirements?: RouteRequirements): ProviderDef[] {
       // the agent deadline still bounds the attempt.
       timeoutMs: Number(process.env.OLLAMA_TIMEOUT_MS) || 300_000,
       credentialState: () => "not_required",
-      models: () => [process.env.OLLAMA_MODEL || "auto"],
+      // FR-090: on BUILD runs the reliable-file-writer filter below drops
+      // the "auto" sentinel (no registry record), which silently emptied
+      // the local route so it was never attempted. Offer the
+      // registry-proven local writers instead; a not-installed tag fails
+      // model-scoped and the next candidate is tried.
+      models: () =>
+        process.env.OLLAMA_MODEL
+          ? [process.env.OLLAMA_MODEL]
+          : requirements?.reliableFileWriting
+            ? ["litt-coder:16k", "litt-hermes-fast:8k"]
+            : ["auto"],
     },
     {
       provider: "byok",
@@ -1026,6 +1036,18 @@ export function planBasicRoutes(
       );
     }
 
+    if (models.length === 0) {
+      // FR-090: never push an empty route — it produces misleading
+      // "fallback to=X" logs while X is never attempted.
+      excluded.push({
+        provider: def.provider,
+        reason: requirements.reliableFileWriting === true
+          ? "no_reliable_file_writer_models"
+          : "no_models",
+      });
+      continue;
+    }
+
     providers.push({
       provider: def.provider,
       adapter: def.adapter,
@@ -1056,10 +1078,20 @@ export function planBasicRoutes(
   // Preferred route first: the provider carrying the honoured model hint
   // moves to the front, then healthy before degraded, preserving base order.
   const hintedProvider = hint?.kind === "route" ? hint.provider : undefined;
+  // FR-090 local-first: when LITT_LOCAL_FIRST=1 (set only in the local
+  // stack's .env.local, never in production), the LOCAL route is the
+  // working route and cloud free routes are the fallback. An explicit
+  // model hint still wins.
+  const localFirst = process.env.LITT_LOCAL_FIRST === "1";
   providers.sort((a, b) => {
     const aHint = a.provider === hintedProvider ? 0 : 1;
     const bHint = b.provider === hintedProvider ? 0 : 1;
     if (aHint !== bHint) return aHint - bHint;
+    if (localFirst) {
+      const aLocal = a.costClass === "LOCAL" ? 0 : 1;
+      const bLocal = b.costClass === "LOCAL" ? 0 : 1;
+      if (aLocal !== bLocal) return aLocal - bLocal;
+    }
     const aDeg = a.health === "degraded" ? 1 : 0;
     const bDeg = b.health === "degraded" ? 1 : 0;
     return aDeg - bDeg;

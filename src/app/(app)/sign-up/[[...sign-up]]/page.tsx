@@ -10,6 +10,7 @@ import {
   redirectPreservingAuthUrl,
 } from "@/lib/safe-redirect-url";
 import { SignupTracker } from "../SignupTracker";
+import AuthSubmitWatchdog from "@/components/AuthSubmitWatchdog";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import {
   formatBits,
@@ -104,6 +105,13 @@ function SignUpContent() {
           </div>
         )}
 
+        <AuthSubmitWatchdog
+          label="Sign-up"
+          onStuck={() => {
+            window.sessionStorage.removeItem("litt-signup-transition-started-at");
+            setContinuing(false);
+          }}
+        >
         <div
           className="rounded-xl p-1"
           style={{ backgroundColor: "#1a1a24", border: "1px solid #2a2a3a" }}
@@ -170,6 +178,7 @@ function SignUpContent() {
             }}
           />
         </div>
+        </AuthSubmitWatchdog>
 
         <div className="text-center mt-5 space-y-2">
           <p className="text-[11px] opacity-60" style={{ color: "#94a3b8" }}>
