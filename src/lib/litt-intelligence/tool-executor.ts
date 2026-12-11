@@ -539,7 +539,20 @@ export function detectToolIntent(
 export async function detectAndExecuteTool(
   userId: string,
   message: string,
-  options?: { clientIp?: string; headers?: Headers; history?: ConversationTurn[]; now?: Date },
+  options?: {
+    clientIp?: string;
+    headers?: Headers;
+    history?: ConversationTurn[];
+    now?: Date;
+    /**
+     * Web browsing switch from the chat composer (Larry, 2026-12-11).
+     * False = web_search / web_fetch / browser_screenshot never run;
+     * the turn falls through to the model, which is told browsing is
+     * off. Weather/time are local realtime answers, not browsing,
+     * and are unaffected. Undefined = browsing allowed.
+     */
+    webBrowsingEnabled?: boolean;
+  },
 ): Promise<ToolExecutionResult> {
   const intent = detectToolIntent(message, options?.history);
   if (!intent) {
@@ -557,6 +570,20 @@ export async function detectAndExecuteTool(
 
   if (intent.tool === "time") {
     return executeTimeTool(userId, intent.timePlace ?? null, options?.headers, options?.now);
+  }
+
+  if (
+    options?.webBrowsingEnabled === false &&
+    (intent.tool === "web_search" ||
+      intent.tool === "web_fetch" ||
+      intent.tool === "browser_screenshot")
+  ) {
+    return {
+      executed: false,
+      toolId: "none",
+      text: "",
+      metadata: { tool: "none", provider: "", realtime: false, location: null },
+    };
   }
 
   if (intent.tool === "web_fetch") {

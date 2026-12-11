@@ -943,6 +943,13 @@ export async function POST(
 
   const resumeConfig: Partial<AgentLoopConfig> = {
     systemPrompt: resolved.systemPrompt,
+    // Web browsing switch (Larry, 2026-12-11): the original send
+    // persisted its browsing-off note into this prompt; derive the
+    // hard tool gate from that record so a resumed run cannot gain
+    // web tools the turn started without.
+    webBrowsingEnabled: !resolved.systemPrompt.includes(
+      "Web browsing is OFF for this turn",
+    ),
     executionMode: resolved.executionMode,
     enableBuildFix: true,
     // Carry execution intent through the resume — kept separate from

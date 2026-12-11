@@ -35,6 +35,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { ApprovalCard } from "@/app/(app)/studio/components/ApprovalCard";
 import { submitApprovalAndPoll } from "@/app/(app)/studio/lib/approval-polling";
+import { getWebBrowsingEnabled } from "@/app/(app)/studio/lib/web-browsing-preference";
 
 /** A paused run attached to a canonical message row — the same payload
  *  the docked chat's rehydration consumes (tool, reason, frozen inputs). */
@@ -364,6 +365,8 @@ export default function GlobalLittStudioPanel({
             // The viewed project — the server reconciles it against the
             // conversation's bound project (identical to the docked chat).
             projectId: canonicalProjectId,
+            // Same Web browsing switch as the Studio composer.
+            webBrowsing: getWebBrowsingEnabled(),
           }),
         });
 

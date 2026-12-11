@@ -729,6 +729,13 @@ export interface WebSearchResult {
   abstract: string | null;
   abstractSource: string | null;
   abstractUrl: string | null;
+  /**
+   * Topic picture for the abstract (DuckDuckGo `Image`, normalized to
+   * an absolute https URL) + its heading as alt text. Null when the
+   * instant answer carries no image — callers must not invent one.
+   */
+  image?: string | null;
+  imageAlt?: string | null;
   /** Related topics (capped). */
   relatedTopics: Array<{ text: string; url?: string }>;
   /**
@@ -757,6 +764,9 @@ interface DuckDuckGoResponse {
   AbstractURL: string;
   Answer: string;
   AnswerType: string;
+  Heading?: string;
+  Image?: string;
+  ImageIsLogo?: number;
   Definition: string;
   RelatedTopics: Array<
     | { Text: string; FirstURL?: string }
@@ -818,6 +828,24 @@ export async function webSearch(
   const abstract = ddg.AbstractText && ddg.AbstractText.length > 0 ? ddg.AbstractText : null;
   const abstractSource = ddg.AbstractSource && ddg.AbstractSource.length > 0 ? ddg.AbstractSource : null;
   const abstractUrl = ddg.AbstractURL && ddg.AbstractURL.length > 0 ? ddg.AbstractURL : null;
+  // Topic picture: DDG returns a root-relative thumbnail path
+  // ("/i/<hash>.jpg") for encyclopedic answers. Normalize to absolute
+  // https; a logo is branding, not a topic picture, so it never rides.
+  const rawImage = typeof ddg.Image === "string" ? ddg.Image.trim() : "";
+  const image =
+    rawImage && ddg.ImageIsLogo !== 1
+      ? rawImage.startsWith("//")
+        ? `https:${rawImage}`
+        : rawImage.startsWith("/")
+          ? `https://duckduckgo.com${rawImage}`
+          : rawImage.startsWith("https://")
+            ? rawImage
+            : null
+      : null;
+  const imageAlt =
+    image && typeof ddg.Heading === "string" && ddg.Heading.trim()
+      ? ddg.Heading.trim()
+      : null;
   let empty = !answer && !abstract && relatedTopics.length === 0;
 
   // Fallback: the Instant Answer API is encyclopedic — practical queries
@@ -846,7 +874,7 @@ export async function webSearch(
     }
   }
 
-  return { query: q, answer, abstract, abstractSource, abstractUrl, relatedTopics, results, via, empty, liteError };
+  return { query: q, answer, abstract, abstractSource, abstractUrl, image, imageAlt, relatedTopics, results, via, empty, liteError };
 }
 
 /** Minimal HTML entity decoding for lite-endpoint text. */

@@ -17,6 +17,12 @@ export interface WebSearchResult {
   url: string;
   description: string;
   age?: string | null;
+  /** Topic-true picture for this result, when the provider carries
+   *  one (Brave thumbnail / DuckDuckGo heading image / relevance-
+   *  gated Openverse fallback). https only. */
+  imageUrl?: string;
+  imageAlt?: string;
+  imageCredit?: string;
 }
 
 export interface WebSearchResponse {
@@ -78,6 +84,7 @@ export async function searchWeb(
         url?: string;
         description?: string;
         age?: string | null;
+        thumbnail?: { src?: string; original?: string } | null;
       }>;
     };
   };
@@ -89,12 +96,32 @@ export async function searchWeb(
   // shape is unchanged; only the text content is cleaned.
   const results: WebSearchResult[] = (data.web?.results ?? [])
     .filter((r) => r.title && r.url)
-    .map((r) => ({
-      title: cleanSearchText(r.title!),
-      url: r.url!,
-      description: cleanSearchText(r.description ?? ""),
-      age: r.age ?? null,
-    }))
+    .map((r) => {
+      const thumb = r.thumbnail?.original ?? r.thumbnail?.src;
+      const imageUrl =
+        typeof thumb === "string" && thumb.startsWith("https://")
+          ? thumb
+          : undefined;
+      let host = "";
+      try {
+        host = new URL(r.url!).hostname.replace(/^www\./, "");
+      } catch {
+        host = "";
+      }
+      return {
+        title: cleanSearchText(r.title!),
+        url: r.url!,
+        description: cleanSearchText(r.description ?? ""),
+        age: r.age ?? null,
+        ...(imageUrl
+          ? {
+              imageUrl,
+              imageAlt: cleanSearchText(r.title!),
+              imageCredit: host || "Web search result",
+            }
+          : {}),
+      };
+    })
     .filter((r) => r.title.length > 0)
     .slice(0, count);
 
@@ -124,25 +151,24 @@ export function formatSearchResults(
 
   const lines: string[] = [];
 
-  // Answer first: lead with the top result's snippet, trimmed to a
-  // complete sentence where possible. The old shape echoed the user's
-  // full question as a header ("Here's what I found for "Search the
-  // web for the phone number…"") and dumped raw snippets under it —
-  // production evidence, 2026-11-29.
+  // Answer first, in full: lead with the top result's snippet, then
+  // the next results' detail as plain bullets. No inline URLs and no
+  // "Sources:" dump in the prose — the sources channel renders the
+  // clean linked list (and the picture) under the answer, so raw
+  // URLs in the text only duplicate it as clutter (Larry, 2026-12-11:
+  // "full detail", not a snippet dump).
   const lead = shown.find((r) => r.description)?.description;
   if (lead) {
-    lines.push(trimToAnswerLead(lead));
-    lines.push("");
+    lines.push(trimToAnswerLead(lead, 600));
   }
-
-  lines.push("Sources:");
-  for (const r of shown) {
-    const snippet = r.description
-      ? ` — ${trimToAnswerLead(r.description, 200)}`
-      : "";
-    lines.push(
-      r.url ? `• ${r.title}${snippet} (${r.url})` : `• ${r.title}${snippet}`,
-    );
+  const detail = shown
+    .filter((r) => r.description && r.description !== lead)
+    .slice(0, 3);
+  if (detail.length > 0) {
+    if (lines.length > 0) lines.push("");
+    for (const r of detail) {
+      lines.push(`• ${r.title} — ${trimToAnswerLead(r.description, 240)}`);
+    }
   }
 
   lines.push("");

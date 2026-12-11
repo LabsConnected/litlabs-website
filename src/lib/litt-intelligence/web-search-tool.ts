@@ -60,6 +60,9 @@ interface CoreWebSearchResult {
   abstract: string | null;
   abstractSource: string | null;
   abstractUrl: string | null;
+  /** Topic picture from the instant answer (absolute https), if any. */
+  image?: string | null;
+  imageAlt?: string | null;
   relatedTopics: Array<{ text: string; url?: string }>;
   /**
    * Lite-endpoint hits (title/snippet/URL) — populated when Instant
@@ -111,73 +114,50 @@ export function formatCoreSearchResults(
   const abstract = result.abstract ? cleanSearchText(result.abstract) : "";
   const liteResults = (result.results ?? []).filter((r) => r.title);
 
-  // (1) Lead with the best direct answer available: the Instant
-  // Answer and the abstract when the payload carries them (the old
-  // shape showed both), otherwise the top lite hit's snippet trimmed
-  // to a complete sentence. Before this, a lite-only result (the
-  // common case for practical queries) opened with the "Sources:"
-  // header and read as a raw dump.
+  // Full-detail conversational answer (Larry, 2026-12-11): the direct
+  // answer and abstract in full, then supporting detail as plain
+  // bullets. No inline URLs and no "Sources:" dump in the prose —
+  // the sources channel renders the clean linked list and the
+  // picture under the answer; raw URLs here only duplicate it.
   const leadParts = [answer, abstract].filter(
     (part, i, all) => part && all.indexOf(part) === i,
   );
   if (leadParts.length === 0) {
     const topSnippet = liteResults.find((r) => r.snippet)?.snippet;
-    if (topSnippet) leadParts.push(trimToAnswerLead(topSnippet));
+    if (topSnippet) leadParts.push(trimToAnswerLead(topSnippet, 600));
   }
   for (const part of leadParts) {
     if (lines.length > 0) lines.push("");
     lines.push(part);
   }
 
-  // (2) Sources: the abstract's source, related topics, and lite hits
-  // in one list, deduplicated by URL.
-  const sources: Array<{
-    title: string;
-    snippet?: string;
-    url?: string | null;
-  }> = [];
-  const seen = new Set<string>();
-  const pushSource = (s: (typeof sources)[number]) => {
-    if (s.url) {
-      if (seen.has(s.url)) return;
-      seen.add(s.url);
-    }
-    sources.push(s);
-  };
-  if (abstract && result.abstractUrl) {
-    pushSource({
-      title: cleanSearchText(result.abstractSource ?? "source"),
-      url: result.abstractUrl,
-    });
-  }
+  const detail: string[] = [];
+  const seenDetail = new Set<string>(leadParts);
   for (const topic of result.relatedTopics) {
-    pushSource({ title: cleanSearchText(topic.text), url: topic.url });
+    const text = cleanSearchText(topic.text);
+    if (!text || seenDetail.has(text)) continue;
+    seenDetail.add(text);
+    detail.push(text);
   }
   for (const r of liteResults) {
-    pushSource({
-      title: cleanSearchText(r.title),
-      snippet: r.snippet ? trimToAnswerLead(r.snippet, 200) : undefined,
-      url: r.url,
-    });
+    const snippet = r.snippet ? trimToAnswerLead(r.snippet, 240) : "";
+    if (!snippet || seenDetail.has(snippet)) continue;
+    // The lead already carried the top snippet; do not repeat it.
+    if (leadParts.some((part) => part.includes(snippet.slice(0, 60)))) continue;
+    seenDetail.add(snippet);
+    detail.push(`${cleanSearchText(r.title)} — ${snippet}`);
   }
-
-  if (sources.length > 0) {
+  if (detail.length > 0) {
     if (lines.length > 0) lines.push("");
-    lines.push("Sources:");
-    for (const s of sources.slice(0, 5)) {
-      const snippet = s.snippet ? ` — ${s.snippet}` : "";
-      lines.push(
-        s.url ? `• ${s.title}${snippet} (${s.url})` : `• ${s.title}${snippet}`,
-      );
-    }
-    lines.push("");
-    lines.push(searchProvenanceLine(fetchedAt));
+    for (const line of detail.slice(0, 3)) lines.push(`• ${line}`);
   }
 
   if (lines.length === 0) {
     return `I searched the web for "${result.query}" but found no instant answer or sources to cite. Try rephrasing the question or naming a specific site.`;
   }
 
+  lines.push("");
+  lines.push(searchProvenanceLine(fetchedAt));
   return lines.join("\n");
 }
 
@@ -285,6 +265,13 @@ async function executeCoreWebSearch(
                 title: core.abstractSource ?? "Web result",
                 url: core.abstractUrl ?? "",
                 description: core.abstract,
+                ...(core.image && core.image.startsWith("https://")
+                  ? {
+                      imageUrl: core.image,
+                      imageAlt: core.imageAlt ?? core.abstractSource ?? "Web result",
+                      imageCredit: core.abstractSource ?? "Web search result",
+                    }
+                  : {}),
               },
             ]
           : []),
@@ -316,6 +303,49 @@ async function executeCoreWebSearch(
   }
 }
 
+
+/**
+ * Picture for the answer (Larry, 2026-12-11): when no search result
+ * carries an image, resolve one topic-true picture through the
+ * existing free, relevance-gated image chain (Pexels free tier when
+ * keyed, otherwise keyless Openverse — FR-093 gate applies) and
+ * attach it to the first result. LoremFlickr/Pollinations are
+ * excluded: a lookup picture must be a real, scored photograph,
+ * never generated or keyword-agnostic. Best-effort: any failure
+ * leaves the text answer exactly as it was.
+ */
+async function ensureAnswerImage(
+  response: WebSearchToolResponse,
+): Promise<WebSearchToolResponse> {
+  if (!response.success) return response;
+  const results = response.data.results;
+  if (results.length === 0 || results.some((r) => r.imageUrl)) return response;
+  const target = results.find((r) => r.url) ?? results[0];
+  if (!target) return response;
+  try {
+    const { resolveSlotImage } = await import("@/lib/site-enrich/resolver");
+    const seed = [...response.data.query].reduce(
+      (acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0,
+      7,
+    );
+    const resolved = await resolveSlotImage(
+      response.data.query,
+      seed,
+      AbortSignal.timeout(8_000),
+      undefined,
+      new Set(["loremflickr", "pollinations", "picsum"]),
+    );
+    if (resolved && resolved.url.startsWith("https://")) {
+      target.imageUrl = resolved.url;
+      target.imageAlt = cleanSearchText(response.data.query);
+      target.imageCredit = resolved.attribution ?? resolved.provider;
+    }
+  } catch {
+    // Picture is best-effort; the answer stands without it.
+  }
+  return response;
+}
+
 export async function executeWebSearch(
   ctx: UserContext,
   query: string,
@@ -328,7 +358,7 @@ export async function executeWebSearch(
   // Keyless fallback FIRST-CLASS: when no Brave key is configured, use
   // the shared agent-core search instead of reporting search unavailable.
   if (!isWebSearchAvailable()) {
-    return executeCoreWebSearch(ctx, query);
+    return ensureAnswerImage(await executeCoreWebSearch(ctx, query));
   }
 
   try {
@@ -344,7 +374,7 @@ export async function executeWebSearch(
       outputSummary: { resultCount: result.results.length },
     });
 
-    return { success: true, data: result, formatted, provider: "brave_search" };
+    return ensureAnswerImage({ success: true, data: result, formatted, provider: "brave_search" });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Web search failed";
     const detail = (err as { detail?: unknown } | null)?.detail;
@@ -370,7 +400,7 @@ export async function executeWebSearch(
     // saw the raw provider error and nothing else.
     const fallback = await executeCoreWebSearch(ctx, query);
     if (fallback.success && fallback.data.results.length > 0) {
-      return fallback;
+      return ensureAnswerImage(fallback);
     }
     const fallbackNote = fallback.success
       ? "the fallback search returned no results"

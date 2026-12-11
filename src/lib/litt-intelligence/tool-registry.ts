@@ -684,6 +684,13 @@ const lazyHandlers: Record<string, () => Promise<ToolHandler>> = {
                 title: r.title,
                 url: r.url,
                 snippet: r.description,
+                ...(r.imageUrl
+                  ? {
+                      imageUrl: r.imageUrl,
+                      imageAlt: r.imageAlt,
+                      imageCredit: r.imageCredit,
+                    }
+                  : {}),
               })),
               via: "brave",
               empty: brave.results.length === 0,

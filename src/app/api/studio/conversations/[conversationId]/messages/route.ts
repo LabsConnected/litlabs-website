@@ -64,7 +64,7 @@ import {
 import { classifyIntent } from "@/lib/litt-kernel";
 import { classifyStudioNewProjectRequest } from "@/lib/studio/new-project-guard";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
-import { detectAndExecuteTool, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
+import { detectAndExecuteTool, detectExplicitWebSearchIntent, detectWebFetchIntent, detectWebSearchIntent, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
 import {
   appendMediaShowToFinalText,
   mediaShowMarkdown,
@@ -312,6 +312,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   const executionMode = typeof body.executionMode === "string" && ["plan", "act", "auto"].includes(body.executionMode)
     ? (body.executionMode as "plan" | "act" | "auto")
     : undefined;
+  // Web browsing switch (Larry, 2026-12-11): the composer's visible
+  // on/off rides every send. Only an explicit false turns browsing
+  // off — older clients that omit the field keep always-browse.
+  const webBrowsingEnabled = body.webBrowsing !== false;
   const rawPreviewSelection = body.previewSelection;
   const previewSelection = rawPreviewSelection && typeof rawPreviewSelection === "object"
     ? rawPreviewSelection as { label?: unknown; selector?: unknown; tagName?: unknown }
@@ -829,7 +833,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // raw current message either way.
   const affirmationTarget = images.length === 0 ? resolveAffirmationToolTarget(message, history) : null;
   let toolResult: Awaited<ReturnType<typeof detectAndExecuteTool>> | null = null;
-  if (affirmationTarget) {
+  if (affirmationTarget && webBrowsingEnabled) {
     try {
       const announced = await executeAnnouncedWebSearch(userId, affirmationTarget, {
         headers: req.headers,
@@ -849,7 +853,28 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     toolResult ??= await detectAndExecuteTool(userId, message, {
       headers: req.headers,
       history,
+      webBrowsingEnabled,
     });
+  }
+
+  // Browsing off + a lookup ask (Larry, 2026-12-11): answer plainly
+  // and deterministically — the local model cannot be trusted to
+  // disclose on its own (live proof: it replied with a greeting and
+  // never mentioned browsing). No search runs; the user is told how
+  // to turn browsing back on.
+  if (
+    !webBrowsingEnabled &&
+    images.length === 0 &&
+    (detectExplicitWebSearchIntent(message) ||
+      detectWebSearchIntent(message) ||
+      detectWebFetchIntent(message))
+  ) {
+    toolResult = {
+      executed: true,
+      toolId: "none",
+      text: "Web browsing is off, so I did not search the web for that. Turn Web browsing on in the composer and ask again, and I will look it up with sources and a picture.",
+      metadata: { tool: "none", provider: "", realtime: false, location: null },
+    };
   }
 
   if (toolResult?.executed) {
@@ -1239,9 +1264,13 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   }
 
   const buildV2Config = (): Partial<AgentLoopConfig> => ({
+    webBrowsingEnabled,
     buildScopeApproved: retryBuildScopeApproved || undefined,
     systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock +
-      (createdProjectNote ? "\n" + createdProjectNote : ""),
+      (createdProjectNote ? "\n" + createdProjectNote : "") +
+      (webBrowsingEnabled
+        ? ""
+        : "\n\nWeb browsing is OFF for this turn (the user turned the Web browsing switch off in chat). Do not search the web or claim live information; answer from your own knowledge and say plainly that browsing is off."),
     // The run's target project name — approval reasons carry it so the
     // user sees which project a gated action will touch (the project
     // resolved in step 5, including a guard-created project from 5.1).
@@ -1885,6 +1914,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           persistEvent: persistProgressEvent,
             // P1: Server-derived paid-provider entitlement (never from client).
             allowLittPaidProviders,
+          webBrowsingEnabled: cfg.webBrowsingEnabled,
           }),
         );
 
@@ -1916,7 +1946,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               reason: v2Result.pendingApproval.reason,
               pausedMessages: v2Result.pendingApproval.pausedMessages,
               executionMode: canonicalCtx.executionMode,
-              systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock,
+              systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock +
+                (webBrowsingEnabled
+                  ? ""
+                  : "\n\nWeb browsing is OFF for this turn (the user turned the Web browsing switch off in chat). Do not search the web or claim live information; answer from your own knowledge and say plainly that browsing is off."),
               // The paused run stores the run's FIRST pre-mutation
               // checkpoint (the whole-run baseline), not the latest:
               // mutations that landed before this gate are already
@@ -2563,7 +2596,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // announced lookup below executes for real, its sources
           // persist and ride the done payload like every other lane's.
           let v1Sources: MessageSource[] | undefined;
-          if (!visionConversation && v1ProseHit?.tool === "web_search") {
+          if (!webBrowsingEnabled && v1ProseHit?.tool === "web_search") {
+            // Browsing off: the announced lookup must NOT execute, and
+            // the turn must not fail for announcing it — prepend the
+            // plain disclosure and let the answer settle honestly.
+            assistantText =
+              "Web browsing is off, so I did not search the web for this. " +
+              assistantText;
+            v1ProseHit = null;
+          }
+          if (webBrowsingEnabled && !visionConversation && v1ProseHit?.tool === "web_search") {
             try {
               const announced = await executeAnnouncedWebSearch(userId, affirmationTarget ?? message, {
                 headers: req.headers,

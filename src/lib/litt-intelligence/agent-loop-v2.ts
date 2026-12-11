@@ -324,7 +324,27 @@ export interface AgentLoopConfig {
    * resumed run, whose snapshot preserves the message (and its images).
    */
   userImages?: string[];
+  /**
+   * Web-browsing switch from the chat composer (Larry, 2026-12-11).
+   * False removes web.search / web.fetch / browser.* from the offered
+   * tools AND refuses them at execution; the model is told browsing
+   * is off so it answers from knowledge and says so plainly.
+   * Undefined = browsing allowed (older clients).
+   */
+  webBrowsingEnabled?: boolean;
 }
+
+/** Tools the composer's Web browsing switch controls (Larry, 2026-12-11). */
+export function isWebBrowsingTool(toolId: string): boolean {
+  return (
+    toolId === "web.search" ||
+    toolId === "web.fetch" ||
+    toolId.startsWith("browser.")
+  );
+}
+
+export const WEB_BROWSING_OFF_PROMPT_NOTE =
+  "Web browsing is OFF for this turn (the user turned the Web browsing switch off in chat). You cannot search the web, fetch pages, or use browser tools. Answer from your own knowledge and the conversation, say plainly that web browsing is off and you did not search, and never claim live or current information. If the user wants a lookup, tell them to turn Web browsing on in the composer.";
 
 export const DEFAULT_LOOP_CONFIG: AgentLoopConfig = {
   maxSteps: 50,
@@ -4396,11 +4416,21 @@ async function runAgentLoopV2Inner(
   // work) leaves deploy available exactly as before; only its total
   // absence closes the gate.
   const deployNotRequested = !deployOnlyRun && !instructionRequestsDeploy(userMessage);
-  const offeredTools = deployOnlyRun
+  const deployFilteredTools = deployOnlyRun
     ? offerableTools.filter((t) => !isBlockedInDeployOnlyRun(t))
     : deployNotRequested
       ? offerableTools.filter((t) => !isDeployTool(t))
       : offerableTools;
+  // Web browsing switch (Larry, 2026-12-11): off removes every web
+  // tool from the offer; the execution refusal below is the hard
+  // guarantee behind it, mirroring the deploy gates.
+  const webBrowsingOff = cfg.webBrowsingEnabled === false;
+  const offeredTools = webBrowsingOff
+    ? deployFilteredTools.filter((t) => !isWebBrowsingTool(t.id))
+    : deployFilteredTools;
+  if (webBrowsingOff) {
+    cfg.systemPrompt += "\n\n" + WEB_BROWSING_OFF_PROMPT_NOTE;
+  }
   if (deployOnlyRun) {
     cfg.systemPrompt += "\n\n" + DEPLOY_ONLY_PROMPT_NOTE;
   }
@@ -5173,6 +5203,34 @@ async function runAgentLoopV2Inner(
           toolId: toolCall.toolId,
           success: false,
           summary: "Refused — this request did not ask to deploy or publish",
+          durationMs: 0,
+        });
+        continue;
+      }
+
+      // Web browsing switch (Larry, 2026-12-11): a web tool emitted
+      // while browsing is off is refused outright — never executed.
+      if (webBrowsingOff && isWebBrowsingTool(toolCall.toolId)) {
+        const result: ToolCallResult = {
+          toolCallId: toolCall.toolId,
+          toolId: toolCall.toolId,
+          result: null,
+          success: false,
+          error:
+            "Web browsing is off for this turn (the user turned the Web browsing switch off in chat). Do not search or fetch; answer from your own knowledge and say plainly that browsing is off.",
+        };
+        llmMessages.push(buildToolResultMessage(result));
+        toolCallLog.push({
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — web browsing is off",
+          mutating: false,
+        });
+        localProgress.emit({
+          type: "tool_result",
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — web browsing is off",
           durationMs: 0,
         });
         continue;
@@ -6703,9 +6761,23 @@ async function attemptForcedClosingSummary(opts: {
 export function extractGroundedEvidence(
   messages: LLMMessage[],
   toolId: string,
-): Array<{ title: string; url: string; snippet: string }> {
+): Array<{
+  title: string;
+  url: string;
+  snippet: string;
+  imageUrl?: string;
+  imageAlt?: string;
+  imageCredit?: string;
+}> {
   const wireName = toolId.replace(/\./g, "_");
-  const found: Array<{ title: string; url: string; snippet: string }> = [];
+  const found: Array<{
+    title: string;
+    url: string;
+    snippet: string;
+    imageUrl?: string;
+    imageAlt?: string;
+    imageCredit?: string;
+  }> = [];
   const seenUrls = new Set<string>();
   for (const message of messages) {
     if (message.role !== "tool") continue;
@@ -6722,18 +6794,51 @@ export function extractGroundedEvidence(
         ? (parsed as { result: unknown }).result
         : parsed;
     if (!payload || typeof payload !== "object") continue;
-    const record = payload as { answer?: unknown; abstract?: unknown; results?: unknown };
+    const record = payload as {
+      answer?: unknown;
+      abstract?: unknown;
+      abstractSource?: unknown;
+      abstractUrl?: unknown;
+      image?: unknown;
+      imageAlt?: unknown;
+      results?: unknown;
+    };
     if (typeof record.abstract === "string" && record.abstract.trim()) {
       found.push({
-        title: typeof record.answer === "string" && record.answer.trim() ? record.answer.trim() : "Summary",
-        url: "",
+        title:
+          typeof record.answer === "string" && record.answer.trim()
+            ? record.answer.trim()
+            : typeof record.abstractSource === "string" && record.abstractSource.trim()
+              ? record.abstractSource.trim()
+              : "Summary",
+        url: typeof record.abstractUrl === "string" ? record.abstractUrl : "",
         snippet: record.abstract.trim(),
+        ...(typeof record.image === "string" &&
+        record.image.startsWith("https://")
+          ? {
+              imageUrl: record.image,
+              imageAlt:
+                typeof record.imageAlt === "string" ? record.imageAlt : undefined,
+              imageCredit:
+                typeof record.abstractSource === "string"
+                  ? record.abstractSource
+                  : undefined,
+            }
+          : {}),
       });
     }
     if (Array.isArray(record.results)) {
       for (const item of record.results) {
         if (!item || typeof item !== "object") continue;
-        const entry = item as { title?: unknown; url?: unknown; snippet?: unknown; description?: unknown };
+        const entry = item as {
+          title?: unknown;
+          url?: unknown;
+          snippet?: unknown;
+          description?: unknown;
+          imageUrl?: unknown;
+          imageAlt?: unknown;
+          imageCredit?: unknown;
+        };
         const url = typeof entry.url === "string" ? entry.url : "";
         if (!url || seenUrls.has(url)) continue;
         seenUrls.add(url);
@@ -6741,6 +6846,18 @@ export function extractGroundedEvidence(
           title: typeof entry.title === "string" && entry.title ? entry.title : url,
           url,
           snippet: typeof entry.snippet === "string" ? entry.snippet : typeof entry.description === "string" ? entry.description : "",
+          ...(typeof entry.imageUrl === "string" &&
+          entry.imageUrl.startsWith("https://")
+            ? {
+                imageUrl: entry.imageUrl,
+                imageAlt:
+                  typeof entry.imageAlt === "string" ? entry.imageAlt : undefined,
+                imageCredit:
+                  typeof entry.imageCredit === "string"
+                    ? entry.imageCredit
+                    : undefined,
+              }
+            : {}),
         });
       }
     }
@@ -6791,6 +6908,17 @@ export function collectRunSources(messages: LLMMessage[]): MessageSource[] {
       sources.push({
         title: cleanSearchText(evidence.title) || evidence.url,
         url: evidence.url,
+        ...(evidence.imageUrl
+          ? {
+              imageUrl: evidence.imageUrl,
+              imageAlt: evidence.imageAlt
+                ? cleanSearchText(evidence.imageAlt)
+                : undefined,
+              imageCredit: evidence.imageCredit
+                ? cleanSearchText(evidence.imageCredit)
+                : undefined,
+            }
+          : {}),
       });
       if (sources.length >= MAX_MESSAGE_SOURCES) return sources;
     }
@@ -8105,11 +8233,18 @@ async function resumeAgentLoopV2Inner(
   // calls are gated, exactly like the deploy-only half above.
   const resumeDeployNotRequested =
     !resumeDeployOnlyRun && !instructionRequestsDeploy(resumeUserMessage);
-  const resumeOfferedTools = resumeDeployOnlyRun
+  const resumeDeployFilteredTools = resumeDeployOnlyRun
     ? resumeOfferableTools.filter((t) => !isBlockedInDeployOnlyRun(t))
     : resumeDeployNotRequested
       ? resumeOfferableTools.filter((t) => !isDeployTool(t))
       : resumeOfferableTools;
+  const resumeWebBrowsingOff = cfg.webBrowsingEnabled === false;
+  const resumeOfferedTools = resumeWebBrowsingOff
+    ? resumeDeployFilteredTools.filter((t) => !isWebBrowsingTool(t.id))
+    : resumeDeployFilteredTools;
+  if (resumeWebBrowsingOff) {
+    cfg.systemPrompt += "\n\n" + WEB_BROWSING_OFF_PROMPT_NOTE;
+  }
   if (resumeDeployOnlyRun) {
     cfg.systemPrompt += "\n\n" + DEPLOY_ONLY_PROMPT_NOTE;
   }
@@ -9249,6 +9384,34 @@ async function resumeAgentLoopV2Inner(
           toolId: toolCall.toolId,
           success: false,
           summary: "Refused — this request did not ask to deploy or publish",
+          durationMs: 0,
+        });
+        continue;
+      }
+
+      // Web browsing switch (resume half): same hard refusal as the
+      // initial loop — a web tool is never executed while off.
+      if (resumeWebBrowsingOff && isWebBrowsingTool(toolCall.toolId)) {
+        const result: ToolCallResult = {
+          toolCallId: toolCall.toolId,
+          toolId: toolCall.toolId,
+          result: null,
+          success: false,
+          error:
+            "Web browsing is off for this turn (the user turned the Web browsing switch off in chat). Do not search or fetch; answer from your own knowledge and say plainly that browsing is off.",
+        };
+        llmMessages.push(buildToolResultMessage(result));
+        toolCallLog.push({
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — web browsing is off",
+          mutating: false,
+        });
+        localProgress.emit({
+          type: "tool_result",
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — web browsing is off",
           durationMs: 0,
         });
         continue;

@@ -156,6 +156,11 @@ export interface LaunchFlowOptions {
    * can include LITT_PAID routes (managed OpenAI) as last resort.
    */
   allowLittPaidProviders?: boolean;
+  /**
+   * Web browsing switch from the chat composer (Larry, 2026-12-11).
+   * False removes/refuses web tools in every loop pass of this flow.
+   */
+  webBrowsingEnabled?: boolean;
   /** Injected for tests. */
   runAgentLoop?: (
     userMessage: string,
@@ -805,6 +810,7 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
             : undefined,
           // P1: Server-derived paid-provider entitlement (never from client).
           allowLittPaidProviders: options.allowLittPaidProviders,
+          webBrowsingEnabled: options.webBrowsingEnabled,
         },
         progress,
       );
@@ -1178,6 +1184,7 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
           persistEvent: options.persistEvent,
           // P1: Server-derived paid-provider entitlement (never from client).
           allowLittPaidProviders: options.allowLittPaidProviders,
+          webBrowsingEnabled: options.webBrowsingEnabled,
         },
         progress,
       );

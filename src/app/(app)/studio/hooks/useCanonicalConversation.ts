@@ -34,6 +34,7 @@ import {
   type StudioSelectionPayload,
 } from "../context/StudioContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
+import { getWebBrowsingEnabled } from "../lib/web-browsing-preference";
 import { notifyAssetsChanged } from "./useAssetsRefresh";
 import {
   isOptimisticConversationId,
@@ -1531,6 +1532,9 @@ export function useCanonicalConversation({
               // FR-091: explicit Retry names the failed turn so the
               // server can carry the already-approved build scope.
               retryOfMessageId: sendOpts?.retryOfMessageId,
+              // Web browsing switch (Larry, 2026-12-11): read at send
+              // time so the composer's current choice governs.
+              webBrowsing: getWebBrowsingEnabled(),
             }),
             signal: controller.signal,
           });

@@ -38,7 +38,7 @@ describe("searchProvenanceLine", () => {
 });
 
 describe("formatSearchResults (Brave)", () => {
-  it("ends with the provenance line after the sources", () => {
+  it("ends with the provenance line, no inline source dump", () => {
     const text = formatSearchResults({
       query: "time in london",
       fetchedAt: FETCHED_AT,
@@ -50,8 +50,9 @@ describe("formatSearchResults (Brave)", () => {
         },
       ],
     });
-    expect(text).toContain("Sources:");
-    expect(text.indexOf("Sources:")).toBeLessThan(text.indexOf("Live web search"));
+    expect(text).not.toContain("Sources:");
+    expect(text).not.toContain("https://");
+    expect(text.indexOf("Current local time")).toBeLessThan(text.indexOf("Live web search"));
     expect(text).toContain("fetched 2026-12-05 23:01 UTC");
   });
 });
@@ -70,7 +71,7 @@ describe("formatCoreSearchResults (keyless)", () => {
       },
       FETCHED_AT,
     );
-    expect(text).toContain("Sources:");
+    expect(text).not.toContain("Sources:");
     expect(text).toContain("fetched 2026-12-05 23:01 UTC");
   });
 });

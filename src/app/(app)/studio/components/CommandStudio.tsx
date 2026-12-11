@@ -1882,11 +1882,20 @@ function CommandStudioContent() {
   // previous run's peek was left (expanded or dismissed).
   const workActive = executionRunning || conversation.busy;
   const [workPeekStage, setWorkPeekStage] = useState<"peek" | "expanded" | "dismissed">("peek");
+  // Completion state (Larry, 2026-12-11): when a run finishes, the
+  // peek stays as a small Done card with View result until the user
+  // dismisses it or a new run starts — never auto-expands.
+  const [workPeekFinished, setWorkPeekFinished] = useState(false);
   const workActivePrevRef = useRef(false);
   useEffect(() => {
-    if (workActive && !workActivePrevRef.current) setWorkPeekStage("peek");
+    if (workActive && !workActivePrevRef.current) {
+      setWorkPeekStage("peek");
+      setWorkPeekFinished(false);
+    }
+    if (!workActive && workActivePrevRef.current) setWorkPeekFinished(true);
     workActivePrevRef.current = workActive;
   }, [workActive]);
+  const workPeekVisible = workActive || workPeekFinished;
   const refreshTasks = studioTasks.refresh;
   const taskSeededRef = useRef<string | null>(null);
 
@@ -5142,7 +5151,7 @@ function CommandStudioContent() {
               area shows the small work peek — stage one. It never
               auto-expands; the Browser dock, when open, owns the area
               instead (its own peek/dock stages are below). */}
-          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && workActive && popupAutoPopups && workPeekStage === "peek" && (
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && workPeekVisible && popupAutoPopups && workPeekStage === "peek" && (
             <div className="flex shrink-0 flex-col" data-testid="popup-area">
               <PopupAreaChrome />
               <WorkPeekCard
@@ -5157,7 +5166,7 @@ function CommandStudioContent() {
               one live feed, opened here only on the user's click).
               Minimize returns to the peek; Close dismisses the pop-out
               for this run. */}
-          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && workActive && popupAutoPopups && workPeekStage === "expanded" && (
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && workPeekVisible && popupAutoPopups && workPeekStage === "expanded" && (
             <div className="flex shrink-0 flex-col" data-testid="popup-area" style={{ width: 360 }}>
               <PopupAreaChrome />
               <div
@@ -5208,7 +5217,7 @@ function CommandStudioContent() {
               area's own chrome (Auto pop-ups + Hide). Before this,
               an empty area rendered nothing, so the switch existed
               nowhere in the DOM until a surface happened to open. */}
-          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && !(workActive && popupAutoPopups && workPeekStage !== "dismissed") && (
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && !(workPeekVisible && popupAutoPopups && workPeekStage !== "dismissed") && (
             <PopupAreaEdgeTab />
           )}
           {/* Two-stage pop-outs, stage one (Larry, 2026-11-25): a
@@ -5332,7 +5341,7 @@ function CommandStudioContent() {
                 // the peek itself carries the switch (WorkPeekCard).
                 // Open promotes to stage two — the sheet's Live tab,
                 // the same full live view as desktop.
-                workActive && popupAutoPopups && workPeekStage !== "dismissed" && littActiveTab === "chat" ? (
+                workPeekVisible && popupAutoPopups && workPeekStage !== "dismissed" && littActiveTab === "chat" ? (
                   <WorkPeekCard
                     variant="mobile"
                     showAutoPopupsSwitch

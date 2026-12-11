@@ -55,6 +55,13 @@ export function AutoPopupsSwitch({ labelId = "popup-area-auto-label" }: { labelI
         className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
         style={{
           backgroundColor: autoPopups ? "var(--color-accent)" : "rgba(0,0,0,0.25)",
+          // Inline size beats the global button min-size rule that
+          // inflated this switch into a circle on mobile.
+          width: 36,
+          height: 20,
+          minWidth: 36,
+          minHeight: 20,
+          padding: 0,
         }}
         title={
           autoPopups

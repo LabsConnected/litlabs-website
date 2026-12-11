@@ -1149,6 +1149,64 @@ export default function StudioTranscript({
                 */}
                 {!isUser && !isStreaming && hasContent && message.sources && message.sources.length > 0 && (
                   <div className="mt-2 px-1" data-testid="message-sources">
+                    {/* Answer picture (Larry, 2026-12-11): the first
+                        source carrying a topic-true image renders it
+                        inside the answer, credited, tap to enlarge.
+                        https only; a broken image hides itself and
+                        the text answer stands. */}
+                    {(() => {
+                      const pictured = message.sources.find(
+                        (source) =>
+                          source.imageUrl &&
+                          source.imageUrl.startsWith("https://"),
+                      );
+                      if (!pictured?.imageUrl) return null;
+                      return (
+                        <figure
+                          className="mb-2 max-w-full"
+                          data-testid="message-source-picture"
+                        >
+                          <a
+                            href={pictured.imageUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={`View full-size picture: ${pictured.imageAlt ?? pictured.title}`}
+                            className="block w-fit max-w-full"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element -- external search-result picture, unknown dimensions */}
+                            <img
+                              src={pictured.imageUrl}
+                              alt={pictured.imageAlt ?? pictured.title}
+                              loading="lazy"
+                              onError={(e) => {
+                                const fig = e.currentTarget.closest("figure");
+                                if (fig) fig.style.display = "none";
+                              }}
+                              className="max-h-64 w-auto max-w-full rounded-xl border object-cover"
+                              style={{
+                                borderColor: "var(--studio-border-strong)",
+                              }}
+                            />
+                          </a>
+                          <figcaption
+                            className="mt-1 text-[11px] leading-snug"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {pictured.imageAlt ?? pictured.title}
+                            {" — "}
+                            <a
+                              href={pictured.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="underline decoration-dotted underline-offset-2 transition hover:opacity-80"
+                            >
+                              {pictured.imageCredit ?? pictured.title}
+                            </a>
+                            {" · tap picture to enlarge"}
+                          </figcaption>
+                        </figure>
+                      );
+                    })()}
                     <div
                       className="text-[10px] font-bold uppercase tracking-wider"
                       style={{ color: "var(--litt-primary)" }}

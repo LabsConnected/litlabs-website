@@ -25,7 +25,7 @@
  * the area's own Auto pop-ups switch itself (showAutoPopupsSwitch).
  */
 
-import { Activity, Maximize2, X } from "lucide-react";
+import { Activity, CheckCircle2, Image as ImageIcon, Maximize2, Terminal, TriangleAlert, X } from "lucide-react";
 import { useExecutionStore, type ExecutionPhase } from "../stores/useExecutionStore";
 import { AutoPopupsSwitch } from "./PopupAreaControls";
 
@@ -50,6 +50,55 @@ const PHASE_LABELS: Record<ExecutionPhase, string> = {
   cancelled: "Cancelled",
 };
 
+
+/**
+ * What kind of work the peek is showing (Larry, 2026-12-11): the PiP
+ * is the live window into ALL of LiTT's work — terminal runs, image
+ * making, builds/file writes, approvals, completion — derived from
+ * the same execution-store feed the Activity panel reads, never a
+ * fabricated status.
+ */
+export type WorkPeekKind =
+  | "approval"
+  | "terminal"
+  | "image"
+  | "build"
+  | "done"
+  | "failed"
+  | "working";
+
+export function deriveWorkPeekKind(input: {
+  phase: ExecutionPhase;
+  pendingApproval: unknown;
+  latestToolId?: string;
+}): WorkPeekKind {
+  if (input.pendingApproval || input.phase === "awaiting_approval") return "approval";
+  if (input.phase === "done") return "done";
+  if (input.phase === "failed" || input.phase === "cancelled") return "failed";
+  const tool = input.latestToolId ?? "";
+  if (tool === "terminal.execute" || input.phase === "running") return "terminal";
+  if (tool.startsWith("image.") || input.phase === "creating") return "image";
+  if (
+    input.phase === "editing" ||
+    input.phase === "testing" ||
+    input.phase === "deploying" ||
+    /^(files\.|workspace\.write|site\.|build\.|test\.|lint\.|typecheck\.|apply_patch)/.test(tool)
+  ) {
+    return "build";
+  }
+  return "working";
+}
+
+const KIND_HEADLINES: Record<WorkPeekKind, string> = {
+  approval: "Approval needed",
+  terminal: "Running in the terminal",
+  image: "Making an image",
+  build: "Building",
+  done: "Done",
+  failed: "Stopped",
+  working: "LiTT is working",
+};
+
 interface WorkPeekCardProps {
   onExpand: () => void;
   onClose: () => void;
@@ -67,7 +116,35 @@ export default function WorkPeekCard({
 }: WorkPeekCardProps) {
   const phase = useExecutionStore((s) => s.phase);
   const isRunning = useExecutionStore((s) => s.isRunning);
+  const pendingApproval = useExecutionStore((s) => s.pendingApproval);
+  const events = useExecutionStore((s) => s.events);
+  const changesSummary = useExecutionStore((s) => s.changesSummary);
   const statusLine = PHASE_LABELS[phase] ?? "Working…";
+  const latestEvent = [...events].reverse().find((e) => e.summary?.trim());
+  const latestToolEvent = [...events].reverse().find((e) => e.toolId);
+  const kind = deriveWorkPeekKind({
+    phase,
+    pendingApproval,
+    latestToolId: latestToolEvent?.toolId,
+  });
+  const headline = KIND_HEADLINES[kind];
+  const detailLine =
+    kind === "approval"
+      ? (pendingApproval?.reason ?? "LiTT needs your approval to continue.")
+      : kind === "done" && changesSummary
+        ? `${changesSummary.added + changesSummary.modified + changesSummary.deleted + changesSummary.renamed} file change(s) — view the result.`
+        : (latestEvent?.summary ??
+          "LiTT is working on your project. The full live view opens only when you ask.");
+  const KindIcon =
+    kind === "approval" || kind === "failed"
+      ? TriangleAlert
+      : kind === "terminal"
+        ? Terminal
+        : kind === "image"
+          ? ImageIcon
+          : kind === "done"
+            ? CheckCircle2
+            : Activity;
 
   return (
     <div
@@ -83,7 +160,7 @@ export default function WorkPeekCard({
       data-testid="work-peek-card"
     >
       <div className="flex items-center gap-2">
-        <Activity
+        <KindIcon
           size={14}
           style={{ color: "var(--color-accent)" }}
           className={isRunning ? "animate-pulse" : undefined}
@@ -93,7 +170,7 @@ export default function WorkPeekCard({
           className="text-[11px] font-black uppercase tracking-[0.12em]"
           style={{ color: "var(--text-main)" }}
         >
-          LiTT is working
+          {headline}
         </span>
         <span
           className="rounded-full px-2 py-0.5 text-[10px] font-bold"
@@ -118,8 +195,13 @@ export default function WorkPeekCard({
           <X size={13} className="pointer-events-none" />
         </button>
       </div>
-      <p className="text-[11px] leading-4" style={{ color: "var(--text-muted)" }}>
-        LiTT is working on your project. The full live view opens only when you ask.
+      <p
+        className="text-[11px] leading-4"
+        style={{ color: "var(--text-muted)" }}
+        data-testid="work-peek-detail"
+        data-kind={kind}
+      >
+        {detailLine}
       </p>
       <button
         type="button"
@@ -132,7 +214,15 @@ export default function WorkPeekCard({
         data-testid="work-peek-open"
       >
         <Maximize2 size={12} className="pointer-events-none" />
-        Open live view
+        {kind === "approval"
+          ? "Review approval"
+          : kind === "done"
+            ? "View result"
+            : kind === "terminal"
+              ? "Open terminal output"
+              : kind === "image"
+                ? "Open live view"
+                : "Open live view"}
       </button>
       {showAutoPopupsSwitch && (
         <div className="flex items-center gap-2 border-t pt-2" style={{ borderColor: "var(--studio-border)" }}>

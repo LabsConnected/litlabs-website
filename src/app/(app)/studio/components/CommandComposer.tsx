@@ -4,6 +4,7 @@ import Image from "next/image";
 import { FormEvent, useEffect, useRef, useState, useCallback } from "react";
 import {
   Camera,
+  Globe,
   Mic,
   MicOff,
   MousePointer2,
@@ -20,6 +21,10 @@ import {
   type VoiceState,
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
+import {
+  getWebBrowsingEnabled,
+  setWebBrowsingEnabled,
+} from "../lib/web-browsing-preference";
 import {
   useStudioAgentStore,
   AGENT_META,
@@ -172,6 +177,20 @@ export default function CommandComposer({
   // reason is shown to the user. Cleared on the next edit or send attempt
   // so it never lingers as stale information.
   const [sendError, setSendError] = useState<string | null>(null);
+  // Web browsing switch (Larry, 2026-12-11): visible on/off status in
+  // the composer, persisted, default ON. Initial state matches the
+  // server render (on); the stored choice syncs after mount.
+  const [webBrowsing, setWebBrowsing] = useState(true);
+  useEffect(() => {
+    setWebBrowsing(getWebBrowsingEnabled());
+  }, []);
+  const toggleWebBrowsing = useCallback(() => {
+    setWebBrowsing((prev) => {
+      const next = !prev;
+      setWebBrowsingEnabled(next);
+      return next;
+    });
+  }, []);
   const [snapshots, setSnapshots] = useState<string[]>([]);
   const [showAttach, setShowAttach] = useState(false);
   const [showProjectPicker, setShowProjectPicker] = useState(false);
@@ -729,6 +748,60 @@ export default function CommandComposer({
             demand from the chat header menu (desktop Conversation
             menu) and the mobile Tools sheet; CommandStudio owns its
             open state. */}
+
+        {/* Web browsing switch — the user always sees whether chat may
+            search the web, and flips it here (Larry, 2026-12-11). The
+            choice persists and rides every send as `webBrowsing`. */}
+        <div className="order-first flex w-full items-center gap-2 px-1 pb-1">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={webBrowsing}
+            aria-label="Web browsing"
+            data-testid="web-browsing-toggle"
+            onClick={toggleWebBrowsing}
+            title={
+              webBrowsing
+                ? "Web browsing is on — LiTT can search the web. Tap to turn off."
+                : "Web browsing is off — LiTT answers without searching. Tap to turn on."
+            }
+            className="flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition"
+            style={{
+              color: webBrowsing ? "#177a36" : "var(--text-muted)",
+              borderColor: webBrowsing
+                ? "rgba(23,122,54,0.45)"
+                : "var(--studio-border-strong)",
+              backgroundColor: webBrowsing
+                ? "rgba(23,122,54,0.08)"
+                : "transparent",
+            }}
+          >
+            <Globe size={13} className="pointer-events-none shrink-0" />
+            Web browsing {webBrowsing ? "on" : "off"}
+            <span
+              aria-hidden="true"
+              className="relative inline-block h-4 w-7 shrink-0 rounded-full transition"
+              style={{
+                backgroundColor: webBrowsing
+                  ? "#177a36"
+                  : "var(--studio-border-strong)",
+              }}
+            >
+              <span
+                className="absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all"
+                style={{ left: webBrowsing ? "14px" : "2px" }}
+              />
+            </span>
+          </button>
+          <span
+            className="min-w-0 truncate text-[10px]"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {webBrowsing
+              ? "LiTT can search the web"
+              : "Answers without searching"}
+          </span>
+        </div>
 
         {/* Pre-send expectation hint — sits directly above the textarea so the
             user sees it before typing a build request. Send stays enabled:
