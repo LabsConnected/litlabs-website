@@ -3,7 +3,7 @@
  * using the qualified candidate on a phone.
  *
  * What this file CAN prove:
- *   - mouse reporting is off on Termux/Android and on elsewhere,
+ *   - mouse reporting is on by default so a finger drag scrolls,
  *   - the shell's row budget can never exceed the terminal,
  *   - the paint cadence is capped on mobile,
  *   - the identity/honesty prompt blocks reach every model surface,
@@ -28,20 +28,20 @@ import { formatCapabilities } from "../lib/capability-answer.js";
 import { classifyMissionComplexity } from "../lib/mission-complexity.js";
 
 describe("touch/mouse reporting on phone terminals", () => {
-  // Physical acceptance 2026-12-11 reversed this again: while Termux
-  // reports mouse events it consumes the tap, so a dismissed soft
-  // keyboard could not be reopened by tapping the composer. Tap-to-focus
-  // wins by default on a phone; `LITT_TOUCH_SCROLL=1` opts back into
-  // in-app drag scrolling, and the terminal's own scrollback plus
-  // PgUp/PgDn page the transcript otherwise.
-  it("is OFF in Termux and on android by default", () => {
-    expect(shouldEnableMouseTracking({ env: { TERMUX_VERSION: "0.118" }, platform: "android" })).toBe(false);
-    expect(shouldEnableMouseTracking({ env: { PREFIX: "/data/data/com.termux/files/usr" }, platform: "linux" })).toBe(false);
-    expect(shouldEnableMouseTracking({ env: {}, platform: "android" })).toBe(false);
+  // Physical acceptance 2026-12-11: turning reporting OFF to get the
+  // keyboard back removed finger scrolling entirely (the cockpit paints
+  // one fixed frame, so native scrollback holds none of the conversation).
+  // Reporting is ON; the cockpit hands the keyboard back by dropping
+  // reporting when a tap lands on the composer rows (see
+  // android-input-focus.test.ts for the tap hand-back).
+  it("is ON in Termux and on android by default", () => {
+    expect(shouldEnableMouseTracking({ env: { TERMUX_VERSION: "0.118" }, platform: "android" })).toBe(true);
+    expect(shouldEnableMouseTracking({ env: { PREFIX: "/data/data/com.termux/files/usr" }, platform: "linux" })).toBe(true);
+    expect(shouldEnableMouseTracking({ env: {}, platform: "android" })).toBe(true);
   });
 
-  it("opts into drag scrolling on a phone with LITT_TOUCH_SCROLL=1", () => {
-    expect(shouldEnableMouseTracking({ env: { LITT_TOUCH_SCROLL: "1", TERMUX_VERSION: "0.118" }, platform: "android" })).toBe(true);
+  it("can still opt out of in-app drag scrolling on a phone", () => {
+    expect(shouldEnableMouseTracking({ env: { LITT_TOUCH_SCROLL: "0", TERMUX_VERSION: "0.118" }, platform: "android" })).toBe(false);
   });
 
   it("stays enabled on desktop terminals", () => {
@@ -52,8 +52,8 @@ describe("touch/mouse reporting on phone terminals", () => {
   it("honors the explicit override in both directions", () => {
     expect(shouldEnableMouseTracking({ env: { LITT_MOUSE: "1", TERMUX_VERSION: "0.118" }, platform: "android" })).toBe(true);
     expect(shouldEnableMouseTracking({ env: { LITT_MOUSE: "off" }, platform: "win32" })).toBe(false);
-    // The phone opt-out is also the default; it restores Termux's
-    // tap-to-focus behaviour.
+    // The phone opt-out restores Termux's native tap-to-focus behaviour at
+    // the cost of in-app drag scrolling, and PgUp/PgDn still page.
     expect(shouldEnableMouseTracking({ env: { LITT_TOUCH_SCROLL: "0", TERMUX_VERSION: "0.118" }, platform: "android" })).toBe(false);
   });
 });
@@ -99,7 +99,7 @@ describe("render cadence", () => {
   });
 });
 
-describe("desktop mouse keeps every mode, mobile turns them all off", () => {
+describe("mouse modes are reversible on both surfaces", () => {
   it("enables exactly the modes the teardown knows how to disable", () => {
     for (const code of ["1000", "1002", "1006"]) {
       expect(MOUSE_ENABLE_SEQUENCES, `enable ${code}`).toContain(`\x1b[?${code}h`);
@@ -107,16 +107,18 @@ describe("desktop mouse keeps every mode, mobile turns them all off", () => {
     }
   });
 
-  it("the mobile startup write turns reporting off so taps reach Termux", () => {
+  it("turns reporting on for both, and the same write can turn it back off", () => {
     const mobile = shouldEnableMouseTracking({ env: { TERMUX_VERSION: "0.118" }, platform: "android" });
     const desktop = shouldEnableMouseTracking({ env: {}, platform: "win32" });
-    const optIn = shouldEnableMouseTracking({ env: { LITT_TOUCH_SCROLL: "1", TERMUX_VERSION: "0.118" }, platform: "android" });
+    const optedOut = shouldEnableMouseTracking({ env: { LITT_TOUCH_SCROLL: "0", TERMUX_VERSION: "0.118" }, platform: "android" });
     const write = (enabled: boolean) =>
       enabled ? MOUSE_ENABLE_SEQUENCES : MOUSE_DISABLE_SEQUENCES.join("");
-    expect(write(mobile)).toContain("\x1b[?1002l");
-    expect(write(mobile)).toContain("\x1b[?1006l");
+    expect(write(mobile)).toContain("\x1b[?1002h");
     expect(write(desktop)).toContain("\x1b[?1002h");
-    expect(write(optIn)).toContain("\x1b[?1002h");
+    expect(write(optedOut)).toContain("\x1b[?1002l");
+    // The composer-tap hand-back reuses this exact disable set, so the
+    // keyboard and drag scrolling can alternate inside one session.
+    expect(write(false)).toContain("\x1b[?1006l");
   });
 });
 

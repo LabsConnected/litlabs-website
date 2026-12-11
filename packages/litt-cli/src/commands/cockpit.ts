@@ -32,7 +32,8 @@ import { getGitState } from "../lib/git-state.js";
 import { launchShellWindow, currentCliCommand } from "../lib/window-launcher.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
 import { installTerminalTeardown, restoreTerminal, markAlternateScreenEntered, MOUSE_DISABLE_SEQUENCES } from "../lib/terminal-teardown.js";
-import { BRACKETED_PASTE_ENABLE, createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES, onPasteRequest, shouldEnableMouseTracking } from "../lib/mouse-input.js";
+import { BRACKETED_PASTE_ENABLE, createMouseFilteredStdin, MOUSE_ENABLE_SEQUENCES, onPasteRequest, onTerminalTap, shouldEnableMouseTracking } from "../lib/mouse-input.js";
+import { isMobileTerminal } from "../lib/terminal-platform.js";
 import { readClipboard } from "../lib/clipboard.js";
 import { cockpitRenderOptions } from "../ink/render-options.js";
 import { perfMark } from "../lib/perf.js";
@@ -378,9 +379,33 @@ export async function cockpitCommand(
   // injection + sequence filtering) either way; any modes leaked by an
   // earlier crashed run are explicitly turned off on mobile startup.
   const mouseTracking = shouldEnableMouseTracking();
+  const mobileTerminal = isMobileTerminal();
+  // Phone tap hand-back: a tap on the composer rows drops mouse reporting
+  // for the moment so Termux's OWN touch handler receives the next tap and
+  // reopens the soft keyboard. Typing restores reporting. Without this,
+  // finger scrolling (which needs reporting ON) and the keyboard could not
+  // coexist — the previous fix disabled reporting and lost drag scrolling.
   const mouseStdin = process.stdin.isTTY
-    ? createMouseFilteredStdin({})
+    ? createMouseFilteredStdin({
+        reportingEnabled: mouseTracking,
+        ...(mobileTerminal && mouseTracking
+          ? {
+              onKeyInput: () => {
+                process.stdout.write(MOUSE_ENABLE_SEQUENCES);
+              },
+            }
+          : {}),
+      })
     : null;
+  // The composer occupies the last rows of the fixed frame; a tap there is
+  // "I want to type", so hand the next tap to the terminal. A tap on the
+  // transcript only restores the caret (app.tsx) and keeps drag scrolling.
+  const disposeTapHandback = mobileTerminal && mouseTracking && mouseStdin
+    ? onTerminalTap((tapY) => {
+        const rows = process.stdout.rows ?? 24;
+        if (tapY >= rows - 5) mouseStdin.setMouseReporting(false);
+      })
+    : () => {};
   if (mouseStdin && process.stdout.isTTY) {
     const mouseModes = mouseTracking
       ? MOUSE_ENABLE_SEQUENCES
@@ -466,6 +491,7 @@ export async function cockpitCommand(
     // Centralized teardown, not a happy-path unmount: this runs whether
     // waitUntilExit() resolved, threw, or the UI was cancelled mid-run.
     disposePaste();
+    disposeTapHandback();
     mouseStdin?.dispose();
     restoreTerminal();
     disposeTeardown();

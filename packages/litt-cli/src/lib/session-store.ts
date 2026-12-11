@@ -374,33 +374,78 @@ export function buildConversationSave(
  * When a conversation has an identity, update that record directly.
  * Older callers can still coalesce recent saves within the same workspace.
  */
+function writeSessionLocked(input: SaveSessionInput): SessionSnapshot {
+  const all = readAllSessions();
+  testHoldDelay(); // test-only — see acquireSessionsLock() doc comment
+  const now = Date.now();
+  const recent = all[0] ?? null;
+  const sameConversation = (
+    recent
+    && recent.project === input.project
+    && recent.cwd === input.cwd
+    && recent.summary === input.summary
+    && now - recent.updatedAt < SAME_CONVERSATION_MS
+  );
+  const previous = input.id ? all.find((item) => item.id === input.id) : sameConversation ? recent : null;
+
+  const snapshot: SessionSnapshot = {
+    ...input,
+    id: input.id ?? previous?.id ?? newSessionId(),
+    createdAt: previous?.createdAt ?? now,
+    updatedAt: now,
+    messages: input.messages.slice(-MAX_SAVED_MESSAGES).map(boundMessage),
+  };
+
+  const rest = all.filter((item) => item.id !== snapshot.id);
+  writeAllSessions([snapshot, ...rest].slice(0, MAX_SESSIONS));
+  return snapshot;
+}
+
 export function saveSession(input: SaveSessionInput): SessionSnapshot {
-  return withSessionsLock(() => {
-    const all = readAllSessions();
-    testHoldDelay(); // test-only — see acquireSessionsLock() doc comment
-    const now = Date.now();
-    const recent = all[0] ?? null;
-    const sameConversation = (
-      recent
-      && recent.project === input.project
-      && recent.cwd === input.cwd
-      && recent.summary === input.summary
-      && now - recent.updatedAt < SAME_CONVERSATION_MS
-    );
-    const previous = input.id ? all.find((item) => item.id === input.id) : sameConversation ? recent : null;
+  return withSessionsLock(() => writeSessionLocked(input));
+}
 
-    const snapshot: SessionSnapshot = {
-      ...input,
-      id: input.id ?? previous?.id ?? newSessionId(),
-      createdAt: previous?.createdAt ?? now,
-      updatedAt: now,
-      messages: input.messages.slice(-MAX_SAVED_MESSAGES).map(boundMessage),
-    };
-
-    const rest = all.filter((item) => item.id !== snapshot.id);
-    writeAllSessions([snapshot, ...rest].slice(0, MAX_SESSIONS));
-    return snapshot;
-  });
+/**
+ * Best-effort save for the STREAMING path: never waits for another
+ * process's lock.
+ *
+ * `acquireSessionsLock()` busy-waits up to 2s and fails open; called once
+ * a second from a React effect, that turned lock contention into a frozen
+ * event loop (a stalled timer, a dead composer) on a phone. An incremental
+ * snapshot is disposable — the next tick and the turn's final save both
+ * retry — so this variant gives up immediately and returns null instead of
+ * blocking. `saveSession()` keeps the blocking, fail-open contract for
+ * final writes.
+ */
+export function saveSessionIfFree(
+  input: SaveSessionInput,
+  opts: { waitMs?: number } = {},
+): SessionSnapshot | null {
+  const deadline = Date.now() + (opts.waitMs ?? 20);
+  while (true) {
+    try {
+      const fd = openSync(lockFilePath(), "wx");
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
+      try {
+        return writeSessionLocked(input);
+      } finally {
+        try { unlinkSync(lockFilePath()); } catch { /* already released */ }
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      // Stale lock: take it over exactly as the blocking path does.
+      try {
+        if (Date.now() - statSync(lockFilePath()).mtimeMs > LOCK_STALE_MS) {
+          try { unlinkSync(lockFilePath()); } catch { /* stolen by another process */ }
+          continue;
+        }
+      } catch { continue; }
+      if (Date.now() >= deadline) return null;
+      const until = Math.min(deadline, Date.now() + LOCK_POLL_MS);
+      while (Date.now() < until) { /* bounded poll wait */ }
+    }
+  }
 }
 
 /** All sessions, most recent first. */

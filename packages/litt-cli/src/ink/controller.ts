@@ -52,7 +52,7 @@ import type { CockpitStore, ActivitySemantic, RoutingMode, ChatMessage, Executio
 import type { ApprovalBridge } from "./approval-bridge.js";
 import type { SessionEventBridge } from "./session-event-bridge.js";
 import { createEscalationHook, createEscalationTracker, createModelResolver } from "../lib/escalation-adapter.js";
-import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
+import { classifyUtilityWithContext, executeUtilityLookup } from "../lib/utility-lane.js";
 import { parseVisionRequest, runVisionLane, VISION_LANE_ID } from "../lib/vision-lane.js";
 import {
   ATTACHABLE_EXTENSIONS,
@@ -146,9 +146,19 @@ import {
   createDraftPR as safeCreateDraftPR,
   isProtectedBranch,
 } from "../lib/git-workflow.js";
-import { saveSession, summarize, markInterrupted, consumeUnlockedWrite, newSessionId, type SessionSnapshot } from "../lib/session-store.js";
+import { saveSession, saveSessionIfFree, summarize, markInterrupted, consumeUnlockedWrite, newSessionId, type SessionSnapshot } from "../lib/session-store.js";
 import { sessionPersistenceFailure } from "./session-persistence-status.js";
 import type { WorkspaceEntry } from "../lib/workspace-store.js";
+import { loadDeviceRegistry, getDevice as getRegisteredDevice } from "../lib/device-registry.js";
+import {
+  matchDevicePlan,
+  formatDeviceResult,
+  formatExecutionFooter,
+  formatModelAnswer,
+  formatDeviceHealth,
+  type DevicePlan,
+} from "../lib/cross-device-lane.js";
+import { executeOnDevice, probeConnection, probeInference, probeDevice } from "../lib/device-bridge.js";
 
 /**
  * Zero-tool registry for conversational CHAT turns — the runtime
@@ -495,6 +505,11 @@ async function runMachineLane(
 ): Promise<void> {
   const { store, session, perf, userMessage, settle } = deps;
   const readOnly = deps.readOnly === true;
+  // Name the machine that will run the commands. "LOCAL" alone is
+  // ambiguous once a phone can also drive the PC: the same word described
+  // two different filesystems.
+  const localDeviceLabel =
+    loadDeviceRegistry().devices.find((d) => d.transport.kind === "local")?.label ?? "this device";
 
   // Persist the user message to the transcript.
   store.actions.addChatMessage({
@@ -589,6 +604,7 @@ async function runMachineLane(
           },
           ms: 0,
           locus: "local",
+          device: localDeviceLabel,
         });
         allOk = false;
         continue;
@@ -596,8 +612,7 @@ async function runMachineLane(
 
       // ─── Pre-classify for the activity feed (locus + risk class) ──
       const risk = classifyMachineCommand(cmd);
-      perf?.mark(`machine_cmd_start:${cmd.command}`);
-      act(
+      perf?.mark(`machine_cmd_start:${cmd.command}`);      act(
         store,
         `LOCAL · ${cmd.raw} — risk: ${risk.level}/${risk.capability}`,
         "info",
@@ -633,7 +648,7 @@ async function runMachineLane(
       const ms = Date.now() - t0;
       perf?.mark(`machine_cmd_end:${cmd.command}`);
 
-      const res: MachineCommandResult = { command: cmd, result, ms, locus: "local" };
+      const res: MachineCommandResult = { command: cmd, result, ms, locus: "local", device: localDeviceLabel };
       results.push(res);
 
       // ─── Surface the result with locus ───────────────────────────
@@ -724,6 +739,149 @@ async function runMachineLane(
     // no terminal branch ran — a superseded turn's finally must never
     // unlock the NEW turn's composer or stop its busy clock.
     settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
+  }
+}
+
+/**
+ * Run a CROSS-DEVICE plan — a read-only request that names a device
+ * ("check my PC health", "inspect my Android workspace", "which model is
+ * the PC running") answered BY that device.
+ *
+ * This is deliberately NOT the mission planner: a diagnostic needs no
+ * project root, no model and no synthesis, and it must work from the phone
+ * while the phone has no repository checked out.
+ *
+ * Truthfulness guarantees enforced here:
+ *   - the plan's device is the ONLY device the commands run on;
+ *   - an unreachable bridge produces an error naming that device, never a
+ *     silent local rerun;
+ *   - the closing line names the execution device and workspace;
+ *   - a model-identity plan probes HTTP and states that no files were read.
+ */
+async function runDevicePlan(
+  plan: DevicePlan,
+  deps: {
+    store: CockpitStore;
+    userMessage: string;
+    settle: (outcome: TurnOutcome, opts: SettleTurnOptions) => void;
+  },
+): Promise<void> {
+  const { store, userMessage, settle } = deps;
+  const started = Date.now();
+  const registry = loadDeviceRegistry();
+  const device = getRegisteredDevice(registry, plan.device);
+  const tag = plan.device === "pc" ? "PC" : "PHONE";
+
+  store.actions.addChatMessage({
+    role: "user",
+    content: userMessage,
+    ts: Date.now(),
+    status: "complete",
+  });
+  store.actions.setHoloState("RUNNING");
+  store.actions.setIsProcessing(true);
+  store.actions.startBusy();
+  // Deterministic device lane: no model serves this turn.
+  store.actions.setActiveModel("device-lane");
+  store.actions.setActiveProvider("device");
+
+  act(store, plan.summary, "info", "decision", tag);
+
+  const msgId = store.actions.addChatMessage({
+    role: "assistant",
+    content: "",
+    ts: Date.now(),
+    status: "streaming",
+    servedModel: "device-lane",
+  });
+
+  const finish = (content: string, ok: boolean): void => {
+    store.actions.finalizeAssistantMessage(msgId, {
+      content,
+      status: ok ? "complete" : "error",
+      servedModel: "device-lane",
+      durationMs: Date.now() - started,
+    });
+    store.actions.addActivity({
+      id: `act_${Date.now()}_device_done`,
+      ts: Date.now(),
+      type: ok ? "agent.complete" : "error",
+      tag,
+      semantic: ok ? "success" : "failed",
+      text: `${tag} · ${device.label} — ${ok ? "complete" : "failed"} · ${((Date.now() - started) / 1000).toFixed(1)}s`,
+      fullText: content,
+    });
+    settle(ok ? "complete" : "failed", { holoState: ok ? "COMPLETE" : "FAILED", idleDelayMs: 1500 });
+  };
+
+  try {
+    // ─── Model identity: INFERENCE only ──────────────────────────
+    if (plan.purpose === "model") {
+      const inference = await probeInference(device);
+      finish(`${formatModelAnswer(device, inference)}\n\n${formatExecutionFooter(device)}`, true);
+      return;
+    }
+
+    // ─── Workspace requested but not registered ──────────────────
+    if (plan.missingWorkspace) {
+      finish(
+        `${device.label} has no canonical workspace registered, so nothing was inspected.\n` +
+        `Register it (LITT_${tag}_WORKSPACE or ~/.litt/devices.json) — nothing ran on this device or any other.`,
+        false,
+      );
+      return;
+    }
+
+    if (plan.commands.length === 0) {
+      finish(`${tag} · ${device.label} — no read-only command matched this request.`, false);
+      return;
+    }
+
+    // ─── Reachability FIRST, so an offline device is one clear answer ──
+    // Without this the turn paid a full command timeout per command and
+    // the failure looked like the DIAGNOSTIC was broken instead of the
+    // bridge. A failed probe never falls back to the local machine.
+    if (device.transport.kind === "ssh") {
+      const conn = await probeConnection(device);
+      if (!conn.ok) {
+        finish(
+          `${device.label} is not reachable over the bridge — nothing was inspected.\n` +
+          `bridge: ${device.transport.user}@${device.transport.host}:${device.transport.port}\n` +
+          `reason: ${conn.detail}\n\n` +
+          `This LiTT process did NOT run the commands on the phone instead.`,
+          false,
+        );
+        return;
+      }
+    }
+
+    const parts: string[] = [];
+    let allOk = true;
+    for (const cmd of plan.commands) {
+      act(store, `${tag} · ${cmd.raw} — running on ${device.label}`, "info", "decision", tag);
+      const res = await executeOnDevice(device, cmd);
+      const formatted = formatDeviceResult(res);
+      parts.push(formatted);
+      store.actions.appendAssistantDelta(msgId, parts.length > 1 ? `\n\n${formatted}` : formatted);
+      store.actions.addActivity({
+        id: `act_${Date.now()}_dev_${Math.random().toString(36).slice(2, 6)}`,
+        ts: Date.now(),
+        type: res.success ? "info" : "error",
+        tag,
+        semantic: res.success ? "success" : "failed",
+        text: truncateActivity(formatted, 120),
+        fullText: formatDeviceResult(res, { inline: false }),
+      });
+      if (!res.success) allOk = false;
+    }
+
+    const footer =
+      `\n\n${formatExecutionFooter(device)}\n` +
+      `inference: not used (deterministic read-only lane) · every line above ran on ${device.label}`;
+    finish(`${parts.join("\n\n")}${footer}`, allOk);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    finish(`${tag} · device lane error: ${detail}`, false);
   }
 }
 
@@ -1305,7 +1463,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
   /** Persist the current shell session (transcript + context). */
   const lastPersistWarnRef = useRef(0);
   const conversationId = useRef<string | null>(null);
-  const persistSession = useCallback(() => {
+  const persistSession = useCallback((opts: { incremental?: boolean } = {}) => {
     // Live transcript from the pure store — store.state.chatTranscript is a
     // render-time snapshot that misses messages appended this turn (this
     // closure's defining render predates them), which silently skipped the
@@ -1314,7 +1472,7 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     if (messages.length === 0) return;
     const firstUser = messages.find((m) => m.role === "user");
     try {
-      saveSession({
+      const payload: Parameters<typeof saveSession>[0] = {
       id: conversationId.current ??= newSessionId(),
       project: store.state.project || projectName || "unnamed",
       cwd: session.getCwd(),
@@ -1329,7 +1487,15 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         status: m.status,
         ts: m.ts,
       })),
-      });
+      };
+      // The streaming path must never busy-wait on another process's lock
+      // (that froze the timer and composer for up to 2s). An incremental
+      // snapshot is disposable; the final save retries under the full lock.
+      if (opts.incremental) {
+        saveSessionIfFree(payload);
+        return;
+      }
+      saveSession(payload);
       if (consumeUnlockedWrite() && Date.now() - lastPersistWarnRef.current > 60_000) {
         lastPersistWarnRef.current = Date.now();
         act(store, "Session save ran without the cross-process lock (contention >2s) — a concurrent save may be lost.", "system", "warning");
@@ -1364,12 +1530,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
     const elapsed = Date.now() - lastIncrementalPersistRef.current;
     if (elapsed >= PERSIST_THROTTLE_MS) {
       lastIncrementalPersistRef.current = Date.now();
-      persistSession();
+      persistSession({ incremental: true });
       return;
     }
     const timer = setTimeout(() => {
       lastIncrementalPersistRef.current = Date.now();
-      persistSession();
+      persistSession({ incremental: true });
     }, PERSIST_THROTTLE_MS - elapsed);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2284,6 +2450,53 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         text: "Provider commands: /providers health",
       });
       return;
+    }
+
+    // ─── /devices — registry + FOUR independent capability probes ───
+    // Connection, execution, filesystem and inference are reported
+    // separately: a reachable Ollama endpoint must never be read as
+    // "the PC's repository is accessible".
+    if (input === "/devices") {
+      const registry = loadDeviceRegistry();
+      act(store, "Probing registered devices (read-only)…", "info", "decision", "DEVICE");
+      const healths = await Promise.all(registry.devices.map((d) => probeDevice(d)));
+      const body = [
+        ...healths.map(formatDeviceHealth),
+        "",
+        "inference and filesystem are probed independently — an unreachable endpoint never implies an unreachable repository.",
+        `this process runs on: ${registry.localId === "pc" ? "Windows PC" : "Android phone"}`,
+      ].join("\n\n");
+      store.actions.addChatMessage({
+        role: "assistant",
+        content: body,
+        ts: Date.now(),
+        status: "complete",
+        servedModel: "device-lane",
+      });
+      store.actions.addActivity({
+        id: `act_${Date.now()}_devices`,
+        ts: Date.now(),
+        type: "info",
+        tag: "DEVICE",
+        text: healths.map((h) => `${h.deviceId}:${h.connection.ok ? "up" : "down"}`).join(" · "),
+        fullText: body,
+      });
+      settle("complete", { holoState: "IDLE", idleDelayMs: 800 });
+      persistSession();
+      return;
+    }
+
+    // ─── CROSS-DEVICE lane — a request that NAMES a device ──────────
+    // MUST run before the local machine lane: that lane inspects THIS
+    // machine, so "check my PC health" on a phone used to answer with the
+    // phone's own `uname`/`ps` while the model came from the PC.
+    {
+      const plan = matchDevicePlan(input, loadDeviceRegistry());
+      if (plan) {
+        await runDevicePlan(plan, { store, userMessage: input, settle });
+        persistSession();
+        return;
+      }
     }
 
     // ─── /local slash command ──────────────────────────────────────
@@ -3271,7 +3484,13 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
         persistSession();
         return;
       }
-      const utilityMatch = classifyUtilityIntent(input);
+      // Follow-ups ("and tomorrow?", "what about in 90210?") resolve against
+      // the previous turn the utility lane itself answered — no model, no
+      // re-asking the user for a ZIP they already gave.
+      const utilityMatch = classifyUtilityWithContext(
+        input,
+        priorMessages.filter((m) => m.role === "user").map((m) => m.content),
+      );
       if (utilityMatch) {
         perf.mark("utility_route");
         const gateway = session.getGateway();

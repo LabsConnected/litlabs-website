@@ -83,6 +83,10 @@ export interface MachineCommandResult {
   result: ToolResult;
   ms: number;
   locus: ExecutionLocus;
+  /** Human label of the machine that ran it ("Windows PC", "Android
+   *  phone"). "LOCAL" alone is ambiguous once a phone can also drive the
+   *  PC: the same word described two different filesystems. */
+  device?: string;
 }
 
 // ─── Intent detection ──────────────────────────────────────────────
@@ -620,19 +624,52 @@ const PKG_MANAGERS = new Set(["npm", "pnpm", "yarn"]);
  *   - `adb devices` read / `adb install` not
  *   - `npm ls` read / `npm install` not
  */
+/** Global git options that consume the NEXT token as their value. */
+const GIT_OPTS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
+
+/**
+ * Split `git` arguments into (subcommand, rest), skipping GLOBAL options.
+ *
+ * `git -C <path> status` is a read-only command whose first token is `-C`.
+ * Reading args[0] as the subcommand classified it as unknown and refused
+ * EVERY device workspace inspection — the cross-device lane could only
+ * describe a repository it was never allowed to read. Global options are
+ * consumed exactly as git consumes them (with their value), so `-C` can
+ * never smuggle a different subcommand into the check.
+ */
+function gitSubcommand(args: string[]): { sub: string; rest: string[] } | null {
+  let i = 0;
+  while (i < args.length) {
+    const token = args[i]!;
+    const lower = token.toLowerCase();
+    if (GIT_OPTS_WITH_VALUE.has(lower)) { i += 2; continue; }
+    if (lower.startsWith("--git-dir=") || lower.startsWith("--work-tree=") || lower.startsWith("--namespace=") || lower.startsWith("--exec-path=")) { i += 1; continue; }
+    if (lower === "--no-pager" || lower === "--paginate" || lower === "-p" || lower === "--literal-pathspecs") { i += 1; continue; }
+    if (token.startsWith("-")) {
+      // A whole-invocation flag (`git --version`) is itself the command.
+      return GIT_READ_SUBCOMMANDS.has(lower) ? { sub: lower, rest: args.slice(i + 1) } : null;
+    }
+    return { sub: token.toLowerCase(), rest: args.slice(i + 1) };
+  }
+  return null;
+}
+
 export function isReadOnlyCommand(command: MachineCommand): boolean {
   const cmd = normalizeCommand(command.command);
   const args = command.args.map((a) => a.toLowerCase());
   const sub = args[0] ?? "";
 
   if (cmd === "git") {
-    if (!sub) return false; // bare `git` prints usage; treat as non-read
-    if (!GIT_READ_SUBCOMMANDS.has(sub)) return false;
+    const parsed = gitSubcommand(command.args);
+    if (!parsed) return false; // bare `git` prints usage; treat as non-read
+    const gitSub = parsed.sub;
+    const rest = parsed.rest.map((a) => a.toLowerCase());
+    if (!GIT_READ_SUBCOMMANDS.has(gitSub)) return false;
     // `branch`/`remote`/`tag`/`config` can mutate with flags or a write arg.
-    if (sub === "branch") return !args.some((a) => /^-[dDcCmM]$|^--(?:delete|move|copy|set-upstream)/.test(a));
-    if (sub === "remote") return !args.some((a) => ["add", "remove", "rm", "set-url", "rename", "prune"].includes(a));
-    if (sub === "tag") return args.length === 1 || args.some((a) => a === "-l" || a === "--list");
-    if (sub === "config") return args.some((a) => ["--get", "--get-all", "--list", "-l", "--get-regexp"].includes(a));
+    if (gitSub === "branch") return !rest.some((a) => /^-[dDcCmM]$|^--(?:delete|move|copy|set-upstream)/.test(a));
+    if (gitSub === "remote") return !rest.some((a) => ["add", "remove", "rm", "set-url", "rename", "prune"].includes(a));
+    if (gitSub === "tag") return rest.length === 0 || rest.some((a) => a === "-l" || a === "--list");
+    if (gitSub === "config") return rest.some((a) => ["--get", "--get-all", "--list", "-l", "--get-regexp"].includes(a));
     return true;
   }
 
@@ -780,7 +817,9 @@ export function formatMachineResult(
   res: MachineCommandResult,
   opts: { inline?: boolean } = {},
 ): string {
-  const locus = res.locus.toUpperCase();
+  const locus = res.device
+    ? `${res.locus.toUpperCase()} · ${res.device}`
+    : res.locus.toUpperCase();
   const cmd = res.command.raw;
   const clip = (text: string): string =>
     opts.inline === false ? text : clipOutputForInline(text);

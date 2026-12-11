@@ -6,11 +6,12 @@
  *     typing, and must be consumed by the stdin filter.
  *   - A tap in the terminal must restore composer focus (it is the
  *     gesture that reopens the soft keyboard).
- *   - Termux consumes a tap as a mouse report while mouse tracking is
- *     enabled, so tracking must default OFF on a phone — otherwise the
- *     dismissed keyboard can never be reopened by tapping. The desktop
- *     keeps wheel scrolling, and `LITT_TOUCH_SCROLL=1` opts a phone back
- *     into in-app drag scrolling.
+ *   - Finger scrolling needs mouse reporting ON, because the cockpit
+ *     paints one fixed frame and the terminal's own scrollback holds none
+ *     of the conversation. Reporting therefore defaults ON everywhere.
+ *     The keyboard is handed back by the app: a tap carries its row, and
+ *     a tap on the composer rows lets the cockpit drop reporting so
+ *     Termux's own tap handler reopens the IME.
  */
 
 import { describe, it, expect } from "vitest";
@@ -19,7 +20,7 @@ import { filterMouseInput, shouldEnableMouseTracking } from "../lib/mouse-input.
 function collect(chunk: string) {
   const wheels: string[] = [];
   const taps: number[] = [];
-  const r = filterMouseInput(chunk, "", (d) => wheels.push(d), undefined, undefined, () => taps.push(1));
+  const r = filterMouseInput(chunk, "", (d) => wheels.push(d), undefined, undefined, (y) => taps.push(y));
   return { ...r, wheels, taps };
 }
 
@@ -41,11 +42,16 @@ describe("terminal focus reports", () => {
 });
 
 describe("tap-to-focus", () => {
-  it("reports a left press with no motion as a tap", () => {
+  it("reports a left press with no motion as a tap, with its row", () => {
     const r = collect("\x1b[<0;10;5M");
     expect(r.text).toBe("");
-    expect(r.taps).toHaveLength(1);
+    expect(r.taps).toEqual([5]);
     expect(r.wheels).toEqual([]);
+  });
+
+  it("reports a 1-based row the cockpit can compare against the composer zone", () => {
+    const r = collect("\x1b[<0;3;21M");
+    expect(r.taps).toEqual([21]);
   });
 
   it("does not report a wheel notch as a tap", () => {
@@ -59,23 +65,23 @@ describe("tap-to-focus", () => {
   });
 });
 
-describe("mobile mouse-tracking default", () => {
+describe("mouse-tracking default", () => {
   const termux = { TERMUX_VERSION: "0.118.3" };
 
-  it("is OFF in Termux so a tap focuses the terminal and reopens the keyboard", () => {
-    expect(shouldEnableMouseTracking({ env: termux })).toBe(false);
+  it("is ON in Termux so a finger drag scrolls the transcript", () => {
+    expect(shouldEnableMouseTracking({ env: termux })).toBe(true);
   });
 
-  it("is OFF for an android platform string", () => {
-    expect(shouldEnableMouseTracking({ env: {}, platform: "android" })).toBe(false);
+  it("is ON for an android platform string", () => {
+    expect(shouldEnableMouseTracking({ env: {}, platform: "android" })).toBe(true);
   });
 
   it("is ON on a desktop terminal", () => {
     expect(shouldEnableMouseTracking({ env: {}, platform: "win32" })).toBe(true);
   });
 
-  it("honours an explicit LITT_TOUCH_SCROLL=1 opt-in on a phone", () => {
-    expect(shouldEnableMouseTracking({ env: { ...termux, LITT_TOUCH_SCROLL: "1" } })).toBe(true);
+  it("honours an explicit LITT_TOUCH_SCROLL=0 opt-out on a phone", () => {
+    expect(shouldEnableMouseTracking({ env: { ...termux, LITT_TOUCH_SCROLL: "0" } })).toBe(false);
   });
 
   it("honours an explicit LITT_MOUSE=0 opt-out on a desktop", () => {

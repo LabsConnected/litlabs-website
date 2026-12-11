@@ -347,6 +347,68 @@ export function classifyUtilityIntent(input: string): UtilityMatch | null {
   return null;
 }
 
+/**
+ * Follow-up shapes that only make sense against the previous turn.
+ * Deliberately narrow: a new question ("what's the weather in 90210?") is
+ * classified on its own; this only rescues the elliptical ones.
+ */
+const FOLLOW_UP_RE =
+  /^\s*(?:and|also|what about|how about|same for|same in|and in|what about in|tomorrow|today|tonight|this weekend)\b/i;
+
+/**
+ * Classify WITH conversation context.
+ *
+ * Multi-turn failure this fixes: "what's the weather in 49456" answered,
+ * then "and tomorrow?" reached the model with no idea it was a weather
+ * question, and the reply was unrelated. The lane could already answer
+ * the merged question — it just never looked at what came before.
+ *
+ * Rules:
+ *   - A self-contained match wins unchanged (no context contamination).
+ *   - A weather match that lost its ZIP ("is it raining?") inherits the
+ *     previous weather turn's ZIP when the new text supplies none.
+ *   - An elliptical follow-up is merged with the previous utility turn and
+ *     re-classified; inheritance is limited to weather/time/date, the
+ *     kinds whose subject is stable across turns.
+ *   - Anything else returns the direct match (or null) untouched, so a
+ *     new topic is never bent into the old one.
+ */
+export function classifyUtilityWithContext(
+  input: string,
+  priorUserTexts: readonly string[],
+): UtilityMatch | null {
+  const direct = classifyUtilityIntent(input);
+  if (direct && !(direct.kind === "weather" && direct.zip === null)) return direct;
+
+  let priorText: string | null = null;
+  let prior: UtilityMatch | null = null;
+  for (let i = priorUserTexts.length - 1; i >= 0; i--) {
+    const candidate = priorUserTexts[i];
+    if (!candidate) continue;
+    const match = classifyUtilityIntent(candidate);
+    if (match) {
+      priorText = candidate;
+      prior = match;
+      break;
+    }
+  }
+  if (!priorText || !prior) return direct;
+
+  const inheritable =
+    prior.kind === "weather" || prior.kind === "time" || prior.kind === "date";
+  if (!inheritable) return direct;
+
+  const followUp = FOLLOW_UP_RE.test(input) || direct !== null;
+  if (!followUp) return direct;
+
+  const merged = classifyUtilityIntent(`${priorText} ${input}`);
+  if (!merged) return direct;
+  // Merging may surface a different kind ("and what time is it?" after a
+  // weather turn) — that is a new question and it stands on its own.
+  if (direct && merged.kind !== direct.kind) return direct;
+  return merged;
+}
+
 /** Trim filler off an extracted subject; return "" when nothing useful is left. */
 function cleanSubject(raw: string | undefined): string {
   if (!raw) return "";

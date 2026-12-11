@@ -320,8 +320,13 @@ describe("cockpit session persistence", () => {
       await sleep(700);
       await c.send("second turn msg");
       await c.send(CR);
+      // Streaming deltas are persisted incrementally (crash resilience), so a
+      // poll can observe the user message before its reply settles. Wait for
+      // the COMPLETE second turn — both roles — which is what this test then
+      // asserts about the merged conversation.
       expect(await c.waitFor(() => readSessionsFile().some(
-        (s) => s.messages.filter((m) => m.role === "user").length >= 2,
+        (s) => s.messages.filter((m) => m.role === "user").length >= 2
+          && s.messages.filter((m) => m.role === "assistant").length >= 2,
       ), 15000)).toBe(true);
 
       const sessions = readSessionsFile();

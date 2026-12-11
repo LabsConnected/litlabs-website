@@ -21,6 +21,7 @@
 
 import { PassThrough } from "node:stream";
 import { isMobileTerminal } from "./terminal-platform.js";
+import { MOUSE_DISABLE_SEQUENCES } from "./terminal-teardown.js";
 
 /** Enable button-event tracking (1002) + SGR extended coordinates (1006).
  *  1000 alone reports presses but not wheel on every terminal; 1002 is
@@ -36,13 +37,24 @@ const FALSY = new Set(["0", "false", "no", "off"]);
  * ON everywhere, phones included, with `LITT_TOUCH_SCROLL=0` or
  * `LITT_MOUSE=0` as the explicit opt-outs.
  *
- * Phones were excluded while the transcript scrolled one whole message per
- * notch: claiming the touch stream cost Termux its tap-to-focus gesture and
- * bought an unusable coarse scroll. Now that the viewport is row-granular,
- * a one-finger drag is the ONLY natural way to read a long answer on a
- * phone, so reporting is on and the drag is decoded as continuous rows.
- * PgUp/PgDn still work; the Termux "KEYBOARD" extra key reopens the soft
- * keyboard without needing to tap the screen.
+ * THE PHONE TRADE-OFF, and how both halves are kept
+ * -------------------------------------------------
+ * A touch drag and a touch tap are the SAME reporting stream: press +
+ * motion. While Termux reports the touch to this app it does NOT run its
+ * own tap handler, so tapping no longer focuses the terminal view and the
+ * dismissed soft keyboard cannot be reopened by a tap. Turning reporting
+ * off to get the keyboard back is what broke finger scrolling: the cockpit
+ * paints one fixed frame, so the terminal's own scrollback holds none of
+ * the conversation and a native drag has nothing to move.
+ *
+ * So reporting stays ON (a drag is the only natural way to read a long
+ * answer on a phone) and the keyboard is handed BACK by the app: a tap on
+ * the composer rows tells the cockpit to drop mouse reporting for that
+ * moment (`setMouseReporting(false)`), which returns the next tap to
+ * Termux's own handler and reopens the IME. Typing restores reporting, so
+ * scrolling resumes the instant the keyboard is in use. The Termux
+ * "KEYBOARD" extra key remains a one-press alternative, and PgUp/PgDn
+ * still page the transcript.
  */
 export function shouldEnableMouseTracking(
   options: { env?: NodeJS.ProcessEnv; platform?: string } = {},
@@ -56,15 +68,16 @@ export function shouldEnableMouseTracking(
   // reporting is OFF by default there and the terminal's own drag-scroll
   // plus PgUp/PgDn page the transcript. `LITT_TOUCH_SCROLL=1` opts back
   // into in-app drag scrolling (at the cost of tap-to-focus).
-  const mobile = isMobileTerminal({ env, platform: options.platform });
   const touch = env.LITT_TOUCH_SCROLL?.trim().toLowerCase();
   if (touch && FALSY.has(touch)) return false;
   if (touch && TRUTHY.has(touch)) return true;
   const raw = env.LITT_MOUSE?.trim().toLowerCase();
   if (raw && TRUTHY.has(raw)) return true;
   if (raw && FALSY.has(raw)) return false;
-  // Default: wheel scrolling on a desktop terminal, tap-to-focus on a phone.
-  return !mobile;
+  // Default: ON. Desktop gets wheel scrolling; a phone gets drag scrolling
+  // and the composer-tap hand-back described above.
+  void isMobileTerminal({ env, platform: options.platform });
+  return true;
 }
 
 /** Bracketed-paste mode — the terminal wraps pasted text in
@@ -151,7 +164,7 @@ export function filterMouseInput(
   onWheel: WheelListener,
   onButton?: ButtonListener,
   drag?: DragScrollState,
-  onTap?: () => void,
+  onTap?: (y: number) => void,
 ): FilteredMouseInput {
   // Focus reports are fixed 3-byte sequences with no coordinates; strip
   // them up front so a scan that stops at the first non-mouse text cannot
@@ -204,7 +217,7 @@ export function filterMouseInput(
           // A left press with no motion is a TAP. On a phone this is the
           // gesture that should put the caret back in the composer (and
           // ask Termux to show the keyboard again); a drag still scrolls.
-          if ((cb & 3) === 0 && (cb & 32) === 0) onTap?.();
+          if ((cb & 3) === 0 && (cb & 32) === 0) onTap?.(y);
           if (drag && (cb & 3) === 0) drag.lastY = y; // press: start a drag
         }
       } else if (m[4] === "m" && drag) {
@@ -281,15 +294,18 @@ export function requestClipboardPaste(source: PasteSource = "keyboard"): void {
 // the composer". The filter sees the press; the store owns focus. Same
 // seam as the wheel bus.
 
-const tapListeners = new Set<() => void>();
+/** `y` is the 1-based terminal row of the tap (SGR reporting). */
+export type TapListener = (y: number) => void;
 
-export function onTerminalTap(listener: () => void): () => void {
+const tapListeners = new Set<TapListener>();
+
+export function onTerminalTap(listener: TapListener): () => void {
   tapListeners.add(listener);
   return () => { tapListeners.delete(listener); };
 }
 
-export function emitTerminalTap(): void {
-  for (const listener of tapListeners) listener();
+export function emitTerminalTap(y = 0): void {
+  for (const listener of tapListeners) listener(y);
 }
 
 export interface MouseStdinHandle {
@@ -301,6 +317,14 @@ export interface MouseStdinHandle {
    * parsed as a burst of Enters that execute each line.
    */
   injectPaste(text: string): void;
+  /**
+   * Turn terminal mouse reporting on/off for the running session.
+   *
+   * The phone uses this to hand a tap back to Termux: with reporting off
+   * the terminal's own touch handler focuses the view and reopens the soft
+   * keyboard. Idempotent; a no-op when nothing changed.
+   */
+  setMouseReporting(enabled: boolean): void;
   dispose(): void;
 }
 
@@ -338,10 +362,19 @@ export function createMouseFilteredStdin(options: {
   /** Paste gestures from the mouse; defaults to the paste-request bus. */
   onButton?: ButtonListener;
   /** Left-press (tap) handler; defaults to the terminal-tap bus. */
-  onTap?: () => void;
+  onTap?: (y: number) => void;
+  /** Called when real keyboard input (not a mouse report) arrives. The
+   *  cockpit re-enables reporting here after a phone tap suspended it. */
+  onKeyInput?: (text: string) => void;
+  /** Whether mouse reporting is currently enabled (for setMouseReporting's
+   *  change detection). Must match what the caller wrote to the terminal. */
+  reportingEnabled?: boolean;
   input?: NodeJS.ReadStream;
+  output?: NodeJS.WriteStream;
 }): MouseStdinHandle {
   const input = options.input ?? process.stdin;
+  const output = options.output ?? process.stdout;
+  let reportingEnabled = options.reportingEnabled ?? true;
   const onWheel = options.onWheel ?? emitMouseWheel;
   // Windows Terminal already pastes on middle-click and there is no way to
   // tell whether the press reached us because reporting is on — handling
@@ -391,7 +424,11 @@ export function createMouseFilteredStdin(options: {
     if (!text) return;
     const { text: clean, pending: next } = filterMouseInput(text, pending, onWheel, onButton, drag, onTap);
     pending = next;
-    if (clean.length > 0) stream.write(clean);
+    if (clean.length > 0) {
+      // Real typing — never a mouse report, which was already consumed.
+      options.onKeyInput?.(clean);
+      stream.write(clean);
+    }
   };
 
   const emitPaste = (text: string): void => {
@@ -477,6 +514,12 @@ export function createMouseFilteredStdin(options: {
     injectPaste(text: string) {
       if (!text) return;
       emitPaste(text);
+    },
+    setMouseReporting(enabled: boolean) {
+      if (enabled === reportingEnabled) return;
+      reportingEnabled = enabled;
+      if (!output.isTTY) return;
+      output.write(enabled ? MOUSE_ENABLE_SEQUENCES : MOUSE_DISABLE_SEQUENCES.join(""));
     },
     dispose() {
       if (carryFlushTimer) {

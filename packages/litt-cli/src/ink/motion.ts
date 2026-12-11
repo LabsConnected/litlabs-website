@@ -19,8 +19,17 @@ import { isTermuxEnv } from "../lib/terminal-platform.js";
 const TRUTHY = new Set(["1", "true", "yes", "on"]);
 const FALSY = new Set(["0", "false", "no", "off"]);
 
-/** Tick period (ms) for status clocks while motion is reduced. */
-export const REDUCED_CLOCK_MS = 5000;
+/**
+ * Tick period (ms) for clocks while motion is reduced.
+ *
+ * This is ONE SECOND, not five. Reduced motion exists to stop ANIMATION
+ * (spinners, pulses, cursor blink — those components check `reduced` and
+ * stop entirely); it was also stretching the execution clock to 5s, so on
+ * a phone the run timer appeared frozen and a long tool call looked hung.
+ * A once-a-second clock is not animation: it is the only live evidence
+ * that the process is still working, so it must stay at 1 Hz everywhere.
+ */
+export const REDUCED_CLOCK_MS = 1000;
 
 export function isReducedMotion(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.LITT_REDUCED_MOTION?.trim().toLowerCase();
