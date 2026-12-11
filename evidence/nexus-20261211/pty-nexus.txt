@@ -1,0 +1,3 @@
+exit=0
+saw_nexus_summary=true
+saw_verdicts=true

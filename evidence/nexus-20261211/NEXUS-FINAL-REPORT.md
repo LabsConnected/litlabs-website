@@ -221,7 +221,8 @@ before acting.
   cockpit controller answers it with a read-only live summary. It never stops
   or restarts anything from the UI; `pc`, `doctor` and every existing command
   are unchanged. `help-overlay-fit` and `slash-command-ux` still pass with the
-  extra row.
+  extra row. A real PTY session booted the installed cockpit, ran `/nexus`, saw
+  the verdict summary and exited 0 (`pty-nexus.txt`).
 - **Restart fidelity (E2E, `orphan-e2e.txt`):** a real two-process tree was
   stopped and restarted. The restarted process's actual Windows command line
   equals the recorded argv (`argvPreserved=true`), an `--env LITT_TEST_MARK=...`
@@ -244,7 +245,9 @@ before acting.
 | --- | --- | --- |
 | Cockpit boot (warm, median of 4) | 898 ms | 27% ambient CPU, `--version` 183 ms |
 | Cockpit boot (earlier sample) | 682 ms | quieter machine, `--version` 142 ms |
-| `litt nexus --json` warm | 251-282 ms | 27% ambient CPU |
+| `litt nexus --json` warm (direct) | 251-282 ms | 27% ambient CPU |
+| `litt nexus --json` warm (installed launcher) | 495-523 ms | includes launcher startup |
+| `litt nexus --json` first, cold | 4.5 s | includes launcher + live probe |
 | `litt nexus` warm (earlier) | 207-218 ms | quieter machine |
 | Cold live probe | ~3.0 s | one full WMI/process sample |
 | Resident cost when idle | 0 processes, 0% CPU | on-demand only |
