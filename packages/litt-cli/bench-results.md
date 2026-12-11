@@ -73,4 +73,17 @@ the real failure, not success. This is the current capability ceiling: a
   failed and the answer only promises the repair
   (`deferred-repair-is-not-complete.test.ts`).
 
+## Capability ceiling (2026-12-11)
+
+- No installed model repaired a two-file test failure within its round budget.
+  Every run ended `failed` with the real failure; none claimed success.
+- One default-route run rewrote a file after a failed execution and reported
+  `complete` without re-running it. The artifact happened to be correct, but
+  runtime success was never proven. `reverify-after-corrective-write.test.ts`
+  now requires a fresh successful execution after a corrective write and ends
+  `verification_failed` when there is none — artifact correctness is reported
+  separately from runtime success.
+- `litt-hermes:64k` is the least reliable executor: invalid JS on a one-file
+  task, refusal to create a test file, and a deferred repair (now blocked).
+
 Artifact: `.litt/scratch/model-benchmark-2026-12-11T13-41-00-447Z.json`

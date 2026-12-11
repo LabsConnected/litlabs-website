@@ -2282,6 +2282,9 @@ export async function runAgentLoop(
   /** Bounded recovery nudges after a final answer that acknowledged a
    *  failed tool call but promised — rather than performed — the fix. */
   let failureNudges = 0;
+  /** Bounded re-execution nudges after a corrective write followed a
+   *  failed execution: the artifact is new, but runtime success is not. */
+  let executionRecheckNudges = 0;
   let totalTokens = 0;
   // Last verification result from the gate (if configured). Returned in
   // the result so callers can inspect why COMPLETE was not proven.
@@ -4260,7 +4263,7 @@ export async function runAgentLoop(
         const failedTools = toolCalls.filter((tc) => !tc.result.success);
         if (failedTools.length > 0) {
           // Check if the model's response acknowledges the failure.
-          const acknowledgesFailure = /\b(could not|couldn't|failed|unable|not able|did not (?:run|execute|succeed)|was not (?:run|executed|successful)|not found|does not exist|no such file|missing|error|not completed|did not (?:complete|succeed))\b/i.test(cleanContent);
+          const acknowledgesFailure = /\b(could not|couldn't|failed|failing|failure|unable|not able|did not (?:run|execute|succeed)|was not (?:run|executed|successful)|not found|does not exist|no such file|missing|error|not completed|did not (?:complete|succeed))\b/i.test(cleanContent);
           // Acknowledging a failure is NOT recovering from it. Measured live
           // 2026-12-11 with litt-hermes:64k: project.run exited 1 with a real
           // SyntaxError, and the final message — which mentions "error" and
@@ -4329,6 +4332,70 @@ export async function runAgentLoop(
             });
             continue;
           }
+        }
+      }
+
+      // A corrective write after a failed execution is NOT proof the
+      // correction runs. Artifact correctness (the file now exists with the
+      // intended content) is distinct from runtime success (the command now
+      // exits 0). Measured 2026-12-11 on the default route: write -> run
+      // exit 1 -> rewrite -> "complete" with the run never re-executed. The
+      // artifact happened to be correct; the run was never proven, and the
+      // same shape could just as easily hide a still-broken file.
+      if (!options.verificationGate) {
+        const EXEC_TOOLS = new Set([
+          "project.run",
+          "project.test",
+          "project.build",
+          "project.check",
+        ]);
+        let lastFailedExec = -1;
+        let lastWriteAfterFailure = -1;
+        for (let i = 0; i < toolCalls.length; i += 1) {
+          const tc = toolCalls[i]!;
+          if (EXEC_TOOLS.has(tc.toolId) && !tc.result.success) {
+            lastFailedExec = i;
+            lastWriteAfterFailure = -1;
+          } else if (
+            tc.toolId === "project.write_file" &&
+            tc.result.success &&
+            lastFailedExec >= 0 &&
+            i > lastFailedExec
+          ) {
+            lastWriteAfterFailure = i;
+          }
+        }
+        const reExecProved = lastWriteAfterFailure >= 0 && toolCalls.some(
+          (tc, i) => i > lastWriteAfterFailure && EXEC_TOOLS.has(tc.toolId) && tc.result.success,
+        );
+        if (lastFailedExec >= 0 && lastWriteAfterFailure > lastFailedExec && !reExecProved) {
+          const failed = toolCalls[lastFailedExec]!;
+          if (executionRecheckNudges < 1 && round < maxRounds - 1) {
+            executionRecheckNudges += 1;
+            messages.push({ role: "assistant", content: modelContent });
+            messages.push({
+              role: "user",
+              content:
+                `You rewrote the file after a failed execution, but the corrected version has not been run. ` +
+                `A new file is artifact correctness, not runtime success. Run the command again now and report ` +
+                `only its real exit code and output. If it still fails, say so — the write does not prove the task.\n\n` +
+                `Failed execution:\n- ${failed.toolId}: ${failed.result.message}`,
+            });
+            continue;
+          }
+          return {
+            content:
+              `The artifact was written after a failed execution, but no execution after that write succeeded. ` +
+              `Artifact correctness is NOT runtime success: the file may exist and still fail when run. ` +
+              `The task is NOT runtime-proven and no success is being claimed.\n\n` +
+              `Failed execution:\n- ${failed.toolId}: ${failed.result.message}\n\n${cleanContent}`,
+            toolCalls,
+            rounds,
+            durationMs: Date.now() - startTime,
+            usage: { total_tokens: totalTokens },
+            termination: "verification_failed",
+            escalations: escalationEvents.length ? escalationEvents : undefined,
+          };
         }
       }
 
