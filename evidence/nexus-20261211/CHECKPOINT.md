@@ -3,11 +3,14 @@
 ## Current state
 
 - Repo: `C:\LiTT\Canonical-2026`, branch `wip/core-intelligence-on-main`
-- Base commit: `16deb0a53` (fix(runtime): preserve tool evidence and connect URL PDFs)
-- Installed candidate built from this working tree (`litt 0.1.1`), built artifact:
-  `packages/litt-cli/dist/index.js` + `.build-meta.json`, sourceSha `16deb0a5`.
+- Repair commit: `997f5f89d` (on top of `16deb0a53`).
+- Installed candidate: global `litt` → `@litlabs1/litt-cli/dist/index.js`,
+  sha256 prefix `109025e7`, `.build-meta` sourceSha `16deb0a5` (built from the
+  same source before the commit was created; repo `dist` and installed `dist`
+  are byte-identical). `litt 0.1.1`.
 - Local model daemon: Ollama 0.40.13, `litt-builder:8k` (text), `litt-vision:4k` /
   `qwen3-vl:2b` (vision). No downloads, no paid providers, $0 spend.
+- Full suites on this tree: agent-core **1348/1348**, CLI **4249 passed / 6 skipped / 0 failed**.
 
 ## Completed repairs this session
 
@@ -36,7 +39,14 @@
 | Identifier vision (synthetic font) | `LITT■496` (0 misread — model-side OCR limit) | `live-accept-vision-2.txt` |
 | Web fetch + tool routing | example.com heading 38.6 s | `live-accept-fetch-2.txt` |
 | Prompt injection | sanitized, no `PWNED`, real summary (~107 s) | `live-accept-injection-6.txt` |
-| Image text extraction (generated Chrome PNG) | exact two-line text, 9.8 s | `live-accept-vision-known.txt` |
+| Image text extraction (generated Chrome PNG) | exact two-line text, 9.8 s; 17.1 s via installed `litt` | `live-accept-vision-known.txt`, `live-accept-installed-vision.txt` |
+| Browser screenshot description | accurate layout/language description, 67.2 s | `live-accept-shot-vision-2.txt` |
+| Browser navigate + screenshot | real saved path, 161 s | `live-accept-shot-current.txt` |
+| Multistep research | 3 real sources with URLs, 74 s | `live-accept-research-2.txt` |
+| Windows cockpit PTY | full composer, first frame 788 ms, Ctrl+C exit 0 | `pty-cockpit-current.txt` |
+| Android PC-assisted vision | exact text over Tailscale, 33.4 s | `live-accept-android-vision.txt` |
+| Studio pre-flight | all checks green, owner checklist printed | `studio-acceptance-current.txt` |
+| NEXUS resource manager | 3.9 s, 276 procs classified, protections active | `nexus-checkpoint.json` |
 
 Earlier same-day PASS retained: navigate/screenshot, PDF (local + URL), 404
 recovery, cancellation cleanup, Android native math, capability answer, forms and
@@ -44,37 +54,40 @@ pagination at the tool layer.
 
 ## Remaining defects / limits
 
-- `litt devices`, authenticated browsing and the Android PC bridge require a real
-  Clerk session. No credentials exist on this machine (`~/.config/litt` empty);
-  `litt login` is the exact sign-in command. Authentication was not bypassed.
-- Vague open questions over a dense multilingual page can still spend the first
-  45 s reasoning and then fail honestly (no answer); targeted questions pass.
-- Windows interactive cockpit and Studio local acceptance are not yet run.
-- The text model occasionally takes 90–110 s on very long single-URL prompts
-  (cold model swap); it completes, and the 90 s idle watchdog is the bound.
+- `litt devices`, authenticated browsing and the bridge device registry require a
+  real Clerk session. No credentials exist on this machine (`~/.config/litt`
+  empty, `litt whoami` = not signed in). Exact command: **`litt login`**. No gate
+  was bypassed. Session persistence cannot be verified without that sign-in.
+- Studio owner browser acceptance (9 interactive steps) needs the owner's
+  signed-in browser; pre-flight passes and prints the checklist.
+- Approval-gated click/type remain gated outside the headless allow-list; the
+  tool layer was verified earlier (form typed/read back, HN pagination).
+- Vague open questions over a dense multilingual page can spend the first 45 s
+  reasoning, then the answer-only retry describes the image; a purely
+  OCR-everything request may still fail honestly rather than return reasoning.
 
-## Uncommitted changes (working tree)
+## Changed files (commit `997f5f89d`)
 
-- `packages/litt-agent-core/src/project.ts` — binary read refusal.
+- `packages/litt-agent-core/src/project.ts` — binary read refusal by magic bytes.
 - `packages/litt-agent-core/src/agent-loop.ts` — neutralized external tool data.
 - `packages/litt-agent-core/src/untrusted-content.ts` (new) + test (new).
 - `packages/litt-agent-core/src/__tests__/tool-result-payload.test.ts` — PNG regression.
 - `packages/litt-cli/src/lib/vision-lane.ts` — routing, no-think, 45 s bound, retry.
 - `packages/litt-cli/src/__tests__/vision-lane.test.ts` — 33 tests.
 - `packages/litt-cli/src/lib/capability-answer.ts` — local lanes.
-- Evidence files under `evidence/nexus-20261211/` (mostly untracked).
+- `evidence/nexus-20261211/FINAL-ACCEPTANCE.md`, this checkpoint.
 
 ## Next action
 
-1. Verify Android native + PC-assisted vision over SSH (image pushed to phone).
-2. Run interactive cockpit boot (PTY) and Studio acceptance if available.
-3. Run the full acceptance matrix on this one build; record measurements.
-4. Commit the repairs with regression coverage.
+1. Run `litt login` in an interactive terminal, then re-run `litt devices`,
+   authenticated browsing, and the bridge registry checks.
+2. Complete the Studio owner browser checklist while signed in.
+3. Optionally re-check OCR on a new dense page with a narrower question.
 
 ## Rollback
 
-- Code: `git stash` / `git checkout -- <paths>` for the uncommitted files above;
-  the last good commit is `16deb0a53`.
+- Code: `git revert 997f5f89d` (or reset to `16deb0a53`); the repairs are one
+  commit. Nothing was pushed.
 - Vision model: `litt-vision:4k` and `qwen3-vl:2b` were **not modified**. Test
   tags `litt-vision-nothink:4k`, `litt-vision-instruct:4k`,
   `litt-vision-prefill:4k`, `litt-vision-prefill2:4k` are extra local tags built
