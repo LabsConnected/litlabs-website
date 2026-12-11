@@ -1081,17 +1081,19 @@ export function planBasicRoutes(
   // FR-090 local-first: when LITT_LOCAL_FIRST=1 (set only in the local
   // stack's .env.local, never in production), the LOCAL route is the
   // working route and cloud free routes are the fallback. An explicit
-  // model hint still wins.
+  // A non-local model hint does NOT outrank local-first (the Studio
+  // default picker value is a cloud hint; honouring it first silently
+  // defeated local-first in the 2026-12-11 golden re-proof).
   const localFirst = process.env.LITT_LOCAL_FIRST === "1";
   providers.sort((a, b) => {
-    const aHint = a.provider === hintedProvider ? 0 : 1;
-    const bHint = b.provider === hintedProvider ? 0 : 1;
-    if (aHint !== bHint) return aHint - bHint;
     if (localFirst) {
       const aLocal = a.costClass === "LOCAL" ? 0 : 1;
       const bLocal = b.costClass === "LOCAL" ? 0 : 1;
       if (aLocal !== bLocal) return aLocal - bLocal;
     }
+    const aHint = a.provider === hintedProvider ? 0 : 1;
+    const bHint = b.provider === hintedProvider ? 0 : 1;
+    if (aHint !== bHint) return aHint - bHint;
     const aDeg = a.health === "degraded" ? 1 : 0;
     const bDeg = b.health === "degraded" ? 1 : 0;
     return aDeg - bDeg;
