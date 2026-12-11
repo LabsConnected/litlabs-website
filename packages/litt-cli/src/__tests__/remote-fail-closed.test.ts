@@ -29,14 +29,20 @@ const REMOTEABLE = (cmd: string) => ["status", "build", "test", "check", "run"].
 function deps(remote: () => Promise<number>, opts: { useRemote?: boolean } = {}) {
   const localExecutor = vi.fn(async () => 0);
   const errors: string[] = [];
+  // Never let a simulated auth_expired/auth_revoked reach the real auth
+  // store: this spy replaces getAuthSession().logout(), which would delete
+  // the developer's actual keychain credential when the suite runs.
+  const clearCredentials = vi.fn(async () => {});
   return {
     localExecutor,
+    clearCredentials,
     errors,
     args: {
       useRemote: opts.useRemote ?? true,
       isRemoteable: REMOTEABLE,
       remoteExecutor: remote,
       localExecutor,
+      clearCredentials,
       onError: (m: string) => errors.push(m),
     },
   };
@@ -107,6 +113,9 @@ describe("fail-closed: authentication", () => {
     expect(d.localExecutor).not.toHaveBeenCalled();
     expect(outcome.reason).toBe("auth_expired");
     expect(outcome.exitCode).toBe(1);
+    // Expired credentials are cleared through the injected hook — never
+    // through the real keychain (regression: this test used to wipe it).
+    expect(d.clearCredentials).toHaveBeenCalledTimes(1);
   });
 
   it("marks expired and revoked sessions as credential-clearing", () => {

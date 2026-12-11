@@ -234,6 +234,7 @@ const COMMANDS: Record<string, CommandHandler> = {
   login: lazy(() => import("./commands/login.js"), "loginCommand"),
   logout: lazy(() => import("./commands/logout.js"), "logoutCommand"),
   whoami: lazy(() => import("./commands/whoami.js"), "whoamiCommand"),
+  devices: lazy(() => import("./commands/devices.js"), "devicesCommand"),
   workspace: lazy(() => import("./commands/workspace.js"), "workspaceCommand"),
   "workspace-hygiene": lazy(() => import("./commands/workspace-hygiene.js"), "workspaceHygieneCommand"),
   services: lazy(() => import("./commands/services.js"), "servicesCommand"),
@@ -992,6 +993,7 @@ Commands:
   login      Sign in via Clerk OAuth (browser-based PKCE flow)
   logout     Sign out and clear local credentials
   whoami     Show the current authenticated identity
+  devices    Registered PC/phone health: connection, execution, filesystem, inference
   workspace  List, select, or show your remote workspace
   workspace-hygiene  Safe archival of untracked top-level entries (never deletes)
   services   Inspect local services (Ollama, bridge) — status / ensure

@@ -1,0 +1,19 @@
+
+[1m[35mLiTT Devices[0m
+[90m────────────────[0m
+[2mProbing 2 registered device(s), read-only…[0m
+
+Windows PC (windows) · this device
+  connection : ok — local process
+  execution  : ok — command execution permitted
+  filesystem : ok — C:/LiTT/Canonical-2026
+  inference  : ok — daemon up · no model loaded
+
+Android phone (android) · u0_a235@100.96.125.123:8022
+  connection : ok — ssh round trip ok (654ms)
+  execution  : ok — command execution permitted
+  filesystem : ok — /data/data/com.termux/files/home/litt-canonical
+  inference  : ok — daemon up · no model loaded
+
+[2mconnection, execution, filesystem and inference are probed independently — a reachable model endpoint never implies a reachable repository.[0m
+[2mthis process runs on: Windows PC[0m

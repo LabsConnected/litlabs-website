@@ -26,6 +26,15 @@ export interface ExecuteCommandDeps {
   isRemoteable: (command: string) => boolean;
   /** Sink for operator-facing error output (defaults to console.error). */
   onError?: (message: string) => void;
+  /**
+   * Clears stored credentials when the remote path reports an expired or
+   * revoked session. Defaults to the real auth store.
+   *
+   * Injected so tests that simulate `auth_expired` cannot delete the
+   * developer's actual keychain session — a fail-closed test must not have
+   * a fail-closed side effect on real state.
+   */
+  clearCredentials?: () => Promise<void>;
 }
 
 export interface ExecutionOutcome {
@@ -75,8 +84,12 @@ export async function executeCommand(
       // to local execution — the fail-closed contract is preserved.
       if (CREDENTIAL_CLEARING_REASONS.has(error.reason)) {
         try {
-          const { getAuthSession } = await import("./auth/auth-session.js");
-          await getAuthSession().logout();
+          if (deps.clearCredentials) {
+            await deps.clearCredentials();
+          } else {
+            const { getAuthSession } = await import("./auth/auth-session.js");
+            await getAuthSession().logout();
+          }
         } catch {
           // Best-effort — the error message already tells the user
           // to run `litt login`, which will overwrite the dead creds.
