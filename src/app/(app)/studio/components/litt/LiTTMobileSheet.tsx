@@ -220,7 +220,9 @@ export default function LiTTMobileSheet({
               <span className="pointer-events-none">Chat</span>
             </button>
           )}
-          <div className="flex-1" />
+          {/* Spacer only without the picker: with it, the picker owns
+              the flexible width so "Select project" never truncates. */}
+          {!projectPicker && <div className="flex-1" />}
           {/* ACC-06b (Larry, 2026-11-25): chat must carry a labeled way
               back to the main Studio. Before this, the sheet's only
               dismissals were the unlabeled backdrop strip and Escape —
