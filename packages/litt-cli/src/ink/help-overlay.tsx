@@ -1,14 +1,29 @@
 /**
- * HelpOverlay — the `?` help screen (spec §16).
+ * HelpOverlay — the `?` / `/help` help screen (spec §16).
  *
- * Lists all keyboard controls and slash commands. Closes on Esc/Enter/?.
+ * Lists the keyboard controls and every slash command. Closes on
+ * Esc/Enter/?.
+ *
+ * Height tiers. The full reference (17 control rows + one row per command
+ * pair) tallies ~45 rows, so on a 34-row terminal it painted past the
+ * viewport and on a 24-row phone the command index was entirely off-screen.
+ * The overlay now degrades by height instead of overflowing:
+ *
+ *   rows >= 46  full: controls + commands with descriptions
+ *   rows 29..45 controls (two columns) + commands (three columns, names)
+ *   rows < 29   commands only — a phone has no keyboard to drive the
+ *               shortcut block, and the command index is the navigation
+ *               surface a touch-only operator actually needs
+ *
+ * No command is ever dropped; only annotations give up space.
+ *
  * Deferred features (Tab agents, Ctrl+O context) are marked "(soon)"
  * because the runtime does not yet provide an agent registry or context
  * selector — no fabricated capabilities (spec §5/§21).
  */
 
 import React, { useCallback } from "react";
-import { Box, Text } from "ink";
+import { Box, Text, useStdout } from "ink";
 import { COLORS } from "./colors.js";
 import { useOverlayKeyboard } from "./overlay-manager.js";
 import { isEnter, isEscape, type KeyInfo } from "./keyboard-utils.js";
@@ -48,39 +63,66 @@ export function HelpOverlay({ onCancel }: HelpOverlayProps): React.ReactElement 
     if (isEnter(key, input) || isEscape(key, input) || input === "?") onCancel();
   }, [onCancel]));
 
-  return (
-    <Box flexDirection="column" borderStyle="round" borderColor={COLORS.secondaryDim} paddingX={2} paddingY={1}>
-      <Text bold color={COLORS.text}>LiTT — Help</Text>
+  const { stdout } = useStdout();
+  const rows = stdout?.rows ?? 40;
+  const full = rows >= 46;
+  const showControls = rows >= 29;
 
-      <Box marginTop={1} flexDirection="column">
-        <Text dimColor>Controls</Text>
-        {CONTROLS.map(([key, desc]) => (
-          <Box key={key}>
-            <Text color={COLORS.info}>{key.padEnd(10)}</Text>
-            <Text dimColor>{`  ${desc}`}</Text>
-          </Box>
-        ))}
-      </Box>
-
-      <Box marginTop={1} flexDirection="column">
-        <Text dimColor>Slash Commands</Text>
-        {/* Two columns — the full implemented set must stay visible on
-            a standard 24-row terminal without scrolling. */}
-        <Box flexDirection="row">
-          {([0, 1] as const).map((col) => (
-            <Box key={col} flexDirection="column" flexGrow={1} paddingRight={col === 0 ? 2 : 0}>
-              {COMMANDS.filter((_, i) => i % 2 === col).map(([cmd, desc]) => (
-                <Box key={cmd}>
-                  <Text color={COLORS.text} bold>{cmd.padEnd(12)}</Text>
-                  <Text dimColor>{`  ${desc}`}</Text>
-                </Box>
-              ))}
+  const commandsBlock = full ? (
+    <Box flexDirection="row">
+      {([0, 1] as const).map((col) => (
+        <Box key={col} flexDirection="column" flexGrow={1} paddingRight={col === 0 ? 2 : 0}>
+          {COMMANDS.filter((_, i) => i % 2 === col).map(([cmd, desc]) => (
+            <Box key={cmd}>
+              <Text color={COLORS.text} bold>{cmd.padEnd(12)}</Text>
+              <Text dimColor>{`  ${desc}`}</Text>
             </Box>
           ))}
         </Box>
+      ))}
+    </Box>
+  ) : (
+    <Box flexDirection="row" flexWrap="wrap">
+      {COMMANDS.map(([cmd]) => (
+        <Text key={cmd} color={COLORS.text}>{cmd.padEnd(12)}</Text>
+      ))}
+    </Box>
+  );
+
+  return (
+    <Box
+      flexDirection="column"
+      borderStyle="round"
+      borderColor={COLORS.secondaryDim}
+      paddingX={2}
+      paddingY={full ? 1 : 0}
+    >
+      <Text bold color={COLORS.text}>LiTT — Help</Text>
+
+      {showControls && (
+        <Box marginTop={1} flexDirection="column">
+          <Text dimColor>Controls</Text>
+          <Box flexDirection="row">
+            {([0, 1] as const).map((col) => (
+              <Box key={col} flexDirection="column" flexGrow={1} paddingRight={col === 0 ? 2 : 0}>
+                {CONTROLS.filter((_, i) => i % 2 === col).map(([key, desc]) => (
+                  <Box key={key}>
+                    <Text color={COLORS.info}>{key.padEnd(10)}</Text>
+                    <Text dimColor>{`  ${desc}`}</Text>
+                  </Box>
+                ))}
+              </Box>
+            ))}
+          </Box>
+        </Box>
+      )}
+
+      <Box marginTop={1} flexDirection="column">
+        <Text dimColor>{full ? "Slash Commands" : "Commands"}</Text>
+        {commandsBlock}
       </Box>
 
-      <Box marginTop={1}>
+      <Box marginTop={full ? 1 : 0}>
         <Text dimColor>Esc / Enter / ? to close</Text>
       </Box>
     </Box>

@@ -1865,7 +1865,12 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       return;
     }
     if (input === "/help") {
-      act(store, "Commands: /new /resume /inspect /plan /act /mode /fix /verify /diff /ship /pr /build /check /test /workspace /branch /files /model /models /status /activity /route /providers /local /remote /doctor /settings /run /litt /palette /menu /clear /help /exit", "help", "decision", "HELP");
+      // Open the help surface itself. The old behaviour appended one line to
+      // the activity feed, which the dock collapses behind Ctrl+O — on a
+      // phone that read as "/help does nothing", and the command index is
+      // exactly what a keyboard-less operator needs. `?` already opens this
+      // overlay, so both entry points now agree.
+      store.actions.setOverlay("help");
       return;
     }
     // ─── Mode commands — real Plan/Act policy ─────────────────────
