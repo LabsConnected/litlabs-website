@@ -40,7 +40,11 @@ of "never expose tools as available when they cannot execute" / honest
 reporting. Fix belongs before any capability acceptance run, because it poisons
 the baseline answers.
 
-## Capability matrix (baseline — no live acceptance claimed)
+## Capability matrix (baseline — superseded by AUDIT-LIVE-RESULTS.md)
+
+Live results: capability answer, browser navigation, web search (partial) and
+web fetch PASS; screenshot FAILS because the model repeats navigate and the
+duplicate guard stops the turn. See `AUDIT-LIVE-RESULTS.md` for evidence.
 
 | Capability | Windows CLI | Cockpit | Android | Status |
 | --- | --- | --- | --- | --- |

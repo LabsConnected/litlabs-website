@@ -65,7 +65,19 @@ function describeTool(t: CapabilityTool): string {
  * ("plan" | "act" | "auto") so the answer never promises mutations that
  * the current mode would deny.
  */
-export function formatCapabilities(mode: "plan" | "act" | "auto"): string {
+export interface CapabilityRuntime {
+  execution?: "LOCAL" | "REMOTE";
+  localOnly?: boolean;
+  model?: string | null;
+  mcpServers?: string[];
+  workspace?: string;
+  workspaceWritable?: boolean;
+}
+
+export function formatCapabilities(
+  mode: "plan" | "act" | "auto",
+  runtime?: CapabilityRuntime,
+): string {
   const tools = registeredTools();
   const byNs = new Map<string, CapabilityTool[]>();
   for (const t of tools) {
@@ -77,9 +89,34 @@ export function formatCapabilities(mode: "plan" | "act" | "auto"): string {
 
   const lines: string[] = [
     "I'm LiTT, an AI development operating system (LiTTree Lab Studios) running in this terminal — the model serving this session is only the engine, not the product.",
-    "Here's what I can actually do here — every item below is a registered tool I can execute right now:",
+    "Here's what I can actually do here — every item below is a registered tool, routed through the execution gateway. A registered tool can still fail if its dependency is missing; that failure is reported, never hidden.",
     "",
   ];
+
+  if (runtime) {
+    lines.push("**Runtime**");
+    if (runtime.execution) {
+      lines.push(
+        `- Execution: ${runtime.execution}${runtime.localOnly ? " (local-only mode ON)" : ""}`,
+      );
+    }
+    if (runtime.model) {
+      lines.push(`- Provider: ${runtime.model} (configured; reachability is probed per request, not claimed here)`);
+    }
+    if (runtime.mcpServers) {
+      lines.push(
+        runtime.mcpServers.length > 0
+          ? `- MCP: ${runtime.mcpServers.length} configured (${runtime.mcpServers.join(", ")}); connectivity is checked per call`
+          : "- MCP: none configured",
+      );
+    }
+    if (runtime.workspace) {
+      lines.push(
+        `- Workspace: ${runtime.workspace} (${runtime.workspaceWritable ? "writable" : "read-only or unverified"})`,
+      );
+    }
+    lines.push("");
+  }
 
   for (const [ns, nsTools] of byNs) {
     const label = NAMESPACE_LABELS[ns] ?? `${ns} tools`;

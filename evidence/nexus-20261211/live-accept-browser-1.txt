@@ -1,0 +1,18 @@
+
+[1m[35mLiTT Ask[0m
+[90m────────────[0m
+[2mDefault: litt-builder:8k (prefs)[0m
+[2mProvider: Ollama | Model: litt-builder:8k[0m
+[36m▶[0m Asking: [1mOpen https://example.com in the browser and report the exact page title[0m
+
+
+[34m○[0m [1mBrowser.navigate[0m [2m(browser.navigate)[0m
+[31m✗[0m browser.navigate: Approval denied or not available
+LiTT stopped because approval was denied. The requested action was not retried, and the task was not completed.
+
+
+[31m■[0m Agent failed (1 rounds, 1 tool calls, 44595ms)
+[34mℹ[0m (44595ms agent execution, 45585ms total wall clock since process start)
+[2mServed by: Ollama | Model: litt-builder:8k[0m
+[2mFiles changed: none[0m
+[33m![0m The requested task was not completed — browser.navigate failed: Approval denied or not available

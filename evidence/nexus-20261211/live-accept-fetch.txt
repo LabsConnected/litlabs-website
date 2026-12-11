@@ -1,0 +1,22 @@
+
+[1m[35mLiTT Ask[0m
+[90m────────────[0m
+[2mDefault: litt-builder:8k (prefs)[0m
+[2mProvider: Ollama | Model: litt-builder:8k[0m
+[36m▶[0m Asking: [1mFetch https://example.com with web.fetch and quote its first paragraph exactly[0m
+
+
+[34m○[0m [1mReading web page[0m [2m(web.fetch)[0m
+[32m✓[0m web.fetch: Fetched https://example.com — 200 (577 bytes)
+
+[34m○[0m [1mReading web page[0m [2m(web.fetch)[0m
+[31m✗[0m web.fetch: Duplicate call refused: this exact tool call already succeeded in this turn and nothing has changed since — running it again cannot produce new evidence. Use the result you already have, or change the request.
+Answered from the real tool result already collected (1 successful call; the model repeated the call instead of finishing, so nothing was re-run):
+- web.fetch: Fetched https://example.com — 200 (577 bytes)
+<!doctype html><html lang=en><head><meta charset=utf-8><link rel=icon href=data:,><meta name=viewport content="width=device-width,initial-scale=1"><title>Example Domain</title><style>html{color-scheme:light dark;background:light-dark(#eee,#222)}body{font:16px/1.6 system-ui,sans-serif;max-width:26em;margin:auto;padding:25vh 2em 2em;text-align:center}</style></head><body><p>This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.</p><script src=/s.js></script></body></html>
+
+
+[32m■[0m Agent completed (2 rounds, 2 tool calls, 41289ms)
+[34mℹ[0m (41289ms agent execution, 42245ms total wall clock since process start)
+[2mServed by: Ollama | Model: litt-builder:8k[0m
+[2mFiles changed: none[0m

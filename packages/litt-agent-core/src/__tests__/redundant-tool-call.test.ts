@@ -267,6 +267,36 @@ describe("runAgentLoop — prose attached to a redundant tool call is not swallo
   // until the 3-strike bound — measured ~43 s to answer a question whose
   // evidence had been collected in round 1. The evidence IS the answer,
   // so the loop must stop at the FIRST duplicate refusal.
+  it("renders real search hits (title, URL, snippet) when the model repeats a search", async () => {
+    const searchTool = makeTool("web.search", {
+      status: "success",
+      success: true,
+      message: "Search results for \"tech news\" (lite, 2 hits)",
+      data: {
+        results: [
+          { title: "Reuters Tech", url: "https://www.reuters.com/technology/", snippet: "Latest technology coverage." },
+          { title: "BBC Technology", url: "https://www.bbc.com/news/technology", snippet: "Technology news and analysis." },
+        ],
+        via: "lite",
+        empty: false,
+      },
+    });
+    const registry = makeRegistry([searchTool]);
+    const call = '```tool_call\n{ "tool": "web.search", "inputs": { "query": "tech news" } }\n```';
+    const model = mockModelMultiRound([call, call]);
+
+    const result = await runAgentLoop(
+      "Search the web for technology news and cite sources.",
+      { model, tools: registry, shell: null as unknown as any, cwd: process.cwd(), maxRounds: 5 },
+    );
+
+    assert.equal(result.termination, "complete");
+    assert.match(result.content, /Reuters Tech/);
+    assert.match(result.content, /https:\/\/www\.reuters\.com\/technology\//);
+    assert.match(result.content, /BBC Technology/);
+    assert.match(result.content, /Latest technology coverage/);
+  });
+
   it("stops inference on the first duplicate refusal of a read-only turn", async () => {
     const listTool = makeTool("project.list_files", {
       status: "success",

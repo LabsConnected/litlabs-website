@@ -2844,6 +2844,29 @@ export async function runAgentLoop(
    */
   const evidenceLines = (records: AgentToolCallRecord[]): string[] =>
     records.map((tc) => {
+      // A search answer without its hits is not an answer: the fallback used
+      // to print only "Search results (lite, 6 hits)", so a model that
+      // repeated the call produced no sources at all.
+      const hits = Array.isArray(tc.result.data?.results)
+        ? (tc.result.data.results as Array<Record<string, unknown>>)
+        : null;
+      if (tc.toolId === "web.search" && hits && hits.length > 0) {
+        const rendered = hits
+          .slice(0, 6)
+          .map((hit, i) => {
+            const title = typeof hit.title === "string" && hit.title ? hit.title : "(untitled)";
+            const url = typeof hit.url === "string" ? hit.url : "";
+            const snippet = typeof hit.snippet === "string" ? hit.snippet : "";
+            return `  ${i + 1}. ${title}${url ? ` — ${url}` : ""}${snippet ? `\n     ${snippet}` : ""}`;
+          })
+          .join("\n");
+        return `- ${tc.toolId}: ${tc.result.message}\n${rendered}`;
+      }
+      // A fetch answer is its content, not a byte count.
+      if (tc.toolId === "web.fetch" && typeof tc.result.data?.content === "string") {
+        const content = tc.result.data.content.trim();
+        if (content) return `- ${tc.toolId}: ${tc.result.message}\n${content.slice(0, 1500)}`;
+      }
       const rows = Array.isArray(tc.result.data?.items)
         ? (tc.result.data.items as Array<Record<string, unknown>>)
         : null;

@@ -27,6 +27,7 @@ import {
   SafeFetchError,
   createDefaultRegistry,
   REALTIME_TOOL_IDS,
+  REALTIME_TOOL_ENTRIES,
   type DnsResolver,
 } from "../index.js";
 
@@ -554,6 +555,30 @@ describe("realtime — webSearch", () => {
     const ua = headers["User-Agent"] ?? headers["user-agent"] ?? "";
     assert.match(ua, /Mozilla\/5\.0/);
     assert.doesNotMatch(ua, /LiTT-CLI/);
+    // A bare UA still got HTTP 202 from Node's TLS fingerprint; the normal
+    // navigation headers are what make DuckDuckGo serve real results.
+    assert.match(String(headers["Accept-Language"] ?? ""), /en-US/);
+    assert.equal(String(headers["Sec-Fetch-Mode"] ?? ""), "navigate");
+    assert.equal(String(headers["Sec-Fetch-Dest"] ?? ""), "document");
+    assert.match(String(headers.Accept ?? ""), /text\/html/);
+  });
+
+  it("reports an empty lookup as a FAILED tool result, never success", async () => {
+    mockFetch((url) => {
+      if (url.includes("lite.duckduckgo.com")) {
+        return Promise.resolve(new Response("challenge", {
+          status: 202, headers: { "content-type": "text/html" },
+        }));
+      }
+      return Promise.resolve(makeJsonResponse({
+        AbstractText: "", AbstractSource: "", AbstractURL: "", Answer: "", RelatedTopics: [],
+      }));
+    });
+    const res = await REALTIME_TOOL_ENTRIES["web.search"]!.handler({} as never, { query: "xyzzy" });
+    assert.equal(res.success, false);
+    assert.equal(res.status, "failed");
+    assert.match(res.message, /No web results/);
+    assert.match(res.message, /bot-check/);
   });
 
   it("treats a DuckDuckGo bot-check challenge (HTTP 202) as a recorded lite failure", async () => {

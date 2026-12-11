@@ -896,7 +896,18 @@ async function liteDuckDuckGo(
   const res = await safeFetch(url, {
     timeoutMs: 12_000,
     acceptContentTypes: ["text/html"],
-    headers: { "User-Agent": LITE_BROWSER_USER_AGENT },
+    // A bare User-Agent still gets the 202 bot-check from Node's TLS
+    // fingerprint. Normal browser navigation headers get the real page
+    // (verified live: 200 + 10 result links with these, 202 without).
+    headers: {
+      "User-Agent": LITE_BROWSER_USER_AGENT,
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Site": "none",
+      "Sec-Fetch-Dest": "document",
+      "Upgrade-Insecure-Requests": "1",
+    },
     dnsResolver: opts.dnsResolver,
   });
   if (!res.ok || !res.content) {
@@ -1032,12 +1043,22 @@ const webSearchHandler: ToolHandler = async (_ctx, args) => {
   }
   try {
     const res = await webSearch(query);
+    if (res.empty) {
+      // An empty search is a FAILED lookup, not a successful zero-result
+      // answer: reporting success let the agent finish with no sources.
+      return {
+        status: "failed",
+        success: false,
+        message:
+          `No web results for "${query}"` +
+          (res.liteError ? ` (${res.liteError})` : ""),
+        data: res as unknown as Record<string, unknown>,
+      };
+    }
     return {
       status: "success",
       success: true,
-      message: res.empty
-        ? `No instant answers found for "${query}"`
-        : `Search results for "${query}"`,
+      message: `Search results for "${query}" (${res.via}${res.results.length ? `, ${res.results.length} hits` : ""})`,
       data: res as unknown as Record<string, unknown>,
     };
   } catch (err) {

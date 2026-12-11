@@ -1,0 +1,56 @@
+
+[1m[35mLiTT Capabilities[0m
+[90m─────────────────────[0m
+I'm LiTT, an AI development operating system (LiTTree Lab Studios) running in this terminal — the model serving this session is only the engine, not the product.
+Here's what I can actually do here — every item below is a registered tool, routed through the execution gateway. A registered tool can still fail if its dependency is missing; that failure is reported, never hidden.
+
+**Runtime**
+- Execution: LOCAL
+- Provider: ollama:litt-builder:8k (configured; reachability is probed per request, not claimed here)
+- MCP: none configured
+- Workspace: C:\LiTT\Canonical-2026 (writable)
+
+**Browser automation**
+- `browser.click` — Click an element on the current page using a CSS selector from browser.snapshot (e.g. *(approval-gated)*
+- `browser.close` — Close the shared browser session and release the browser process. *(approval-gated)*
+- `browser.extract` — Run a JavaScript expression in the page and return its JSON value.
+- `browser.navigate` — Open a public http(s) URL in the local browser and return the final URL + page title. *(approval-gated)*
+- `browser.screenshot` — Capture a PNG screenshot of the current page, saved under .litt/browser/ in the workspace.
+- `browser.scroll` — Scroll the page vertically (positive = down, negative = up).
+- `browser.snapshot` — Inspect the current page: URL, title, visible text, and a list of interactive elements (links/buttons/inputs) with CSS selectors usable by browser.click/browser.fill.
+- `browser.type` — Type text into the currently focused element, or into a field selected by CSS selector. *(approval-gated)*
+
+**filesystem tools**
+- `filesystem.search` — Recursively search for files and folders BY NAME.
+
+**Project tools**
+- `project.branch` — Get current git branch name
+- `project.build` — Run build via the project's build script *(approval-gated)*
+- `project.check` — Run typecheck (tsc --noEmit or package.json typecheck script) *(approval-gated)*
+- `project.diff` — Get git diff (unstaged changes by default)
+- `project.inspect_package` — Read and parse a package.json.
+- `project.list_files` — List files in a directory (non-recursive).
+- `project.log` — Get recent git commits
+- `project.profile` — Bounded read-only project identity: detected framework, package manager, package.json metadata, script names, dependency names, TypeScript/monorepo markers, and declared workspace packages.
+- `project.read_file` — Read a file's contents
+- `project.run` — Run a single executable in the project directory. *(approval-gated)*
+- `project.search` — Search file contents using git grep
+- `project.status` — Get project status: root, branch, git changes, remote
+- `project.test` — Run tests via the project's test script *(approval-gated)*
+- `project.write_file` — Create a file, or overwrite it if it already exists, with exact content. *(approval-gated)*
+
+**system tools**
+- `system.network.status` — Show listening TCP endpoints with LocalAddress, LocalPort and OwningProcess.
+- `system.processes.list` — List the top Windows processes by working set, with Id, ProcessName, CPU seconds and working-set bytes.
+- `system.services.list` — List Windows services with Name, DisplayName and Status (running/stopped).
+- `system.tasks.list` — List Windows scheduled tasks with TaskName, TaskPath and State (Ready/Running/Disabled).
+
+**Weather**
+- `weather.forecast` — Get a real current U.S.
+
+**Web access**
+- `web.fetch` — Fetch the content of a public web URL (HTTP/HTTPS).
+- `web.search` — Search the public web for current information (news, docs, prices, status).
+
+Mutating tools (marked approval-gated) ask for your approval before they run.
+Slash commands and the full palette are in `/help`.

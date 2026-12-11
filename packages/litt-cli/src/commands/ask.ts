@@ -62,7 +62,7 @@ import {
 } from "../lib/run-file.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
-import { registerMcpTools } from "../lib/mcp/register.js";
+import { configuredMcpServers, registerMcpTools } from "../lib/mcp/register.js";
 import {
   isEditRequest,
   missingEditTarget,
@@ -96,6 +96,9 @@ import {
 } from "../lib/model-default.js";
 import { getDefaultPrefsPath, loadModelPrefs } from "../lib/provider-registry.js";
 import { resolveExecutionTarget, resolveLocalOnly } from "../lib/execution-target.js";
+import { isCapabilityQuestion, formatCapabilities } from "../lib/capability-answer.js";
+import { checkWorkspaceAccess } from "../lib/runtime-capabilities.js";
+import { headlessApproves } from "../lib/ask-approval.js";
 import { ok, fail, warn, info, header, c, detectProject, resolveProjectCwd } from "../lib/utils.js";
 import { resolveActiveProject } from "../lib/active-project.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
@@ -432,6 +435,37 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     return problem("Please provide a question. Example: litt ask \"How do I fix the build?\"");
   }
 
+  // Capability questions are answered from the SAME registry the cockpit and
+  // the gateway use — never by the model. `ask` used to skip this route, so a
+  // local model invented protocols and denied capabilities it actually has.
+  if (isCapabilityQuestion(question.trim().toLowerCase())) {
+    const workspace = resolveProjectCwd();
+    let mcpNames: string[] | undefined;
+    try {
+      mcpNames = (await configuredMcpServers({})).names;
+    } catch {
+      mcpNames = undefined;
+    }
+    const text = formatCapabilities(session?.getMode() ?? "act", {
+      execution: resolveExecutionTarget() === "remote" ? "REMOTE" : "LOCAL",
+      localOnly: resolveLocalOnly(),
+      model: resolveModelDefault().selectedModel,
+      ...(mcpNames ? { mcpServers: mcpNames } : {}),
+      workspace,
+      workspaceWritable: checkWorkspaceAccess(workspace).writable,
+    });
+    if (!output.structured) {
+      header("LiTT Capabilities");
+      console.log(text);
+    }
+    return output.finish(0, "complete", {
+      content: text,
+      rounds: 0,
+      durationMs: 0,
+      usage: { total_tokens: 0, available: true },
+    });
+  }
+
   const startCwd = resolveProjectCwd();
   let project = detectProject(startCwd);
 
@@ -682,17 +716,7 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     // automatic yes must not substitute for a human. Project-script tools
     // (build/check/test) and write_file (path-safety enforced by its handler)
     // are approved, which is what a headless deterministic run needs.
-    const explicitlyApprovedTools = new Set([
-      "project.write_file",
-      "project.build",
-      "project.check",
-      "project.test",
-    ]);
-    onApprovalRequired = async (request, risk) => {
-      if (risk?.level === "dangerous") return false;
-      if (risk) return true;
-      return explicitlyApprovedTools.has(request.toolId);
-    };
+    onApprovalRequired = async (request, risk) => headlessApproves(request, risk);
   } else {
     onApprovalRequired = async () => false;
   }

@@ -1,0 +1,21 @@
+
+[1m[35mLiTT Ask[0m
+[90m────────────[0m
+[2mDefault: litt-builder:8k (prefs)[0m
+[2mProvider: Ollama | Model: litt-builder:8k[0m
+[36m▶[0m Asking: [1mSearch the web for today's top technology news and cite three independent sources with URLs[0m
+
+
+[34m○[0m [1mSearching web[0m [2m(web.search)[0m
+[32m✓[0m web.search: No instant answers found for "today's top technology news"
+
+[34m○[0m [1mSearching web[0m [2m(web.search)[0m
+[31m✗[0m web.search: Duplicate call refused: this exact tool call already succeeded in this turn and nothing has changed since — running it again cannot produce new evidence. Use the result you already have, or change the request.
+Answered from the real tool result already collected (1 successful call; the model repeated the call instead of finishing, so nothing was re-run):
+- web.search: search: No instant answers found for "today's top technology news"
+
+
+[32m■[0m Agent completed (2 rounds, 2 tool calls, 41312ms)
+[34mℹ[0m (41312ms agent execution, 42254ms total wall clock since process start)
+[2mServed by: Ollama | Model: litt-builder:8k[0m
+[2mFiles changed: none[0m

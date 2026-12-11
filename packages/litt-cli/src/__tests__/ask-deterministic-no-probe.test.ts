@@ -121,6 +121,18 @@ describe("litt ask — zero provider probes for deterministic lanes", () => {
     expect(printed).toContain("9.9.9");
   });
 
+  it("capability question: registry answer, no model, no provider probe", async () => {
+    const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
+    const code = await askCommand(["what are your capabilities"], session);
+    expect(code).toBe(0);
+    expect(runAgentLoop).not.toHaveBeenCalled();
+    expect(tagProbes).toBe(0);
+    const printed = logSpy.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(printed).toContain("registered tool");
+    expect(printed).toContain("project.write_file");
+    expect(printed).not.toContain("R1–R8");
+  });
+
   it("control: a model-backed coding request still probes (the bypass stays narrow)", async () => {
     const session = createRuntimeSession({ cwd: repoDir, mode: "act" });
     const code = await askCommand(["--yes", "write a TypeScript function that adds two numbers"], session);

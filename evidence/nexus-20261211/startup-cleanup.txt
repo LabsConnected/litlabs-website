@@ -17,28 +17,28 @@ DONE — Chrome preload (approved)
   Restore: double-click hkcu-run.reg, or re-add the command above.
   Effect: next logon only. Current session untouched.
 
-BLOCKED — duplicate Ollama logon task (approved, needs elevation)
+DONE (elevated) — duplicate Ollama logon task disabled, NOT deleted
   Task: LiTT - Ollama 11434 Startup (wscript start-ollama-11434-hidden.vbs)
-  State: Ready; same logon trigger and same daemon as the kept Loopback task.
-  Attempt: Unregister-ScheduledTask and schtasks /Change /DISABLE both returned
-           Access is denied. Task still present and unchanged.
-  Restore if later removed: Import-ScheduledTask ollama-11434-startup.xml.
+  State: Disabled (verified). XML backup: ollama-11434-startup.xml.
+  Re-enable: Enable-ScheduledTask -TaskName 'LiTT - Ollama 11434 Startup'.
   Untouched:
-    LiTT - Ollama 11434 Loopback (kept)
-    PocketOS-Ollama-Boot (boot trigger; same script — second redundancy,
-      needs approval because it may start inference before logon)
+    LiTT - Ollama 11434 Loopback (Ready, kept)
+    PocketOS-Ollama-Boot (Ready; preserved until pre-logon/Android verified)
   Working instance: ollama.exe pid 9932, not stopped.
 
+DONE — Everything Run entry disabled (elevated)
+  HKLM Run value removed after exporting run-hklm.reg; Everything service
+  (Automatic, Running) and its processes were left untouched.
+
+DONE — RustDesk tray startup disabled without uninstalling
+  Shortcut moved to the backup dir; service remains Stopped/Disabled.
+
 REVIEW ONLY — no changes
-  Everything   service Running (Automatic) + startup entry + 2 processes
-               (495 MB + 10 MB). The service already starts it; the Run key
-               is redundant. Remove the Run key only, keep the service.
   OneDrive     not running; startup entry present. Keep only if continuous
                sync is wanted.
-  RustDesk     service Stopped/Disabled; tray startup entry still present,
-               so it is a dead autostart. Safe to remove the entry.
   HidHide      HidHideWatchdog running (6 MB); the Updater entry is an
                updater only. Keep watchdog, remove updater at will.
+  Staging dev server (pid 5428) left running.
 
 Dev server pid 5428 (not stopped)
   session 0, parent node 3600, 12-process tree ~938 MB, 484 MB own
