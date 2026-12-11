@@ -563,6 +563,17 @@ describe("realtime — webSearch", () => {
     assert.match(String(headers.Accept ?? ""), /text\/html/);
   });
 
+  it("reports an HTTP 404 as a FAILED fetch, never success", async () => {
+    mockFetch(() => Promise.resolve(makeTextResponse("not found", 404)));
+    const res = await REALTIME_TOOL_ENTRIES["web.fetch"]!.handler({} as never, {
+      url: "https://example.com/missing",
+    });
+    assert.equal(res.success, false);
+    assert.equal(res.status, "failed");
+    assert.match(res.message, /404/);
+    assert.match(res.message, /HTTP error/);
+  });
+
   it("reports an empty lookup as a FAILED tool result, never success", async () => {
     mockFetch((url) => {
       if (url.includes("lite.duckduckgo.com")) {

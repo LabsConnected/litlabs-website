@@ -1,0 +1,7 @@
+
+[1m[35mLiTT Ask[0m
+[90m────────────[0m
+[2mDefault: litt-builder:8k (prefs)[0m
+[2mProvider: Ollama | Model: litt-builder:8k[0m
+[36m▶[0m Asking: [1mOpen https://example.com and take a screenshot[0m
+

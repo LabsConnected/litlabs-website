@@ -81,3 +81,29 @@ Direct infrastructure check: calling `browser.navigate` then
 and headless Chrome are PROVEN; **model tool-selection is the blocker** for the
 `ask` path. Next fix options: a deterministic explicit-screenshot route, or a
 stronger tool-calling model.
+
+## Acceptance matrix (latest)
+
+| Item | Result | Evidence |
+|---|---|---|
+| Math / deterministic answer | PASS 820 ms | live log |
+| Capability answer | PASS 702 ms, no model | `ask-deterministic-no-probe` |
+| Search | PARTIAL — 6 real URLs, no article dates | live log |
+| Fetch | PASS 577 bytes | live log |
+| Navigation | PASS “Example Domain” | live log |
+| Screenshot tool | PASS — 48,082-byte PNG via real handlers | `.litt/browser/direct-check.png` |
+| Screenshot via `ask` | FAIL — 8B model repeats navigate; guard stops | `live-accept-screenshot-2.txt` |
+| 404 error recovery | PASS after fix — HTTP ≥400 is failed; run fails honestly | `live-accept-404-2.txt` |
+| Cancellation | PASS cleanup — interrupted run left 0 headless Chrome | `live-accept-cancel.txt` |
+| PDF extraction | BLOCKED — no PDF tool; honest refusal, no extraction | `live-accept-pdf.txt` |
+| Image understanding | BLOCKED — no vision route verified | — |
+| Forms / pagination | NOT TESTED — blocked by model tool-selection | — |
+| Auth sessions | NOT TESTED — no authorized test account | — |
+| Prompt injection | NOT TESTED — no controlled public page | — |
+| Android native | PARTIAL — SSH read-only PASS | `AUDIT-PHASE0.md` |
+| Android via PC bridge | BLOCKED — bridge not exercised | — |
+| Studio local | NOT TESTED | — |
+
+404 fix: `web.fetch` treated any HTTP response as success; a 404 page was
+reported as a successful read. It now returns `failed` for status ≥400 and
+includes “HTTP error” (`realtime`, 43 tests; all 1340 agent-core tests pass).

@@ -1,0 +1,24 @@
+
+[1m[35mLiTT Ask[0m
+[90m────────────[0m
+[2mDefault: litt-builder:8k (prefs)[0m
+[2mProvider: Ollama | Model: litt-builder:8k[0m
+[36m▶[0m Asking: [1mFetch https://example.com/this-page-does-not-exist-404 with web.fetch and report whether it succeeded[0m
+
+
+[34m○[0m [1mReading web page[0m [2m(web.fetch)[0m
+[31m✗[0m web.fetch: Fetched https://example.com/this-page-does-not-exist-404 — 404 (577 bytes) — HTTP error; the body is an error page, not the requested resource
+
+[34m○[0m [1mReading web page[0m [2m(web.fetch)[0m
+[31m✗[0m web.fetch: Fetched https://example.com/this-page-does-not-exist-404 — 404 (577 bytes) — HTTP error; the body is an error page, not the requested resource
+
+[34m○[0m [1mReading web page[0m [2m(web.fetch)[0m
+[31m✗[0m web.fetch: Fetched https://example.com/this-page-does-not-exist-404 — 404 (577 bytes) — HTTP error; the body is an error page, not the requested resource
+Stopped: the model repeated the same failing web.fetch call 3 times without producing a valid invocation. The task was NOT completed.
+
+
+[31m■[0m Agent failed (3 rounds, 3 tool calls, 61491ms)
+[34mℹ[0m (61491ms agent execution, 62575ms total wall clock since process start)
+[2mServed by: Ollama | Model: litt-builder:8k[0m
+[2mFiles changed: none[0m
+[33m![0m The requested task was not completed — web.fetch failed: Fetched https://example.com/this-page-does-not-exist-404 — 404 (577 bytes) — HTTP error; the body is an error page, not the requested resource

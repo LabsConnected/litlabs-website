@@ -1013,10 +1013,14 @@ const webFetchHandler: ToolHandler = async (_ctx, args) => {
   }
   try {
     const res = await safeFetch(url);
+    // A 404/500 page is not a successful read: reporting success let the
+    // agent answer "it succeeded" from an error page (measured 2026-12-11).
+    const httpFailed = res.status >= 400;
     return {
-      status: "success",
-      success: true,
-      message: `Fetched ${res.url} — ${res.status} (${res.bytes} bytes${res.truncated ? ", truncated" : ""})`,
+      status: httpFailed ? "failed" : "success",
+      success: !httpFailed,
+      message: `Fetched ${res.url} — ${res.status} (${res.bytes} bytes${res.truncated ? ", truncated" : ""})` +
+        (httpFailed ? " — HTTP error; the body is an error page, not the requested resource" : ""),
       data: {
         url: res.url,
         status: res.status,
