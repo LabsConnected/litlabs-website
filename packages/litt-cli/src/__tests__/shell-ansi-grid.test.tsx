@@ -337,11 +337,13 @@ describe("shell ANSI-grid regression", () => {
       { stdout: out, stdin: makeStdin(), exitOnCtrlC: false, patchConsole: false, interactive: true },
     );
     try {
-      await waitForBytes(() => out.bytes, "Running command");
+      // Unified timeline: once a conversation exists the activity lives INSIDE
+      // it (one collapsed summary row), not in a second pinned panel above.
+      await waitForBytes(() => out.bytes, "action");
       await new Promise((r) => setTimeout(r, 150));
       assertCleanFrame(emulate(out.bytes), 120, {
         footer: ["Running"],
-        body: ["Running command"],
+        body: ["action"],
       });
       out.reset();
 
@@ -350,7 +352,7 @@ describe("shell ANSI-grid regression", () => {
       await new Promise((r) => setTimeout(r, 300));
       assertCleanFrame(emulate(out.bytes), 80, {
         footer: ["Running"],
-        body: ["Running command"],
+        body: ["action"],
       });
       out.reset();
 
@@ -359,7 +361,7 @@ describe("shell ANSI-grid regression", () => {
       await new Promise((r) => setTimeout(r, 300));
       assertCleanFrame(emulate(out.bytes), 150, {
         footer: ["Running"],
-        body: ["Running command"],
+        body: ["action"],
       });
       out.reset();
 
@@ -370,7 +372,7 @@ describe("shell ANSI-grid regression", () => {
       await new Promise((r) => setTimeout(r, 100));
       assertCleanFrame(emulate(out.bytes), 120, {
         footer: ["Running"],
-        body: ["Running command"],
+        body: ["action"],
       });
     } finally {
       inst.unmount();

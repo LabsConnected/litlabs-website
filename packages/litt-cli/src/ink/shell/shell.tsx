@@ -266,13 +266,20 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   //    whatever rows remain after the dock (and its uncounted margins).
   const dockRows = hasWorkstream ? estimateWorkstreamDockRows(workstream!, DOCK_MAX_ACTIVITY_ROWS) : 0;
   const feedRowBudget = hasWorkstream ? Math.max(0, contentRows - dockRows - DOCK_MARGIN_SAFETY) : 0;
+  // ONE timeline: once a conversation exists the transcript owns the whole
+  // center region, including the collapsed activity rows that belong to the
+  // live turn. The workstream dock used to sit ABOVE that as a second feed,
+  // which rendered the same tool events twice (once pinned, once inline)
+  // and pushed the conversation down. It now appears only before the first
+  // message, when there is no transcript to interleave with.
+  const showDock = hasWorkstream && !hasConversation;
   const activityFeed = useMemo(
-    () => hasWorkstream
+    () => showDock
       ? fitActivityFeed(activityLog, feedRowBudget, contentWidth, toolDetails, expandedActivityIds)
       : { entries: [] as ActivityEntry[], rows: 0 },
-    [hasWorkstream, activityLog, feedRowBudget, contentWidth, toolDetails, expandedActivityIds],
+    [showDock, activityLog, feedRowBudget, contentWidth, toolDetails, expandedActivityIds],
   );
-  const workstreamContentRows = hasWorkstream
+  const workstreamContentRows = showDock
     ? dockRows + (activityFeed.rows > 0 ? activityFeed.rows + 1 : 0)
     : 0;
 
@@ -307,7 +314,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     if (anchor !== null) return 0; // scrolled mode — extra content not rendered
     // When the workstream dock is the primary center, don't double-count
     // it as extra content below the transcript.
-    const wsForExtra = hasWorkstream ? null : workstream;
+    const wsForExtra = showDock ? null : workstream;
     return estimateExtraContentHeight(
       toolProgress, missionState, activityLog, toolDetails,
       holoState, isProcessing, canonicalMission, executionTarget, columns,
@@ -322,7 +329,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   // returned to live mode. Prevents premature auto-return when the
   // scrolled viewport is larger than the live viewport.
   const liveExtraHeight = useMemo(() => {
-    const wsForExtra = hasWorkstream ? null : workstream;
+    const wsForExtra = showDock ? null : workstream;
     return estimateExtraContentHeight(
       toolProgress, missionState, activityLog, toolDetails,
       holoState, isProcessing, canonicalMission, executionTarget, columns,
@@ -440,7 +447,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
       <Box
         flexDirection="column"
         height={
-          hasWorkstream
+          showDock
             ? (workstreamContentRows <= contentRows ? contentRows : undefined)
             // The fixed region is the contract on every width once a
             // conversation exists; oversized messages are clipped by
@@ -457,7 +464,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
         }
         overflowY={!hasWorkstream ? "hidden" : undefined}
       >
-        {hasWorkstream ? (
+        {showDock ? (
           <Box flexDirection="column">
             <WorkstreamDock
               snapshot={workstream!}
