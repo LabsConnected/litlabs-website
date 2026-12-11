@@ -2,7 +2,18 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ArrowRight, ChevronRight, Menu, X } from "lucide-react";
+import {
+  ArrowRight,
+  BookOpen,
+  Briefcase,
+  ChevronRight,
+  CircleDollarSign,
+  Menu,
+  MessageSquare,
+  Terminal,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { track, type FunnelEvent } from "@/lib/analytics";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { BrandLogo } from "@/components/branding/BrandLogo";
@@ -11,21 +22,28 @@ import { NavAuth, UsageBadge } from "@/components/ClerkAuth";
 type MarketingNavItem = {
   label: string;
   href: string;
+  icon: LucideIcon;
   /** Analytics event fired on click (with the render source), if any. */
   trackEvent?: FunnelEvent;
 };
 
-// Hybrid homepage nav (Larry's order, 2026-12-05): Studio · AI Chat ·
-// CLI · Business Services · Pricing · Docs — the platform's doors plus
-// the services door, replacing the audit-era four-item nav. Labels and
-// order are pinned by MarketingHeader.test.tsx.
+// Homepage nav: AI Chat · CLI · Business Services · Pricing · Docs.
+// Studio is deliberately NOT a nav item (Larry, 2026-12-11): the
+// header already carries the one Studio door — "Open Studio" when
+// signed in, "Start free" when signed out — so a Studio row in the
+// menu (and desktop nav) only repeated it. Labels and order are
+// pinned by MarketingHeader.test.tsx.
 const NAV_ITEMS: MarketingNavItem[] = [
-  { label: "Studio", href: "/studio" },
-  { label: "AI Chat", href: "/chat" },
-  { label: "CLI", href: "/cli" },
-  { label: "Business Services", href: "/#business-services" },
-  { label: "Pricing", href: "/pricing", trackEvent: "pricing_link_click" },
-  { label: "Docs", href: "/docs" },
+  { label: "AI Chat", href: "/chat", icon: MessageSquare },
+  { label: "CLI", href: "/cli", icon: Terminal },
+  { label: "Business Services", href: "/#business-services", icon: Briefcase },
+  {
+    label: "Pricing",
+    href: "/pricing",
+    icon: CircleDollarSign,
+    trackEvent: "pricing_link_click",
+  },
+  { label: "Docs", href: "/docs", icon: BookOpen },
 ];
 
 export default function MarketingHeader() {
@@ -134,31 +152,36 @@ export default function MarketingHeader() {
         <nav
           id="mobile-navigation"
           aria-label="Mobile navigation"
-          className="border-t border-white/8 bg-[#05070d]/96 px-5 py-4 backdrop-blur-2xl lg:hidden"
+          className="border-t border-white/8 bg-[#0a0a0b]/98 px-4 py-3 backdrop-blur-2xl lg:hidden"
         >
-          <div className="mx-auto grid max-w-[1500px] gap-1">
+          <div className="mx-auto grid max-w-[1500px] gap-1.5">
             {NAV_ITEMS.map((item) => {
               const onClick = () => {
                 setMenuOpen(false);
                 if (item.trackEvent) track(item.trackEvent, { source: "mobile_nav" });
               };
+              const Icon = item.icon;
+              const rowClassName =
+                "flex min-h-14 items-center gap-3 rounded-2xl border border-white/8 bg-white/[0.03] px-3.5 py-2.5 text-[15px] font-semibold text-white transition hover:border-[#B6FF4A]/35 hover:bg-white/[0.06] active:bg-white/[0.08]";
+              const rowContent = (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#B6FF4A]/10 text-[#B6FF4A] ring-1 ring-[#B6FF4A]/20"
+                  >
+                    <Icon size={18} strokeWidth={2} />
+                  </span>
+                  <span className="flex-1 text-white">{item.label}</span>
+                  <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-white/35" />
+                </>
+              );
               return item.href.startsWith("#") ? (
-                <a
-                  key={item.href}
-                  href={item.href}
-                  onClick={onClick}
-                  className="flex items-center justify-between rounded-xl px-3 py-3 text-sm font-bold text-white/72 hover:bg-white/5 hover:text-white"
-                >
-                  {item.label} <ChevronRight size={15} />
+                <a key={item.href} href={item.href} onClick={onClick} className={rowClassName}>
+                  {rowContent}
                 </a>
               ) : (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  onClick={onClick}
-                  className="flex items-center justify-between rounded-xl px-3 py-3 text-sm font-bold text-white/72 hover:bg-white/5 hover:text-white"
-                >
-                  {item.label} <ChevronRight size={15} />
+                <Link key={item.href} href={item.href} onClick={onClick} className={rowClassName}>
+                  {rowContent}
                 </Link>
               );
             })}
