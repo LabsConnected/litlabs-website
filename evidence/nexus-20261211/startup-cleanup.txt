@@ -1,0 +1,48 @@
+NEXUS startup cleanup — 2026-12-11 (approved items only)
+========================================================
+
+Backups (outside the repo): C:\Users\litbi\.litt\backups\startup-20261211\
+  hkcu-run.reg              full HKCU Run key before any change
+  chrome-value.txt          exact Chrome value before removal
+  ollama-11434-startup.xml  exported task XML (VBS duplicate)
+  ollama-11434-loopback.xml kept task
+  pocketos-ollama-boot.xml  boot task (not touched)
+
+DONE — Chrome preload (approved)
+  Value: HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+         GoogleChromeAutoLaunch_88F1594FD5CF4778C8D4EA90E30E0320
+  Before: "C:\Program Files\Google\Chrome\Application\chrome.exe" --no-startup-window /prefetch:5
+  Action: reg delete (value only; key and other values untouched)
+  Verify: no Chrome value remains in HKCU Run.
+  Restore: double-click hkcu-run.reg, or re-add the command above.
+  Effect: next logon only. Current session untouched.
+
+BLOCKED — duplicate Ollama logon task (approved, needs elevation)
+  Task: LiTT - Ollama 11434 Startup (wscript start-ollama-11434-hidden.vbs)
+  State: Ready; same logon trigger and same daemon as the kept Loopback task.
+  Attempt: Unregister-ScheduledTask and schtasks /Change /DISABLE both returned
+           Access is denied. Task still present and unchanged.
+  Restore if later removed: Import-ScheduledTask ollama-11434-startup.xml.
+  Untouched:
+    LiTT - Ollama 11434 Loopback (kept)
+    PocketOS-Ollama-Boot (boot trigger; same script — second redundancy,
+      needs approval because it may start inference before logon)
+  Working instance: ollama.exe pid 9932, not stopped.
+
+REVIEW ONLY — no changes
+  Everything   service Running (Automatic) + startup entry + 2 processes
+               (495 MB + 10 MB). The service already starts it; the Run key
+               is redundant. Remove the Run key only, keep the service.
+  OneDrive     not running; startup entry present. Keep only if continuous
+               sync is wanted.
+  RustDesk     service Stopped/Disabled; tray startup entry still present,
+               so it is a dead autostart. Safe to remove the entry.
+  HidHide      HidHideWatchdog running (6 MB); the Updater entry is an
+               updater only. Keep watchdog, remove updater at will.
+
+Dev server pid 5428 (not stopped)
+  session 0, parent node 3600, 12-process tree ~938 MB, 484 MB own
+  ports: 3100 (HTTP), 5025/5027, 15195-15203, 24695, 50398/9, 55902
+  HTTP 3100 returns the litlabs.net Next.js app (Clerk + CSP headers) — the
+  website/staging dev server, Task Scheduler-owned. ON-DEMAND; it was not
+  stopped or restarted.

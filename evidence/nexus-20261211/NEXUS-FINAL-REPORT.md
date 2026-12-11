@@ -271,3 +271,44 @@ logon:
 6. Keep `Tailscale`, `SecurityHealth`, `RtkAudUService`, `WavesSvc`.
 
 NEXUS never disables an entry; `litt nexus startup` only classifies them.
+
+## 11. Node.js console-popup regression (fixed)
+
+A maximized `C:\nvm4w\nodejs\node.exe` console appeared at 2:35 PM during the
+orphan-restart E2E (log mtime 14:35:18). Cause: restart used
+`spawn(command, { shell: true, detached: true, windowsHide: true })`. The
+detached shell had no console, so its console grandchild received a **new
+visible console**; `windowsHide` only covers the shell.
+
+Fix: `lib/restart-spawn.ts` parses the recorded command line with
+CommandLineToArgvW rules and spawns the executable directly. `.cmd`/`.bat`
+shims run through cmd.exe attached and hidden, never detached. The test
+fixture also sets `windowsHide: true`. Nine regression tests cover parsing,
+direct-spawn flags and shim handling, plus a static guard that `nexus.ts`
+contains no `shell: true`. Full audit: `docs/process-spawn-audit.md`;
+handoff: `CLAUDE-HANDOFF-popup.md`.
+
+No live stop/restart was re-run after the fix, per the freeze on live
+process-management testing. Verification is unit + full-suite only.
+
+## 12. Approved startup cleanup (executed)
+
+- Chrome preload removed from HKCU Run after exporting the whole Run key and
+the exact value to `%USERPROFILE%\.litt\backups\startup-20261211\`. Effective
+next logon; restore by importing `hkcu-run.reg`. Current session untouched.
+- `LiTT - Ollama 11434 Startup` (VBS duplicate) could not be removed:
+`Access is denied` for both `Unregister-ScheduledTask` and `schtasks /DISABLE`.
+It is unchanged. XML backups exist for it, the kept Loopback task and
+`PocketOS-Ollama-Boot`. The running instance (pid 9932) was not touched.
+- Review only, no changes: Everything (service already starts it; Run key
+redundant), OneDrive (not running), RustDesk (service disabled; tray entry is
+dead), HidHide (watchdog stays, updater redundant). Details:
+`startup-cleanup.txt`.
+- pid 5428 identified as the litlabs.net Next.js staging dev server on 3100
+(session 0, Task Scheduler-owned, 12 procs / ~938 MB tree). Not stopped.
+
+## 13. Phone verification
+
+Read-only Tailscale SSH to `u0_a235@100.96.125.123:8022` succeeded: aarch64
+Termux, `litt 0.1.1` at `~/bin/litt`, node v24.23.0. Nothing was deployed or
+changed on the phone (`phone-check.txt`).

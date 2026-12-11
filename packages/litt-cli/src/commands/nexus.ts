@@ -36,6 +36,7 @@ import { basename } from "node:path";
 import { ok, fail, warn, info, header, label, value, c } from "../lib/utils.js";
 import { execAsync } from "../lib/exec-async.js";
 import { cachedAsync, invalidateCache, CACHE_TTL } from "../lib/metrics-cache.js";
+import { planRestartSpawn } from "../lib/restart-spawn.js";
 import { probeNexus, probeIdentity, type NexusSnapshot } from "../lib/nexus-probe.js";
 import {
   classifyProcesses,
@@ -531,13 +532,17 @@ async function restartCommand(
         const child = spawn("ollama", ["serve"], { detached: true, stdio: "ignore", windowsHide: true });
         child.unref();
       } else {
-        const child = spawn(p.command, {
-          shell: true,
-          detached: true,
+        // Direct spawn only. A detached shell has no console, so its console
+        // child (node.exe) gets a NEW visible window on Windows.
+        const plan = planRestartSpawn(p.command);
+        const child = spawn(plan.file, plan.args, {
+          shell: false,
+          detached: plan.detached,
           stdio: "ignore",
           cwd: p.cwd || undefined,
           env: { ...process.env, ...p.env },
           windowsHide: true,
+          windowsVerbatimArguments: plan.windowsVerbatimArguments,
         });
         child.unref();
       }

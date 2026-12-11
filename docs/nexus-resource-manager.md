@@ -18,6 +18,11 @@ platform for sampling; every other platform exits 1 with a clear message.
 | `litt nexus restart <pid...>` | Stops a running process first, then starts it; or starts a process stopped earlier. |
 | `litt nexus restart <pid> --cwd <dir> --env KEY=VALUE` | Pin the working directory / add environment for the restart. Values are never printed or persisted. |
 
+Restart never uses a detached shell: the recorded executable is spawned
+directly, so a background restart cannot allocate a visible console. `.cmd`
+and `.bat` targets run attached and hidden instead. See
+`process-spawn-audit.md`.
+
 Inside the cockpit: `/nexus` shows a read-only live summary (also in `/menu`,
 `/help` and the palette). It never stops or restarts anything from inside the
 UI; those stay in the terminal where confirmation and identity checks run.

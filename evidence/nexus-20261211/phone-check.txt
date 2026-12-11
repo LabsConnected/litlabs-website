@@ -1,0 +1,6 @@
+Warning: Permanently added '[100.96.125.123]:8022' (ED25519) to the list of known hosts.
+PHONE_OK
+aarch64
+/data/data/com.termux/files/home/bin/litt
+litt 0.1.1
+v24.23.0
