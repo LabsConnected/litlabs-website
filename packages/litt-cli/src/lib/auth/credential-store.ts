@@ -248,7 +248,10 @@ export function createCredentialStore(
 
   // "keychain" — try native keychain, fall back to file
   const fallback = createFileStore(options);
-  const service = options?.keychainService ?? "litt-cli-auth";
+  // Env override keeps automated tests in a separate keychain namespace so
+  // they can never read or delete the developer's real session.
+  const service =
+    options?.keychainService ?? process.env.LITT_AUTH_KEYCHAIN_SERVICE ?? "litt-cli-auth";
   const environment = environmentName(options);
   return new KeychainCredentialStore(service, environment, fallback);
 }

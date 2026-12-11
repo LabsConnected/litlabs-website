@@ -156,7 +156,15 @@ export class CdpBrowser {
       ...(opts.args ?? []),
       "about:blank",
     ];
-    b.proc = spawn(exe, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+    // Tests sandbox USERPROFILE to isolate credentials, but Chrome refuses
+    // remote debugging when USERPROFILE is not the real profile root. This
+    // override restores it for the browser process only; the data directory
+    // is still the dedicated temp profile above.
+    const launchEnv = { ...process.env };
+    if (process.env.LITT_BROWSER_USERPROFILE) {
+      launchEnv.USERPROFILE = process.env.LITT_BROWSER_USERPROFILE;
+    }
+    b.proc = spawn(exe, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true, env: launchEnv });
     // Keep the stderr tail for diagnostics — Chrome's real failure reason
     // (missing libs, sandbox denial) otherwise vanishes with the pipe.
     // Chrome also announces "DevTools listening on ws://…" here; on some

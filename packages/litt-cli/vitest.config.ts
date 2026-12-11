@@ -24,6 +24,9 @@ export default defineConfig({
     globals: true,
     include: ["src/**/*.test.{ts,tsx}"],
     exclude: ["node_modules", "dist"],
+    // Redirects HOME/state/keychain before any test module is imported, so
+    // no test can reach the developer's real session or personal config.
+    setupFiles: ["src/__tests__/setup-isolation.ts"],
 
     // Windows-mounted drives are materially slower under WSL because
     // process/file operations cross the Linux ↔ Windows filesystem

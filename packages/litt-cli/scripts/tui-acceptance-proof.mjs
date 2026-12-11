@@ -257,6 +257,10 @@ async function main() {
   child.write("\r");
   const helpOk = await waitFor("/help output", (t) => /commands:|\/new|\/exit/i.test(t), 250);
   check("'/help' submits on a single Enter and renders commands", helpOk);
+  // /help opens a full-screen overlay ("Esc / Enter / ? to close"); the
+  // composer is behind it by design. Dismiss it before waiting for idle.
+  child.write("\x1b");
+  await sleep(300);
   await waitIdle("idle after /help");
 
   // 6. Partial command accept flow: "/do" + Enter accepts the highlighted
