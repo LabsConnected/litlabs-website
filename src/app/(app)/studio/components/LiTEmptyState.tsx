@@ -64,17 +64,26 @@ const FACT_META: Record<
   not_started: { label: "Not checked", color: "var(--text-muted)", icon: CircleDashed },
 };
 
-function statusFor(key: FirstMissionLaunchpadState["key"]): {
+function statusFor(state: FirstMissionLaunchpadState): {
   tone: "busy" | "ready" | "attention";
   text: string;
 } {
+  const { key } = state;
   if (key === "checking" || key === "workspace_preparing" || key === "inspection_running") {
     return { tone: "busy", text: "Getting things ready…" };
   }
   if (key === "verified" || key === "inspection_proven") {
     return { tone: "ready", text: "You're all set" };
   }
-  return { tone: "attention", text: "Needs attention" };
+  // Actionable diagnostics (Larry, 2026-12-10): the pill names the
+  // actual state and next step (the launchpad eyebrow: "Let's get
+  // started", "Sign-in needed", "One more step"...) instead of an
+  // unexplained pink NEEDS ATTENTION badge. The no-project front-door
+  // state is normal, not an alarm, so it reads ready-toned.
+  if (key === "no_project") {
+    return { tone: "ready", text: state.eyebrow };
+  }
+  return { tone: "attention", text: state.eyebrow };
 }
 
 export default function LiTEmptyState({
@@ -88,7 +97,7 @@ export default function LiTEmptyState({
   const action = launchpadState.primaryAction;
   const isReady =
     launchpadState.key === "verified" || launchpadState.key === "inspection_proven";
-  const status = statusFor(launchpadState.key);
+  const status = statusFor(launchpadState);
 
   return (
     <div

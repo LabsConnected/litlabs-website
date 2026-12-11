@@ -64,6 +64,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import MissionCards from "./MissionCards";
 import PersistentMusicPlayer from "./PersistentMusicPlayer";
 import MobileStudioTopBar from "./MobileStudioTopBar";
+import StudioProjectPicker from "./StudioProjectPicker";
 import CommandComposer, { type ComposerContextLine } from "./CommandComposer";
 import UnifiedSelectorPopover, { type SelectorAnchorRect } from "./UnifiedSelector";
 import LiTEmptyState from "./LiTEmptyState";
@@ -4425,6 +4426,11 @@ function CommandStudioContent() {
             Back to chat while a tool surface is open (layout card,
             2026-11-19). */}
         {isMobileLitt ? (
+          // One phone header at a time (Larry, 2026-12-10): while the
+          // chat sheet is open it owns the header (project picker,
+          // Back to Studio, New Chat, one menu); this bar renders
+          // only over tool surfaces, leading with Back to chat.
+          mobileLittOpen ? null : (
           <MobileStudioTopBar
             projectId={capabilities.projectId}
             projectName={capabilities.projectName}
@@ -4443,6 +4449,7 @@ function CommandStudioContent() {
             onOpenMenu={() => setMobileToolsOpen(true)}
             busy={conversation.busy}
           />
+          )
         ) : (
         <CommandStudioHeader
           onPreviewAction={handlePreview}
@@ -5330,6 +5337,20 @@ function CommandStudioContent() {
               branch={capabilities.activeBranch}
               onOpenTools={() => setMobileToolsOpen(true)}
               onNewChat={startNewMobileChat}
+              projectPicker={
+                <StudioProjectPicker
+                  projectId={capabilities.projectId}
+                  projectName={capabilities.projectName}
+                  onSelect={(id) => handleSelectProject(id)}
+                  onCreateProject={openProjectNameDialog}
+                  onDeleteProject={handleDeleteProject}
+                  onProjectRenamed={(projectId, name) => {
+                    if (capabilities.projectId !== projectId) return;
+                    refreshCapabilities();
+                    window.dispatchEvent(new CustomEvent("studio:project-renamed", { detail: { projectId, name } }));
+                  }}
+                />
+              }
             />
           </div>
         )}

@@ -44,6 +44,12 @@ export interface LiTTMobileSheetProps {
   /** Starts a fresh conversation; rendered as a New Chat button in the
    *  slim top bar while the Chat tab is showing (mobile layout card). */
   onNewChat?: () => void;
+  /** Project selector rendered inside this sheet's ONE header row on
+   *  the Chat tab (Larry, 2026-12-10 duplicate-header fix): the sheet
+   *  owns the phone chat header outright — project picker, Back to
+   *  Studio, New Chat, one menu — so no second top bar renders over
+   *  the chat. Falls back to the plain project name when omitted. */
+  projectPicker?: ReactNode;
 }
 
 const MOBILE_BOTTOM_NAV_H = 0;
@@ -61,6 +67,7 @@ export default function LiTTMobileSheet({
   branch,
   onOpenTools,
   onNewChat,
+  projectPicker,
 }: LiTTMobileSheetProps) {
   const vv = useVisualViewport();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -185,15 +192,21 @@ export default function LiTTMobileSheet({
           data-testid="litt-mobile-topbar"
         >
           {activeTab === "chat" ? (
-            <span
-              className="min-w-0 flex-1 truncate px-1 text-[12px] font-bold"
-              style={{ color: "var(--text-primary)" }}
-              data-testid="litt-mobile-project-name"
-            >
-              {projectName ?? "LiTT"}
-              {projectName && branch ? " · " : null}
-              {branch}
-            </span>
+            projectPicker ? (
+              <div className="min-w-0 flex-1" data-testid="litt-mobile-project-picker">
+                {projectPicker}
+              </div>
+            ) : (
+              <span
+                className="min-w-0 flex-1 truncate px-1 text-[12px] font-bold"
+                style={{ color: "var(--text-primary)" }}
+                data-testid="litt-mobile-project-name"
+              >
+                {projectName ?? "LiTT"}
+                {projectName && branch ? " · " : null}
+                {branch}
+              </span>
+            )
           ) : (
             <button
               type="button"
@@ -223,7 +236,7 @@ export default function LiTTMobileSheet({
             data-testid="litt-mobile-back-to-studio"
           >
             <ChevronLeft size={16} className="pointer-events-none" aria-hidden />
-            <span className="pointer-events-none">Studio</span>
+            <span className="pointer-events-none hidden min-[480px]:inline">Studio</span>
           </button>
           {activeTab === "chat" && onNewChat && (
             <button
