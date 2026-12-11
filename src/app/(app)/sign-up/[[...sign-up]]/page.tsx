@@ -4,12 +4,13 @@ import { brand, color } from "@/lib/design/litt-tokens";
 import { SignUp } from "@clerk/nextjs";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { Suspense } from "react";
+import { Suspense, useEffect, useState } from "react";
 import {
   getSafeRedirectUrl,
   redirectPreservingAuthUrl,
 } from "@/lib/safe-redirect-url";
 import { SignupTracker } from "../SignupTracker";
+import { useClerkAuth } from "@/hooks/useClerkAuth";
 import {
   formatBits,
   getPlanCreditAllowance,
@@ -24,6 +25,35 @@ import {
 function SignUpContent() {
   const searchParams = useSearchParams();
   const redirectUrl = getSafeRedirectUrl(searchParams.get("redirect_url"));
+  const { isLoaded, isSignedIn } = useClerkAuth();
+  const [continuing, setContinuing] = useState(false);
+
+  // Clerk can reload this page during its development-instance handshake.
+  // Persist the transition marker for that reload so the user never returns
+  // to a blank heading while the account/session is being created.
+  useEffect(() => {
+    const startedAt = Number(
+      window.sessionStorage.getItem("litt-signup-transition-started-at"),
+    );
+    if (startedAt && Date.now() - startedAt < 60000) {
+      setContinuing(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isSignedIn) {
+      window.sessionStorage.removeItem("litt-signup-transition-started-at");
+      return;
+    }
+    if (!continuing) return;
+    const timer = window.setTimeout(() => {
+      window.sessionStorage.removeItem("litt-signup-transition-started-at");
+      setContinuing(false);
+    }, 60000);
+    return () => window.clearTimeout(timer);
+  }, [continuing, isSignedIn]);
+
+  const showTransition = continuing || (isLoaded && isSignedIn);
 
   return (
     <div
@@ -51,9 +81,39 @@ function SignUpContent() {
           </p>
         </div>
 
+        {showTransition && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="signup-transition-status"
+            className="mb-4 flex items-center gap-3 rounded-xl px-4 py-3 text-left"
+            style={{ backgroundColor: "#102016", border: "1px solid #245c36" }}
+          >
+            <span
+              aria-hidden="true"
+              className="h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-[#2fbf5a]/30 border-t-[#2fbf5a]"
+            />
+            <span>
+              <span className="block text-sm font-bold" style={{ color: "#e2e8f0" }}>
+                {isSignedIn ? "Account ready — opening Studio…" : "Creating your account…"}
+              </span>
+              <span className="block text-xs leading-relaxed" style={{ color: "#94a3b8" }}>
+                Keep this tab open. Studio can take a few seconds the first time it loads.
+              </span>
+            </span>
+          </div>
+        )}
+
         <div
           className="rounded-xl p-1"
           style={{ backgroundColor: "#1a1a24", border: "1px solid #2a2a3a" }}
+          onSubmitCapture={() => {
+            window.sessionStorage.setItem(
+              "litt-signup-transition-started-at",
+              String(Date.now()),
+            );
+            setContinuing(true);
+          }}
         >
           <SignUp
             forceRedirectUrl={redirectUrl}
@@ -150,7 +210,13 @@ export default function SignUpPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-dvh" style={{ backgroundColor: "#0f0f14" }} />
+        <div
+          role="status"
+          className="flex min-h-dvh items-center justify-center px-4 text-center text-sm font-semibold"
+          style={{ backgroundColor: "#0f0f14", color: "#e2e8f0" }}
+        >
+          Loading sign-up…
+        </div>
       }
     >
       <SignUpContent />

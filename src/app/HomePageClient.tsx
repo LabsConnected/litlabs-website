@@ -13,6 +13,7 @@ import {
   Check,
   ChevronDown,
   FileStack,
+  MapPin,
   MessageSquare,
   Mic,
   Palette,
@@ -170,16 +171,16 @@ function HeroSection() {
       <div className="mx-auto grid max-w-[1280px] items-center gap-10 px-4 pb-14 pt-28 sm:px-6 sm:pb-16 lg:grid-cols-[1.2fr_.8fr] lg:py-20 lg:pt-32">
         <div>
           <MpPill>
-            <Sparkles size={13} /> The AI Project Operator
+            <MapPin size={13} /> Spring Lake, Michigan · Serving Grand Haven
           </MpPill>
           <h1 className="mt-5 text-[clamp(2.7rem,8vw,5.2rem)] font-black leading-[0.92] tracking-[-0.04em]">
-            From idea to reality.
+            Describe it.
             <br />
-            <span className="hm-glow-green text-[var(--hm-green)]">Powered by LiTT.</span>
+            <span className="hm-glow-green text-[var(--hm-green)]">LiTT builds it.</span>
           </h1>
           <p className="mt-6 max-w-2xl text-lg leading-relaxed text-[#B9B9C0] sm:text-xl">
-            Create websites, build applications and work with AI without the complexity. Everything you need
-            to create, develop and launch — in one connected workspace.
+            Built in Spring Lake, Michigan, for Grand Haven-area businesses that need websites and apps.
+            Tell LiTT what you need, preview it live, edit by talking, and launch it to a real address.
           </p>
           <div className="mt-7 flex flex-wrap gap-3">
             <Link
