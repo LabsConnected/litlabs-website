@@ -80,6 +80,10 @@ At the same 44×24 geometry the candidate is: warm launch 742.7 ms, keystroke 47
 - **Focus reports leaked in `b5` and do not in the candidate**, matching the input filter change; recovery after a focus-out plus tap is 22 ms on the phone.
 - **Active CPU differs by ~7 points on Windows (89 % vs 82 %)** with no code path that explains it, and the same build varied 86–93 % across runs; it is reported as run variance, not a regression.
 
+## Real model generation throughput
+
+`litt-builder:8k` through Ollama `/api/chat` (temperature 0, 220-token cap), three runs after warm-up: **7.4 / 7.6 / 7.1 tokens/s** (median 7.4); prompt evaluation 159–179 tok/s once warm; the first run paid 8.6 s of model load. This is a property of the installed model and host, not of either cockpit build — which is why the comparison uses the deterministic provider. For scale: the fixture delivers 1270 chars/s (≈318 tok/s by the 4-chars/token convention), so a real turn is model-bound by more than an order of magnitude and no cockpit-side change will move it. The phone's lane is PC-assisted, so its TTFT also carries the Tailscale hop.
+
 ## Fix shipped with this candidate
 
 `/help` is the navigation index, and it was effectively unreachable: it appended one line to the activity dock, which the cockpit collapses behind Ctrl+O, and the help overlay it should have opened (`?`) was ~45 rows tall at any terminal size — clipped on a 34-row desktop and entirely below the fold on the 24-row phone. Now:
