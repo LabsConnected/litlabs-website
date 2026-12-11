@@ -2279,6 +2279,9 @@ export async function runAgentLoop(
    *  remaining round on a call the model cannot fix. */
   let repeatedInvalidCall: { toolId: string; count: number; kind: "invalid" | "failing" | "duplicate" | "rewrite" | "streak" } | null = null;
   let rounds = 0;
+  /** Bounded recovery nudges after a final answer that acknowledged a
+   *  failed tool call but promised — rather than performed — the fix. */
+  let failureNudges = 0;
   let totalTokens = 0;
   // Last verification result from the gate (if configured). Returned in
   // the result so callers can inspect why COMPLETE was not proven.
@@ -4258,6 +4261,45 @@ export async function runAgentLoop(
         if (failedTools.length > 0) {
           // Check if the model's response acknowledges the failure.
           const acknowledgesFailure = /\b(could not|couldn't|failed|unable|not able|did not (?:run|execute|succeed)|was not (?:run|executed|successful)|not found|does not exist|no such file|missing|error|not completed|did not (?:complete|succeed))\b/i.test(cleanContent);
+          // Acknowledging a failure is NOT recovering from it. Measured live
+          // 2026-12-11 with litt-hermes:64k: project.run exited 1 with a real
+          // SyntaxError, and the final message — which mentions "error" and
+          // therefore satisfied acknowledgesFailure — ended with "I will now
+          // create a fixed version of the file." The loop reported COMPLETE
+          // with the broken file still on disk. A final tool call that failed,
+          // followed by a promise to act later, is an unfinished task: take
+          // the corrective call now, or report the blocker and fail honestly.
+          const lastToolCall = toolCalls[toolCalls.length - 1];
+          const lastCallFailed = lastToolCall !== undefined && !lastToolCall.result.success;
+          const defersAction = /\b(?:i(?:'ll| will)(?: now)?|let me(?: now)?)\s+(?:create|write|run|fix|update|implement|correct|retry|try|apply|rewrite|generate|produce|make|edit|patch|repair|re-?run)\b/i.test(cleanContent);
+          if (lastCallFailed && defersAction) {
+            if (failureNudges < 1 && round < maxRounds - 1) {
+              failureNudges += 1;
+              messages.push({ role: "assistant", content: modelContent });
+              messages.push({
+                role: "user",
+                content:
+                  `You ended by announcing a corrective action instead of taking it. Nothing you promised has happened. ` +
+                  `The last tool call failed, so the task is NOT complete. Take the corrective tool call ` +
+                  `in THIS reply — or state plainly that the task is blocked and why. Do not claim success.\n\n` +
+                  `Failed tool calls:\n${failedTools.map((tc) => `- ${tc.toolId}: ${tc.result.message}`).join("\n")}`,
+              });
+              continue;
+            }
+            return {
+              content:
+                `A tool call failed and the model deferred the repair instead of performing it. ` +
+                `The task was NOT completed. No success is being claimed.\n\n` +
+                `Failed tool calls:\n${failedTools.map((tc) => `- ${tc.toolId}: ${tc.result.message}`).join("\n")}\n\n` +
+                cleanContent,
+              toolCalls,
+              rounds,
+              durationMs: Date.now() - startTime,
+              usage: { total_tokens: totalTokens },
+              termination: "failed",
+              escalations: escalationEvents.length ? escalationEvents : undefined,
+            };
+          }
           if (!acknowledgesFailure) {
             // The model is claiming success despite a failed tool call.
             // Feed the failure back — do not accept "complete".

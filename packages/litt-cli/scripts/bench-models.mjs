@@ -80,6 +80,14 @@ async function chat(model, messages, extra = {}) {
       model,
       messages,
       stream: false,
+      // Match the runtime's request shape. LiTT sends reasoning_effort:none
+      // through the OpenAI bridge so thinking builds answer in `content`;
+      // the native /api/chat equivalent is think:false. Without it a
+      // thinking model puts the whole answer in `thinking`, content is
+      // empty, and every probe reads as a capability failure when it is
+      // really a probe mismatch (measured on litt-tools:4k and
+      // litt-hermes-fast:4k, 2026-12-11).
+      think: false,
       options: { temperature: 0, num_predict: 120, ...(extra.options ?? {}) },
       ...(extra.tools ? { tools: extra.tools } : {}),
     }),
@@ -93,6 +101,7 @@ async function chat(model, messages, extra = {}) {
     content: typeof message.content === "string" ? message.content : "",
     toolCalls: Array.isArray(message.tool_calls) ? message.tool_calls : [],
     evalCount: data.eval_count ?? null,
+    thinking: typeof message.thinking === "string" ? message.thinking : "",
   };
 }
 

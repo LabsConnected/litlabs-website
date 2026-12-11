@@ -1,4 +1,4 @@
-PASS  boots in a real PTY  — 979 ms to first interactive frame
+PASS  boots in a real PTY  — 875 ms to first interactive frame
 PASS  composer pinned to the bottom of the viewport  — composer row 27/32
 PASS  status strip sits under the composer  — status row 29
 PASS  wordmark renders exactly once  — 1 occurrence(s)
@@ -10,14 +10,14 @@ PASS  a 40-line paste fills the draft without submitting  — composer tail: xxx
 PASS  wheel/drag sequences are consumed, never rendered  — no mouse-report text in the frame
 PASS  resize to 60x22 keeps the composer  — composer row 20
 PASS  resize back to 120x32 keeps header, composer and status
-startup: 979 ms · bytes emitted: 37268 · RSS: 126124 KB
+startup: 875 ms · bytes emitted: 46887 · RSS: 127668 KB
 ---- FINAL FRAME ----
     ▄       ▪  ▄▄▄▄▄▄  ▄▄▄▄▄▄
     █       █    █       █
     █▄▄▄▄   █    █       █
     ╰─────────────────────╼ ◆
     T H I N K . B U I L D .
-  litlabs-website / wip/core-intelligence-on-main · 3 modified · 4 untracked
+  litlabs-website / wip/core-intelligence-on-main · 6 modified · 3 untracked
   ────────────────────────────────────────────────────────────────────────────────────────
 
   What do you want to build?
