@@ -12,7 +12,10 @@ import {
   Building2,
   Check,
   ChevronDown,
+  Eye,
   FileStack,
+  Globe,
+  LayoutGrid,
   MapPin,
   MessageSquare,
   Mic,
@@ -159,6 +162,174 @@ function HeroSection() {
   );
 }
 
+/* ── LiTTree connection diagram ──────────────────────────────
+   Replaces the lotus artwork (Larry, 2026-12-10: "something
+   cool that's like a LiTTree, like a diagram of everything
+   getting connected"). The tree is the system: roots are your
+   files, the trunk is the Studio workspace, the branches carry
+   the creative loop (describe → plan → preview → checks →
+   launch), and websites and apps are what grows. Real vector
+   and code with crisp text at every width — no generated
+   raster, no invented facts. Node positions are percentages of
+   the panel so the same diagram holds at phone and desktop
+   widths; Larry has more material to fold in after this first
+   version. */
+
+const DIAGRAM_NODES = [
+  { icon: MessageSquare, title: "Describe it", sub: "talk or type", x: 13, y: 17 },
+  { icon: Workflow, title: "Plan", sub: "step by step", x: 32, y: 11 },
+  { icon: Eye, title: "Preview", sub: "see it live", x: 50, y: 9 },
+  { icon: ShieldCheck, title: "Checks", sub: "quality pass", x: 68, y: 11 },
+  { icon: Rocket, title: "Launch", sub: "real web address", x: 87, y: 17 },
+  { icon: Globe, title: "Websites", sub: "business sites", x: 23, y: 79 },
+  { icon: LayoutGrid, title: "Apps", sub: "web apps", x: 77, y: 79 },
+  { icon: FileStack, title: "Files", sub: "your control", x: 50, y: 87 },
+] as const;
+
+/** Branch curves from the canopy hub out to each node (percent space). */
+const DIAGRAM_BRANCHES = [
+  "M50 44 C38 40 24 30 14.5 19.5",
+  "M50 43 C44 32 38 20 33 13.5",
+  "M50 42 C50 32 50 22 50 12.5",
+  "M50 43 C56 32 62 20 67 13.5",
+  "M50 44 C62 40 76 30 85.5 19.5",
+  "M47 52 C38 62 30 70 24.5 76",
+  "M53 52 C62 62 70 70 75.5 76",
+] as const;
+
+const DIAGRAM_LEAVES = [
+  { x: 21, y: 27 },
+  { x: 41, y: 21 },
+  { x: 59, y: 21 },
+  { x: 79, y: 27 },
+  { x: 35, y: 63 },
+  { x: 65, y: 63 },
+] as const;
+
+function LittTreeDiagram() {
+  return (
+    <div className="relative mt-10 aspect-[10/9] overflow-hidden rounded-3xl border border-white/10 bg-[#0D0D0E] sm:aspect-[16/8]">
+      {/* Soft green heart-glow behind the canopy — one accent family. */}
+      <div
+        aria-hidden
+        className="absolute inset-0"
+        style={{
+          background:
+            "radial-gradient(circle at 50% 46%, rgba(184,255,46,0.08), transparent 55%)",
+        }}
+      />
+      <svg
+        aria-hidden
+        className="absolute inset-0 h-full w-full"
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        fill="none"
+      >
+        {/* ground */}
+        <path
+          d="M28 94.5 H72"
+          stroke="rgba(255,255,255,0.10)"
+          strokeWidth="1"
+          vectorEffect="non-scaling-stroke"
+        />
+        {/* roots */}
+        <path
+          d="M50 86 C44 90 38 92 33 94"
+          stroke="rgba(184,255,46,0.35)"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+        <path
+          d="M50 87 C50 91 50 93 50 95"
+          stroke="rgba(184,255,46,0.35)"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+        <path
+          d="M50 86 C56 90 62 92 67 94"
+          stroke="rgba(184,255,46,0.35)"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+        {/* trunk */}
+        <path
+          d="M50 52 C50 64 50 74 50 85"
+          stroke="rgba(184,255,46,0.55)"
+          strokeWidth="5"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+        {/* branches */}
+        {DIAGRAM_BRANCHES.map((d) => (
+          <path
+            key={d}
+            d={d}
+            stroke="rgba(184,255,46,0.45)"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            vectorEffect="non-scaling-stroke"
+          />
+        ))}
+        {/* the creative loop, flowing describe → launch */}
+        <path
+          className="hm-diagram-flow"
+          d="M13 17 Q22.5 8 32 11 Q41 6 50 9 Q59 6 68 11 Q77.5 8 87 17"
+          stroke="rgba(184,255,46,0.75)"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+      {/* leaves along the branches */}
+      {DIAGRAM_LEAVES.map((leaf) => (
+        <span
+          key={`${leaf.x}-${leaf.y}`}
+          aria-hidden
+          className="absolute h-[5px] w-[5px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[rgba(184,255,46,0.55)]"
+          style={{ left: `${leaf.x}%`, top: `${leaf.y}%` }}
+        />
+      ))}
+      {/* canopy hub — the workspace everything connects through */}
+      <div className="absolute left-1/2 top-[46%] -translate-x-1/2 -translate-y-1/2">
+        <div
+          aria-hidden
+          className="hm-diagram-pulse absolute inset-0 rounded-full border border-[rgba(184,255,46,0.35)]"
+        />
+        <div className="relative flex h-24 w-24 flex-col items-center justify-center rounded-full border border-[rgba(184,255,46,0.45)] bg-[#101410] text-center sm:h-36 sm:w-36">
+          <Sparkles className="text-[var(--hm-green)]" size={20} />
+          <p className="mt-1 text-sm font-black leading-tight text-white sm:text-lg">
+            LiTT Studio
+          </p>
+          <p className="text-[10px] font-semibold text-zinc-400 sm:text-xs">
+            one workspace
+          </p>
+        </div>
+      </div>
+      {/* connected nodes */}
+      {DIAGRAM_NODES.map((node) => (
+        <div
+          key={node.title}
+          className="absolute -translate-x-1/2 -translate-y-1/2"
+          style={{ left: `${node.x}%`, top: `${node.y}%` }}
+        >
+          <div className="flex flex-col items-center rounded-2xl border border-white/10 bg-[#101012]/95 px-2.5 py-2 text-center shadow-[0_8px_24px_rgba(0,0,0,0.45)] sm:px-4 sm:py-3">
+            <node.icon className="text-[var(--hm-green)]" size={16} />
+            <p className="mt-1 whitespace-nowrap text-[13px] font-bold leading-tight text-white sm:text-base">
+              {node.title}
+            </p>
+            <p className="hidden whitespace-nowrap text-xs text-zinc-400 sm:block">
+              {node.sub}
+            </p>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /* ── 2. Platform preview ─────────────────────────────────── */
 
 function PlatformPreviewSection() {
@@ -174,15 +345,7 @@ function PlatformPreviewSection() {
           }
           copy="Describe the outcome. Watch the plan, preview, checks, files, and launch happen in one connected loop."
         />
-        <div className="relative mt-10 aspect-[16/8] overflow-hidden rounded-3xl border border-white/10">
-          <Image
-            src="/studio/creative-engine-hero.png"
-            alt="Artwork produced in LiTT's creative workspace"
-            fill
-            sizes="(max-width: 1280px) 100vw, 1280px"
-            className="object-cover"
-          />
-        </div>
+        <LittTreeDiagram />
         <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
           <p className="max-w-xl text-sm leading-relaxed text-zinc-400">
             No mockups and no staged screenshots: the workspace itself is live. Open Studio and see the real
