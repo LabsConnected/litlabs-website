@@ -210,6 +210,68 @@ function HeroSection() {
 
 /* ── 2. Platform preview ─────────────────────────────────── */
 
+function LivingTree() {
+  const nodes = [
+    { label: "AI Chat", x: 70, y: 142, icon: MessageSquare, detail: "Describe what you want to create." },
+    { label: "Plan", x: 130, y: 65, icon: Workflow, detail: "Organize the work into a plan." },
+    { label: "Build", x: 240, y: 35, icon: Braces, detail: "Create and develop your project." },
+    { label: "Visual Editor", x: 350, y: 65, icon: Palette, detail: "Work with the visual canvas." },
+    { label: "Live Preview", x: 410, y: 142, icon: Sparkles, detail: "Explore the project preview." },
+    { label: "Checks", x: 65, y: 250, icon: ShieldCheck, detail: "Review available project checks." },
+    { label: "Publish", x: 415, y: 250, icon: Rocket, detail: "Review and launch your project." },
+    { label: "Websites", x: 92, y: 365, icon: Building2, detail: "Create websites in your workspace." },
+    { label: "Apps", x: 388, y: 365, icon: Braces, detail: "Develop applications in your workspace." },
+    { label: "Project Files", x: 145, y: 455, icon: FileStack, detail: "Work with your project files." },
+    { label: "Media & Assets", x: 335, y: 455, icon: Palette, detail: "Work with creative assets." },
+  ];
+  const [active, setActive] = useState<number | null>(null);
+  return (
+    <div className="relative mt-10 overflow-hidden rounded-3xl border border-lime-400/20 bg-[#09090d] p-3 sm:p-6">
+      <style>{`
+        @keyframes living-tree-flow { to { stroke-dashoffset: -72; } }
+        .living-tree-flow { animation: living-tree-flow 3s linear infinite; }
+        @media (prefers-reduced-motion: reduce) { .living-tree-flow { animation: none; } }
+      `}</style>
+      <div className="relative mx-auto aspect-[480/510] w-full max-w-[620px]">
+        <svg viewBox="0 0 480 510" className="absolute inset-0 h-full w-full" aria-hidden="true">
+          <defs>
+            <linearGradient id="living-tree-neon" x1="0" y1="0" x2="1" y2="1"><stop stopColor="#baff35"/><stop offset="1" stopColor="#a855f7"/></linearGradient>
+            <radialGradient id="living-tree-aura"><stop stopColor="#a855f7" stopOpacity=".24"/><stop offset="1" stopColor="#09090d" stopOpacity="0"/></radialGradient>
+          </defs>
+          <ellipse cx="240" cy="250" rx="230" ry="245" fill="url(#living-tree-aura)"/>
+          <path d="M240 210 C220 300 265 380 240 454 M240 454 Q185 475 100 484 M240 454 Q295 475 380 484" fill="none" stroke="#a855f7" strokeWidth="12" opacity=".15"/>
+          <path d="M240 210 C220 300 265 380 240 454 M240 454 Q185 475 100 484 M240 454 Q295 475 380 484" fill="none" stroke="url(#living-tree-neon)" strokeWidth="4"/>
+          {nodes.map((node) => {
+            const d = `M240 210 C240 ${node.y}, ${node.x} 210, ${node.x} ${node.y}`;
+            return <g key={node.label}><path d={d} fill="none" stroke="#a855f7" strokeWidth="9" opacity=".12"/><path d={d} fill="none" stroke="url(#living-tree-neon)" strokeWidth="2.5"/><path d={d} fill="none" stroke="#d9ff9a" strokeWidth="2" strokeDasharray="5 31" className="living-tree-flow"/></g>;
+          })}
+          {Array.from({ length: 14 }, (_, i) => {
+            const angle = Math.PI + i * Math.PI / 13;
+            const x = 240 + Math.cos(angle) * 172;
+            const y = 210 + Math.sin(angle) * 148;
+            return <ellipse key={i} cx={x} cy={y} rx="5" ry="12" transform={`rotate(${i * 14 - 90} ${x} ${y})`} fill={i % 2 ? "#a855f7" : "#baff35"} opacity=".65"/>;
+          })}
+          <ellipse cx="240" cy="485" rx="142" ry="17" fill="none" stroke="#a855f7" opacity=".45"/>
+          <ellipse cx="240" cy="485" rx="110" ry="11" fill="none" stroke="#baff35" opacity=".5"/>
+        </svg>
+        <div className="absolute left-1/2 top-[41.18%] flex aspect-square w-[25%] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-2 border-lime-300 bg-[#111019] text-center shadow-[0_0_28px_#a855f780]">
+          <Sparkles className="h-[24%] w-[24%] text-lime-300" aria-hidden="true"/>
+          <span className="mt-1 text-[clamp(11px,2.7vw,20px)] font-black text-white">LiTT Studio</span>
+          <span className="text-[clamp(8px,1.8vw,12px)] text-zinc-300">One workspace</span>
+        </div>
+        {nodes.map((node, i) => (
+          <button key={node.label} type="button" aria-pressed={active === i} onClick={() => setActive(active === i ? null : i)}
+            style={{ left: `${node.x / 480 * 100}%`, top: `${node.y / 510 * 100}%` }}
+            className={`absolute flex min-h-[44px] w-[23%] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center gap-1 rounded-xl border bg-[#111019] px-1 py-2 text-center text-[clamp(10px,2.4vw,16px)] font-bold leading-tight text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-lime-300 ${active === i ? "border-lime-300 shadow-[0_0_20px_#baff3566]" : "border-purple-400/70 shadow-[0_0_12px_#a855f744]"}`}>
+            <node.icon className="h-4 w-4 text-lime-300 sm:h-6 sm:w-6" aria-hidden="true"/>{node.label}
+          </button>
+        ))}
+      </div>
+      <p aria-live="polite" className="mx-auto min-h-[3rem] max-w-md px-2 text-center text-sm text-zinc-300">{active === null ? "Explore the connected creative workflow. Tap a branch to learn more." : nodes[active].detail}</p>
+    </div>
+  );
+}
+
 function PlatformPreviewSection() {
   return (
     <section className="border-b border-white/10 bg-[#0A0A0B]">
@@ -223,15 +285,7 @@ function PlatformPreviewSection() {
           }
           copy="Describe the outcome. Watch the plan, preview, checks, files, and launch happen in one connected loop."
         />
-        <div className="relative mt-10 aspect-[16/8] overflow-hidden rounded-3xl border border-white/10">
-          <Image
-            src="/studio/creative-engine-hero.png"
-            alt="Artwork produced in LiTT's creative workspace"
-            fill
-            sizes="(max-width: 1280px) 100vw, 1280px"
-            className="object-cover"
-          />
-        </div>
+        <LivingTree />
         <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
           <p className="max-w-xl text-sm leading-relaxed text-zinc-400">
             No mockups and no staged screenshots: the workspace itself is live. Open Studio and see the real
