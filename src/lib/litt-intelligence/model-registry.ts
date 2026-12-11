@@ -670,6 +670,28 @@ function seedRecords(): Map<string, ModelRecord> {
       priority: 28,
       healthState: "unknown",
     },
+    {
+      // litt-hermes:64k (4B, num_ctx 65536) — first local build writer:
+      // the 1.5B coder emits bare-JSON tool markup the parser cannot
+      // safely normalize on the full build prompt (golden re-proof
+      // 2026-12-11, three consecutive parse failures), while the 4B
+      // hermes build is the stronger tool caller with window to spare.
+      provider: "ollama",
+      canonicalId: "ollama-litt-hermes-64k",
+      providerModelId: "litt-hermes:64k",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: true,
+        vision: false,
+        contextWindow: 65_536,
+        deterministicCodegen: true,
+      },
+      priority: 27,
+      healthState: "unknown",
+    },
   ];
 
   const map = new Map<string, ModelRecord>();
