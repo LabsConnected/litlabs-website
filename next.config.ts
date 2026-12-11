@@ -37,7 +37,7 @@ export const nextConfig: NextConfig = {
   // Origin header) for phone previews over http://100.107.123.73:<port>,
   // which leaves the page unhydrated -- dead hamburger menu, no Clerk
   // sign-in form (verified 2026-12-10, local-first preview).
-  allowedDevOrigins: ["127.0.0.1", "localhost", "192.168.0.77", "100.107.123.73"],
+  allowedDevOrigins: ["127.0.0.1", "localhost", "192.168.0.77", "100.107.123.73", "litreeceo.tail04f279.ts.net"],
 
   // Avoid Windows EPERM errors during .next cleanup
   cleanDistDir: false,
