@@ -478,7 +478,7 @@ function providerDefs(requirements?: RouteRequirements): ProviderDef[] {
         process.env.OLLAMA_MODEL
           ? [process.env.OLLAMA_MODEL]
           : requirements?.reliableFileWriting
-            ? ["litt-coder:16k", "litt-hermes-fast:8k"]
+            ? ["litt-coder:32k", "litt-coder:16k", "litt-hermes-fast:8k"]
             : ["auto"],
     },
     {

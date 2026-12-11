@@ -507,7 +507,7 @@ describe("provider registry — BUILD writer filter covers every provider (Journ
     const plan = planBasicRoutes(BUILD_REQ);
     const ollama = plan.providers.find((p) => p.provider === "ollama");
     expect(ollama).toBeDefined();
-    expect(ollama!.models).toEqual(["litt-coder:16k", "litt-hermes-fast:8k"]);
+    expect(ollama!.models).toEqual(["litt-coder:32k", "litt-coder:16k", "litt-hermes-fast:8k"]);
     // Cloud-first by default.
     expect(plan.providers[0].provider).toBe("gemini");
   });

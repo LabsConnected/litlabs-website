@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import {
   approvalForConversation,
+  customerToolLabel,
   useExecutionStore,
   type ExecutionEvent,
   type ExecutionPhase,
@@ -576,7 +577,7 @@ function ApprovalCard({
         </span>
       </div>
       <div className="text-[10px] leading-tight pb-2" style={{ color: "var(--text-secondary)" }}>
-        <span className="font-bold">{approval.toolId.replace(/_/g, " ")}</span>
+        <span className="font-bold">{customerToolLabel(approval.toolId)}</span>
         <div className="pt-0.5" style={{ color: "var(--text-muted)" }}>{approval.reason}</div>
         {details.subject && (
           <div className="pt-0.5" style={{ color: "var(--text-secondary)" }}>

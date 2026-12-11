@@ -648,6 +648,28 @@ function seedRecords(): Map<string, ModelRecord> {
       priority: 29,
       healthState: "unknown",
     },
+    {
+      // litt-coder:32k — same Qwen2.5-Coder 1.5B weights as :16k with
+      // num_ctx 32768. Build prompts measure ~15k tokens (system + tools
+      // + topic pack), which left <900 output tokens in a 16k window and
+      // truncated file writes mid-tool-call (golden re-proof
+      // 2026-12-11). The 32k window leaves room for a full page write.
+      provider: "ollama",
+      canonicalId: "ollama-litt-coder-32k",
+      providerModelId: "litt-coder:32k",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: true,
+        vision: false,
+        contextWindow: 32_768,
+        deterministicCodegen: true,
+      },
+      priority: 28,
+      healthState: "unknown",
+    },
   ];
 
   const map = new Map<string, ModelRecord>();
