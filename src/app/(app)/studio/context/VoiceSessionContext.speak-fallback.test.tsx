@@ -4,12 +4,10 @@ import React from "react";
 import { createInitialTimingMetrics } from "@/features/voice/types";
 
 /**
- * Regression test for the Greptile P1 on PR #757:
- * /api/voice/health reports configured:false when only the INWORLD
- * token path is missing — it says nothing about the OpenAI
- * /api/voice/tts endpoint or browser speechSynthesis. The probe must
- * gate the Inworld step alone; returning early killed both fallbacks
- * and "Speak" silently stopped working on those deployments.
+ * Browser-voice contract (Larry, 2026-12-11): Studio chat voice is free
+ * browser speech. speakText must use speechSynthesis directly — never
+ * the Inworld transport, never /api/voice/tts, never a health probe —
+ * and spoken replies default OFF so nothing talks uninvited.
  */
 
 const mocks = vi.hoisted(() => {
@@ -46,10 +44,6 @@ vi.mock("@/features/voice/store/useVoiceStore", () => ({
 
 import { VoiceSessionProvider, useVoiceSession, type VoiceSessionCtx } from "./VoiceSessionContext";
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return { ok: status >= 200 && status < 300, status, json: async () => body } as Response;
-}
-
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
@@ -64,21 +58,15 @@ beforeEach(() => {
     "SpeechSynthesisUtterance",
     class {
       text: string;
+      voice: unknown = null;
+      lang = "";
+      rate = 1;
+      pitch = 1;
+      onend: (() => void) | null = null;
+      onerror: ((e: { error: string }) => void) | null = null;
       constructor(text: string) {
         this.text = text;
       }
-    },
-  );
-  vi.stubGlobal(
-    "Audio",
-    class {
-      onended: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      constructor(public src: string) {}
-      play() {
-        return Promise.resolve();
-      }
-      pause() {}
     },
   );
 });
@@ -97,51 +85,75 @@ function mountSession() {
   return () => session!;
 }
 
-describe("speakText — Inworld unconfigured must not kill the fallback chain", () => {
-  it("falls through to /api/voice/tts when the health probe says Inworld is unavailable", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("/api/voice/health")) {
-        return jsonResponse({ configured: false, available: false });
-      }
-      if (url.includes("/api/voice/tts")) {
-        return jsonResponse({ audioUrl: "data:audio/mp3;base64,AAAA" });
-      }
-      return jsonResponse({}, 404);
+describe("speakText — free browser speech, no cloud path", () => {
+  it("does not speak by default (spoken replies default OFF)", async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new Error("no network voice calls allowed");
     });
     vi.stubGlobal("fetch", fetchMock);
 
     const getSession = mountSession();
+    expect(getSession().ttsEnabled).toBe(false);
     await act(async () => {
       await getSession().speakText("Hello there");
     });
 
+    expect(vi.mocked(window.speechSynthesis.speak)).not.toHaveBeenCalled();
     expect(mocks.inworld.speakText).not.toHaveBeenCalled();
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/api/voice/tts",
-      expect.objectContaining({ method: "POST" }),
-    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("reaches browser speechSynthesis when both Inworld and the TTS endpoint are unavailable", async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes("/api/voice/health")) {
-        return jsonResponse({ configured: false, available: false });
-      }
-      if (url.includes("/api/voice/tts")) {
-        return jsonResponse({ error: "OpenAI API key not configured" }, 500);
-      }
-      return jsonResponse({}, 404);
+  it("speaks via speechSynthesis when enabled — no Inworld, no /api/voice fetch", async () => {
+    localStorage.setItem("litt:voice:ttsEnabled", "1");
+    const fetchMock = vi.fn(async () => {
+      throw new Error("no network voice calls allowed");
     });
     vi.stubGlobal("fetch", fetchMock);
 
     const getSession = mountSession();
+    expect(getSession().ttsEnabled).toBe(true);
     await act(async () => {
       await getSession().speakText("Hello there");
     });
 
     expect(mocks.inworld.speakText).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(vi.mocked(window.speechSynthesis.speak)).toHaveBeenCalledTimes(1);
+    const utterance = vi.mocked(window.speechSynthesis.speak).mock
+      .calls[0][0] as unknown as { text: string };
+    expect(utterance.text).toContain("Hello there");
+    expect(getSession().voiceOutputState).toBe("speaking");
+  });
+
+  it("toggleTts persists the choice in the shared pref key", async () => {
+    const getSession = mountSession();
+    expect(getSession().ttsEnabled).toBe(false);
+
+    act(() => {
+      getSession().toggleTts();
+    });
+    expect(getSession().ttsEnabled).toBe(true);
+    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("1");
+
+    act(() => {
+      getSession().toggleTts();
+    });
+    expect(getSession().ttsEnabled).toBe(false);
+    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("0");
+  });
+
+  it("stopSpeaking cancels browser speech immediately", async () => {
+    localStorage.setItem("litt:voice:ttsEnabled", "1");
+    const getSession = mountSession();
+    await act(async () => {
+      await getSession().speakText("Hello there");
+    });
+    expect(getSession().voiceOutputState).toBe("speaking");
+
+    act(() => {
+      getSession().stopSpeaking();
+    });
+    expect(vi.mocked(window.speechSynthesis.cancel)).toHaveBeenCalled();
+    expect(getSession().voiceOutputState).toBe("idle");
   });
 });

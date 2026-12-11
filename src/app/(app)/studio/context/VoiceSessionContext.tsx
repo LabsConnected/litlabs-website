@@ -1,43 +1,33 @@
 "use client";
 
 /**
- * VoiceSessionContext — persistent Inworld voice session.
+ * VoiceSessionContext — Studio chat voice on the browser's built-in speech.
  *
- * ARCHITECTURE (v2 — ghost transcription fix):
- * - Uses useInworldSession for STT (WebSocket → voice-server proxy → Inworld)
- * - Uses Inworld TTS (inworld-tts-2 with configured INWORLD_LITT_VOICE / INWORLD_SPARK_VOICE)
- *   when the transport is connected. A single inline style tag steers delivery
- *   ("deep, calm, precise" for LiTT) — the WebSocket API has no request-level
- *   instruction field, so steering is inline, not in session config.
- * - Spoken register: long replies are condensed to 1–2 spoken-style sentences
- *   via /api/voice/speak-summary (gpt-4o-mini) before TTS — the full text
- *   stays on screen, only the spoken form changes.
- * - TTS fallback chain: Inworld → /api/voice/tts (OpenAI tts-1, server-side,
- *   no getVoices race) → raw browser speechSynthesis (last resort only).
- *   The fallback chain only fires if Inworld played NO audio yet
- *   (double-speak guard).
- * - PUSH-TO-TALK ONLY: tap to start recording, tap again to stop.
- *   Hands-free/continuous mode is REMOVED to prevent ghost transcription.
- * - Client-side VAD gates when audio is sent to Inworld (see voice-vad.ts)
- * - Transcript validation gate rejects filler/noise/empty/duplicate transcripts
- *   (see transcript-validation.ts)
- * - Echo isolation: mic is PAUSED during TTS playback and resumed after cooldown
- * - Default UX: stop recording → transcript appears as editable draft → user presses Send.
- *   Auto-send (autoSendEnabled) defaults to VOICE_GATE_CONFIG.ptt.autoSendDefault;
- *   a stored pref always wins — session, voice-prefs, and the Settings card
- *   all read through readAutoSendEnabled() so they cannot disagree (B-01).
- * - State machine: idle → requesting_permission → connecting → listening →
- *   processing → transcript_ready → sending → assistant_speaking → idle
- * - Only explicit "End Voice" / unmount / fatal error destroys the session
+ * Larry's ruling (2026-12-11): chat voice is FREE browser speech, not the
+ * paid cloud path. The old path — Inworld STT/TTS over the voice-server
+ * proxy, OpenAI tts-1 fallback, gpt-4o-mini spoken summaries — billed per
+ * minute and needed always-on voice servers. That infrastructure is left
+ * untouched; Studio chat no longer uses it.
+ *
+ * - Input: Web Speech API recognition (see browser-voice.ts). Tap mic,
+ *   talk, interim words show live in the composer, tap Stop and the final
+ *   transcript lands IN the composer for review — the user sends it.
+ *   Browsers without recognition get a plain unsupported message, never a
+ *   silent dead button and never a surprise cloud fallback.
+ * - Output: speechSynthesis, only when the user turns spoken replies on
+ *   (default OFF — no surprise audio; stored pref wins). Long replies
+ *   speak their first sentences locally; full text stays on screen.
+ * - PUSH-TO-TALK ONLY: tap to start, tap again to stop.
+ * - Auto-send (autoSendEnabled) still governs the legacy cloud transcript
+ *   handler; browser dictation always lands in the composer for review.
+ * - State machine: idle → requesting_permission → listening → processing
+ *   → idle (dictation) / assistant_speaking → idle (spoken replies).
  *
  * Provider hierarchy (mounted in StudioOS.tsx):
  *   <VoiceSessionProvider>  ← this file
  *     <StudioShell>         ← tool switching happens here, voice persists
  *
- * @see src/features/voice/hooks/useInworldSession.ts
- * @see src/features/voice/lib/voice-vad.ts
- * @see src/features/voice/lib/transcript-validation.ts
- * @see voice-server/server.mjs (WebSocket proxy to Inworld)
+ * @see src/features/voice/lib/browser-voice.ts
  */
 
 import {
@@ -50,20 +40,24 @@ import {
   useState,
 } from "react";
 import { sanitizeSpeech } from "@/features/voice/lib/sanitizeSpeech";
+import { SPOKEN_DIRECT_MAX_CHARS } from "@/features/voice/lib/spokenSummary";
 import {
-  fetchSpokenSummary,
-  SPOKEN_DIRECT_MAX_CHARS,
-} from "@/features/voice/lib/spokenSummary";
+  chunkForSpeech,
+  classifyRecognitionError,
+  getSpeechRecognitionCtor,
+  isBrowserVoiceOutputSupported,
+  isBrowserVoiceSupported,
+  pickBrowserVoice,
+  spokenForm,
+  type BrowserSpeechRecognition,
+} from "@/features/voice/lib/browser-voice";
 import { useVoiceStore } from "@/features/voice/store/useVoiceStore";
 import { createInitialTimingMetrics, computeLatencies, type VoiceTimingMetrics } from "@/features/voice/types";
 import { useInworldSession, type TranscriptMetadata } from "@/features/voice/hooks/useInworldSession";
 import { validateTranscript, type RejectionReason, type TranscriptValidationResult } from "@/features/voice/lib/transcript-validation";
 import { VOICE_GATE_CONFIG } from "@/features/voice/lib/voice-gate-config";
-import { readAutoSendEnabled } from "@/features/voice/lib/voice-prefs";
-import {
-  classifyVoiceFailure,
-  VOICE_FAILURE_MESSAGES,
-} from "@/features/voice/lib/voice-failure";
+import { readAutoSendEnabled, readTtsEnabled } from "@/features/voice/lib/voice-prefs";
+import { VOICE_FAILURE_MESSAGES } from "@/features/voice/lib/voice-failure";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -146,11 +140,10 @@ export interface VoiceSessionCtx {
   latencies: ReturnType<typeof computeLatencies>;
   ttsEnabled: boolean;
   /**
-   * Server-reported voice availability (probed once per session via
-   * /api/voice/health). When false the deployment has no voice provider
-   * configured — TTS/STT calls short-circuit quietly instead of running
-   * the failing chain and spamming console errors. Truthful UI state
-   * (disable/hide voice controls) should key off this, not optimism.
+   * Browser voice availability: true when this browser ships speech
+   * recognition and/or speech synthesis. Studio chat voice is free
+   * browser speech (Larry, 2026-12-11) — no server probe, no cloud
+   * provider. Truthful UI state keys off this, not optimism.
    */
   voiceAvailable: boolean;
   /** Auto-send finalized transcript (default: VOICE_GATE_CONFIG.ptt.autoSendDefault). */
@@ -198,39 +191,8 @@ let activeStream: MediaStream | null = null;
 
 const noop = () => {};
 
-// ---------------------------------------------------------------------------
-// Voice availability probe — one cheap health check per session.
-// /api/voice/health reports { configured, available, tokenService } without
-// minting a token. "false" only on an explicit unconfigured/unavailable
-// answer; transport errors resolve true (unknown → let the chain decide).
-// ---------------------------------------------------------------------------
-
-let voiceAvailabilityProbe: Promise<boolean> | null = null;
-
-function probeVoiceAvailability(): Promise<boolean> {
-  if (!voiceAvailabilityProbe) {
-    voiceAvailabilityProbe = fetch("/api/voice/health", {
-      credentials: "include",
-      cache: "no-store",
-      headers: { Accept: "application/json" },
-    })
-      .then(async (res) => {
-        if (!res.ok) return true; // unknown — do not permanently suppress
-        const body = (await res.json().catch(() => null)) as {
-          configured?: boolean;
-          available?: boolean;
-        } | null;
-        if (!body) return true;
-        if (body.configured === false || body.available === false) return false;
-        return true;
-      })
-      .catch(() => true);
-  }
-  return voiceAvailabilityProbe;
-}
-
 const defaultDiagnostics: VoiceDiagnostics = {
-  provider: "inworld",
+  provider: "browser",
   transportConnected: false,
   micActive: false,
   voicePhase: "idle",
@@ -262,8 +224,8 @@ const defaultCtx: VoiceSessionCtx = {
   voiceMode: null,
   timing: createInitialTimingMetrics(),
   latencies: computeLatencies(createInitialTimingMetrics()),
-  ttsEnabled: true,
-  voiceAvailable: true,
+  ttsEnabled: false,
+  voiceAvailable: false,
   autoSendEnabled: VOICE_GATE_CONFIG.ptt.autoSendDefault,
   diagnostics: defaultDiagnostics,
   startVoice: noop,
@@ -316,11 +278,11 @@ export function VoiceSessionProvider({
   );
   const [availableDevices, setAvailableDevices] = useState<MediaDeviceInfo[]>([]);
   const [voiceMode, setVoiceMode] = useState<"live" | "recording" | null>(null);
-  const [ttsEnabled, setTtsEnabled] = useState<boolean>(() => {
-    if (typeof window === "undefined") return true;
-    const stored = localStorage.getItem(TTS_PREF_KEY);
-    return stored === null ? true : stored === "1";
-  });
+  // Spoken replies default OFF (no surprise audio); a stored pref wins.
+  // Read through the SAME helper Settings uses so they cannot disagree.
+  const [ttsEnabled, setTtsEnabled] = useState<boolean>(() =>
+    readTtsEnabled(),
+  );
   // B-01: read through the SAME helper voice-prefs/Settings use — a
   // stored pref wins; when nothing is stored the config default applies.
   // The previous initializer (`getItem(...) === "1"`) hard-coded unset →
@@ -329,7 +291,7 @@ export function VoiceSessionProvider({
   const [autoSendEnabled, setAutoSendEnabled] = useState<boolean>(() =>
     readAutoSendEnabled(),
   );
-  const [voiceAvailable, setVoiceAvailable] = useState<boolean>(true);
+  const [voiceAvailable] = useState<boolean>(() => isBrowserVoiceSupported());
   const [diagnostics, setDiagnostics] = useState<VoiceDiagnostics>(defaultDiagnostics);
   const [pendingTranscript, setPendingTranscriptState] = useState<string | null>(null);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -361,8 +323,12 @@ export function VoiceSessionProvider({
   const onTranscriptCompleteRef = useRef<((text: string) => void) | null>(null);
   /** Recording timer interval. */
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  /** In-flight /api/voice/tts fallback audio element (cancelled by stopSpeaking). */
-  const fallbackAudioRef = useRef<HTMLAudioElement | null>(null);
+  /** Live browser speech-recognition session (free dictation path). */
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  /** Accumulated final transcript for the live dictation session. */
+  const dictationFinalRef = useRef("");
+  /** True when the user cancelled dictation — onend discards silently. */
+  const dictationCancelledRef = useRef(false);
 
   // Keep pref refs in sync
   useEffect(() => { ttsEnabledRef.current = ttsEnabled; }, [ttsEnabled]);
@@ -775,36 +741,154 @@ export function VoiceSessionProvider({
       const generation = sessionGenerationRef.current;
       cleanup();
 
-      if (!navigator.mediaDevices?.getUserMedia) {
-        const msg = VOICE_FAILURE_MESSAGES.unsupported;
+      // Free browser dictation (Larry, 2026-12-11): recognition runs in
+      // the browser — no voice server, no per-minute cloud bill. A
+      // browser without recognition gets a plain message, never a silent
+      // dead button and never a surprise cloud fallback.
+      const RecognitionCtor = getSpeechRecognitionCtor();
+      if (!RecognitionCtor) {
+        const msg =
+          "Voice input isn't supported in this browser. Try Chrome or Edge, or type your message instead.";
         setVoiceState("unsupported");
         voiceStateRef.current = "unsupported";
         setVoiceInputState("error");
         voiceInputStateRef.current = "error";
         setErrorMessage(msg);
-        updateDiagnostics({ lastError: msg });
+        updateDiagnostics({ lastError: msg, provider: "browser" });
         micStartInProgressRef.current = false;
         return;
       }
 
-      setVoiceState("connecting");
-      voiceStateRef.current = "connecting";
-      setVoiceInputState("connecting");
-      voiceInputStateRef.current = "connecting";
-
       try {
-        // startListening connects the transport (if not already) AND starts mic.
-        await inworldSession.startListening();
+        const recognition = new RecognitionCtor();
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.lang = "en-US";
+        recognition.maxAlternatives = 1;
+        dictationFinalRef.current = "";
+        dictationCancelledRef.current = false;
+        recognitionRef.current = recognition;
 
-        if (generation !== sessionGenerationRef.current) {
-          inworldSession.stopListening();
-          inworldSession.disconnect();
-          micStartInProgressRef.current = false;
-          return;
-        }
+        recognition.onresult = (event) => {
+          if (generation !== sessionGenerationRef.current) return;
+          let interim = "";
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const result = event.results[i];
+            const text = result[0]?.transcript ?? "";
+            if (result.isFinal) {
+              dictationFinalRef.current =
+                `${dictationFinalRef.current} ${text}`.trim();
+            } else {
+              interim += text;
+            }
+          }
+          // Live words in the composer placeholder while speaking.
+          setTranscript(
+            `${dictationFinalRef.current} ${interim}`.trim(),
+          );
+          if (interim && voiceStateRef.current === "listening") {
+            setVoiceState("user_speaking");
+            voiceStateRef.current = "user_speaking";
+          }
+        };
 
-        inworldConnectedRef.current = true;
-        setVoiceTransportConnected(true);
+        recognition.onerror = (event) => {
+          if (generation !== sessionGenerationRef.current) return;
+          const kind = classifyRecognitionError(event.error);
+          if (kind === "aborted" || kind === "no_speech") {
+            // aborted = our own cancel; no_speech ends via onend, which
+            // delivers the plain "didn't hear anything" message.
+            return;
+          }
+          dictationCancelledRef.current = true;
+          micActiveRef.current = false;
+          activeRef.current = false;
+          recognitionRef.current = null;
+          setMicLevel(0);
+          if (kind === "permission_denied") {
+            const msg = VOICE_FAILURE_MESSAGES.permission_denied;
+            setVoiceState("permission_denied");
+            voiceStateRef.current = "permission_denied";
+            setVoiceInputState("error");
+            voiceInputStateRef.current = "error";
+            setErrorMessage(msg);
+            updateDiagnostics({ lastError: msg, micActive: false });
+          } else {
+            const msg =
+              kind === "network"
+                ? "Voice input needs a connection and it dropped — check your connection, then tap the mic and try again."
+                : "Voice input hit a problem — tap the mic and try again, or type your message instead.";
+            setVoiceState("error");
+            voiceStateRef.current = "error";
+            setVoiceInputState("error");
+            voiceInputStateRef.current = "error";
+            setErrorMessage(msg);
+            updateDiagnostics({ lastError: msg, micActive: false });
+          }
+        };
+
+        recognition.onend = () => {
+          if (generation !== sessionGenerationRef.current) return;
+          recognitionRef.current = null;
+          micActiveRef.current = false;
+          activeRef.current = false;
+          setMicLevel(0);
+          setVoiceInputState("idle");
+          voiceInputStateRef.current = "idle";
+          const finalText = dictationFinalRef.current.trim();
+          dictationFinalRef.current = "";
+          if (dictationCancelledRef.current) {
+            dictationCancelledRef.current = false;
+            setTranscript("");
+            if (
+              voiceStateRef.current === "listening" ||
+              voiceStateRef.current === "user_speaking" ||
+              voiceStateRef.current === "processing"
+            ) {
+              setVoiceState("idle");
+              voiceStateRef.current = "idle";
+            }
+            updateDiagnostics({ micActive: false });
+            return;
+          }
+          if (!finalText) {
+            setTranscript("");
+            setErrorMessage(
+              "I didn't hear anything — check that the right microphone is selected and not muted, then tap the mic and try again.",
+            );
+            setVoiceState("idle");
+            voiceStateRef.current = "idle";
+            updateDiagnostics({ micActive: false });
+            return;
+          }
+          // Words land in the composer for review; the user sends them.
+          submittedTranscriptRef.current = finalText;
+          setTranscript(finalText);
+          turnNumberRef.current += 1;
+          setTiming({
+            recordingEndedAt: Date.now(),
+            transcriptionCompletedAt: Date.now(),
+          });
+          updateDiagnostics({
+            micActive: false,
+            provider: "browser",
+            turnNumber: turnNumberRef.current,
+            lastTranscript: finalText.slice(0, 60),
+            lastRejectionReason: "accepted",
+            lastRejectionExplanation: "Browser dictation into composer.",
+          });
+          if (onTranscriptCompleteRef.current) {
+            onTranscriptCompleteRef.current(finalText);
+            setVoiceState("idle");
+            voiceStateRef.current = "idle";
+          } else {
+            setPendingTranscriptState(finalText);
+            setVoiceState("transcript_ready");
+            voiceStateRef.current = "transcript_ready";
+          }
+        };
+
+        recognition.start();
         activeRef.current = true;
         micActiveRef.current = true;
         setVoiceMode("live");
@@ -812,32 +896,31 @@ export function VoiceSessionProvider({
         voiceStateRef.current = "listening";
         setVoiceInputState("listening");
         voiceInputStateRef.current = "listening";
-        updateDiagnostics({ transportConnected: true, micActive: true, voicePhase: "listening" });
-
-        await enumerateDevices();
-      } catch (inworldErr) {
-        console.warn("[Voice] Inworld failed:", inworldErr);
-        inworldConnectedRef.current = false;
-        setVoiceTransportConnected(false);
-        const failure = classifyVoiceFailure(inworldErr);
-        const nextState: VoiceState =
-          failure.kind === "permission_denied"
-            ? "permission_denied"
-            : failure.kind === "unsupported"
-              ? "unsupported"
-              : "error";
-        setVoiceState(nextState);
-        voiceStateRef.current = nextState;
+        // Decorative level for the recording indicator bars; recognition
+        // gives no raw level, and a flat meter reads as a dead mic.
+        setMicLevel(0.35);
+        updateDiagnostics({
+          provider: "browser",
+          transportConnected: false,
+          micActive: true,
+          voicePhase: "listening",
+        });
+      } catch (err) {
+        console.warn("[Voice] browser recognition failed to start:", err);
+        recognitionRef.current = null;
+        const msg =
+          "Voice input couldn't start — tap the mic and try again, or type your message instead.";
+        setVoiceState("error");
+        voiceStateRef.current = "error";
         setVoiceInputState("error");
         voiceInputStateRef.current = "error";
-        setErrorMessage(failure.message);
-        updateDiagnostics({ lastError: failure.message, voicePhase: nextState });
-        cleanup();
+        setErrorMessage(msg);
+        updateDiagnostics({ lastError: msg, voicePhase: "error" });
       } finally {
         micStartInProgressRef.current = false;
       }
     },
-    [cleanup, enumerateDevices, inworldSession, logMicStart, setTiming, updateDiagnostics],
+    [cleanup, logMicStart, setTiming, updateDiagnostics],
   );
 
   // ---------------------------------------------------------------------------
@@ -857,6 +940,30 @@ export function VoiceSessionProvider({
 
   const stopVoice = useCallback(() => {
     console.debug("[Voice] stopVoice");
+    // Browser dictation: stop() flushes final results, then onend lands
+    // the words in the composer for review.
+    if (recognitionRef.current) {
+      const wasSpeaking = voiceOutputStateRef.current === "speaking";
+      micActiveRef.current = false;
+      micStartInProgressRef.current = false;
+      setVoiceInputState("idle");
+      voiceInputStateRef.current = "idle";
+      setMicLevel(0);
+      if (wasSpeaking) {
+        setVoiceState("assistant_speaking");
+        voiceStateRef.current = "assistant_speaking";
+      } else {
+        setVoiceState("processing");
+        voiceStateRef.current = "processing";
+      }
+      updateDiagnostics({ micActive: false });
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Already ended — onend still delivers what was heard.
+      }
+      return;
+    }
     const wasSpeaking = voiceOutputStateRef.current === "speaking";
     // Capture whether the VAD heard any speech during this hold BEFORE
     // stopListening() tears the VAD down. Two signals: a measured speech
@@ -962,10 +1069,6 @@ export function VoiceSessionProvider({
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
-    if (fallbackAudioRef.current) {
-      fallbackAudioRef.current.pause();
-      fallbackAudioRef.current = null;
-    }
     if (inworldConnectedRef.current) {
       inworldSession.interrupt();
     }
@@ -978,58 +1081,12 @@ export function VoiceSessionProvider({
   }, [inworldSession]);
 
   // ---------------------------------------------------------------------------
-  // playTtsEndpointAudio — server-side TTS fallback (POST /api/voice/tts).
-  // Server-side synthesis avoids the browser getVoices() race: Chrome loads
-  // voices async, so the first-use raw-speechSynthesis fallback often got a
-  // random low-quality system voice.
-  // Fire-and-forget like the speechSynthesis path: returns true once audio
-  // starts playing (onDone fires when playback ends); false when the endpoint
-  // failed so the caller can try the last-resort speechSynthesis path.
-  // ---------------------------------------------------------------------------
-
-  const playTtsEndpointAudio = useCallback(
-    async (text: string, onDone: () => void): Promise<boolean> => {
-      try {
-        const agentId = useVoiceStore.getState().activeAgent;
-        const res = await fetch("/api/voice/tts", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            text,
-            voice: agentId === "spark" ? "nova" : "onyx",
-          }),
-        });
-        if (!res.ok) return false;
-        const data = (await res.json()) as { audioUrl?: unknown };
-        if (typeof data?.audioUrl !== "string" || !data.audioUrl) return false;
-
-        const audio = new Audio(data.audioUrl);
-        fallbackAudioRef.current = audio;
-        audio.onended = () => {
-          fallbackAudioRef.current = null;
-          onDone();
-        };
-        audio.onerror = () => {
-          fallbackAudioRef.current = null;
-          onDone();
-        };
-        // Throws on autoplay-policy rejection → catch → false → last resort.
-        await audio.play();
-        return true;
-      } catch {
-        fallbackAudioRef.current = null;
-        return false;
-      }
-    },
-    [],
-  );
-
-  // ---------------------------------------------------------------------------
-  // speakText — TTS via Inworld (inworld-tts-2 with configured voice).
-  // Spoken register: long replies are condensed to 1–2 spoken-style sentences
-  // before TTS. Fallback chain: /api/voice/tts endpoint, then raw browser
-  // speechSynthesis as a last resort — and only if Inworld played no audio
-  // yet (double-speak guard). Does NOT activate the microphone.
+  // speakText — spoken replies via the browser's built-in speechSynthesis.
+  // Free, no servers (Larry, 2026-12-11): the old chain — Inworld TTS,
+  // OpenAI /api/voice/tts fallback, gpt-4o-mini spoken summaries — billed
+  // per minute and is no longer used for Studio chat. Long replies speak
+  // their first sentences locally; the full text stays on screen. Only
+  // runs when the user turned spoken replies on (default OFF).
   // ---------------------------------------------------------------------------
 
   const speakText = useCallback(
@@ -1058,22 +1115,12 @@ export function VoiceSessionProvider({
         return;
       }
 
-      // ── Graceful degradation ──
-      // Probe /api/voice/health once per session before starting the TTS
-      // chain. A negative answer only means the Inworld token path is
-      // unconfigured — the /api/voice/tts endpoint (OpenAI) and browser
-      // speechSynthesis are independent providers the health route does
-      // not check, so the probe gates the Inworld step alone, never the
-      // whole fallback chain. voiceAvailable still records the truthful
-      // deployment state for the mic/STT voice session.
-      const inworldAvailable = await probeVoiceAvailability();
-      if (!inworldAvailable) {
-        setVoiceAvailable(false);
-      }
-
-      // ── Echo isolation: pause mic before TTS ──
-      if (VOICE_GATE_CONFIG.echo.pauseMicDuringTts) {
-        inworldSession.pauseMic();
+      if (!isBrowserVoiceOutputSupported()) {
+        setErrorMessage(
+          "Spoken replies aren't supported in this browser — the reply is on screen instead.",
+        );
+        finishUnspokenTurn();
+        return;
       }
 
       setVoiceOutputState("speaking");
@@ -1081,27 +1128,17 @@ export function VoiceSessionProvider({
       setVoiceState("assistant_speaking");
       voiceStateRef.current = "assistant_speaking";
       updateDiagnostics({
-        provider: inworldAvailable ? "inworld" : "browser",
+        provider: "browser",
         voicePhase: "assistant_speaking",
         outputState: "speaking",
       });
 
-      // Cancel any currently playing TTS
-      if (typeof window !== "undefined" && window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-      }
-      if (fallbackAudioRef.current) {
-        fallbackAudioRef.current.pause();
-        fallbackAudioRef.current = null;
-      }
+      // Cancel any currently playing speech before starting the new reply.
+      window.speechSynthesis.cancel();
 
       const finishSpeaking = () => {
         setVoiceOutputState("idle");
         voiceOutputStateRef.current = "idle";
-        // Resume mic after cooldown (echo isolation)
-        if (VOICE_GATE_CONFIG.echo.pauseMicDuringTts) {
-          inworldSession.resumeMic();
-        }
         if (voiceStateRef.current === "assistant_speaking") {
           // No hands-free resume — push-to-talk only
           setVoiceState("idle");
@@ -1110,96 +1147,41 @@ export function VoiceSessionProvider({
         updateDiagnostics({ voicePhase: voiceStateRef.current, outputState: "idle" });
       };
 
-      // ── Spoken register ──
-      // Never read a full chat reply verbatim. Short replies are spoken
-      // as-is (no LLM cost, no latency); longer ones are condensed to 1–2
-      // spoken-style sentences. The full text stays on screen — only the
-      // spoken form changes.
+      // Spoken register, computed locally: short replies as-is, long
+      // replies speak their first sentences (no paid summary call).
       const agentId = useVoiceStore.getState().activeAgent;
-      let spokenText = sanitized;
-      if (sanitized.length > SPOKEN_DIRECT_MAX_CHARS) {
-        spokenText = await fetchSpokenSummary(sanitized, agentId);
+      const spokenText = spokenForm(sanitized, SPOKEN_DIRECT_MAX_CHARS);
+      const chunks = chunkForSpeech(spokenText);
+      if (chunks.length === 0) {
+        finishSpeaking();
+        return;
       }
 
-      // Primary: Inworld TTS (uses configured INWORLD_LITT_VOICE / INWORLD_SPARK_VOICE)
-      // Only attempted when the health probe confirmed the token path —
-      // the fallbacks below still run when it didn't.
-      if (inworldAvailable) {
-        try {
-          console.debug("[Voice Pipeline] TTS request started", { textLength: spokenText.length, preview: spokenText.slice(0, 60) });
-          await inworldSession.speakText(spokenText);
-          // Mark transport as connected since speakText auto-connects
-          if (!inworldConnectedRef.current) {
-            inworldConnectedRef.current = true;
-            setVoiceTransportConnected(true);
-            updateDiagnostics({ transportConnected: true });
-          }
-          // Inworld TTS playback completion is handled by the
-          // onResponseComplete callback → finishSpeaking logic above.
-          // But also set a safety timeout in case the event is missed.
-          return;
-        } catch (err) {
-          console.warn("[Voice Pipeline] TTS failed (Inworld), falling back:", err);
-          // Mark transport as disconnected if it failed
-          if (inworldConnectedRef.current) {
-            inworldConnectedRef.current = false;
-            setVoiceTransportConnected(false);
-            updateDiagnostics({ transportConnected: false });
-          }
-          // ── Double-speak guard ──
-          // If Inworld played part of the reply before throwing, do NOT
-          // re-speak the whole text from the start via a fallback.
-          if (inworldSession.didLastTtsPlayAudio()) {
-            console.debug("[Voice Pipeline] partial Inworld audio already played — skipping fallback re-speak");
+      const voice = pickBrowserVoice(
+        window.speechSynthesis.getVoices(),
+        agentId,
+      );
+      chunks.forEach((chunk, index) => {
+        const utterance = new SpeechSynthesisUtterance(chunk);
+        if (voice) utterance.voice = voice;
+        utterance.lang = "en-US";
+        utterance.rate = agentId === "spark" ? 1.05 : 0.95;
+        utterance.pitch = agentId === "spark" ? 1.1 : 0.9;
+        if (index === chunks.length - 1) {
+          utterance.onend = () => finishSpeaking();
+          utterance.onerror = (e) => {
+            // "canceled"/"interrupted" = user tapped stop or typed —
+            // a deliberate stop, not a failure to report.
+            if (e.error !== "canceled" && e.error !== "interrupted") {
+              console.warn("[Voice] browser speech failed:", e.error);
+            }
             finishSpeaking();
-            return;
-          }
-          updateDiagnostics({ provider: "browser", transportConnected: false });
+          };
         }
-      }
-
-      // Fallback 1: server-side OpenAI TTS (/api/voice/tts). Server-side
-      // synthesis avoids the browser getVoices() race that gave first-use
-      // fallbacks a random low-quality system voice.
-      if (process.env.NODE_ENV !== "production") console.debug("[Voice Pipeline] TTS endpoint fallback started");
-      if (await playTtsEndpointAudio(spokenText, finishSpeaking)) {
-        if (process.env.NODE_ENV !== "production") console.debug("[Voice Pipeline] TTS endpoint playback started");
-        return;
-      }
-
-      // Fallback 2 (last resort): browser SpeechSynthesis
-      if (process.env.NODE_ENV !== "production") console.debug("[Voice Pipeline] browser TTS fallback started");
-      if (typeof window === "undefined" || !window.speechSynthesis) {
-        console.warn("[Voice] speechSynthesis not available");
-        finishSpeaking();
-        return;
-      }
-
-      const utterance = new SpeechSynthesisUtterance(spokenText);
-      // (rest unchanged — agentId already resolved above)
-      const voices = window.speechSynthesis.getVoices();
-      if (voices.length > 0) {
-        const preferred = agentId === "spark"
-          ? voices.find((v) => /female|zira|aria|jenny|samantha/i.test(v.name) && v.lang.startsWith("en"))
-          : voices.find((v) => /male|david|mark|alex|daniel|fred/i.test(v.name) && v.lang.startsWith("en"));
-        utterance.voice = preferred ?? voices.find((v) => v.lang === "en-US") ?? voices[0];
-      }
-      utterance.lang = "en-US";
-      utterance.rate = agentId === "spark" ? 1.05 : 0.95;
-      utterance.pitch = agentId === "spark" ? 1.1 : 0.9;
-
-      utterance.onend = () => {
-        if (process.env.NODE_ENV !== "production") console.debug("[Voice Pipeline] playback ended (browser TTS)");
-        finishSpeaking();
-      };
-      utterance.onerror = (e) => {
-        console.warn("[Voice Pipeline] playback failed (browser TTS):", e.error);
-        finishSpeaking();
-      };
-
-      window.speechSynthesis.speak(utterance);
+        window.speechSynthesis.speak(utterance);
+      });
     },
-    [inworldSession, playTtsEndpointAudio, updateDiagnostics],
+    [updateDiagnostics],
   );
 
   // ---------------------------------------------------------------------------
@@ -1304,6 +1286,16 @@ export function VoiceSessionProvider({
 
   const cancelRecording = useCallback(() => {
     if (process.env.NODE_ENV !== "production") console.debug("[Voice] cancelRecording");
+    if (recognitionRef.current) {
+      dictationCancelledRef.current = true;
+      dictationFinalRef.current = "";
+      try {
+        recognitionRef.current.abort();
+      } catch {
+        // Already ended.
+      }
+      recognitionRef.current = null;
+    }
     if (inworldConnectedRef.current) {
       inworldSession.stopListening();
     }
@@ -1354,12 +1346,17 @@ export function VoiceSessionProvider({
         inworldConnectedRef.current = false;
       }
       cleanup();
+      if (recognitionRef.current) {
+        dictationCancelledRef.current = true;
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // Already ended.
+        }
+        recognitionRef.current = null;
+      }
       if (typeof window !== "undefined" && window.speechSynthesis) {
         window.speechSynthesis.cancel();
-      }
-      if (fallbackAudioRef.current) {
-        fallbackAudioRef.current.pause();
-        fallbackAudioRef.current = null;
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -2,28 +2,20 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, act, cleanup } from "@testing-library/react";
 import React from "react";
 import { createInitialTimingMetrics } from "@/features/voice/types";
+import { MockRecognition, installMockRecognition } from "./mock-recognition";
 
 /**
- * Regression tests for the silent voice-transcript drop (2026-11-10):
- * Larry's production report — "I say something, I hit Stop, nothing happens."
- *
- * Two delivery guarantees are pinned here:
- *  1. A finalized transcript produced by the STT engine must NEVER vanish
- *     silently. When it fails only the client-side VAD-duration heuristic
- *     (rejection reason "no_speech_detected" — the metadata is unreliable
- *     on the push-to-talk Stop path), it must still reach the composer as
- *     an editable draft like every other content-bearing rejection.
- *  2. When a push-to-talk stop captured no speech at all (silent device,
- *     muted mixer, VAD never opened), the user must be TOLD nothing was
- *     heard instead of the session silently returning to idle.
+ * Browser dictation delivery guarantees (Larry, 2026-12-11 — free browser
+ * voice replaces the paid cloud path):
+ *  1. Words the browser recognises land IN the composer for review —
+ *     never auto-sent, never silently dropped.
+ *  2. Interim words show live while speaking.
+ *  3. A stop that captured no speech tells the user nothing was heard
+ *     instead of silently returning to idle (the 2026-11-10 report:
+ *     "I say something, I hit Stop, nothing happens").
  */
 
-type TranscriptOptions = {
-  onTranscript?: (text: string, final: boolean, metadata?: { speechDurationMs?: number }) => void;
-};
-
 const mocks = vi.hoisted(() => {
-  const holder: { options: TranscriptOptions | null } = { options: null };
   const inworld = {
     speakText: vi.fn(async () => {}),
     pauseMic: vi.fn(),
@@ -32,17 +24,10 @@ const mocks = vi.hoisted(() => {
     stopListening: vi.fn(),
     disconnect: vi.fn(),
     interrupt: vi.fn(),
-    connect: vi.fn(async () => {}),
-    startMicrophone: vi.fn(async () => {}),
-    triggerResponse: vi.fn(),
-    isMicPaused: vi.fn(() => false),
     getVadState: vi.fn((): string => "idle"),
     getLastSpeechDurationMs: vi.fn(() => 0),
     getPeakLevel: vi.fn(() => 0),
     didLastTtsPlayAudio: vi.fn(() => false),
-    isConnected: true,
-    isListening: false,
-    error: null as string | null,
   };
   const state = {
     activeAgent: "litt",
@@ -53,14 +38,11 @@ const mocks = vi.hoisted(() => {
   const useVoiceStore = (sel?: (s: typeof state) => unknown) =>
     sel ? sel(state) : state;
   (useVoiceStore as { getState?: () => typeof state }).getState = () => state;
-  return { holder, inworld, state, useVoiceStore };
+  return { inworld, state, useVoiceStore };
 });
 
 vi.mock("@/features/voice/hooks/useInworldSession", () => ({
-  useInworldSession: (options: TranscriptOptions) => {
-    mocks.holder.options = options;
-    return mocks.inworld;
-  },
+  useInworldSession: () => mocks.inworld,
 }));
 
 vi.mock("@/features/voice/store/useVoiceStore", () => ({
@@ -72,12 +54,8 @@ import { VoiceSessionProvider, useVoiceSession, type VoiceSessionCtx } from "./V
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
-  mocks.holder.options = null;
   mocks.state.timing = createInitialTimingMetrics();
-  mocks.inworld.getLastSpeechDurationMs.mockReturnValue(0);
-  mocks.inworld.getVadState.mockReturnValue("idle");
-  mocks.inworld.getPeakLevel.mockReturnValue(0);
-
+  installMockRecognition();
   vi.stubGlobal(
     "navigator",
     Object.defineProperty({}, "mediaDevices", {
@@ -96,11 +74,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // Unmount while the navigator stub is still installed — the provider's
-  // devicechange cleanup reads navigator.mediaDevices.removeEventListener.
   cleanup();
   vi.unstubAllGlobals();
-  vi.useRealTimers();
 });
 
 function mountSession() {
@@ -117,8 +92,64 @@ function mountSession() {
   return () => session!;
 }
 
-describe("final transcript delivery — no silent drops", () => {
-  it("delivers a finalized transcript to the composer even when VAD duration metadata is 0 (PTT stop)", async () => {
+describe("browser dictation delivery — words land in the composer", () => {
+  it("delivers the final transcript to the composer for review, never auto-sends", async () => {
+    const getSession = mountSession();
+    const composer = vi.fn();
+    const onTurn = vi.fn(async () => {});
+    act(() => {
+      getSession().setOnTranscriptComplete(composer);
+      getSession().setOnTurn(onTurn);
+    });
+    await act(async () => {
+      await getSession().startVoice();
+    });
+    expect(getSession().voiceState).toBe("listening");
+    // The paid cloud transport is never touched.
+    expect(mocks.inworld.startListening).not.toHaveBeenCalled();
+
+    act(() => {
+      MockRecognition.latest().emitFinal("build me a landing page");
+    });
+    act(() => {
+      getSession().stopVoice();
+    });
+
+    expect(composer).toHaveBeenCalledWith("build me a landing page");
+    expect(onTurn).not.toHaveBeenCalled();
+    expect(getSession().voiceState).toBe("idle");
+  });
+
+  it("shows interim words live while speaking", async () => {
+    const getSession = mountSession();
+    await act(async () => {
+      await getSession().startVoice();
+    });
+
+    act(() => {
+      MockRecognition.latest().emitInterim("build me a");
+    });
+
+    expect(getSession().transcript).toContain("build me a");
+    expect(getSession().voiceState).toBe("user_speaking");
+  });
+
+  it("tells the user when a stop captured no speech at all", async () => {
+    const getSession = mountSession();
+    await act(async () => {
+      await getSession().startVoice();
+    });
+    expect(getSession().voiceState).toBe("listening");
+
+    act(() => {
+      getSession().stopVoice();
+    });
+
+    expect(getSession().voiceState).toBe("idle");
+    expect(getSession().errorMessage).toMatch(/didn't hear/i);
+  });
+
+  it("cancel discards the dictation silently — nothing reaches the composer", async () => {
     const getSession = mountSession();
     const composer = vi.fn();
     act(() => {
@@ -127,63 +158,15 @@ describe("final transcript delivery — no silent drops", () => {
     await act(async () => {
       await getSession().startVoice();
     });
-
-    // Inworld transcribed real speech, but the transcript arrives stamped
-    // speechDurationMs: 0 — the push-to-talk Stop path, where the duration
-    // ref was never written by a VAD speech-end callback.
     act(() => {
-      mocks.holder.options?.onTranscript?.("build me a landing page", true, {
-        speechDurationMs: 0,
-      });
+      MockRecognition.latest().emitFinal("never mind this");
     });
-
-    expect(composer).toHaveBeenCalledWith("build me a landing page");
-  });
-
-  it("tells the user when a push-to-talk stop captured no speech at all", async () => {
-    const getSession = mountSession();
-    await act(async () => {
-      await getSession().startVoice();
-    });
-
-    // VAD heard nothing for the whole hold (getLastSpeechDurationMs = 0,
-    // VAD state idle) — e.g. a silent/wrong input device or a muted mixer.
-    vi.useFakeTimers();
     act(() => {
-      getSession().stopVoice();
+      getSession().cancelRecording();
     });
+
+    expect(composer).not.toHaveBeenCalled();
+    expect(getSession().voiceState).toBe("idle");
     expect(getSession().errorMessage).toBeNull();
-
-    // The existing STT wait window elapses with no transcript arriving.
-    act(() => {
-      vi.advanceTimersByTime(8_000);
-    });
-
-    expect(getSession().errorMessage).toMatch(/didn't hear/i);
-  });
-
-  it("does NOT blame the mic when the capture stream carried real sound but no transcript arrived", async () => {
-    const getSession = mountSession();
-    await act(async () => {
-      await getSession().startVoice();
-    });
-
-    // The VAD gate never declared speech (duration 0, state idle) but the
-    // raw capture stream peaked well above the silence threshold — the
-    // mic demonstrably delivered audio (quiet/short speech the gate
-    // under-detected). The feedback must say "heard but not understood",
-    // not "check your microphone".
-    mocks.inworld.getPeakLevel.mockReturnValue(0.2);
-    vi.useFakeTimers();
-    act(() => {
-      getSession().stopVoice();
-    });
-
-    act(() => {
-      vi.advanceTimersByTime(8_000);
-    });
-
-    expect(getSession().errorMessage).toMatch(/heard sound/i);
-    expect(getSession().errorMessage).not.toMatch(/didn't hear/i);
   });
 });

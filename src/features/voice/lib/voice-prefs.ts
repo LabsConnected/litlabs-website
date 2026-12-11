@@ -61,11 +61,12 @@ export function writeAutoSendEnabled(enabled: boolean): void {
 
 /**
  * Read the spoken-replies preference exactly as VoiceSessionContext does:
- * unset means enabled (default true); only the literal "0" disables.
+ * unset means DISABLED (default false — no surprise audio, Larry
+ * 2026-12-11); a stored value always wins ("1" = on, "0" = off).
  */
 export function readTtsEnabled(): boolean {
   const stored = safeGet(TTS_ENABLED_STORAGE_KEY);
-  return stored === null ? true : stored === "1";
+  return stored === null ? false : stored === "1";
 }
 
 /** Persist the spoken-replies preference in the session context's format. */

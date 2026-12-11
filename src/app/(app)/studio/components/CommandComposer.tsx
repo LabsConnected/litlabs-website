@@ -383,7 +383,7 @@ export default function CommandComposer({
         ariaLabel: "Start voice",
         title: voiceAvailable
           ? "Start voice"
-          : "Voice unavailable — the voice service could not be reached on this deployment. Tap to try again.",
+          : "Voice input isn't supported in this browser. Tap for details.",
       };
       case "requesting_permission":
       case "connecting": return {
@@ -752,7 +752,12 @@ export default function CommandComposer({
           name="command-composer-message"
           ref={textareaRef}
           value={value}
-          onChange={(e) => { if (sendError) setSendError(null); onChange(e.target.value); }}
+          onChange={(e) => {
+            if (sendError) setSendError(null);
+            // Typing means the user is taking over — stop speaking.
+            if (voiceOutputState === "speaking") stopSpeaking();
+            onChange(e.target.value);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
@@ -776,17 +781,20 @@ export default function CommandComposer({
           data-testid="studio-command-input"
         />
 
-        {/* TTS settings — hidden on mobile to save space */}
+        {/* Spoken replies toggle — visible at phone width too: Larry
+            drives Studio from his phone, and a speak-back control he
+            cannot see is a control he does not have (2026-12-11). */}
         <button
           type="button"
           onClick={() => setTtsPopoverOpen((v) => !v)}
-          className="pointer-events-auto hidden sm:flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5"
+          data-testid="composer-tts-toggle"
+          className="pointer-events-auto flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5"
           style={{
-            color: ttsEnabled ? "#65f4ff" : "var(--text-muted)",
-            boxShadow: voiceOutputState === "speaking" ? "0 0 0 2px rgba(101,244,255,0.3)" : undefined,
+            color: ttsEnabled ? "var(--color-accent)" : "var(--text-muted)",
+            boxShadow: voiceOutputState === "speaking" ? "0 0 0 2px color-mix(in srgb, var(--color-accent) 35%, transparent)" : undefined,
           }}
-          aria-label={ttsEnabled ? "Reply speech settings" : "Reply speech is off"}
-          title="Reply speech settings"
+          aria-label={ttsEnabled ? "Spoken replies on — tap for settings" : "Spoken replies off — tap to turn on"}
+          title={ttsEnabled ? "Spoken replies on" : "Spoken replies off"}
         >
           {ttsEnabled ? (
             <Volume2 size={17} className="pointer-events-none shrink-0" />
