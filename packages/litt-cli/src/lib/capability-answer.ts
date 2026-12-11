@@ -125,6 +125,17 @@ export function formatCapabilities(
     lines.push("");
   }
 
+  lines.push("**Local lanes**");
+  lines.push(
+    "- Vision: attached PNG/JPEG/WebP/GIF images are read by the local vision model " +
+      "(PC-assisted on a device that runs none). Reasoning traces are never returned as an image answer.",
+  );
+  lines.push(
+    "- Documents: PDF and DOCX text is extracted locally; a PDF URL is downloaded through the " +
+      "SSRF-safe fetch before extraction. No cloud parser is used.",
+  );
+  lines.push("");
+
   if (mode === "plan") {
     lines.push(
       "Note: PLAN mode is active — mutating tools (marked approval-gated) are denied until you switch modes (`/act` or `/auto`).",

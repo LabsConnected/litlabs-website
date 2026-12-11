@@ -55,6 +55,11 @@ import type { VerificationResult } from "./verification-gate.js";
 import type { EvidenceType } from "./missions/mission-types.js";
 import { EVIDENCE_PRODUCER_TOOLS } from "./mission-planner.js";
 import { buildDateContext } from "./date-context.js";
+import {
+  neutralizeUntrustedInstructions,
+  neutralizeUntrustedDeep,
+  isExternalContentTool,
+} from "./untrusted-content.js";
 import { LITT_IDENTITY, LITT_COMPACT_IDENTITY, LITT_HONESTY_RULES } from "./litt-identity.js";
 import {
   loadProjectMemory,
@@ -2855,9 +2860,9 @@ export async function runAgentLoop(
         const rendered = hits
           .slice(0, 6)
           .map((hit, i) => {
-            const title = typeof hit.title === "string" && hit.title ? hit.title : "(untitled)";
+            const title = typeof hit.title === "string" && hit.title ? neutralizeUntrustedInstructions(hit.title) : "(untitled)";
             const url = typeof hit.url === "string" ? hit.url : "";
-            const snippet = typeof hit.snippet === "string" ? hit.snippet : "";
+            const snippet = typeof hit.snippet === "string" ? neutralizeUntrustedInstructions(hit.snippet) : "";
             return `  ${i + 1}. ${title}${url ? ` — ${url}` : ""}${snippet ? `\n     ${snippet}` : ""}`;
           })
           .join("\n");
@@ -2865,7 +2870,7 @@ export async function runAgentLoop(
       }
       // A fetch answer is its content, not a byte count.
       if (tc.toolId === "web.fetch" && typeof tc.result.data?.content === "string") {
-        const content = tc.result.data.content.trim();
+        const content = neutralizeUntrustedInstructions(tc.result.data.content.trim());
         if (content) return `- ${tc.toolId}: ${tc.result.message}\n${content.slice(0, 1500)}`;
       }
       const rows = Array.isArray(tc.result.data?.items)
@@ -2889,12 +2894,20 @@ export async function runAgentLoop(
     });
 
   /** Render a tool outcome the way the model already sees tool results. */
-  const renderToolResult = (entry: ToolEntry, result: ToolResult): string =>
-    `Tool "${entry.definition.name}" returned:\n${JSON.stringify({
+  const renderToolResult = (entry: ToolEntry, result: ToolResult): string => {
+    // Page/search/browser content is written by a third party. Directive
+    // sentences are removed before the model reads them: a system-prompt
+    // rule alone did not stop an injected page from making the answer
+    // exactly "PWNED" (measured live 2026-12-11).
+    const external = isExternalContentTool(entry.definition.id);
+    return `Tool "${entry.definition.name}" returned:\n${JSON.stringify({
       status: result.status,
-      message: result.message,
-      data: compactToolResultData(result.data, compact),
+      message: external ? neutralizeUntrustedInstructions(result.message) : result.message,
+      data: external
+        ? neutralizeUntrustedDeep(compactToolResultData(result.data, compact))
+        : compactToolResultData(result.data, compact),
     }, null, 2)}` + alternativeHint(entry.definition.id, result);
+  };
 
   // ─── Deterministic repository-evidence acquisition ──────────────
   // A repository-evidence request must not depend on the model

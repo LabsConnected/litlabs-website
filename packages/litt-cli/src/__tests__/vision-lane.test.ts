@@ -71,6 +71,20 @@ describe("parseVisionRequest — scope discipline", () => {
     expect(request?.task).toBe("text");
   });
 
+  it("routes an existing image named in a question without a vision keyword", () => {
+    // Measured live 2026-12-11: this exact shape fell into the file-read
+    // lane and sent 48 KB of PNG bytes to the coding model as text.
+    const request = parseVisionRequest(
+      "What does the first English paragraph say in /work/project/direct-check.png?",
+      { cwd: CWD, exists: existsOnly(["/work/project/direct-check.png"]) },
+    );
+    expect(request).not.toBeNull();
+    expect(request?.references[0]?.path.replace(/\\/g, "/")).toBe(
+      "/work/project/direct-check.png",
+    );
+    expect(request?.question).toContain("paragraph");
+  });
+
   it("treats a bare attachment as the whole request", () => {
     const request = parseVisionRequest("/work/project/shot.png", {
       cwd: CWD,
@@ -385,6 +399,62 @@ describe("runVisionAnalysis", () => {
     });
     expect(result.usage.tokensPerSecond).toBeNull();
   });
+
+  it("retries with a bounded answer-only turn when the model only reasons", async () => {
+    const bodies: Array<Record<string, any>> = [];
+    let call = 0;
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      call += 1;
+      if (call === 1) {
+        return ndjsonResponse([
+          { message: { thinking: "I should inspect the image first." }, done: false },
+          { done: true, eval_count: 200, eval_duration: 1_000_000_000 },
+        ]);
+      }
+      return ndjsonResponse([
+        { message: { content: "LITT 4096" } },
+        { done: true, eval_count: 4, eval_duration: 1_000_000_000 },
+      ]);
+    }) as unknown as typeof fetch;
+
+    const result = await runVisionAnalysis({
+      target: TARGET,
+      request: { question: "read this", references: [], task: "text" },
+      images: [IMAGE],
+      fetchImpl,
+    });
+
+    expect(result.text).toBe("LITT 4096");
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.think).toBe(false);
+    expect(String(bodies[0]?.messages?.[1]?.content)).toContain("/no_think");
+    expect(String(bodies[1]?.messages?.[1]?.content)).toMatch(/Describe this screenshot in two sentences/i);
+    expect((bodies[1]?.options as { num_predict?: number }).num_predict).toBe(900);
+    expect(bodies[1]?.messages?.[1]?.images).toEqual([IMAGE.base64]);
+  });
+
+  it("never returns reasoning as an answer", async () => {
+    const fetchImpl = (async () =>
+      ndjsonResponse([
+        { message: { thinking: "SECRET-REASONING about the image" }, done: false },
+        { done: true, eval_count: 120 },
+      ])) as unknown as typeof fetch;
+
+    let message = "";
+    try {
+      await runVisionAnalysis({
+        target: TARGET,
+        request: { question: "read this", references: [], task: "text" },
+        images: [IMAGE],
+        fetchImpl,
+      });
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toMatch(/returned no answer/i);
+    expect(message).not.toContain("SECRET-REASONING");
+  });
 });
 
 // ─── Orchestration ─────────────────────────────────────────────────
@@ -456,8 +526,19 @@ describe("buildVisionPrompt", () => {
     expect(prompt).toMatch(/Troubleshoot/i);
   });
 
+  it("answers a specific text question instead of demanding full transcription", () => {
+    const prompt = buildVisionPrompt(
+      { question: "What does the first English paragraph say?", references: [], task: "text" },
+      1,
+    );
+    expect(prompt).toContain("first English paragraph");
+    expect(prompt).toMatch(/using only the text visible/i);
+    expect(prompt).not.toMatch(/Extract all text/i);
+  });
+
   it("falls back to a task-appropriate question when only a path was given", () => {
     const prompt = buildVisionPrompt({ question: "", references: [], task: "text" }, 1);
     expect(prompt).toMatch(/What text does this image contain\?/);
+    expect(prompt).toContain("/no_think");
   });
 });

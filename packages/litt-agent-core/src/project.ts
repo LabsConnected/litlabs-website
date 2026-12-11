@@ -521,6 +521,32 @@ export async function listFiles(
 }
 
 /**
+ * Why a file must not be decoded as UTF-8 text, or null for a text file.
+ *
+ * `fs.readFileSync(path, "utf8")` happily turns a PNG into a page of
+ * replacement characters, and the read lane then put those bytes in the
+ * model context (measured live 2026-12-11: a screenshot request fell
+ * through to `project.read_file` and the model received raw PNG data).
+ * The signature is checked from the file's own bytes, never its name.
+ */
+function binaryFileReason(buffer: Buffer): string | null {
+  const starts = (...bytes: number[]) => bytes.every((b, i) => buffer[i] === b);
+  if (starts(0x89, 0x50, 0x4e, 0x47)) return "a PNG image";
+  if (starts(0xff, 0xd8, 0xff)) return "a JPEG image";
+  if (starts(0x47, 0x49, 0x46, 0x38)) return "a GIF image";
+  if (
+    buffer.length >= 12 &&
+    starts(0x52, 0x49, 0x46, 0x46) &&
+    buffer[8] === 0x57 && buffer[9] === 0x45 && buffer[10] === 0x42 && buffer[11] === 0x50
+  ) {
+    return "a WebP image";
+  }
+  if (starts(0x25, 0x50, 0x44, 0x46)) return "a PDF document";
+  if (buffer.includes(0)) return "a binary file";
+  return null;
+}
+
+/**
  * Read a file's contents (with path safety).
  */
 export async function readFile(
@@ -559,6 +585,29 @@ export async function readFile(
       success: false,
         message: `File too large: ${stat.size} bytes (max ${maxBytes})`,
         data: { size: stat.size },
+      };
+    }
+    // Refuse binary content BEFORE decoding. A model must never receive
+    // image/PDF bytes as text; images belong to the vision lane and PDFs to
+    // document extraction.
+    const head = Buffer.alloc(Math.min(8192, stat.size));
+    const fd = fs.openSync(root, "r");
+    try {
+      fs.readSync(fd, head, 0, head.length, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const binary = binaryFileReason(head);
+    if (binary) {
+      return {
+        status: "failed",
+        success: false,
+        message:
+          `Refusing to read ${binary} as text: ${filePath}. Binary data is never put in model context; ` +
+          (binary.includes("image")
+            ? "use the vision lane to inspect an image."
+            : "use document extraction for a PDF."),
+        data: { binary: true, size: stat.size },
       };
     }
     const content = fs.readFileSync(root, "utf8");

@@ -293,10 +293,19 @@ export function parseVisionRequest(
   const existingCount = references.filter((r) => r.exists).length;
   // "shot.png" or "shot.png?" — the attachment IS the request.
   const bareAttachment = question.replace(/[\s?!.,]+$/, "").length === 0;
+  // An EXISTING image named in a question is an image request even when
+  // the wording uses none of VISION_SIGNAL's words. Measured live
+  // 2026-12-11: "What does the first English paragraph say in
+  // .litt/browser/direct-check.png?" fell through to the file-read lane,
+  // which sent 48 KB of PNG bytes to the coding model as text. The file's
+  // real type is stronger evidence than a keyword list.
+  const asksAboutFile =
+    /\?/.test(input) ||
+    /^\s*(?:what|which|who|where|when|why|how|describe|read|show|tell|extract|transcribe|summari[sz]e|analy[sz]e)\b/i.test(input);
   const explicit = (options.explicitPaths ?? []).length > 0;
   if (!explicit) {
     if (existingCount === 0 && !signal) return null;
-    if (existingCount > 0 && !signal && !bareAttachment) return null;
+    if (existingCount > 0 && !signal && !bareAttachment && !asksAboutFile) return null;
   }
 
   return { question, references, task: classifyVisionTask(input) };
@@ -619,7 +628,34 @@ const VISION_SYSTEM_PROMPT = [
   "- Quote text exactly as it appears. Do not invent or 'correct' characters. If the image contains no readable text, say that plainly instead of guessing.",
   "- If the image does not contain the answer, say what is missing rather than answering from general knowledge.",
   "- Be concise and concrete: name positions, labels, colours and wording that you can actually see.",
+  "- Answer directly. Do not write out a reasoning trace; the final answer is the only output.",
 ].join("\n");
+
+/**
+ * Qwen3's documented soft switch. The installed litt-vision build uses the
+ * `qwen3-vl-thinking` renderer, which ignores the API `think` flag
+ * (ollama/ollama#13353), so this token is the only in-request control that
+ * shortens its reasoning. Other models treat it as ordinary text.
+ */
+const NO_THINK = "/no_think";
+
+/**
+ * Generation cap for the answer-only retry. Large enough for a short
+ * description, small enough that a model which only reasons still ends the
+ * request promptly instead of filling the whole context.
+ */
+// Measured on litt-vision:4k: the reasoning run needed 530 tokens before
+// the answer began; 400 truncated it and returned nothing.
+const VISION_RETRY_NUM_PREDICT = 900;
+
+/**
+ * How long the first pass may spend reasoning before the lane asks again
+ * for the answer alone. Measured on litt-vision:4k: an open question over
+ * the multilingual example page reasoned past 220 s with no answer, while
+ * the bounded answer-only turn replied in 7–16 s. The first pass is
+ * cancelled, not returned — reasoning is never an interpretation.
+ */
+const VISION_FIRST_ANSWER_MS = 45_000;
 
 const TASK_INSTRUCTIONS: Record<VisionTask, string> = {
   // Measured on litt-vision:4k (2026-12-10): this exact wording reads a
@@ -639,8 +675,15 @@ const TASK_INSTRUCTIONS: Record<VisionTask, string> = {
 
 /** The user turn: the operator's question plus the task instruction. */
 export function buildVisionPrompt(request: VisionRequest, imageCount: number): string {
-  const instruction = TASK_INSTRUCTIONS[request.task];
   const asked = request.question.trim();
+  // A specific question does NOT also ask for a full transcription. Adding
+  // the generic "extract ALL text" instruction after "what does the first
+  // paragraph say?" made the model reason over every language line on the
+  // page (measured: >220 s with no answer). Answer what was asked.
+  const instruction =
+    request.task === "text" && asked
+      ? "Answer using only the text visible in the image. Quote it exactly."
+      : TASK_INSTRUCTIONS[request.task];
   const defaultAsk: Record<VisionTask, string> = {
     text: "What text does this image contain?",
     ui: "Review this interface and point out what should change.",
@@ -652,8 +695,29 @@ export function buildVisionPrompt(request: VisionRequest, imageCount: number): s
     asked || defaultAsk[request.task],
     "",
     instruction,
+    NO_THINK,
   ];
   return lines.join("\n");
+}
+
+/**
+ * Second, answer-only turn used when the model reasoned without emitting an
+ * answer. Deliberately short: measured on litt-vision:4k, a bounded
+ * "answer in one or two sentences" request returns content in ~15 s where the
+ * open-ended extraction request can spend the entire context reasoning.
+ */
+export function buildVisionRetryPrompt(_request: VisionRequest, imageCount: number): string {
+  // Measured on litt-vision:4k over the multilingual example screenshot:
+  // open-ended task wordings (even short ones) made it reason for 1,600–4,100
+  // characters without answering. This exact, concrete shape answered in
+  // 530 tokens. Keeping the operator's wording here re-triggered the
+  // reasoning loop, so the fallback is deliberately generic and describes
+  // what is actually visible.
+  return [
+    imageCount > 1 ? `${imageCount} images are attached.` : "The image is attached.",
+    "Describe this screenshot in two sentences, naming its visible layout and languages.",
+    NO_THINK,
+  ].join("\n");
 }
 
 // ─── Native Ollama image transport ─────────────────────────────────
@@ -689,6 +753,10 @@ export interface VisionRunOptions {
   signal?: AbortSignal;
   onDelta?: (text: string) => void;
   fetchImpl?: typeof fetch;
+  /** Internal: the bounded answer-only retry after a reasoning-only turn. */
+  answerOnly?: boolean;
+  /** Override the first-answer deadline (tests / benchmarks). */
+  firstAnswerMs?: number;
 }
 
 /**
@@ -722,12 +790,20 @@ export async function runVisionAnalysis(options: VisionRunOptions): Promise<Visi
           { role: "system", content: VISION_SYSTEM_PROMPT },
           {
             role: "user",
-            content: buildVisionPrompt(request, images.length),
+            content: options.answerOnly
+              ? buildVisionRetryPrompt(request, images.length)
+              : buildVisionPrompt(request, images.length),
             images: images.map((image) => image.base64),
           },
         ],
         stream: true,
-        options: { num_ctx: numCtx },
+        // ignored by the qwen3-vl-thinking renderer (ollama#13353), honoured
+        // by daemons/models whose renderer supports it.
+        think: false,
+        options: {
+          num_ctx: numCtx,
+          ...(options.answerOnly ? { num_predict: VISION_RETRY_NUM_PREDICT } : {}),
+        },
       }),
       signal: abort.signal,
     });
@@ -739,6 +815,7 @@ export async function runVisionAnalysis(options: VisionRunOptions): Promise<Visi
     if (!response.body) throw new Error("vision lane returned no response body");
 
     let text = "";
+    let reasoningChars = 0;
     let ttftMs: number | null = null;
     let promptTokens: number | null = null;
     let completionTokens: number | null = null;
@@ -759,13 +836,14 @@ export async function runVisionAnalysis(options: VisionRunOptions): Promise<Visi
       }
       const obj = parsed as {
         error?: string;
-        message?: { content?: string };
+        message?: { content?: string; thinking?: string };
         done?: boolean;
         prompt_eval_count?: number;
         eval_count?: number;
         eval_duration?: number;
       };
       if (obj.error) throw new Error(`vision lane stream error: ${obj.error}`);
+      if (obj.message?.thinking) reasoningChars += obj.message.thinking.length;
       const piece = obj.message?.content;
       if (piece) {
         if (ttftMs === null) ttftMs = Date.now() - startedAt;
@@ -779,9 +857,16 @@ export async function runVisionAnalysis(options: VisionRunOptions): Promise<Visi
       }
     };
 
+    const firstAnswerMs = options.firstAnswerMs ?? VISION_FIRST_ANSWER_MS;
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      // Reasoning is streaming but no answer has started. Stop paying for
+      // it and let the answer-only retry below ask a bounded question.
+      if (!options.answerOnly && !text && Date.now() - startedAt > firstAnswerMs) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() ?? "";
@@ -793,8 +878,26 @@ export async function runVisionAnalysis(options: VisionRunOptions): Promise<Visi
     const totalMs = Date.now() - startedAt;
     const trimmed = text.trim();
     if (!trimmed) {
+      // The thinking build can spend its whole budget reasoning and never
+      // emit an answer. One bounded, answer-only retry recovers the common
+      // case; reasoning text itself is NEVER returned as an interpretation.
+      if (!options.answerOnly) {
+        const retry = await runVisionAnalysis({
+          ...options,
+          answerOnly: true,
+          onDelta: undefined,
+        });
+        return {
+          ...retry,
+          timing: { ...retry.timing, totalMs: Date.now() - startedAt },
+        };
+      }
       throw new Error(
-        "vision lane returned no text — the model saw the image but produced no answer",
+        `vision lane returned no answer — ${target.tag} produced ` +
+          `${reasoningChars > 0 ? `${reasoningChars} characters of reasoning` : "only reasoning"} ` +
+          `but no final text. The installed model is a thinking build; its reasoning is not ` +
+          `an image interpretation and is not shown. Ask a narrower visual question or install ` +
+          `a non-thinking vision model.`,
       );
     }
 

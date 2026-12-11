@@ -90,6 +90,22 @@ describe("project.read_file — the message carries the bytes", () => {
     const res = await createDefaultRegistry().execute("project.read_file", ctx, { path: "README.md" });
     assert.equal(res.data.path, "README.md");
   });
+
+  it("refuses image bytes instead of decoding them into model context", async () => {
+    // A real PNG signature followed by binary bytes — the shape that was
+    // sent to the coding model as text when an image request fell through
+    // to this lane.
+    fs.writeFileSync(
+      path.join(WORKSPACE, "shot.png"),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]),
+    );
+    const res = await createDefaultRegistry().execute("project.read_file", ctx, { path: "shot.png" });
+    assert.equal(res.success, false);
+    assert.equal(res.data.binary, true);
+    assert.equal(res.data.content, undefined);
+    assert.match(res.message, /PNG image/);
+    assert.match(res.message, /vision lane/);
+  });
 });
 
 describe("project.inspect_package — complete analysis", () => {
