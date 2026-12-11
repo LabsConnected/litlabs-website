@@ -26,7 +26,7 @@ const GREETING_RE =
  * CONVERSATIONAL_EVIDENCE_RE so "explain the build error" keeps tools.
  */
 const DIRECT_IMPERATIVE_RE =
-  /^\s*(?:say|tell me|respond|reply|answer|repeat|echo|write|compose|translate|paraphrase|rephrase|count|spell|define|describe|explain|give me|list|name|convert|calculate|compute|solve|prove|what is|what are|who is|who was|who are|when did|where is|why is|how many|how much)\b/i;
+  /^\s*(?:say|tell me|respond|reply|answer|repeat|echo|write|compose|translate|paraphrase|rephrase|count|spell|define|describe|explain|teach|give me|list|name|convert|calculate|compute|solve|prove|what is|what are|who is|who was|who are|when did|where is|why is|how many|how much)\b/i;
 
 /**
  * Broader evidence screen for the conversational fast path. The shared
@@ -61,6 +61,38 @@ function maskProhibitionClauses(text: string): string {
  * greetings, and direct imperatives with no project/file/code reference.
  * Tools stay enabled for anything that could need repository evidence.
  */
+/**
+ * Educational intent: the user wants an explanation or a piece of
+ * writing, not work performed on their workspace. Engineering vocabulary
+ * alone (build, test, code, deploy) must not turn a lesson into a
+ * verification mission — "Explain how a build pipeline works" needs no
+ * tools, while "Explain the build error" is about THIS workspace's
+ * failure and keeps them.
+ */
+const EDUCATIONAL_RE =
+  /^\s*(?:please\s+)?(?:explain|describe|teach(?:\s+me)?|what\s+(?:is|are)|why\s+(?:is|does|do)|how\s+does|how\s+do|compare|write\s+(?:an?\s+)?(?:essay|article|guide|tutorial|explanation|summary|story|poem|lesson)|summari[sz]e\s+(?:the\s+)?(?:concept|idea|history))\b/i;
+/** References to the operator's own project make a prompt actionable. */
+const WORKSPACE_CONTEXT_RE =
+  /\b(?:my|our|this|the\s+current)\s+(?:project|repo|repository|codebase|workspace|branch|working\s+tree|pipeline|deployment|infrastructure|architecture|service|server|app|application|build|tests?)\b|\b(?:in|from)\s+(?:this|the|my)\s+(?:repo|repository|project|codebase|workspace|folder|directory)\b/i;
+/** "Explain the build error" is about a local failure, not a lesson. */
+const LOCAL_FAILURE_RE =
+  /\b(?:this|the|my|our)\s+(?:build|test|error|failure|bug|crash|stack\s*trace|log)s?\b/i;
+
+/** True for pure explanation/writing prompts that need no workspace tools. */
+export function isEducationalPrompt(question: string): boolean {
+  const q = question.trim();
+  if (!EDUCATIONAL_RE.test(q)) return false;
+  if (WORKSPACE_CONTEXT_RE.test(q) || LOCAL_FAILURE_RE.test(q)) return false;
+  // "Explain how to fix the failing test" is a request for action, not a
+  // lesson, even though it names no file.
+  if (/\b(?:fix|debug|repair|resolve|implement|refactor|migrate|optimi[sz]e)\b/i.test(q)) return false;
+  // A concrete file means "look at this", not "teach me the concept".
+  if (/\b[\w./~-]+\.(?:md|markdown|json|jsonc|ts|tsx|js|jsx|mjs|cjs|py|rb|go|rs|java|kt|cs|php|ya?ml|toml|sh|txt|log|sql|html?|css)\b/i.test(q)) {
+    return false;
+  }
+  return true;
+}
+
 export function isConversationalPrompt(question: string): boolean {
   const q = question.trim();
   if (!q) return false;
@@ -75,6 +107,9 @@ export function isConversationalPrompt(question: string): boolean {
   }
   const imperative = DIRECT_IMPERATIVE_RE.exec(q);
   if (!imperative) return false;
+  // A lesson with engineering words stays a conversation; the evidence
+  // screen below would otherwise route it to the tool-enabled mission.
+  if (isEducationalPrompt(q)) return true;
   // Language names contain workspace stems ("java**script**", "type**script**")
   // but are conversational topics, not repository evidence. Prohibition
   // clauses ("do not modify any files") are masked for the same reason —

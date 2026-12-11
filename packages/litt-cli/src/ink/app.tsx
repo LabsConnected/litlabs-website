@@ -66,7 +66,8 @@ import type { ApprovalBridge } from "./approval-bridge.js";
 import type { SessionEventBridge } from "./session-event-bridge.js";
 import type { RuntimeSession } from "../lib/runtime-session.js";
 import type { RuntimeClient } from "../lib/runtime-client.js";
-import { onMouseWheel, requestClipboardPaste } from "../lib/mouse-input.js";
+import { onMouseWheel, onTerminalTap, requestClipboardPaste } from "../lib/mouse-input.js";
+import { isMobileTerminal } from "../lib/terminal-platform.js";
 
 export interface CockpitAppProps {
   session: RuntimeSession;
@@ -198,17 +199,23 @@ export function CockpitApp({
   // LOCAL-required session shows a neutral placeholder rather than the
   // persisted remote selection — that stale label is what read
   // "MiniMax M3 (Free)" in a cockpit whose only lane was Ollama.
+  // Show what ACTUALLY served, not the persisted pick. Before the first
+  // run activeModel is null and the configured selection is the only
+  // signal; after a local run it is the installed daemon tag. Without
+  // this, a persisted "gpt-5.6-sol" kept rendering "GPT-5.6 Sol" in a
+  // cockpit whose only lane was Ollama.
+  const displayModelId = store.state.activeModel ?? store.state.selectedModel;
   const brain = pendingLocalBrainLabel(
     localRoutePolicy({
       executionTarget: store.state.executionTarget,
       localOnly: store.state.localOnly,
       signedIn,
       requestedLocalModel: process.env.LITT_MODEL?.trim()
-        || (isLocalModelId(store.state.selectedModel) ? store.state.selectedModel : null),
+        || (isLocalModelId(displayModelId) ? displayModelId : null),
       hasCloudCredential: hasOpenRouterKey() || hasAnyNativeProviderKey(),
     }),
-    store.state.selectedModel,
-  ) ?? modelRuntime.brainLabel(store.state.routingMode, store.state.selectedModel);
+    displayModelId,
+  ) ?? modelRuntime.brainLabel(store.state.routingMode, displayModelId);
   // Source truth: show the REAL served provider (from the last run's
   // adapter) AND where it executed. In LOCAL mode, the only provider is
   // the local daemon (Ollama/LM Studio) — never OpenRouter/BYOK. In
@@ -368,6 +375,18 @@ export function CockpitApp({
     [store.actions.scrollWheel],
   );
 
+  // ─── Tap / resize → composer focus ──────────────────────────────
+  // A tap is an explicit "I want to type": restore the caret. A terminal
+  // resize is what Android sends when the soft keyboard opens or closes;
+  // bumping the focus epoch here re-homes the caret after the keyboard
+  // returns instead of leaving the composer looking dead.
+  useEffect(() => onTerminalTap(() => store.actions.bumpFocus()), [store.actions.bumpFocus]);
+  useEffect(() => {
+    const onResize = () => store.actions.bumpFocus();
+    process.stdout.on("resize", onResize);
+    return () => { process.stdout.off("resize", onResize); };
+  }, [store.actions.bumpFocus]);
+
   // ─── App shortcuts (only when no overlay owns the keyboard) ─────
   const appShortcutHandler = useCallback<KeyboardHandler>((input, key) => {
     if (isRawF2(input)) {
@@ -416,6 +435,13 @@ export function CockpitApp({
     // injected as one bracketed paste, so multi-line content fills the
     // draft instead of submitting every line.
     if (key.ctrl && key.shift && (input === "v" || input === "V")) {
+      requestClipboardPaste("keyboard");
+      return;
+    }
+    // Termux's Ctrl+V is its native paste; requiring Shift made the plain
+    // combination fall through as a latched Ctrl keypress. On a phone both
+    // forms paste.
+    if (key.ctrl && !key.shift && isMobileTerminal() && (input === "v" || input === "V")) {
       requestClipboardPaste("keyboard");
       return;
     }

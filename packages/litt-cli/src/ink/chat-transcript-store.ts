@@ -131,6 +131,27 @@ export class ChatTranscriptStore {
     if (index === -1) return;
     const target = this.messages[index];
     if (target.role !== "assistant") return;
+
+    // A model that repeats its previous answer verbatim must not appear
+    // as two identical assistant turns. The duplicate LIVE message was
+    // already opened for this turn; collapse it into the turn it repeats
+    // instead of showing the same answer twice. Only exact (trimmed)
+    // completed content collapses — a real follow-up that happens to
+    // start with the same words is untouched.
+    const prev = this.messages
+      .slice(0, index)
+      .reverse()
+      .find((m) => m.role === "assistant");
+    if (
+      options.status === "complete" &&
+      options.content.trim() !== "" &&
+      prev?.status === "complete" &&
+      prev.content.trim() === options.content.trim()
+    ) {
+      this.messages = this.messages.filter((m) => m.id !== id);
+      return;
+    }
+
     const next = this.messages.slice();
     next[index] = {
       ...target,

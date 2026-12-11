@@ -49,19 +49,22 @@ export function shouldEnableMouseTracking(
 ): boolean {
   const env = options.env ?? process.env;
   // Phone touch scrolling is the same reporting stream as a mouse: a
-  // one-finger vertical drag arrives as press + motion. `LITT_TOUCH_SCROLL=0`
-  // restores the old tap-to-focus behaviour for anyone who prefers it.
+  // one-finger vertical drag arrives as press + motion. But while a
+  // terminal reports the touch, Termux no longer treats the tap as
+  // "focus the terminal view", so a dismissed soft keyboard could not be
+  // reopened by tapping the composer. Keyboard access wins on a phone:
+  // reporting is OFF by default there and the terminal's own drag-scroll
+  // plus PgUp/PgDn page the transcript. `LITT_TOUCH_SCROLL=1` opts back
+  // into in-app drag scrolling (at the cost of tap-to-focus).
+  const mobile = isMobileTerminal({ env, platform: options.platform });
   const touch = env.LITT_TOUCH_SCROLL?.trim().toLowerCase();
   if (touch && FALSY.has(touch)) return false;
   if (touch && TRUTHY.has(touch)) return true;
   const raw = env.LITT_MOUSE?.trim().toLowerCase();
   if (raw && TRUTHY.has(raw)) return true;
   if (raw && FALSY.has(raw)) return false;
-  // Default: on. A non-mobile terminal gets wheel scrolling; a mobile one
-  // gets drag scrolling. `isMobileTerminal` is kept for callers/tests that
-  // still want to distinguish the platform.
-  void isMobileTerminal({ env, platform: options.platform });
-  return true;
+  // Default: wheel scrolling on a desktop terminal, tap-to-focus on a phone.
+  return !mobile;
 }
 
 /** Bracketed-paste mode — the terminal wraps pasted text in
@@ -148,8 +151,12 @@ export function filterMouseInput(
   onWheel: WheelListener,
   onButton?: ButtonListener,
   drag?: DragScrollState,
+  onTap?: () => void,
 ): FilteredMouseInput {
-  const buffer = pendingIn + chunk;
+  // Focus reports are fixed 3-byte sequences with no coordinates; strip
+  // them up front so a scan that stops at the first non-mouse text cannot
+  // leave one behind as literal "[I"/"[O" typing.
+  const buffer = (pendingIn + chunk).replace(/\x1b\[[IO]/g, "");
   let out = "";
   let pos = 0;
 
@@ -194,6 +201,10 @@ export function filterMouseInput(
         } else {
           const button = pasteButtonFromCb(cb);
           if (button) onButton?.(button);
+          // A left press with no motion is a TAP. On a phone this is the
+          // gesture that should put the caret back in the composer (and
+          // ask Termux to show the keyboard again); a drag still scrolls.
+          if ((cb & 3) === 0 && (cb & 32) === 0) onTap?.();
           if (drag && (cb & 3) === 0) drag.lastY = y; // press: start a drag
         }
       } else if (m[4] === "m" && drag) {
@@ -265,6 +276,22 @@ export function requestClipboardPaste(source: PasteSource = "keyboard"): void {
   for (const listener of pasteListeners) listener(source);
 }
 
+// ─── Terminal tap bus ───────────────────────────────────────────────
+// A tap inside the terminal (left press, no drag) means "put me back in
+// the composer". The filter sees the press; the store owns focus. Same
+// seam as the wheel bus.
+
+const tapListeners = new Set<() => void>();
+
+export function onTerminalTap(listener: () => void): () => void {
+  tapListeners.add(listener);
+  return () => { tapListeners.delete(listener); };
+}
+
+export function emitTerminalTap(): void {
+  for (const listener of tapListeners) listener();
+}
+
 export interface MouseStdinHandle {
   /** Filtered stream — pass to Ink's render({ stdin }). */
   stream: PassThrough;
@@ -310,6 +337,8 @@ export function createMouseFilteredStdin(options: {
   onWheel?: WheelListener;
   /** Paste gestures from the mouse; defaults to the paste-request bus. */
   onButton?: ButtonListener;
+  /** Left-press (tap) handler; defaults to the terminal-tap bus. */
+  onTap?: () => void;
   input?: NodeJS.ReadStream;
 }): MouseStdinHandle {
   const input = options.input ?? process.stdin;
@@ -323,6 +352,7 @@ export function createMouseFilteredStdin(options: {
     requestClipboardPaste(button === "right" ? "right-click" : "middle-click");
   };
   const onButton = options.onButton ?? defaultButton;
+  const onTap = options.onTap ?? emitTerminalTap;
   const stream = asInkStdin(new PassThrough());
   let pending = "";
   const drag: DragScrollState = { lastY: null, carry: 0 };
@@ -359,7 +389,7 @@ export function createMouseFilteredStdin(options: {
 
   const emitNormal = (text: string): void => {
     if (!text) return;
-    const { text: clean, pending: next } = filterMouseInput(text, pending, onWheel, onButton, drag);
+    const { text: clean, pending: next } = filterMouseInput(text, pending, onWheel, onButton, drag, onTap);
     pending = next;
     if (clean.length > 0) stream.write(clean);
   };
