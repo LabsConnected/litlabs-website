@@ -113,6 +113,10 @@ export interface ChatMessage {
   /** Turn duration (ms) — stamped once at finalize; drives the
    *  collapsed "Model · 9.0s" routing footer. */
   durationMs?: number | null;
+  /** A verbatim repeat of the previous answer. Kept in the transcript so
+   *  the session record still holds a reply for this turn, but not
+   *  rendered twice. */
+  suppressed?: boolean;
 }
 
 /**

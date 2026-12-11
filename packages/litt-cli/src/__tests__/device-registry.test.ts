@@ -19,6 +19,7 @@ import {
   getDevice,
   otherDeviceId,
   localWorkspacePresent,
+  resolveSshKeyPath,
 } from "../lib/device-registry.js";
 
 const PHONE_ENV = { TERMUX_VERSION: "0.118.3" };
@@ -109,6 +110,23 @@ describe("configuration sources", () => {
   it("can unregister a workspace explicitly", () => {
     const reg = loadDeviceRegistry({ LITT_PHONE_WORKSPACE: "" }, "win32");
     expect(getDevice(reg, "phone").workspace).toBeNull();
+  });
+});
+
+describe("bridge identity file", () => {
+  it("prefers an explicit keyPath over the conventional name", () => {
+    expect(resolveSshKeyPath("/keys/custom", "litt_phone", "/nonexistent")).toBe("/keys/custom");
+  });
+
+  it("falls back to the conventional authorized key when it exists", () => {
+    const dir = mkdtempSync(join(tmpdir(), "litt-ssh-"));
+    writeFileSync(join(dir, "litt_phone"), "");
+    expect(resolveSshKeyPath(null, "litt_phone", dir)).toBe(join(dir, "litt_phone"));
+  });
+
+  it("leaves key selection to ssh when no conventional key exists", () => {
+    const dir = mkdtempSync(join(tmpdir(), "litt-ssh-"));
+    expect(resolveSshKeyPath(undefined, "litt_pc", dir)).toBeNull();
   });
 });
 

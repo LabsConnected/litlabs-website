@@ -23,8 +23,12 @@ describe("repetitive assistant responses", () => {
     turn(store, "what is a monad?", "A monad is a composable wrapper.");
 
     const assistants = store.snapshot().filter((m) => m.role === "assistant");
-    expect(assistants).toHaveLength(1);
+    // Retained for the session record (a turn with no reply used to be
+    // persisted), but marked so the renderer shows the answer once.
+    expect(assistants).toHaveLength(2);
+    expect(assistants.filter((m) => !m.suppressed)).toHaveLength(1);
     expect(assistants[0]!.content).toBe("A monad is a composable wrapper.");
+    expect(assistants[1]!.suppressed).toBe(true);
   });
 
   it("keeps a genuine follow-up that differs", () => {
@@ -33,6 +37,7 @@ describe("repetitive assistant responses", () => {
     turn(store, "and a functor?", "A functor maps between categories.");
 
     expect(store.snapshot().filter((m) => m.role === "assistant")).toHaveLength(2);
+    expect(store.snapshot().filter((m) => m.role === "assistant" && !m.suppressed)).toHaveLength(2);
   });
 
   it("keeps the same text when it is not consecutive", () => {
@@ -42,6 +47,7 @@ describe("repetitive assistant responses", () => {
     turn(store, "q3", "same");
 
     expect(store.snapshot().filter((m) => m.role === "assistant")).toHaveLength(3);
+    expect(store.snapshot().filter((m) => m.suppressed)).toHaveLength(0);
   });
 
   it("does not collapse an error turn into a prior answer", () => {

@@ -121,6 +121,28 @@ function num(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+/**
+ * Resolve the identity file for a bridge transport.
+ *
+ * A command-line `ssh user@host` ignores the `Host` aliases in
+ * ~/.ssh/config, so a null keyPath authenticated with ssh's default
+ * identity list — which does not contain the authorized `litt_pc` /
+ * `litt_phone` keys. On a machine where `ssh litt-phone` worked, the
+ * bridge itself still failed with `Permission denied (publickey)`.
+ *
+ * Prefer an explicit path, then the conventional key if it exists, then
+ * let ssh decide.
+ */
+export function resolveSshKeyPath(
+  explicit: string | null | undefined,
+  conventional: string,
+  sshDir: string = join(homedir(), ".ssh"),
+): string | null {
+  if (explicit) return explicit;
+  const candidate = join(sshDir, conventional);
+  return existsSync(candidate) ? candidate : null;
+}
+
 function readConfigFile(env: NodeJS.ProcessEnv): DeviceConfigFile {
   try {
     const file = env.LITT_DEVICES_FILE ?? join(homedir(), ".litt", "devices.json");
@@ -157,7 +179,7 @@ export function loadDeviceRegistry(
     host: env.LITT_PC_SSH_HOST ?? file.pc?.host ?? PC_DEFAULTS.host,
     port: num(env.LITT_PC_SSH_PORT, file.pc?.port ?? PC_DEFAULTS.port),
     user: env.LITT_PC_SSH_USER ?? file.pc?.user ?? PC_DEFAULTS.user,
-    keyPath: env.LITT_PC_SSH_KEY ?? file.pc?.keyPath ?? null,
+    keyPath: resolveSshKeyPath(env.LITT_PC_SSH_KEY ?? file.pc?.keyPath ?? null, "litt_pc"),
     workspace: env.LITT_PC_WORKSPACE ?? file.pc?.workspace ?? PC_DEFAULTS.workspace,
     inferenceEndpoint:
       env.LITT_PC_OLLAMA ?? file.pc?.inferenceEndpoint ?? PC_DEFAULTS.inference,
@@ -167,7 +189,7 @@ export function loadDeviceRegistry(
     host: env.LITT_PHONE_SSH_HOST ?? file.phone?.host ?? PHONE_DEFAULTS.host,
     port: num(env.LITT_PHONE_SSH_PORT, file.phone?.port ?? PHONE_DEFAULTS.port),
     user: env.LITT_PHONE_SSH_USER ?? file.phone?.user ?? PHONE_DEFAULTS.user,
-    keyPath: env.LITT_PHONE_SSH_KEY ?? file.phone?.keyPath ?? null,
+    keyPath: resolveSshKeyPath(env.LITT_PHONE_SSH_KEY ?? file.phone?.keyPath ?? null, "litt_phone"),
     workspace:
       env.LITT_PHONE_WORKSPACE ??
       file.phone?.workspace ??

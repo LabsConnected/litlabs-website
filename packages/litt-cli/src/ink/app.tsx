@@ -758,7 +758,7 @@ export function CockpitApp({
               failure={store.state.lastFailure}
               mission={store.state.missionState}
               lastMission={store.state.lastCompletedMission}
-              messages={store.state.chatTranscript}
+              messages={store.state.chatTranscript.filter((m) => !m.suppressed)}
               activityLog={store.state.activityLog}
               onClose={closeOverlay}
             />

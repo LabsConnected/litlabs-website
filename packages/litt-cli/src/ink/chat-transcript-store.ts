@@ -133,26 +133,38 @@ export class ChatTranscriptStore {
     if (target.role !== "assistant") return;
 
     // A model that repeats its previous answer verbatim must not appear
-    // as two identical assistant turns. The duplicate LIVE message was
-    // already opened for this turn; collapse it into the turn it repeats
-    // instead of showing the same answer twice. Only exact (trimmed)
-    // completed content collapses — a real follow-up that happens to
-    // start with the same words is untouched.
+    // as two identical assistant turns. Only exact (trimmed) completed
+    // content collapses — a real follow-up that happens to start with the
+    // same words is untouched.
+    //
+    // The repeat is MARKED, not deleted: dropping it left the turn's user
+    // message with no reply in the transcript, so the persisted session
+    // recorded a question that was never answered and /resume restored it
+    // that way. The renderer skips suppressed messages, so the operator
+    // still sees the answer once.
     const prev = this.messages
       .slice(0, index)
       .reverse()
-      .find((m) => m.role === "assistant");
+      .find((m) => m.role === "assistant" && !m.suppressed);
+    const next = this.messages.slice();
     if (
       options.status === "complete" &&
       options.content.trim() !== "" &&
       prev?.status === "complete" &&
       prev.content.trim() === options.content.trim()
     ) {
-      this.messages = this.messages.filter((m) => m.id !== id);
+      next[index] = {
+        ...target,
+        content: options.content,
+        status: options.status,
+        servedModel: options.servedModel ?? target.servedModel ?? null,
+        durationMs: options.durationMs ?? target.durationMs ?? null,
+        suppressed: true,
+      };
+      this.messages = next;
       return;
     }
 
-    const next = this.messages.slice();
     next[index] = {
       ...target,
       content: options.content,
