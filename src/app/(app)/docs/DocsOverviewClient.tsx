@@ -293,42 +293,54 @@ export default function DocsOverviewClient() {
         </Link>
         .
       </DocP>
-      <div className="grid gap-4 md:grid-cols-2" data-testid="docs-guide-cards">
-        {DOCS_NAV.flatMap((group) =>
-          group.pages
-            .filter((page) => page.href !== "/docs")
-            .map((page) => (
-              <Link
-                key={page.href}
-                href={page.href}
-                className="group rounded-2xl border p-6 transition-all hover:-translate-y-1"
-                style={{ backgroundColor: T.boxBg, borderColor: T.borderColor }}
+      <div data-testid="docs-guide-cards">
+        {DOCS_NAV.map((group) => {
+          const pages = group.pages.filter((page) => page.href !== "/docs");
+          if (pages.length === 0) return null;
+          return (
+            <div key={group.label} className="mb-8">
+              <h3
+                className="mb-3 text-[11px] font-black uppercase tracking-[0.22em]"
+                style={{ color: T.accentColor }}
               >
-                <h3
-                  className="mb-2 text-base font-black"
-                  style={{ color: T.headerColor }}
-                >
-                  {page.title}
-                </h3>
-                <p
-                  className="mb-4 text-sm leading-relaxed opacity-60"
-                  style={{ color: T.textColor }}
-                >
-                  {page.description}
-                </p>
-                <span
-                  className="inline-flex items-center gap-2 text-sm font-bold"
-                  style={{ color: T.accentColor }}
-                >
-                  Read{" "}
-                  <ArrowRight
-                    size={14}
-                    className="transition-transform group-hover:translate-x-1"
-                  />
-                </span>
-              </Link>
-            )),
-        )}
+                {group.label}
+              </h3>
+              <div className="grid gap-4 md:grid-cols-2">
+                {pages.map((page) => (
+                  <Link
+                    key={page.href}
+                    href={page.href}
+                    className="group rounded-2xl border p-6 transition-all hover:-translate-y-1"
+                    style={{ backgroundColor: T.boxBg, borderColor: T.borderColor }}
+                  >
+                    <h4
+                      className="mb-2 text-base font-black"
+                      style={{ color: T.headerColor }}
+                    >
+                      {page.title}
+                    </h4>
+                    <p
+                      className="mb-4 text-sm leading-relaxed opacity-60"
+                      style={{ color: T.textColor }}
+                    >
+                      {page.description}
+                    </p>
+                    <span
+                      className="inline-flex items-center gap-2 text-sm font-bold"
+                      style={{ color: T.accentColor }}
+                    >
+                      Read{" "}
+                      <ArrowRight
+                        size={14}
+                        className="transition-transform group-hover:translate-x-1"
+                      />
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          );
+        })}
       </div>
     </>
   );
