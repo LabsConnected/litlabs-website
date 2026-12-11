@@ -1,208 +1,584 @@
-<!-- LITT-WELCOME-SCREEN: blank-state of the LiTT builder. Not a project, not project content.
-     The agent MUST replace this file with the user's real project files as soon as it starts building. -->
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="scroll-smooth">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LiTT Studio &mdash; New Project</title>
-  <style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  html, body { height: 100%; }
-  body {
-    margin: 0;
-    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    color: #e8eef7;
-    background:
-      radial-gradient(720px 480px at 18% 12%, rgba(34, 211, 238, 0.14), transparent 62%),
-      radial-gradient(760px 520px at 84% 88%, rgba(168, 85, 247, 0.13), transparent 62%),
-      radial-gradient(520px 380px at 78% 18%, rgba(59, 130, 246, 0.10), transparent 60%),
-      #05070d;
-    min-height: 100vh;
-    display: flex;
-    justify-content: center;
-    padding: 40px 20px;
-    position: relative;
-    overflow-x: hidden;
-  }
-  body::before {
-    content: "";
-    position: fixed;
-    inset: 0;
-    pointer-events: none;
-    background-image:
-      linear-gradient(rgba(148, 163, 184, 0.055) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(148, 163, 184, 0.055) 1px, transparent 1px);
-    background-size: 44px 44px;
-    mask-image: radial-gradient(640px 480px at 50% 42%, black 30%, transparent 78%);
-    -webkit-mask-image: radial-gradient(640px 480px at 50% 42%, black 30%, transparent 78%);
-  }
-  .litt-welcome { position: relative; width: 100%; max-width: 660px; text-align: center; margin: auto; }
-  .litt-status {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: #a5f3fc;
-    background: rgba(34, 211, 238, 0.08);
-    border: 1px solid rgba(34, 211, 238, 0.28);
-    border-radius: 999px;
-    padding: 7px 16px;
-    margin-bottom: 28px;
-    box-shadow: 0 0 24px rgba(34, 211, 238, 0.18);
-  }
-  .litt-status .dot {
-    width: 8px; height: 8px; border-radius: 999px;
-    background: #22d3ee;
-    box-shadow: 0 0 10px #22d3ee;
-    animation: litt-pulse 2.2s ease-in-out infinite;
-  }
-  @keyframes litt-pulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.45; transform: scale(0.8); }
-  }
-  .litt-mark {
-    width: 76px; height: 76px;
-    margin: 0 auto 24px;
-    border-radius: 22px;
-    display: flex; align-items: center; justify-content: center;
-    background: linear-gradient(135deg, rgba(34,211,238,0.16), rgba(168,85,247,0.16));
-    border: 1px solid rgba(139, 92, 246, 0.35);
-    box-shadow: 0 0 42px rgba(34, 211, 238, 0.28), 0 0 90px rgba(168, 85, 247, 0.16), inset 0 0 24px rgba(34,211,238,0.08);
-  }
-  .litt-mark svg { width: 40px; height: 40px; filter: drop-shadow(0 0 8px rgba(34,211,238,0.7)); }
-  h1 {
-    margin: 0 0 10px;
-    font-size: clamp(2.1rem, 6vw, 3.4rem);
-    font-weight: 800;
-    letter-spacing: -0.02em;
-    background: linear-gradient(100deg, #f8fafc 20%, #a5f3fc 55%, #c4b5fd 85%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-  }
-  .litt-sub { margin: 0 0 18px; font-size: clamp(1.05rem, 3vw, 1.3rem); color: #cbd5e1; font-weight: 500; }
-  .litt-body { margin: 0 auto 8px; max-width: 560px; font-size: 0.98rem; line-height: 1.65; color: #94a3b8; }
-  .litt-caps { list-style: none; margin: 22px auto 0; padding: 0; max-width: 560px;
-    display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
-  .litt-caps li {
-    font-size: 0.8rem; color: #c4b5fd;
-    border: 1px solid rgba(168, 85, 247, 0.3);
-    background: rgba(168, 85, 247, 0.08);
-    border-radius: 999px; padding: 6px 13px; white-space: nowrap;
-  }
-  .litt-start-label { margin: 30px 0 12px; font-size: 0.85rem; letter-spacing: 0.08em; text-transform: uppercase; color: #64748b; }
-  .litt-prompts { display: flex; flex-direction: column; gap: 10px; max-width: 520px; margin: 0 auto; }
-  .litt-prompt {
-    font: inherit;
-    text-align: left;
-    color: #e2e8f0;
-    background: rgba(15, 23, 42, 0.72);
-    border: 1px solid rgba(148, 163, 184, 0.22);
-    border-radius: 14px;
-    padding: 13px 16px;
-    cursor: pointer;
-    transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
-    backdrop-filter: blur(6px);
-  }
-  .litt-prompt:hover, .litt-prompt:focus-visible {
-    border-color: rgba(34, 211, 238, 0.65);
-    box-shadow: 0 0 22px rgba(34, 211, 238, 0.22);
-    transform: translateY(-1px);
-    outline: none;
-  }
-  .litt-prompt span { color: #22d3ee; margin-right: 8px; }
-  .litt-cta {
-    font: inherit;
-    margin-top: 26px;
-    display: inline-flex; align-items: center; gap: 10px;
-    font-weight: 700; font-size: 1.02rem;
-    color: #04121a;
-    background: linear-gradient(100deg, #22d3ee, #818cf8 60%, #a855f7);
-    border: none; border-radius: 14px;
-    padding: 15px 34px;
-    cursor: pointer;
-    box-shadow: 0 8px 34px rgba(34, 211, 238, 0.35), 0 4px 18px rgba(168, 85, 247, 0.25);
-    transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
-  }
-  .litt-cta:hover, .litt-cta:focus-visible {
-    transform: translateY(-2px);
-    filter: brightness(1.08);
-    box-shadow: 0 12px 44px rgba(34, 211, 238, 0.45), 0 6px 24px rgba(168, 85, 247, 0.3);
-    outline: none;
-  }
-  .litt-foot { margin: 30px auto 0; max-width: 480px; font-size: 0.78rem; line-height: 1.6; color: #475569; }
-  @media (max-width: 480px) {
-    body { padding: 28px 16px; }
-    .litt-mark { width: 62px; height: 62px; border-radius: 18px; margin-bottom: 20px; }
-    .litt-mark svg { width: 32px; height: 32px; }
-    .litt-caps li { font-size: 0.74rem; padding: 5px 11px; }
-    .litt-cta { width: 100%; justify-content: center; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .litt-status .dot { animation: none; }
-    .litt-prompt, .litt-cta { transition: none; }
-  }
+  <title>Spring Lake Bakery &mdash; Fresh Bread, Cakes & Coffee</title>
+  
+  <!-- Tailwind CSS v4 Browser Build & Lucide Icons -->
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  
+  <!-- Google Fonts: Georgia serif for warmth + Inter sans-serif -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..700;1,9..144,300..700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 
+  <style type="text/tailwindcss">
+    @theme {
+      --font-serif: "Fraunces", Georgia, serif;
+      --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+      --color-warm-50: #fbf9f5;
+      --color-warm-100: #f4ede1;
+      --color-warm-200: #e6d8c1;
+      --color-warm-800: #5c3a21;
+      --color-warm-900: #3d2413;
+      --color-amber-primary: #d97706;
+      --color-amber-hover: #b45309;
+      --color-cream: #fffdf9;
+    }
+    body {
+      font-family: var(--font-sans);
+      background-color: #fbf9f5;
+      color: #3d2413;
+    }
+    h1, h2, h3, h4, .font-serif {
+      font-family: var(--font-serif);
+    }
   </style>
+<style data-litt-responsive-floor>img,video,iframe{max-width:100%}img,video{height:auto}</style>
 </head>
-<body>
-  <main class="litt-welcome">
-    <div class="litt-status"><span class="dot"></span>Workspace ready</div>
-    <div class="litt-mark"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="littBolt" x1="4" y1="2" x2="20" y2="22" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stop-color="#22d3ee" />
-          <stop offset="1" stop-color="#a855f7" />
-        </linearGradient>
-      </defs>
-      <path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2Z" fill="url(#littBolt)" />
-    </svg></div>
-    <h1>Welcome to LiTT</h1>
-    <p class="litt-sub">Your AI workspace is ready.</p>
-    <p class="litt-body">Tell LiTT what you want to build &mdash; a website, business, app, landing page, automation, or something completely new.</p>
-    <p class="litt-body">LiTT can help you:</p>
-    <ul class="litt-caps">
-      <li>Build the project</li>
-      <li>Generate the design and copy</li>
-      <li>Create assets</li>
-      <li>Edit files</li>
-      <li>Preview changes live</li>
-      <li>Get it ready to publish</li>
-    </ul>
-    <p class="litt-start-label">Start with something simple</p>
-    <div class="litt-prompts">
-        <button type="button" class="litt-prompt" data-starter-prompt="Build me a modern website for my business."><span>→</span>Build me a modern website for my business.</button>
-        <button type="button" class="litt-prompt" data-starter-prompt="Create a landing page for my new product."><span>→</span>Create a landing page for my new product.</button>
-        <button type="button" class="litt-prompt" data-starter-prompt="Build a booking page for my local service."><span>→</span>Build a booking page for my local service.</button>
-        <button type="button" class="litt-prompt" data-starter-prompt="Design a portfolio site for my work."><span>→</span>Design a portfolio site for my work.</button>
+<body class="bg-[#fbf9f5] text-[#3d2413] antialiased selection:bg-amber-200 selection:text-amber-900">
+
+  <!-- Header / Navigation -->
+  <header class="sticky top-0 z-50 bg-[#fffdf9]/95 backdrop-blur-md border-b border-[#e6d8c1] shadow-xs">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
+      <!-- Logo -->
+      <a href="#" class="flex items-center gap-3 group">
+        <div class="w-10 h-10 rounded-full bg-[#5c3a21] text-[#fffdf9] flex items-center justify-center font-serif font-bold text-xl shadow-md group-hover:scale-105 transition-transform">
+          SL
+        </div>
+        <div>
+          <span class="font-serif text-xl sm:text-2xl font-bold tracking-tight text-[#3d2413] block">Spring Lake Bakery</span>
+          <span class="text-xs uppercase tracking-widest text-[#d97706] font-semibold">Artisan Bakes & Coffee</span>
+        </div>
+      </a>
+
+      <!-- Desktop Nav Links -->
+      <nav class="hidden md:flex items-center gap-8 text-sm font-medium text-[#5c3a21]">
+        <a href="#about" class="hover:text-[#d97706] transition-colors">Our Story</a>
+        <a href="#menu" class="hover:text-[#d97706] transition-colors">Menu</a>
+        <a href="#gallery" class="hover:text-[#d97706] transition-colors">Gallery</a>
+        <a href="#hours" class="hover:text-[#d97706] transition-colors">Hours & Location</a>
+        <a href="#contact" class="hover:text-[#d97706] transition-colors">Contact</a>
+      </nav>
+
+      <!-- CTA Button -->
+      <div class="hidden sm:flex items-center gap-4">
+        <button onclick="openModal()" class="bg-[#5c3a21] hover:bg-[#3d2413] text-[#fffdf9] font-medium text-sm px-5 py-2.5 rounded-full shadow-md hover:shadow-lg transition-all flex items-center gap-2">
+          <i data-lucide="calendar" class="w-4 h-4"></i>
+          <span>Order / Reserve</span>
+        </button>
+      </div>
+
+      <!-- Mobile Menu Button -->
+      <button onclick="toggleMobileMenu()" class="md:hidden p-2 rounded-lg text-[#5c3a21] hover:bg-[#f4ede1]" aria-label="Toggle mobile menu">
+        <i data-lucide="menu" class="w-6 h-6"></i>
+      </button>
     </div>
-    <button type="button" class="litt-cta" id="litt-start-building">Start Building <span aria-hidden="true">&rarr;</span></button>
-    <p class="litt-foot">This is your blank workspace &mdash; not a website yet. As soon as LiTT creates your real files, this screen is replaced by your actual project.</p>
-  </main>
-<script>
-    (function () {
-      function send(payload) {
-        try {
-          if (window.parent && window.parent !== window) {
-            var msg = { source: "litt-welcome", type: payload.type };
-            if (payload.prompt) msg.prompt = payload.prompt;
-            window.parent.postMessage(msg, "*");
-          }
-        } catch (e) { /* preview not embedded; nothing to notify */ }
-      }
-      document.querySelectorAll("[data-starter-prompt]").forEach(function (el) {
-        el.addEventListener("click", function () {
-          var prompt = el.getAttribute("data-starter-prompt");
-          if (prompt) send({ type: "starter-prompt", prompt: prompt });
-        });
+
+    <!-- Mobile Drawer -->
+    <div id="mobile-menu" class="hidden md:hidden absolute top-20 left-0 w-full bg-[#fffdf9] border-b border-[#e6d8c1] shadow-xl px-6 py-6 flex flex-col gap-4">
+      <a href="#about" onclick="toggleMobileMenu()" class="text-lg font-medium text-[#5c3a21] py-2 border-b border-[#f4ede1]">Our Story</a>
+      <a href="#menu" onclick="toggleMobileMenu()" class="text-lg font-medium text-[#5c3a21] py-2 border-b border-[#f4ede1]">Menu</a>
+      <a href="#gallery" onclick="toggleMobileMenu()" class="text-lg font-medium text-[#5c3a21] py-2 border-b border-[#f4ede1]">Gallery</a>
+      <a href="#hours" onclick="toggleMobileMenu()" class="text-lg font-medium text-[#5c3a21] py-2 border-b border-[#f4ede1]">Hours & Location</a>
+      <a href="#contact" onclick="toggleMobileMenu()" class="text-lg font-medium text-[#5c3a21] py-2 border-b border-[#f4ede1]">Contact</a>
+      <button onclick="toggleMobileMenu(); openModal();" class="mt-2 w-full bg-[#5c3a21] text-[#fffdf9] font-medium py-3 rounded-full shadow-md flex items-center justify-center gap-2">
+        <i data-lucide="calendar" class="w-4 h-4"></i>
+        <span>Order / Reserve</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Hero Section -->
+  <section class="relative pt-16 pb-24 md:pt-24 md:pb-32 overflow-hidden bg-[#f4ede1]/50">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+        <div class="lg:col-span-7 space-y-6 text-center lg:text-left">
+          <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#e6d8c1]/70 text-[#5c3a21] text-xs font-bold uppercase tracking-wider">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5 text-[#d97706]"></i>
+            <span>Freshly Baked Every Morning in Spring Lake</span>
+          </div>
+          <h1 class="font-serif text-4xl sm:text-6xl lg:text-7xl font-bold tracking-tight text-[#3d2413] leading-[1.1]">
+            Artisan Breads, Fine Cakes & Specialty Coffee.
+          </h1>
+          <p class="text-lg sm:text-xl text-[#5c3a21]/90 max-w-2xl mx-auto lg:mx-0 font-normal leading-relaxed">
+            Welcome to your neighborhood haven. From golden sourdough crusts and delicate fruit tarts to velvety single-origin espresso—crafted daily with patience, passion, and simple real ingredients.
+          </p>
+          <div class="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-4 pt-4">
+            <a href="#menu" class="w-full sm:w-auto bg-[#5c3a21] hover:bg-[#3d2413] text-[#fffdf9] font-semibold px-8 py-4 rounded-full shadow-lg hover:shadow-xl transition-all text-center">
+              Explore Our Menu
+            </a>
+            <button onclick="openModal()" class="w-full sm:w-auto bg-[#fffdf9] hover:bg-[#f4ede1] text-[#5c3a21] border border-[#e6d8c1] font-semibold px-8 py-4 rounded-full transition-all text-center">
+              Place a Special Order
+            </button>
+          </div>
+          <div class="pt-6 flex items-center justify-center lg:justify-start gap-8 text-sm text-[#5c3a21]/80 font-medium border-t border-[#e6d8c1]/60">
+            <div class="flex items-center gap-2">
+              <i data-lucide="check-circle" class="w-4 h-4 text-[#d97706]"></i>
+              <span>Organic Flour & Butter</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <i data-lucide="check-circle" class="w-4 h-4 text-[#d97706]"></i>
+              <span>Roasted Local Coffee</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <i data-lucide="check-circle" class="w-4 h-4 text-[#d97706]"></i>
+              <span>Baked Fresh at Dawn</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-5 relative">
+          <div class="relative mx-auto max-w-md lg:max-w-none">
+            <div class="absolute -inset-4 bg-[#e6d8c1] rounded-3xl transform rotate-2 opacity-50"></div>
+            <img data-litt-asset="project_asset:fdb040aa-6afe-4159-b8d2-42baf6f41be1" src="assets/images/external-image-mxibu1zb.jpeg" alt="Fresh artisan bread and pastries" class="relative rounded-2xl shadow-xl w-full h-[450px] object-cover" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- About / Our Story Section -->
+  <section id="about" class="py-20 sm:py-28 bg-[#fffdf9]">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+        <div class="lg:col-span-5">
+          <div class="grid grid-cols-2 gap-4">
+            <img data-litt-asset="project_asset:9df11dee-e6f4-40cd-8021-f12fd5131561" src="assets/images/external-image-mxibu2xp.jpeg" alt="Bakery interior coffee and pastries" class="rounded-xl shadow-md w-full h-64 object-cover transform -translate-y-4" />
+            <img data-litt-asset="project_asset:553f3dea-0f4c-4fc4-835c-91f9e30386df" src="assets/images/external-image-mxibu33i.jpeg" alt="Fresh baked cakes" class="rounded-xl shadow-md w-full h-64 object-cover transform translate-y-4" />
+          </div>
+        </div>
+        <div class="lg:col-span-7 space-y-6">
+          <span class="text-xs uppercase tracking-widest text-[#d97706] font-bold">Our Story & Craft</span>
+          <h2 class="font-serif text-3xl sm:text-5xl font-bold text-[#3d2413] tracking-tight">
+            Rooted in tradition, baked with love in Spring Lake.
+          </h2>
+          <p class="text-base sm:text-lg text-[#5c3a21]/90 leading-relaxed">
+            Spring Lake Bakery started with a simple belief: that the best food comes from time-honored techniques, wholesome ingredients, and a welcoming community spirit. Every morning before sunrise, our bakers tend to slow-fermenting sourdoughs, whip delicate creams, and pull the first shots of rich, aromatic coffee.
+          </p>
+          <p class="text-base sm:text-lg text-[#5c3a21]/90 leading-relaxed">
+            Whether you are stopping by for your morning flat white and croissant on the way to the lake, picking up a crusty hearth loaf for family dinner, or celebrating a birthday with one of our custom layer cakes, we are honored to be part of your day.
+          </p>
+          <div class="grid grid-cols-3 gap-6 pt-4 border-t border-[#e6d8c1]">
+            <div>
+              <span class="block font-serif text-3xl sm:text-4xl font-bold text-[#d97706]">100%</span>
+              <span class="text-xs sm:text-sm text-[#5c3a21]/80 font-medium">Natural Sourdough</span>
+            </div>
+            <div>
+              <span class="block font-serif text-3xl sm:text-4xl font-bold text-[#d97706]">Daily</span>
+              <span class="text-xs sm:text-sm text-[#5c3a21]/80 font-medium">Fresh Batches</span>
+            </div>
+            <div>
+              <span class="block font-serif text-3xl sm:text-4xl font-bold text-[#d97706]">Local</span>
+              <span class="text-xs sm:text-sm text-[#5c3a21]/80 font-medium">Spring Lake Spot</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Menu Section -->
+  <section id="menu" class="py-20 sm:py-28 bg-[#f4ede1]/40">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="text-center max-w-3xl mx-auto mb-16 space-y-4">
+        <span class="text-xs uppercase tracking-widest text-[#d97706] font-bold">Handcrafted Offerings</span>
+        <h2 class="font-serif text-3xl sm:text-5xl font-bold text-[#3d2413]">Our Daily Menu</h2>
+        <p class="text-base sm:text-lg text-[#5c3a21]/80">
+          Everything is made fresh in small batches daily. Come early for the widest selection, or pre-order your favorites ahead of time.
+        </p>
+
+        <!-- Category Tabs -->
+        <div class="flex flex-wrap items-center justify-center gap-2 pt-6">
+          <button onclick="filterMenu('all')" class="menu-tab active px-6 py-2.5 rounded-full text-sm font-semibold transition-all bg-[#5c3a21] text-[#fffdf9] shadow-md" data-category="all">All Items</button>
+          <button onclick="filterMenu('bread')" class="menu-tab px-6 py-2.5 rounded-full text-sm font-semibold transition-all bg-[#fffdf9] text-[#5c3a21] hover:bg-[#e6d8c1]/50 border border-[#e6d8c1]" data-category="bread">Fresh Bread</button>
+          <button onclick="filterMenu('cakes')" class="menu-tab px-6 py-2.5 rounded-full text-sm font-semibold transition-all bg-[#fffdf9] text-[#5c3a21] hover:bg-[#e6d8c1]/50 border border-[#e6d8c1]" data-category="cakes">Cakes & Pastries</button>
+          <button onclick="filterMenu('coffee')" class="menu-tab px-6 py-2.5 rounded-full text-sm font-semibold transition-all bg-[#fffdf9] text-[#5c3a21] hover:bg-[#e6d8c1]/50 border border-[#e6d8c1]" data-category="coffee">Coffee & Drinks</button>
+        </div>
+      </div>
+
+      <!-- Menu Grid -->
+      <div id="menu-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+        <!-- Bread 1 -->
+        <div class="menu-card bg-[#fffdf9] rounded-2xl p-6 shadow-sm border border-[#e6d8c1]/80 flex flex-col justify-between" data-category="bread">
+          <div>
+            <div class="relative h-48 rounded-xl overflow-hidden mb-4">
+              <img data-litt-asset="project_asset:b9ecd12e-20b0-469a-b763-d417be6d779a" src="assets/images/external-image-mxibu38q.jpeg" alt="Artisan Country Sourdough" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+              <span class="absolute top-3 right-3 bg-[#5c3a21] text-[#fffdf9] text-xs font-bold px-3 py-1 rounded-full shadow">Fresh Bread</span>
+            </div>
+            <div class="flex items-baseline justify-between mb-2">
+              <h3 class="font-serif text-xl font-bold text-[#3d2413]">Country Sourdough Loaf</h3>
+              <span class="font-serif text-lg font-bold text-[#d97706]">$8.50</span>
+            </div>
+            <p class="text-sm text-[#5c3a21]/80 mb-4">
+              Naturally fermented for 36 hours with organic unbleached flour and a crispy, caramelized dark crust.
+            </p>
+          </div>
+          <button onclick="openModal()" class="w-full bg-[#f4ede1] hover:bg-[#e6d8c1] text-[#5c3a21] text-sm font-semibold py-2.5 rounded-xl transition-colors">
+            Reserve Loaf
+          </button>
+        </div>
+
+        <!-- Bread 2 -->
+        <div class="menu-card bg-[#fffdf9] rounded-2xl p-6 shadow-sm border border-[#e6d8c1]/80 flex flex-col justify-between" data-category="bread">
+          <div>
+            <div class="relative h-48 rounded-xl overflow-hidden mb-4">
+              <img data-litt-asset="project_asset:5b4fe2b8-216f-46c2-a5ba-2d451c444562" src="assets/images/external-image-mxibu3et.jpeg" alt="Seeded Multigrain Loaf" class="w-full h-full object-cover" />
+              <span class="absolute top-3 right-3 bg-[#5c3a21] text-[#fffdf9] text-xs font-bold px-3 py-1 rounded-full shadow">Fresh Bread</span>
+            </div>
+            <div class="flex items-baseline justify-between mb-2">
+              <h3 class="font-serif text-xl font-bold text-[#3d2413]">Seeded Multigrain Loaf</h3>
+              <span class="font-serif text-lg font-bold text-[#d97706]">$9.00</span>
+            </div>
+            <p class="text-sm text-[#5c3a21]/80 mb-4">
+              Packed with toasted sunflower, pumpkin, and flax seeds for a nutty crunch and hearty texture.
+            </p>
+          </div>
+          <button onclick="openModal()" class="w-full bg-[#f4ede1] hover:bg-[#e6d8c1] text-[#5c3a21] text-sm font-semibold py-2.5 rounded-xl transition-colors">
+            Reserve Loaf
+          </button>
+        </div>
+
+        <!-- Cake 1 -->
+        <div class="menu-card bg-[#fffdf9] rounded-2xl p-6 shadow-sm border border-[#e6d8c1]/80 flex flex-col justify-between" data-category="cakes">
+          <div>
+            <div class="relative h-48 rounded-xl overflow-hidden mb-4">
+              <img data-litt-asset="project_asset:ae22104e-23e8-4bf5-a60a-c4e659862bec" src="assets/images/berry-vanilla-layer-cake-mxibu82f.jpeg" alt="Berry Vanilla Layer Cake" class="w-full h-full object-cover" />
+              <span class="absolute top-3 right-3 bg-[#d97706] text-[#fffdf9] text-xs font-bold px-3 py-1 rounded-full shadow">Cakes & Pastries</span>
+            </div>
+            <div class="flex items-baseline justify-between mb-2">
+              <h3 class="font-serif text-xl font-bold text-[#3d2413]">Wild Berry Vanilla Cake</h3>
+              <span class="font-serif text-lg font-bold text-[#d97706]">$42.00</span>
+            </div>
+            <p class="text-sm text-[#5c3a21]/80 mb-4">
+              Three tiers of moist vanilla bean sponge layered with fresh seasonal berries and light mascarpone cream.
+            </p>
+          </div>
+          <button onclick="openModal()" class="w-full bg-[#f4ede1] hover:bg-[#e6d8c1] text-[#5c3a21] text-sm font-semibold py-2.5 rounded-xl transition-colors">
+            Order Whole Cake
+          </button>
+        </div>
+
+        <!-- Cake 2 -->
+        <div class="menu-card bg-[#fffdf9] rounded-2xl p-6 shadow-sm border border-[#e6d8c1]/80 flex flex-col justify-between" data-category="cakes">
+          <div>
+            <div class="relative h-48 rounded-xl overflow-hidden mb-4">
+              <img data-litt-asset="project_asset:5cf91120-3ffc-4636-8657-60432b38c3fb" src="assets/images/external-image-mxibu8lf.jpeg" alt="Chocolate Ganache Tart" class="w-full h-full object-cover" />
+              <span class="absolute top-3 right-3 bg-[#d97706] text-[#fffdf9] text-xs font-bold px-3 py-1 rounded-full shadow">Cakes & Pastries</span>
+            </div>
+            <div class="flex items-baseline justify-between mb-2">
+              <h3 class="font-serif text-xl font-bold text-[#3d2413]">Dark Chocolate Ganache Tart</h3>
+              <span class="font-serif text-lg font-bold text-[#d97706]">$6.50</span>
+            </div>
+            <p class="text-sm text-[#5c3a21]/80 mb-4">
+              Single-origin dark chocolate ganache in a buttery cocoa crust, finished with flaky sea salt.
+            </p>
+          </div>
+          <button onclick="openModal()" class="w-full bg-[#f4ede1] hover:bg-[#e6d8c1] text-[#5c3a21] text-sm font-semibold py-2.5 rounded-xl transition-colors">
+            Order Slice / Tart
+          </button>
+        </div>
+
+        <!-- Coffee 1 -->
+        <div class="menu-card bg-[#fffdf9] rounded-2xl p-6 shadow-sm border border-[#e6d8c1]/80 flex flex-col justify-between" data-category="coffee">
+          <div>
+            <div class="relative h-48 rounded-xl overflow-hidden mb-4">
+              <img data-litt-asset="project_asset:e34fbe17-f9f5-416a-87e7-5824efa8ac4f" src="assets/images/external-image-mxibu8up.jpeg" alt="Artisan Latte" class="w-full h-full object-cover" />
+              <span class="absolute top-3 right-3 bg-[#5c3a21]/80 text-[#fffdf9] text-xs font-bold px-3 py-1 rounded-full shadow">Coffee & Drinks</span>
+            </div>
+            <div class="flex items-baseline justify-between mb-2">
+              <h3 class="font-serif text-xl font-bold text-[#3d2413]">Spring Lake Honey Latte</h3>
+              <span class="font-serif text-lg font-bold text-[#d97706]">$5.25</span>
+            </div>
+            <p class="text-sm text-[#5c3a21]/80 mb-4">
+              Double shot of our house espresso, steamed local organic milk, and a drizzle of raw wildflower honey.
+            </p>
+          </div>
+          <button onclick="openModal()" class="w-full bg-[#f4ede1] hover:bg-[#e6d8c1] text-[#5c3a21] text-sm font-semibold py-2.5 rounded-xl transition-colors">
+            Order for Pickup
+          </button>
+        </div>
+
+        <!-- Coffee 2 -->
+        <div class="menu-card bg-[#fffdf9] rounded-2xl p-6 shadow-sm border border-[#e6d8c1]/80 flex flex-col justify-between" data-category="coffee">
+          <div>
+            <div class="relative h-48 rounded-xl overflow-hidden mb-4">
+              <img data-litt-asset="project_asset:954984ef-8037-4e51-8529-4e9a1be31657" src="assets/images/external-image-mxibu91f.jpeg" alt="Cold Brew" class="w-full h-full object-cover" />
+              <span class="absolute top-3 right-3 bg-[#5c3a21]/80 text-[#fffdf9] text-xs font-bold px-3 py-1 rounded-full shadow">Coffee & Drinks</span>
+            </div>
+            <div class="flex items-baseline justify-between mb-2">
+              <h3 class="font-serif text-xl font-bold text-[#3d2413]">Slow Steeped Cold Brew</h3>
+              <span class="font-serif text-lg font-bold text-[#d97706]">$4.75</span>
+            </div>
+            <p class="text-sm text-[#5c3a21]/80 mb-4">
+              Steeped for 18 hours for a remarkably smooth, sweet profile with low acidity and rich notes of chocolate.
+            </p>
+          </div>
+          <button onclick="openModal()" class="w-full bg-[#f4ede1] hover:bg-[#e6d8c1] text-[#5c3a21] text-sm font-semibold py-2.5 rounded-xl transition-colors">
+            Order for Pickup
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Gallery Section -->
+  <section id="gallery" class="py-20 sm:py-28 bg-[#fffdf9]">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="text-center max-w-2xl mx-auto mb-16 space-y-4">
+        <span class="text-xs uppercase tracking-widest text-[#d97706] font-bold">Atmosphere & Craft</span>
+        <h2 class="font-serif text-3xl sm:text-5xl font-bold text-[#3d2413]">Inside the Bakery</h2>
+        <p class="text-base sm:text-lg text-[#5c3a21]/80">
+          A glimpse into our ovens, our counter, and the warm moments shared every day in Spring Lake.
+        </p>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+        <div class="relative h-72 rounded-2xl overflow-hidden shadow-md group">
+          <img data-litt-asset="project_asset:ff046448-c781-4ff8-b6f1-45284341619f" src="assets/images/external-image-mxibu984.jpeg" alt="Bakery loafs" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+          <div class="absolute inset-0 bg-gradient-to-t from-[#3d2413]/70 via-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-6">
+            <span class="text-[#fffdf9] font-serif text-lg">Morning Sourdough Bakes</span>
+          </div>
+        </div>
+        <div class="relative h-72 rounded-2xl overflow-hidden shadow-md group">
+          <img data-litt-asset="project_asset:6d814d36-1390-4920-9ff5-657b81c925fe" src="assets/images/external-image-mxibu9ga.jpeg" alt="Birthday and wedding cakes" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+          <div class="absolute inset-0 bg-gradient-to-t from-[#3d2413]/70 via-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-6">
+            <span class="text-[#fffdf9] font-serif text-lg">Custom Celebration Cakes</span>
+          </div>
+        </div>
+        <div class="relative h-72 rounded-2xl overflow-hidden shadow-md group">
+          <img data-litt-asset="project_asset:ebc54a92-a800-4072-bdeb-7c506c897199" src="assets/images/external-image-mxibu9m1.jpeg" alt="Pour over coffee" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+          <div class="absolute inset-0 bg-gradient-to-t from-[#3d2413]/70 via-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-6">
+            <span class="text-[#fffdf9] font-serif text-lg">Specialty Espresso Bar</span>
+          </div>
+        </div>
+        <div class="relative h-72 rounded-2xl overflow-hidden shadow-md group">
+          <img data-litt-asset="project_asset:b296a0d3-8da1-479b-a88a-b9563a6434fe" src="assets/images/external-image-mxibu9s3.jpeg" alt="Pastry display" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+          <div class="absolute inset-0 bg-gradient-to-t from-[#3d2413]/70 via-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-6">
+            <span class="text-[#fffdf9] font-serif text-lg">Fresh Croissants & Tarts</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Hours & Location Section -->
+  <section id="hours" class="py-20 sm:py-28 bg-[#f4ede1]/50">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
+        <div class="space-y-6">
+          <span class="text-xs uppercase tracking-widest text-[#d97706] font-bold">Visit Us</span>
+          <h2 class="font-serif text-3xl sm:text-5xl font-bold text-[#3d2413]">Come by for a warm loaf & coffee.</h2>
+          <p class="text-base sm:text-lg text-[#5c3a21]/90">
+            We are located right in the heart of Spring Lake. Grab a cozy window seat, enjoy the rich aroma of freshly roasted coffee, and pick up your daily bread.
+          </p>
+
+          <div class="space-y-4 pt-4">
+            <div class="flex items-start gap-4 p-4 bg-[#fffdf9] rounded-xl border border-[#e6d8c1]">
+              <div class="w-10 h-10 rounded-full bg-[#f4ede1] text-[#d97706] flex items-center justify-center shrink-0">
+                <i data-lucide="map-pin" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h4 class="font-bold text-[#3d2413]">Location</h4>
+                <p class="text-sm text-[#5c3a21]/80">[Your Street Address], Spring Lake, [State / Zip]</p>
+              </div>
+            </div>
+
+            <div class="flex items-start gap-4 p-4 bg-[#fffdf9] rounded-xl border border-[#e6d8c1]">
+              <div class="w-10 h-10 rounded-full bg-[#f4ede1] text-[#d97706] flex items-center justify-center shrink-0">
+                <i data-lucide="clock" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h4 class="font-bold text-[#3d2413]">Opening Hours</h4>
+                <p class="text-sm text-[#5c3a21]/80">[Your opening hours, e.g., Tuesday – Sunday: 7:00 AM – 3:00 PM]</p>
+                <p class="text-xs text-[#d97706] font-semibold mt-1">Closed Mondays for baking research</p>
+              </div>
+            </div>
+
+            <div class="flex items-start gap-4 p-4 bg-[#fffdf9] rounded-xl border border-[#e6d8c1]">
+              <div class="w-10 h-10 rounded-full bg-[#f4ede1] text-[#d97706] flex items-center justify-center shrink-0">
+                <i data-lucide="phone" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h4 class="font-bold text-[#3d2413]">Phone & Inquiries</h4>
+                <p class="text-sm text-[#5c3a21]/80">[Your phone number]</p>
+                <p class="text-sm text-[#5c3a21]/80">[Your email]</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bg-[#fffdf9] p-8 rounded-3xl border border-[#e6d8c1] shadow-lg">
+          <h3 class="font-serif text-2xl font-bold text-[#3d2413] mb-6">Send Us a Message</h3>
+          <form id="contact-form" onsubmit="handleContact(event)" class="space-y-4">
+            <div>
+              <label class="block text-xs font-bold uppercase tracking-wider text-[#5c3a21] mb-2">Your Name</label>
+              <input type="text" required placeholder="Jane Doe" class="w-full px-4 py-3 rounded-xl border border-[#e6d8c1] bg-[#fbf9f5] focus:outline-none focus:border-[#d97706] text-[#3d2413]" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold uppercase tracking-wider text-[#5c3a21] mb-2">Email Address</label>
+              <input type="email" required placeholder="jane@example.com" class="w-full px-4 py-3 rounded-xl border border-[#e6d8c1] bg-[#fbf9f5] focus:outline-none focus:border-[#d97706] text-[#3d2413]" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold uppercase tracking-wider text-[#5c3a21] mb-2">Message or Custom Order Inquiry</label>
+              <textarea rows="4" required placeholder="I'd like to order a custom birthday cake for next Saturday..." class="w-full px-4 py-3 rounded-xl border border-[#e6d8c1] bg-[#fbf9f5] focus:outline-none focus:border-[#d97706] text-[#3d2413]"></textarea>
+            </div>
+            <button type="submit" class="w-full bg-[#5c3a21] hover:bg-[#3d2413] text-[#fffdf9] font-semibold py-3.5 rounded-xl shadow-md transition-all">
+              Send Message
+            </button>
+            <p id="contact-success" class="hidden text-center text-sm font-semibold text-green-700 mt-2">Thank you! Your message has been sent successfully.</p>
+          </form>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Footer -->
+  <footer class="bg-[#3d2413] text-[#fffdf9] py-16">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="grid grid-cols-1 md:grid-cols-4 gap-12 mb-12">
+        <div class="space-y-4 md:col-span-2">
+          <div class="flex items-center gap-3">
+            <div class="w-10 h-10 rounded-full bg-[#d97706] text-[#fffdf9] flex items-center justify-center font-serif font-bold text-xl">
+              SL
+            </div>
+            <span class="font-serif text-2xl font-bold tracking-tight">Spring Lake Bakery</span>
+          </div>
+          <p class="text-[#f4ede1]/80 max-w-sm text-sm leading-relaxed">
+            Crafting fresh sourdough bread, artisanal pastries, celebratory cakes, and specialty coffee daily in Spring Lake.
+          </p>
+        </div>
+        <div>
+          <h4 class="font-serif text-lg font-bold mb-4 text-[#d97706]">Quick Links</h4>
+          <ul class="space-y-2 text-sm text-[#f4ede1]/80">
+            <li><a href="#about" class="hover:text-[#fffdf9] transition-colors">Our Story</a></li>
+            <li><a href="#menu" class="hover:text-[#fffdf9] transition-colors">Daily Menu</a></li>
+            <li><a href="#gallery" class="hover:text-[#fffdf9] transition-colors">Gallery</a></li>
+            <li><a href="#hours" class="hover:text-[#fffdf9] transition-colors">Hours & Location</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4 class="font-serif text-lg font-bold mb-4 text-[#d97706]">Contact</h4>
+          <p class="text-sm text-[#f4ede1]/80 space-y-2">
+            <span class="block">[Your Street Address], Spring Lake</span>
+            <span class="block">[Your phone number]</span>
+            <span class="block">[Your email]</span>
+          </p>
+        </div>
+      </div>
+      <div class="pt-8 border-t border-[#5c3a21] flex flex-col sm:flex-row items-center justify-between text-xs text-[#f4ede1]/60">
+        <p>&copy; <span id="current-year"></span> Spring Lake Bakery. All rights reserved.</p>
+        <p class="mt-4 sm:mt-0">Crafted with care for Spring Lake.</p>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Order / Reserve Modal -->
+  <div id="order-modal" class="hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-[#fffdf9] w-full max-w-lg rounded-3xl p-8 shadow-2xl border border-[#e6d8c1] relative animate-in fade-in zoom-in duration-200">
+      <button onclick="closeModal()" class="absolute top-6 right-6 text-[#5c3a21] hover:text-[#d97706] p-1 rounded-full bg-[#f4ede1]" aria-label="Close modal">
+        <i data-lucide="x" class="w-5 h-5"></i>
+      </button>
+
+      <div class="mb-6">
+        <span class="text-xs uppercase tracking-widest text-[#d97706] font-bold">Spring Lake Bakery</span>
+        <h3 class="font-serif text-2xl font-bold text-[#3d2413] mt-1">Place Order or Reserve Item</h3>
+        <p class="text-sm text-[#5c3a21]/80 mt-1">Tell us what you would like to reserve for pickup at the bakery.</p>
+      </div>
+
+      <form onsubmit="handleOrderSubmit(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-bold uppercase tracking-wider text-[#5c3a21] mb-2">Your Name</label>
+          <input type="text" required placeholder="Jane Doe" class="w-full px-4 py-3 rounded-xl border border-[#e6d8c1] bg-[#fbf9f5] focus:outline-none focus:border-[#d97706] text-[#3d2413]" />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-[#5c3a21] mb-2">Phone Number</label>
+            <input type="tel" required placeholder="[Your phone number]" class="w-full px-4 py-3 rounded-xl border border-[#e6d8c1] bg-[#fbf9f5] focus:outline-none focus:border-[#d97706] text-[#3d2413]" />
+          </div>
+          <div>
+            <label class="block text-xs font-bold uppercase tracking-wider text-[#5c3a21] mb-2">Pickup Date & Time</label>
+            <input type="text" required placeholder="Tomorrow at 9:00 AM" class="w-full px-4 py-3 rounded-xl border border-[#e6d8c1] bg-[#fbf9f5] focus:outline-none focus:border-[#d97706] text-[#3d2413]" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-bold uppercase tracking-wider text-[#5c3a21] mb-2">Items to Reserve</label>
+          <textarea rows="3" required placeholder="1x Country Sourdough Loaf, 2x Honey Lattes..." class="w-full px-4 py-3 rounded-xl border border-[#e6d8c1] bg-[#fbf9f5] focus:outline-none focus:border-[#d97706] text-[#3d2413]"></textarea>
+        </div>
+        <button type="submit" class="w-full bg-[#5c3a21] hover:bg-[#3d2413] text-[#fffdf9] font-semibold py-3.5 rounded-xl shadow-md transition-all">
+          Submit Reservation Request
+        </button>
+        <p id="modal-success" class="hidden text-center text-sm font-semibold text-green-700 mt-2">Reservation received! We will confirm your pickup shortly.</p>
+      </form>
+    </div>
+  </div>
+
+  <!-- JavaScript for Interactivity -->
+  <script>
+    // Initialize Lucide icons
+    lucide.createIcons();
+
+    // Set current year
+    document.getElementById('current-year').textContent = new Date().getFullYear();
+
+    // Mobile menu toggle
+    function toggleMobileMenu() {
+      const menu = document.getElementById('mobile-menu');
+      menu.classList.toggle('hidden');
+    }
+
+    // Modal controls
+    function openModal() {
+      document.getElementById('order-modal').classList.remove('hidden');
+    }
+    function closeModal() {
+      document.getElementById('order-modal').classList.add('hidden');
+    }
+
+    // Menu category filter
+    function filterMenu(category) {
+      // Update buttons
+      document.querySelectorAll('.menu-tab').forEach(btn => {
+        if (btn.getAttribute('data-category') === category) {
+          btn.classList.add('bg-[#5c3a21]', 'text-[#fffdf9]', 'shadow-md');
+          btn.classList.remove('bg-[#fffdf9]', 'text-[#5c3a21]', 'border', 'border-[#e6d8c1]');
+        } else {
+          btn.classList.remove('bg-[#5c3a21]', 'text-[#fffdf9]', 'shadow-md');
+          btn.classList.add('bg-[#fffdf9]', 'text-[#5c3a21]', 'border', 'border-[#e6d8c1]');
+        }
       });
-      var cta = document.getElementById("litt-start-building");
-      if (cta) cta.addEventListener("click", function () { send({ type: "welcome-cta" }); });
-    })();
+
+      // Filter cards
+      document.querySelectorAll('.menu-card').forEach(card => {
+        if (category === 'all' || card.getAttribute('data-category') === category) {
+          card.style.display = 'flex';
+        } else {
+          card.style.display = 'none';
+        }
+      });
+    }
+
+    // Form handlers
+    function handleContact(e) {
+      e.preventDefault();
+      document.getElementById('contact-success').classList.remove('hidden');
+      e.target.reset();
+      setTimeout(() => {
+        document.getElementById('contact-success').classList.add('hidden');
+      }, 5000);
+    }
+
+    function handleOrderSubmit(e) {
+      e.preventDefault();
+      document.getElementById('modal-success').classList.remove('hidden');
+      e.target.reset();
+      setTimeout(() => {
+        document.getElementById('modal-success').classList.add('hidden');
+        closeModal();
+      }, 4000);
+    }
   </script>
 </body>
 </html>

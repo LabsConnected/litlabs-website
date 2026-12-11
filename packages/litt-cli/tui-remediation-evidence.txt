@@ -1,0 +1,49 @@
+PASS  boots in a real PTY  — 979 ms to first interactive frame
+PASS  composer pinned to the bottom of the viewport  — composer row 27/32
+PASS  status strip sits under the composer  — status row 29
+PASS  wordmark renders exactly once  — 1 occurrence(s)
+PASS  no model/lane label crowding the wordmark row  — header carries identity only; status strip owns model/locus
+PASS  status strip carries model · locus · project  — ollama:litt-builder:8k · LOCAL · new session
+PASS  a 40-line paste fills the draft without submitting  — composer tail: xxxxxxxxxxxxxxxxxx
+    line 3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  ollama:litt-builder:8k · LOCAL · litlabs-website/wip/core-intelligence-o… · new session
+PASS  wheel/drag sequences are consumed, never rendered  — no mouse-report text in the frame
+PASS  resize to 60x22 keeps the composer  — composer row 20
+PASS  resize back to 120x32 keeps header, composer and status
+startup: 979 ms · bytes emitted: 37268 · RSS: 126124 KB
+---- FINAL FRAME ----
+    ▄       ▪  ▄▄▄▄▄▄  ▄▄▄▄▄▄
+    █       █    █       █
+    █▄▄▄▄   █    █       █
+    ╰─────────────────────╼ ◆
+    T H I N K . B U I L D .
+  litlabs-website / wip/core-intelligence-on-main · 3 modified · 4 untracked
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  What do you want to build?
+  Type / for commands · @ for context
+
+  /menu  /status  /model  /diff  /help
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+  ›  Ask LiTT anything...
+                                                            / commands  ? help  Tab · mode
+  litt-builder:8k · Ollama · LOCAL · litlabs-website/wip/core-intelligence-o… · new sessi…
+
+---------------------
+
+10/10 checks passed

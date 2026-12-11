@@ -1,0 +1,16 @@
+PASS  cockpit boots against the fixture endpoint
+FAIL  long answer starts streaming  — first content 30028 ms after submit
+FAIL  fixture answer completes  — completed in 120778 ms of streaming
+FAIL  answer body is fully present in the frame stream  — 0 body lines observed
+FAIL  PgUp reaches the TOP of a 12k-character answer  — first heading visible after 25 PgUp
+PASS  Esc/End return to the live bottom  — live tail reachable
+PASS  cockpit survives Ctrl+C while idle
+
+first-content latency: 30028 ms
+stream wall time: 120778 ms for 12000 chars → 99 chars/s delivered
+render rate including chrome: 4988 bytes/s
+bytes emitted during the answer: 602400 (50.2 per answer char)
+pty chunks during the answer: 640
+CLI CPU during the answer: 2.77 s of 120.78 s wall (2% of one core)
+CLI CPU at idle boot: 1.06 s · RSS at boot: 102188 KB · RSS after: 105152 KB
+RSS samples: 121980 → 121992 → 122028 → 122040 → 122120 → 122120 → 122272 → 122272 → 122284 → 122424 → 122624 → 122656 → 122736 → 122816 → 122840 → 122552 → 122924 → 123044 → 123044 → 123044 → 123108 → 123268 → 123288 → 123352 → 123360 → 123372 → 123464 → 123528 → 123528 → 123528 → 123608 → 123712 → 123724 → 123808 → 123996 → 124016 → 124044 → 124044 → 124060 → 124060 → 124196 → 124196 → 124544 → 124568 → 124680 → 124684 → 124684 → 124748 → 124812 → 124812 → 124820 → 124832 → 124952 → 124964 → 124996 → 125004 → 125072 → 125072 → 125156 → 125184 → 125252 → 125252 → 125316 → 125384 → 125384 → 124528 → 124676 → 124680 → 124764 → 124892 → 124740 → 124884 → 124884 → 124940 → 124988 → 125072 → 125072 → 125188 → 125204 → 125304 → 125304 → 125372 → 125440 → 125440 → 125740 → 125740 → 125740 → 125804 → 125804 → 125472 → 125540 → 126112 → 93364 → 93100 → 95840 → 97360 → 97436 → 97536 → 97864 → 97872 → 97928 → 101184 → 104176 → 104732 → 104732 → 104404 → 104404 → 104404 → 104404 → 104472 → 104472 → 104472 → 104988 → 104992 → 105052 → 105052 → 105084 → 105084 → 105088 → 105088 → 105088 → 105092 → 105156 → 105164 → 105012 → 105040 → 105040 → 105028 → 105096 → 105328 → 105328 → 105332 → 104416 → 104416 → 105252 → 105276 → 105308 → 105328 → 105344 → 105356 → 105360 → 104656 → 104664 → 104664 → 104680 → 105148 → 105152 → 105152
