@@ -35,6 +35,7 @@ import {
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
 import { runVisionLane, formatVisionReceipt, VISION_LANE_ID } from "../lib/vision-lane.js";
 import { attachmentKindOf, extractAttachmentPaths, prepareAttachments } from "../lib/documents.js";
+import { downloadPdf, extractPdfUrls } from "../lib/url-pdf.js";
 import { isConversationalPrompt, needsWorkspaceAccess, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
 import { isConditionalRepairRequest, isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import {
@@ -897,11 +898,27 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // below sees the document while the receipt stays honest about what
   // was included.
   {
+    // Public PDF URLs are downloaded first (SSRF-safe, signature-checked),
+    // then read by the same unpdf extractor as a local attachment. Without
+    // this, web.fetch decoded the binary as text and PDFs were refused.
+    const downloadedPdfs: string[] = [];
+    for (const url of extractPdfUrls(question).slice(0, 2)) {
+      const got = await downloadPdf(url, { cwd: projectRoot });
+      if (!got.ok) return problem(`Cannot download the PDF at ${url}: ${got.error}`);
+      downloadedPdfs.push(got.path);
+      if (!output.structured) {
+        console.log(`${c.dim}downloaded ${got.bytes} bytes from ${url}${c.reset}`);
+      }
+    }
+
     // Only explicitly marked paths (quoted, @path, file://) are treated as
     // inline attachments. A plain mention like "read package.json" is an
     // ordinary request for the existing lanes, not a document to ingest.
     const referenced = extractAttachmentPaths(question, { cwd: projectRoot, requireMarker: true });
-    const documents = referenced.paths.filter((p) => attachmentKindOf(p) !== "image");
+    const documents = [
+      ...referenced.paths.filter((p) => attachmentKindOf(p) !== "image"),
+      ...downloadedPdfs.filter((p) => !referenced.paths.includes(p)),
+    ];
     if (documents.length > 0) {
       const prepared = await prepareAttachments(documents);
       if (prepared.context) {
@@ -1359,6 +1376,13 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
           ? CODE_SYSTEM_PROMPT()
           : undefined,
       directAnswer: directAnswerOnly,
+      // Size the compact input budget from the model actually serving the
+      // turn, leaving room for native tool schemas and the reply. The old
+      // fixed 2400-token default was smaller than the system prompt, so
+      // pruning deleted the tool result and the model re-ran the call.
+      contextBudget: servedContextWindow && servedContextWindow > 0
+        ? Math.max(1600, servedContextWindow - 3000)
+        : undefined,
       priorMessages: askSession ? sessionPriorMessages(askSession) : undefined,
       projectContext: {
         name: String(project.packageJson?.name ?? "unnamed"),

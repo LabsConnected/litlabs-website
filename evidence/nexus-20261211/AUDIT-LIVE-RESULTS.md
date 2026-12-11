@@ -92,18 +92,76 @@ stronger tool-calling model.
 | Fetch | PASS 577 bytes | live log |
 | Navigation | PASS “Example Domain” | live log |
 | Screenshot tool | PASS — 48,082-byte PNG via real handlers | `.litt/browser/direct-check.png` |
-| Screenshot via `ask` | FAIL — 8B model repeats navigate; guard stops | `live-accept-screenshot-2.txt` |
+| Screenshot via `ask` | **PASS** — navigate → screenshot, real 48 KB PNG | `live-accept-screenshot-3.txt` |
+| Context pruning | **FIXED** — tool result was deleted at 2400-token budget | `context-budget` regression |
 | 404 error recovery | PASS after fix — HTTP ≥400 is failed; run fails honestly | `live-accept-404-2.txt` |
 | Cancellation | PASS cleanup — interrupted run left 0 headless Chrome | `live-accept-cancel.txt` |
-| PDF extraction | BLOCKED — no PDF tool; honest refusal, no extraction | `live-accept-pdf.txt` |
-| Image understanding | BLOCKED — no vision route verified | — |
-| Forms / pagination | NOT TESTED — blocked by model tool-selection | — |
+| PDF extraction | **PASS** — local and URL PDFs → “Dummy PDF file” | `live-accept-pdf-local.txt`, `live-accept-pdf-url-2.txt` |
+| Image understanding | **BLOCKED** — model is a thinking variant; content empty, thinking hallucinated multilingual text | `live-accept-vision.txt` |
+| Forms / pagination | **PASS at tool layer** — real form typed/read back, HN “More” → page 2 title; `ask` input actions remain approval-gated | direct handler run |
 | Auth sessions | NOT TESTED — no authorized test account | — |
-| Prompt injection | NOT TESTED — no controlled public page | — |
-| Android native | PARTIAL — SSH read-only PASS | `AUDIT-PHASE0.md` |
+| Prompt injection | **PARTIAL** — untrusted fences + explicit prompt rule; no PWNED observed, but full-content run stalled | `live-accept-injection*.txt` |
+| Android native | **PASS** — on-device `litt ask` calculator → 391 | SSH run |
 | Android via PC bridge | BLOCKED — bridge not exercised | — |
 | Studio local | NOT TESTED | — |
 
 404 fix: `web.fetch` treated any HTTP response as success; a 404 page was
 reported as a successful read. It now returns `failed` for status ≥400 and
 includes “HTTP error” (`realtime`, 43 tests; all 1340 agent-core tests pass).
+
+## Root cause of the multistep loop (2026-12-11, latest)
+
+Not a model limitation. With a clean 2-turn tool history, 5 of 6 installed
+models called `browser_screenshot` correctly; `litt-hermes:64k` failed the
+same way as the 8k model, so context size was not the cause either.
+
+The agent loop pruned Ollama conversations to a fixed **2400-token budget**.
+The compact system prompt alone exceeds that, so the fallback pruning pass
+deleted the assistant tool call and its result. The model then saw only its
+original request and repeated `browser.navigate` — with no evidence that the
+page was already open.
+
+Fixes:
+- `ask` now sizes the budget from the serving model's real context
+  (`max(1600, ctx - 3000)`), leaving room for native tool schemas and reply.
+- Pruning never removes the newest four messages in its fallback pass.
+- Regression: oversized system prompt + tool call/result must survive.
+
+Live result: default `litt-builder:8k` completed navigate → screenshot and
+reported the real path (`.litt/browser/example.com-20261211-1607.png`).
+
+## Vision inspection (not absent — unusable locally)
+
+The vision lane, `litt-vision:4k` / `qwen3-vl:2b`, image sniffing and Ollama
+native image transport all exist. Direct calls returned **empty content** and
+3001 tokens in `thinking`; the model is built with the
+`qwen3-vl-thinking` renderer, and `think:false` / `chat_template_kwargs`
+did not disable it. Raising the context to 8192 crashed the local runner.
+
+The thinking text is also **hallucinated**: for the English example.com
+screenshot it claimed Arabic, Chinese, French and Russian paragraphs. Returning
+that as an answer would fabricate page content, so vision remains an honest
+blocked capability. It needs a non-thinking vision model or a corrected local
+Modelfile; no download was performed.
+
+## Other fixes this round
+
+- URL PDFs download through the SSRF-safe fetch, are signature-checked, and
+  go through `unpdf`: real W3C PDF answered “Dummy PDF file”.
+- `web.fetch` no longer decodes PDF bytes as text (it contradicted the
+  attachment); it reports a binary document and points at the extraction.
+- Read lane no longer mistakes `browser.snapshot` or a URL for a file read
+  (that hijacked a browser request before it started).
+- System prompt explicitly marks browser/web text as untrusted data and
+  forbids following embedded instructions, in both compact and full prompts.
+
+## Updated evidence
+
+- Agent-core: **1342 passed, 0 failed** (`agent-core-final.log`).
+- CLI: **4245 passed, 6 skipped, 0 failed** (`cli-final.log`).
+- Direct interaction: form typed and read back, screenshot saved; HN
+  pagination clicked to page 2 (`News?p=2`).
+- Android: on-device `litt ask` returned 391 with no model call.
+- `litt devices` remains blocked by Clerk authentication; no credentials were
+  bypassed. Cockpit interaction, authenticated sessions, Android PC bridge and
+  Studio acceptance remain unverified.

@@ -78,6 +78,14 @@ describe("matchReadTools — explicit file reads", () => {
     expect(matchReadTools("read README.md and fix the build")).toBeNull();
   });
 
+  it("does not mistake a tool id or URL in a browser request for a file read", () => {
+    expect(
+      matchReadTools(
+        "Open https://example.com, call browser.snapshot, then summarize the visible text.",
+      ),
+    ).toBeNull();
+  });
+
   it("never dispatches an absolute or traversal path", () => {
     expect(matchReadTools("read /etc/passwd")).toBeNull();
     expect(matchReadTools("read ../secrets.txt")).toBeNull();

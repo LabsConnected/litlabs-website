@@ -252,7 +252,12 @@ function namedFileReadFallback(input: string, lower: string): ReadMatch | null {
     return null;
   }
   const named = extractFilePaths(input).filter(
-    (p) => !/^(?:[a-zA-Z]:[\\/]|\/|~)/.test(p) && !p.split("/").includes(".."),
+    (p) =>
+      !/^(?:[a-zA-Z]:[\\/]|\/|~)/.test(p) &&
+      !p.split("/").includes("..") &&
+      // Browser/project tool ids and URLs are not files (see fileReadPath).
+      !/^(?:browser|project|web|system|weather|filesystem)\.\w+$/i.test(p) &&
+      !p.includes("://"),
   );
   if (named.length !== 1) return null;
   const path = named[0]!;
@@ -279,6 +284,12 @@ function fileReadPath(input: string): string | null {
     const p = (m[1] ?? "").replace(/^["'`]+|["'`]+$/g, "").trim();
     if (!p) continue;
     if (/^([a-zA-Z]:[\\/]|\/|~)/.test(p) || p.split("/").includes("..")) return null;
+    // A tool id is not a file. "Open <url>, call browser.snapshot…" was
+    // captured as a read of "browser.snapshot" and failed before the
+    // browser task could start (measured 2026-12-11). URLs are likewise
+    // fetched/navigated, never read from disk.
+    if (/^(?:browser|project|web|system|weather|filesystem)\.\w+$/i.test(p)) return null;
+    if (p.includes("://")) return null;
     return p;
   }
   return null;

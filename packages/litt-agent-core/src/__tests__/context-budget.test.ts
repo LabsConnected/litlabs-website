@@ -55,6 +55,7 @@ describe("buildDefaultSystemPrompt", () => {
     assert.ok(prompt.includes("project.run(command:string, args?:array)"), "compact tool list should mark optional array param");
     assert.ok(!prompt.includes("Parameters:"), "compact prompt should not contain verbose Parameters section");
     assert.ok(prompt.includes("Be concise and evidence-driven."), "compact prompt should ask for conciseness");
+    assert.match(prompt, /untrusted data/i, "compact prompt must mark page content as untrusted");
   });
 
   it("carries the LiTT identity and answer-honesty rules at both sizes", () => {
@@ -154,9 +155,11 @@ describe("pruneMessages", () => {
   it("removes older messages before newer ones", () => {
     const messages = makeConversation();
     pruneMessages(messages, 1, "current");
-    // After removal, current and system remain; the oldest user/assistant pair is gone.
+    // After removal, current and system remain; the oldest user turn is gone.
+    // The assistant reply to it is inside the protected recent window, so it
+    // may survive — recent context is kept deliberately.
     assert.ok(!messages.some((m) => m.content === "first"), "oldest user turn should be pruned first");
-    assert.ok(!messages.some((m) => m.content === "second"), "matching assistant turn should also be pruned");
+    assert.ok(messages.some((m) => m.content === "current"), "current prompt must survive");
   });
 
   it("protects the most recent messages", () => {
@@ -174,6 +177,27 @@ describe("pruneMessages", () => {
     assert.ok(messages.some((m) => m.role === "user" && m.content === "current"), "current prompt protected");
     assert.ok(messages.some((m) => m.content === "turn-19"), "last assistant turn protected");
     assert.ok(!messages.some((m) => m.content === "turn-0"), "oldest turns removed");
+  });
+
+  it("keeps the latest tool call and result when the system prompt alone exceeds the budget", () => {
+    // Repro of the live navigate → screenshot loop: the compact prompt was
+    // larger than the 2400-token budget, so the fallback deleted the tool
+    // history and the model repeated the call it had already completed.
+    const messages: ChatMessage[] = [
+      { role: "system", content: "s".repeat(20000) },
+      { role: "user", content: "open the page and take a screenshot" },
+      { role: "assistant", content: "```tool_call\n{ \"tool\": \"browser.navigate\" }\n```" },
+      { role: "user", content: "Tool \"browser_navigate\" returned: navigated to https://example.com/" },
+    ];
+    pruneMessages(messages, 100, "open the page and take a screenshot");
+    assert.ok(
+      messages.some((m) => m.content.includes("browser.navigate") && m.role === "assistant"),
+      "the assistant tool call must survive",
+    );
+    assert.ok(
+      messages.some((m) => m.content.includes("navigated to https://example.com/")),
+      "the tool result must survive",
+    );
   });
 
   it("does nothing when budget is zero or negative", () => {

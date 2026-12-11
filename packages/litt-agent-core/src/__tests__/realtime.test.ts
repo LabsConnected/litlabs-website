@@ -574,6 +574,17 @@ describe("realtime — webSearch", () => {
     assert.match(res.message, /HTTP error/);
   });
 
+  it("reports a PDF as binary instead of quoting decoded bytes", async () => {
+    mockFetch(() => Promise.resolve(makeTextResponse("%PDF-1.4 fake", 200, { "content-type": "application/pdf" })));
+    const res = await REALTIME_TOOL_ENTRIES["web.fetch"]!.handler({} as never, {
+      url: "https://example.com/doc.pdf",
+    });
+    assert.equal(res.success, true);
+    assert.match(res.message, /binary document, not text/i);
+    assert.equal((res.data as { content?: string }).content, "");
+    assert.equal((res.data as { binary?: boolean }).binary, true);
+  });
+
   it("reports an empty lookup as a FAILED tool result, never success", async () => {
     mockFetch((url) => {
       if (url.includes("lite.duckduckgo.com")) {

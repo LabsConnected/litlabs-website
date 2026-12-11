@@ -85,6 +85,8 @@ export interface SafeFetchResult {
   ok: boolean;
   contentType: string;
   content: string;
+  /** Raw body bytes — binary formats (PDF) need these, not the UTF-8 text. */
+  raw: Uint8Array;
   bytes: number;
   truncated: boolean;
 }
@@ -326,6 +328,7 @@ export async function safeFetch(
         ok: response.ok,
         contentType,
         content: "",
+        raw: new Uint8Array(0),
         bytes: 0,
         truncated: false,
       };
@@ -363,6 +366,7 @@ export async function safeFetch(
       ok: response.ok,
       contentType,
       content: buf.toString("utf8"),
+      raw: new Uint8Array(buf),
       bytes: buf.byteLength,
       truncated,
     };
@@ -1013,6 +1017,28 @@ const webFetchHandler: ToolHandler = async (_ctx, args) => {
   }
   try {
     const res = await safeFetch(url);
+    // PDFs are binary. Decoding them as UTF-8 produced mojibake that the
+    // model then quoted as "no readable text", contradicting the properly
+    // extracted attachment it already had (measured 2026-12-11). Report the
+    // fetch honestly and point at the document pipeline instead.
+    const isPdf = res.contentType.toLowerCase().includes("application/pdf") ||
+      (res.raw.length >= 5 && res.raw[0] === 0x25 && res.raw[1] === 0x50 && res.raw[2] === 0x44 && res.raw[3] === 0x46);
+    if (isPdf) {
+      return {
+        status: "success",
+        success: true,
+        message: `Fetched ${res.url} — ${res.status} (PDF, ${res.bytes} bytes) — binary document, not text. Use the extracted attachment text instead of quoting raw bytes.`,
+        data: {
+          url: res.url,
+          status: res.status,
+          contentType: res.contentType,
+          content: "",
+          bytes: res.bytes,
+          truncated: res.truncated,
+          binary: true,
+        },
+      };
+    }
     // A 404/500 page is not a successful read: reporting success let the
     // agent answer "it succeeded" from an error page (measured 2026-12-11).
     const httpFailed = res.status >= 400;

@@ -1,0 +1,22 @@
+
+[1m[35mLiTT Ask[0m
+[90m────────────[0m
+[2mdummy.pdf · pdf · 1/1 segments[0m
+[2mdummy.pdf: 1 page · text extracted for 1[0m
+[2mDefault: litt-builder:8k (prefs)[0m
+[2mProvider: Ollama | Model: litt-builder:8k[0m
+[36m▶[0m Asking: [1m<attached-document name="dummy.pdf" kind="pdf" segments="1/1" chars="14">
+[page 1]
+Dummy PDF file
+</attached-document>
+
+Extract the text from and tell me what it contains[0m
+
+The provided document is a dummy PDF file with no actual content. It contains only the text "Dummy PDF file" as stated in the metadata, and no real extracted text from its pages. 
+
+Final answer: The PDF contains only the text "Dummy PDF file" — no actual content was extracted from its pages.
+
+[32m■[0m Agent completed (1 rounds, 0 tool calls, 52111ms)
+[34mℹ[0m (52111ms agent execution, 53446ms total wall clock since process start)
+[2mServed by: Ollama | Model: litt-builder:8k[0m
+[2mFiles changed: none[0m
