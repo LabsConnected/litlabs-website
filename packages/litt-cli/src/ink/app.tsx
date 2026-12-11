@@ -53,6 +53,8 @@ import {
   isLocalModelId,
 } from "../lib/local-model-resolution.js";
 import { probeLocalLane } from "../lib/local-lane.js";
+import { MODEL_CATALOG } from "@litt/models";
+import { deriveExecutionLocus } from "./status-context.js";
 import { ModelRuntime } from "../lib/model-runtime.js";
 import type { ModelChoice } from "../lib/model-routing.js";
 import { applyBranchRefresh } from "../lib/project-state.js";
@@ -104,12 +106,17 @@ export function CockpitApp({
   const [localModelReady, setLocalModelReady] = useState(false);
   const [localLaneReason, setLocalLaneReason] = useState<string | null>(null);
   const [localLaneProbed, setLocalLaneProbed] = useState(false);
+  // Which network tier answered the probe. This — not the config flag —
+  // is what makes the status bar's execution locus truthful: a phone
+  // pointed at its PC reports PC-ASSISTED, not LOCAL.
+  const [localLaneRoute, setLocalLaneRoute] = useState<"local" | "lan" | "tailscale" | null>(null);
 
   useEffect(() => {
     if (store.state.executionTarget !== "local") {
       setLocalModelReady(false);
       setLocalLaneReason(null);
       setLocalLaneProbed(false);
+      setLocalLaneRoute(null);
       return;
     }
 
@@ -120,6 +127,7 @@ export function CockpitApp({
         setLocalModelReady(status.available);
         setLocalLaneReason(status.reason);
         setLocalLaneProbed(true);
+        setLocalLaneRoute(status.route ?? null);
       }
     });
 
@@ -206,6 +214,28 @@ export function CockpitApp({
   // the local daemon (Ollama/LM Studio) — never OpenRouter/BYOK. In
   // REMOTE mode, the server executes the model call.
   const executionSuffix = store.state.executionTarget === "remote" ? "REMOTE" : "LOCAL";
+
+  // ─── Status strip truth (status-context.ts) ────────────────────
+  // Model/provider: what actually served (active*) with the configured
+  // label only as the pre-first-run placeholder. Locus: the configured
+  // target plus the lane tier that answered the probe. Context window:
+  // the catalog value for the active model — null (omitted) when unknown.
+  const statusLocus = deriveExecutionLocus({
+    executionTarget: store.state.executionTarget,
+    laneRoute: localLaneRoute,
+    laneReady: localModelReady,
+  });
+  const statusProvider = store.state.activeProvider
+    ? providerLabel(store.state.activeProvider)
+    : null;
+  const statusContextWindow = useMemo(() => {
+    const id = store.state.activeModel ?? store.state.selectedModel;
+    if (!id) return null;
+    const hit = MODEL_CATALOG.find((m) =>
+      m.canonicalId === id || m.openRouterModelId === id
+      || m.providerModelId === id || m.displayName === id);
+    return hit?.contextWindow ?? null;
+  }, [store.state.activeModel, store.state.selectedModel]);
   const source = store.state.activeProvider
     ? `${providerLabel(store.state.activeProvider)} • ${executionSuffix}`
     : store.state.executionTarget === "remote"
@@ -736,6 +766,7 @@ export function CockpitApp({
             canonicalMission={store.state.canonicalMission}
             workstream={store.state.workstream}
             composerValue={store.state.composerValue}
+            attachments={store.state.attachments}
             onComposerChange={(v) => store.actions.setComposerValue(v)}
             onSubmit={handleComposerSubmit}
             onNavigateHistory={store.actions.navigateHistory}
@@ -763,6 +794,10 @@ export function CockpitApp({
             brain={brain}
             activeModel={store.state.activeModel}
             activeProvider={store.state.activeProvider}
+            providerName={statusProvider}
+            locus={statusLocus}
+            contextWindow={statusContextWindow}
+            stream={store.state.streamMetrics}
             mode={store.state.mode}
             approvalPrompt={store.state.approvalPrompt}
             onApprovalDecision={handleApproval}

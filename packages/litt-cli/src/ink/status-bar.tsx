@@ -1,29 +1,32 @@
 /**
- * StatusBar — the LiTT shell's single-line bottom bar.
+ * StatusBar — the LiTT shell's bottom bar: one runtime line, plus the
+ * persistent context strip beneath it.
  *
  * ```
  *                                             / commands  ? help   Tab · mode
  *   Plan · read-only                          ◆ Running · 0:12
- *   Approve · ask before changes              ⚠ APPROVAL · waiting 0:40
- *                                             × failed · v View
+ *
+ *   litt-coder:8k · Ollama · LOCAL · litlabs-website/main · Read package.json verbatim · ≈ 41 tok/s · 0:12
  * ```
  *
- * Left: permission context, only when it is actually different from the
- * default. "Act" (execute, ask before changes) is the default policy and
- * is therefore NOT printed on every render — a permanent mode label was
- * the dominant-footer defect. "Plan · read-only" appears only while plan
- * mode is active (mutations are denied at the gateway), and the approval
- * policy appears only while a change is actually waiting for consent.
- * The mode stays one keystroke away (Tab) and is listed in `? help`.
+ * Row 1 — permission + the ONE authoritative runtime state
+ * (runtime-state.ts). Left: permission context only when it differs from
+ * the default (Act is the default and is never printed); approvals and
+ * plan mode appear while they are true. Right: live/terminal runtime
+ * state, or the quiet shortcuts when idle. Approval wait is gold and is
+ * excluded from the working clock.
  *
- * Right: the ONE authoritative runtime state (runtime-state.ts) while
- * a run is live or terminal; the quiet `/ commands ? help` hints when
- * idle. Approval wait is gold and never rendered as active execution;
- * approval-wait time is excluded from the working clock.
+ * Row 2 — the persistent context strip (status-context.ts): what is
+ * serving, where it runs, where you are, and how the turn is going.
+ * Every value comes from real runtime data — the model/provider that
+ * actually served, the lane that actually answered the probe, real
+ * streamed characters over the real streaming window. Missing data drops
+ * the segment; nothing is fabricated. It repaints on this bar's own
+ * clock (1 Hz while a run is live), never per token.
  *
- * Everything else moved out of the footer: project/branch/git state
- * live in the header identity bar, model/provider in the reply
- * metadata and /status.
+ * On narrow terminals the strip keeps model · provider · locus, and row
+ * 1's left slot repeats model · locus when the strip cannot be painted
+ * (short viewport / soft keyboard open) so a phone always shows them.
  */
 
 import React from "react";
@@ -36,6 +39,11 @@ import {
   formatDuration, approvalWaitSeconds, busySecondsExcludingApproval,
   type RuntimeState,
 } from "./runtime-state.js";
+import { shortModelName } from "./text-wrap.js";
+import {
+  formatStatusContext, formatGenerationSpeed, formatContextUsage,
+  type ExecutionLocus, type StatusRole, type StreamMetrics,
+} from "./status-context.js";
 
 export interface StatusBarProps {
   project: string;
@@ -63,11 +71,40 @@ export interface StatusBarProps {
   failureState?: RuntimeState | null;
   gitModified: number;
   gitUntracked: number;
+
+  // ── Persistent context strip (all optional; absent = not painted) ──
+  /** Human provider label ("Ollama", "OpenAI") of the served provider. */
+  providerLabel?: string | null;
+  /** Where the model executes. */
+  locus?: ExecutionLocus;
+  /** Conversation label — the opening user turn. */
+  session?: string;
+  /** Transcript characters, for the context estimate. */
+  contextChars?: number;
+  /** Known context window of the active model, or null when unknown. */
+  contextWindow?: number | null;
+  /** Live stream accounting (sampled on this bar's clock). */
+  stream?: StreamMetrics | null;
+  /** Paint the context strip (false on short viewports). */
+  showContextRow?: boolean;
 }
+
+const ROLE_COLOR: Record<StatusRole, string> = {
+  text: COLORS.text,
+  muted: COLORS.secondary,
+  dim: COLORS.secondaryDim,
+  brand: COLORS.brandBright,
+  lime: COLORS.lime,
+  remote: COLORS.remote,
+  warn: COLORS.warning,
+};
 
 export function StatusBar({
   holoState, mode, isProcessing, busySince,
   approvalSince = null, approvalAccumMs = 0, approvalCount = 0, missionState, failureState = null,
+  project = "", branch = "", brain = "", activeModel = null, activeProvider = null,
+  providerLabel = null, locus = "LOCAL", session = "", contextChars = 0,
+  contextWindow = null, stream = null, showContextRow = false,
 }: StatusBarProps): React.ReactElement {
   const { stdout } = useStdout();
   const width = stdout?.columns ?? 80;
@@ -80,7 +117,6 @@ export function StatusBar({
     missionState,
     hasApproval,
   });
-  const busy = isBusyState(runtime) || isTerminalState(runtime);
   // The persisted failure record keeps `v View` reachable after the
   // terminal holo state decays to IDLE — but a live runtime state always
   // wins, so a new run never shows a stale failure hint.
@@ -88,14 +124,18 @@ export function StatusBar({
     ? runtime
     : failureState != null && isFailureState(failureState) ? failureState : null;
 
+  // The clock ticks only while work is LIVE. A terminal state does not
+  // change with time, so ticking there repainted the whole bar once a
+  // second forever — pure idle CPU.
+  const ticking = isBusyState(runtime);
   const [, setTick] = React.useState(0);
   React.useEffect(() => {
-    if (!busy) return;
+    if (!ticking) return;
     const timer = setInterval(() => {
       setTick((t) => t + 1);
     }, clockIntervalMs(1000));
     return () => clearInterval(timer);
-  }, [busy]);
+  }, [ticking]);
 
   // ── Clock math — approval wait is NOT work time ──
   const now = Date.now();
@@ -159,20 +199,59 @@ export function StatusBar({
   // "Act" label added no information and dominated every frame — the
   // reported defect. Plan mode grants less, and a pending approval is a
   // live restriction, so both are shown while they are true.
+  //
+  // Otherwise, on a narrow terminal whose strip may be dropped (soft
+  // keyboard / short viewport), the identity of what is serving takes the
+  // slot — a phone must always be able to see model + execution location.
   const permissionLabel =
     mode === "plan"
       ? "Plan · read-only"
       : hasApproval
         ? "Approve · ask before changes"
         : null;
+  const narrowIdentity = permissionLabel === null && width < 60
+    ? `${shortModelName(activeModel ?? brain) || "model pending"} · ${locus}`
+    : null;
+
+  // ── The persistent context strip ──
+  const context = showContextRow
+    ? formatStatusContext({
+      model: shortModelName(activeModel ?? brain) || null,
+      provider: providerLabel ?? null,
+      locus,
+      project,
+      branch,
+      session,
+      context: formatContextUsage(contextChars, contextWindow),
+      // Speed and elapsed are inference facts: shown while the turn is
+      // live, dropped the moment it settles.
+      speed: ticking ? formatGenerationSpeed(stream, now) : null,
+      elapsed: ticking ? formatDuration(activeSeconds) : null,
+      width,
+    })
+    : [];
+
   return (
-    <Box justifyContent="space-between">
-      {permissionLabel ? (
-        <Text color={COLORS.secondary}>{permissionLabel}</Text>
-      ) : (
-        <Text> </Text>
+    <Box flexDirection="column">
+      <Box justifyContent="space-between">
+        {permissionLabel ? (
+          <Text color={COLORS.secondary}>{permissionLabel}</Text>
+        ) : narrowIdentity ? (
+          <Text color={COLORS.secondary}>{narrowIdentity}</Text>
+        ) : (
+          <Text> </Text>
+        )}
+        {right}
+      </Box>
+      {context.length > 0 && (
+        <Box>
+          <Text wrap="truncate">
+            {context.map((seg, i) => (
+              <Text key={i} color={ROLE_COLOR[seg.role]}>{seg.text}</Text>
+            ))}
+          </Text>
+        </Box>
       )}
-      {right}
     </Box>
   );
 }

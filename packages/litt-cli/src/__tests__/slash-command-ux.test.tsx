@@ -175,7 +175,7 @@ describe("slash-command UX: composer keeps slash input local", () => {
     expect(SLASH_COMMANDS.map((entry) => entry.command)).toEqual([
       "/new", "/resume", "/inspect", "/fix", "/plan", "/act", "/mode",
       "/verify", "/diff", "/ship", "/pr", "/build", "/check", "/test",
-      "/workspace", "/branch", "/files",
+      "/workspace", "/branch", "/files", "/attach", "/detach",
       "/model", "/models", "/routing", "/refresh", "/status", "/activity",
       "/doctor", "/settings",
       "/run", "/route", "/providers", "/local", "/remote",

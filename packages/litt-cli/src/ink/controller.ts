@@ -53,6 +53,15 @@ import type { ApprovalBridge } from "./approval-bridge.js";
 import type { SessionEventBridge } from "./session-event-bridge.js";
 import { createEscalationHook, createEscalationTracker, createModelResolver } from "../lib/escalation-adapter.js";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
+import { parseVisionRequest, runVisionLane, VISION_LANE_ID } from "../lib/vision-lane.js";
+import {
+  ATTACHABLE_EXTENSIONS,
+  attachmentKindOf,
+  describeAttachment,
+  pathCandidateOf,
+  prepareAttachments,
+  tokenizePaths,
+} from "../lib/documents.js";
 import { isCapabilityQuestion, formatCapabilities } from "../lib/capability-answer.js";
 import {
   hasOpenRouterKey,
@@ -2439,6 +2448,150 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       return;
     }
 
+    // ─── /attach, /attach (list), /detach — the attachment tray ────
+    // Handled before the generic slash→gateway map because these are
+    // cockpit state, not project commands. Nothing is READ here: only
+    // metadata is stored, so attaching a 200-page PDF is instant. The
+    // content is extracted once, when the message is submitted.
+    if (/^\/(attach|attachments|detach)\b/i.test(input) || input === "/attach") {
+      const cwd = session.getCwd();
+      const body = input.replace(/^\/\S+\s*/, "").trim();
+      const pending = store.actions.listAttachments();
+
+      if (/^\/detach\b/i.test(input)) {
+        if (body === "all" || body === "*") {
+          const count = pending.length;
+          store.actions.clearAttachments();
+          store.actions.addChatMessage({
+            role: "assistant",
+            content: count === 0 ? "No attachments to remove." : `Removed ${count} attachment${count === 1 ? "" : "s"}.`,
+            ts: Date.now(),
+            status: "complete",
+            servedModel: "attachments",
+          });
+        } else if (/^\d+$/.test(body)) {
+          const removed = store.actions.removeAttachment(Number(body));
+          store.actions.addChatMessage({
+            role: "assistant",
+            content: removed
+              ? `Removed ${removed.name}.`
+              : `No attachment at position ${body}. ${pending.length === 0 ? "Nothing is attached." : "Try /attach to list them."}`,
+            ts: Date.now(),
+            status: removed ? "complete" : "error",
+            servedModel: "attachments",
+          });
+        } else if (body) {
+          const removed = store.actions.removeAttachment(body);
+          store.actions.addChatMessage({
+            role: "assistant",
+            content: removed ? `Removed ${removed.name}.` : `No attachment named "${body}".`,
+            ts: Date.now(),
+            status: removed ? "complete" : "error",
+            servedModel: "attachments",
+          });
+        } else {
+          store.actions.addChatMessage({
+            role: "assistant",
+            content: "Usage: /detach <number|filename|all>",
+            ts: Date.now(),
+            status: "complete",
+            servedModel: "attachments",
+          });
+        }
+        settle("complete", { holoState: "IDLE" });
+        persistSession();
+        return;
+      }
+
+      // Listing (bare /attach or /attachments).
+      if (!body || /^\/attachments\b/i.test(input)) {
+        const lines = pending.length === 0
+          ? [
+              "No attachments yet.",
+              "",
+              "Usage: /attach <path> [path…]  — quoted paths may contain spaces",
+              "  images → vision lane · PDF/DOCX/TXT/MD/JSON/CSV → document context",
+            ]
+          : [
+              `${pending.length} attachment${pending.length === 1 ? "" : "s"} (sent with your next message):`,
+              ...pending.map((a, i) => `  ${i + 1}. [${a.kind}] ${a.path}  ${a.detail}`),
+              "",
+              "/detach <n|all> to remove",
+            ];
+        store.actions.addChatMessage({
+          role: "assistant",
+          content: lines.join("\n"),
+          ts: Date.now(),
+          status: "complete",
+          servedModel: "attachments",
+        });
+        settle("complete", { holoState: "IDLE" });
+        persistSession();
+        return;
+      }
+
+      // Attaching one or more paths.
+      const added: string[] = [];
+      const problems: string[] = [];
+      for (const token of tokenizePaths(body)) {
+        const resolved = pathCandidateOf(token.text, cwd);
+        if (!resolved) continue;
+        if (!ATTACHABLE_EXTENSIONS.test(resolved)) {
+          problems.push(`${token.text} — unsupported format (images, PDF, DOCX, TXT, MD, JSON, CSV)`);
+          continue;
+        }
+        if (!existsSync(resolved)) {
+          problems.push(`${token.text} — file not found`);
+          continue;
+        }
+        const described = describeAttachment(resolved);
+        const ok = store.actions.addAttachment({
+          path: described.path,
+          name: described.name,
+          kind: described.kind,
+          detail: described.detail,
+        });
+        if (ok) added.push(`${described.name} (${described.kind}, ${described.detail})`);
+        else problems.push(`${described.name} — already attached`);
+      }
+
+      if (added.length > 0) {
+        store.actions.addActivity({
+          id: `act_${Date.now()}_attach`,
+          ts: Date.now(),
+          type: "info",
+          tag: "ATTACH",
+          semantic: "success",
+          text: `Attached ${added.length} file${added.length === 1 ? "" : "s"}: ${added.join(", ")}`,
+        });
+      }
+      for (const problem of problems) {
+        store.actions.addActivity({
+          id: `act_${Date.now()}_attach_err_${Math.random().toString(36).slice(2, 6)}`,
+          ts: Date.now(),
+          type: "error",
+          tag: "ATTACH",
+          semantic: "failed",
+          text: problem,
+        });
+      }
+      const summary = [
+        added.length > 0 ? `Attached ${added.length}:\n${added.map((a) => `  · ${a}`).join("\n")}` : null,
+        problems.length > 0 ? `Not attached:\n${problems.map((p) => `  · ${p}`).join("\n")}` : null,
+        store.actions.listAttachments().length > 0 ? "Send a message to use them, or /detach to remove." : null,
+      ].filter(Boolean).join("\n\n");
+      store.actions.addChatMessage({
+        role: "assistant",
+        content: summary || "Nothing to attach.",
+        ts: Date.now(),
+        status: problems.length > 0 && added.length === 0 ? "error" : "complete",
+        servedModel: "attachments",
+      });
+      settle("complete", { holoState: "IDLE" });
+      persistSession();
+      return;
+    }
+
     // Slash command → gateway
     if (input.startsWith("/")) {
       const parts = input.split(/\s+/);
@@ -2779,6 +2932,197 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       }
     }
 
+    // ─── ATTACHMENTS — extract once, route by kind ──────────────────
+    // Images go to the VISION lane; documents become bounded, page-
+    // referenced prompt context (the transcript keeps the operator's own
+    // words). The tray is cleared here so the next message never
+    // inherits this turn's files.
+    const pendingAttachments = store.actions.listAttachments();
+    let attachmentPrep: Awaited<ReturnType<typeof prepareAttachments>> | null = null;
+    if (pendingAttachments.length > 0) {
+      attachmentPrep = await prepareAttachments(pendingAttachments.map((a) => a.path));
+      store.actions.clearAttachments();
+      const receipt = attachmentPrep.notes.join(" · ");
+      if (receipt) {
+        store.actions.addActivity({
+          id: `act_${Date.now()}_attach_prep`,
+          ts: Date.now(),
+          type: "info",
+          tag: "ATTACH",
+          semantic: "working",
+          text: truncateActivity(receipt, 160),
+          fullText: receipt,
+        });
+      }
+      for (const failure of attachmentPrep.failures) {
+        store.actions.addActivity({
+          id: `act_${Date.now()}_attach_fail_${Math.random().toString(36).slice(2, 6)}`,
+          ts: Date.now(),
+          type: "error",
+          tag: "ATTACH",
+          semantic: "failed",
+          text: `${basename(failure.path)} — ${failure.reason}`,
+          fullText: `${failure.path}\n${failure.reason}`,
+        });
+      }
+      // Nothing usable: answer honestly instead of sending an empty
+      // request to a model that never saw the file.
+      if (!attachmentPrep.context && attachmentPrep.imagePaths.length === 0) {
+        const why = attachmentPrep.failures.length > 0
+          ? attachmentPrep.failures.map((f) => `  · ${basename(f.path)} — ${f.reason}`).join("\n")
+          : "  · nothing readable in the attached file(s)";
+        store.actions.addChatMessage({ role: "user", content: input, ts: Date.now(), status: "complete" });
+        store.actions.addChatMessage({
+          role: "assistant",
+          content: `I could not read the attached file(s):\n${why}\n\nNothing was sent to a model.`,
+          ts: Date.now(),
+          status: "error",
+          servedModel: "attachments",
+        });
+        settle("failed", { holoState: "FAILED", idleDelayMs: 2000 });
+        persistSession();
+        return;
+      }
+    }
+    const documentContext = attachmentPrep?.context ?? "";
+    const attachedVisionPaths = attachmentPrep?.imagePaths ?? [];
+
+    // ─── VISION lane — attached images go to the local vision model ──
+    // Every other lane is text-only. Scoping lives in lib/vision-lane.ts
+    // (shared with `litt ask`), so an implementation request that merely
+    // names an image keeps its normal route. Connected to the same store
+    // actions as every other lane: streaming deltas, activity, settle,
+    // persistence and cancellation all behave identically here.
+    if (attachedVisionPaths.length > 0 || parseVisionRequest(input, { cwd: projectRoot })) {
+      if (store.state.executionTarget !== "local") {
+        store.actions.addChatMessage({ role: "user", content: input, ts: Date.now(), status: "complete" });
+        store.actions.addChatMessage({
+          role: "assistant",
+          content:
+            "Image analysis runs on the local vision model only — LiTT has no cloud fallback for images.\n" +
+            "Switch the execution target to LOCAL (press the execution-target key, or run /local), then send the image again.",
+          ts: Date.now(),
+          status: "complete",
+          servedModel: "vision-lane",
+        });
+        store.actions.addActivity({
+          id: `act_${Date.now()}_vision_remote`,
+          ts: Date.now(),
+          type: "info",
+          tag: "VISION",
+          semantic: "decision",
+          text: "Vision request refused in REMOTE mode — local vision lane only, no cloud fallback",
+        });
+        settle("complete", { holoState: "IDLE" });
+        persistSession();
+        return;
+      }
+
+      const visionPerf = PerfTrace.start("vision");
+      const visionStartMs = Date.now();
+      store.actions.addChatMessage({ role: "user", content: input, ts: Date.now(), status: "complete" });
+      store.actions.setHoloState("RUNNING");
+      store.actions.setIsProcessing(true);
+      store.actions.startBusy();
+      // Honest header state: the vision model is what is serving.
+      store.actions.setActiveModel(VISION_LANE_ID);
+      store.actions.setActiveProvider("local");
+      const visionMsgId = store.actions.addChatMessage({
+        role: "assistant",
+        content: "",
+        ts: Date.now(),
+        status: "streaming",
+        servedModel: VISION_LANE_ID,
+      });
+      store.actions.addActivity({
+        id: `act_${Date.now()}_vision`,
+        ts: Date.now(),
+        type: "info",
+        tag: "VISION",
+        semantic: "working",
+        text: `Vision lane — analysing image attachment(s)`,
+      });
+
+      let streamed = "";
+      const outcome = await runVisionLane(
+        documentContext ? `${input}\n\n${documentContext}` : input,
+        {
+        cwd: projectRoot,
+        explicitPaths: attachedVisionPaths,
+        onDelta: (text) => {
+          streamed += text;
+          store.actions.appendAssistantDelta(visionMsgId, text);
+        },
+        onStatus: (text) => {
+          store.actions.addActivity({
+            id: `act_${Date.now()}_vision_status_${Math.random().toString(36).slice(2, 6)}`,
+            ts: Date.now(),
+            type: "info",
+            tag: "VISION",
+            text,
+          });
+        },
+        },
+      );
+
+      const durationMs = Date.now() - visionStartMs;
+      if (outcome.kind === "completed") {
+        store.actions.finalizeAssistantMessage(visionMsgId, {
+          content: outcome.result.text,
+          status: "complete",
+          servedModel: outcome.target.laneId,
+          durationMs,
+        });
+        const speed = outcome.result.usage.tokensPerSecond;
+        store.actions.addActivity({
+          id: `act_${Date.now()}_vision_done`,
+          ts: Date.now(),
+          type: "info",
+          tag: "VISION",
+          semantic: "success",
+          text:
+            `${outcome.target.laneId} · ${outcome.target.locus} · ${outcome.target.contextWindow} ctx` +
+            ` · ${outcome.loaded.images.length} image(s) · ${(durationMs / 1000).toFixed(1)}s` +
+            (speed !== null ? ` · ${speed.toFixed(1)} tok/s` : ""),
+        });
+        for (const note of outcome.notes) {
+          store.actions.addActivity({
+            id: `act_${Date.now()}_vision_note_${Math.random().toString(36).slice(2, 6)}`,
+            ts: Date.now(),
+            type: note.startsWith("Skipped") ? "error" : "info",
+            tag: "VISION",
+            semantic: note.startsWith("Skipped") ? "warning" : undefined,
+            text: note,
+          });
+        }
+      } else if (outcome.kind === "failed") {
+        const content = streamed ? `${streamed}\n\n${outcome.message}` : outcome.message;
+        if (streamed) store.actions.appendAssistantDelta(visionMsgId, `\n\n${outcome.message}`);
+        store.actions.finalizeAssistantMessage(visionMsgId, {
+          content,
+          status: "error",
+          servedModel: VISION_LANE_ID,
+          durationMs,
+        });
+        store.actions.addActivity({
+          id: `act_${Date.now()}_vision_failed`,
+          ts: Date.now(),
+          type: "error",
+          tag: "VISION",
+          semantic: "failed",
+          text: outcome.message.split("\n")[0] ?? "Vision lane failed",
+          fullText: outcome.message,
+        });
+      }
+      visionPerf.end("vision");
+      settle(outcome.kind === "completed" ? "complete" : "failed", {
+        holoState: outcome.kind === "completed" ? "IDLE" : "FAILED",
+        idleDelayMs: outcome.kind === "completed" ? undefined : 2000,
+      });
+      persistSession();
+      return;
+    }
+
     // A local model counts as available only after the real Ollama
     // endpoint responds and reports at least one installed model.
     //
@@ -3022,7 +3366,9 @@ export function useCockpitController({ session, store, approvalBridge, sessionBr
       terminalLog: terminalLog.current,
       errorLog: errorLog.current,
     });
-    const baseModelInput = opts?.promptOverride ?? contextResult.prompt;
+    const baseModelInput = opts?.promptOverride ?? (documentContext
+      ? `${contextResult.prompt}\n\n${documentContext}`
+      : contextResult.prompt);
     const modelInput = utilityDeclineContext
       ? `${baseModelInput}\n\n${utilityDeclineContext}`
       : baseModelInput;

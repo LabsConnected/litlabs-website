@@ -27,6 +27,8 @@ import { resolveModelDefault, type ModelDefaultSource } from "../lib/model-defau
 import { pullAccountModelDefault } from "../lib/account-model-sync.js";
 import { getAuthSession } from "../lib/auth/auth-session.js";
 import type { ApprovalPreview } from "../lib/approval-preview.js";
+import { emptyStreamMetrics, type StreamMetrics } from "./status-context.js";
+import type { AttachmentKind } from "../lib/documents.js";
 
 export type CockpitPanel = "runtime" | "terminal" | "memory" | "agent" | "model" | "gateway" | "credentials";
 
@@ -250,6 +252,19 @@ export type RemoteRuntimeState = "offline" | "connecting" | "connected" | "recon
  *  Independent of localRuntime (local TOOL execution, always ready) and
  *  remoteRuntime (Socket.IO transport connectivity). */
 export type ExecutionTarget = "local" | "remote";
+
+/**
+ * A file the operator attached with /attach, waiting for the next submit.
+ *
+ * Only metadata is held here: attaching a large PDF must not read it. The
+ * content is extracted once, when the request is actually submitted.
+ */
+export interface PendingAttachment {
+  path: string;
+  name: string;
+  kind: AttachmentKind;
+  detail: string;
+}
 
 export interface CockpitUIState {
   selectedPanel: CockpitPanel;
@@ -511,6 +526,35 @@ export function useCockpitStore() {
     composerValueRef.current = v;
     setComposerValueState(v);
   }, []);
+  // ─── Pending attachments (the tray above the composer) ─────────
+  // Metadata only, deduped by absolute path. `attachmentsRef` mirrors the
+  // list so the submit handler can read the freshest set without waiting
+  // for a commit (same reason composerValueRef exists).
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const attachmentsRef = useRef<PendingAttachment[]>([]);
+  const syncAttachments = useCallback((next: PendingAttachment[]) => {
+    attachmentsRef.current = next;
+    setAttachments(next);
+  }, []);
+  const addAttachment = useCallback((attachment: PendingAttachment): boolean => {
+    if (attachmentsRef.current.some((a) => a.path === attachment.path)) return false;
+    syncAttachments([...attachmentsRef.current, attachment]);
+    return true;
+  }, [syncAttachments]);
+  const removeAttachment = useCallback((target: string | number): PendingAttachment | null => {
+    const list = attachmentsRef.current;
+    // 1-based index from /detach 2; path or filename otherwise.
+    const index = typeof target === "number"
+      ? target - 1
+      : list.findIndex((a) => a.path === target || a.name === target);
+    if (index < 0 || index >= list.length) return null;
+    const removed = list[index] ?? null;
+    syncAttachments([...list.slice(0, index), ...list.slice(index + 1)]);
+    return removed;
+  }, [syncAttachments]);
+  const clearAttachments = useCallback(() => syncAttachments([]), [syncAttachments]);
+  /** Freshest pending list (event-time, not a render snapshot). */
+  const listAttachments = useCallback((): PendingAttachment[] => attachmentsRef.current, []);
   const [overlayQuery, setOverlayQuery] = useState("");
   const [busySince, setBusySince] = useState<number | null>(null);
   // ─── Approval-wait clock — blocked-on-human time is NOT work time ──
@@ -537,6 +581,13 @@ export function useCockpitStore() {
   // initializer creates the store once and never re-creates it.
   const [transcriptStore] = useState(() => new ChatTranscriptStore());
   const [chatTranscript, setChatTranscript] = useState<ChatMessage[]>(() => transcriptStore.snapshot());
+  // ─── Live stream accounting (status bar) ─────────────────────────
+  // Mutated in the streaming hot path WITHOUT a setState: the status
+  // strip samples it on its own 1 Hz clock, so per-token metrics never
+  // add a render. Values are measured (characters actually received) —
+  // the tokens-per-second label is an approximation built on top of
+  // them in status-context.ts and is printed with "≈".
+  const [streamMetrics] = useState<StreamMetrics>(() => emptyStreamMetrics());
   // Tool progress is owned by a pure ToolProgressStore (testable in node
   // env without a React renderer). The hook mirrors its snapshot into
   // React state so renders stay reactive. Same pattern as ChatTranscriptStore.
@@ -694,6 +745,9 @@ export function useCockpitStore() {
     const id = transcriptStore.add(msg);
     if (msg.role === "assistant" && msg.status === "streaming") {
       streamingIdRef.current = id;
+      streamMetrics.startedAt = null;
+      streamMetrics.lastAt = null;
+      streamMetrics.chars = 0;
     }
     syncTranscript();
     return id;
@@ -715,8 +769,14 @@ export function useCockpitStore() {
   const appendAssistantDelta = useCallback((id: string, text: string) => {
     const effectiveId = id || streamingIdRef.current;
     if (effectiveId) transcriptStore.appendDelta(effectiveId, text);
+    if (text) {
+      const at = Date.now();
+      if (streamMetrics.startedAt === null) streamMetrics.startedAt = at;
+      streamMetrics.lastAt = at;
+      streamMetrics.chars += text.length;
+    }
     flushTranscriptSoon();
-  }, [transcriptStore, flushTranscriptSoon]);
+  }, [transcriptStore, flushTranscriptSoon, streamMetrics]);
 
   /**
    * Finalize the assistant message identified by `id` with canonical
@@ -1202,6 +1262,7 @@ export function useCockpitStore() {
       isProcessing,
       branch,
       chatTranscript,
+      streamMetrics,
       toolProgress,
       mode,
       project,
@@ -1209,6 +1270,7 @@ export function useCockpitStore() {
       gitModified,
       gitUntracked,
       composerValue,
+      attachments,
       overlayQuery,
       busySince,
       approvalSince,
@@ -1278,6 +1340,10 @@ export function useCockpitStore() {
       toggleMode,
       setWorkspace,
       setComposerValue,
+      addAttachment,
+      removeAttachment,
+      clearAttachments,
+      listAttachments,
       setOverlayQuery,
       startBusy,
       stopBusy,
@@ -1302,6 +1368,7 @@ export function useCockpitStore() {
       workstreamClear,
     },
     composerValueRef,
+    attachmentsRef,
   };
 }
 

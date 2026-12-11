@@ -37,7 +37,8 @@ import React, { useMemo, useState, useEffect } from "react";
 import { Box, Text } from "ink";
 import { COLORS } from "./colors.js";
 import { wrapText, shortModelName, singleLine, normalizeMessageBody, CONTENT_MEASURE } from "./text-wrap.js";
-import { markdownLine, type MarkdownSegment } from "../lib/markdown.js";
+import type { MarkdownSegment } from "../lib/markdown.js";
+import { cachedMarkdownLine } from "./render-cache.js";
 import type { ChatMessage } from "./cockpit-store.js";
 import { Spinner } from "./spinner.js";
 import { clockIntervalMs } from "./motion.js";
@@ -66,19 +67,32 @@ export function routingFooter(msg: ChatMessage): string | null {
  * Pure — used by the shell to fit messages into the fixed content
  * region (the composer never moves).
  */
+/** Per-message height memo. The shell re-lays out the whole transcript on
+ *  every streaming frame (the array identity changes), but only the
+ *  streaming message is actually new — a WeakMap keyed by the message
+ *  object turns 20 unchanged re-wraps into 20 lookups. Message objects
+ *  are replaced on change (never mutated), so a stale hit is impossible. */
+const heightCache = new WeakMap<ChatMessage, { width: number; height: number }>();
+
 export function estimateMessageHeight(msg: ChatMessage, width: number): number {
+  const cached = heightCache.get(msg);
+  if (cached !== undefined && cached.width === width) return cached.height;
   // Marker-led layout: the ◈/› marker shares the first body line, so no
   // separate label row exists. Body wraps at width-2 (marker + space).
   // Normalization MUST match the renderer: a height estimate that counts
   // blank rows the renderer collapses makes the fixed region overflow.
   const bodyWidth = Math.max(8, width - 2);
+  let height: number;
   if (msg.role === "user") {
-    return Math.max(1, wrapText(singleLine(msg.content), bodyWidth).length);
+    height = Math.max(1, wrapText(singleLine(msg.content), bodyWidth).length);
+  } else {
+    const body = normalizeMessageBody(msg.content);
+    const bodyLines = body.length === 0 ? 1 : wrapText(body, bodyWidth).length;
+    const footer = routingFooter(msg) ? 1 : 0;
+    height = bodyLines + footer;
   }
-  const body = normalizeMessageBody(msg.content);
-  const bodyLines = body.length === 0 ? 1 : wrapText(body, bodyWidth).length;
-  const footer = routingFooter(msg) ? 1 : 0;
-  return bodyLines + footer;
+  heightCache.set(msg, { width, height });
+  return height;
 }
 
 /**
@@ -143,7 +157,7 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
     let inCode = false;
     let lang: string | undefined;
     return lines.map((line, i) => {
-      const res = markdownLine(line, inCode, lang);
+      const res = cachedMarkdownLine(line, inCode, lang);
       inCode = res.inCode;
       lang = res.lang;
       if (res.isFence) {
@@ -251,7 +265,7 @@ export interface ChatMessageViewProps {
 /**
  * Single chat message — unbordered, for embedding in any surface.
  */
-export function ChatMessageView({ msg, width = CONTENT_MEASURE }: ChatMessageViewProps): React.ReactElement {
+function ChatMessageViewImpl({ msg, width = CONTENT_MEASURE }: ChatMessageViewProps): React.ReactElement {
   return (
     <Box flexDirection="column">
       {msg.role === "user"
@@ -260,6 +274,19 @@ export function ChatMessageView({ msg, width = CONTENT_MEASURE }: ChatMessageVie
     </Box>
   );
 }
+
+/**
+ * Memoized per message. During streaming the transcript array identity
+ * changes on every flush while only ONE message object is new; without
+ * this, every settled turn rebuilt its full JSX tree (wrapping, markdown
+ * segments, <Text> nodes) at 30 fps — the dominant cost of a long
+ * conversation. Message objects are immutable (the store replaces the
+ * changed one), so reference equality is the correct comparison.
+ */
+export const ChatMessageView = React.memo(
+  ChatMessageViewImpl,
+  (prev, next) => prev.msg === next.msg && prev.width === next.width,
+);
 
 export interface ChatTranscriptProps {
   messages: ChatMessage[];

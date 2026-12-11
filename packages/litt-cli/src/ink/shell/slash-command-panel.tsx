@@ -29,6 +29,8 @@ export const SLASH_COMMANDS: readonly SlashCommandEntry[] = [
   { command: "/workspace", display: "/workspace", description: "Switch project" },
   { command: "/branch", display: "/branch [name]", description: "Switch/create branch" },
   { command: "/files", display: "/files", description: "Find project files" },
+  { command: "/attach", display: "/attach <path>", description: "Attach an image or document" },
+  { command: "/detach", display: "/detach <n|all>", description: "Remove attachments" },
   { command: "/model", display: "/model [adaptive]", description: "Choose the model view" },
   { command: "/models", display: "/models", description: "Select model (alias)" },
   { command: "/routing", display: "/routing", description: "Routing settings" },

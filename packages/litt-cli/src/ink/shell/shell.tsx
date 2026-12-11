@@ -31,7 +31,7 @@ import { Composer } from "./composer.js";
 import { StatusBar } from "../status-bar.js";
 import { CONTENT_MEASURE } from "../chat-transcript.js";
 import { deriveRuntimeState, type RuntimeState } from "../runtime-state.js";
-import type { ActivityEntry, ApprovalPrompt, ChatMessage, HoloState, MissionState, CanonicalMissionProjection, TerminalFailure } from "../cockpit-store.js";
+import type { ActivityEntry, ApprovalPrompt, ChatMessage, HoloState, MissionState, CanonicalMissionProjection, PendingAttachment, TerminalFailure } from "../cockpit-store.js";
 import { ApprovalUX } from "../approval-ux.js";
 import type { ToolProgressSnapshot } from "../tool-progress-store.js";
 import type { WorkstreamSnapshot } from "../workstream-store.js";
@@ -44,6 +44,9 @@ import { surfaceBackground } from "../terminal-capability.js";
 import { useTerminalSize } from "../use-terminal-size.js";
 import { headerRowsForColumns } from "../header.js";
 import { computeFrameBudget } from "./frame-budget.js";
+import {
+  sessionLabel, type ExecutionLocus, type StreamMetrics,
+} from "../status-context.js";
 /** Activity groups the WorkstreamDock shows — the estimator and the
  *  renderer MUST use the same cap or the height budget drifts. */
 const DOCK_MAX_ACTIVITY_ROWS = 7;
@@ -82,6 +85,8 @@ export interface LiTTShellProps {
   // Composer wiring
   composerValue: string;
   onComposerChange: (value: string) => void;
+  /** Files attached for the next submit — rendered in the hint row. */
+  attachments?: readonly PendingAttachment[];
   onSubmit: (value: string) => void;
   onNavigateHistory: (direction: "up" | "down") => string | null;
   onOpenPalette: (query: string) => void;
@@ -118,6 +123,14 @@ export interface LiTTShellProps {
   brain: string;
   activeModel: string | null;
   activeProvider: string | null;
+  /** Human provider label of the served provider ("Ollama", "OpenAI"). */
+  providerName?: string | null;
+  /** Where the MODEL executes — LOCAL / PC-ASSISTED / REMOTE. */
+  locus?: ExecutionLocus;
+  /** Known context window of the active model (null = unknown → omitted). */
+  contextWindow?: number | null;
+  /** Live stream accounting for the status strip (chars received). */
+  stream?: StreamMetrics | null;
   mode: "plan" | "act";
   /** Ctrl+O — expand execution details for collapsed successful runs. */
   toolDetails?: boolean;
@@ -154,10 +167,12 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     expandedActivityIds,
     executionTarget, canonicalMission, workstream,
     composerValue, onComposerChange, onSubmit, onNavigateHistory, composerQueuedCount = 0,
+    attachments = [],
     onOpenPalette, onClosePalette, onOpenContext, onOpenFailureView, composerDisabled,
     composerScrolled, composerFocusEpoch, onComposerReturnToLive,
     transcriptAnchor, onTranscriptPageChange, onTranscriptAnchorChange, onLiveViewportStart,
     project, branch, localRuntime, remoteRuntime = "offline", brain, activeModel, activeProvider, mode,
+    providerName = null, locus = "LOCAL", contextWindow = null, stream = null,
     approvalPrompt, onApprovalDecision, approvalSince, approvalAccumMs,
     onApprovalCancelMission, onApprovalToggleDetails, authEmail,
   } = props;
@@ -238,7 +253,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   // Keyboard-driven resize: the keyboard takes rows away from the terminal,
   // so the content region must shrink instead of pushing the frame past the
   // bottom of the screen (which makes Ink scroll → jumping/duplicate rows).
-  const frame = computeFrameBudget(rows, headerRows);
+  const frame = computeFrameBudget(rows, headerRows, { compactStatus: hasWorkstream, columns });
   const contentRows = frame.contentRows;
 
   // ── Workstream region budget: dock rows + live activity feed must fit
@@ -257,6 +272,16 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     : 0;
 
   const layout = useMemo(() => layoutTranscript(messages, contentWidth), [messages, contentWidth]);
+
+  // Status-strip inputs. The session name is the opening user turn (the
+  // same anchor the resume list uses); the context estimate uses the
+  // transcript's real character count. Both are cheap, memoized, and
+  // never invent data when the window is unknown.
+  const session = useMemo(() => sessionLabel(messages), [messages]);
+  const contextChars = useMemo(
+    () => messages.reduce((total, msg) => total + msg.content.length, 0),
+    [messages],
+  );
 
   // Extra content height in live mode: tool progress + result block +
   // activity feed. These render BELOW the messages inside the same
@@ -533,6 +558,8 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           focusEpoch={composerFocusEpoch}
           onReturnToLive={onComposerReturnToLive}
           queuedCount={composerQueuedCount}
+          attachments={attachments}
+          columns={columns}
         />
         {/* The single-line bottom bar — mode·permission + runtime/hints.
             Dropped on a short viewport (keyboard open) so the composer line
@@ -542,6 +569,17 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           branch={branch}
           localRuntime={localRuntime}
           remoteRuntime={remoteRuntime}
+          providerLabel={providerName}
+          locus={locus}
+          session={session}
+          contextChars={contextChars}
+          contextWindow={contextWindow}
+          stream={stream}
+          // The composer's COMMAND/CONTEXT hint row and the context strip
+          // share the same reserved chrome row on tall viewports — only one
+          // of them may paint, or the frame grows past the terminal.
+          showContextRow={frame.showContextRow
+            && !composerValue.startsWith("/") && !composerValue.startsWith("@")}
           holoState={holoState}
           brain={brain}
           activeModel={activeModel}

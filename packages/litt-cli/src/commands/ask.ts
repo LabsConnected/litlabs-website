@@ -33,6 +33,8 @@ import {
   type ToolResult,
 } from "@litt/agent-core";
 import { classifyUtilityIntent, executeUtilityLookup } from "../lib/utility-lane.js";
+import { runVisionLane, formatVisionReceipt, VISION_LANE_ID } from "../lib/vision-lane.js";
+import { attachmentKindOf, extractAttachmentPaths, prepareAttachments } from "../lib/documents.js";
 import { isConversationalPrompt, needsWorkspaceAccess, matchGreeting, chatSystemPrompt, CONVERSATIONAL_EVIDENCE_RE } from "../lib/conversational.js";
 import { isConditionalRepairRequest, isReportClause, planDirectOps, type DirectOp } from "../lib/direct-ops.js";
 import {
@@ -848,6 +850,106 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     console.log(`${c.dim}LOCAL machine lane — no model call (${machineDurationMs}ms)${c.reset}`);
     console.log(machineText);
     return machineOk ? 0 : 1;
+  }
+
+  // ─── DOCUMENTS — PDF/DOCX/TXT/MD/JSON/CSV become bounded context ───
+  // Same pipeline as the cockpit's /attach: text documents are extracted,
+  // page-referenced and bounded; images are left for the vision lane. The
+  // question variable carries the context from here on, so every lane
+  // below sees the document while the receipt stays honest about what
+  // was included.
+  {
+    // Only explicitly marked paths (quoted, @path, file://) are treated as
+    // inline attachments. A plain mention like "read package.json" is an
+    // ordinary request for the existing lanes, not a document to ingest.
+    const referenced = extractAttachmentPaths(question, { cwd: projectRoot, requireMarker: true });
+    const documents = referenced.paths.filter((p) => attachmentKindOf(p) !== "image");
+    if (documents.length > 0) {
+      const prepared = await prepareAttachments(documents);
+      if (prepared.context) {
+        const stripped = referenced.rest.trim();
+        question = `${prepared.context}\n\n${stripped || "Summarize the attached document(s)."}`;
+      }
+      if (!output.structured) {
+        for (const note of prepared.notes) console.log(`${c.dim}${note}${c.reset}`);
+      }
+      if (!prepared.context && prepared.failures.length > 0) {
+        return problem(
+          `Cannot read the attached document(s):\n${
+            prepared.failures.map((f) => `  ${f.path} — ${f.reason}`).join("\n")
+          }`,
+        );
+      }
+    }
+  }
+
+  // ─── VISION lane — attached images are served by the local vision model ───
+  // Runs before the utility/chat paths because those lanes cannot see an
+  // image at all: a screenshot would reach the coding model as a path in
+  // prose and produce either "I can't see images" or an invented
+  // description. Scoping (which requests count as vision, and which
+  // implementation requests must keep their normal route) lives in
+  // lib/vision-lane.ts and is shared with the cockpit.
+  {
+    const visionStartMs = Date.now();
+    const vision = await runVisionLane(question, {
+      cwd: projectRoot,
+      onStatus: (text) => {
+        if (!output.structured) console.log(`${c.dim}${text}${c.reset}`);
+      },
+    });
+    if (vision.kind === "failed") return problem(vision.message);
+    if (vision.kind === "completed") {
+      const durationMs = Date.now() - visionStartMs;
+      if (askSession) {
+        askSession.messages.push({ role: "user", content: question, ts: Date.now() });
+        askSession.messages.push({
+          role: "assistant",
+          content: vision.result.text,
+          ts: Date.now(),
+          termination: "complete",
+        });
+        if (askSession.messages.length > 400) {
+          askSession.messages = askSession.messages.slice(-400);
+        }
+        try {
+          if (parsed.newSession) saveSession(askSession);
+          else saveSessionTurn(askSession);
+        } catch { /* session save must not fail the ask */ }
+      }
+      if (output.structured) {
+        output.event("vision.analysis", {
+          lane: vision.target.laneId,
+          tag: vision.target.tag,
+          locus: vision.target.locus,
+          task: vision.request.task,
+          contextWindow: vision.target.contextWindow,
+          images: vision.loaded.images.map((i) => ({ name: i.name, bytes: i.bytes })),
+          skipped: vision.loaded.failures,
+          notes: vision.notes,
+          durationMs,
+          timing: vision.result.timing,
+          usage: vision.result.usage,
+        });
+        return output.finish(0, "complete", {
+          content: vision.result.text,
+          rounds: 1,
+          durationMs,
+          usage: {
+            total_tokens: vision.result.usage.completionTokens ?? 0,
+            available: vision.result.usage.completionTokens !== null,
+          },
+          provider: "vision-lane",
+          model: vision.target.laneId,
+          toolCalls: [],
+          filesChanged: [],
+        });
+      }
+      console.log(vision.result.text);
+      console.log(`${c.dim}${formatVisionReceipt(vision)}${c.reset}`);
+      for (const note of vision.notes) console.log(`${c.dim}${note}${c.reset}`);
+      return 0;
+    }
   }
 
   // ─── UTILITY lane — the same direct-lookup fast path the TUI uses ───

@@ -45,6 +45,8 @@ import { deriveFocusState } from "../focus-state.js";
 import { composerCopy, isBusyState, isFailureState, type RuntimeState } from "../runtime-state.js";
 import { filterSlashCommands, SlashCommandPanel } from "./slash-command-panel.js";
 import { PASTE_NEWLINE_SENTINEL } from "../../lib/mouse-input.js";
+import { AttachmentBar } from "../attachment-bar.js";
+import type { PendingAttachment } from "../cockpit-store.js";
 
 // ─── Debug instrumentation for first-input tracing ────────────────
 // Set LITT_INPUT_DEBUG=1 to trace the first several key events to a
@@ -109,12 +111,16 @@ export interface ComposerProps {
   onReturnToLive?: () => void;
   /** Messages accepted during the active run, waiting to be sent. */
   queuedCount?: number;
+  /** Files attached for the next submit (the attachment indicator). */
+  attachments?: readonly PendingAttachment[];
+  /** Terminal width — the indicator adapts its chips to it. */
+  columns?: number;
 }
 
 export function Composer({
   value, onChange, onSubmit, onNavigateHistory,
   onOpenContext, onOpenFailureView, disabled, busy, runtimeState, failureState, scrolled, focusEpoch, onReturnToLive,
-  queuedCount = 0,
+  queuedCount = 0, attachments = [], columns = 80,
 }: ComposerProps): React.ReactElement {
   // The derived runtime state is the single copy authority. The raw
   // busy/disabled flags only apply when no runtime state was provided
@@ -457,10 +463,14 @@ export function Composer({
           <Text dimColor>{hint}</Text>
         )}
       </Box>
-      {/* Subtle mode hint — shows COMMAND or CONTEXT when input starts with / or @ */}
-      {(value.startsWith("/") || value.startsWith("@")) && !copy && (
+      {/* The hint row is SHARED, never added: attachments, then the
+          COMMAND/CONTEXT mode hint. Painting attachments here keeps the
+          frame height identical whether or not files are attached. */}
+      {attachments.length > 0 && !value.startsWith("/") && !value.startsWith("@") && !copy ? (
+        <AttachmentBar attachments={attachments} columns={columns} />
+      ) : (value.startsWith("/") || value.startsWith("@")) && !copy ? (
         <Text dimColor>  {value.startsWith("/") ? "COMMAND" : "CONTEXT"}</Text>
-      )}
+      ) : null}
     </Box>
   );
 }
