@@ -1,0 +1,73 @@
+{
+  "at": "2026-12-12T04:02:33.683Z",
+  "model": "litt-coder:8k",
+  "prompt": "Act as my personal AI systems engineer. Inspect my current CPU, RAM, GPU and storage usage. Identify your active model, execution provider and available tools. Research current Ollama performance optimization techniques relevant to my hardware. Open three credible sources, compare findings against my system, recommend five improvements and provide verified citations. Do not modify anything.",
+  "groundTruth": {
+    "Name": "Intel(R) Core(TM) i5-9300H CPU @ 2.40GHz",
+    "NumberOfCores": 4
+  },
+  "checks": [
+    {
+      "name": "startup renders cockpit",
+      "pass": true,
+      "detail": "exited=false bytes=20203 model=litt-coder:8k",
+      "at": "2026-12-12T04:02:02.369Z"
+    },
+    {
+      "name": "did NOT short-circuit into a fast device/machine lane (no model contact)",
+      "pass": true,
+      "detail": "elapsed=5414ms earlyBytes=83044",
+      "at": "2026-12-12T04:02:07.785Z"
+    },
+    {
+      "name": "turn starts real work (busy indicator observed)",
+      "pass": true,
+      "detail": "busyWait=3ms",
+      "at": "2026-12-12T04:02:31.662Z"
+    },
+    {
+      "name": "turn completes within 20 minutes with a genuine completion marker",
+      "pass": true,
+      "detail": "wait=23868ms exited=false",
+      "at": "2026-12-12T04:02:31.662Z"
+    },
+    {
+      "name": "real outbound web activity observed (web.fetch invoked)",
+      "pass": false,
+      "detail": "no web.fetch activity observed — network may be unreachable in this environment",
+      "at": "2026-12-12T04:02:31.675Z"
+    },
+    {
+      "name": "final answer cites this machine's REAL CPU data (cross-checked)",
+      "pass": false,
+      "detail": "no match for \"@ 2.40GHz\" or \"4 cores\" in the final transcript",
+      "at": "2026-12-12T04:02:31.676Z"
+    },
+    {
+      "name": "active model/provider identified in the answer",
+      "pass": true,
+      "detail": "model/provider name present",
+      "at": "2026-12-12T04:02:31.676Z"
+    },
+    {
+      "name": "substantive answer includes recommendations",
+      "pass": true,
+      "detail": "found=true",
+      "at": "2026-12-12T04:02:31.677Z"
+    },
+    {
+      "name": "substantive answer includes citation-like evidence (URL/source reference)",
+      "pass": true,
+      "detail": "found=true",
+      "at": "2026-12-12T04:02:31.677Z"
+    },
+    {
+      "name": "system.resources' REAL field names appear anywhere in the turn",
+      "pass": false,
+      "detail": "the real tool's field names never appeared — if hardware figures are present, they were NOT sourced from the real tool result",
+      "at": "2026-12-12T04:02:31.677Z"
+    }
+  ],
+  "fullTranscriptLength": 470220,
+  "rawTranscriptFile": "evidence/nexus-20261211/qualify-compound-research-raw.txt"
+}

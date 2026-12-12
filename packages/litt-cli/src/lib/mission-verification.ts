@@ -42,7 +42,13 @@ import type {
 // skipped operation through (live residual: file written, run/verify/
 // delete silently dropped, mission still reported complete).
 
-export type GoalOperationKind = "write" | "execute" | "verify" | "delete";
+export type GoalOperationKind =
+  | "write"
+  | "execute"
+  | "verify"
+  | "delete"
+  | "hardware"
+  | "research";
 
 export interface GoalOperationContract {
   kind: GoalOperationKind;
@@ -70,6 +76,29 @@ const GOAL_VERIFY_RES =
 const GOAL_DELETE_RE =
   /\b(?:delete|remove|erase|unlink|clean\s?up|cleanup|discard|drop)\b|\brm\s+[\w.@/-]/i;
 
+// Live acceptance failure (2026-12-12, qualify-compound-research.mjs): a
+// compound request asked to inspect real CPU/RAM/GPU/storage AND to
+// research/cite external sources, but nothing demanded the real
+// system.resources/web.fetch evidence those clauses require — the model
+// answered from its own memory (coincidentally close on CPU name, no
+// outbound fetch at all) and the mission still reported success. These two
+// contracts close that gap the same way write/execute/verify/delete do.
+//
+// Paired noun+intent, not a single broad regex: a bare hardware noun in a
+// definitional question ("what does RAM stand for?") must NOT demand a live
+// system.resources call.
+const GOAL_HARDWARE_NOUN_RE =
+  /\b(?:cpu|gpu|vram|ram|processor|hardware|cores?|disk\s+(?:space|usage)|storage\s+usage|storage\s+capacity|memory\s+usage)\b/i;
+const GOAL_HARDWARE_INSPECT_RE =
+  /\b(?:inspect|check|report|show|monitor|current|real-?time|what'?s|what\s+is|tell\s+me|identify)\b/i;
+// Research/citation language only — deliberately excludes "recommend"/
+// "compare" alone (too generic: a model can recommend from its own
+// knowledge without fetching anything) and "active model"/"execution
+// provider" (RESEARCH_SYNTHESIS_RE in machine-lane.ts matches those for a
+// different purpose — excluding fast-lane routing, not demanding evidence).
+const GOAL_RESEARCH_RE =
+  /\b(?:research|citations?|credible\s+sources?|verified\s+citations?|cite\s+(?:your\s+)?sources?|open\s+(?:\d+|a\s+few|several|two|three|four|five)\s+(?:credible\s+)?sources?|browse\s+(?:the\s+)?web|browse\s+for|web\s+research|search\s+(?:online|the\s+web))\b/i;
+
 /**
  * Derive the goal-level operation contracts explicitly requested by the
  * user's prompt. Conservative: only fires on unambiguous operation
@@ -95,6 +124,12 @@ export function deriveGoalEvidenceContracts(
   }
   if (GOAL_DELETE_RE.test(text) && (hasFile || /\b(it|them|that|file|script|temp|temporary|scratch)\b/i.test(text))) {
     contracts.push({ kind: "delete", label: "delete/remove the requested file" });
+  }
+  if (GOAL_HARDWARE_NOUN_RE.test(text) && GOAL_HARDWARE_INSPECT_RE.test(text)) {
+    contracts.push({ kind: "hardware", label: "inspect real hardware via system.resources" });
+  }
+  if (GOAL_RESEARCH_RE.test(text)) {
+    contracts.push({ kind: "research", label: "gather real web evidence via web.fetch/web.search" });
   }
   return contracts;
 }
@@ -1187,6 +1222,14 @@ export function createMissionEvidenceTracker(
       const deleteOk = results.some(
         (r) => r.success && isDeleteRunCall(r.toolId, r.inputs, cwd),
       );
+      // Real hardware/research evidence, never the model's own memory —
+      // same rule system.resources' own description states.
+      const hardwareOk = results.some(
+        (r) => r.success && r.toolId === "system.resources",
+      );
+      const researchOk = results.some(
+        (r) => r.success && (r.toolId === "web.fetch" || r.toolId === "web.search"),
+      );
 
       const hasActionContracts = contracts.some((c) => c.kind !== "verify");
       // Verify = an independent observation after the action work.
@@ -1225,6 +1268,20 @@ export function createMissionEvidenceTracker(
               detail: deleteOk
                 ? ""
                 : "no successful delete/remove recorded — a destructive command (rm/del/Remove-Item/etc.) must succeed",
+            };
+          case "hardware":
+            return {
+              ok: hardwareOk,
+              detail: hardwareOk
+                ? ""
+                : "no successful system.resources call recorded — real CPU/RAM/GPU/storage figures must come from that tool, not the model's own estimate",
+            };
+          case "research":
+            return {
+              ok: researchOk,
+              detail: researchOk
+                ? ""
+                : "no successful web.fetch/web.search call recorded — sources/citations must come from a real fetch, not the model's own memory",
             };
         }
       };

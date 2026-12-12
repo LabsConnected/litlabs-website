@@ -9,7 +9,7 @@ import {
   RuntimeStore,
   CommandExecutor,
   ExecutionGateway,
-  type ToolRegistry,
+  ToolRegistry,
 } from "@litt/agent-core";
 import { askCommand, isConversationalPrompt, isExactAnswerPrompt, isIdentityQuestion } from "../commands/ask.js";
 import { resetLocalLaneCache } from "../lib/local-lane.js";
@@ -38,11 +38,15 @@ let fetchMock: ReturnType<typeof vi.fn>;
 const fakeShell = createShellExecutor(process.cwd());
 const fakeStore = new RuntimeStore();
 const fakeExecutor = new CommandExecutor(fakeShell, fakeStore);
+// Mirrors the real RuntimeSession.getDefaultTools(): a cached registry ask
+// now pulls its agent-mode tool set from, instead of hand-building its own.
+const fakeDefaultTools = new ToolRegistry();
 const session = {
   installSigintHandler: () => {},
   getMode: () => "act" as const,
   getStore: () => fakeStore,
   getShell: () => fakeShell,
+  getDefaultTools: () => fakeDefaultTools,
   createGateway: (tools: ToolRegistry, onApprovalRequired: ConstructorParameters<typeof ExecutionGateway>[0]["onApprovalRequired"]) =>
     new ExecutionGateway({
       tools,

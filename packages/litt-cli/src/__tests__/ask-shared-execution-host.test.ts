@@ -91,6 +91,27 @@ describe("litt ask shares the session's execution host", () => {
     expect(builtGateway).toBeDefined();
   });
 
+  it("builds its agent-mode tool registry from the session's shared getDefaultTools(), not a second hand-built one", async () => {
+    // 2026-12-11 finding: ask.ts and the cockpit each separately
+    // constructed an equivalent ToolRegistry (project.* + REALTIME +
+    // WINDOWS tools + BROWSER_TOOL_ENTRIES) instead of sharing ONE
+    // source of truth — the same class of latent-drift duplication as
+    // the machine-lane/intent-router divergences fixed earlier. This
+    // asserts ask's agent-mode path now calls the shared accessor
+    // (spying is the only way to prove "same source", since the
+    // CONTENT already happened to match before this fix).
+    const session = createRuntimeSession({ cwd: process.cwd(), mode: "act" });
+    const getDefaultToolsSpy = vi.spyOn(session, "getDefaultTools");
+
+    // "Say OK" resolves to the zero-tool exact-answer lane, which never
+    // touches a registry at all — force AGENT exec mode explicitly, same
+    // as the other exec-mode test in this suite, so this actually
+    // exercises the tool-registry construction path being asserted on.
+    expect(await askCommand(["--agent", "Inspect", "the", "project", "structure"], session)).toBe(0);
+
+    expect(getDefaultToolsSpy).toHaveBeenCalled();
+  });
+
   it("the session's active-run tracking observes ask's execution (same executor, not a forked one)", async () => {
     const session = createRuntimeSession({ cwd: process.cwd(), mode: "act" });
     expect(session.isRunning()).toBe(false);

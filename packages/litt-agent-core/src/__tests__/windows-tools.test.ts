@@ -25,13 +25,14 @@ function ctx(): ToolContext {
   } as ToolContext;
 }
 
-test("the four Windows tools are registered and honest about their capability", { skip: !win }, () => {
+test("the five Windows tools are registered and honest about their capability", { skip: !win }, () => {
   const registry = createDefaultRegistry();
   for (const id of [
     "system.services.list",
     "system.tasks.list",
     "system.processes.list",
     "system.network.status",
+    "system.resources",
   ]) {
     const entry = registry.get(id);
     assert.ok(entry, `${id} must be registered on Windows`);
@@ -112,4 +113,28 @@ test("system.tasks.list returns scheduled tasks", { skip: !win }, async () => {
   const items = result.data.items as Array<{ TaskName?: string; State?: string }>;
   assert.ok(items.length > 0);
   assert.equal(typeof items[0].TaskName, "string");
+});
+
+test("system.resources returns real CPU, memory, disk and GPU data", { skip: !win }, async () => {
+  const result = await createDefaultRegistry().execute("system.resources", ctx(), {});
+  assert.equal(result.success, true, result.message);
+  const items = result.data.items as Array<{
+    cpu?: { Name?: string; NumberOfCores?: number } | Array<{ Name?: string; NumberOfCores?: number }>;
+    memory?: { TotalVisibleMemorySize?: number; FreePhysicalMemory?: number };
+    disks?: unknown;
+    gpu?: unknown;
+  }>;
+  assert.equal(items.length, 1, "expected one composite resource report");
+  const report = items[0];
+  const cpu = Array.isArray(report.cpu) ? report.cpu[0] : report.cpu;
+  assert.ok(cpu, "expected a cpu block");
+  assert.equal(typeof cpu!.Name, "string");
+  assert.ok(typeof cpu!.NumberOfCores === "number" && cpu!.NumberOfCores! > 0);
+  assert.ok(report.memory, "expected a memory block");
+  assert.ok(
+    Number(report.memory!.TotalVisibleMemorySize) > 0,
+    "expected a positive total memory figure (KB)",
+  );
+  assert.ok(report.disks, "expected a disks block");
+  assert.ok(report.gpu, "expected a gpu block");
 });
