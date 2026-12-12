@@ -10,7 +10,7 @@ import { ok, fail, warn, info, header, label, value, c } from "../lib/utils.js";
 import {
   probeWindowsAsync,
   probeOllama,
-  probeOllamaPsCli,
+  probeOllamaPsCliAsync,
   probeTailscale,
   type PcProc,
 } from "../lib/pc-probe.js";
@@ -78,7 +78,7 @@ export async function pcStatusCommand(args: string[] = []): Promise<number> {
   const [winHit, ollamaHit, ollamaCliHit, tsHit, taskHit] = await Promise.all([
     cachedAsync("windows", CACHE_TTL.windows, () => probeWindowsAsync(), { force: refresh }),
     cachedAsync("ollama", CACHE_TTL.ollama, () => probeOllama(), { force: refresh }),
-    cachedAsync("ollama-ps", CACHE_TTL.ollama, async () => probeOllamaPsCli(), { force: refresh }),
+    cachedAsync("ollama-ps", CACHE_TTL.ollama, () => probeOllamaPsCliAsync(), { force: refresh }),
     cachedAsync("tailscale", CACHE_TTL.tailscale, async () => probeTailscale(), { force: refresh }),
     cachedAsync("tasks", CACHE_TTL.tasks, () => probeScheduledTasksAsync(), { force: refresh }),
   ]);

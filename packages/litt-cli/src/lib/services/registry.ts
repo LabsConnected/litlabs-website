@@ -74,6 +74,22 @@ function ollamaExeCandidates(ctx: ServiceContext): string[] {
   if (localAppData) {
     out.push(join(localAppData, "Programs", "Ollama", "ollama.exe"));
   }
+  // Non-login shells (SSH, scheduled tasks, services) often have a PATH that
+  // omits the installer's directory. Probe the standard locations directly
+  // instead of declaring the executable missing.
+  if (ctx.platform === "win32") {
+    const programFiles = ctx.env.ProgramFiles ?? ctx.env.PROGRAMFILES;
+    const programFilesX86 = ctx.env["ProgramFiles(x86)"] ?? ctx.env["PROGRAMFILES(X86)"];
+    if (programFiles) out.push(join(programFiles, "Ollama", "ollama.exe"));
+    if (programFilesX86) out.push(join(programFilesX86, "Ollama", "ollama.exe"));
+  }
+  const home = homeDir(ctx);
+  out.push(join(home, "bin", "ollama"), join(home, ".local", "bin", "ollama"));
+  const prefix = ctx.env.PREFIX;
+  if (prefix) out.push(join(prefix, "bin", "ollama"));
+  if (ctx.platform !== "win32") {
+    out.push("/usr/local/bin/ollama", "/usr/bin/ollama");
+  }
   const onPath = whichSync("ollama", {
     platform: ctx.platform,
     pathVar: ctx.env.PATH,

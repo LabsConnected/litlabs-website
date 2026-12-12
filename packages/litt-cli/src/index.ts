@@ -54,6 +54,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { createAskOutput, parseAskArgs } from "./lib/ask-output.js";
+import { isFastDeterministicQuestion, tryFastAnswer } from "./lib/fast-deterministic.js";
 import { resolveActiveProject } from "./lib/active-project.js";
 import { detectProject, ok, fail, header, c, resolveProjectCwd } from "./lib/utils.js";
 import { CLI_VERSION } from "./lib/version.js";
@@ -502,6 +503,37 @@ async function main(): Promise<number> {
   const mode = dispatch.mode;
   const askArgs = command === "ask" ? parseAskArgs(rest) : undefined;
   const structuredAsk = askArgs && askArgs.format !== "text" ? askArgs : undefined;
+  // Arithmetic, clock and capability questions are answered from local
+  // deterministic data. Resolve that BEFORE the provider probe, the
+  // service-start path and the auth gate: when Ollama was down, the probe's
+  // ensureAutoServices() started it and waited for health (~20s) even though
+  // the calculator never needed a model.
+  const modelFreeAsk = Boolean(askArgs && isFastDeterministicQuestion(askArgs.question));
+  // Pure arithmetic and clock questions are answered before auth, probes,
+  // sessions or the ask handler are loaded. This is the difference between
+  // ~0.35s and paying for the entire agent module graph.
+  if (command === "ask" && !dispatch.useRemote && askArgs?.question) {
+    const fast = tryFastAnswer(askArgs.question);
+    if (fast !== null) {
+      const out = createAskOutput(askArgs.format);
+      if (out.structured) {
+        out.event("utility.lookup", { kind: "fast-local", toolsUsed: [], durationMs: 0 });
+        return out.finish(0, "complete", {
+          content: fast,
+          rounds: 0,
+          durationMs: 0,
+          usage: { total_tokens: 0, available: true },
+          provider: "utility-lane",
+          model: "utility-lane",
+          toolCalls: [],
+          filesChanged: [],
+        });
+      }
+      console.log(`${c.dim}Direct lookup (local) — no model call${c.reset}`);
+      console.log(fast);
+      return 0;
+    }
+  }
   if (structuredAsk?.conflict || (structuredAsk && !structuredAsk.question)) {
     const { askCommand } = await import("./commands/ask.js");
     return askCommand(rest);
@@ -622,6 +654,7 @@ async function main(): Promise<number> {
   perfMark("main:before-local-probe");
   let localProviderAvailable =
     command === "ask" &&
+    !modelFreeAsk &&
     localTarget &&
     !byokKeyPresent
       ? (await (await import("./lib/local-lane.js")).probeLocalLane()).available
@@ -632,7 +665,7 @@ async function main(): Promise<number> {
   // service manager one silent, deduplicated chance to start it, then
   // re-probe. Never blocks when services are already healthy (the ensure
   // probe reuses them), never opens windows, never spawns duplicates.
-  if (!localProviderAvailable && command === "ask" && localTarget && !byokKeyPresent) {
+  if (!modelFreeAsk && !localProviderAvailable && command === "ask" && localTarget && !byokKeyPresent) {
     try {
       const { ensureAutoServices } = await import("./lib/services/index.js");
       const ensured = await ensureAutoServices();
@@ -789,7 +822,7 @@ async function main(): Promise<number> {
   // (recent → picker → discovery → scaffold) so `litt ask` / `litt build`
   // etc. recover instead of dying on "No package.json found".
   let session: RuntimeSession | undefined;
-  if (SESSION_COMMANDS.has(command)) {
+  if (SESSION_COMMANDS.has(command) && !modelFreeAsk) {
     const startCwd = resolveProjectCwd(dispatch.cwd);
     // detectProject shells out to git (branch/sha/remote/status) — calling
     // it three times here tripled that cost on every session command.

@@ -343,17 +343,33 @@ export async function probeAllServices(
  * service marked autoEnsure that is currently unhealthy. Bridge is
  * included only when LITT_ENSURE_BRIDGE=1. Never throws.
  */
+/**
+ * True when Ollama is explicitly configured on another host (Tailscale PC,
+ * LAN box). Starting a local daemon then cannot help: it would either fail
+ * with "executable not found" (Termux) or leave the remote endpoint still
+ * unreachable. The probe already speaks HTTP and needs no local binary.
+ */
+export function isRemoteOllamaEndpoint(env: Record<string, string | undefined>): boolean {
+  const raw =
+    env.LITT_OLLAMA_URL || env.OLLAMA_HOST_PC || env.OLLAMA_BASE_URL || env.OLLAMA_HOST;
+  if (!raw) return false;
+  return !/^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(raw.trim());
+}
+
 export async function ensureAutoServices(
   ctx?: Partial<ServiceContext>,
 ): Promise<EnsureResult[]> {
   const context = defaultServiceContext(ctx);
   if (context.env[SERVICE_ENSURE_ENV] === "0") return [];
   if (context.env[SERVICE_MANAGER_ENV] === "1") return [];
+  const remoteOllama = isRemoteOllamaEndpoint(context.env);
 
   const ids: ServiceId[] = [];
   for (const service of listServices()) {
     const optedIn = service.autoEnsure || context.env[ENSURE_BRIDGE_ENV] === "1";
-    if (optedIn) ids.push(service.id);
+    if (!optedIn) continue;
+    if (service.id === "ollama" && remoteOllama) continue;
+    ids.push(service.id);
   }
 
   const out: EnsureResult[] = [];

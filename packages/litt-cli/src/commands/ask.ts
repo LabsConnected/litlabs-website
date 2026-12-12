@@ -467,6 +467,46 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
     });
   }
 
+  // ─── Model-free utility fast path ────────────────────────────────
+  // Calculator/time/date need no project, session, provider probe or
+  // gateway. The entrypoint already skips those for this class of prompt;
+  // answering here keeps the whole process off the 20s service-start path.
+  {
+    const earlyUtility = classifyUtilityIntent(question);
+    if (
+      earlyUtility &&
+      (earlyUtility.kind === "calculator" || earlyUtility.kind === "time" || earlyUtility.kind === "date")
+    ) {
+      const started = Date.now();
+      const lookup = await executeUtilityLookup(earlyUtility, async () => {
+        throw new Error("model-free utility lane requires no tools");
+      });
+      if (lookup.satisfied) {
+        const durationMs = Date.now() - started;
+        if (output.structured) {
+          output.event("utility.lookup", {
+            kind: earlyUtility.kind,
+            toolsUsed: [],
+            durationMs,
+          });
+          return output.finish(0, "complete", {
+            content: lookup.text,
+            rounds: 0,
+            durationMs,
+            usage: { total_tokens: 0, available: true },
+            provider: "utility-lane",
+            model: "utility-lane",
+            toolCalls: [],
+            filesChanged: [],
+          });
+        }
+        console.log(`${c.dim}Direct lookup (${earlyUtility.kind}) — no model call${c.reset}`);
+        console.log(lookup.text);
+        return 0;
+      }
+    }
+  }
+
   const startCwd = resolveProjectCwd();
   let project = detectProject(startCwd);
 

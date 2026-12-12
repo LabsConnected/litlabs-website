@@ -25,6 +25,11 @@
 
 import { exec } from "./utils.js";
 import { execAsync } from "./exec-async.js";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 export interface PcProc {
   pid: number;
@@ -230,7 +235,7 @@ export async function probeWindowsAsync(
   return parseWinSnapshot(r.stdout);
 }
 
-export async function probeOllama(timeoutMs = 1_500): Promise<OllamaSnapshot> {
+export async function probeOllama(timeoutMs = 5_000): Promise<OllamaSnapshot> {
   const base = process.env.LITT_OLLAMA_URL ?? "http://127.0.0.1:11434";
   const snap: OllamaSnapshot = { reachable: false, version: null, loaded: [] };
   try {
@@ -260,7 +265,7 @@ export async function probeOllama(timeoutMs = 1_500): Promise<OllamaSnapshot> {
     } finally {
       clearTimeout(t);
     }
-    const v = await fetch(`${base}/api/version`, { signal: AbortSignal.timeout(1_000) }).catch(() => null);
+    const v = await fetch(`${base}/api/version`, { signal: AbortSignal.timeout(2_000) }).catch(() => null);
     if (v?.ok) {
       const j = (await v.json()) as { version?: string };
       snap.version = j.version ?? null;
@@ -271,12 +276,30 @@ export async function probeOllama(timeoutMs = 1_500): Promise<OllamaSnapshot> {
   return snap;
 }
 
-/** Processor split + context from `ollama ps` text (CLI knows both; API doesn't split CPU/GPU). */
-export function probeOllamaPsCli(): { name: string; processor: string; context: number | null }[] {
-  const r = exec("ollama ps", { timeout: 8_000 });
-  if (r.exitCode !== 0 || !r.stdout) return [];
-  const rows: { name: string; processor: string; context: number | null }[] = [];
-  for (const line of r.stdout.split(/\r?\n/).slice(1)) {
+/**
+ * Resolve the Ollama binary without relying on the caller's PATH. SSH and
+ * scheduled-task shells regularly omit the installer's directory, which
+ * made the probe report "ollama executable not found" on a machine where
+ * Ollama was running. Standard install locations are checked first.
+ */
+function resolveOllamaExe(): string | null {
+  const candidates: string[] = [];
+  if (process.env.LOCALAPPDATA) candidates.push(join(process.env.LOCALAPPDATA, "Programs", "Ollama", "ollama.exe"));
+  const pf = process.env.ProgramFiles ?? process.env.PROGRAMFILES;
+  const pf86 = process.env["ProgramFiles(x86)"] ?? process.env["PROGRAMFILES(X86)"];
+  if (pf) candidates.push(join(pf, "Ollama", "ollama.exe"));
+  if (pf86) candidates.push(join(pf86, "Ollama", "ollama.exe"));
+  candidates.push(join(homedir(), "bin", "ollama"), join(homedir(), ".local", "bin", "ollama"));
+  if (process.env.PREFIX) candidates.push(join(process.env.PREFIX, "bin", "ollama"));
+  candidates.push("/usr/local/bin/ollama", "/usr/bin/ollama");
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+type OllamaPsRow = { name: string; processor: string; context: number | null };
+
+function parseOllamaPs(stdout: string): OllamaPsRow[] {
+  const rows: OllamaPsRow[] = [];
+  for (const line of stdout.split(/\r?\n/).slice(1)) {
     const cols = line.trim().split(/\s{2,}/);
     if (cols.length < 5) continue;
     const ctx = parseInt(cols[4] ?? "", 10);
@@ -287,6 +310,38 @@ export function probeOllamaPsCli(): { name: string; processor: string; context: 
     });
   }
   return rows;
+}
+
+/** Processor split + context from `ollama ps` text (CLI knows both; API doesn't split CPU/GPU). */
+export function probeOllamaPsCli(): OllamaPsRow[] {
+  const exe = resolveOllamaExe();
+  if (!exe) return [];
+  const r = spawnSync(exe, ["ps"], { encoding: "utf8", timeout: 8_000, windowsHide: true });
+  if (r.status !== 0 || !r.stdout) return [];
+  return parseOllamaPs(r.stdout);
+}
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Async variant used when other probes run concurrently. The synchronous
+ * spawn blocked the event loop for ~1.2s, which expired the 1.5s AbortSignal
+ * on the parallel HTTP probe and produced a false "Ollama not reachable"
+ * report on a healthy daemon.
+ */
+export async function probeOllamaPsCliAsync(): Promise<OllamaPsRow[]> {
+  const exe = resolveOllamaExe();
+  if (!exe) return [];
+  try {
+    const { stdout } = await execFileAsync(exe, ["ps"], {
+      encoding: "utf8",
+      timeout: 8_000,
+      windowsHide: true,
+    });
+    return parseOllamaPs(stdout);
+  } catch {
+    return [];
+  }
 }
 
 export function probeTailscale(): TailscaleSnapshot {
