@@ -336,10 +336,37 @@ const networkHandler: ToolHandler = async (ctx, args) => {
   );
 };
 
+const RESOURCES_DEF: ToolDefinition = {
+  id: "system.resources",
+  name: "resources",
+  description:
+    "Report this machine's real CPU, memory, disk and GPU specs/usage: processor name, " +
+    "core/logical-processor counts, current CPU load percentage, total and free physical " +
+    "memory (MB), per-fixed-drive size and free space (bytes), and installed GPU " +
+    "name(s)/VRAM. Read-only. The only source of real hardware data for 'inspect my " +
+    "CPU/RAM/GPU/storage' questions — never estimate these from the model's own memory.",
+  inputSchema: { type: "object", properties: {} },
+  readOnly: true,
+};
+
+const resourcesHandler: ToolHandler = async (ctx) => {
+  const script =
+    `$cpu = Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors,LoadPercentage; ` +
+    `$os = Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize,FreePhysicalMemory; ` +
+    `$disks = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Select-Object DeviceID,Size,FreeSpace; ` +
+    `$gpu = Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM; ` +
+    `[pscustomobject]@{ cpu = $cpu; memory = $os; disks = $disks; gpu = $gpu } | ConvertTo-Json -Depth 4 -Compress`;
+  // A composite single-object report, not a list — runJsonQuery/
+  // interpretQueryOutput wraps a bare object as items:[that object], which
+  // is exactly the one-row shape this tool wants (count:1 on success).
+  return runJsonQuery(ctx, script, "system resources");
+};
+
 /** Registered only on Windows — no cross-platform capability is claimed. */
 export const WINDOWS_TOOL_ENTRIES: Record<string, ToolEntry> = {
   "system.services.list": { definition: SERVICES_DEF, handler: servicesHandler, metadata: READ_ONLY_META },
   "system.tasks.list": { definition: TASKS_DEF, handler: tasksHandler, metadata: READ_ONLY_META },
   "system.processes.list": { definition: PROCESSES_DEF, handler: processesHandler, metadata: READ_ONLY_META },
   "system.network.status": { definition: NETWORK_DEF, handler: networkHandler, metadata: READ_ONLY_META },
+  "system.resources": { definition: RESOURCES_DEF, handler: resourcesHandler, metadata: READ_ONLY_META },
 };

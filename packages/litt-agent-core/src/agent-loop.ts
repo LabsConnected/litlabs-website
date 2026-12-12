@@ -2813,6 +2813,7 @@ export async function runAgentLoop(
     "system.tasks.list": ["system.services.list", "system.processes.list"],
     "system.processes.list": ["system.services.list", "system.network.status"],
     "system.network.status": ["system.processes.list", "system.services.list"],
+    "system.resources": ["system.processes.list"],
     "project.status": ["project.diff", "project.branch"],
     "project.diff": ["project.status"],
     "project.read_file": ["project.list_files", "project.search"],
