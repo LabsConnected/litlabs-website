@@ -186,7 +186,7 @@ export default function LivePreviewWindow({
           {mode === "pip" && (
             <button
               type="button"
-              className={`${controlBtn} cursor-grab touch-none active:cursor-grabbing`}
+              className={`${controlBtn} pointer-events-auto cursor-grab touch-none active:cursor-grabbing`}
               style={controlStyle}
               onPointerDown={onGripDown}
               onPointerMove={onGripMove}
