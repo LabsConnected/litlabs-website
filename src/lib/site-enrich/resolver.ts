@@ -8,11 +8,11 @@ import "server-only";
  *   1. Pexels stock search   (PEXELS_API_KEY — free tier, professional photography)
  *   2. Openverse             (no key — CC-licensed real photography, commercial-safe)
  *   3. LoremFlickr           (no key — real CC-licensed Flickr photos by keyword)
- *   4. Pollinations          (no key — free FLUX generation, best for custom art)
  *
- * Real-photography sources are deliberately probed before the AI
- * generator: acceptance counts real photos, and generated art is the
- * last-resort on-topic backstop, never the first pick.
+ * REAL PHOTOGRAPHY ONLY (Larry ruling 2026-12-12): AI-generated imagery
+ * is out of site builds entirely — no generator lane, not even as a
+ * last resort. When no real photo resolves, the slot returns null and
+ * the caller ships its honest labeled placeholder, never a fake.
  *
  * RELEVANCE GATE (2026-11-28): candidates from the metadata-carrying
  * providers (Pexels alt text, Openverse title/tags) are scored against
@@ -49,7 +49,6 @@ const PROBE_TIMEOUT_MS = 12_000;
 const PEXELS_API_URL = "https://api.pexels.com/v1/search";
 const OPENVERSE_API_URL = "https://api.openverse.org/v1/images/";
 const LOREMFLICKR_BASE = "https://loremflickr.com";
-const POLLINATIONS_BASE = "https://image.pollinations.ai/prompt";
 
 function sanitizeKeywords(raw: string): string {
   return raw
@@ -66,7 +65,7 @@ function sanitizeKeywords(raw: string): string {
 /** Retryable upstream condition — worth one more attempt before
  *  disqualifying the provider. Definitive answers (4xx other than
  *  402/408/429, non-image payloads) are permanent, never retried.
- *  402 is transient here on purpose: pollinations intermittently answers
+ *  402 is transient here on purpose: free hosts intermittently answer
  *  402 for identical requests (observed 2026-11-10), so one paid-gate
  *  blip must not kill the lane for the whole slot. */
 type ProbeOutcome = "ok" | "transient" | "permanent";
@@ -333,11 +332,6 @@ function loremFlickrUrl(keywords: string, seed: number): string {
   return `${LOREMFLICKR_BASE}/1600/900/${encodeURIComponent(kw)}?lock=${seed}`;
 }
 
-function pollinationsUrl(keywords: string, seed: number): string {
-  const kw = (keywords || "professional photography").replace(/,/g, " ");
-  const prompt = `professional photograph of ${kw}, high quality, natural lighting`;
-  return `${POLLINATIONS_BASE}/${encodeURIComponent(prompt)}?width=1600&height=900&seed=${seed}&nologo=true`;
-}
 
 /**
  * Resolve one image slot to a fetchable URL. `seed` dedupes identical
@@ -374,35 +368,22 @@ export async function resolveSlotImage(
     if (overall?.aborted) return null;
   }
 
-  // Free fallbacks — probe each before committing so a flaky host can't
-  // write a broken reference into the site. Both construct their URL from
-  // the slot keywords, so they are on-topic by construction; the AI
-  // generator is the final backstop. Picsum is NOT here anymore: it is
-  // keyword-agnostic by design and the relevance gate rejects it by
-  // policy — recorded as failed so the run evidence shows the floor was
-  // removed on purpose, not lost to an outage.
+  // Final real-photo fallback — probe before committing so a flaky host
+  // can't write a broken reference into the site. LoremFlickr constructs
+  // its URL from the slot keywords, so it is on-topic by construction.
+  // There is NO AI-generator backstop (Larry ruling 2026-12-12): when
+  // every real-photo source fails, the slot resolves null and the
+  // caller ships its honest labeled placeholder. Picsum is NOT here
+  // anymore either: it is keyword-agnostic by design and the relevance
+  // gate rejects it by policy — recorded as failed so the run evidence
+  // shows the floor was removed on purpose, not lost to an outage.
   const candidates: Array<{ url: string; provider: string }> = [
     { url: loremFlickrUrl(kw, seed), provider: "loremflickr" },
-    { url: pollinationsUrl(kw, seed), provider: "pollinations" },
   ];
   for (const c of candidates) {
     if (overall?.aborted) return null;
     if (exclude?.has(c.provider)) continue;
     if (avoidUrls?.has(c.url)) continue;
-    if (c.provider === "pollinations") {
-      // Pollinations generates the image on ANY GET to the prompt URL and
-      // meters free-tier generations per IP (~1 per 45s). The ranged-GET
-      // probe IS a generation request, so probe→download is two billed
-      // hits back-to-back — the second reliably eats the rate limit.
-      // Skip the probe: the caller's insertAssetFromUrl download becomes
-      // the single request and already validates the payload before the
-      // bytes reach the workspace. A rate-limited download (HTTP 402)
-      // fails honestly, the provider is excluded for that slot's next
-      // round, and the floor's rotated retries get fresh seeds — the
-      // rounds themselves provide the spacing the rate limit demands.
-      attempts?.push({ provider: c.provider, status: "resolved" });
-      return { url: c.url, provider: c.provider, attribution: null };
-    }
     const ok = await probe(c.url, overall);
     attempts?.push({ provider: c.provider, status: ok ? "resolved" : "failed" });
     if (ok) {
