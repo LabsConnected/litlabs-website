@@ -324,3 +324,11 @@ describe("new section kinds (topic packs §4.4)", () => {
     expect(r.html).not.toContain('name="name"');
   });
 });
+
+describe("compose output passes the design contract gate", () => {
+  it("a composed page has no design-contract violations (2026-12-12 dog-build regression)", async () => {
+    const { findDesignContractViolations } = await import("./design-contract");
+    const plan = validateSitePlan(VALID_PLAN).plan as SitePlan;
+    expect(findDesignContractViolations(composeSiteHtml(plan))).toEqual([]);
+  });
+});
