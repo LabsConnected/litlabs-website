@@ -28,7 +28,7 @@ export const PETS_ANIMALS_PACK: TopicPack = {
       "happy dog playing in yard",
       "veterinarian examining puppy",
       "groomer brushing fluffy dog",
-      "cat resting in sunny window",
+      "dog after grooming portrait",
     ],
     cta: "Book a visit",
     requiredElements: ["animals in headline", "care promise line"],
@@ -92,14 +92,14 @@ export const PETS_ANIMALS_PACK: TopicPack = {
       "happy dog playing in yard",
       "veterinarian examining puppy",
       "groomer brushing fluffy dog",
-      "cat resting in sunny window",
+      "dog after grooming portrait",
     ],
     allowed: [
       "dog agility training outdoors",
-      "kitten being bottle fed",
       "dog walker with group of dogs",
-      "aquarium colorful fish",
       "child hugging adopted dog",
+      "puppy first bath grooming",
+      "dog nail trim grooming salon",
     ],
     banned: ["office meeting", "car repair", "restaurant food", "wild animals safari"],
   },
@@ -111,6 +111,18 @@ export const PETS_ANIMALS_PACK: TopicPack = {
     { title: "Nail trim & grind", price: "$20", text: "Walk-in nail trim with smooth grinding finish. Sample price — update with your real price." },
     { title: "Teeth brushing add-on", price: "$15", text: "Added to any bath or groom for fresher breath. Sample price — update with your real price." },
   ],
+  demoContent: {
+    about:
+      "Welcome to {Business}. Every visit starts with a calm hello and a coat check, then a gentle bath, careful drying, and a finish matched to your dog's coat and comfort. Nervous and senior dogs get extra time and breaks — book ahead so we can keep the day relaxed, and please keep vaccinations current for every guest.",
+    features: [
+      { title: "Vaccinations required", text: "Please bring current vaccination records for your dog's first visit — it keeps every guest in the salon safe." },
+      { title: "Book ahead", text: "Appointments fill quickly, especially before holidays. Book ahead to reserve your pup's spa day." },
+      { title: "Calm, cage-free care", text: "Dogs are groomed one at a time with breaks as needed, so nervous pups can settle in at their own pace." },
+      { title: "First visit", text: "Tell us about allergies, sensitive skin, or anything your dog dislikes — we will tailor the groom to them." },
+    ],
+    footer:
+      "{Business} — gentle, professional dog grooming. Book a visit online and we will confirm your appointment time.",
+  },
   copy: {
     tone: "Warm and practical — prices, requirements, and routines stated plainly; the animals are the heroes.",
     mustMention: ["book ahead", "vaccinations required"],

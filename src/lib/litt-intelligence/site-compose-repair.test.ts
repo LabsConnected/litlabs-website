@@ -205,3 +205,46 @@ describe("testimonial quote attribution strip", () => {
     expect(html).toContain("treated my dog like family");
   });
 });
+
+// 2026-12-12 archetype polish residuals: starter wording in About /
+// Good to know / footer, "LITT" kickers, cat slot in a dog gallery,
+// brand wrapping in the mobile header.
+describe("archetype polish residuals", () => {
+  const plan = {
+    title: "Spring Lake Paws Grooming",
+    hero: { heading: "Gentle Grooming for Happy Dogs in Spring Lake" },
+    sections: [
+      { kind: "about", heading: "How we care", kicker: "LiTT",
+        text: "Welcome. Starter wording — tell your story here: who you are." },
+      { kind: "features", heading: "Good to know", kicker: "LITT", items: [
+        { title: "Good to know 1", text: "Starter wording — update with your real good to know details." },
+        { title: "Good to know 2", text: "Starter wording — update with your real good to know details." },
+      ] },
+      { kind: "footer", heading: "Footer",
+        text: "Spring Lake Paws Grooming — starter footer wording, update with your real details." },
+      { kind: "gallery", heading: "Happy guests",
+        images: ["cat resting in sunny window", "happy dog playing in yard"] },
+    ],
+  };
+  it("ships real topic copy, no starter wording, no LiTT kicker, no cat slot", () => {
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+    const html = composeSiteHtml(v.plan!);
+    expect(html.toLowerCase()).not.toContain("starter wording");
+    expect(html.toLowerCase()).not.toContain("starter footer");
+    expect(html).not.toContain("Good to know 1");
+    expect(html).not.toContain(">LITT<");
+    expect(html).not.toContain(">LiTT<");
+    expect(html.toLowerCase()).not.toContain("cat resting");
+    expect(html).toContain("Vaccinations required");
+    expect(html).toContain("calm hello");
+    // Header one clean row: brand cannot wrap.
+    expect(html).toContain("white-space:nowrap");
+    expect(html).toContain("text-overflow:ellipsis");
+  });
+  it("pets pack forces no cat subject", () => {
+    const subjects = [...PETS_ANIMALS_PACK.hero.imageSubjects, ...PETS_ANIMALS_PACK.images.required];
+    expect(subjects.join(" ").toLowerCase()).not.toContain("cat");
+  });
+});

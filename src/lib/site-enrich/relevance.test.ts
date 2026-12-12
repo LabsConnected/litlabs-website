@@ -90,6 +90,14 @@ describe("scoreRelevance — FR-093 head noun + person negative", () => {
     expect(verdict.accept).toBe(true);
   });
 
+  it("rejects a stained-glass window for a cat slot (2026-12-12 archetype proof)", () => {
+    const verdict = scoreRelevance("cat resting in sunny window", {
+      title: "Stained glass window in stone church wall",
+      tags: ["window", "sunny", "stained", "glass"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
+
   it("still rejects snow groomers for a dog grooming slot", () => {
     const verdict = scoreRelevance("groomer brushing fluffy dog", {
       title: "Snow groomer Weissfluhjoch",

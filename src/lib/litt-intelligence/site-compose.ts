@@ -212,7 +212,8 @@ a:hover{text-decoration:underline}
 .site-nav .container{display:flex;align-items:center;justify-content:space-between;
   padding-top:16px;padding-bottom:16px;gap:16px}
 .brand{font-family:var(--font-display);font-weight:700;font-size:1.15rem;color:var(--text);
-  text-decoration:none;letter-spacing:-.01em}
+  text-decoration:none;letter-spacing:-.01em;flex:1 1 auto;min-width:0;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
 .nav-links{display:flex;gap:4px;flex-wrap:nowrap;list-style:none;margin:0;padding:0}
 .nav-cta{padding:8px 20px;white-space:nowrap}
 .nav-toggle{display:none;background:transparent;border:1.5px solid var(--border);border-radius:var(--radius-sm);
@@ -354,8 +355,10 @@ a:hover{text-decoration:underline}
   .nav-links.open{display:flex;flex-direction:column;position:absolute;top:100%;left:0;right:0;
     background:var(--bg);border-bottom:1px solid var(--border);padding:8px 24px 16px;gap:2px}
   .site-nav{position:sticky}
-  .nav-toggle{display:inline-flex;align-items:center}
-  .nav-cta{padding:8px 16px}
+  .nav-toggle{display:inline-flex;align-items:center;padding:8px 12px;flex:0 0 auto}
+  .nav-cta{padding:8px 14px;flex:0 0 auto}
+  .site-nav .container{gap:10px;padding-left:16px;padding-right:16px}
+  .brand{font-size:1rem}
 }
 `.trim();
 }
@@ -384,7 +387,9 @@ function svgIcon(name: unknown): string {
 function sectionHead(sec: SitePlanSection, defaultHeading: string): string {
   const heading = esc(sec.heading ?? defaultHeading, 120);
   const sub = esc(sec.subheading ?? "", 240);
-  return `<div class="section-head"><span class="kicker">${esc(sec.kicker ?? "", 40) || "LiTT"}</span>` +
+  const kicker = esc(sec.kicker ?? "", 40);
+  const kickerHtml = kicker && !/^litt$/i.test(kicker) ? `<span class="kicker">${kicker}</span>` : "";
+  return `<div class="section-head">${kickerHtml}` +
     `<h2>${heading}</h2>` +
     (sub ? `<p>${sub}</p>` : "") +
     `</div>`;
@@ -899,10 +904,10 @@ export function repairSitePlan(
   // not defeat the check (a cat keyword in a dog gallery is the bug).
   const copyText = [title, String(isObj(plan.hero) ? plan.hero.heading ?? "" : ""), ...sections.map((s) => String(s.heading ?? ""))]
     .join(" ").toLowerCase();
-  const dogFocused = /\bdog\b/.test(copyText) && !/\bcat\b/.test(copyText);
-  const catFocused = /\bcat\b/.test(copyText) && !/\bdog\b/.test(copyText);
+  const dogFocused = /\b(dogs?|pupp(?:y|ies))\b/.test(copyText) && !/\bcats?\b/.test(copyText);
+  const catFocused = /\bcats?\b/.test(copyText) && !/\b(dogs?|pupp(?:y|ies))\b/.test(copyText);
   const subjectOk = (s: string) =>
-    !(dogFocused && /\b(cat|kitten)\b/i.test(s)) && !(catFocused && /\bdog\b/i.test(s));
+    !(dogFocused && /\b(cats?|kittens?)\b/i.test(s)) && !(catFocused && /\b(dogs?|pupp(?:y|ies))\b/i.test(s));
   const allowedSubjects = [...pack.images.required, ...pack.images.allowed].filter(subjectOk);
   const heroSubjects = pack.hero.imageSubjects.filter(subjectOk);
   const hero = isObj(plan.hero) ? plan.hero : {};
@@ -913,19 +918,36 @@ export function repairSitePlan(
   if (!str(hero.heading, 140)) hero.heading = title;
   if (!str(hero.cta, 40) && !str(hero.button, 40)) hero.cta = pack.hero.cta;
 
-  const genericItems = (label: string, n: number, fields: string[]): Array<Record<string, unknown>> =>
-    Array.from({ length: n }, (_, i) => {
+  // Archetype polish (2026-12-12): starter wording never ships.
+  // Pack demo content carries real topic copy; the generic fallback
+  // is honest topic copy from the pack itself, never placeholder
+  // instructions addressed to the owner.
+  const demo = pack.demoContent;
+  const aboutText = demo?.about
+    ? demo.about.replace(/\{Business\}/g, title)
+    : `Welcome to ${title}. ${pack.summary}`;
+  const footerText = demo?.footer
+    ? demo.footer.replace(/\{Business\}/g, title)
+    : `${title} — ${pack.summary} Book online or get in touch to get started.`;
+  const isStarterText = (v: unknown): boolean =>
+    /starter wording|starter footer|tell your story here|good to know \d|sample (title|text|feature)/i.test(String(v ?? ""));
+  const genericItems = (label: string, n: number, fields: string[]): Array<Record<string, unknown>> => {
+    if (demo?.features?.length && fields.includes("title") && fields.includes("text")) {
+      return demo.features.slice(0, Math.max(n, 1)).map((d) => ({ ...d }));
+    }
+    return Array.from({ length: n }, () => {
       const item: Record<string, unknown> = {};
       for (const f of fields) {
         item[f] = f === "quote"
           ? "Sample review — replace this with a real customer review."
           : f === "author" ? "Sample review"
-          : f === "title" ? `${label} ${i + 1}`
-          : `Starter wording — update with your real ${label.toLowerCase()} details.`;
+          : f === "title" ? label
+          : pack.summary;
       }
-      if (!item.title && fields.includes("text")) item.title = `${label} ${i + 1}`;
+      if (!item.title && fields.includes("text")) item.title = label;
       return item;
     });
+  };
 
   const synthesize = (req: import("./topic-packs/types").PackSectionReq): Record<string, unknown> => {
     const sec: Record<string, unknown> = { kind: req.kind, heading: req.headingHints?.[0] ?? req.label };
@@ -947,9 +969,9 @@ export function repairSitePlan(
         type: name === "phone" ? "tel" : name === "date" ? "date" : name === "email" ? "email" : "text",
       }));
     } else if (req.kind === "about" || req.kind === "text" || req.kind === "prose") {
-      sec.text = `Welcome to ${title}. Starter wording — tell your story here: who you are, how you work, and what customers can expect.`;
+      sec.text = aboutText;
     } else if (req.kind === "footer") {
-      sec.text = `${title} — starter footer wording, update with your real details.`;
+      sec.text = footerText;
     } else if (req.kind === "testimonials") {
       sec.items = genericItems(req.label, Math.max(n, pack.completeness.testimonialsMin, 2), ["quote", "author"]);
     } else if (req.kind === "pricing") {
@@ -1050,9 +1072,24 @@ export function repairSitePlan(
       const fresh = synthesize(req);
       Object.assign(sec, fresh);
     }
-    if ((req.kind === "about" || req.kind === "text" || req.kind === "prose") && !str(sec.text, 1200) && !str(sec.subheading, 1200)) {
-      sec.text = `Welcome to ${title}. Starter wording — tell your story here.`;
+    if ((req.kind === "about" || req.kind === "text" || req.kind === "prose") &&
+        (!str(sec.text, 1200) && !str(sec.subheading, 1200) || isStarterText(sec.text))) {
+      sec.text = aboutText;
     }
+    if (req.kind === "footer" && (!str(sec.text, 400) || isStarterText(sec.text))) {
+      sec.text = footerText;
+    }
+    if ((req.kind === "features" || req.kind === "cards") && Array.isArray(sec.items)) {
+      const items = sec.items.filter(isObj);
+      const placeholder = (it: Record<string, unknown>) =>
+        isStarterText(it.text ?? it.description) || /^(good to know|features?|cards?) \d+$/i.test(String(it.title ?? it.name ?? "").trim());
+      if (items.length && items.every(placeholder) && demo?.features?.length) {
+        sec.items = demo.features.slice(0, Math.max(min, 1)).map((d) => ({ ...d }));
+      }
+    }
+  }
+  for (const sec of sections) {
+    if (/^litt$/i.test(String(sec.kicker ?? "").trim())) delete sec.kicker;
   }
   // Testimonials are facts too: label every one a sample.
   for (const sec of sections) {

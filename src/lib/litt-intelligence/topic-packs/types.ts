@@ -130,6 +130,19 @@ export interface TopicPack {
    */
   demoServices?: Array<{ title: string; text: string; price: string }>;
 
+  /**
+   * Real topic copy for About / Good-to-know / footer (2026-12-12
+   * archetype polish): starter wording never ships. {Business} is
+   * replaced with the plan title. Copy states care/process facts a
+   * pro site for the topic carries — no invented prices, hours, or
+   * credentials presented as the business's own.
+   */
+  demoContent?: {
+    about: string;
+    features: Array<{ title: string; text: string }>;
+    footer: string;
+  };
+
   copy: {
     tone: string;
     /** Facts a pro site for this topic always states. */

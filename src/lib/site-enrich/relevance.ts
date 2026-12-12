@@ -161,6 +161,20 @@ export function scoreRelevance(
       reasons: ["candidate signals a person/portrait for a non-person topic"],
     };
   }
+  // Archetype polish (2026-12-12): an animal subject in the topic
+  // must itself match — "cat resting in sunny window" accepted a
+  // stained-glass window because window/sunny covered the score.
+  const ANIMAL_TOKENS = ["dog", "cat", "puppy", "kitten", "pet", "horse", "bird", "fish"];
+  const animalWanted = wanted.filter((t) => ANIMAL_TOKENS.includes(t));
+  if (animalWanted.length && !animalWanted.some((t) => weighted.has(t) ||
+      (t === "puppy" && weighted.has("dog")) || (t === "kitten" && weighted.has("cat")))) {
+    return {
+      score: 0,
+      accept: false,
+      unknown: false,
+      reasons: [`candidate signals no ${animalWanted.join("/")} for an animal topic`],
+    };
+  }
   let covered = 0;
   let maxWeight = 0;
   const matched: string[] = [];
