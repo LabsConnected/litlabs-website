@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   detectClearEditIntent,
+  detectContinuationEditIntent,
   detectToollessRefusal,
   hasLooseEditSignal,
   isToolCapabilityQuestion,
@@ -143,5 +144,48 @@ describe("detectToollessRefusal", () => {
     ).toBeNull();
     expect(detectToollessRefusal("The capital of France is Paris.")).toBeNull();
     expect(detectToollessRefusal("")).toBeNull();
+  });
+});
+
+describe("detectContinuationEditIntent — follow-up turns inherit the edit", () => {
+  const refusal = {
+    role: "assistant",
+    content: "I don't have file tools active on this turn, so I can't change that.",
+  };
+  const editAsk = {
+    role: "user",
+    content: "Yes please change the website's colors to blue now, in the project files.",
+  };
+
+  it("continuation after a dodge inherits execution", () => {
+    expect(
+      detectContinuationEditIntent("near me now", [editAsk, refusal])?.pattern,
+    ).toBe("continuation-after-refusal");
+    expect(detectContinuationEditIntent("yes do it", [editAsk, refusal])).not.toBeNull();
+  });
+
+  it("continuation after an unanswered edit ask inherits execution", () => {
+    expect(
+      detectContinuationEditIntent("do it now", [editAsk])?.pattern,
+    ).toBe("continuation-after-edit-ask");
+  });
+
+  it("plain affirmation in ordinary chat does not reroute", () => {
+    const history = [
+      { role: "user", content: "What is the capital of France?" },
+      { role: "assistant", content: "Paris." },
+    ];
+    expect(detectContinuationEditIntent("yes", history)).toBeNull();
+    expect(detectContinuationEditIntent("ok thanks", history)).toBeNull();
+  });
+
+  it("questions and long messages never inherit", () => {
+    expect(detectContinuationEditIntent("why not?", [editAsk, refusal])).toBeNull();
+    expect(
+      detectContinuationEditIntent(
+        "yes and also tell me a long story about puppies please now",
+        [editAsk, refusal],
+      ),
+    ).toBeNull();
   });
 });

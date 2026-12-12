@@ -35,6 +35,7 @@ import { findToolCallMarkup, stripToolCallMarkupText } from "@/lib/litt-intellig
 import { detectProseToolIntent } from "@/lib/litt-intelligence/prose-tool-intent";
 import {
   detectClearEditIntent,
+  detectContinuationEditIntent,
   detectToollessRefusal,
   hasLooseEditSignal,
   isToolCapabilityQuestion,
@@ -1024,8 +1025,13 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     });
   }
 
+  // Follow-up turns inherit the edit: a short continuation ("yes",
+  // "near me now", "do it") after an edit ask or a no-tools dodge is
+  // still an execution request — routing it to the text lane dodged
+  // twice (Larry, 2026-12-11 evening).
   const editIntentHit = !visionConversation && runProjectId
-    ? detectClearEditIntent(resolvedMessage)
+    ? detectClearEditIntent(resolvedMessage) ??
+      detectContinuationEditIntent(message, history)
     : null;
 
   // 7.9. Auto-provision the workspace when this turn needs execution.
@@ -2590,7 +2596,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             ? detectToollessRefusal(assistantText)
             : null;
           const refusalEditSignal = v1RefusalHit !== null && !visionConversation &&
-            !isToolCapabilityQuestion(resolvedMessage) && hasLooseEditSignal(resolvedMessage);
+            !isToolCapabilityQuestion(resolvedMessage) &&
+            (hasLooseEditSignal(resolvedMessage) ||
+              detectContinuationEditIntent(message, history) !== null);
           if (!visionConversation && v1RefusalHit !== null && refusalEditSignal &&
             !executionAbort.signal.aborted && v2Transport === null) {
             v2Transport = await connectWorkspaceForExecution();

@@ -243,6 +243,68 @@ export function hasLooseEditSignal(message: string): boolean {
   );
 }
 
+// ─── Continuation turns inherit the edit (follow-up turns) ─────────
+
+/**
+ * Larry's follow-up dodge (2026-12-11 evening): after an edit request
+ * drew a no-tools dodge, his next turn was a short continuation
+ * ("near me now" class — affirmation/imperative fragment with no
+ * page-part, no value, no edit verb the patterns can see). It routed
+ * to the text lane again and dodged again. A short continuation turn
+ * inherits execution when the recent conversation is plainly about an
+ * unfinished edit:
+ *   - the latest assistant turn is a toolless refusal, or
+ *   - a recent user turn carried a clear/loose edit signal and the
+ *     assistant turn after it did not complete an execution (it
+ *     dodged, asked, or narrated).
+ * Conservative by construction: the current message must be a short
+ * affirmation/imperative fragment, never a question or discussion.
+ */
+const CONTINUATION_FRAGMENT =
+  /^(?:(?:yes|yeah|yep|ok|okay|sure)[,!.]?\s+)?(?:yes|yeah|yep|ok|okay|sure|please|do\s+it|go\s+ahead|go|now|right\s+now|near\s+me\s+now|make\s+it\s+so|just\s+do\s+it|do\s+that|that|this|it|the\s+same|same|again|continue|proceed|send\s+it|apply\s+it|change\s+it|fix\s+it|update\s+it|edit\s+it)(?:\s+(?:please|now|then|already|for\s+me|near\s+me))?[.!]*$/i;
+
+export interface HistoryTurn {
+  role: string;
+  content: string;
+}
+
+export function detectContinuationEditIntent(
+  message: string,
+  history: readonly HistoryTurn[],
+): EditIntentHit | null {
+  const trimmed = message.trim();
+  if (!trimmed || trimmed.split(/\s+/).length > 8) return null;
+  if (isDiscussionForm(trimmed) || isToolCapabilityQuestion(trimmed)) return null;
+  if (!CONTINUATION_FRAGMENT.test(trimmed)) return null;
+  const recent = history.slice(-6);
+  if (recent.length === 0) return null;
+  // Latest assistant turn dodged for lack of tools — the continuation
+  // is Larry telling it to do the thing anyway.
+  for (let i = recent.length - 1; i >= 0; i--) {
+    if (recent[i].role === "assistant") {
+      if (detectToollessRefusal(recent[i].content)) {
+        return { pattern: "continuation-after-refusal" };
+      }
+      break;
+    }
+  }
+  // Recent user edit ask with no completed execution after it: the
+  // assistant reply that followed was a dodge/question/narration.
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const turn = recent[i];
+    if (turn.role !== "user") continue;
+    if (detectClearEditIntent(turn.content) || hasLooseEditSignal(turn.content)) {
+      const after = recent.slice(i + 1).filter((t) => t.role === "assistant");
+      const lastReply = after[after.length - 1];
+      if (!lastReply || detectToollessRefusal(lastReply.content)) {
+        return { pattern: "continuation-after-edit-ask" };
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
 // ─── Layer 2: toolless-refusal detection (V1 output guard) ──────────
 
 export interface ToollessRefusalHit {

@@ -180,28 +180,103 @@ export function chunkForSpeech(text: string, maxChunkChars = 220): string[] {
   return chunks.length > 0 ? chunks : [trimmed];
 }
 
-/** Pick a sensible English voice for the active agent, when voices loaded. */
+/**
+ * Voice choice (Larry, 2026-12-11 21:22: "mic works not the correct
+ * voice"). The approved sample was generated audio; the phone's
+ * built-in voices are a fixed set, so closest-available is the $0
+ * ceiling — but it must be CHOSEN, never whatever arbitrary default
+ * the browser happens to hold. Ranking, best first:
+ *   1. Larry's persisted pick (by exact name) when still present.
+ *   2. "Google US English" — the natural network voice Android
+ *      Chrome ships; the closest built-in to the approved sample.
+ *   3. Other natural/neural en-US voices (Microsoft Natural, Aria,
+ *      Jenny, Samantha, Zira…).
+ *   4. Any en-US, then any English, then the browser default.
+ */
+export const VOICE_CHOICE_PREF_KEY = "litt:voice:voiceName";
+
+const NATURAL_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
+  /google us english/i,
+  /natural/i,
+  /neural/i,
+  /\b(aria|jenny|samantha|guy|christopher|eric|davis)\b/i,
+  /google/i,
+];
+
+export function rankBrowserVoices(
+  voices: SpeechSynthesisVoice[],
+): SpeechSynthesisVoice[] {
+  const score = (v: SpeechSynthesisVoice): number => {
+    let s = 0;
+    if (v.lang === "en-US") s += 100;
+    else if (v.lang.startsWith("en")) s += 40;
+    NATURAL_VOICE_PATTERNS.forEach((re, i) => {
+      if (re.test(v.name)) s += (NATURAL_VOICE_PATTERNS.length - i) * 10;
+    });
+    if (v.default) s += 1;
+    return s;
+  };
+  return [...voices].sort((a, b) => score(b) - score(a));
+}
+
+/** Decent en-US voices worth offering in the picker, best first. */
+export function listPickableVoices(
+  voices: SpeechSynthesisVoice[],
+): SpeechSynthesisVoice[] {
+  const ranked = rankBrowserVoices(voices);
+  const english = ranked.filter((v) => v.lang.startsWith("en"));
+  return (english.length > 0 ? english : ranked).slice(0, 8);
+}
+
 export function pickBrowserVoice(
   voices: SpeechSynthesisVoice[],
-  agentId: string | null | undefined,
+  agentId?: string | null | undefined,
+  chosenVoiceName?: string | null,
 ): SpeechSynthesisVoice | null {
   if (voices.length === 0) return null;
-  const preferred =
-    agentId === "spark"
-      ? voices.find(
-          (v) =>
-            /female|zira|aria|jenny|samantha/i.test(v.name) &&
-            v.lang.startsWith("en"),
-        )
-      : voices.find(
-          (v) =>
-            /male|david|mark|alex|daniel|fred/i.test(v.name) &&
-            v.lang.startsWith("en"),
-        );
-  return (
-    preferred ??
-    voices.find((v) => v.lang === "en-US") ??
-    voices.find((v) => v.lang.startsWith("en")) ??
-    voices[0]
-  );
+  if (chosenVoiceName) {
+    const chosen = voices.find((v) => v.name === chosenVoiceName);
+    if (chosen) return chosen;
+  }
+  const ranked = rankBrowserVoices(voices);
+  // Spark keeps a feminine-leaning pick among the natural tier when
+  // one exists; everyone else takes the top-ranked natural voice.
+  if (agentId === "spark") {
+    const feminine = ranked.find(
+      (v) =>
+        v.lang.startsWith("en") &&
+        /female|zira|aria|jenny|samantha/i.test(v.name),
+    );
+    if (feminine) return feminine;
+  }
+  return ranked[0] ?? null;
+}
+
+/**
+ * Resolve the voice list, waiting for the async voiceschanged load
+ * some Android Chrome builds need. Resolves with whatever list exists
+ * after `timeoutMs` — speech must never hang on voice enumeration.
+ */
+export function loadBrowserVoices(
+  timeoutMs = 800,
+): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === "undefined" || !window.speechSynthesis) {
+    return Promise.resolve([]);
+  }
+  const synth = window.speechSynthesis;
+  const now = synth.getVoices();
+  if (now.length > 0 || typeof synth.addEventListener !== "function") {
+    return Promise.resolve(now);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      synth.removeEventListener?.("voiceschanged", finish);
+      resolve(synth.getVoices());
+    };
+    synth.addEventListener?.("voiceschanged", finish);
+    setTimeout(finish, timeoutMs);
+  });
 }

@@ -138,3 +138,20 @@ describe("voiceFailureError / getVoiceFailureKind — tagged errors round-trip",
     expect(getVoiceFailureKind(new Error("plain"))).toBeNull();
   });
 });
+
+describe("insecure origin — secure-address remedy, never site settings", () => {
+  it("message names the secure address and no permission steps", () => {
+    const msg = VOICE_FAILURE_MESSAGES.insecure_origin;
+    expect(msg).toContain("https://litreeceo.tail04f279.ts.net/studio");
+    expect(msg).toMatch(/insecure/i);
+    expect(msg).not.toMatch(/Permissions/);
+  });
+
+  it("permission_denied keeps the exact Chrome steps", () => {
+    const msg = VOICE_FAILURE_MESSAGES.permission_denied;
+    expect(msg).toMatch(/lock\/tune icon/);
+    expect(msg).toMatch(/Permissions/);
+    expect(msg).toMatch(/Microphone to Allow/);
+    expect(msg).toMatch(/reload the page/);
+  });
+});

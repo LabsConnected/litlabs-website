@@ -13,6 +13,7 @@ import {
   isBrowserVoiceOutputSupported,
   isBrowserVoiceSupported,
   pickBrowserVoice,
+  listPickableVoices,
   spokenForm,
 } from "./browser-voice";
 
@@ -142,5 +143,44 @@ describe("pickBrowserVoice", () => {
     ];
     expect(pickBrowserVoice(voices, "spark")?.name).toBe("Microsoft Zira");
     expect(pickBrowserVoice(voices, "litt")?.name).toBe("Microsoft David");
+  });
+});
+
+describe("voice selection — chosen, never arbitrary default", () => {
+  const voice = (name: string, lang: string, isDefault = false) =>
+    ({ name, lang, default: isDefault }) as SpeechSynthesisVoice;
+
+  it("prefers Google US English over an arbitrary en-US default", () => {
+    const voices = [
+      voice("English United States", "en-US", true),
+      voice("Google US English", "en-US"),
+    ];
+    expect(pickBrowserVoice(voices, "litt")?.name).toBe("Google US English");
+  });
+
+  it("persisted pick wins over ranking", () => {
+    const voices = [
+      voice("Google US English", "en-US"),
+      voice("Microsoft Aria Online (Natural)", "en-US"),
+    ];
+    expect(pickBrowserVoice(voices, "litt", "Microsoft Aria Online (Natural)")?.name)
+      .toBe("Microsoft Aria Online (Natural)");
+  });
+
+  it("stale persisted pick falls back to best natural", () => {
+    const voices = [voice("Google US English", "en-US")];
+    expect(pickBrowserVoice(voices, "litt", "Gone Voice")?.name)
+      .toBe("Google US English");
+  });
+
+  it("picker list is English, best first, bounded", () => {
+    const voices = [
+      voice("Deutsch", "de-DE"),
+      voice("English United States", "en-US", true),
+      voice("Google US English", "en-US"),
+    ];
+    const pickable = listPickableVoices(voices);
+    expect(pickable[0].name).toBe("Google US English");
+    expect(pickable.every((v) => v.lang.startsWith("en"))).toBe(true);
   });
 });

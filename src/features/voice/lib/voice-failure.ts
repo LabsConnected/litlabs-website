@@ -27,6 +27,7 @@
  */
 
 export type VoiceFailureKind =
+  | "insecure_origin"
   | "permission_denied"
   | "no_microphone"
   | "mic_busy"
@@ -44,11 +45,26 @@ export interface VoiceFailure {
   message: string;
 }
 
+/**
+ * The secure address for Larry's local LiTT (Tailscale Serve, valid
+ * cert). On the plain-HTTP tailnet address the browser blocks the
+ * microphone outright — no permission setting can fix an insecure
+ * origin — so the message must send him here, not into site settings.
+ * Production is already HTTPS, so this text only ever shows locally.
+ */
+export const SECURE_STUDIO_URL =
+  "https://litreeceo.tail04f279.ts.net/studio";
+
 export const VOICE_FAILURE_MESSAGES: Record<VoiceFailureKind, string> = {
+  insecure_origin:
+    "The microphone can't work on this address — browsers block it on " +
+    "insecure (http) pages, and no permission setting changes that. " +
+    `Open the secure address instead: ${SECURE_STUDIO_URL}`,
   permission_denied:
-    "Microphone permission denied — the microphone is blocked for this site. " +
-    "Tap the icon to the left of the address bar, choose Permissions, and set " +
-    "Microphone to Allow. Then tap the mic again — if it still won't start, reload the page.",
+    "Microphone permission denied — Chrome has the microphone blocked for " +
+    "this site. Tap the lock/tune icon to the left of the address bar, " +
+    "choose Permissions, set Microphone to Allow, then reload the page " +
+    "and tap the mic again.",
   no_microphone:
     "No microphone found. Check that one is connected and not disabled, then tap the mic and try again.",
   mic_busy:
@@ -67,6 +83,18 @@ export const VOICE_FAILURE_MESSAGES: Record<VoiceFailureKind, string> = {
   session: "The voice session hit a snag. Tap the mic to try again.",
   unknown: "Voice hit a snag. Tap the mic to try again.",
 };
+
+/**
+ * True when this page cannot use the microphone at all because the
+ * origin is not a secure context (plain-HTTP IP address). Chrome
+ * reports the resulting recognition failure as "not-allowed" — the
+ * same code as a site-settings block — so callers must check this
+ * FIRST and show the insecure_origin remedy (the secure address),
+ * never the site-settings steps, which cannot help here.
+ */
+export function isInsecureVoiceOrigin(): boolean {
+  return typeof window !== "undefined" && window.isSecureContext === false;
+}
 
 /**
  * Long messages are deliberate self-diagnoses (the double-4001 credential

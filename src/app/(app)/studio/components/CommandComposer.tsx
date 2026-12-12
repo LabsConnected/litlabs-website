@@ -72,6 +72,30 @@ export function sendErrorMessage(errorKind: string | undefined): string | null {
   }
 }
 
+/**
+ * Render a plain-language voice error with any URL as a tappable link.
+ * The insecure-origin remedy IS a link (the secure Studio address) —
+ * as dead text Larry would have to retype it; as a link one tap fixes
+ * the mic. Only http(s) URLs linkify; everything else stays text.
+ */
+export function linkifyErrorMessage(message: string) {
+  const parts = message.split(/(https?:\/\/[^\s]+)/g);
+  return parts.map((part, i) =>
+    /^https?:\/\//.test(part) ? (
+      <a
+        key={i}
+        href={part}
+        className="break-all underline underline-offset-2"
+        style={{ color: "#4ade80" }}
+      >
+        {part}
+      </a>
+    ) : (
+      <span key={i}>{part}</span>
+    ),
+  );
+}
+
 /** Composer execution modes. */
 const STATUS_LABELS: Record<VoiceState, string> = {
   idle: "",
@@ -260,6 +284,9 @@ export default function CommandComposer({
     exitConversation,
     resumeConversation,
     pauseConversation,
+    voiceName = null,
+    availableVoices = [],
+    selectVoice,
   } = useVoiceSession();
   const conversationModeRef = useRef(false);
   useEffect(() => {
@@ -984,6 +1011,9 @@ export default function CommandComposer({
             isSpeaking={voiceOutputState === "speaking"}
             autoSendEnabled={autoSendEnabled}
             toggleAutoSend={toggleAutoSend}
+            voiceName={voiceName}
+            availableVoices={availableVoices}
+            selectVoice={selectVoice}
             onClose={() => setTtsPopoverOpen(false)}
           />
         )}
@@ -1228,10 +1258,14 @@ export default function CommandComposer({
           {voiceState === "error" ? (
             <>
               {STATUS_LABELS[voiceState]}
-              {errorMessage && <span className="ml-1">— {errorMessage}</span>}
+              {errorMessage && (
+                <span className="ml-1">— {linkifyErrorMessage(errorMessage)}</span>
+              )}
             </>
+          ) : errorMessage ? (
+            linkifyErrorMessage(errorMessage)
           ) : (
-            (errorMessage ?? STATUS_LABELS[voiceState])
+            STATUS_LABELS[voiceState]
           )}
         </div>
       )}
@@ -1245,7 +1279,7 @@ export default function CommandComposer({
           like a dead button. */}
       {(voiceState === "idle" || voiceState === "transcript_ready") && errorMessage && (
         <div className="px-3 py-1 text-[11px] font-bold leading-snug" style={{ color: "#ef4444" }} role="alert" data-testid="mic-error-status">
-          {errorMessage}
+          {linkifyErrorMessage(errorMessage)}
         </div>
       )}
 
@@ -1293,6 +1327,9 @@ function TtsPopover({
   isSpeaking,
   autoSendEnabled,
   toggleAutoSend,
+  voiceName,
+  availableVoices,
+  selectVoice,
   onClose,
 }: {
   ttsEnabled: boolean;
@@ -1301,6 +1338,9 @@ function TtsPopover({
   isSpeaking: boolean;
   autoSendEnabled: boolean;
   toggleAutoSend: () => void;
+  voiceName?: string | null;
+  availableVoices?: SpeechSynthesisVoice[];
+  selectVoice?: (name: string) => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -1374,6 +1414,55 @@ function TtsPopover({
             style={{ backgroundColor: autoSendEnabled ? "var(--color-accent)" : "rgba(255,255,255,0.2)" }}
           />
         </button>
+
+        {/* Voice picker — choose by ear (Larry: "not the correct
+            voice"). Tap a voice to hear a preview line in it; the
+            pick persists. Best natural voice is first and is the
+            automatic choice until he picks. */}
+        {selectVoice && availableVoices && availableVoices.length > 1 && (
+          <>
+            <div className="my-1 h-px" style={{ backgroundColor: "var(--studio-border)" }} />
+            <div
+              className="px-2.5 pb-1 pt-1 text-[10px] font-black uppercase tracking-[0.14em]"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              LiTT voice — tap to hear
+            </div>
+            <div className="max-h-44 overflow-y-auto" data-testid="voice-picker">
+              {availableVoices.map((voice) => {
+                const selected =
+                  voiceName === voice.name ||
+                  (!voiceName && voice === availableVoices[0]);
+                return (
+                  <button
+                    key={`${voice.name}-${voice.lang}`}
+                    type="button"
+                    onClick={() => selectVoice(voice.name)}
+                    className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] font-bold transition hover:bg-black/5"
+                    style={{ color: "var(--text-primary)" }}
+                    aria-pressed={selected}
+                    data-testid="voice-picker-option"
+                  >
+                    <span className="min-w-0 truncate">
+                      {voice.name}
+                      <span className="ml-1 font-semibold" style={{ color: "var(--text-muted)" }}>
+                        {voice.lang}
+                      </span>
+                    </span>
+                    <span
+                      className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{
+                        backgroundColor: selected
+                          ? "var(--color-accent)"
+                          : "rgba(255,255,255,0.2)",
+                      }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

@@ -49,8 +49,11 @@ import {
   getSpeechRecognitionCtor,
   isBrowserVoiceOutputSupported,
   isBrowserVoiceSupported,
+  listPickableVoices,
+  loadBrowserVoices,
   pickBrowserVoice,
   spokenForm,
+  VOICE_CHOICE_PREF_KEY,
   type BrowserSpeechRecognition,
 } from "@/features/voice/lib/browser-voice";
 import { useVoiceStore } from "@/features/voice/store/useVoiceStore";
@@ -59,7 +62,10 @@ import { useInworldSession, type TranscriptMetadata } from "@/features/voice/hoo
 import { validateTranscript, type RejectionReason, type TranscriptValidationResult } from "@/features/voice/lib/transcript-validation";
 import { VOICE_GATE_CONFIG } from "@/features/voice/lib/voice-gate-config";
 import { readAutoSendEnabled, readTtsEnabled } from "@/features/voice/lib/voice-prefs";
-import { VOICE_FAILURE_MESSAGES } from "@/features/voice/lib/voice-failure";
+import {
+  isInsecureVoiceOrigin,
+  VOICE_FAILURE_MESSAGES,
+} from "@/features/voice/lib/voice-failure";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -187,6 +193,12 @@ export interface VoiceSessionCtx {
   setOnTranscriptComplete: (handler: ((text: string) => void) | null) => void;
   /** Recording elapsed time in seconds (updates every second while recording). */
   recordingSeconds: number;
+  /** Persisted spoken-reply voice name (Larry's pick), null = auto-best. */
+  voiceName?: string | null;
+  /** Pickable built-in voices, best first, for the composer picker. */
+  availableVoices?: SpeechSynthesisVoice[];
+  /** Choose + persist a voice by name and speak a short preview. */
+  selectVoice?: (name: string) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -307,6 +319,55 @@ export function VoiceSessionProvider({
     readAutoSendEnabled(),
   );
   const [voiceAvailable] = useState<boolean>(() => isBrowserVoiceSupported());
+  // Spoken-reply voice: Larry's persisted pick by name, else auto-best
+  // natural en-US (never the arbitrary browser default).
+  const [voiceName, setVoiceName] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    try { return localStorage.getItem(VOICE_CHOICE_PREF_KEY); } catch { return null; }
+  });
+  const voiceNameRef = useRef(voiceName);
+  useEffect(() => { voiceNameRef.current = voiceName; }, [voiceName]);
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
+  useEffect(() => {
+    let live = true;
+    void loadBrowserVoices(2000).then((voices) => {
+      if (live) setAvailableVoices(listPickableVoices(voices));
+    });
+    const onChanged = () => {
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        setAvailableVoices(listPickableVoices(window.speechSynthesis.getVoices()));
+      }
+    };
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      window.speechSynthesis.addEventListener?.("voiceschanged", onChanged);
+    }
+    return () => {
+      live = false;
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        window.speechSynthesis.removeEventListener?.("voiceschanged", onChanged);
+      }
+    };
+  }, []);
+  const selectVoice = useCallback((name: string) => {
+    setVoiceName(name);
+    voiceNameRef.current = name;
+    try { localStorage.setItem(VOICE_CHOICE_PREF_KEY, name); } catch {}
+    // Preview by ear: one short line in the chosen voice.
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      void loadBrowserVoices().then((voices) => {
+        const voice = pickBrowserVoice(voices, null, name);
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(
+          "Hey Larry, this is LiTT. This is how I will sound.",
+        );
+        if (voice) utterance.voice = voice;
+        utterance.lang = "en-US";
+        utterance.rate = 1;
+        utterance.pitch = 1;
+        window.speechSynthesis.speak(utterance);
+      });
+    }
+  }, []);
   const [diagnostics, setDiagnostics] = useState<VoiceDiagnostics>(defaultDiagnostics);
   const [pendingTranscript, setPendingTranscriptState] = useState<string | null>(null);
   const [conversationMode, setConversationMode] = useState(false);
@@ -783,6 +844,24 @@ export function VoiceSessionProvider({
       // the browser — no voice server, no per-minute cloud bill. A
       // browser without recognition gets a plain message, never a silent
       // dead button and never a surprise cloud fallback.
+      // Insecure origin (plain-HTTP tailnet address): Chrome blocks
+      // the microphone outright and reports it as "not-allowed" — the
+      // same code as a site-settings block. Check FIRST so Larry gets
+      // the secure-address remedy, never site-settings steps that
+      // cannot help on an http page (his 2026-12-11 21:20 paste).
+      if (isInsecureVoiceOrigin()) {
+        const msg = VOICE_FAILURE_MESSAGES.insecure_origin;
+        setConversation(false);
+        setMicStatus(msg);
+        setVoiceState("permission_denied");
+        voiceStateRef.current = "permission_denied";
+        setVoiceInputState("error");
+        voiceInputStateRef.current = "error";
+        setErrorMessage(msg);
+        updateDiagnostics({ lastError: msg, provider: "browser" });
+        micStartInProgressRef.current = false;
+        return;
+      }
       const RecognitionCtor = getSpeechRecognitionCtor();
       if (!RecognitionCtor) {
         const msg =
@@ -920,7 +999,9 @@ export function VoiceSessionProvider({
           setMicLevel(0);
           const msg =
             kind === "permission_denied"
-              ? VOICE_FAILURE_MESSAGES.permission_denied
+              ? isInsecureVoiceOrigin()
+                ? VOICE_FAILURE_MESSAGES.insecure_origin
+                : VOICE_FAILURE_MESSAGES.permission_denied
               : kind === "network"
                 ? "Voice input needs a connection and it dropped — check your connection, then tap the mic and try again."
                 : kind === "audio_capture"
@@ -1334,16 +1415,17 @@ export function VoiceSessionProvider({
         return;
       }
 
-      const voice = pickBrowserVoice(
-        window.speechSynthesis.getVoices(),
-        agentId,
-      );
+      // Explicit voice selection: wait for the async voice list, then
+      // Larry's persisted pick or the best natural en-US voice —
+      // never the arbitrary browser default he rejected.
+      const voices = await loadBrowserVoices();
+      const voice = pickBrowserVoice(voices, agentId, voiceNameRef.current);
       chunks.forEach((chunk, index) => {
         const utterance = new SpeechSynthesisUtterance(chunk);
         if (voice) utterance.voice = voice;
         utterance.lang = "en-US";
-        utterance.rate = agentId === "spark" ? 1.05 : 0.95;
-        utterance.pitch = agentId === "spark" ? 1.1 : 0.9;
+        utterance.rate = agentId === "spark" ? 1.05 : 1;
+        utterance.pitch = agentId === "spark" ? 1.05 : 1;
         utterance.onend = () => {
           if (index === chunks.length - 1) finishSpeaking();
         };
@@ -1691,6 +1773,9 @@ export function VoiceSessionProvider({
       setPendingTranscript,
       setOnTranscriptComplete,
       recordingSeconds,
+      voiceName,
+      availableVoices,
+      selectVoice,
     }),
     [
       voiceState, voiceOutputState, voiceInputState, voiceTransportConnected,
@@ -1703,6 +1788,7 @@ export function VoiceSessionProvider({
       selectDevice, setOnTurn, toggleTts, toggleAutoSend,
       submitTranscript, cancelRecording, clearPendingTranscript, setPendingTranscript,
       setOnTranscriptComplete, recordingSeconds,
+      voiceName, availableVoices, selectVoice,
     ],
   );
 
