@@ -147,7 +147,7 @@ export default function LivePreviewWindow({
         : {
             backgroundColor: "var(--studio-elevated)",
             borderColor: "var(--color-accent)",
-            height: "min(280px, 42dvh)",
+            height: "min(280px, 34dvh)",
             boxShadow: "0 14px 36px rgba(0,0,0,0.48)",
           };
 
@@ -179,7 +179,7 @@ export default function LivePreviewWindow({
         </div>
       )}
       <div className="relative min-h-0 flex-1" style={mode === "collapsed" ? { display: "none" } : undefined}>
-        <div className="absolute inset-0">{children}</div>
+        <div className="absolute inset-0 [&_[data-testid=preview-toolbar]]:hidden">{children}</div>
         {/* Floating window controls over the panel toolbar — no
             second header row, no squeezed layout. */}
         <div className="pointer-events-none absolute right-1.5 top-1.5 z-10 flex items-center gap-1">
