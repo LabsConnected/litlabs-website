@@ -8488,6 +8488,14 @@ async function resumeAgentLoopV2Inner(
     }
 
     const summary = summarizeToolResult(resume.toolId, result.result);
+    // Approved-execution truth must be visible server-side: the
+    // 2026-12-12 dog rebuild approved site.compose, the page never
+    // changed, and no log said whether the write landed or failed.
+    console.warn(
+      `[approved-tool] ${resume.toolId} success=${result.success}` +
+        (result.error ? ` error=${String(result.error).slice(0, 400)}` : "") +
+        ` summary=${summary.slice(0, 200)}`,
+    );
     // A resumed call is one that required approval, so treat an unknown
     // tool as mutating rather than silently crediting a read-only step.
     const resumedReadOnly = availableTools.find((t) => t.id === resume.toolId)?.readOnly ?? false;
