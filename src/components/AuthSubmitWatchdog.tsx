@@ -31,7 +31,9 @@ export default function AuthSubmitWatchdog({
   const timerRef = useRef<number | null>(null);
   const submittedRef = useRef(false);
   const onStuckRef = useRef(onStuck);
-  onStuckRef.current = onStuck;
+  useEffect(() => {
+    onStuckRef.current = onStuck;
+  }, [onStuck]);
 
   useEffect(() => {
     const showStuck = () => {
