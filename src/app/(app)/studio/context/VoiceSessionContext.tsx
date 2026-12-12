@@ -959,6 +959,10 @@ export function VoiceSessionProvider({
           const heardSoFar = `${dictationFinalRef.current} ${interim}`.trim();
           setTranscript(heardSoFar);
           if (heardSoFar) {
+            // Words are landing — any stale "didn't hear anything"
+            // banner from a previous attempt is now false. Clear it
+            // the moment speech is heard, not on the next mic start.
+            setErrorMessage(null);
             setMicStatus(`Hearing you: “${heardSoFar.slice(-90)}”`);
           }
           if (interim && voiceStateRef.current === "listening") {
@@ -1068,6 +1072,10 @@ export function VoiceSessionProvider({
             updateDiagnostics({ micActive: false });
             return;
           }
+          // Successful dictation: the error banner must not outlive
+          // the turn it failed on (Larry, 2026-12-12: dictated turn
+          // landed and LiTT replied, banner still showing).
+          setErrorMessage(null);
           // Words land in the composer for review; the user sends them.
           submittedTranscriptRef.current = finalText;
           setTranscript(finalText);

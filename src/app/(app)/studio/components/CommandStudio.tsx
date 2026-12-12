@@ -112,6 +112,7 @@ import { popupsAllowed, usePopupAreaStore } from "../stores/usePopupAreaStore";
 import { PopupAreaChrome, PopupAreaEdgeTab, PopupAreaRestoreTab } from "./PopupAreaControls";
 import BrowserPeekCard from "./BrowserPeekCard";
 import WorkPeekCard from "./WorkPeekCard";
+import LivePreviewWindow from "./LivePreviewWindow";
 import ContextInspector from "./shell/ContextInspector";
 import ResizeHandle from "./shell/ResizeHandle";
 import StudioDeploySurface from "./shell/StudioDeploySurface";
@@ -1896,6 +1897,20 @@ function CommandStudioContent() {
     workActivePrevRef.current = workActive;
   }, [workActive]);
   const workPeekVisible = workActive || workPeekFinished;
+  // Live preview window above chat (Larry spec, 2026-12-12): the
+  // actual site being built, embedded above the composer while LiTT
+  // works, detachable to his small PiP, fullscreen, or collapsed.
+  // Opens on its own when a build/edit run starts in a project;
+  // closing dismisses it until the next run or the Show live site tap.
+  const [livePreviewOpen, setLivePreviewOpen] = useState(false);
+  const [livePreviewDismissed, setLivePreviewDismissed] = useState(false);
+  useEffect(() => {
+    if (workActive && capabilities.projectId) {
+      setLivePreviewOpen(true);
+      setLivePreviewDismissed(false);
+    }
+  }, [workActive, capabilities.projectId]);
+  const livePreviewVisible = Boolean(capabilities.projectId) && livePreviewOpen && !livePreviewDismissed;
   const refreshTasks = studioTasks.refresh;
   const taskSeededRef = useRef<string | null>(null);
 
@@ -3740,6 +3755,40 @@ function CommandStudioContent() {
           above the composer line and no higher — never a full-width
           bar covering the chat. Same window on desktop, anchored
           above the composer corner. Never auto-expands. */}
+      {livePreviewVisible && (littActiveTab === "chat" || approvalWaiting) && (
+        <LivePreviewWindow
+          title={capabilities.projectName ? `Live site — ${capabilities.projectName}` : "Live site"}
+          onClose={() => { setLivePreviewOpen(false); setLivePreviewDismissed(true); }}
+        >
+          <StudioPreviewPanel
+            projectId={capabilities.projectId}
+            projectName={capabilities.projectName}
+            repositoryName={capabilities.repositoryName}
+            branch={capabilities.activeBranch}
+            sourceKind={capabilities.sourceKind}
+            sourceStatus={capabilities.sourceStatus}
+            versionControl={capabilities.versionControl}
+            workspaceStatus={capabilities.workspaceStatus ?? null}
+            lastRunFailureNote={lastRunFailureNote}
+            onSelectionChange={setPreviewSelection}
+            refreshKey={previewRefreshKey + workspaceRevision}
+            onViewLogs={() => summonBoardPanel("terminal")}
+          />
+        </LivePreviewWindow>
+      )}
+      {capabilities.projectId && !livePreviewVisible && littActiveTab === "chat" && (
+        <div className="flex shrink-0 justify-end px-3 pb-1.5">
+          <button
+            type="button"
+            onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }}
+            className="rounded-full border px-3 py-1.5 text-[11px] font-black"
+            style={{ borderColor: "var(--color-accent)", color: "var(--color-accent)" }}
+            data-testid="live-preview-show"
+          >
+            Show live site
+          </button>
+        </div>
+      )}
       {(workPeekVisible || approvalWaiting) && (popupAutoPopups || approvalWaiting) && ((isMobileLitt && (workPeekStage !== "dismissed" || approvalWaiting) && (littActiveTab === "chat" || approvalWaiting)) || (!isMobileLitt && viewportTier !== null && popupAreaVisible && !browserDockOpen && (workPeekStage === "peek" || approvalWaiting))) && (
         <div
           className="pointer-events-none flex shrink-0 justify-end px-3 pb-2"

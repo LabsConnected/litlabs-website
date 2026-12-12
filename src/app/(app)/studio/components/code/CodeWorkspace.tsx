@@ -23,6 +23,7 @@ import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { STUDIO_EVENT_OPEN_CODE_VIEW, STUDIO_EVENT_OPEN_FILE } from "@/lib/canvas/panel-actions";
 import type { ConnectionCapabilities } from "../../hooks/useConnectionSummary";
 import { StudioFilePreview } from "../StudioFilePreview";
+import { attemptWorkspacePrepare } from "@/lib/studio/host-exec-session";
 
 const StudioPlanSurface = dynamic(() => import("../StudioPlanSurface"), { ssr: false });
 
@@ -421,6 +422,33 @@ export function CodeWorkspace({
       if (!silent) setLoading(false);
     }
   }, [projectId, requestJson]);
+
+  // Retry that actually recovers: ask the server to prepare the
+  // workspace again (the same guarded helper the board banner uses),
+  // then reload the directory. If preparation cannot succeed here,
+  // the plain reason replaces the banner instead of a futile loop.
+  const [reconnecting, setReconnecting] = useState(false);
+  const retryWorkspace = useCallback(async () => {
+    if (!projectId || reconnecting) return;
+    setReconnecting(true);
+    try {
+      const outcome = await attemptWorkspacePrepare(projectId, async () =>
+        fetch(`/api/studio-projects/${encodeURIComponent(projectId)}/workspace/prepare`, {
+          method: "POST",
+          credentials: "include",
+          headers: await authHeaders(true),
+          signal: AbortSignal.timeout(120000),
+        }),
+      );
+      if (outcome.kind === "failed") {
+        setError("Your project workspace still isn't connected. Chat still works — tap Retry to try reconnecting again.");
+        return;
+      }
+      await loadDirectory(".");
+    } finally {
+      setReconnecting(false);
+    }
+  }, [projectId, reconnecting, authHeaders, loadDirectory]);
 
   // Reset state ONLY when the actual project identity changes.
   // Uses a ref to compare — callback identity changes, preparation status
@@ -985,10 +1013,17 @@ export function CodeWorkspace({
       </div>
 
       {/* Error banner */}
-      {error && (
-        <div className="shrink-0 border-b px-3 py-1.5 text-[11px]" style={{ borderColor: "rgba(239,68,68,0.2)", backgroundColor: "rgba(239,68,68,0.06)", color: "#dc2626" }}>
-          {error}
-          <button type="button" onClick={() => setError(null)} className="ml-2 text-[10px] underline">dismiss</button>
+      {error && projectId && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-[11px]" style={{ borderColor: "rgba(227,179,65,0.25)", backgroundColor: "rgba(227,179,65,0.07)", color: "var(--text-secondary)" }} role="status" data-testid="code-workspace-notice">
+          <span className="min-w-0 flex-1">
+            {/workspace not ready|workspace.*(failed|unavailable|not connected)/i.test(error)
+              ? "Your project workspace isn't connected yet — chat still works. Reconnect to load your files."
+              : error}
+          </span>
+          <button type="button" onClick={() => void retryWorkspace()} disabled={reconnecting} className="rounded px-2 py-0.5 text-[10px] font-bold underline disabled:opacity-40">
+            {reconnecting ? "Reconnecting…" : "Retry"}
+          </button>
+          <button type="button" onClick={() => setError(null)} className="text-[10px] underline">dismiss</button>
         </div>
       )}
 
@@ -1012,8 +1047,8 @@ export function CodeWorkspace({
       <div className="flex min-h-0 flex-1" data-testid="code-box-code-view">
         {/* Left: File Explorer */}
         <div
-          className="shrink-0 overflow-y-auto glass-panel"
-          style={{ width: 220, borderRight: "1px solid var(--glass-border)", borderRadius: 0 }}
+          className="w-[220px] shrink-0 overflow-y-auto glass-panel max-[640px]:w-[132px]"
+          style={{ borderRight: "1px solid var(--glass-border)", borderRadius: 0 }}
         >
           <div className="sticky top-0 z-10 flex items-center justify-between px-2.5 py-2" style={{ backgroundColor: "var(--studio-surface)", borderBottom: "1px solid var(--studio-border)" }}>
             <span className="text-[10px] font-black uppercase tracking-[0.1em]" style={{ color: "var(--text-muted)" }}>Files</span>
@@ -1077,14 +1112,15 @@ export function CodeWorkspace({
             </div>
           )}
           {(workspaceStatus === "failed" || workspaceStatus === "error") && (
-            <div className="flex items-center gap-1.5 border-b px-2.5 py-1.5 text-[10px]" style={{ borderColor: "rgba(239,68,68,0.2)", color: "#dc2626" }}>
-              <span>Workspace recovery failed</span>
+            <div className="flex flex-wrap items-center gap-1.5 border-b px-2.5 py-1.5 text-[10px]" style={{ borderColor: "rgba(227,179,65,0.25)", color: "var(--text-secondary)" }} role="status">
+              <span>Workspace is not connected yet.</span>
               <button
                 type="button"
-                onClick={() => projectId && void loadDirectory(".")}
-                className="ml-1 rounded px-1.5 py-0.5 text-[9px] font-bold underline hover:bg-white/8"
+                onClick={() => void retryWorkspace()}
+                disabled={reconnecting}
+                className="ml-1 rounded px-1.5 py-0.5 text-[9px] font-bold underline hover:bg-white/8 disabled:opacity-40"
               >
-                Retry
+                {reconnecting ? "Reconnecting…" : "Retry"}
               </button>
             </div>
           )}
@@ -1109,7 +1145,7 @@ export function CodeWorkspace({
         </div>
 
         {/* Center: Editor + Preview */}
-        <div className="flex min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 max-[640px]:flex-col">
           {/* Editor — shown in code and split modes */}
           {(viewMode === "code" || viewMode === "split") && (
             <div className="flex min-w-0 flex-1 flex-col" style={viewMode === "split" ? { borderRight: "1px solid var(--studio-border)" } : {}}>

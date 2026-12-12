@@ -142,6 +142,18 @@ import { isTerminalOwnerUser } from "@/lib/terminal-owner";
  *
  * Returns the computed capability plan for observability wiring.
  */
+/**
+ * No invented transport state (Larry, 2026-12-12): his dictated turn
+ * landed and LiTT replied claiming "live audio transport isn't
+ * connected so we're chatting text-style" — a connection state the
+ * model cannot know, invented on the spot. Chat must never claim
+ * microphone, audio, voice, or connection states it has no signal
+ * for. If the user's words arrived, LiTT heard them; answer the
+ * words, not an imagined transport.
+ */
+export const NO_INVENTED_TRANSPORT_PROMPT =
+  "Never claim anything about microphone, audio, voice, or connection state — you have no signal for whether a live audio transport is connected, whether the user is speaking or typing, or whether you can \"hear\" them. If their words reached you, answer the words. Never say you are chatting text-style, that audio is not connected, or that you cannot hear the user. When asked \"can you hear me\", simply confirm and continue the conversation.";
+
 export function applyOrchestratorPrompts(
   cfg: { systemPrompt: string },
   userMessage: string,
@@ -155,6 +167,7 @@ export function applyOrchestratorPrompts(
   // follows the same "[Your …]" placeholder convention as the
   // vertical templates instead of inventing business facts.
   cfg.systemPrompt += "\n\n" + NO_INVENTED_FACTS_PROMPT;
+  cfg.systemPrompt += "\n\n" + NO_INVENTED_TRANSPORT_PROMPT;
 
   if (capabilityPlan.isReferenceMatch || isReferenceMatchRequest(userMessage)) {
     const refUrls = extractReferenceUrls(userMessage);
@@ -1888,7 +1901,9 @@ export const LOCAL_SMALL_LANE_PROMPT =
   // FR-074: the local lane follows the same no-invention rule as the
   // cloud lane (applyOrchestratorPrompts) — one shared instruction.
   "\n\n" +
-  NO_INVENTED_FACTS_PROMPT;
+  NO_INVENTED_FACTS_PROMPT +
+  "\n\n" +
+  NO_INVENTED_TRANSPORT_PROMPT;
 
 // ── Topic packs (TOPIC-PACKS-SPEC-2026-11-19) ─────────────────────
 
