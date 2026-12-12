@@ -3005,6 +3005,12 @@ async function maybeEnrichStaticSiteVisuals(
         writtenHashes.set(file, hash);
       }
     }
+    await diagLocalLog(
+      `enrich resolved=${report.imagesResolved} failed=${report.imagesFailed} ` +
+      `placeholders=${report.placeholdersUsed} changed=${JSON.stringify(report.filesChanged)} ` +
+      `hashes=${JSON.stringify(Object.fromEntries(Object.entries(report.finalContentHashes).map(([f, h]) => [f, h.slice(0, 12)])))} ` +
+      `unresolved=${JSON.stringify(report.unresolvedPlaceholders.slice(0, 6))}`,
+    );
     // Leftover-slot guard (2026-12-12 dog proof): enrichment that
     // scanned nothing or aborted early must not let a page full of
     // data-litt-image slots clean-pass. Re-read the touched HTML;
@@ -4298,6 +4304,23 @@ export async function readFileFresh(
   expectedHashes: ReadonlyMap<string, string>,
   opts?: { maxReads?: number; delayMs?: number },
 ): Promise<FreshReadBack> {
+  const result = await readFileFreshInner(transport, path, expectedHashes, opts);
+  const expected = expectedHashes.get(path);
+  if (expected) {
+    await diagLocalLog(
+      `readFileFresh ${path} fresh=${result.fresh} reads=${result.reads} ` +
+      `expected=${expected.slice(0, 12)} actual=${contentHashOf(result.content).slice(0, 12)} size=${result.size}`,
+    );
+  }
+  return result;
+}
+
+async function readFileFreshInner(
+  transport: { readFile(path: string): Promise<{ content: string; size: number }> },
+  path: string,
+  expectedHashes: ReadonlyMap<string, string>,
+  opts?: { maxReads?: number; delayMs?: number },
+): Promise<FreshReadBack> {
   const expected = expectedHashes.get(path);
   const maxReads = opts?.maxReads ?? 4;
   const delayMs = opts?.delayMs ?? 400;
@@ -4326,6 +4349,17 @@ export async function readFileFresh(
     }
   }
   return { ...last, fresh: false, staleRecovered: true, reads };
+}
+
+/** Local-first diagnostics: approved-tool + read-back truth to a temp log. */
+export async function diagLocalLog(line: string): Promise<void> {
+  if (process.env.LITT_LOCAL_FIRST !== "1") return;
+  try {
+    const { appendFileSync } = await import("fs");
+    const { tmpdir } = await import("os");
+    const { join } = await import("path");
+    appendFileSync(join(tmpdir(), "litt-approved-tool.log"), `${new Date().toISOString()} ${line}\n`);
+  } catch { /* diagnostics never break the run */ }
 }
 
 function writtenFileList(
@@ -6502,6 +6536,7 @@ async function runAgentLoopV2Inner(
         ...(fabricationCheck.violations.length > 0 ? { errorCount: fabricationCheck.violations.length } : {}),
       });
       if (fabricationCheck.violations.length > 0) {
+        await diagLocalLog(`fabrication violations=${JSON.stringify(fabricationCheck.violations.map((v) => `${v.section}: ${v.message} [matched: ${v.matched}]`)).slice(0, 900)}`);
         failedHonestly = fabricationFailureMessage(fabricationCheck.violations);
         finalText = failedHonestly;
       }
@@ -8682,6 +8717,20 @@ async function resumeAgentLoopV2Inner(
         (result.error ? ` error=${String(result.error).slice(0, 400)}` : "") +
         ` summary=${summary.slice(0, 200)}`,
     );
+    if (process.env.LITT_LOCAL_FIRST === "1") {
+      try {
+        const { appendFileSync } = await import("fs");
+        const { tmpdir } = await import("os");
+        const { join } = await import("path");
+        appendFileSync(
+          join(tmpdir(), "litt-approved-tool.log"),
+          `${new Date().toISOString()} ${resume.toolId} success=${result.success}` +
+            ` project=${transport.projectId} workspace=${transport.workspaceId}` +
+            (result.error ? ` error=${String(result.error).slice(0, 600)}` : "") +
+            ` result=${JSON.stringify(result.result ?? null).slice(0, 600)}\n`,
+        );
+      } catch { /* diagnostics never break the run */ }
+    }
     // A resumed call is one that required approval, so treat an unknown
     // tool as mutating rather than silently crediting a read-only step.
     const resumedReadOnly = availableTools.find((t) => t.id === resume.toolId)?.readOnly ?? false;
@@ -10552,6 +10601,7 @@ async function resumeAgentLoopV2Inner(
         ...(fabricationCheck.violations.length > 0 ? { errorCount: fabricationCheck.violations.length } : {}),
       });
       if (fabricationCheck.violations.length > 0) {
+        await diagLocalLog(`fabrication violations=${JSON.stringify(fabricationCheck.violations.map((v) => `${v.section}: ${v.message} [matched: ${v.matched}]`)).slice(0, 900)}`);
         failedHonestly = fabricationFailureMessage(fabricationCheck.violations);
         finalText = failedHonestly;
       }

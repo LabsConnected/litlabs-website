@@ -609,3 +609,39 @@ describe("validateNoFabricatedContent — FR-093 prices/hours/placeholders", () 
     expect(result.violations.map((v) => v.section)).not.toContain("Prices");
   });
 });
+
+describe("validateNoFabricatedContent — labeled demo content (2026-12-12)", () => {
+  it("does not read a gallery img alt as an attributed review", () => {
+    const html = `<h1>Spring Lake Dog Grooming</h1><img src="assets/images/dog-1.jpg" alt="Spring Lake Dog Grooming — Pet Services in Spring Lake, MI photo 1" style="width:100%">`;
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", html)],
+      providedFacts: "Dog grooming in Spring Lake, Michigan",
+    });
+    expect(result.violations.map((v) => v.section)).not.toContain("Testimonials");
+  });
+
+  it("still flags a real attributed quote in visible text", () => {
+    const html = `<p>&ldquo;They treated my dog like family and the groom was perfect.&rdquo; — Sarah Chen</p>`;
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", html)],
+      providedFacts: "Dog grooming in Spring Lake, Michigan",
+    });
+    expect(result.violations.map((v) => v.section)).toContain("Testimonials");
+  });
+
+  it("passes a clearly labeled sample price, flags an unlabeled one", () => {
+    const labeled = `<div class="card"><h3>Bath &amp; brush</h3><div class="card-price">from $45</div><p>Warm bath and brush-out. Sample price — update with your real price.</p></div>`;
+    const okResult = validateNoFabricatedContent({
+      files: [file("index.html", labeled)],
+      providedFacts: "Dog grooming with services and prices",
+    });
+    expect(okResult.violations.map((v) => v.section)).not.toContain("Prices");
+
+    const unlabeled = `<div class="card"><h3>Bath &amp; brush</h3><div class="card-price">from $45</div><p>Warm bath and brush-out.</p></div>`;
+    const badResult = validateNoFabricatedContent({
+      files: [file("index.html", unlabeled)],
+      providedFacts: "Dog grooming with services and prices",
+    });
+    expect(badResult.violations.map((v) => v.section)).toContain("Prices");
+  });
+});

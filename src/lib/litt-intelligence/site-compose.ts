@@ -416,6 +416,20 @@ function renderGallery(sec: SitePlanSection): string {
   return `<div class="gallery-grid">${html}</div>`;
 }
 
+/**
+ * Strip dash-attributions ("— Pet Services", "-- Sarah Chen") from a
+ * testimonial quote: the attribution is the invented fact, and the
+ * fabrication guard rightly flags any quote carrying one — sample
+ * label or not (dog proof 2026-12-12: quote text itself carried
+ * "— Pet Services" past the sample-labeled cite).
+ */
+export function stripQuoteAttribution(quote: string): string {
+  return quote
+    .replace(/\s*(?:—|–|―|--)\s*[A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+){0,3}(?=\s*(?:[.!?]|$))/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 function renderTestimonials(sec: SitePlanSection): string {
   const items = (sec.items ?? []).slice(0, 6);
   // Testimonials are facts: the renderer labels every one a sample,
@@ -426,7 +440,7 @@ function renderTestimonials(sec: SitePlanSection): string {
   // shape (author vs name vs role) can slip an invented attribution
   // past the fabrication guard at settlement.
   const cards = items.map((it) => {
-    const rawQuote = String(it.quote ?? it.text ?? "");
+    const rawQuote = stripQuoteAttribution(String(it.quote ?? it.text ?? ""));
     const quote = /sample/i.test(rawQuote)
       ? rawQuote
       : `Sample review — replace with a real customer review. ${rawQuote}`.trim();
@@ -1046,9 +1060,10 @@ export function repairSitePlan(
       for (const it of sec.items.filter(isObj)) {
         const author = String(it.author ?? "").trim();
         if (!/^sample/i.test(author)) it.author = "Sample review";
-        if (!/sample/i.test(String(it.quote ?? ""))) {
-          it.quote = `Sample review — replace with a real customer review. ${String(it.quote ?? "")}`.trim();
-        }
+        const cleanedQuote = stripQuoteAttribution(String(it.quote ?? ""));
+        it.quote = /sample/i.test(cleanedQuote)
+          ? cleanedQuote
+          : `Sample review — replace with a real customer review. ${cleanedQuote}`.trim();
       }
     }
     if (String(sec.kind).toLowerCase() === "contact" && Array.isArray(sec.items)) {

@@ -417,6 +417,15 @@ export function validateNoFabricatedContent(input: {
         const amount = m[0].replace(/\s/g, "");
         const bare = amount.replace(/^\$/, "").replace(/,/g, "");
         if (traceable(amount) || traceable(bare) || traceable(`$${bare}`)) continue;
+        // A clearly labeled sample/demo price ("Sample price — update
+        // with your real price" in the same card) is honest demo
+        // content the owner is told to replace, not fabrication
+        // (2026-12-12 build truth, same rule as sample reviews).
+        const priceWindow = visibleContent.slice(
+          Math.max(0, (m.index ?? 0) - 120),
+          (m.index ?? 0) + 320,
+        );
+        if (/\b(sample|example|demo)\s+price\b/i.test(priceWindow)) continue;
         add(
           "Prices",
           `Your site shows a price (${amount}) that was not provided for your business. ` +
@@ -529,8 +538,14 @@ function yearsClaimIsTraceable(
  * Returns the attributed name and the text to excerpt, or null.
  */
 function matchAttributedTestimonial(
-  content: string,
+  rawContent: string,
 ): { name: string; matched: string } | null {
+  // Attribute values are not endorsements: a gallery alt like
+  // "Spring Lake Dog Grooming — Pet Services in Spring Lake, MI photo 1"
+  // otherwise reads as a quoted review attributed to "Pet Services"
+  // (2026-12-12 dog build). Strip attributes, keep bare tags so the
+  // <cite>/<blockquote> shapes still match.
+  const content = rawContent.replace(/<(\/?)([a-zA-Z][\w-]*)(?:\s[^>]*)?>/g, "<$1$2>");
   // <cite> attribution holding a personal name.
   const citeRe = /<cite[^>]*>\s*([^<]{2,80}?)\s*<\/cite>/gi;
   for (let m = citeRe.exec(content); m !== null; m = citeRe.exec(content)) {

@@ -180,3 +180,28 @@ describe("demo services repair", () => {
     expect(items.some((it) => String(it.price ?? "").includes("$"))).toBe(true);
   });
 });
+
+// 2026-12-12: quote text itself carried "— Pet Services" attribution
+// past the sample-labeled cite; fabrication guard flagged it.
+describe("testimonial quote attribution strip", () => {
+  it("strips dash-attribution from model testimonial quotes", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { kind: "testimonials", heading: "Reviews", items: [
+          { quote: "They treated my dog like family. — Pet Services", author: "Pet Services" },
+          { quote: "Best groom in town -- Sarah Chen", author: "Sarah Chen" },
+        ] },
+      ],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+    const html = composeSiteHtml(v.plan!);
+    expect(html).not.toContain("family. — Pet Services");
+    expect(html).not.toContain("Sarah Chen");
+    expect(html).toContain("Sample review");
+    expect(html).toContain("treated my dog like family");
+  });
+});
