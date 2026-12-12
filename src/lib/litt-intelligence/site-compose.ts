@@ -799,7 +799,17 @@ export function repairSitePlan(
     plan.description = pack.seo.descriptionPattern
       .replace(/\{Business\}/g, title).replace(/\{City\}/g, "your area").replace(/\{State\}/g, "").replace(/\s{2,}/g, " ").trim();
   }
-  if (!str(plan.seoTitle, 140)) {
+  // SEO title: regenerate when missing OR when a model-supplied title
+  // lacks the pack pattern's topic literal -- validation bounces that
+  // shape (2026-12-12: "must include pet services in") and the retry
+  // turn is the one provider failures kill.
+  const seoLiteral = pack.seo.titlePattern
+    .split(/\{[^}]+\}/)
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part.length >= 3)
+    .sort((a, b) => b.length - a.length)[0];
+  const seoTitle = str(plan.seoTitle, 140);
+  if (!seoTitle || (seoLiteral && !seoTitle.toLowerCase().includes(seoLiteral))) {
     plan.seoTitle = pack.seo.titlePattern
       .replace(/\{Business\}/g, title).replace(/\{City\}/g, "your area").replace(/\{State\}/g, "").replace(/\s{2,}/g, " ").trim();
   }

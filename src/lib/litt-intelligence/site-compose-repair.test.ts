@@ -119,3 +119,18 @@ describe("composed header passes the header judge", () => {
     expect(findHeaderNavViolations(html)).toEqual([]);
   });
 });
+
+describe("seoTitle repair", () => {
+  it("regenerates a model seoTitle lacking the pack literal", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      seoTitle: "Lakeside Paws Dog Grooming",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [{ kind: "services", heading: "Services", items: [{ title: "Bath", text: "From $45" }] }],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    expect(String(repaired.seoTitle).toLowerCase()).toContain("pet services in");
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+  });
+});

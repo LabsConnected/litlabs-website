@@ -8389,6 +8389,14 @@ async function resumeAgentLoopV2Inner(
   // calls (the silent mid-build stall) — see resolveZeroToolCalls.
   let continuationNudges = 0;
   let readLoopNudges = 0;
+  // Deterministic build completion (2026-12-12 dog rebuild): an
+  // approved site.compose that landed IS the finished build. Letting
+  // the model wander afterward (preview.stop, deploy.verify,
+  // insert_asset 404s, 5-minute Ollama turns) stale-failed the
+  // segment at 10 minutes with the page already written. Settle
+  // without further model turns unless a repair offer fired or the
+  // user asked to deploy in the same instruction.
+  let approvedComposeTitle: string | null = null;
   // Evidence-answer recovery (2026-12-01): same contract as the
   // initial loop — set locally or copied back from the deferred
   // batch state; the finalize synthesizes the answer from the
@@ -8488,6 +8496,12 @@ async function resumeAgentLoopV2Inner(
     }
 
     const summary = summarizeToolResult(resume.toolId, result.result);
+    if (resume.toolId === "site.compose" && result.success) {
+      const planTitle =
+        (resume.inputs?.plan as Record<string, unknown> | undefined)?.title ??
+        resume.inputs?.title;
+      approvedComposeTitle = typeof planTitle === "string" && planTitle.trim() ? planTitle.trim() : "Your page";
+    }
     // Approved-execution truth must be visible server-side: the
     // 2026-12-12 dog rebuild approved site.compose, the page never
     // changed, and no log said whether the write landed or failed.
@@ -8921,9 +8935,25 @@ async function resumeAgentLoopV2Inner(
   // stall-guard approval-accounting contract).
   const resumeLoopLogStart = toolCallLog.length;
 
+  const composeBuildComplete =
+    approvedComposeTitle !== null &&
+    !cancelled &&
+    !failedHonestly &&
+    !literalRepairFeedbackGiven &&
+    !contrastRepairFeedbackGiven &&
+    !layoutRepairFeedbackGiven &&
+    !instructionRequestsDeploy(resumeUserMessage);
+  if (composeBuildComplete) {
+    finalText =
+      `Done -- I built ${approvedComposeTitle} and the page is written in your project. ` +
+      `Open Static View to see it. Publishing is a separate step: ask me to publish ` +
+      `when you are ready and I will ask for that approval on its own.`;
+    localProgress.emit({ type: "status", summary: "Build complete -- page written." });
+  }
+
   // Continue the loop (skipped entirely when the deferred batch
   // already forced the evidence-answer settle).
-  while (stepsUsed < cfg.maxSteps && !cancelled && !failedHonestly) {
+  while (stepsUsed < cfg.maxSteps && !cancelled && !failedHonestly && !composeBuildComplete) {
     // Evidence-answer settle (2026-12-01): a cap or the duplicate
     // guard forced answer synthesis — stop stepping and let finalize
     // produce it. Checked at the top of the body so the loop-exit
