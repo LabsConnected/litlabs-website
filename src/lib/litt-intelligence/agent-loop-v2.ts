@@ -3874,15 +3874,20 @@ async function runPreApprovalWriteValidation(
   // pack plans are repaired deterministically pre-validation, so a
   // compose bounce means something genuinely unfixable — two bounces
   // total, then a plain stop, never ~19 minutes of model retries.
+  if (toolCall.toolId === "site.compose") env.packRepairAttempts.count += 1;
   const composeExhausted =
-    toolCall.toolId === "site.compose" && env.writeRecoveryBudget.count >= 2;
+    toolCall.toolId === "site.compose" && env.packRepairAttempts.count >= 3;
   const attemptExhausted = recoveryAttempt >= WRITE_RECOVERY_ATTEMPT_LIMIT || composeExhausted;
   const budgetExhausted = env.writeRecoveryBudget.count > WRITE_RECOVERY_BOUNCE_BUDGET;
   const recoveryMessage = toolCall.toolId === "apply_patch"
     ? await buildPatchRecoveryMessage(toolCall.inputs, transport, writeError, recoveryAttempt)
     : toolCall.toolId === "files.write"
       ? await buildFilesWriteRecoveryMessage(toolCall.inputs, transport, writeError, recoveryAttempt)
-      : writeError;
+      : toolCall.toolId === "site.compose"
+        ? `${writeError} Re-emit the SAME site.compose plan now with the correction applied` +
+          `${/overwrite/i.test(writeError) ? ' — include "allowOverwrite": true, since replacing the page is the intent' : ""}. ` +
+          `Do not research further and do not switch tools.`
+        : writeError;
   const result: ToolCallResult = {
     toolCallId: toolCall.toolCallId,
     toolId: toolCall.toolId,
