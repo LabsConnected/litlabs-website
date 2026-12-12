@@ -43,7 +43,7 @@ const PHASE_LABELS: Record<ExecutionPhase, string> = {
   testing: "Testing",
   verifying: "Verifying",
   deploying: "Deploying",
-  awaiting_approval: "Waiting for your approval",
+  awaiting_approval: "Approval needed",
   awaiting_input: "Waiting for your reply",
   done: "Done",
   failed: "Failed",
@@ -71,8 +71,13 @@ export function deriveWorkPeekKind(input: {
   phase: ExecutionPhase;
   pendingApproval: unknown;
   latestToolId?: string;
+  approvalPhase?: string;
 }): WorkPeekKind {
-  if (input.pendingApproval || input.phase === "awaiting_approval") return "approval";
+  // Once the user has decided (submitting/executing) the gate is no
+  // longer waiting on them — the peek shows the work, not the ask.
+  const awaitingDecision =
+    input.approvalPhase !== "submitting" && input.approvalPhase !== "executing";
+  if (awaitingDecision && (input.pendingApproval || input.phase === "awaiting_approval")) return "approval";
   if (input.phase === "done") return "done";
   if (input.phase === "failed" || input.phase === "cancelled") return "failed";
   const tool = input.latestToolId ?? "";
@@ -90,7 +95,7 @@ export function deriveWorkPeekKind(input: {
 }
 
 const KIND_HEADLINES: Record<WorkPeekKind, string> = {
-  approval: "Approval",
+  approval: "Waiting for your approval",
   terminal: "Terminal",
   image: "Making image",
   build: "Building",
@@ -117,16 +122,32 @@ export default function WorkPeekCard({
   const phase = useExecutionStore((s) => s.phase);
   const isRunning = useExecutionStore((s) => s.isRunning);
   const pendingApproval = useExecutionStore((s) => s.pendingApproval);
+  const approvalPhase = useExecutionStore((s) => s.approvalPhase);
   const events = useExecutionStore((s) => s.events);
   const changesSummary = useExecutionStore((s) => s.changesSummary);
-  const statusLine = PHASE_LABELS[phase] ?? "Working…";
+  const isDeployGate =
+    pendingApproval?.toolId === "project.deploy" || pendingApproval?.toolId === "deploy.preview";
   const latestEvent = [...events].reverse().find((e) => e.summary?.trim());
   const latestToolEvent = [...events].reverse().find((e) => e.toolId);
   const kind = deriveWorkPeekKind({
     phase,
     pendingApproval,
     latestToolId: latestToolEvent?.toolId,
+    approvalPhase,
   });
+  // The status pill must never contradict the kind: a pending gate
+  // read "Planning" for 12 minutes in the dog-grooming proof because
+  // the pill followed the raw phase while the run waited on approval.
+  const statusLine =
+    kind === "approval"
+      ? "Waiting for your approval"
+      : approvalPhase === "executing"
+        ? isDeployGate
+          ? "Publishing…"
+          : "Working…"
+        : approvalPhase === "submitting"
+          ? "Sending approval…"
+          : (PHASE_LABELS[phase] ?? "Working…");
   const headline = KIND_HEADLINES[kind];
   const rawDetail = latestEvent?.summary?.trim();
   const plainDetail =
@@ -134,7 +155,9 @@ export default function WorkPeekCard({
       ? "LiTT is planning the next step in the target project."
       : rawDetail;
   const detailLine =
-    kind === "approval"
+    approvalPhase === "executing" && isDeployGate
+      ? "Publishing your site. This finishes or fails on its own — you will see the result here."
+      : kind === "approval"
       ? (pendingApproval?.reason ?? "LiTT needs your approval to continue.")
       : kind === "done"
         ? changesSummary
@@ -192,7 +215,7 @@ export default function WorkPeekCard({
         </span>
         <span className="sr-only">LiTT work window</span>
         <span
-          className="max-w-[76px] shrink-0 truncate rounded-full px-1.5 py-0.5 text-[9px] font-bold"
+          className="max-w-[104px] shrink-0 rounded-full px-1.5 py-0.5 text-center text-[9px] font-bold leading-tight"
           style={{
             backgroundColor: "color-mix(in srgb, var(--color-accent) 12%, transparent)",
             color: "var(--text-secondary)",

@@ -16,7 +16,7 @@ describe("WorkPeekCard", () => {
   beforeEach(() => {
     localStorage.clear();
     usePopupAreaStore.setState({ areaVisible: true, autoPopups: true });
-    useExecutionStore.setState({ phase: "editing", isRunning: true });
+    useExecutionStore.setState({ phase: "editing", isRunning: true, pendingApproval: null, approvalPhase: "idle" } as never);
   });
 
   it("renders the small peek with the run's live phase and an explicit Open action", () => {
@@ -30,6 +30,29 @@ describe("WorkPeekCard", () => {
     useExecutionStore.setState({ phase: "awaiting_approval", isRunning: true });
     render(<WorkPeekCard onExpand={vi.fn()} onClose={vi.fn()} />);
     expect(screen.getByTestId("work-peek-status")).toHaveTextContent("Waiting for your approval");
+  });
+
+  it("a pending approval reads Waiting for your approval even when the raw phase says Planning", () => {
+    useExecutionStore.setState({
+      phase: "planning",
+      isRunning: true,
+      pendingApproval: { toolId: "files.write", reason: "Approve this build step", pausedRunId: "p1" },
+      approvalPhase: "idle",
+    } as never);
+    render(<WorkPeekCard variant="mobile" onExpand={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId("work-peek-status")).toHaveTextContent("Waiting for your approval");
+    expect(screen.getByTestId("work-peek-open")).toHaveTextContent("Review approval");
+  });
+
+  it("an approved publish in flight reads Publishing, not waiting", () => {
+    useExecutionStore.setState({
+      phase: "awaiting_approval",
+      isRunning: true,
+      pendingApproval: { toolId: "deploy.preview", reason: "Publish", pausedRunId: "p2" },
+      approvalPhase: "executing",
+    } as never);
+    render(<WorkPeekCard variant="mobile" onExpand={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId("work-peek-status")).toHaveTextContent("Publishing…");
   });
 
   it("Open calls onExpand (stage two) and the close control calls onClose — nothing auto-expands", () => {

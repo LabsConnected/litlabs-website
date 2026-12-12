@@ -9,10 +9,12 @@ import type { PendingApproval } from "../stores/useExecutionStore";
 const POLL_INTERVAL_MS = 3000;
 
 /**
- * Maximum time to poll before giving up (ms).
- * 10 minutes — matches the server-side stale-run timeout.
+ * Maximum time to poll before giving up (ms). The server marks a
+ * processing run stale/failed at 10 minutes; polling two minutes past
+ * that guarantees the client observes the terminal failure instead of
+ * hanging silently at "Approved — running…" (2026-12-11 publish hang).
  */
-const POLL_TIMEOUT_MS = 15 * 60 * 1000;
+const POLL_TIMEOUT_MS = 12 * 60 * 1000;
 
 export interface ApprovalRunResult {
   finalText: string;
@@ -204,7 +206,7 @@ export function submitApprovalAndPoll(opts: {
       }
 
       if (!cancelled) {
-        onFailed?.("Approval timed out — please check the project status and try again.", { retryable: true });
+        onFailed?.("This took too long and was stopped — nothing is still running. Check the project, then try again.", { retryable: true, decisionRecorded: true });
       }
     } catch (err) {
       if (!cancelled) {

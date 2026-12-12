@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { customerToolLabel } from "../stores/useExecutionStore";
 
@@ -534,6 +535,26 @@ export function ApprovalCard({
   // Once a decision is submitted the gate is consumed server-side — the
   // buttons must not be clickable again while submitting/executing, and a
   // failed gate offers Retry (same paused run) instead of a second decision.
+  // Bounded, truthful executing status (2026-12-11 publish hang): show
+  // elapsed time so "running" is never a silent, open-ended wait. The
+  // server marks a stalled run failed at 10 minutes and the client
+  // poller surfaces that — say so plainly.
+  const [executingSeconds, setExecutingSeconds] = useState(0);
+  useEffect(() => {
+    if (phase !== "executing") {
+      setExecutingSeconds(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = setInterval(() => {
+      setExecutingSeconds(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [phase]);
+  const executingLabel =
+    executingSeconds >= 60
+      ? `${Math.floor(executingSeconds / 60)}m ${executingSeconds % 60}s`
+      : `${executingSeconds}s`;
   const showButtons = !autoApproved && onResolve != null && phase !== "failed";
   const buttonsDisabled = phase === "submitting" || phase === "executing";
 
@@ -811,7 +832,12 @@ export function ApprovalCard({
           className="pb-1.5 text-[10px] font-bold"
           style={{ color: "var(--text-secondary)" }}
         >
-          Approved — running…
+          Approved — running… ({executingLabel})
+          <div className="font-normal" style={{ color: "var(--text-muted)" }}>
+            {isDeploy
+              ? "Publishing usually finishes in under a minute. If it stalls, it is marked failed within 10 minutes — you will see the result here, never a silent hang."
+              : "If this stalls, it is marked failed within 10 minutes — you will see the result here, never a silent hang."}
+          </div>
         </div>
       )}
       {phase === "failed" && (

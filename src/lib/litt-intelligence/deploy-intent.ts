@@ -203,6 +203,10 @@ export function isDeployOnlyInstruction(instruction: string): boolean {
 export const DEPLOY_TOOL_IDS: ReadonlySet<string> = new Set([
   "project.deploy",
   "deploy.execute",
+  // Station alias delegating to project.deploy — the dog-grooming build
+  // (2026-12-11) chained THIS id unprompted after a build because the
+  // guard only knew the canonical ids. An alias inherits the guard.
+  "deploy.preview",
 ]);
 
 /** True when the tool is a deploy tool (by registry id). */
@@ -235,7 +239,7 @@ export function noDeployRefusalError(toolId: string): string {
  *  asked for a deploy. */
 export const NO_DEPLOY_PROMPT_NOTE =
   "NO DEPLOY IN THIS REQUEST: the user did not ask to deploy or publish anything. " +
-  "Do NOT call project.deploy or deploy.execute in this run — they are disabled. " +
+  "Do NOT call project.deploy, deploy.preview, or deploy.execute in this run — they are disabled. " +
   "Finish the work the user asked for and report it as built, not published.";
 
 /** The tool-result error fed back when a deploy-only run's model

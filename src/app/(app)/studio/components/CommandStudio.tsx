@@ -1911,6 +1911,37 @@ function CommandStudioContent() {
   // actioned here (not even for the frames before the
   // project-isolation reset effect runs).
   const visiblePendingApproval = approvalForConversation(pendingApproval, conversation.selectedConversationId);
+  // Approval surfacing (2026-12-11 dog-grooming proof): the whole-build
+  // approval card sat below the fold for 12 minutes while the PiP read
+  // "Planning" — a real user misses that LiTT is waiting on them. A
+  // waiting gate now (a) forces the small PiP visible in its
+  // approval-needed state, (b) scrolls the card into view once when
+  // the gate appears, and (c) PiP tap lands on the card itself.
+  const approvalWaiting = approvalAwaitingDecision(visiblePendingApproval, approvalPhase);
+  const scrollApprovalCardIntoView = useCallback(() => {
+    if (typeof document === "undefined") return;
+    const card = document.getElementById("studio-approval-card");
+    if (!card) return;
+    card.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    const approve = card.querySelector<HTMLButtonElement>("button:not([disabled])");
+    approve?.focus({ preventScroll: true });
+  }, []);
+  const approvalGateId = visiblePendingApproval?.pausedRunId ?? null;
+  const scrolledGateRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!approvalWaiting || !approvalGateId) return;
+    if (scrolledGateRef.current === approvalGateId) return;
+    scrolledGateRef.current = approvalGateId;
+    // On mobile the PiP + card live inside the chat sheet — a gate
+    // arriving while a tool surface (preview/code) is open must open
+    // the sheet once, or the cue exists but is not visible.
+    if (isMobileLitt) {
+      setMobileLittOpen(true);
+      setLittActiveTab("chat");
+    }
+    const timer = setTimeout(scrollApprovalCardIntoView, 80);
+    return () => clearTimeout(timer);
+  }, [approvalWaiting, approvalGateId, scrollApprovalCardIntoView, isMobileLitt]);
 
   const activityTask = studioTasks.tasks.find((task) => task.conversationId === conversation.selectedConversationId);
   const activityRunId = activityTask?.activeActionRunId ?? activityTask?.latestActionRunId ?? null;
@@ -3491,7 +3522,7 @@ function CommandStudioContent() {
   // own gate (visiblePendingApproval) — another project's gate
   // derives to null and never mounts here.
   const chatApprovalCard = visiblePendingApproval ? (
-    <div className="shrink-0 px-3 pt-2">
+    <div className="shrink-0 px-3 pt-2" id="studio-approval-card" data-testid="studio-approval-card-wrap">
       <ApprovalCard
         approval={visiblePendingApproval}
         onResolve={handleResolveApproval}
@@ -3709,7 +3740,7 @@ function CommandStudioContent() {
           above the composer line and no higher — never a full-width
           bar covering the chat. Same window on desktop, anchored
           above the composer corner. Never auto-expands. */}
-      {workPeekVisible && popupAutoPopups && ((isMobileLitt && workPeekStage !== "dismissed" && littActiveTab === "chat") || (!isMobileLitt && viewportTier !== null && popupAreaVisible && !browserDockOpen && workPeekStage === "peek")) && (
+      {(workPeekVisible || approvalWaiting) && (popupAutoPopups || approvalWaiting) && ((isMobileLitt && (workPeekStage !== "dismissed" || approvalWaiting) && (littActiveTab === "chat" || approvalWaiting)) || (!isMobileLitt && viewportTier !== null && popupAreaVisible && !browserDockOpen && (workPeekStage === "peek" || approvalWaiting))) && (
         <div
           className="pointer-events-none flex shrink-0 justify-end px-3 pb-2"
           data-testid={isMobileLitt ? "mobile-work-peek-above-composer" : "desktop-work-peek-above-composer"}
@@ -3717,7 +3748,17 @@ function CommandStudioContent() {
           <WorkPeekCard
             variant={isMobileLitt ? "mobile" : "area"}
             showAutoPopupsSwitch
-            onExpand={() => (isMobileLitt ? setLittActiveTab("live") : setWorkPeekStage("expanded"))}
+            onExpand={() => {
+              if (approvalWaiting) {
+                // Review approval lands ON the card, never the Live tab.
+                setLittActiveTab("chat");
+                if (isMobileLitt) setMobileLittOpen(true);
+                setTimeout(scrollApprovalCardIntoView, 80);
+                return;
+              }
+              if (isMobileLitt) setLittActiveTab("live");
+              else setWorkPeekStage("expanded");
+            }}
             onClose={() => setWorkPeekStage("dismissed")}
           />
         </div>

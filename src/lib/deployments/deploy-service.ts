@@ -437,6 +437,9 @@ async function verifyDeploymentServing(args: {
         method: "GET",
         redirect: "follow",
         headers: { [DEPLOY_VERIFICATION_HEADER]: verificationToken },
+        // Bounded: a serving check that never answers must fail the
+        // attempt, not hang the publish (2026-12-11 publish hang).
+        signal: AbortSignal.timeout(10_000),
       });
     } catch (err) {
       const described = describeDeploymentFailure(err);

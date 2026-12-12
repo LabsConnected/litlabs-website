@@ -1459,7 +1459,7 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport) => {
   // Resolution is best-effort and only active behind the packs flag
   // (LITT_TOPIC_PACKS=1 — the single rollout switch, §4.6.1).
   let pack: import("./topic-packs/types").TopicPack | undefined;
-  const packsEnabled = process.env.LITT_TOPIC_PACKS === "1";
+  const packsEnabled = process.env.LITT_TOPIC_PACKS !== "0"; // default on; opt-out kill switch
   if (packsEnabled) {
     const { getPack } = await import("./topic-packs");
     pack = getPack(typeof inputs.pack === "string" ? inputs.pack : undefined);

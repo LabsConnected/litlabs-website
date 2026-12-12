@@ -744,7 +744,7 @@ export interface WebSearchResult {
    */
   results: Array<{ title: string; url: string | null; snippet: string | null }>;
   /** Which endpoint produced data: instant API, lite fallback, or neither. */
-  via: "instant" | "lite" | "none";
+  via: "instant" | "lite" | "bing" | "none";
   /** True when no instant answer was found (truthful empty state). */
   empty: boolean;
   /**
@@ -872,6 +872,24 @@ export async function webSearch(
       // never again masquerade as a successful zero-result search.
       liteError = err instanceof Error ? err.message : String(err);
     }
+    if (results.length === 0) {
+      // Second keyless fallback (Larry, 2026-12-11 "web things not
+      // working right"): DuckDuckGo bot-checks some IPs outright
+      // (HTTP 202 from Larry's PC, verified live), and with no Brave
+      // key configured that left chat with NO working search at all.
+      // Bing's HTML results answer from the same IP — parse the real
+      // titles/snippets/destinations; never invent.
+      try {
+        results = await bingSearch(q, opts);
+        if (results.length > 0) {
+          via = "bing";
+          empty = false;
+        }
+      } catch (err) {
+        const bingError = err instanceof Error ? err.message : String(err);
+        liteError = liteError ? `${liteError}; Bing fallback: ${bingError}` : bingError;
+      }
+    }
   }
 
   return { query: q, answer, abstract, abstractSource, abstractUrl, image, imageAlt, relatedTopics, results, via, empty, liteError };
@@ -957,6 +975,103 @@ async function liteDuckDuckGo(
     if (uddg) {
       try { url = decodeURIComponent(uddg[1]); } catch { url = null; }
     } else if (t.href.startsWith("http")) {
+      url = t.href;
+    }
+    return { title: t.title, url, snippet: snippets[i] ?? null };
+  });
+}
+
+
+/**
+ * Bing HTML search — second keyless fallback when DuckDuckGo lite is
+ * bot-checked. Parses `b_algo` result blocks: title link (destination
+ * carried base64url in the ck/a `u=a1...` parameter) and caption
+ * snippet. Throws when no parseable results — recorded by the caller.
+ */
+async function bingSearch(
+  q: string,
+  opts: { dnsResolver?: DnsResolver } = {},
+  max = 6,
+): Promise<WebSearchResult["results"]> {
+  const first = await bingSearchOnce(q, opts, max);
+  // Bing sometimes answers a natural-language query with an entity
+  // page ("dog grooming prices in Spring Lake Michigan" -> Dog
+  // Wikipedia, verified live 2026-12-11) while the filler-stripped
+  // query returns the real local results. Retry stripped when the
+  // top hits barely mention the query's content words.
+  const words = q.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/)
+    .filter((w) => w.length > 3 && !["what", "where", "when", "with", "near"].includes(w));
+  const topText = first.slice(0, 3).map((r) => `${r.title} ${r.snippet ?? ""}`).join(" ").toLowerCase();
+  const hits = words.filter((w) => topText.includes(w)).length;
+  if (words.length >= 3 && hits < Math.ceil(words.length / 2)) {
+    const stripped = q.replace(/\?+\s*$/, "").replace(/\b(in|at|the|a|an)\b/gi, " ").replace(/\s+/g, " ").trim();
+    if (stripped && stripped.toLowerCase() !== q.toLowerCase()) {
+      try {
+        const retry = await bingSearchOnce(stripped, opts, max);
+        if (retry.length > 0) {
+          const rel = retry.filter((r) => {
+            const text = `${r.title} ${r.snippet ?? ""}`.toLowerCase();
+            return words.filter((w) => text.includes(w)).length >= Math.min(2, words.length);
+          });
+          if (rel.length > 0) return rel;
+        }
+      } catch { /* keep first results */ }
+    }
+  }
+  // Never present off-topic entity results as the answer: keep only
+  // hits mentioning at least two of the query's content words (or one
+  // for short queries). An honest empty beats Dog Wikipedia for a
+  // grooming-prices question.
+  const relevant = first.filter((r) => {
+    const text = `${r.title} ${r.snippet ?? ""}`.toLowerCase();
+    return words.filter((w) => text.includes(w)).length >= Math.min(2, words.length);
+  });
+  return relevant;
+}
+
+async function bingSearchOnce(
+  q: string,
+  opts: { dnsResolver?: DnsResolver } = {},
+  max = 6,
+): Promise<WebSearchResult["results"]> {
+  const url = `https://www.bing.com/search?q=${encodeURIComponent(q)}&cc=US&mkt=en-US`;
+  const res = await safeFetch(url, {
+    timeoutMs: 12_000,
+    acceptContentTypes: ["text/html"],
+    headers: { "User-Agent": LITE_BROWSER_USER_AGENT },
+    dnsResolver: opts.dnsResolver,
+  });
+  if (!res.ok || !res.content) {
+    throw new SafeFetchError(`Bing search failed (status ${res.status})`, "network");
+  }
+  const html = res.content;
+  // Only b_algo blocks are organic results — answer boxes and entity
+  // cards also carry h2 links (a "Dog - Wikipedia" card led the list
+  // for a grooming-prices query in live verification).
+  const blocks = html.split(/class="b_algo"/).slice(1);
+  const titles: Array<{ href: string; title: string }> = [];
+  const snippets: Array<string | null> = [];
+  for (const block of blocks) {
+    const link = block.match(/<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
+    if (!link) continue;
+    const title = decodeEntities(link[2].replace(/<[^>]+>/g, "").trim());
+    if (!title) continue;
+    titles.push({ href: decodeEntities(link[1]), title });
+    const cap = block.match(/class="b_caption"[^>]*>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/);
+    snippets.push(cap ? decodeEntities(cap[1].replace(/<[^>]+>/g, "").trim()) : null);
+  }
+  if (titles.length === 0) {
+    throw new SafeFetchError(`Bing search returned no parseable results (status ${res.status})`, "network");
+  }
+  return titles.slice(0, max).map((t, i) => {
+    let url: string | null = null;
+    const u = t.href.match(/[?&]u=a1([^&]+)/);
+    if (u) {
+      try {
+        const decoded = Buffer.from(u[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+        if (decoded.startsWith("http")) url = decoded;
+      } catch { url = null; }
+    } else if (t.href.startsWith("http") && !t.href.includes("bing.com/ck/")) {
       url = t.href;
     }
     return { title: t.title, url, snippet: snippets[i] ?? null };

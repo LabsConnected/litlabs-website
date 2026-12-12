@@ -1901,7 +1901,12 @@ export const LOCAL_SMALL_LANE_PROMPT =
  * pack-free behavior is unchanged until the flag is set.
  */
 export function topicPacksEnabled(): boolean {
-  return process.env.LITT_TOPIC_PACKS === "1";
+  // Default ON (Larry, 2026-12-11 archetype ruling): the packs encode
+  // the demo-standard build bar, and the dog-grooming build came out
+  // "blah" precisely because this flag was never set anywhere, so no
+  // pack, brief, or compose enforcement ever attached. The env var is
+  // now an opt-OUT kill switch only.
+  return process.env.LITT_TOPIC_PACKS !== "0";
 }
 
 export interface TopicPackRunContext {
@@ -1917,7 +1922,7 @@ export interface TopicPackRunContext {
  */
 const TOPIC_PACK_COMPOSE_PROMPT =
   "## Building a new site page with site.compose\n" +
-  "For a NEW website page, prefer ONE site.compose call over hand-writing HTML: " +
+  "For a NEW website page, you MUST use ONE site.compose call — never hand-write the page HTML: " +
   "give it the site title, a theme, a hero (heading, subheading, call to action, image keywords) " +
   "and the full ordered section list with real copy — never lorem ipsum or placeholder text. " +
   "Photos are placed from the plan's image keywords automatically; do not call image tools for a composed page. " +
@@ -2018,7 +2023,7 @@ const LOCAL_BUILD_TOOL_NOTE =
   "deploy, search, or image tool. Work directly and efficiently:\n" +
   "- Read what you need once; do not repeatedly inspect the workspace.\n" +
   "- Emit EVERY files.write the site needs in ONE response — batch all writes together instead of one per turn.\n" +
-  "- For a new static site, a single files.write with complete inline-CSS HTML is acceptable and fastest.\n" +
+  "- For a NEW website page use ONE site.compose call (photo-led hero, services, about, gallery, booking, footer) — never hand-write thin HTML. files.write is for supporting files and edits.\n" +
   "- Call preview.start when the files are written to verify the render.";
 
 function toToolDefinition(tool: LiTTToolDefinition): ToolDefinition {
@@ -3703,6 +3708,19 @@ async function runPreApprovalWriteValidation(
       : toolCall.toolId === "files.write"
         ? validateFilesWriteInputs(toolCall.inputs)
         : null;
+  // Archetype gate (Larry, 2026-12-11): with a topic pack attached, a
+  // raw full-page HTML write bypasses the demo-standard composer and
+  // pack validation — refuse it pre-approval and steer to site.compose.
+  if (!writeError && toolCall.toolId === "files.write" && topicPackCtx) {
+    const { archetypeGateError } = await import("./archetype-gate");
+    writeError = archetypeGateError({
+      toolId: toolCall.toolId,
+      path: toolCall.inputs.path,
+      content: toolCall.inputs.content,
+      packId: topicPackCtx.pack.id,
+      checklistOnly: topicPackCtx.checklistOnly,
+    });
+  }
   // Full-overwrite gate (all lanes since ACC-01 F2): a files.write
   // or site.compose that replaces an existing page must declare
   // allowOverwrite or take the apply_patch path — whole-document

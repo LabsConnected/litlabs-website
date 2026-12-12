@@ -1691,11 +1691,11 @@ export function registerInternalTools(): void {
         // cloud models run. Topic packs (§4.6.1) additionally enable
         // it in production behind LITT_TOPIC_PACKS=1, so the rollout
         // can be staged and rolled back without a code revert.
-        enabled: !!(
-          process.env.LITT_LOCAL_SMALL === "1" ||
-          process.env.LITT_TOPIC_PACKS === "1" ||
-          /coder|fast|:(2|4|8)k$/i.test(process.env.OLLAMA_MODEL ?? "")
-        ),
+        // Enabled in every lane (Larry, 2026-12-11 archetype ruling):
+        // when compose was local-only, cloud-lane builds hand-wrote
+        // thin HTML and missed the demo standard. LITT_TOPIC_PACKS=0
+        // remains the kill switch.
+        enabled: process.env.LITT_TOPIC_PACKS !== "0",
       },
       handler: lazyHandlers["site.compose"],
     },
