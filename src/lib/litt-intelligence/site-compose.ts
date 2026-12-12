@@ -356,8 +356,8 @@ a:hover{text-decoration:underline}
     background:var(--bg);border-bottom:1px solid var(--border);padding:8px 24px 16px;gap:2px}
   .site-nav{position:sticky}
   .nav-toggle{display:inline-flex;align-items:center;padding:8px 12px;flex:0 0 auto}
-  .nav-cta{padding:8px 14px;flex:0 0 auto}
-  .site-nav .container{gap:10px;padding-left:16px;padding-right:16px}
+  .nav-cta{padding:8px 16px;flex:0 0 auto}
+  .site-nav .container{gap:8px;padding-left:16px;padding-right:16px}
   .brand{font-size:1rem}
 }
 `.trim();
