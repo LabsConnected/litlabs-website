@@ -103,6 +103,14 @@ export const PETS_ANIMALS_PACK: TopicPack = {
     ],
     banned: ["office meeting", "car repair", "restaurant food", "wild animals safari"],
   },
+  demoServices: [
+    { title: "Bath & brush", price: "from $45", text: "Warm bath, blow-dry, brush-out, nail trim, and ear cleaning. Sample price — update with your real price." },
+    { title: "Full groom", price: "from $75", text: "Bath plus breed-standard haircut, de-shedding, nail trim, and finishing spray. Sample price — update with your real price." },
+    { title: "Puppy's first groom", price: "from $40", text: "A gentle, short introduction to grooming for puppies under six months. Sample price — update with your real price." },
+    { title: "De-shedding treatment", price: "from $55", text: "Undercoat removal and conditioning for double-coated breeds. Sample price — update with your real price." },
+    { title: "Nail trim & grind", price: "$20", text: "Walk-in nail trim with smooth grinding finish. Sample price — update with your real price." },
+    { title: "Teeth brushing add-on", price: "$15", text: "Added to any bath or groom for fresher breath. Sample price — update with your real price." },
+  ],
   copy: {
     tone: "Warm and practical — prices, requirements, and routines stated plainly; the animals are the heroes.",
     mustMention: ["book ahead", "vaccinations required"],

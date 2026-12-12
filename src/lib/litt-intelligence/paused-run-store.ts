@@ -261,7 +261,7 @@ export interface PausedRunRecord {
    * already held build scope when it paused. Absent on legacy rows
    * and before the migration is applied (treated as no scope).
    */
-  buildScope?: { grants: boolean; authorized: boolean };
+  buildScope?: { grants: boolean; authorized: boolean; approvalPauses?: number };
 }
 
 interface PausedRunRow {
@@ -364,7 +364,7 @@ export async function createPausedRun(input: {
   /** Pre-pause tool-call evidence — see PausedRunRecord.priorToolCalls. */
   priorToolCalls?: RunResult["toolCalls"];
   /** ACC-07 build-scope state — see PausedRunRecord.buildScope. */
-  buildScope?: { grants: boolean; authorized: boolean };
+  buildScope?: { grants: boolean; authorized: boolean; approvalPauses?: number };
   /** P0 R1 checkpoint creation failure — see PausedRunRecord.checkpointFailure. */
   checkpointFailure?: string | null;
   /** P0 R6 destructive-action card data — see PausedRunRecord.destructiveAction. */

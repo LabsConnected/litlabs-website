@@ -1274,3 +1274,28 @@ describe("pollinations download gate", () => {
     __resetPollinationsDownloadGateForTests(0);
   });
 });
+
+describe("enrichStaticSiteVisuals — never src-less (2026-12-12 dog proof)", () => {
+  it("stamps an inline data-URI when providers fail AND the placeholder file cannot be written", async () => {
+    const transport = makeTransport({
+      "index.html": `<section class="hero"><img data-litt-image="groomer brushing fluffy dog" alt="Dog grooming"></section>`,
+    });
+    const realWrite = transport.writeFile.bind(transport);
+    transport.writeFile = async (p: string, c: string) => {
+      if (p.endsWith("placeholder.svg")) throw new Error("assets dir not writable");
+      return realWrite(p, c);
+    };
+    mockInsertAssetFromUrl.mockResolvedValue({ success: false, error: "download failed" });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 503, headers: new Map() })));
+
+    const report = await enrichStaticSiteVisuals(transport as never, {});
+    const html = transport.files.get("index.html")!;
+    // The hero img always carries a loadable src — never alt-text-only.
+    expect(html).toContain('src="data:image/svg+xml');
+    expect(html).not.toContain("data-litt-image");
+    expect(report.placeholdersUsed).toBeGreaterThanOrEqual(1);
+    expect(report.unresolvedPlaceholders.join(" ")).toContain("groomer brushing fluffy dog");
+    // Just-written bytes proof for settlement read-back.
+    expect(report.finalContentHashes["index.html"]).toMatch(/^[0-9a-f]{64}$/);
+  });
+});

@@ -249,6 +249,7 @@ a:hover{text-decoration:underline}
 .card .icon{width:44px;height:44px;border-radius:var(--radius-sm);background:var(--accent-soft);
   display:flex;align-items:center;justify-content:center;margin-bottom:16px;color:var(--accent)}
 .card h3{margin-bottom:.4em}
+.card-price{font-family:var(--font-display);font-size:1.35rem;font-weight:700;color:var(--accent);margin:.1em 0 .4em}
 .card p{color:var(--muted);margin:0;font-size:.96rem}
 .gallery-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
 .gallery-grid img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:var(--radius);
@@ -393,7 +394,14 @@ function renderFeatures(sec: SitePlanSection): string {
   const items = (sec.items ?? []).slice(0, 9);
   const cards = items.map((it) => {
     const icon = `<div class="icon">${svgIcon(it.icon)}</div>`;
-    return `<div class="card">${icon}<h3>${esc(it.title ?? it.name ?? "Feature", 80)}</h3><p>${esc(it.text ?? it.description ?? "", 280)}</p></div>`;
+    // Services carry prices (2026-12-12 content archetype): a price
+    // the plan declared must be VISIBLE on the card — the renderer
+    // used to drop it, so a services-and-prices build showed names
+    // with no prices anywhere.
+    const price = String(it.price ?? "").trim()
+      ? `<div class="card-price">${esc(it.price, 30)}</div>`
+      : "";
+    return `<div class="card">${icon}<h3>${esc(it.title ?? it.name ?? "Feature", 80)}</h3>${price}<p>${esc(it.text ?? it.description ?? "", 280)}</p></div>`;
   }).join("\n");
   return `<div class="grid">${cards}</div>`;
 }
@@ -938,6 +946,11 @@ export function repairSitePlan(
       }));
     } else if (req.kind === "areas") {
       sec.towns = ["Your town — update your service area"];
+    } else if (req.kind === "services" && pack.demoServices?.length) {
+      // Content archetype (2026-12-12): a synthesized services
+      // section carries real demo service names + sample prices,
+      // never "Services 1 / Starter wording" placeholders.
+      sec.items = pack.demoServices.slice(0, Math.max(n, 1)).map((d) => ({ ...d }));
     } else {
       sec.items = genericItems(req.label, n, req.requiredFields?.length ? req.requiredFields : ["title", "text"]);
     }
@@ -979,6 +992,38 @@ export function repairSitePlan(
         }
       }
       sec.fields = fields;
+    } else if (req.kind === "services" && pack.demoServices?.length) {
+      // Content archetype (2026-12-12 dog proof): the model emitted
+      // starter-wording service placeholders with no names/prices and
+      // repair topped them up with more of the same. Replace every
+      // placeholder-shaped item with a labeled demo service (real
+      // name, sample price), keep real model items, and top up to
+      // the pack minimum from the demo list. A real item missing a
+      // price gets NO invented price — only demo entries carry one,
+      // and their text labels it a sample.
+      const isPlaceholderItem = (it: Record<string, unknown>): boolean => {
+        const title = String(it.title ?? it.name ?? "");
+        const text = String(it.text ?? it.description ?? "");
+        return /starter wording|sample (title|text|feature)/i.test(`${title} ${text}`) ||
+          new RegExp(`^${req.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\d+$`, "i").test(title.trim()) ||
+          /^(services?|features?|cards?) \d+$/i.test(title.trim());
+      };
+      const existing = (Array.isArray(sec.items) ? sec.items.filter(isObj) : [])
+        .filter((it) => String(it.title ?? it.name ?? "").trim() && !isPlaceholderItem(it));
+      const usedTitles = new Set(existing.map((it) => String(it.title ?? it.name ?? "").trim().toLowerCase()));
+      const demos = pack.demoServices.filter((d) => !usedTitles.has(d.title.toLowerCase()));
+      const items: Array<Record<string, unknown>> = [...existing];
+      for (const d of demos) {
+        if (items.length >= Math.max(min, existing.length)) break;
+        items.push({ ...d });
+      }
+      // A section that was ALL placeholders becomes the full demo set
+      // (up to the pack minimum), not a single demo card.
+      if (existing.length === 0) {
+        sec.items = pack.demoServices.slice(0, Math.max(min, 1)).map((d) => ({ ...d }));
+      } else {
+        sec.items = items;
+      }
     } else if (min > 0 && Array.isArray(sec.items)) {
       const fields = req.requiredFields?.length ? req.requiredFields : ["title", "text"];
       while (sec.items.length < min) sec.items.push(...genericItems(req.label, 1, fields));

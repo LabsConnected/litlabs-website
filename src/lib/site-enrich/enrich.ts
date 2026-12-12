@@ -76,6 +76,14 @@ export interface EnrichReport {
    */
   assetsRegistered: number;
   registrationFailures: string[];
+  /**
+   * sha256 of the final bytes enrichment wrote per file (2026-12-12
+   * settlement read-back staleness): the agent loop records these as
+   * the just-written truth, so settlement judges can prove their
+   * read-back matches what was actually written instead of judging
+   * a stale copy.
+   */
+  finalContentHashes: Record<string, string>;
 }
 
 const MAX_IMAGES_PER_RUN = 8;
@@ -504,6 +512,15 @@ export function applyResponsiveFloor(html: string): { html: string; repairs: str
 
 const PLACEHOLDER_SVG_PATH = "assets/images/placeholder.svg";
 const PLACEHOLDER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1a1a22"/><stop offset="1" stop-color="#2c2c38"/></linearGradient></defs><rect width="1600" height="900" fill="url(#g)"/><circle cx="800" cy="400" r="90" fill="none" stroke="#5a5a6e" stroke-width="3" opacity="0.6"/><rect x="770" y="470" width="60" height="8" rx="4" fill="#5a5a6e" opacity="0.6"/></svg>`;
+/**
+ * Last-resort inline placeholder (2026-12-12 dog proof): when every
+ * provider fails AND the placeholder file cannot be written, slots
+ * were left src-less — a broken <img> showing alt text only, hero
+ * included. A data-URI always loads, so a slot NEVER ships src-less;
+ * the slot is still counted unresolved so the run cannot claim a
+ * visually complete build.
+ */
+export const PLACEHOLDER_DATA_URI = `data:image/svg+xml;utf8,${encodeURIComponent(PLACEHOLDER_SVG)}`;
 
 interface TransportLike {
   listFiles(path: string): Promise<{ entries: Array<{ name: string; type: string }> }>;
@@ -697,6 +714,7 @@ export async function enrichStaticSiteVisuals(
     unresolvedPlaceholders: [],
     assetsRegistered: 0,
     registrationFailures: [],
+    finalContentHashes: {},
   };
   // One registrar per run: the anchor mission/build resolves once and
   // every materialized image in the run registers against it.
@@ -727,7 +745,12 @@ export async function enrichStaticSiteVisuals(
   // while giving the floor room to do its job. Override with
   // ENRICH_TOTAL_TIMEOUT_MS to tune.
   const totalTimeoutMs = Number(process.env.ENRICH_TOTAL_TIMEOUT_MS) || 30_000;
-  const overallSignal = AbortSignal.timeout(totalTimeoutMs);
+  // The resolve deadline starts AFTER workspace collection + dedupe
+  // seeding (2026-12-12 dog proof): those transport round-trips ate
+  // the clock before the first slot resolve, so every slot aborted
+  // and shipped src-less. Assigned below, before any resolve closure
+  // can run.
+  let overallSignal: AbortSignal = AbortSignal.timeout(totalTimeoutMs);
   try {
     const fileSet = new Set<string>();
     // P0 R3 (audit D4): HTML pages are gathered during the same
@@ -781,11 +804,12 @@ export async function enrichStaticSiteVisuals(
     // Seed dedupe with images already in the workspace (e.g. materialized
     // by image.stock earlier in the same run): a slot/gallery resolve that
     // lands on identical bytes must retry for a different photo instead of
-    // shipping a second copy. Bounded — at most 60 image files hashed.
+    // shipping a second copy. Bounded — at most 16 image files hashed
+    // (each is a transport round-trip; 60 starved the resolve clock).
     const IMAGE_EXT = /\.(png|jpe?g|webp|gif|avif)$/i;
     let hashedExisting = 0;
     for (const p of fileSet) {
-      if (hashedExisting >= 60) break;
+      if (hashedExisting >= 16) break;
       if (!IMAGE_EXT.test(p)) continue;
       const h = await contentHash(p);
       if (h) {
@@ -793,6 +817,9 @@ export async function enrichStaticSiteVisuals(
         hashedExisting += 1;
       }
     }
+    // Resolve clock starts now — collection/seeding time is not
+    // provider time (see overallSignal declaration).
+    overallSignal = AbortSignal.timeout(totalTimeoutMs);
     // Source URLs already resolved this run — providers skip them so two
     // slots never embed the same photo.
     const usedImageUrls = new Set<string>();
@@ -973,11 +1000,16 @@ export async function enrichStaticSiteVisuals(
           placementFromTag(slot.raw, file, "img", phase1Snapshot, slot.index),
         );
         const sitePath = placed?.sitePath ?? null;
-        const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport));
-        if (!finalSrc) continue;
+        // Never leave a slot src-less (2026-12-12 dog proof: hero +
+        // gallery shipped alt-text-only). File placeholder first,
+        // inline data-URI when even that write fails.
+        const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport)) ?? PLACEHOLDER_DATA_URI;
         if (!sitePath) {
           report.placeholdersUsed += 1;
           fileSet.add(PLACEHOLDER_SVG_PATH);
+          if (!report.unresolvedPlaceholders.includes(`image slot: ${slot.keywords ?? "photo"}`)) {
+            report.unresolvedPlaceholders.push(`image slot: ${slot.keywords ?? "photo"}`);
+          }
         }
         // The slot label is REPLACED by the permanent asset identity
         // (data-litt-asset="<canonical id>") when registration produced
@@ -1121,8 +1153,7 @@ export async function enrichStaticSiteVisuals(
             const alt = ref.raw.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
             const placed = await resolveImage(alt || topic, overallSignal, refPlacement);
             const sitePath = placed?.sitePath ?? null;
-            const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport));
-            if (!finalSrc) continue;
+            const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport)) ?? PLACEHOLDER_DATA_URI;
             if (!sitePath) {
               report.placeholdersUsed += 1;
               fileSet.add(PLACEHOLDER_SVG_PATH);
@@ -1134,8 +1165,7 @@ export async function enrichStaticSiteVisuals(
           const alt = ref.raw.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
           const placed = await resolveImage(alt || topic, overallSignal, refPlacement);
           const sitePath = placed?.sitePath ?? null;
-          const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport));
-          if (!finalSrc) continue;
+          const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport)) ?? PLACEHOLDER_DATA_URI;
           if (!sitePath) {
             report.placeholdersUsed += 1;
             fileSet.add(PLACEHOLDER_SVG_PATH);
@@ -1148,6 +1178,7 @@ export async function enrichStaticSiteVisuals(
       if (changed) {
         await transport.writeFile(file, html);
         report.filesChanged.push(file);
+        report.finalContentHashes[file] = createHash("sha256").update(html).digest("hex");
       }
     }
 
@@ -1377,6 +1408,7 @@ export async function enrichStaticSiteVisuals(
               ? html.replace(/<\/body>/i, `${section}</body>`)
               : html + section;
           await transport.writeFile(entry, html);
+          report.finalContentHashes[entry] = createHash("sha256").update(html).digest("hex");
           if (!report.filesChanged.includes(entry)) report.filesChanged.push(entry);
         }
       }
@@ -1417,9 +1449,18 @@ export async function enrichStaticSiteVisuals(
     // named on the report: the artifact is honest (the placeholder
     // renders, never a broken <img>), but the run must not be able to
     // claim a visually complete build while they remain.
-    report.unresolvedPlaceholders = report.audit
-      ? [...new Set(report.audit.placeholderRefs)]
-      : [];
+    report.unresolvedPlaceholders = [
+      ...new Set([
+        ...report.unresolvedPlaceholders,
+        ...(report.audit ? report.audit.placeholderRefs : []),
+        // Any slot still carrying data-litt-image after every phase
+        // is unresolved by definition (2026-12-12 dog proof shipped
+        // five of them) — name it even if the audit missed it.
+        ...[...finalHtml.matchAll(/data-litt-image\s*=\s*["']([^"']*)["']/gi)].map(
+          (m) => `image slot: ${m[1]}`,
+        ),
+      ]),
+    ];
     return report;
   } catch (err) {
     console.warn("[enrich] enrichStaticSiteVisuals aborted:", err instanceof Error ? err.message : err);

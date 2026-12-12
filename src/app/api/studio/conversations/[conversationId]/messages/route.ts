@@ -2041,6 +2041,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               buildScope: {
                 grants: v2Result.pendingApproval.grantsBuildScope === true,
                 authorized: v2Result.pendingApproval.buildScopeApproved === true,
+                approvalPauses: v2Result.pendingApproval.approvalPausesAtPause ?? 0,
               },
             });
             pausedRunId = pausedRun.id;

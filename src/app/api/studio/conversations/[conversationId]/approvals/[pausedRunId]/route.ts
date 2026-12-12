@@ -1074,6 +1074,9 @@ export async function POST(
       buildScopeApproved:
         resolved.buildScope?.authorized === true ||
         (body.decision === "approved" && resolved.buildScope?.grants === true),
+      // Approval-pause cap: count carries across segments inside the
+      // build_scope JSON (no migration).
+      approvalPausesBeforePause: resolved.buildScope?.approvalPauses ?? 0,
     },
     transport,
     runProgress,
@@ -1502,6 +1505,7 @@ export async function POST(
             buildScope: {
               grants: result.pendingApproval.grantsBuildScope === true,
               authorized: result.pendingApproval.buildScopeApproved === true,
+              approvalPauses: result.pendingApproval.approvalPausesAtPause ?? 0,
             },
           });
           nestedPausedRunId = nested?.id ?? null;

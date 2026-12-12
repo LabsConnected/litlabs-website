@@ -119,6 +119,17 @@ export interface TopicPack {
     banned: string[];
   };
 
+  /**
+   * Clearly-labeled demo services (2026-12-12 content archetype):
+   * real service names with sample prices the repair pass uses when
+   * a plan's services section is missing, thin, or starter-wording
+   * placeholders. Prices are SAMPLES — every entry's text says so —
+   * never invented facts presented as the business's real prices.
+   * A user who asked for services/prices gets a professional-looking
+   * section to edit, not "Services 1 / Starter wording".
+   */
+  demoServices?: Array<{ title: string; text: string; price: string }>;
+
   copy: {
     tone: string;
     /** Facts a pro site for this topic always states. */

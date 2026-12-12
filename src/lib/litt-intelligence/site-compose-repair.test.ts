@@ -134,3 +134,49 @@ describe("seoTitle repair", () => {
     expect(v.errors).toEqual([]);
   });
 });
+
+// 2026-12-12 content archetype: starter-wording services with no
+// names/prices must become labeled demo services; prices render.
+describe("demo services repair", () => {
+  it("replaces starter-wording service placeholders with named demo services + sample prices", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { kind: "services", heading: "Services & prices", items: [
+          { title: "Services 1", text: "Starter wording — update with your real services & prices details." },
+          { title: "Services 2", text: "Starter wording — update with your real services & prices details." },
+        ] },
+      ],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+    const html = composeSiteHtml(v.plan!);
+    expect(html).toContain("Bath &amp; brush");
+    expect(html).toContain("from $45");
+    expect(html).toContain("Sample price");
+    expect(html).not.toContain("Starter wording — update with your real services");
+    expect(html).not.toContain("Services 1");
+  });
+
+  it("keeps real model services, tops up from demo, never invents a price for a real item", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { kind: "services", heading: "Services & prices", items: [
+          { title: "Bath & brush", text: "From $45" },
+          { title: "Full groom", text: "From $75" },
+        ] },
+      ],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const services = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "services")!;
+    const items = services.items as Array<Record<string, unknown>>;
+    expect(items.length).toBeGreaterThanOrEqual(5);
+    expect(items[0].title).toBe("Bath & brush");
+    expect(items[0].price).toBeUndefined();
+    expect(items.some((it) => String(it.price ?? "").includes("$"))).toBe(true);
+  });
+});

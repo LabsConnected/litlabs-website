@@ -404,6 +404,8 @@ export interface PendingApproval {
    * approval cycles instead of truncating at every resume boundary.
    */
   zeroWriteStepsAtPause?: number;
+  /** Approval pauses this run has already surfaced, including this gate. */
+  approvalPausesAtPause?: number;
   /**
    * Calls that already executed before this pause — INCLUDING declared
    * paths and read-back persisted flags. Persisted on the paused-run record
@@ -730,6 +732,20 @@ export function hashInputs(inputs: Record<string, unknown>): string {
 // a failing image.generate is not rescued by an earlier files.write.
 
 export const GATED_REPEAT_LIMIT = 2;
+
+// ─── Approval-pause cap (2026-12-12 dog proof) ───────────────────
+// One build attempt surfaced 20 Approve cards: every segment minted
+// a fresh gate and nothing bounded the total. A run may pause for
+// approval at most MAX_APPROVAL_PAUSES_PER_RUN times across ALL its
+// segments (the count rides pendingApproval → paused-run record →
+// resume, like stepsUsed); past the cap the run settles honestly
+// failed with plain status instead of asking again. Legit builds
+// need a handful (build scope, publish, a sensitive action or two).
+export const MAX_APPROVAL_PAUSES_PER_RUN = 8;
+
+export function approvalPauseCapError(pauses: number): string {
+  return `LiTT asked for your approval ${pauses} times in this run, so it stopped instead of asking again. Work already approved is preserved — send the request again to continue from here.`;
+}
 
 export function gatedRepeatLoopError(toolId: string): string {
   return `${toolId} requested 3 times without a successful save; stopping instead of re-asking`;
@@ -2954,6 +2970,7 @@ async function maybeEnrichStaticSiteVisuals(
   qualitySession: QualityLoopSession | null,
   isStaticWorkspace: boolean | undefined,
   localProgress: ProgressEmitter,
+  writtenHashes?: Map<string, string>,
 ): Promise<void> {
   if (!isStaticWorkspace || !call.success || call.readOnly) return;
   try {
@@ -2983,10 +3000,36 @@ async function maybeEnrichStaticSiteVisuals(
     // too. Before R3 they were computed and dropped, and the first
     // existence check a missing file ever met was the deploy
     // validator at publish (audit D3).
+    if (writtenHashes) {
+      for (const [file, hash] of Object.entries(report.finalContentHashes)) {
+        writtenHashes.set(file, hash);
+      }
+    }
+    // Leftover-slot guard (2026-12-12 dog proof): enrichment that
+    // scanned nothing or aborted early must not let a page full of
+    // data-litt-image slots clean-pass. Re-read the touched HTML;
+    // any surviving slot is named unresolved in plain status.
+    const leftoverSlots: string[] = [];
+    for (const p of declared.filter((d) => /\.html?$/i.test(d))) {
+      try {
+        const { content } = await transport.readFile(p);
+        for (const m of content.matchAll(/data-litt-image\s*=\s*["']([^"']*)["']/gi)) {
+          leftoverSlots.push(`image slot: ${m[1]}`);
+        }
+      } catch {
+        // Unreadable page: settlement read-back judges it honestly.
+      }
+    }
+    if (leftoverSlots.length > 0) {
+      localProgress.emit({
+        type: "status",
+        summary: `Visual enrichment left ${leftoverSlots.length} image slot(s) unresolved: ${[...new Set(leftoverSlots)].join(", ")}.`,
+      });
+    }
     if (qualitySession) {
       noteStaticVisualAudit(
         qualitySession,
-        report.unresolvedPlaceholders,
+        [...new Set([...report.unresolvedPlaceholders, ...leftoverSlots])],
         report.audit?.brokenRefs ?? [],
       );
     }
@@ -4205,6 +4248,86 @@ function noteWrittenFileContent(
   }
 }
 
+/**
+ * Settlement read-back freshness (2026-12-12 dog proof): the
+ * fabrication guard judged a STALE page once — the read-back did not
+ * match the bytes the run had just written, so a fixed page settled
+ * failed on the previous version's violation. Every successful write
+ * now records the sha256 of its just-written bytes (files.write
+ * content, site.compose result hash, enrichment final hashes), and
+ * settlement judges read through readFileFresh: a read whose hash
+ * differs from the recorded just-written hash is re-read (bounded)
+ * until it matches or proves stable — stable-but-different means a
+ * later legitimate writer changed the file, and the current bytes
+ * are judged. The judge never silently verdicts a stale copy.
+ */
+export function contentHashOf(content: string): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+export function noteWrittenHash(
+  hashes: Map<string, string>,
+  toolId: string,
+  inputs: Record<string, unknown> | undefined,
+  result?: unknown,
+): void {
+  const r = result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+  if (toolId === "files.write" && inputs && typeof inputs.path === "string" && typeof inputs.content === "string") {
+    hashes.set(inputs.path, contentHashOf(inputs.content));
+    return;
+  }
+  if ((toolId === "site.compose" || toolId === "site.patch") && r && typeof r.contentHash === "string") {
+    const path = typeof r.path === "string" ? r.path : typeof inputs?.path === "string" ? inputs.path : "index.html";
+    hashes.set(path, r.contentHash);
+  }
+}
+
+export interface FreshReadBack {
+  content: string;
+  size: number;
+  /** True when the bytes match the recorded just-written hash (or no hash was recorded). */
+  fresh: boolean;
+  /** True when a stale read was observed and recovered/stable-proven. */
+  staleRecovered: boolean;
+  reads: number;
+}
+
+export async function readFileFresh(
+  transport: { readFile(path: string): Promise<{ content: string; size: number }> },
+  path: string,
+  expectedHashes: ReadonlyMap<string, string>,
+  opts?: { maxReads?: number; delayMs?: number },
+): Promise<FreshReadBack> {
+  const expected = expectedHashes.get(path);
+  const maxReads = opts?.maxReads ?? 4;
+  const delayMs = opts?.delayMs ?? 400;
+  let last = await transport.readFile(path);
+  let reads = 1;
+  if (!expected || contentHashOf(last.content) === expected) {
+    return { ...last, fresh: true, staleRecovered: false, reads };
+  }
+  let prevHash = contentHashOf(last.content);
+  let stableReads = 1;
+  while (reads < maxReads) {
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    last = await transport.readFile(path);
+    reads += 1;
+    const hash = contentHashOf(last.content);
+    if (hash === expected) return { ...last, fresh: true, staleRecovered: true, reads };
+    stableReads = hash === prevHash ? stableReads + 1 : 1;
+    prevHash = hash;
+    if (stableReads >= 3) {
+      // Stable across three reads but not the recorded hash: a later
+      // legitimate writer (enrichment, patch) owns the current
+      // bytes — judge what is actually there. Two identical reads
+      // are not enough: a lagging read channel serves the same
+      // stale copy twice before the new bytes land.
+      return { ...last, fresh: false, staleRecovered: true, reads };
+    }
+  }
+  return { ...last, fresh: false, staleRecovered: true, reads };
+}
+
 function writtenFileList(
   written: Map<string, string>,
 ): WrittenFileContent[] {
@@ -4589,6 +4712,8 @@ async function runAgentLoopV2Inner(
   // (the closing reply is checked against them at finalize), and the
   // guarded D4 text stream (the closing reply never streams raw).
   const writtenFiles = new Map<string, string>();
+  const writtenHashes = new Map<string, string>();
+  const approvalPauses = { count: 0 };
   const textStream = createGuardedTextStream((text) =>
     localProgress.emit({ type: "text", text }),
   );
@@ -5176,6 +5301,7 @@ async function runAgentLoopV2Inner(
           }));
           toolCallLog.push({ toolId: toolCall.toolId, success: true, summary: "skipped — already executed", mutating: true, paths: declaredMutationPaths(toolCall.inputs, prior.result.result), persisted: prior.persisted });
           noteWrittenFileContent(writtenFiles, toolCall.toolId, toolCall.inputs);
+          noteWrittenHash(writtenHashes, toolCall.toolId, toolCall.inputs, prior.result.result);
           localProgress.emit({
             type: "tool_result",
             toolId: toolCall.toolId,
@@ -5456,6 +5582,13 @@ async function runAgentLoopV2Inner(
           localProgress.emit({ type: "status", summary: destructivePrep.loopError });
           break;
         }
+        if (approvalPauses.count >= MAX_APPROVAL_PAUSES_PER_RUN) {
+          failedHonestly = approvalPauseCapError(approvalPauses.count);
+          finalText = failedHonestly;
+          localProgress.emit({ type: "status", summary: failedHonestly });
+          break;
+        }
+        approvalPauses.count += 1;
         // ACC-07: the first gated build-scope call of a run asks for
         // the SCOPE, not just the step — its card carries the scope
         // text stating what the approval authorizes.
@@ -5537,6 +5670,7 @@ async function runAgentLoopV2Inner(
               qualityLoopState: qualitySession ? snapshotQualityLoopSession(qualitySession) : undefined,
               deferredToolCalls: deferredCallsAfterBatchPause(llmResponse.toolCalls, toolCall.toolCallId),
               stepsUsedAtPause: stepsUsed,
+              approvalPausesAtPause: approvalPauses.count,
               hadInterveningMutationAtPause: hasInterveningMutation,
               priorToolCalls: [...toolCallLog],
               grantsBuildScope,
@@ -5784,6 +5918,7 @@ async function runAgentLoopV2Inner(
       });
       if (result.success) {
         noteWrittenFileContent(writtenFiles, toolCall.toolId, toolCall.inputs);
+        noteWrittenHash(writtenHashes, toolCall.toolId, toolCall.inputs, result.result);
       }
       // Observability (Part J): record the tool call for the run record.
       recordObsToolCall(runObs, {
@@ -5822,6 +5957,7 @@ async function runAgentLoopV2Inner(
         qualitySession,
         cfg.isStaticWorkspace,
         localProgress,
+        writtenHashes,
       );
 
       localProgress.emit({
@@ -6014,7 +6150,7 @@ async function runAgentLoopV2Inner(
       const literalCheck = await checkRequestedLiteral({
         instruction: userMessage,
         candidatePaths: successfulMutationPaths(toolCallLog),
-        readFile: (path) => transport.readFile(path),
+        readFile: (path) => readFileFresh(transport, path, writtenHashes),
       });
       if (literalCheck.applies && !literalCheck.found && literalCheck.literal) {
         literalRepairFeedbackGiven = true;
@@ -6046,7 +6182,7 @@ async function runAgentLoopV2Inner(
     ) {
       const contrastCheck = await checkTextContrast({
         candidatePaths: successfulMutationPaths(toolCallLog),
-        readFile: (path) => transport.readFile(path),
+        readFile: (path) => readFileFresh(transport, path, writtenHashes),
       });
       if (contrastCheck.applies && contrastCheck.violations.length > 0) {
         contrastRepairFeedbackGiven = true;
@@ -6081,7 +6217,7 @@ async function runAgentLoopV2Inner(
     ) {
       const layoutCheck = await checkRenderedLayout({
         candidatePaths: successfulMutationPaths(toolCallLog),
-        readFile: (path) => transport.readFile(path),
+        readFile: (path) => readFileFresh(transport, path, writtenHashes),
       });
       if (layoutCheck.applies && layoutCheck.violations.length > 0) {
         layoutRepairFeedbackGiven = true;
@@ -6151,7 +6287,7 @@ async function runAgentLoopV2Inner(
     const literalCheck = await checkRequestedLiteral({
       instruction: userMessage,
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (literalCheck.applies && !literalCheck.found && literalCheck.literal) {
       failedHonestly = requestedLiteralFailureMessage(literalCheck.literal);
@@ -6175,7 +6311,7 @@ async function runAgentLoopV2Inner(
         .filter((m) => m.origin === "internal")
         .map((m) => m.content),
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (leakCheck.applies && leakCheck.leaked.length > 0) {
       failedHonestly = instructionLeakageFailureMessage(leakCheck.leaked);
@@ -6198,7 +6334,7 @@ async function runAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const contrastCheck = await checkTextContrast({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (contrastCheck.applies && contrastCheck.violations.length > 0) {
       // FR-072: stream the verdict like its sibling read-back judges
@@ -6227,7 +6363,7 @@ async function runAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const layoutCheck = await checkRenderedLayout({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (layoutCheck.applies) {
       localProgress.emit({
@@ -6252,7 +6388,7 @@ async function runAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const qualityCheck = await checkSiteQuality({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (qualityCheck.applies) {
       localProgress.emit({
@@ -6280,7 +6416,7 @@ async function runAgentLoopV2Inner(
     const specForChecks = await loadProjectDesignSpec(cfg.qualityLoop?.projectId, cfg.qualityLoop?.userId);
     const headerCheck = await checkHeaderNav({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
       navPattern: specForChecks?.navPattern,
     });
     if (headerCheck.applies) {
@@ -6299,7 +6435,7 @@ async function runAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const contractCheck = await checkDesignContract({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (contractCheck.applies) {
       localProgress.emit({
@@ -6328,7 +6464,7 @@ async function runAgentLoopV2Inner(
     if (topicPack) {
       const topicCheck = await checkImageTopics({
         candidatePaths: successfulMutationPaths(toolCallLog),
-        readFile: (path) => transport.readFile(path),
+        readFile: (path) => readFileFresh(transport, path, writtenHashes),
         pack: topicPack,
       });
       if (topicCheck.applies) {
@@ -6355,7 +6491,7 @@ async function runAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const fabricationCheck = await checkFabricatedContent({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
       providedFacts: await providedFactsForFabricationCheck(cfg),
     });
     if (fabricationCheck.applies) {
@@ -6374,7 +6510,7 @@ async function runAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const completenessCheck = await checkSiteCompleteness({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (completenessCheck.applies) {
       localProgress.emit({
@@ -7358,6 +7494,8 @@ export interface ResumeInput {
    * resets the resumed counter.
    */
   zeroWriteStepsAtPause?: number;
+  /** Approval pauses surfaced before this segment — the cap counts across segments. */
+  approvalPausesBeforePause?: number;
   /**
    * ACC-07: whether the resumed run holds build-scope authorization
    * (build-scope.ts) — computed by the approvals route from the
@@ -7468,6 +7606,10 @@ export interface DeferredToolBatchContext {
   toolCallLog: AgentToolCallLogEntry[];
   /** Reply-content guard: shared with the owning loop when present. */
   writtenFiles?: Map<string, string>;
+  /** Just-written content hashes: shared with the owning loop when present. */
+  writtenHashes?: Map<string, string>;
+  /** Approval-pause counter shared with the owning loop (cap enforcement). */
+  approvalPauses?: { count: number };
   toolCallRecords: ToolCallRecord[];
   executedMutations: Map<string, ExecutedMutation>;
   localProgress: ProgressEmitter;
@@ -7602,6 +7744,9 @@ export async function executeDeferredToolCalls(
         ctx.toolCallLog.push({ toolId: toolCall.toolId, success: true, summary: "skipped — already executed", mutating: true, paths: declaredMutationPaths(toolCall.inputs, prior.result.result), persisted: prior.persisted });
         if (ctx.writtenFiles) {
           noteWrittenFileContent(ctx.writtenFiles, toolCall.toolId, toolCall.inputs);
+        }
+        if (ctx.writtenHashes) {
+          noteWrittenHash(ctx.writtenHashes, toolCall.toolId, toolCall.inputs, prior.result.result);
         }
         ctx.localProgress.emit({
           type: "tool_result",
@@ -7811,6 +7956,12 @@ export async function executeDeferredToolCalls(
         ctx.localProgress.emit({ type: "status", summary: destructivePrep.loopError });
         break;
       }
+      if ((ctx.approvalPauses?.count ?? 0) >= MAX_APPROVAL_PAUSES_PER_RUN) {
+        state.failedHonestly = approvalPauseCapError(ctx.approvalPauses?.count ?? 0);
+        ctx.localProgress.emit({ type: "status", summary: state.failedHonestly });
+        break;
+      }
+      if (ctx.approvalPauses) ctx.approvalPauses.count += 1;
       const grantsBuildScope = ctx.buildScopeApproved !== true && isBuildScopeTool(toolCall.toolId);
       // Phase 3: browser mutations get an action-and-target description
       // on the nested gate too.
@@ -7843,6 +7994,7 @@ export async function executeDeferredToolCalls(
             qualityLoopState: ctx.qualitySession ? snapshotQualityLoopSession(ctx.qualitySession) : undefined,
             deferredToolCalls: deferredCallsAfterBatchPause(deferred, toolCall.toolCallId),
             stepsUsedAtPause: ctx.stepsUsed,
+            approvalPausesAtPause: ctx.approvalPauses?.count,
             hadInterveningMutationAtPause: state.hasInterveningMutation,
             priorToolCalls: [...ctx.toolCallLog],
             grantsBuildScope,
@@ -8043,6 +8195,9 @@ export async function executeDeferredToolCalls(
     if (result.success && ctx.writtenFiles) {
       noteWrittenFileContent(ctx.writtenFiles, toolCall.toolId, toolCall.inputs);
     }
+    if (result.success && ctx.writtenHashes) {
+      noteWrittenHash(ctx.writtenHashes, toolCall.toolId, toolCall.inputs, result.result);
+    }
     state.completedDeployment = readDeploymentOutcome(toolCall.toolId, result.result) ?? state.completedDeployment;
     const deferredChatImage = readChatImageOutcome(toolCall.toolId, result.result);
     if (deferredChatImage) state.chatImages.push(deferredChatImage);
@@ -8061,6 +8216,7 @@ export async function executeDeferredToolCalls(
       ctx.qualitySession,
       ctx.isStaticWorkspace,
       ctx.localProgress,
+      ctx.writtenHashes,
     );
 
     ctx.localProgress.emit({ type: "tool_result", toolId: toolCall.toolId, success: result.success, summary, durationMs: 0 });
@@ -8385,6 +8541,7 @@ async function resumeAgentLoopV2Inner(
   // Reply-content guard state — same contract as the main loop: the
   // contents this run writes, and the guarded D4 text stream.
   const writtenFiles = new Map<string, string>();
+  const writtenHashes = new Map<string, string>();
   const textStream = createGuardedTextStream((text) =>
     localProgress.emit({ type: "text", text }),
   );
@@ -8554,6 +8711,7 @@ async function resumeAgentLoopV2Inner(
     });
     if (result.success) {
       noteWrittenFileContent(writtenFiles, resume.toolId, resume.inputs);
+      noteWrittenHash(writtenHashes, resume.toolId, resume.inputs, result.result);
     }
     // Observability (Part J): record the approved tool execution.
     recordObsToolCall(resumeRunObs, {
@@ -8586,6 +8744,7 @@ async function resumeAgentLoopV2Inner(
       qualitySession,
       cfg.isStaticWorkspace,
       localProgress,
+      writtenHashes,
     );
 
     localProgress.emit({
@@ -8663,6 +8822,7 @@ async function resumeAgentLoopV2Inner(
   // are not model steps and never count; the counter persists across
   // approval cycles via pendingApproval.zeroWriteStepsAtPause.
   let resumeZeroWriteSteps = resume.zeroWriteStepsAtPause ?? 0;
+  const approvalPauses = { count: resume.approvalPausesBeforePause ?? 0 };
   // P0 R2 (execution integrity, audit D5): the resumed loop gets the
   // SAME bounded model-switch escape as the initial loop's build
   // guard — a window of write-less steps rules out the serving model
@@ -8725,6 +8885,8 @@ async function resumeAgentLoopV2Inner(
       llmMessages,
       toolCallLog,
       writtenFiles,
+      writtenHashes,
+      approvalPauses,
       toolCallRecords,
       executedMutations,
       localProgress,
@@ -8782,6 +8944,7 @@ async function resumeAgentLoopV2Inner(
       // in flight; any other pause carries the counter forward unchanged.
       deferredResult.nestedApproval.zeroWriteStepsAtPause =
         isFileWritingTool(deferredResult.nestedApproval.toolId) ? 0 : resumeZeroWriteSteps;
+      deferredResult.nestedApproval.approvalPausesAtPause = approvalPauses.count;
       return {
         finalText: `I need your approval to run \`${deferredResult.nestedApproval.toolId}\`. ${deferredResult.nestedApproval.reason}`,
         stepsUsed,
@@ -8830,7 +8993,7 @@ async function resumeAgentLoopV2Inner(
     const literalCheck = await checkRequestedLiteral({
       instruction: resumeUserMessage,
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (literalCheck.applies && !literalCheck.found && literalCheck.literal) {
       literalRepairFeedbackGiven = true;
@@ -8858,7 +9021,7 @@ async function resumeAgentLoopV2Inner(
   ) {
     const contrastCheck = await checkTextContrast({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (contrastCheck.applies && contrastCheck.violations.length > 0) {
       contrastRepairFeedbackGiven = true;
@@ -8890,7 +9053,7 @@ async function resumeAgentLoopV2Inner(
   ) {
     const layoutCheck = await checkRenderedLayout({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (layoutCheck.applies && layoutCheck.violations.length > 0) {
       layoutRepairFeedbackGiven = true;
@@ -9356,6 +9519,7 @@ async function resumeAgentLoopV2Inner(
           }));
           toolCallLog.push({ toolId: toolCall.toolId, success: true, summary: "skipped — already executed", mutating: true, paths: declaredMutationPaths(toolCall.inputs, prior.result.result), persisted: prior.persisted });
           noteWrittenFileContent(writtenFiles, toolCall.toolId, toolCall.inputs);
+          noteWrittenHash(writtenHashes, toolCall.toolId, toolCall.inputs, prior.result.result);
           localProgress.emit({ type: "tool_result", toolId: toolCall.toolId, success: true, summary: "skipped — already executed", durationMs: 0 });
           continue;
         }
@@ -9664,6 +9828,13 @@ async function resumeAgentLoopV2Inner(
           localProgress.emit({ type: "status", summary: destructivePrep.loopError });
           break;
         }
+        if (approvalPauses.count >= MAX_APPROVAL_PAUSES_PER_RUN) {
+          failedHonestly = approvalPauseCapError(approvalPauses.count);
+          finalText = failedHonestly;
+          localProgress.emit({ type: "status", summary: failedHonestly });
+          break;
+        }
+        approvalPauses.count += 1;
         const grantsBuildScope = !buildScopeAuthorized && isBuildScopeTool(toolCall.toolId);
         // Phase 3: browser mutations get an action-and-target description
         // on the resumed-run gate too.
@@ -9890,6 +10061,7 @@ async function resumeAgentLoopV2Inner(
       });
       if (result.success) {
         noteWrittenFileContent(writtenFiles, toolCall.toolId, toolCall.inputs);
+        noteWrittenHash(writtenHashes, toolCall.toolId, toolCall.inputs, result.result);
       }
       completedDeployment = readDeploymentOutcome(toolCall.toolId, result.result) ?? completedDeployment;
       const batchChatImage = readChatImageOutcome(toolCall.toolId, result.result);
@@ -9909,6 +10081,7 @@ async function resumeAgentLoopV2Inner(
         qualitySession,
         cfg.isStaticWorkspace,
         localProgress,
+        writtenHashes,
       );
 
       localProgress.emit({ type: "tool_result", toolId: toolCall.toolId, success: result.success, summary, durationMs: 0 });
@@ -10073,7 +10246,7 @@ async function resumeAgentLoopV2Inner(
       const literalCheck = await checkRequestedLiteral({
         instruction: resumeUserMessage,
         candidatePaths: successfulMutationPaths(toolCallLog),
-        readFile: (path) => transport.readFile(path),
+        readFile: (path) => readFileFresh(transport, path, writtenHashes),
       });
       if (literalCheck.applies && !literalCheck.found && literalCheck.literal) {
         literalRepairFeedbackGiven = true;
@@ -10101,7 +10274,7 @@ async function resumeAgentLoopV2Inner(
     ) {
       const contrastCheck = await checkTextContrast({
         candidatePaths: successfulMutationPaths(toolCallLog),
-        readFile: (path) => transport.readFile(path),
+        readFile: (path) => readFileFresh(transport, path, writtenHashes),
       });
       if (contrastCheck.applies && contrastCheck.violations.length > 0) {
         contrastRepairFeedbackGiven = true;
@@ -10130,7 +10303,7 @@ async function resumeAgentLoopV2Inner(
     ) {
       const layoutCheck = await checkRenderedLayout({
         candidatePaths: successfulMutationPaths(toolCallLog),
-        readFile: (path) => transport.readFile(path),
+        readFile: (path) => readFileFresh(transport, path, writtenHashes),
       });
       if (layoutCheck.applies && layoutCheck.violations.length > 0) {
         layoutRepairFeedbackGiven = true;
@@ -10182,7 +10355,7 @@ async function resumeAgentLoopV2Inner(
     const literalCheck = await checkRequestedLiteral({
       instruction: resumeUserMessage,
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (literalCheck.applies && !literalCheck.found && literalCheck.literal) {
       failedHonestly = requestedLiteralFailureMessage(literalCheck.literal);
@@ -10205,7 +10378,7 @@ async function resumeAgentLoopV2Inner(
         .filter((m) => m.origin === "internal")
         .map((m) => m.content),
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (leakCheck.applies && leakCheck.leaked.length > 0) {
       failedHonestly = instructionLeakageFailureMessage(leakCheck.leaked);
@@ -10224,7 +10397,7 @@ async function resumeAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const contrastCheck = await checkTextContrast({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (contrastCheck.applies && contrastCheck.violations.length > 0) {
       // FR-072: stream the verdict like its sibling read-back judges
@@ -10251,7 +10424,7 @@ async function resumeAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const layoutCheck = await checkRenderedLayout({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (layoutCheck.applies) {
       localProgress.emit({
@@ -10273,7 +10446,7 @@ async function resumeAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const qualityCheck = await checkSiteQuality({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (qualityCheck.applies) {
       localProgress.emit({
@@ -10296,7 +10469,7 @@ async function resumeAgentLoopV2Inner(
     const specForChecks = await loadProjectDesignSpec(cfg.qualityLoop?.projectId, cfg.qualityLoop?.userId);
     const headerCheck = await checkHeaderNav({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
       navPattern: specForChecks?.navPattern,
     });
     if (headerCheck.applies) {
@@ -10315,7 +10488,7 @@ async function resumeAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const contractCheck = await checkDesignContract({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (contractCheck.applies) {
       localProgress.emit({
@@ -10344,7 +10517,7 @@ async function resumeAgentLoopV2Inner(
     if (topicPack) {
       const topicCheck = await checkImageTopics({
         candidatePaths: successfulMutationPaths(toolCallLog),
-        readFile: (path) => transport.readFile(path),
+        readFile: (path) => readFileFresh(transport, path, writtenHashes),
         pack: topicPack,
       });
       if (topicCheck.applies) {
@@ -10368,7 +10541,7 @@ async function resumeAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const fabricationCheck = await checkFabricatedContent({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
       providedFacts: await providedFactsForFabricationCheck(cfg),
     });
     if (fabricationCheck.applies) {
@@ -10387,7 +10560,7 @@ async function resumeAgentLoopV2Inner(
   if (!cancelled && !failedHonestly) {
     const completenessCheck = await checkSiteCompleteness({
       candidatePaths: successfulMutationPaths(toolCallLog),
-      readFile: (path) => transport.readFile(path),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
     });
     if (completenessCheck.applies) {
       localProgress.emit({
