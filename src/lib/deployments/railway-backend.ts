@@ -110,6 +110,19 @@ function readEnv(env: NodeJS.ProcessEnv): RailwayEnv {
  * or absent values fall through to the next candidate.
  */
 function resolveEnvBaseUrl(env: NodeJS.ProcessEnv): string | null {
+  // Local-first (2026-12-12 publish failure): the local stack serves
+  // /sites/* itself, but NEXT_PUBLIC_SITE_URL in the local env file
+  // points at a stale port, so verification fetched the wrong origin
+  // and every local publish failed. In local-first mode the base is
+  // the local public origin (tailnet HTTPS when configured, else
+  // loopback on the app port) — never a production override.
+  if (env.LITT_LOCAL_FIRST === "1") {
+    const local = env.LITT_LOCAL_PUBLIC_URL?.trim();
+    if (local) {
+      try { return new URL(local).origin; } catch { /* fall through */ }
+    }
+    return `http://127.0.0.1:${env.PORT?.trim() || "3100"}`;
+  }
   const candidates = [
     env.DEPLOY_PRODUCTION_URL,
     env.RAILWAY_PUBLIC_DOMAIN,
