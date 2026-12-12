@@ -55,6 +55,10 @@ export interface BrowserSpeechRecognition {
   onerror: ((event: BrowserRecognitionErrorEvent) => void) | null;
   onend: (() => void) | null;
   onstart: (() => void) | null;
+  onaudiostart?: (() => void) | null;
+  onsoundstart?: (() => void) | null;
+  onspeechstart?: (() => void) | null;
+  onspeechend?: (() => void) | null;
   start: () => void;
   stop: () => void;
   abort: () => void;
@@ -101,6 +105,8 @@ export type BrowserRecognitionFailureKind =
   | "permission_denied"
   | "no_speech"
   | "network"
+  | "audio_capture"
+  | "language_not_supported"
   | "aborted"
   | "unknown";
 
@@ -115,6 +121,10 @@ export function classifyRecognitionError(
       return "no_speech";
     case "network":
       return "network";
+    case "audio-capture":
+      return "audio_capture";
+    case "language-not-supported":
+      return "language_not_supported";
     case "aborted":
       return "aborted";
     default:

@@ -90,13 +90,13 @@ export function deriveWorkPeekKind(input: {
 }
 
 const KIND_HEADLINES: Record<WorkPeekKind, string> = {
-  approval: "Approval needed",
-  terminal: "Running in the terminal",
-  image: "Making an image",
+  approval: "Approval",
+  terminal: "Terminal",
+  image: "Making image",
   build: "Building",
   done: "Done",
   failed: "Stopped",
-  working: "LiTT is working",
+  working: "Working",
 };
 
 interface WorkPeekCardProps {
@@ -104,7 +104,7 @@ interface WorkPeekCardProps {
   onClose: () => void;
   /** Mobile: the peek carries the pop-up area's Auto pop-ups switch. */
   showAutoPopupsSwitch?: boolean;
-  /** Mobile: stretch to the sheet width instead of the area's card width. */
+  /** Mobile vs desktop anchoring; both render the same small PiP window. */
   variant?: "area" | "mobile";
 }
 
@@ -157,13 +157,13 @@ export default function WorkPeekCard({
     <div
       className={
         variant === "mobile"
-          ? "mx-2 mb-2 flex max-h-[42dvh] w-[calc(100%-16px)] shrink-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 p-3 shadow-2xl"
-          : "m-2 flex w-[calc(100%-16px)] max-w-[320px] shrink-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 p-3 shadow-2xl"
+          ? "pointer-events-auto flex max-h-[190px] w-[208px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
+          : "pointer-events-auto flex max-h-[190px] w-[220px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
       }
       style={{
         backgroundColor: "var(--studio-elevated)",
         borderColor: "var(--color-accent)",
-        boxShadow: "0 18px 48px rgba(0,0,0,0.42)",
+        boxShadow: "0 14px 36px rgba(0,0,0,0.48)",
       }}
       data-testid="work-peek-card"
       data-variant={variant}
@@ -171,7 +171,7 @@ export default function WorkPeekCard({
       aria-label="LiTT work window"
     >
       <div
-        className="-mx-3 -mt-3 flex min-h-11 items-center gap-2 border-b px-3 py-1.5"
+        className="-mx-2.5 -mt-2.5 flex min-h-8 items-center gap-1.5 border-b px-2.5 py-1"
         style={{
           borderColor: "var(--studio-border)",
           backgroundColor: "color-mix(in srgb, var(--color-accent) 10%, var(--studio-surface))",
@@ -185,14 +185,14 @@ export default function WorkPeekCard({
           aria-hidden
         />
         <span
-          className="text-[11px] font-black uppercase tracking-[0.12em]"
+          className="min-w-0 flex-1 truncate text-[10px] font-black uppercase tracking-[0.1em]"
           style={{ color: "var(--text-main)" }}
         >
           {headline}
         </span>
         <span className="sr-only">LiTT work window</span>
         <span
-          className="rounded-full px-2 py-0.5 text-[10px] font-bold"
+          className="max-w-[76px] shrink-0 truncate rounded-full px-1.5 py-0.5 text-[9px] font-bold"
           style={{
             backgroundColor: "color-mix(in srgb, var(--color-accent) 12%, transparent)",
             color: "var(--text-secondary)",
@@ -201,12 +201,11 @@ export default function WorkPeekCard({
         >
           {statusLine}
         </span>
-        <div className="flex-1" />
         <button
           type="button"
           onClick={onClose}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
-          style={{ color: "var(--text-muted)" }}
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+          style={{ color: "var(--text-muted)", width: 32, height: 32, minWidth: 32, minHeight: 32, padding: 0 }}
           aria-label="Dismiss work peek"
           title="Dismiss for this run"
           data-testid="work-peek-close"
@@ -215,7 +214,7 @@ export default function WorkPeekCard({
         </button>
       </div>
       <p
-        className="line-clamp-3 text-[12px] leading-5"
+        className="line-clamp-2 text-[11px] leading-4"
         style={{ color: "var(--text-muted)" }}
         data-testid="work-peek-detail"
         data-kind={kind}
@@ -225,10 +224,11 @@ export default function WorkPeekCard({
       <button
         type="button"
         onClick={onExpand}
-        className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-[12px] font-black transition-all hover:opacity-90 active:scale-95"
+        className="flex min-h-9 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-black transition-all hover:opacity-90 active:scale-95"
         style={{
           backgroundColor: "var(--color-accent)",
           color: "var(--on-accent, #fff)",
+          minHeight: 36,
         }}
         data-testid="work-peek-open"
       >
@@ -244,7 +244,7 @@ export default function WorkPeekCard({
                 : "Open live view"}
       </button>
       {showAutoPopupsSwitch && (
-        <div className="flex items-center gap-2 border-t pt-2" style={{ borderColor: "var(--studio-border)" }}>
+        <div className="flex items-center gap-1.5 border-t pt-1.5" style={{ borderColor: "var(--studio-border)" }}>
           <div className="flex-1" />
           <AutoPopupsSwitch labelId="work-peek-auto-label" />
         </div>

@@ -69,7 +69,10 @@ describe("classifyRecognitionError", () => {
     expect(classifyRecognitionError("no-speech")).toBe("no_speech");
     expect(classifyRecognitionError("network")).toBe("network");
     expect(classifyRecognitionError("aborted")).toBe("aborted");
-    expect(classifyRecognitionError("audio-capture")).toBe("unknown");
+    expect(classifyRecognitionError("audio-capture")).toBe("audio_capture");
+    expect(classifyRecognitionError("language-not-supported")).toBe(
+      "language_not_supported",
+    );
   });
 });
 

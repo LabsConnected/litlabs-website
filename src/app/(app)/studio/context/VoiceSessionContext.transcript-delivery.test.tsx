@@ -196,3 +196,101 @@ describe("browser dictation delivery — words land in the composer", () => {
     expect(getSession().errorMessage).toBeNull();
   });
 });
+
+describe("conversation loop — talk, silence sends, LiTT speaks, mic reopens", () => {
+  it("runs two consecutive turns without another mic tap", async () => {
+    vi.useFakeTimers();
+    const utterances: Array<{ text: string; onend: (() => void) | null }> = [];
+    class MockUtterance {
+      onend: (() => void) | null = null;
+      onerror: ((e: { error: string }) => void) | null = null;
+      voice: unknown = null;
+      lang = "";
+      rate = 1;
+      pitch = 1;
+      constructor(public text: string) {}
+    }
+    vi.stubGlobal("SpeechSynthesisUtterance", MockUtterance);
+    vi.stubGlobal("speechSynthesis", {
+      cancel: vi.fn(),
+      resume: vi.fn(),
+      getVoices: () => [],
+      speak: vi.fn((u: MockUtterance) => utterances.push(u)),
+    });
+    try {
+      const getSession = mountSession();
+      const composer = vi.fn();
+      act(() => {
+        getSession().setOnTranscriptComplete(composer);
+      });
+      await act(async () => {
+        await getSession().startVoice({ conversation: true });
+      });
+      expect(getSession().conversationMode).toBe(true);
+      expect(getSession().micStatus).toMatch(/Talk now/);
+
+      // Turn 1: interim-only (the Android shape) still delivers.
+      act(() => {
+        MockRecognition.latest().emitInterim("make the colors blue");
+      });
+      expect(getSession().micStatus).toMatch(/Hearing you/);
+      await act(async () => {
+        vi.advanceTimersByTime(2_200);
+      });
+      expect(composer).toHaveBeenCalledWith("make the colors blue");
+      expect(getSession().voiceState).toBe("processing");
+      expect(getSession().micStatus).toMatch(/working on it/);
+
+      await act(async () => {
+        await getSession().speakText("Blue it is.", { voiceTurn: true });
+      });
+      expect(getSession().voiceState).toBe("assistant_speaking");
+      expect(utterances).toHaveLength(1);
+      const firstRecognition = MockRecognition.latest();
+      await act(async () => {
+        utterances[0].onend?.();
+      });
+      // Mic reopened by itself for turn 2.
+      expect(MockRecognition.latest()).not.toBe(firstRecognition);
+      expect(getSession().voiceState).toBe("listening");
+      expect(getSession().conversationMode).toBe(true);
+
+      act(() => {
+        MockRecognition.latest().emitFinal("now add a booking button");
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(2_200);
+      });
+      expect(composer).toHaveBeenCalledWith("now add a booking button");
+      await act(async () => {
+        await getSession().speakText("Added.", { voiceTurn: true });
+      });
+      await act(async () => {
+        utterances[1].onend?.();
+      });
+      expect(getSession().voiceState).toBe("listening");
+
+      act(() => {
+        getSession().exitConversation?.();
+      });
+      expect(getSession().conversationMode).toBe(false);
+      expect(getSession().voiceState).toBe("idle");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("an audio-capture error shows plainly and exits the loop", async () => {
+    const getSession = mountSession();
+    await act(async () => {
+      await getSession().startVoice({ conversation: true });
+    });
+    act(() => {
+      MockRecognition.latest().emitError("audio-capture");
+    });
+    expect(getSession().voiceState).toBe("error");
+    expect(getSession().conversationMode).toBe(false);
+    expect(getSession().errorMessage).toMatch(/could not capture sound/i);
+    expect(getSession().micStatus).toMatch(/could not capture sound/i);
+  });
+});

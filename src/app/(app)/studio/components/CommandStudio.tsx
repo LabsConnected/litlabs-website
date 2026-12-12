@@ -3698,25 +3698,30 @@ function CommandStudioContent() {
 
   const littComposer = (
     <>
-      {/* Mobile PiP (Larry, 2026-12-11): a bounded box window directly
-          above where he types — never sheet chrome under the header.
-          Small peek only; expand/dismiss/Auto pop-ups stay explicit. */}
-      {isMobileLitt && workPeekVisible && popupAutoPopups && workPeekStage !== "dismissed" && littActiveTab === "chat" && (
-        <div className="shrink-0" data-testid="mobile-work-peek-above-composer">
-          <WorkPeekCard
-            variant="mobile"
-            showAutoPopupsSwitch
-            onExpand={() => setLittActiveTab("live")}
-            onClose={() => setWorkPeekStage("dismissed")}
-          />
-        </div>
-      )}
       {/* Browser session chip — above the composer so takeover state is
           visible whether the LiTT layer is collapsed or expanded. */}
       <StudioBrowserStatusChip
         conversationId={conversation.selectedConversationId ?? undefined}
         active={conversation.busy}
       />
+      {/* Small floating PiP (Larry, 2026-12-11): a little picture-in-
+          picture window detached from both edges, right-aligned just
+          above the composer line and no higher — never a full-width
+          bar covering the chat. Same window on desktop, anchored
+          above the composer corner. Never auto-expands. */}
+      {workPeekVisible && popupAutoPopups && ((isMobileLitt && workPeekStage !== "dismissed" && littActiveTab === "chat") || (!isMobileLitt && viewportTier !== null && popupAreaVisible && !browserDockOpen && workPeekStage === "peek")) && (
+        <div
+          className="pointer-events-none flex shrink-0 justify-end px-3 pb-2"
+          data-testid={isMobileLitt ? "mobile-work-peek-above-composer" : "desktop-work-peek-above-composer"}
+        >
+          <WorkPeekCard
+            variant={isMobileLitt ? "mobile" : "area"}
+            showAutoPopupsSwitch
+            onExpand={() => (isMobileLitt ? setLittActiveTab("live") : setWorkPeekStage("expanded"))}
+            onClose={() => setWorkPeekStage("dismissed")}
+          />
+        </div>
+      )}
       <CommandComposer
         key={activeProjectId ?? "studio-unbound-composer"}
         projectId={activeProjectId}
@@ -5159,21 +5164,8 @@ function CommandStudioContent() {
           {viewportTier !== null && !isMobileLitt && !popupAreaVisible && (
             <PopupAreaRestoreTab />
           )}
-          {/* Two-stage pop-outs for LiTT's work (repair 2026-12-05):
-              while a run is active and the pop-up rules allow it, the
-              area shows the small work peek — stage one. It never
-              auto-expands; the Browser dock, when open, owns the area
-              instead (its own peek/dock stages are below). */}
-          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && workPeekVisible && popupAutoPopups && workPeekStage === "peek" && (
-            <div className="flex shrink-0 flex-col" data-testid="popup-area">
-              <PopupAreaChrome />
-              <WorkPeekCard
-                onExpand={() => setWorkPeekStage("expanded")}
-                onClose={() => setWorkPeekStage("dismissed")}
-              />
-            </div>
-          )}
-          {/* Stage two of the work pop-out: the full live view in the
+          {/* Stage one (the small PiP peek) floats above the composer
+              in littComposer — not a side column. Stage two of the work pop-out: the full live view in the
               area itself (the same LiTTLiveActivity element the Code
               box's Run > Activity view and the mobile Live tab show —
               one live feed, opened here only on the user's click).

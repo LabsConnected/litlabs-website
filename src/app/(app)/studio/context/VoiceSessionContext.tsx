@@ -151,7 +151,15 @@ export interface VoiceSessionCtx {
   /** Auto-send finalized transcript (default: VOICE_GATE_CONFIG.ptt.autoSendDefault). */
   autoSendEnabled: boolean;
   diagnostics: VoiceDiagnostics;
-  startVoice: () => void;
+  startVoice: (options?: { conversation?: boolean }) => void;
+  /** Continuous conversation loop (Larry, 2026-12-11): tap mic once,
+   *  talk, silence sends, LiTT speaks back, mic reopens by itself. */
+  conversationMode?: boolean;
+  /** Plain visible mic status: hearing you / words so far / stopped because X. */
+  micStatus?: string | null;
+  exitConversation?: () => void;
+  resumeConversation?: () => void;
+  pauseConversation?: (status: string) => void;
   stopVoice: () => void;
   toggleMute: () => void;
   interrupt: () => void;
@@ -231,6 +239,11 @@ const defaultCtx: VoiceSessionCtx = {
   autoSendEnabled: VOICE_GATE_CONFIG.ptt.autoSendDefault,
   diagnostics: defaultDiagnostics,
   startVoice: noop,
+  conversationMode: false,
+  micStatus: null,
+  exitConversation: noop,
+  resumeConversation: noop,
+  pauseConversation: noop,
   stopVoice: noop,
   toggleMute: noop,
   interrupt: noop,
@@ -296,6 +309,8 @@ export function VoiceSessionProvider({
   const [voiceAvailable] = useState<boolean>(() => isBrowserVoiceSupported());
   const [diagnostics, setDiagnostics] = useState<VoiceDiagnostics>(defaultDiagnostics);
   const [pendingTranscript, setPendingTranscriptState] = useState<string | null>(null);
+  const [conversationMode, setConversationMode] = useState(false);
+  const [micStatus, setMicStatus] = useState<string | null>(null);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const voiceStore = useVoiceStore();
   const setTiming = voiceStore.setTiming;
@@ -333,6 +348,14 @@ export function VoiceSessionProvider({
   const dictationCancelledRef = useRef(false);
   /** Silence endpoint: done talking stops recognition without another tap. */
   const dictationSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const conversationModeRef = useRef(false);
+  const dictationInterimRef = useRef("");
+  const dictationErrorRef = useRef<string | null>(null);
+  const speechCancelledRef = useRef(false);
+  const setConversation = useCallback((next: boolean) => {
+    conversationModeRef.current = next;
+    setConversationMode(next);
+  }, []);
   const clearDictationSilenceTimer = useCallback(() => {
     if (dictationSilenceTimerRef.current) {
       clearTimeout(dictationSilenceTimerRef.current);
@@ -690,8 +713,9 @@ export function VoiceSessionProvider({
     async (args: {
       source: MicrophoneStartSource;
       trustedUserGesture?: boolean;
+      conversation?: boolean;
     }): Promise<void> => {
-      const { source, trustedUserGesture = false } = args;
+      const { source, trustedUserGesture = false, conversation = false } = args;
 
       if (micActiveRef.current) {
         logMicStart(source, false, "already_active");
@@ -719,6 +743,8 @@ export function VoiceSessionProvider({
         // The composer still wires this button to startVoice while a
         // transcript waits. Swallowing the tap made the mic look dead on
         // mobile — say why recording did not restart instead.
+        setConversation(false);
+        setMicStatus("Stopped — a transcript is waiting in the box.");
         setErrorMessage(
           "You have a transcript waiting — send it or clear it, then tap the mic to record again.",
         );
@@ -739,6 +765,8 @@ export function VoiceSessionProvider({
       voiceStateRef.current = "requesting_permission";
       setVoiceInputState("requesting_permission");
       voiceInputStateRef.current = "requesting_permission";
+      setConversation(conversation);
+      setMicStatus("Starting microphone — allow access if Chrome asks…");
       setErrorMessage(null);
       setTranscript("");
       setIsMuted(false);
@@ -759,6 +787,8 @@ export function VoiceSessionProvider({
       if (!RecognitionCtor) {
         const msg =
           "Voice input isn't supported in this browser. Try Chrome or Edge, or type your message instead.";
+        setConversation(false);
+        setMicStatus(msg);
         setVoiceState("unsupported");
         voiceStateRef.current = "unsupported";
         setVoiceInputState("error");
@@ -771,11 +801,21 @@ export function VoiceSessionProvider({
 
       try {
         const recognition = new RecognitionCtor();
-        recognition.continuous = true;
+        // Android Chrome's continuous mode is unreliable (it ends and
+        // restarts the engine mid-turn and can swallow the final
+        // result); one utterance per recognition session is the
+        // dependable shape there, and the conversation loop reopens
+        // the mic for the next turn. Desktop keeps continuous so a
+        // mid-sentence pause does not cut him off.
+        recognition.continuous =
+          typeof navigator === "undefined" ||
+          !/Android/i.test(navigator.userAgent ?? "");
         recognition.interimResults = true;
         recognition.lang = "en-US";
         recognition.maxAlternatives = 1;
         dictationFinalRef.current = "";
+        dictationInterimRef.current = "";
+        dictationErrorRef.current = null;
         dictationCancelledRef.current = false;
         recognitionRef.current = recognition;
         const scheduleSilenceStop = (delayMs: number) => {
@@ -787,6 +827,11 @@ export function VoiceSessionProvider({
             setVoiceInputState("idle");
             voiceInputStateRef.current = "idle";
             setMicLevel(0);
+            setMicStatus(
+              dictationFinalRef.current.trim() || dictationInterimRef.current.trim()
+                ? "Stopped listening — sending what you said…"
+                : "Stopped — I did not hear anything.",
+            );
             setVoiceState("processing");
             voiceStateRef.current = "processing";
             updateDiagnostics({ micActive: false });
@@ -800,6 +845,22 @@ export function VoiceSessionProvider({
         // If he taps and says nothing, do not leave a live mic hanging.
         scheduleSilenceStop(10_000);
 
+        recognition.onstart = () => {
+          if (generation !== sessionGenerationRef.current) return;
+          setMicStatus("Talk now. Pause when done and I will send.");
+          setVoiceState("listening");
+          voiceStateRef.current = "listening";
+          setVoiceInputState("listening");
+          voiceInputStateRef.current = "listening";
+        };
+        recognition.onaudiostart = () => {
+          if (generation !== sessionGenerationRef.current) return;
+          setMicStatus("Microphone is on — listening…");
+        };
+        recognition.onspeechstart = () => {
+          if (generation !== sessionGenerationRef.current) return;
+          setMicStatus("Hearing you…");
+        };
         recognition.onresult = (event) => {
           if (generation !== sessionGenerationRef.current) return;
           let interim = "";
@@ -813,10 +874,13 @@ export function VoiceSessionProvider({
               interim += text;
             }
           }
+          dictationInterimRef.current = interim.trim();
           // Live words in the composer placeholder while speaking.
-          setTranscript(
-            `${dictationFinalRef.current} ${interim}`.trim(),
-          );
+          const heardSoFar = `${dictationFinalRef.current} ${interim}`.trim();
+          setTranscript(heardSoFar);
+          if (heardSoFar) {
+            setMicStatus(`Hearing you: “${heardSoFar.slice(-90)}”`);
+          }
           if (interim && voiceStateRef.current === "listening") {
             setVoiceState("user_speaking");
             voiceStateRef.current = "user_speaking";
@@ -832,37 +896,45 @@ export function VoiceSessionProvider({
         recognition.onerror = (event) => {
           if (generation !== sessionGenerationRef.current) return;
           clearDictationSilenceTimer();
+          dictationErrorRef.current = event.error;
           const kind = classifyRecognitionError(event.error);
-          if (kind === "aborted" || kind === "no_speech") {
-            // aborted = our own cancel; no_speech ends via onend, which
-            // delivers the plain "didn't hear anything" message.
+          if (kind === "aborted" && dictationCancelledRef.current) {
+            setMicStatus("Stopped — microphone off.");
+            return;
+          }
+          if (kind === "no_speech" || kind === "aborted") {
+            // onend delivers any words already heard (final or interim);
+            // with none, it shows this stopped-because reason plainly.
+            setMicStatus(
+              kind === "no_speech"
+                ? "Stopped — I did not hear anything."
+                : "Stopped — the microphone cut out before I heard you.",
+            );
             return;
           }
           dictationCancelledRef.current = true;
+          setConversation(false);
           micActiveRef.current = false;
           activeRef.current = false;
           recognitionRef.current = null;
           setMicLevel(0);
-          if (kind === "permission_denied") {
-            const msg = VOICE_FAILURE_MESSAGES.permission_denied;
-            setVoiceState("permission_denied");
-            voiceStateRef.current = "permission_denied";
-            setVoiceInputState("error");
-            voiceInputStateRef.current = "error";
-            setErrorMessage(msg);
-            updateDiagnostics({ lastError: msg, micActive: false });
-          } else {
-            const msg =
-              kind === "network"
+          const msg =
+            kind === "permission_denied"
+              ? VOICE_FAILURE_MESSAGES.permission_denied
+              : kind === "network"
                 ? "Voice input needs a connection and it dropped — check your connection, then tap the mic and try again."
-                : "Voice input hit a problem — tap the mic and try again, or type your message instead.";
-            setVoiceState("error");
-            voiceStateRef.current = "error";
-            setVoiceInputState("error");
-            voiceInputStateRef.current = "error";
-            setErrorMessage(msg);
-            updateDiagnostics({ lastError: msg, micActive: false });
-          }
+                : kind === "audio_capture"
+                  ? "The microphone could not capture sound — check it is not muted or being used by another app, then tap the mic and try again."
+                  : kind === "language_not_supported"
+                    ? "Voice input does not support this language in this browser — type your message instead."
+                    : `Voice input stopped (${event.error}) — tap the mic and try again, or type your message instead.`;
+          setMicStatus(msg);
+          setVoiceState(kind === "permission_denied" ? "permission_denied" : "error");
+          voiceStateRef.current = kind === "permission_denied" ? "permission_denied" : "error";
+          setVoiceInputState("error");
+          voiceInputStateRef.current = "error";
+          setErrorMessage(msg);
+          updateDiagnostics({ lastError: msg, micActive: false });
         };
 
         recognition.onend = () => {
@@ -874,11 +946,21 @@ export function VoiceSessionProvider({
           setMicLevel(0);
           setVoiceInputState("idle");
           voiceInputStateRef.current = "idle";
-          const finalText = dictationFinalRef.current.trim();
+          // Android Chrome often ends with only an interim result and
+          // no final — discarding it made real speech vanish. The
+          // words he saw on screen are the words that send.
+          const finalText = (
+            dictationFinalRef.current.trim() || dictationInterimRef.current.trim()
+          ).trim();
+          const endError = dictationErrorRef.current;
           dictationFinalRef.current = "";
+          dictationInterimRef.current = "";
+          dictationErrorRef.current = null;
           if (dictationCancelledRef.current) {
             dictationCancelledRef.current = false;
             setTranscript("");
+            setConversation(false);
+            setMicStatus(null);
             if (
               voiceStateRef.current === "listening" ||
               voiceStateRef.current === "user_speaking" ||
@@ -892,9 +974,13 @@ export function VoiceSessionProvider({
           }
           if (!finalText) {
             setTranscript("");
-            setErrorMessage(
-              "I didn't hear anything — check that the right microphone is selected and not muted, then tap the mic and try again.",
-            );
+            setConversation(false);
+            const msg =
+              endError === "aborted"
+                ? "The microphone stopped before I heard you — tap the mic and try again."
+                : "I didn't hear anything — check that the right microphone is selected and not muted, then tap the mic and try again.";
+            setMicStatus(`Stopped — ${msg}`);
+            setErrorMessage(msg);
             setVoiceState("idle");
             voiceStateRef.current = "idle";
             updateDiagnostics({ micActive: false });
@@ -917,10 +1003,19 @@ export function VoiceSessionProvider({
             lastRejectionExplanation: "Browser dictation into composer.",
           });
           if (onTranscriptCompleteRef.current) {
+            if (conversationModeRef.current) {
+              setMicStatus("LiTT is working on it…");
+              setVoiceState("processing");
+              voiceStateRef.current = "processing";
+            } else {
+              setMicStatus(null);
+              setVoiceState("idle");
+              voiceStateRef.current = "idle";
+            }
             onTranscriptCompleteRef.current(finalText);
-            setVoiceState("idle");
-            voiceStateRef.current = "idle";
           } else {
+            setConversation(false);
+            setMicStatus(null);
             setPendingTranscriptState(finalText);
             setVoiceState("transcript_ready");
             voiceStateRef.current = "transcript_ready";
@@ -947,8 +1042,10 @@ export function VoiceSessionProvider({
       } catch (err) {
         console.warn("[Voice] browser recognition failed to start:", err);
         recognitionRef.current = null;
+        setConversation(false);
         const msg =
           "Voice input couldn't start — tap the mic and try again, or type your message instead.";
+        setMicStatus(msg);
         setVoiceState("error");
         voiceStateRef.current = "error";
         setVoiceInputState("error");
@@ -959,19 +1056,23 @@ export function VoiceSessionProvider({
         micStartInProgressRef.current = false;
       }
     },
-    [cleanup, clearDictationSilenceTimer, logMicStart, setTiming, updateDiagnostics],
+    [cleanup, clearDictationSilenceTimer, logMicStart, setConversation, setTiming, updateDiagnostics],
   );
 
   // ---------------------------------------------------------------------------
   // startVoice — backward-compat wrapper around requestMicrophoneStart.
   // ---------------------------------------------------------------------------
 
-  const startVoice = useCallback(async () => {
-    await requestMicrophoneStart({
-      source: "composer_mic_click",
-      trustedUserGesture: true,
-    });
-  }, [requestMicrophoneStart]);
+  const startVoice = useCallback(
+    async (options?: { conversation?: boolean }) => {
+      await requestMicrophoneStart({
+        source: "composer_mic_click",
+        trustedUserGesture: true,
+        conversation: options?.conversation ?? false,
+      });
+    },
+    [requestMicrophoneStart],
+  );
 
   // ---------------------------------------------------------------------------
   // stopVoice
@@ -983,6 +1084,11 @@ export function VoiceSessionProvider({
     // the words in the composer for review.
     if (recognitionRef.current) {
       clearDictationSilenceTimer();
+      setMicStatus(
+        dictationFinalRef.current.trim() || dictationInterimRef.current.trim()
+          ? "Stopped listening — sending what you said…"
+          : "Stopped — I did not hear anything.",
+      );
       const wasSpeaking = voiceOutputStateRef.current === "speaking";
       micActiveRef.current = false;
       micStartInProgressRef.current = false;
@@ -1106,6 +1212,7 @@ export function VoiceSessionProvider({
   // ---------------------------------------------------------------------------
 
   const stopSpeaking = useCallback(() => {
+    speechCancelledRef.current = true;
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
@@ -1134,10 +1241,16 @@ export function VoiceSessionProvider({
       // B-02: when nothing will be spoken, a turn waiting in "sending"
       // must still be released — no completion event will ever arrive
       // for it, and the composer leaves the mic disabled in "sending".
-      const finishUnspokenTurn = () => {
-        if (voiceStateRef.current === "sending") {
+      const finishUnspokenTurn = (resumeConversationLoop = true) => {
+        if (voiceStateRef.current === "sending" || voiceStateRef.current === "processing") {
           setVoiceState("idle");
           voiceStateRef.current = "idle";
+        }
+        if (conversationModeRef.current && resumeConversationLoop) {
+          setMicStatus("Talk now — I am listening again.");
+          void startVoice({ conversation: true });
+        } else if (!resumeConversationLoop) {
+          setConversation(false);
         }
       };
       if (!text.trim()) {
@@ -1169,13 +1282,16 @@ export function VoiceSessionProvider({
       }
 
       if (!isBrowserVoiceOutputSupported()) {
-        setErrorMessage(
-          "Spoken replies aren't supported in this browser — the reply is on screen instead.",
-        );
-        finishUnspokenTurn();
+        const msg =
+          "Spoken replies aren't supported in this browser — the reply is on screen instead.";
+        setErrorMessage(msg);
+        setMicStatus(msg);
+        finishUnspokenTurn(false);
         return;
       }
 
+      speechCancelledRef.current = false;
+      setMicStatus("Tap the mic to jump in, or Stop to end.");
       setVoiceOutputState("speaking");
       voiceOutputStateRef.current = "speaking";
       setVoiceState("assistant_speaking");
@@ -1192,15 +1308,20 @@ export function VoiceSessionProvider({
       // Warm the voice list; some Android Chrome builds populate it async.
       window.speechSynthesis.getVoices();
 
-      const finishSpeaking = () => {
+      const finishSpeaking = (resumeConversationLoop = true) => {
         setVoiceOutputState("idle");
         voiceOutputStateRef.current = "idle";
         if (voiceStateRef.current === "assistant_speaking") {
-          // No hands-free resume — push-to-talk only
           setVoiceState("idle");
           voiceStateRef.current = "idle";
         }
         updateDiagnostics({ voicePhase: voiceStateRef.current, outputState: "idle" });
+        // Conversation loop (Larry, 2026-12-11): after LiTT speaks,
+        // the mic reopens by itself for his next turn — like a call.
+        if (conversationModeRef.current && resumeConversationLoop && !speechCancelledRef.current) {
+          setMicStatus("Talk now — I am listening again.");
+          void startVoice({ conversation: true });
+        }
       };
 
       // Spoken register, computed locally: short replies as-is, long
@@ -1231,14 +1352,20 @@ export function VoiceSessionProvider({
           // a deliberate stop, not a failure to report.
           if (e.error !== "canceled" && e.error !== "interrupted") {
             console.warn("[Voice] browser speech failed:", e.error);
-            setErrorMessage("LiTT could not speak that reply aloud — the full reply is on screen.");
+            const msg = "LiTT could not speak that reply aloud — the full reply is on screen.";
+            setErrorMessage(msg);
+            setMicStatus(msg);
+            setConversation(false);
+            window.speechSynthesis.cancel();
+            finishSpeaking(false);
+            return;
           }
-          finishSpeaking();
+          finishSpeaking(false);
         };
         window.speechSynthesis.speak(utterance);
       });
     },
-    [updateDiagnostics],
+    [setConversation, startVoice, updateDiagnostics],
   );
 
   // ---------------------------------------------------------------------------
@@ -1247,8 +1374,14 @@ export function VoiceSessionProvider({
 
   const interrupt = useCallback(() => {
     if (process.env.NODE_ENV !== "production") console.debug("[Voice] interrupt");
+    // Barge-in: tapping the mic while LiTT speaks stops speech at
+    // once and reopens listening for his turn.
     stopSpeaking();
-  }, [stopSpeaking]);
+    if (conversationModeRef.current) {
+      setMicStatus("Talk now. Pause when done and I will send.");
+      void startVoice({ conversation: true });
+    }
+  }, [startVoice, stopSpeaking]);
 
   // ---------------------------------------------------------------------------
   // selectDevice
@@ -1343,6 +1476,8 @@ export function VoiceSessionProvider({
 
   const cancelRecording = useCallback(() => {
     if (process.env.NODE_ENV !== "production") console.debug("[Voice] cancelRecording");
+    setConversation(false);
+    setMicStatus(null);
     clearDictationSilenceTimer();
     if (recognitionRef.current) {
       dictationCancelledRef.current = true;
@@ -1368,7 +1503,65 @@ export function VoiceSessionProvider({
     setTranscript("");
     setMicLevel(0);
     updateDiagnostics({ micActive: false });
-  }, [clearDictationSilenceTimer, inworldSession, updateDiagnostics]);
+  }, [clearDictationSilenceTimer, inworldSession, setConversation, updateDiagnostics]);
+
+  const exitConversation = useCallback(() => {
+    setConversation(false);
+    setMicStatus(null);
+    stopSpeaking();
+    if (recognitionRef.current) {
+      clearDictationSilenceTimer();
+      dictationCancelledRef.current = true;
+      dictationFinalRef.current = "";
+      dictationInterimRef.current = "";
+      try {
+        recognitionRef.current.abort();
+      } catch {
+        // Already ended.
+      }
+      recognitionRef.current = null;
+    }
+    micActiveRef.current = false;
+    micStartInProgressRef.current = false;
+    activeRef.current = false;
+    setVoiceInputState("idle");
+    voiceInputStateRef.current = "idle";
+    if (
+      voiceStateRef.current === "listening" ||
+      voiceStateRef.current === "user_speaking" ||
+      voiceStateRef.current === "processing" ||
+      voiceStateRef.current === "assistant_speaking" ||
+      voiceStateRef.current === "requesting_permission"
+    ) {
+      setVoiceState("idle");
+      voiceStateRef.current = "idle";
+    }
+    setTranscript("");
+    setMicLevel(0);
+    updateDiagnostics({ micActive: false });
+  }, [clearDictationSilenceTimer, setConversation, stopSpeaking, updateDiagnostics]);
+
+  const resumeConversation = useCallback(() => {
+    if (!conversationModeRef.current) return;
+    setMicStatus("Talk now — I am listening again.");
+    if (voiceStateRef.current === "processing" || voiceStateRef.current === "sending") {
+      setVoiceState("idle");
+      voiceStateRef.current = "idle";
+    }
+    void startVoice({ conversation: true });
+  }, [startVoice]);
+
+  const pauseConversation = useCallback(
+    (status: string) => {
+      setConversation(false);
+      setMicStatus(status);
+      if (voiceStateRef.current === "processing" || voiceStateRef.current === "sending") {
+        setVoiceState("idle");
+        voiceStateRef.current = "idle";
+      }
+    },
+    [setConversation],
+  );
 
   // ---------------------------------------------------------------------------
   // clearPendingTranscript — clear the draft without sending
@@ -1428,12 +1621,14 @@ export function VoiceSessionProvider({
   useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.hidden && micActiveRef.current) {
+        setConversation(false);
         if (process.env.NODE_ENV !== "production") console.debug("[Voice] tab hidden — stopping mic");
         stopVoice();
       }
     };
     const handlePageHide = () => {
       if (micActiveRef.current) {
+        setConversation(false);
         if (process.env.NODE_ENV !== "production") console.debug("[Voice] page hide — stopping mic");
         stopVoice();
       }
@@ -1444,7 +1639,7 @@ export function VoiceSessionProvider({
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("pagehide", handlePageHide);
     };
-  }, [stopVoice]);
+  }, [setConversation, stopVoice]);
 
   // ---------------------------------------------------------------------------
   // Context value
@@ -1476,6 +1671,11 @@ export function VoiceSessionProvider({
       autoSendEnabled,
       diagnostics,
       startVoice,
+      conversationMode,
+      micStatus,
+      exitConversation,
+      resumeConversation,
+      pauseConversation,
       stopVoice,
       toggleMute,
       interrupt,
@@ -1497,7 +1697,9 @@ export function VoiceSessionProvider({
       transcript, pendingTranscript, micLevel, errorMessage, isMuted,
       selectedDeviceId, availableDevices, voiceMode, voiceStore.timing,
       latencies, ttsEnabled, voiceAvailable, autoSendEnabled, diagnostics,
-      startVoice, stopVoice, toggleMute, interrupt, speakText, stopSpeaking,
+      startVoice, conversationMode, micStatus, exitConversation,
+      resumeConversation, pauseConversation, stopVoice, toggleMute,
+      interrupt, speakText, stopSpeaking,
       selectDevice, setOnTurn, toggleTts, toggleAutoSend,
       submitTranscript, cancelRecording, clearPendingTranscript, setPendingTranscript,
       setOnTranscriptComplete, recordingSeconds,

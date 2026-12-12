@@ -48,14 +48,15 @@ describe("WorkPeekCard", () => {
     expect(screen.queryByTestId("popup-area-auto-switch")).toBeNull();
   });
 
-  it("the mobile variant is a bounded titled box window with its Auto pop-ups switch", () => {
+  it("the mobile variant is a small floating PiP window with its Auto pop-ups switch", () => {
     render(<WorkPeekCard variant="mobile" showAutoPopupsSwitch onExpand={vi.fn()} onClose={vi.fn()} />);
     const card = screen.getByTestId("work-peek-card");
     expect(card).toHaveAttribute("aria-label", "LiTT work window");
     expect(card.className).toContain("rounded-2xl");
-    expect(card.className).toContain("border-2");
+    expect(card.className).toContain("w-[208px]");
+    expect(card.className).not.toContain("w-[calc(100%-16px)]");
     expect(screen.getByTestId("work-peek-titlebar")).toBeTruthy();
-    expect(screen.getByTestId("work-peek-open").className).toContain("min-h-11");
+    expect(screen.getByTestId("work-peek-open").className).toContain("min-h-9");
     const toggle = screen.getByTestId("popup-area-auto-switch");
     expect(toggle).toHaveAttribute("aria-checked", "true");
     fireEvent.click(toggle);
