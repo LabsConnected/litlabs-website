@@ -3009,7 +3009,8 @@ async function maybeEnrichStaticSiteVisuals(
       `enrich resolved=${report.imagesResolved} failed=${report.imagesFailed} ` +
       `placeholders=${report.placeholdersUsed} changed=${JSON.stringify(report.filesChanged)} ` +
       `hashes=${JSON.stringify(Object.fromEntries(Object.entries(report.finalContentHashes).map(([f, h]) => [f, h.slice(0, 12)])))} ` +
-      `unresolved=${JSON.stringify(report.unresolvedPlaceholders.slice(0, 6))}`,
+      `unresolved=${JSON.stringify(report.unresolvedPlaceholders.slice(0, 6))} ` +
+      `providersUsed=${JSON.stringify(report.providersUsed)} providersFailed=${JSON.stringify(report.providersFailed)}`,
     );
     // Leftover-slot guard (2026-12-12 dog proof): enrichment that
     // scanned nothing or aborted early must not let a page full of

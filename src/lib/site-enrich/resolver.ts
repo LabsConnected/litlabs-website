@@ -239,12 +239,17 @@ async function tryOpenverse(
   // against THAT variant's tokens, so a reduced query can only widen
   // recall for the dominant subject, never admit off-topic images.
   const tokens = keywords.replace(/,/g, " ").split(/\s+/).filter(Boolean);
+  // Tail variants too (2026-12-12 dog proof): slot keywords lead with
+  // the actor/verb ("groomer brushing fluffy dog") — head variants hit
+  // snow groomers while the subject sits at the tail ("fluffy dog").
   const variants = [
     keywords.replace(/,/g, " ").trim(),
     tokens.slice(0, 3).join(" "),
+    tokens.slice(-2).join(" "),
     tokens[0] ?? "",
+    tokens[tokens.length - 1] ?? "",
   ].filter((v, i, arr) => v && arr.indexOf(v) === i);
-  for (const query of variants.slice(0, 3)) {
+  for (const query of variants.slice(0, 4)) {
     const picked = await tryOpenverseQuery(query, keywords, seed, overall, avoidUrls);
     if (overall?.aborted) return null;
     if (picked) {

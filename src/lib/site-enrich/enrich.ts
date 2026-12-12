@@ -744,7 +744,12 @@ export async function enrichStaticSiteVisuals(
   // bounds pathological providers (each probe keeps its own 12s timeout)
   // while giving the floor room to do its job. Override with
   // ENRICH_TOTAL_TIMEOUT_MS to tune.
-  const totalTimeoutMs = Number(process.env.ENRICH_TOTAL_TIMEOUT_MS) || 30_000;
+  // 120s (2026-12-12 dog proof): pollinations' free lane is serialized
+  // at 50s spacing, so a 30s clock physically cannot materialize more
+  // than one generated slot — hero + gallery shipped placeholders while
+  // loremflickr was down (500) and Openverse relevance-rejected the
+  // topic. The run stall watchdog is 12 minutes; 120s stays well inside.
+  const totalTimeoutMs = Number(process.env.ENRICH_TOTAL_TIMEOUT_MS) || 120_000;
   // The resolve deadline starts AFTER workspace collection + dedupe
   // seeding (2026-12-12 dog proof): those transport round-trips ate
   // the clock before the first slot resolve, so every slot aborted

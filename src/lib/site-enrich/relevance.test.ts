@@ -81,4 +81,20 @@ describe("scoreRelevance — FR-093 head noun + person negative", () => {
     });
     expect(verdict.accept).toBe(true);
   });
+
+  it("meets verb/actor forms: grooming title for a groomer slot (2026-12-12 dog proof)", () => {
+    const verdict = scoreRelevance("groomer brushing fluffy dog", {
+      title: "Happy Hounds Dog Grooming on Long Lane",
+      tags: ["dog", "grooming"],
+    });
+    expect(verdict.accept).toBe(true);
+  });
+
+  it("still rejects snow groomers for a dog grooming slot", () => {
+    const verdict = scoreRelevance("groomer brushing fluffy dog", {
+      title: "Snow groomer Weissfluhjoch",
+      tags: ["snow", "groomer"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
 });

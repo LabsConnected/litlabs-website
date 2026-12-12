@@ -68,6 +68,12 @@ const SYNONYMS: Record<string, string[]> = {
 
 function stem(word: string): string {
   if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  // Verb/actor forms of the same subject must meet: "grooming" and
+  // "groomer" both stem to "groom", "brushing" to "brush"
+  // (2026-12-12 dog proof — Openverse "Dog Grooming" titles were
+  // relevance-rejected against a "groomer brushing" slot topic).
+  if (word.length > 6 && word.endsWith("ing")) return word.slice(0, -3);
+  if (word.length > 6 && word.endsWith("er")) return word.slice(0, -2);
   if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) {
     return word.slice(0, -1);
   }

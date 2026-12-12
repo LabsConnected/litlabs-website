@@ -19,7 +19,7 @@ import {
 } from "@/lib/litt-intelligence/paused-run-store";
 import { ProgressEmitter, isSubstantiveProgressEvent } from "@/lib/litt-intelligence/progress-events";
 import { createWorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
-import { resumeAgentLoopV2, isFileWritingTool, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
+import { resumeAgentLoopV2, isFileWritingTool, diagLocalLog, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
 import { primaryFailureReason } from "@/lib/litt-intelligence/run-settlement";
 import { resolveAvailableCapabilities } from "@/lib/litt-intelligence/capabilities";
 import { ensureProjectPreviewReady, isRunnableEntryPath } from "@/lib/litt-intelligence/launch-flow";
@@ -1341,9 +1341,14 @@ export async function POST(
         }
       }
 
+      if (!result.pendingApproval && qualityLoop && !qualityLoop.verdict.ok) {
+        await diagLocalLog(
+          `quality verdict failed: missing=${JSON.stringify(qualityLoop.verdict.missing)} reason=${qualityLoop.verdict.reason}`,
+        );
+      }
       const terminalFailure = result.failedHonestly ||
         (!result.pendingApproval && qualityLoop && !qualityLoop.verdict.ok
-          ? "The build did not pass its quality checks; it is not complete."
+          ? `The build did not pass its quality checks; it is not complete. ${qualityLoop.verdict.reason}`
           : undefined);
 
       // Reflect the final outcome on the transcript BEFORE marking the run
