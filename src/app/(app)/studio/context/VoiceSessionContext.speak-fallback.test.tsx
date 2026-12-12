@@ -103,6 +103,27 @@ describe("speakText — free browser speech, no cloud path", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("voice-in speaks back when the pref was never set, and persists ON", async () => {
+    const getSession = mountSession();
+    expect(getSession().ttsEnabled).toBe(false);
+    await act(async () => {
+      await getSession().speakText("Hey Larry, I hear you.", { voiceTurn: true });
+    });
+    expect(vi.mocked(window.speechSynthesis.speak)).toHaveBeenCalledTimes(1);
+    expect(getSession().ttsEnabled).toBe(true);
+    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("1");
+  });
+
+  it("voice-in stays silent when spoken replies were explicitly turned off", async () => {
+    localStorage.setItem("litt:voice:ttsEnabled", "0");
+    const getSession = mountSession();
+    await act(async () => {
+      await getSession().speakText("Hey Larry.", { voiceTurn: true });
+    });
+    expect(vi.mocked(window.speechSynthesis.speak)).not.toHaveBeenCalled();
+    expect(getSession().ttsEnabled).toBe(false);
+  });
+
   it("speaks via speechSynthesis when enabled — no Inworld, no /api/voice fetch", async () => {
     localStorage.setItem("litt:voice:ttsEnabled", "1");
     const fetchMock = vi.fn(async () => {

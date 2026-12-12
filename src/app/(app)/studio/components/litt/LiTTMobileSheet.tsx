@@ -31,11 +31,6 @@ export interface LiTTMobileSheetProps {
   filesContent?: ReactNode;
   /** Optional approval UI rendered full-width at the top of the sheet, above the tabs */
   approvalSlot?: ReactNode;
-  /** Optional work peek (two-stage pop-out, Larry 2026-11-25) rendered
-   *  full-width under the top bar, above the chat — the mobile stage
-   *  one of the pop-out system. The parent passes it only while a run
-   *  is active, Auto pop-ups are on, and the Chat tab is showing. */
-  peekSlot?: ReactNode;
   /** Project context for the slim second header row (mobile density redesign) */
   projectName?: string | null;
   branch?: string | null;
@@ -62,7 +57,6 @@ export default function LiTTMobileSheet({
   liveContent,
   filesContent,
   approvalSlot,
-  peekSlot,
   projectName,
   branch,
   onOpenTools,
@@ -271,15 +265,10 @@ export default function LiTTMobileSheet({
           )}
         </div>
 
-        {peekSlot && (
-          <div
-            className="w-full shrink-0 border-b"
-            style={{ borderColor: "var(--studio-border)" }}
-            data-testid="litt-mobile-peek-slot"
-          >
-            {peekSlot}
-          </div>
-        )}
+        {/* The mobile work peek is NOT sheet chrome. Larry ruled
+            2026-12-11 that it must be a box window directly above
+            where he types, so CommandStudio renders it in the
+            composer stack inside chatContent. */}
 
         {/* Sub-surface tabs — only while a non-chat tab is open, so the
             chat home stays free of icon rows. */}

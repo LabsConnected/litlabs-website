@@ -636,8 +636,58 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     }
   }
 
+  let createdProjectNote: string | null = null;
   if (!ctx) {
-    return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    // Chat is the front door (Larry, 2026-12-10/11): an unbound chat
+    // with NO viewed/current project must not dead-end an edit/build
+    // request at 404 or dodge it in a text-only lane. The request
+    // itself authorizes creating its target; state that target in the
+    // run context. A stale bound project is different — never silently
+    // replace it, so this only fires when there is no binding at all.
+    const frontDoorExecution =
+      !boundProjectId &&
+      !clientProjectId &&
+      !visionConversation &&
+      (classifyIntent(message, { hasProject: false }).requiresExecution ||
+        detectClearEditIntent(message) !== null);
+    if (!frontDoorExecution) {
+      return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    }
+    const { createBlankProject } = await import("@/lib/projects/project-repository");
+    const created = await Promise.resolve()
+      .then(() =>
+        createBlankProject({
+          userId,
+          name: "LiTT Chat",
+          templateId: "blank-static",
+          accessMode: "private",
+          idempotencyKey: `chat-create:${clientRequestId}`,
+        }),
+      )
+      .catch(() => null);
+    const createdCtx = created
+      ? await buildStudioContext(userId, conversation.id, created.id, agentSlug)
+      : null;
+    if (!created || !createdCtx) {
+      return NextResponse.json(
+        {
+          error: "Project could not be opened",
+          code: "PROJECT_NOT_AVAILABLE",
+          detail: "LiTT could not create and verify a project for this chat, so nothing ran and no credits were charged.",
+        },
+        { status: 409 },
+      );
+    }
+    ctx = createdCtx;
+    effectiveProjectId = created.id;
+    createdProjectNote =
+      `TARGET PROJECT: this run operates in "${createdCtx.projectName}" — a project created for this chat because the edit/build request arrived with no project selected; this chat has been tied to it. ` +
+      `State this target by name in your first reply, before any tool call. Do NOT work in any other project.`;
+    studioLog("message:front_door_project_created", {
+      conversationId: conversation.id,
+      userId,
+      projectId: created.id,
+    });
   }
 
   // 5.1 NEW-PROJECT GUARD (incident 2026-12-05, ~18:19 and ~18:23 ET):
@@ -664,7 +714,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   //     would have landed. Nothing runs anywhere.
   // A send carrying an explicit projectContextDecision is the user's
   // own project decision for this turn — the guard never overrides it.
-  let createdProjectNote: string | null = null;
   if (!projectContextDecision && !visionConversation) {
     const newProjectDecision = classifyStudioNewProjectRequest(message);
     if (newProjectDecision.kind === "ask") {
@@ -975,6 +1024,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     });
   }
 
+  const editIntentHit = !visionConversation && runProjectId
+    ? detectClearEditIntent(resolvedMessage)
+    : null;
+
   // 7.9. Auto-provision the workspace when this turn needs execution.
   // The conversation auto-create path ("LiTT Chat" project) never
   // provisions a workspace, so a brand-new user's first "build me a
@@ -986,7 +1039,8 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     runProjectId &&
     !visionConversation &&
     !canonicalCtx.workspaceExecutionAvailable &&
-    classifyIntent(resolvedMessage, { hasProject: true }).requiresExecution
+    (classifyIntent(resolvedMessage, { hasProject: true }).requiresExecution ||
+      editIntentHit !== null)
   ) {
     try {
       await provisionWorkspaceForProject(runProjectId, userId);
@@ -1112,9 +1166,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // required: an edit needs a project to land in. Ambiguous messages
   // (questions, discussion, past-tense narrative) never fire the
   // signal — see edit-intent.ts.
-  const editIntentHit = !visionConversation && runProjectId
-    ? detectClearEditIntent(resolvedMessage)
-    : null;
   if (editIntentHit && !built.kernelResult.decision.routing.requiresExecution) {
     studioLog("message:edit_intent_reroute", {
       conversationId: conversation.id,

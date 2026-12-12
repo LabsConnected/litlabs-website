@@ -3698,6 +3698,19 @@ function CommandStudioContent() {
 
   const littComposer = (
     <>
+      {/* Mobile PiP (Larry, 2026-12-11): a bounded box window directly
+          above where he types — never sheet chrome under the header.
+          Small peek only; expand/dismiss/Auto pop-ups stay explicit. */}
+      {isMobileLitt && workPeekVisible && popupAutoPopups && workPeekStage !== "dismissed" && littActiveTab === "chat" && (
+        <div className="shrink-0" data-testid="mobile-work-peek-above-composer">
+          <WorkPeekCard
+            variant="mobile"
+            showAutoPopupsSwitch
+            onExpand={() => setLittActiveTab("live")}
+            onClose={() => setWorkPeekStage("dismissed")}
+          />
+        </div>
+      )}
       {/* Browser session chip — above the composer so takeover state is
           visible whether the LiTT layer is collapsed or expanded. */}
       <StudioBrowserStatusChip
@@ -5332,24 +5345,6 @@ function CommandStudioContent() {
               onClose={() => { setMobileLittOpen(false); setMobileBuildOpen(false); setMobileToolsOpen(false); }}
               chatContent={littChatContent}
               liveContent={littLiveContent}
-              peekSlot={
-                // Mobile stage one of the work pop-out (repair
-                // 2026-12-05): a small peek above the chat while LiTT
-                // works — the #1124 system never rendered anything on
-                // mobile. The gate is Auto pop-ups alone: the desktop
-                // area's visibility switch has no mobile meaning, and
-                // the peek itself carries the switch (WorkPeekCard).
-                // Open promotes to stage two — the sheet's Live tab,
-                // the same full live view as desktop.
-                workPeekVisible && popupAutoPopups && workPeekStage !== "dismissed" && littActiveTab === "chat" ? (
-                  <WorkPeekCard
-                    variant="mobile"
-                    showAutoPopupsSwitch
-                    onExpand={() => setLittActiveTab("live")}
-                    onClose={() => setWorkPeekStage("dismissed")}
-                  />
-                ) : undefined
-              }
               filesContent={projectFilesContent}
               projectName={capabilities.projectName}
               branch={capabilities.activeBranch}

@@ -139,6 +139,23 @@ export interface EditIntentHit {
 
 const CLEAR_EDIT_PATTERNS: ReadonlyArray<{ name: string; re: RegExp }> = [
   {
+    // "change the website's colors to blue now, in the project files",
+    // "make the colors blue", "update the site theme to dark" — the
+    // exact plain-words forms Larry used live. The old matrix required
+    // a page-part immediately in the make/turn family and missed the
+    // possessive/style-noun construction entirely.
+    name: "change-style-value",
+    re: new RegExp(
+      `\\b(?:make|change|edit|update|set|turn)\\b[^.!?]{0,70}\\b(?:colou?rs?|theme|palette|style|layout)\\b[^.!?]{0,40}\\b${VALUE}\\b`,
+      "i",
+    ),
+  },
+  {
+    // Direct project-file command: "change ... in the project files".
+    name: "edit-project-files",
+    re: /\b(?:make|change|edit|update|fix|add|remove)\b[^.!?]{0,100}\b(?:in|to|on)\s+(?:the\s+)?project\s+files?\b/i,
+  },
+  {
     // "make the header blue", "turn the hero green", "make the site dark"
     name: "make-turn-page-part",
     re: new RegExp(

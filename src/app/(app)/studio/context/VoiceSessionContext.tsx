@@ -10,16 +10,18 @@
  * untouched; Studio chat no longer uses it.
  *
  * - Input: Web Speech API recognition (see browser-voice.ts). Tap mic,
- *   talk, interim words show live in the composer, tap Stop and the final
- *   transcript lands IN the composer for review — the user sends it.
+ *   talk, interim words show live; a short silence endpoint stops the
+ *   mic cleanly when he is done. Auto-send then sends it, or the words
+ *   land IN the composer for review when auto-send is off.
  *   Browsers without recognition get a plain unsupported message, never a
  *   silent dead button and never a surprise cloud fallback.
- * - Output: speechSynthesis, only when the user turns spoken replies on
- *   (default OFF — no surprise audio; stored pref wins). Long replies
- *   speak their first sentences locally; full text stays on screen.
- * - PUSH-TO-TALK ONLY: tap to start, tap again to stop.
- * - Auto-send (autoSendEnabled) still governs the legacy cloud transcript
- *   handler; browser dictation always lands in the composer for review.
+ * - Output: speechSynthesis. Typed turns speak only when spoken replies
+ *   are on. Voice-in turns speak back unless the user explicitly turned
+ *   spoken replies off — talking to LiTT must not get silent text back.
+ *   Long replies are trimmed locally to speak their first sentences;
+ *   full text stays on screen.
+ * - Auto-send (autoSendEnabled) governs browser dictation too: on means
+ *   silence-stop sends the finalized words; off means review in composer.
  * - State machine: idle → requesting_permission → listening → processing
  *   → idle (dictation) / assistant_speaking → idle (spoken replies).
  *
@@ -153,7 +155,7 @@ export interface VoiceSessionCtx {
   stopVoice: () => void;
   toggleMute: () => void;
   interrupt: () => void;
-  speakText: (text: string) => Promise<void>;
+  speakText: (text: string, options?: { voiceTurn?: boolean }) => Promise<void>;
   stopSpeaking: () => void;
   selectDevice: (deviceId: string) => void;
   /**
@@ -232,7 +234,7 @@ const defaultCtx: VoiceSessionCtx = {
   stopVoice: noop,
   toggleMute: noop,
   interrupt: noop,
-  speakText: noop as unknown as (text: string) => Promise<void>,
+  speakText: noop as unknown as VoiceSessionCtx["speakText"],
   stopSpeaking: noop,
   selectDevice: noop,
   setOnTurn: noop,
@@ -329,6 +331,14 @@ export function VoiceSessionProvider({
   const dictationFinalRef = useRef("");
   /** True when the user cancelled dictation — onend discards silently. */
   const dictationCancelledRef = useRef(false);
+  /** Silence endpoint: done talking stops recognition without another tap. */
+  const dictationSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearDictationSilenceTimer = useCallback(() => {
+    if (dictationSilenceTimerRef.current) {
+      clearTimeout(dictationSilenceTimerRef.current);
+      dictationSilenceTimerRef.current = null;
+    }
+  }, []);
 
   // Keep pref refs in sync
   useEffect(() => { ttsEnabledRef.current = ttsEnabled; }, [ttsEnabled]);
@@ -768,6 +778,27 @@ export function VoiceSessionProvider({
         dictationFinalRef.current = "";
         dictationCancelledRef.current = false;
         recognitionRef.current = recognition;
+        const scheduleSilenceStop = (delayMs: number) => {
+          clearDictationSilenceTimer();
+          dictationSilenceTimerRef.current = setTimeout(() => {
+            if (generation !== sessionGenerationRef.current) return;
+            if (recognitionRef.current !== recognition) return;
+            micActiveRef.current = false;
+            setVoiceInputState("idle");
+            voiceInputStateRef.current = "idle";
+            setMicLevel(0);
+            setVoiceState("processing");
+            voiceStateRef.current = "processing";
+            updateDiagnostics({ micActive: false });
+            try {
+              recognition.stop();
+            } catch {
+              recognition.onend?.();
+            }
+          }, delayMs);
+        };
+        // If he taps and says nothing, do not leave a live mic hanging.
+        scheduleSilenceStop(10_000);
 
         recognition.onresult = (event) => {
           if (generation !== sessionGenerationRef.current) return;
@@ -790,10 +821,17 @@ export function VoiceSessionProvider({
             setVoiceState("user_speaking");
             voiceStateRef.current = "user_speaking";
           }
+          // Endpointing: every heard word resets the silence clock.
+          // About two seconds after he stops talking, recognition stops
+          // itself and onend delivers/sends the finalized words.
+          if (dictationFinalRef.current.trim() || interim.trim()) {
+            scheduleSilenceStop(2_200);
+          }
         };
 
         recognition.onerror = (event) => {
           if (generation !== sessionGenerationRef.current) return;
+          clearDictationSilenceTimer();
           const kind = classifyRecognitionError(event.error);
           if (kind === "aborted" || kind === "no_speech") {
             // aborted = our own cancel; no_speech ends via onend, which
@@ -829,6 +867,7 @@ export function VoiceSessionProvider({
 
         recognition.onend = () => {
           if (generation !== sessionGenerationRef.current) return;
+          clearDictationSilenceTimer();
           recognitionRef.current = null;
           micActiveRef.current = false;
           activeRef.current = false;
@@ -920,7 +959,7 @@ export function VoiceSessionProvider({
         micStartInProgressRef.current = false;
       }
     },
-    [cleanup, logMicStart, setTiming, updateDiagnostics],
+    [cleanup, clearDictationSilenceTimer, logMicStart, setTiming, updateDiagnostics],
   );
 
   // ---------------------------------------------------------------------------
@@ -943,6 +982,7 @@ export function VoiceSessionProvider({
     // Browser dictation: stop() flushes final results, then onend lands
     // the words in the composer for review.
     if (recognitionRef.current) {
+      clearDictationSilenceTimer();
       const wasSpeaking = voiceOutputStateRef.current === "speaking";
       micActiveRef.current = false;
       micStartInProgressRef.current = false;
@@ -1041,7 +1081,7 @@ export function VoiceSessionProvider({
         voiceStateRef.current = "idle";
       }
     }, 8_000);
-  }, [inworldSession, updateDiagnostics]);
+  }, [clearDictationSilenceTimer, inworldSession, updateDiagnostics]);
 
   // ---------------------------------------------------------------------------
   // toggleMute
@@ -1090,7 +1130,7 @@ export function VoiceSessionProvider({
   // ---------------------------------------------------------------------------
 
   const speakText = useCallback(
-    async (text: string): Promise<void> => {
+    async (text: string, options?: { voiceTurn?: boolean }): Promise<void> => {
       // B-02: when nothing will be spoken, a turn waiting in "sending"
       // must still be released — no completion event will ever arrive
       // for it, and the composer leaves the mic disabled in "sending".
@@ -1104,9 +1144,22 @@ export function VoiceSessionProvider({
         finishUnspokenTurn();
         return;
       }
-      if (!ttsEnabledRef.current) {
+      let explicitlyOff = false;
+      try {
+        explicitlyOff = localStorage.getItem(TTS_PREF_KEY) === "0";
+      } catch {
+        explicitlyOff = false;
+      }
+      if (!ttsEnabledRef.current && !(options?.voiceTurn && !explicitlyOff)) {
         finishUnspokenTurn();
         return;
+      }
+      if (options?.voiceTurn && !ttsEnabledRef.current && !explicitlyOff) {
+        // Voice in = voice out. Persist the now-visible ON state so the
+        // composer pill and Settings agree; only an explicit OFF wins.
+        ttsEnabledRef.current = true;
+        setTtsEnabled(true);
+        try { localStorage.setItem(TTS_PREF_KEY, "1"); } catch {}
       }
 
       const sanitized = sanitizeSpeech(text);
@@ -1135,6 +1188,9 @@ export function VoiceSessionProvider({
 
       // Cancel any currently playing speech before starting the new reply.
       window.speechSynthesis.cancel();
+      window.speechSynthesis.resume?.();
+      // Warm the voice list; some Android Chrome builds populate it async.
+      window.speechSynthesis.getVoices();
 
       const finishSpeaking = () => {
         setVoiceOutputState("idle");
@@ -1167,17 +1223,18 @@ export function VoiceSessionProvider({
         utterance.lang = "en-US";
         utterance.rate = agentId === "spark" ? 1.05 : 0.95;
         utterance.pitch = agentId === "spark" ? 1.1 : 0.9;
-        if (index === chunks.length - 1) {
-          utterance.onend = () => finishSpeaking();
-          utterance.onerror = (e) => {
-            // "canceled"/"interrupted" = user tapped stop or typed —
-            // a deliberate stop, not a failure to report.
-            if (e.error !== "canceled" && e.error !== "interrupted") {
-              console.warn("[Voice] browser speech failed:", e.error);
-            }
-            finishSpeaking();
-          };
-        }
+        utterance.onend = () => {
+          if (index === chunks.length - 1) finishSpeaking();
+        };
+        utterance.onerror = (e) => {
+          // "canceled"/"interrupted" = user tapped stop or typed —
+          // a deliberate stop, not a failure to report.
+          if (e.error !== "canceled" && e.error !== "interrupted") {
+            console.warn("[Voice] browser speech failed:", e.error);
+            setErrorMessage("LiTT could not speak that reply aloud — the full reply is on screen.");
+          }
+          finishSpeaking();
+        };
         window.speechSynthesis.speak(utterance);
       });
     },
@@ -1286,6 +1343,7 @@ export function VoiceSessionProvider({
 
   const cancelRecording = useCallback(() => {
     if (process.env.NODE_ENV !== "production") console.debug("[Voice] cancelRecording");
+    clearDictationSilenceTimer();
     if (recognitionRef.current) {
       dictationCancelledRef.current = true;
       dictationFinalRef.current = "";
@@ -1310,7 +1368,7 @@ export function VoiceSessionProvider({
     setTranscript("");
     setMicLevel(0);
     updateDiagnostics({ micActive: false });
-  }, [inworldSession, updateDiagnostics]);
+  }, [clearDictationSilenceTimer, inworldSession, updateDiagnostics]);
 
   // ---------------------------------------------------------------------------
   // clearPendingTranscript — clear the draft without sending
@@ -1346,6 +1404,7 @@ export function VoiceSessionProvider({
         inworldConnectedRef.current = false;
       }
       cleanup();
+      clearDictationSilenceTimer();
       if (recognitionRef.current) {
         dictationCancelledRef.current = true;
         try {

@@ -8,10 +8,16 @@ const stopVoice = vi.fn();
 const interrupt = vi.fn();
 const toggleMute = vi.fn();
 const speakText = vi.fn();
+const voiceMock = {
+  state: "idle",
+  ttsEnabled: false,
+  autoSendEnabled: true,
+  transcriptCallback: null as ((text: string) => void) | null,
+};
 
 vi.mock("@/app/(app)/studio/context/VoiceSessionContext", () => ({
   useVoiceSession: () => ({
-    voiceState: "idle",
+    voiceState: voiceMock.state,
     voiceOutputState: "idle",
     isMuted: false,
     startVoice,
@@ -21,16 +27,16 @@ vi.mock("@/app/(app)/studio/context/VoiceSessionContext", () => ({
     setOnTurn: vi.fn(),
     speakText,
     stopSpeaking: vi.fn(),
-    ttsEnabled: false,
+    ttsEnabled: voiceMock.ttsEnabled,
     toggleTts: vi.fn(),
-    autoSendEnabled: false,
+    autoSendEnabled: voiceMock.autoSendEnabled,
     toggleAutoSend: vi.fn(),
     cancelRecording: vi.fn(),
     micLevel: 0,
     transcript: "",
     recordingSeconds: 0,
     errorMessage: null,
-    setOnTranscriptComplete: vi.fn(),
+    setOnTranscriptComplete: (cb: ((text: string) => void) | null) => { voiceMock.transcriptCallback = cb; },
   }),
   VoiceSessionProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -52,6 +58,10 @@ import CommandComposer, { sendErrorMessage } from "./CommandComposer";
 describe("CommandComposer — Phase 1.1 functional tests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    voiceMock.state = "idle";
+    voiceMock.ttsEnabled = false;
+    voiceMock.autoSendEnabled = true;
+    voiceMock.transcriptCallback = null;
   });
 
   it("submit calls the real send controller exactly once", async () => {
@@ -593,5 +603,63 @@ describe("CommandComposer — composer row cleanup (spec §2c)", () => {
     );
     expect(screen.queryByLabelText(/LiTT is working/)).toBeNull();
     expect(screen.getByRole("button", { name: /cancel response/i })).toBeInTheDocument();
+  });
+});
+
+
+describe("CommandComposer — Larry phone voice correction (2026-12-11)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    voiceMock.state = "idle";
+    voiceMock.ttsEnabled = false;
+    voiceMock.autoSendEnabled = true;
+    voiceMock.transcriptCallback = null;
+  });
+
+  it("shows a plain Voice replies pill with its state", () => {
+    voiceMock.ttsEnabled = true;
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    const pill = screen.getByTestId("composer-tts-toggle");
+    expect(pill).toHaveTextContent("Voice replies on");
+    expect(pill).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("auto-send sends finalized dictation and speaks the reply as a voice turn", async () => {
+    const onSend = vi.fn().mockResolvedValue({ accepted: true, reply: "I hear you, Larry." });
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={onSend} busy={false} />);
+    await act(async () => {
+      voiceMock.transcriptCallback?.("Eric can you hear me finally");
+    });
+    expect(onSend).toHaveBeenCalledWith("Eric can you hear me finally");
+    expect(speakText).toHaveBeenCalledWith("I hear you, Larry.", { voiceTurn: true });
+  });
+
+  it("review mode lands dictation in the composer with a labeled Send button", () => {
+    voiceMock.autoSendEnabled = false;
+    const onChange = vi.fn();
+    const onSend = vi.fn().mockResolvedValue({ accepted: true, reply: "Okay." });
+    const { rerender } = render(
+      <CommandComposer value="" onChange={onChange} onSend={onSend} busy={false} />,
+    );
+    act(() => {
+      voiceMock.transcriptCallback?.("No name is Larry");
+    });
+    expect(onChange).toHaveBeenCalledWith("No name is Larry");
+    expect(onSend).not.toHaveBeenCalled();
+    rerender(
+      <CommandComposer value="No name is Larry" onChange={onChange} onSend={onSend} busy={false} />,
+    );
+    expect(screen.getByTestId("studio-send-button")).toHaveTextContent("Send");
+  });
+
+  it("recording controls say Stop & send when auto-send is on", () => {
+    voiceMock.state = "listening";
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    expect(screen.getByTestId("recording-indicator")).toHaveTextContent(
+      "Listening — pause when done and I will send",
+    );
+    expect(screen.getByRole("button", { name: /stop and send recording/i })).toHaveTextContent(
+      "Stop & send",
+    );
   });
 });

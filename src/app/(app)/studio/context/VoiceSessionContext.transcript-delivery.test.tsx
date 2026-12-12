@@ -7,8 +7,8 @@ import { MockRecognition, installMockRecognition } from "./mock-recognition";
 /**
  * Browser dictation delivery guarantees (Larry, 2026-12-11 — free browser
  * voice replaces the paid cloud path):
- *  1. Words the browser recognises land IN the composer for review —
- *     never auto-sent, never silently dropped.
+ *  1. Finalized words reach the composer callback exactly once; the
+ *     composer then auto-sends or holds them for review by preference.
  *  2. Interim words show live while speaking.
  *  3. A stop that captured no speech tells the user nothing was heard
  *     instead of silently returning to idle (the 2026-11-10 report:
@@ -93,7 +93,7 @@ function mountSession() {
 }
 
 describe("browser dictation delivery — words land in the composer", () => {
-  it("delivers the final transcript to the composer for review, never auto-sends", async () => {
+  it("delivers the final transcript to the composer callback on Stop", async () => {
     const getSession = mountSession();
     const composer = vi.fn();
     const onTurn = vi.fn(async () => {});
@@ -118,6 +118,32 @@ describe("browser dictation delivery — words land in the composer", () => {
     expect(composer).toHaveBeenCalledWith("build me a landing page");
     expect(onTurn).not.toHaveBeenCalled();
     expect(getSession().voiceState).toBe("idle");
+  });
+
+  it("silence after speech stops recognition by itself and delivers the words", async () => {
+    vi.useFakeTimers();
+    try {
+      const getSession = mountSession();
+      const composer = vi.fn();
+      act(() => {
+        getSession().setOnTranscriptComplete(composer);
+      });
+      await act(async () => {
+        await getSession().startVoice();
+      });
+      act(() => {
+        MockRecognition.latest().emitFinal("can you hear me finally");
+      });
+      expect(composer).not.toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(2_200);
+      });
+      expect(MockRecognition.latest().stop).toHaveBeenCalled();
+      expect(composer).toHaveBeenCalledWith("can you hear me finally");
+      expect(getSession().voiceState).toBe("idle");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows interim words live while speaking", async () => {

@@ -202,6 +202,7 @@ export default function CommandComposer({
   const [ttsPopoverOpen, setTtsPopoverOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingVoiceReplyRef = useRef(false);
   const attachTriggerRef = useRef<HTMLButtonElement>(null);
 
   // F1 selection context chips (SLICE B). The structured payload prop wins
@@ -264,19 +265,40 @@ export default function CommandComposer({
   useEffect(() => {
     setOnTurn((text) =>
       onSend(text).then((result) => {
-        if (result?.reply) void speakText(result.reply);
+        if (result?.reply) void speakText(result.reply, { voiceTurn: true });
       }),
     );
   }, [onSend, setOnTurn, speakText]);
 
-  // Unified dictation: finalized transcripts write directly into the composer.
-  // No separate transcript review panel — the composer IS the review surface.
+  // Unified dictation (Larry, 2026-12-11): silence-stop finalizes the
+  // words. Auto-send ON means done talking sends them and the reply is
+  // spoken. Auto-send OFF (or a busy run) lands them in the composer for
+  // review, with the labeled Send button carrying the voice-turn flag.
   useEffect(() => {
     setOnTranscriptComplete((text) => {
-      onChange(text);
+      const dictated = text.trim();
+      if (!dictated) return;
+      pendingVoiceReplyRef.current = true;
+      onChange(dictated);
+      if (!autoSendEnabled || busy || disabled) return;
+      void (async () => {
+        try {
+          const result = await onSend(dictated);
+          if (result?.detached) return;
+          if (result?.accepted) {
+            onChange("");
+            pendingVoiceReplyRef.current = false;
+            if (result.reply) void speakText(result.reply, { voiceTurn: true });
+          } else {
+            setSendError(sendErrorMessage(result?.errorKind));
+          }
+        } catch {
+          setSendError(sendErrorMessage("network"));
+        }
+      })();
     });
     return () => setOnTranscriptComplete(null);
-  }, [onChange, setOnTranscriptComplete]);
+  }, [autoSendEnabled, busy, disabled, onChange, onSend, setOnTranscriptComplete, speakText]);
 
   // Auto-resize textarea.
   useEffect(() => {
@@ -380,7 +402,10 @@ export default function CommandComposer({
         // Note: new attachment system files are not restored — user re-adds
         setSendError(sendErrorMessage(result?.errorKind));
       }
-      if (result?.reply) speakText(result.reply);
+      if (result?.reply) {
+        void speakText(result.reply, { voiceTurn: pendingVoiceReplyRef.current });
+      }
+      if (result?.accepted) pendingVoiceReplyRef.current = false;
     } finally {
       submittingRef.current = false;
     }
@@ -794,13 +819,31 @@ export default function CommandComposer({
             </span>
           </button>
           <span
-            className="min-w-0 truncate text-[10px]"
+            className="hidden min-w-0 truncate text-[10px] min-[430px]:block"
             style={{ color: "var(--text-muted)" }}
           >
             {webBrowsing
               ? "LiTT can search the web"
               : "Answers without searching"}
           </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={ttsEnabled}
+            aria-label="Voice replies"
+            data-testid="composer-tts-toggle"
+            onClick={toggleTts}
+            title={ttsEnabled ? "Voice replies are on. Tap to turn off." : "Voice replies are off. Tap to turn on."}
+            className="ml-auto flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition"
+            style={{
+              color: ttsEnabled ? "#177a36" : "var(--text-muted)",
+              borderColor: ttsEnabled ? "rgba(23,122,54,0.45)" : "var(--studio-border-strong)",
+              backgroundColor: ttsEnabled ? "rgba(23,122,54,0.08)" : "transparent",
+            }}
+          >
+            {ttsEnabled ? <Volume2 size={13} className="pointer-events-none" /> : <VolumeX size={13} className="pointer-events-none" />}
+            Voice replies {ttsEnabled ? "on" : "off"}
+          </button>
         </div>
 
         {/* Pre-send expectation hint — sits directly above the textarea so the
@@ -860,13 +903,13 @@ export default function CommandComposer({
         <button
           type="button"
           onClick={() => setTtsPopoverOpen((v) => !v)}
-          data-testid="composer-tts-toggle"
+          data-testid="composer-tts-settings"
           className="pointer-events-auto flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5"
           style={{
             color: ttsEnabled ? "var(--color-accent)" : "var(--text-muted)",
             boxShadow: voiceOutputState === "speaking" ? "0 0 0 2px color-mix(in srgb, var(--color-accent) 35%, transparent)" : undefined,
           }}
-          aria-label={ttsEnabled ? "Spoken replies on — tap for settings" : "Spoken replies off — tap to turn on"}
+          aria-label="Voice reply settings"
           title={ttsEnabled ? "Spoken replies on" : "Spoken replies off"}
         >
           {ttsEnabled ? (
@@ -973,7 +1016,7 @@ export default function CommandComposer({
           data-testid="studio-send-button"
           onClick={busy ? onCancel : submit}
           disabled={disabled || (!busy && !value.trim() && snapshots.length === 0 && attachments.length === 0)}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 text-[12px] font-black transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
           aria-label={busy ? "Cancel response" : "Send message"}
           title={busy ? "Cancel response" : "Send message"}
           style={{
@@ -989,7 +1032,10 @@ export default function CommandComposer({
           {busy ? (
             <Square size={16} className="pointer-events-none shrink-0" />
           ) : (
-            <Send size={18} className="pointer-events-none shrink-0" />
+            <>
+              <Send size={18} className="pointer-events-none shrink-0" />
+              {(value.trim() || snapshots.length || attachments.length) ? <span>Send</span> : null}
+            </>
           )}
         </button>
       </div>
@@ -1003,8 +1049,8 @@ export default function CommandComposer({
         voiceState === "connecting" ||
         voiceState === "processing") && (
         <div
-          className="flex items-center gap-2.5 px-1 text-[11px] font-bold"
-          style={{ color: "var(--text-muted)" }}
+          className="flex min-h-12 flex-wrap items-center gap-2 rounded-xl border px-2.5 py-1.5 text-[12px] font-bold"
+          style={{ color: "var(--text-muted)", borderColor: "var(--color-accent)", backgroundColor: "color-mix(in srgb, var(--color-accent) 8%, var(--studio-elevated))" }}
           data-testid="recording-indicator"
         >
           {/* Waveform / level meter — 5 bars that scale with micLevel */}
@@ -1034,8 +1080,10 @@ export default function CommandComposer({
           )}
 
           {/* Status text */}
-          <span>
-            {STATUS_LABELS[voiceState]}
+          <span className="min-w-[170px] flex-1 leading-snug">
+            {voiceState === "listening" || voiceState === "user_speaking"
+              ? autoSendEnabled ? "Listening — pause when done and I will send" : "Listening — pause when done"
+              : STATUS_LABELS[voiceState]}
             {isMuted ? " · muted" : ""}
           </span>
 
@@ -1044,7 +1092,7 @@ export default function CommandComposer({
             <button
               type="button"
               onClick={cancelRecording}
-              className="ml-auto rounded px-2 py-0.5 text-[10px] font-bold hover:bg-black/5"
+              className="ml-auto min-h-11 shrink-0 whitespace-nowrap rounded-lg px-3 text-[12px] font-bold hover:bg-black/5"
               style={{ color: "var(--text-muted)" }}
               aria-label="Cancel recording"
             >
@@ -1057,10 +1105,10 @@ export default function CommandComposer({
             <button
               type="button"
               onClick={stopVoice}
-              className="rounded bg-accent px-2.5 py-0.5 text-[10px] font-bold text-on-accent"
-              aria-label="Stop recording"
+              className="min-h-11 shrink-0 whitespace-nowrap rounded-xl bg-accent px-4 text-[12px] font-black text-on-accent"
+              aria-label={autoSendEnabled ? "Stop and send recording" : "Stop recording"}
             >
-              Stop
+              {autoSendEnabled ? "Stop & send" : "Stop"}
             </button>
           )}
         </div>

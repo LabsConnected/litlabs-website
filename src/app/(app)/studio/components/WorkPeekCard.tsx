@@ -128,12 +128,19 @@ export default function WorkPeekCard({
     latestToolId: latestToolEvent?.toolId,
   });
   const headline = KIND_HEADLINES[kind];
+  const rawDetail = latestEvent?.summary?.trim();
+  const plainDetail =
+    rawDetail && /^(Excluded:|Provider|credential_|no_reliable|user_funded|litt_paid)/i.test(rawDetail)
+      ? "LiTT is planning the next step in the target project."
+      : rawDetail;
   const detailLine =
     kind === "approval"
       ? (pendingApproval?.reason ?? "LiTT needs your approval to continue.")
-      : kind === "done" && changesSummary
-        ? `${changesSummary.added + changesSummary.modified + changesSummary.deleted + changesSummary.renamed} file change(s) — view the result.`
-        : (latestEvent?.summary ??
+      : kind === "done"
+        ? changesSummary
+          ? `${changesSummary.added + changesSummary.modified + changesSummary.deleted + changesSummary.renamed} file change(s) — view the result.`
+          : "LiTT finished. View the result when you are ready."
+        : (plainDetail ??
           "LiTT is working on your project. The full live view opens only when you ask.");
   const KindIcon =
     kind === "approval" || kind === "failed"
@@ -150,16 +157,27 @@ export default function WorkPeekCard({
     <div
       className={
         variant === "mobile"
-          ? "m-2 flex w-[calc(100%-16px)] shrink-0 flex-col gap-2 rounded-xl border p-3 shadow-lg"
-          : "m-2 flex w-[calc(100%-16px)] max-w-[320px] shrink-0 flex-col gap-2 rounded-xl border p-3 shadow-lg"
+          ? "mx-2 mb-2 flex max-h-[42dvh] w-[calc(100%-16px)] shrink-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 p-3 shadow-2xl"
+          : "m-2 flex w-[calc(100%-16px)] max-w-[320px] shrink-0 flex-col gap-2 overflow-hidden rounded-2xl border-2 p-3 shadow-2xl"
       }
       style={{
         backgroundColor: "var(--studio-elevated)",
-        borderColor: "var(--studio-border-strong)",
+        borderColor: "var(--color-accent)",
+        boxShadow: "0 18px 48px rgba(0,0,0,0.42)",
       }}
       data-testid="work-peek-card"
+      data-variant={variant}
+      role="region"
+      aria-label="LiTT work window"
     >
-      <div className="flex items-center gap-2">
+      <div
+        className="-mx-3 -mt-3 flex min-h-11 items-center gap-2 border-b px-3 py-1.5"
+        style={{
+          borderColor: "var(--studio-border)",
+          backgroundColor: "color-mix(in srgb, var(--color-accent) 10%, var(--studio-surface))",
+        }}
+        data-testid="work-peek-titlebar"
+      >
         <KindIcon
           size={14}
           style={{ color: "var(--color-accent)" }}
@@ -172,6 +190,7 @@ export default function WorkPeekCard({
         >
           {headline}
         </span>
+        <span className="sr-only">LiTT work window</span>
         <span
           className="rounded-full px-2 py-0.5 text-[10px] font-bold"
           style={{
@@ -186,7 +205,7 @@ export default function WorkPeekCard({
         <button
           type="button"
           onClick={onClose}
-          className="grid h-6 w-6 place-items-center rounded-md transition hover:bg-black/5"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
           style={{ color: "var(--text-muted)" }}
           aria-label="Dismiss work peek"
           title="Dismiss for this run"
@@ -196,7 +215,7 @@ export default function WorkPeekCard({
         </button>
       </div>
       <p
-        className="text-[11px] leading-4"
+        className="line-clamp-3 text-[12px] leading-5"
         style={{ color: "var(--text-muted)" }}
         data-testid="work-peek-detail"
         data-kind={kind}
@@ -206,7 +225,7 @@ export default function WorkPeekCard({
       <button
         type="button"
         onClick={onExpand}
-        className="flex min-h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-[11px] font-bold transition-all hover:opacity-90 active:scale-95"
+        className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-[12px] font-black transition-all hover:opacity-90 active:scale-95"
         style={{
           backgroundColor: "var(--color-accent)",
           color: "var(--on-accent, #fff)",
