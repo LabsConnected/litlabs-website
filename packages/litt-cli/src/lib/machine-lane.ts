@@ -180,6 +180,18 @@ const SYSTEM_MUTATION_LEAD_RE =
   /^\s*(?:fix|repair|clean|cleanup|delete|remove|uninstall|install|update|upgrade|replace|reset|optimize|boost|free)\b/i;
 
 /**
+ * Independent research/synthesis intent — "research X", "open three
+ * sources", "compare findings", "recommend five improvements", "provide
+ * citations". A request that names a diagnostic noun/intent ONLY as one
+ * clause inside a larger ask like this is not a pure machine-lane
+ * diagnostic: the rest of the ask needs model reasoning and web research,
+ * neither of which the machine lane can provide (it never contacts the
+ * model). Such requests must fall through to the normal mission path.
+ */
+const RESEARCH_SYNTHESIS_RE =
+  /\b(?:research|sources?|citations?|recommend\w*|compare\s+findings|credible\s+sources?|browse\s+(?:the\s+)?web|web\s+research|active\s+model|execution\s+provider)\b/i;
+
+/**
  * True when the natural-language request asks for a LOCAL system
  * diagnostic ("why is my PC slow", "check my computer performance",
  * "diagnose this machine"). These are answerable with real read-only
@@ -190,6 +202,7 @@ export function isSystemDiagnosticRequest(input: string): boolean {
   const trimmed = input.trim();
   if (!trimmed) return false;
   if (SYSTEM_MUTATION_LEAD_RE.test(trimmed)) return false;
+  if (RESEARCH_SYNTHESIS_RE.test(trimmed)) return false;
   if (!SYSTEM_NOUN_RE.test(trimmed)) return false;
   if (!SYSTEM_DIAGNOSTIC_INTENT_RE.test(trimmed)) return false;
   if (DEFINITIONAL_RE.test(trimmed) && !SYSTEM_SELF_REFERENCE_RE.test(trimmed)) {

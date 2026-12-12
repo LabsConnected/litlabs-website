@@ -45,6 +45,37 @@ describe("machine-lane: natural-language system diagnostics", () => {
     expect(isSystemDiagnosticRequest("build the project")).toBe(false);
   });
 
+  it("does not hijack a compound request that also asks for research/synthesis", () => {
+    // P0: "Inspect my CPU/RAM" is one clause inside a much larger request
+    // for model identification, web research, comparison, and citations.
+    // The diagnostic clause alone must not swallow the whole turn into a
+    // deterministic, no-model-contact lane that can never satisfy the rest.
+    const compound =
+      "Act as my personal AI systems engineer. Inspect my current CPU, RAM, " +
+      "GPU and storage usage. Identify your active model, execution provider " +
+      "and available tools. Research current Ollama performance optimization " +
+      "techniques relevant to my hardware. Open three credible sources, " +
+      "compare findings against my system, recommend five improvements and " +
+      "provide verified citations. Do not modify anything.";
+    expect(isSystemDiagnosticRequest(compound)).toBe(false);
+    expect(matchMachineLane(compound)).toBeNull();
+
+    expect(
+      isSystemDiagnosticRequest(
+        "Check my CPU and RAM, then research how to speed up Ollama and give me three sources.",
+      ),
+    ).toBe(false);
+    expect(
+      isSystemDiagnosticRequest(
+        "Inspect my system memory and recommend five improvements with citations.",
+      ),
+    ).toBe(false);
+
+    // Plain single-intent diagnostics are unaffected.
+    expect(isSystemDiagnosticRequest("Why is my PC slow?")).toBe(true);
+    expect(isSystemDiagnosticRequest("check my system health")).toBe(true);
+  });
+
   it("builds read-only commands per platform", () => {
     const win = systemDiagnosticCommands("win32");
     expect(win.map((c) => c.command)).toEqual(["systeminfo", "tasklist"]);
