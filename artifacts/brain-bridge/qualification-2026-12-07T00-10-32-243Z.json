@@ -1,0 +1,47 @@
+{
+  "service": "brain-bridge",
+  "ran_at": "2026-12-07T00:10:32.243Z",
+  "finished_at": "2026-12-07T00:12:21.243Z",
+  "status": "PASS",
+  "failed": [],
+  "owner_gated": [
+    {
+      "label": "doctor",
+      "exit_code": 1
+    },
+    {
+      "label": "cloudflare-verify",
+      "exit_code": 2
+    }
+  ],
+  "results": [
+    {
+      "label": "unit",
+      "command": "C:\\nvm4w\\nodejs\\node.exe --test C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\auth.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\ci-safety.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\config.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\doctor.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\gate.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\lane-enable.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\lane-sync.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\policy.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\provision-safety.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\provision.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\proxy.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\scope-audit.test.mjs C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\secret-hygiene.test.mjs",
+      "exit_code": 0,
+      "passed": true,
+      "tail": "  duration_ms: 0.4539\n  type: 'test'\n  ...\n# Subtest: no credential-shaped values are committed with the bridge\nok 109 - no credential-shaped values are committed with the bridge\n  ---\n  duration_ms: 19.8884\n  type: 'test'\n  ...\n# Subtest: no secret-bearing files are stored under the bridge directory\nok 110 - no secret-bearing files are stored under the bridge directory\n  ---\n  duration_ms: 3.4956\n  type: 'test'\n  ...\n1..110\n# tests 110\n# suites 0\n# pass 110\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2880.0771\n"
+    },
+    {
+      "label": "live-proof",
+      "command": "C:\\nvm4w\\nodejs\\node.exe C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\test\\live-proof.mjs",
+      "exit_code": 0,
+      "passed": true,
+      "tail": "{\"ts\":\"2026-12-07T00:10:35.805Z\",\"event\":\"bridge_started\",\"host\":\"127.0.0.1\",\"port\":11435,\"upstream\":\"http://127.0.0.1:11434\",\"models\":[\"litt-builder:8k\"],\"access_team\":\"bridge-proof.local\",\"max_concurrent_inference\":1,\"max_queue\":2}\nPASS  missing shared secret rejected — status 401\nPASS  invalid shared secret rejected — status 401\nPASS  missing Access assertion rejected — status 401\nPASS  forged Access assertion rejected — status 401\nPASS  expired Access assertion rejected — status 401\nPASS  replayed Access assertion rejected — first=200 replay=401\nPASS  GET /api/tags through bridge — 200, 6 models, 36ms\nPASS  real litt-builder:8k inference — 200, 6727ms, chars=4, sample=\"pong\"\nPASS  real /api/generate inference — 200, 17347ms\nPASS  unauthorized model blocked — status 403\nPASS  model mutation endpoint blocked — status 404\nPASS  path traversal blocked — status 404\nPASS  oversized request rejected — status 413\nPASS  streaming passthrough — 200, 8 NDJSON lines\nPASS  concurrent inference serialized — elapsed=29813ms first=18713ms second=29810ms (waited 11097ms)\nPASS  client cancellation leaves bridge healthy — cancel=aborted next=200\nPASS  direct local client and bridge inference coexist — local=200 bridge=200\nPASS  three-way contention bounded (2 bridge + 1 local) — bridgeA=11195ms bridgeB=13160ms local=11806ms queued=true\n\n18/18 live checks passed\n"
+    },
+    {
+      "label": "doctor",
+      "command": "C:\\nvm4w\\nodejs\\node.exe C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\doctor.mjs --json",
+      "exit_code": 1,
+      "passed": true,
+      "tail": "      \"detail\": \"missing C:\\\\ProgramData\\\\LiTT\\\\brain-bridge\\\\bridge.secret (run installer)\"\n    },\n    {\n      \"id\": \"service_health\",\n      \"status\": \"warn\",\n      \"detail\": \"no heartbeat file (proxy not installed/running)\"\n    },\n    {\n      \"id\": \"public_edge\",\n      \"status\": \"warn\",\n      \"detail\": \"brain hostname not provisioned yet\"\n    }\n  ],\n  \"failed\": [\n    \"scheduled_task\",\n    \"credentials\"\n  ],\n  \"warned\": [\n    \"tunnel\",\n    \"service_health\",\n    \"public_edge\"\n  ]\n}\n{\"level\":\"warn\",\"message\":\"Your version 2026.9.1 is outdated. We recommend upgrading it to 2026.12.0\",\"time\":\"2026-12-07T00:12:18Z\"}\n"
+    },
+    {
+      "label": "cloudflare-verify",
+      "command": "C:\\nvm4w\\nodejs\\node.exe C:\\LiTT\\Canonical-2026\\tools\\brain-bridge\\cloudflare\\provision.mjs --verify-only",
+      "exit_code": 2,
+      "passed": true,
+      "tail": "fail     access_app: no Access application for brain.litlabs.net\n  - Create the Access application for brain.litlabs.net\n"
+    }
+  ]
+}

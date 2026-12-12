@@ -25,9 +25,26 @@ const FILE_PATH_RE = /(?:^|[\s"'`(])([A-Za-z0-9_@%+=.,~\-[\]]+\/[A-Za-z0-9_@%+=.
 
 const EDIT_VERB_RE = /\b(?:rename|edit|modify|change|update|replace|append|insert|delete|remove|move)\b/i;
 
+/**
+ * Negation scoping, matching agent-core's mutation detector: a verb only
+ * counts when it is not negated within its own clause.
+ *
+ * Measured live 2026-12-08: "… Do not modify anything." matched "modify",
+ * so the post-flight check snapshotted package.json and failed the run with
+ * "Request NOT satisfied: package.json is unchanged" — punishing the run for
+ * obeying the instruction.
+ */
+const CLAUSE_BREAK_RE = /[.;!?\n]/;
+const NEGATION_RE = /\b(?:not|never|no|without|don'?t|doesn'?t|won'?t|isn'?t)\b/i;
+
 /** True when the request asks to change an existing artifact. */
 export function isEditRequest(question: string): boolean {
-  return EDIT_VERB_RE.test(question);
+  for (const match of question.matchAll(new RegExp(EDIT_VERB_RE.source, "gi"))) {
+    const clause = question.slice(0, match.index ?? 0).split(CLAUSE_BREAK_RE).pop() ?? "";
+    const words = clause.trim().split(/\s+/).filter(Boolean).slice(-3).join(" ");
+    if (!NEGATION_RE.test(words)) return true;
+  }
+  return false;
 }
 
 /** Existing-looking relative paths mentioned in a request. */
@@ -51,7 +68,7 @@ export function extractFilePaths(text: string): string[] {
  * something (in which case a new file is legitimate).
  */
 export function missingEditTarget(question: string, cwd: string): string | null {
-  if (!EDIT_VERB_RE.test(question)) return null;
+  if (!isEditRequest(question)) return null;
   // "create X then edit X" chains create their own target; the deterministic
   // planner handles them step by step.
   if (/\bcreate\b/i.test(question)) return null;

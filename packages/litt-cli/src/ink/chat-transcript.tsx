@@ -36,7 +36,7 @@
 import React, { useMemo, useState, useEffect } from "react";
 import { Box, Text } from "ink";
 import { COLORS } from "./colors.js";
-import { wrapText, shortModelName, singleLine, CONTENT_MEASURE } from "./text-wrap.js";
+import { wrapText, shortModelName, singleLine, normalizeMessageBody, CONTENT_MEASURE } from "./text-wrap.js";
 import { markdownLine, type MarkdownSegment } from "../lib/markdown.js";
 import type { ChatMessage } from "./cockpit-store.js";
 import { Spinner } from "./spinner.js";
@@ -69,11 +69,14 @@ export function routingFooter(msg: ChatMessage): string | null {
 export function estimateMessageHeight(msg: ChatMessage, width: number): number {
   // Marker-led layout: the ◈/› marker shares the first body line, so no
   // separate label row exists. Body wraps at width-2 (marker + space).
+  // Normalization MUST match the renderer: a height estimate that counts
+  // blank rows the renderer collapses makes the fixed region overflow.
   const bodyWidth = Math.max(8, width - 2);
   if (msg.role === "user") {
     return Math.max(1, wrapText(singleLine(msg.content), bodyWidth).length);
   }
-  const bodyLines = msg.content.length === 0 ? 1 : wrapText(msg.content, bodyWidth).length;
+  const body = normalizeMessageBody(msg.content);
+  const bodyLines = body.length === 0 ? 1 : wrapText(body, bodyWidth).length;
   const footer = routingFooter(msg) ? 1 : 0;
   return bodyLines + footer;
 }
@@ -125,9 +128,11 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
   const isError = msg.status === "error";
   const bodyColor = isError ? COLORS.error : COLORS.text;
   const bodyWidth = Math.max(8, width - 2);
-  const lines = msg.content.length === 0
+  // Collapse excess blank rows and expand tabs before wrapping/measuring.
+  const body = normalizeMessageBody(msg.content);
+  const lines = body.length === 0
     ? []
-    : wrapText(msg.content, bodyWidth);
+    : wrapText(body, bodyWidth);
   const footer = routingFooter(msg);
 
   // Render the body as styled markdown segments per line (code-fence
@@ -141,25 +146,34 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
       const res = markdownLine(line, inCode, lang);
       inCode = res.inCode;
       lang = res.lang;
-      const rowWidth = i === 0 ? bodyWidth : bodyWidth - 2;
       if (res.isFence) {
         // The fence delimiter becomes the code block's top/bottom edge —
         // a distinct, readable container boundary with the language
         // named on open — never a blank interruption between paragraphs.
         return (
           <Text key={i} color={COLORS.deep}>
-            {i === 0 ? null : "  "}
-            {fenceRuleText(rowWidth, res.lang)}
+            {fenceRuleText(bodyWidth, res.lang)}
           </Text>
         );
       }
+      // An empty source line must still occupy ONE row. Ink gives an empty
+      // <Text> zero height, so the blank rows the estimator counted never
+      // painted: paragraph breaks disappeared and the region under-showed.
+      if (line.length === 0) {
+        return <Text key={i} color={bodyColor}>{" "}</Text>;
+      }
+      // The body already sits in its own column (after "◈ "), so wrapped
+      // continuation rows must NOT be re-indented: the old "  " prefix
+      // pushed a full-width row two columns past the box, Ink wrapped it
+      // again, and the extra frame rows were what clipped the top of the
+      // transcript and split leading characters away from their line.
+      const caret = isStreaming && i === lines.length - 1 && line.length < bodyWidth ? "▋" : "";
       return (
         <Text key={i} color={bodyColor}>
-          {i === 0 ? null : "  "}
           {res.segments.map((seg, j) => (
             <StyledSegment key={j} seg={seg} />
           ))}
-          {isStreaming && i === lines.length - 1 ? "▋" : ""}
+          {caret}
         </Text>
       );
     });
@@ -179,8 +193,8 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
           ) : plainBody ? (
             lines.map((line, i) => (
               <Text key={i} color={bodyColor}>
-                {line}
-                {isStreaming && i === lines.length - 1 ? "▋" : ""}
+                {line.length === 0 ? " " : line}
+                {isStreaming && i === lines.length - 1 && line.length < bodyWidth ? "▋" : ""}
               </Text>
             ))
           ) : (

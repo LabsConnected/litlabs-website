@@ -70,6 +70,19 @@ describe("planDirectOps", () => {
     expect(ops?.[0]).toMatchObject({ args: { path: "notes.txt" } });
   });
 
+  it("plans 'and'-joined multi-file creation as separate writes", () => {
+    // Live gap (2026-12-09): the second create was swallowed into the
+    // first clause. Both paths and both contents must be exact.
+    expect(planDirectOps("create a.txt containing alpha and create b.txt containing beta")).toEqual([
+      { kind: "tool", toolId: "project.write_file", args: { path: "a.txt", content: "alpha" }, label: "Writing file a.txt" },
+      { kind: "tool", toolId: "project.write_file", args: { path: "b.txt", content: "beta" }, label: "Writing file b.txt" },
+    ]);
+    expect(planDirectOps("create .litt-live/a.mjs and create .litt-live/b.mjs")).toEqual([
+      { kind: "tool", toolId: "project.write_file", args: { path: ".litt-live/a.mjs", content: "" }, label: "Writing file .litt-live/a.mjs" },
+      { kind: "tool", toolId: "project.write_file", args: { path: ".litt-live/b.mjs", content: "" }, label: "Writing file .litt-live/b.mjs" },
+    ]);
+  });
+
   it("plans multi-step create/run/report chains", () => {
     const ops = planDirectOps("create a.txt then run echo done then tell me what it printed");
     expect(ops?.map((o) => o.kind)).toEqual(["tool", "tool", "report"]);

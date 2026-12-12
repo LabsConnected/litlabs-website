@@ -496,7 +496,7 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
   // outside workspace nouns ("files in C:\") stay MISSION via
   // NON_WORKSPACE_FILE_LOCATION — they may escape the project sandbox.
   { test: (_l, c) =>
-      /^(?:list|show)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|first\s+|up\s+to\s+|around\s+|about\s+|\d+\s+|project\s+|workspace\s+|repo\s+|repository\s+)*files?\b/.test(c)
+      /^(?:list|show)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|actual\s+|real\s+|full\s+|complete\s+|entire\s+|first\s+|up\s+to\s+|around\s+|about\s+|\d+\s+|project\s+|workspace\s+|repo\s+|repository\s+)*files?\b/.test(c)
       && !NON_WORKSPACE_FILE_LOCATION.test(c) },
   { test: (_l, c) =>
       /^what\s+(?:files?|folders?|directories)\b/.test(c)
@@ -512,10 +512,10 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
   // MISSION via NON_WORKSPACE_FILE_LOCATION — they may escape the
   // project sandbox and need the agent loop's authorization path.
   { test: (_l, c) =>
-      /^(?:list|show|display)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|any\s+|top[-\s]?level\s+|root\s+|project\s+|workspace\s+|repo\s+|repository\s+|current\s+|first\s+|last\s+|\d+\s+)*director(?:y|ies)\b/.test(c)
+      /^(?:list|show|display)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|any\s+|actual\s+|real\s+|full\s+|complete\s+|entire\s+|top[-\s]?level\s+|root\s+|project\s+|workspace\s+|repo\s+|repository\s+|current\s+|first\s+|last\s+|\d+\s+)*director(?:y|ies)\b/.test(c)
       && !NON_WORKSPACE_FILE_LOCATION.test(c) },
   { test: (_l, c) =>
-      /^(?:list|show|display)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|any\s+|top[-\s]?level\s+|root\s+|project\s+|workspace\s+|repo\s+|repository\s+|current\s+|first\s+|last\s+|\d+\s+)*folders?\b/.test(c)
+      /^(?:list|show|display)\s+(?:me\s+)?(?:the\s+|my\s+|all\s+|some\s+|any\s+|actual\s+|real\s+|full\s+|complete\s+|entire\s+|top[-\s]?level\s+|root\s+|project\s+|workspace\s+|repo\s+|repository\s+|current\s+|first\s+|last\s+|\d+\s+)*folders?\b/.test(c)
       && !NON_WORKSPACE_FILE_LOCATION.test(c) },
   // "what's inside this directory" / "what is in the project/workspace"
   { test: (_l, c) =>
@@ -528,7 +528,60 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
   // extension) so "read the logs"/"show me the diff" don't match.
   { test: (_l, c) =>
       /^(?:read|cat|print|show)\s+(?:me\s+)?(?:the\s+|my\s+|this\s+|file\s+)?["']?[\w./~-]+\.[a-z0-9]{1,10}["']?\b/i.test(c) },
+  // "read and summarize README.md" / "open and explain src/app.ts" — the
+  // leading verb is a read, the second verb describes what to do with the
+  // bytes. Without this the prompt classified CHAT, reached the model with
+  // no tools, and the model answered that it could not access the
+  // filesystem (observed live on the README acceptance request).
+  { test: (_l, c) =>
+      /^(?:read|open|show|view|cat)\s+(?:and\s+)?(?:summari[sz]e|explain|describe|analy[sz]e)\s+(?:the\s+)?(?:file\s+)?["']?[\w./~-]+\.[a-z0-9]{1,10}["']?\b/i.test(c) },
+  // "summarize README.md" / "explain package.json" — a named file is a
+  // bounded read of THAT file, not general knowledge.
+  { test: (_l, c) =>
+      /^(?:summari[sz]e|explain|describe)\s+(?:the\s+)?(?:file\s+)?["']?[\w./~-]+\.[a-z0-9]{1,10}["']?\b/i.test(c) },
+  // "what's in AGENTS.md?" / "what does package.json contain?" — a
+  // content question about one named file.
+  { test: (_l, c) =>
+      /^what(?:'s| is| are)\s+(?:in|inside)\s+(?:the\s+)?["']?[\w./~-]+\.[a-z0-9]{1,10}["']?\b/i.test(c)
+      || /^what\s+does\s+(?:the\s+(?:file\s+)?)?["']?[\w./~-]+\.[a-z0-9]{1,10}["']?\s+(?:say|contain|include|have|hold|read)\b/i.test(c) },
 ];
+
+/**
+ * Bounded package/framework identity nouns answerable in one deterministic
+ * call to project.inspect_package / project.profile. When one of these is
+ * present, an investigative verb (inspect/scan/audit/analyze/diagnose)
+ * must not force MISSION — that is exactly what those tools exist to
+ * answer. Mutation-flavored verbs (repair/fix/implement/refactor) are
+ * deliberately excluded from this carve-out below: "fix the package.json
+ * file" is a real edit request, not an identity question.
+ */
+// NOTE: "stack" and bare "scripts" are deliberately excluded here — they
+// collide with unrelated phrasing ("stack trace", "CI scripts") that has
+// nothing to do with package/framework identity. "framework"/"technology"/
+// "technologies" already cover the semantic territory "stack" would have
+// covered, unambiguously. "npm scripts"/"available scripts" stay because
+// they're already qualified and don't collide.
+const PACKAGE_IDENTITY_NOUNS = [
+  "framework", "technology", "technologies",
+  "package manager", "package-manager",
+  "npm scripts", "available scripts",
+  "dependencies", "deps", "dev dependencies", "devdependencies",
+  "package", "packages",
+  "project name", "project type", "project info",
+  "build tool", "bundler",
+];
+
+/**
+ * Whole-codebase scope ("this/my/our/the repo/project/codebase/workspace/
+ * monorepo") — keeps inspect/scan/analyze/... as MISSION even when a
+ * package-identity noun also appears later in the same sentence
+ * ("inspect this repo and tell me the framework").
+ */
+const WHOLE_CODEBASE_SCOPE_RE =
+  /\b(?:this|my|our|the)\s+(?:repo|repository|codebase|code\s*base|project|workspace|monorepo)\b/i;
+
+const INVESTIGATIVE_VERB_RE = /\b(?:inspect|scan|audit|analyze|diagnose)\b/i;
+const MUTATION_FLAVORED_VERB_RE = /\b(?:repair|fix|implement|refactor)\b/i;
 
 /**
  * Determine if a query is a bounded read-only project inspection.
@@ -539,9 +592,17 @@ const READ_PATTERNS: Array<{ test: (lower: string, core: string) => boolean }> =
  */
 function isReadIntent(lower: string, core: string): boolean {
   // Mission-complex words override READ — "inspect this repo" is MISSION
-  // even though it might mention project-state nouns.
-  if (/\b(inspect|scan|audit|analyze|diagnose|repair|fix|implement|refactor)\b/.test(lower)) {
-    return false;
+  // even though it might mention project-state nouns. A bounded package/
+  // framework identity question ("inspect the auth package", "analyze
+  // the package manager") is NOT disqualified: project.inspect_package
+  // exists specifically to answer it in one deterministic call.
+  const missionWord = /\b(inspect|scan|audit|analyze|diagnose|repair|fix|implement|refactor)\b/.test(lower);
+  if (missionWord) {
+    const investigativeOnly = INVESTIGATIVE_VERB_RE.test(lower) && !MUTATION_FLAVORED_VERB_RE.test(lower);
+    const boundedPackageIdentity = investigativeOnly && PACKAGE_IDENTITY_NOUNS.some((n) => lower.includes(n));
+    if (!boundedPackageIdentity || WHOLE_CODEBASE_SCOPE_RE.test(lower)) {
+      return false;
+    }
   }
   // Check explicit read patterns
   for (const { test } of READ_PATTERNS) {
@@ -554,6 +615,13 @@ function isReadIntent(lower: string, core: string): boolean {
     if (!/^what\s+(is|are|does|do|happened)\b/.test(core)) {
       return true;
     }
+  }
+  // A bounded package-identity question phrased with an investigative
+  // verb instead of "what" ("inspect the package manager", "analyze the
+  // dependencies") resolves to READ — same evidence, different verb.
+  if (missionWord && INVESTIGATIVE_VERB_RE.test(lower) && !MUTATION_FLAVORED_VERB_RE.test(lower)
+      && PACKAGE_IDENTITY_NOUNS.some((n) => lower.includes(n))) {
+    return true;
   }
   return false;
 }

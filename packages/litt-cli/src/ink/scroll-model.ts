@@ -77,7 +77,21 @@ export function clipTextToRows(text: string, maxRows: number, width: number): st
   const lines = wrapText(text, width);
   if (lines.length <= maxRows) return text;
   const keep = Math.max(1, maxRows - 1);
-  return ["… earlier text clipped …", ...lines.slice(-keep)].join("\n");
+  return ["… earlier text clipped · PgUp to read the start", ...lines.slice(-keep)].join("\n");
+}
+
+/**
+ * Head-clip the same oversized message for SCROLLED mode: the reader has
+ * paged up to it and wants its beginning, so keep the head and point at
+ * the newest rows (PgDn). Together the two views expose the whole logical
+ * message without growing the frame past the terminal.
+ */
+export function clipTextToRowsHead(text: string, maxRows: number, width: number): string {
+  if (maxRows <= 0) return "";
+  const lines = wrapText(text, width);
+  if (lines.length <= maxRows) return text;
+  const keep = Math.max(1, maxRows - 1);
+  return [...lines.slice(0, keep), "… later text clipped · PgDn for the newest output"].join("\n");
 }
 
 /**
@@ -98,7 +112,10 @@ export function computeViewport(
     return { start: 0, end: 0, atBottom: true, hasAbove: false, belowCount: 0, fits: true };
   }
 
-  const budget = Math.max(4, regionHeight - (anchor === null ? 0 : reserveRows));
+  // The caller subtracts the rows its indicator occupies; `reserveRows`
+  // remains accepted for callers that prefer to keep the region size and
+  // let the model subtract the indicator itself.
+  const budget = Math.max(4, regionHeight - reserveRows);
 
   if (anchor === null) {
     // LIVE — the largest suffix that fits.
@@ -106,7 +123,7 @@ export function computeViewport(
     while (start > 0 && layout.total - layout.prefix[start - 1] <= budget) start--;
     if (start === n) {
       // Even the newest message alone is taller than the region.
-      return { start: n - 1, end: n, atBottom: true, hasAbove: false, belowCount: 0, fits: false };
+      return { start: n - 1, end: n, atBottom: true, hasAbove: n - 1 > 0, belowCount: 0, fits: false };
     }
     return { start, end: n, atBottom: true, hasAbove: start > 0, belowCount: 0, fits: true };
   }
@@ -159,4 +176,36 @@ export function homeAnchor(): number {
 /** End — return to live (auto-follow). */
 export function endAnchor(): null {
   return null;
+}
+
+/** Scrollbar track glyphs — filled / empty. */
+const BAR_FILLED = "█";
+const BAR_EMPTY = "░";
+
+/**
+ * Position indicator for scrolled history — the terminal's replacement for
+ * a scrollbar. Compact enough for a 40-column phone:
+ *
+ *   ↑ 8 older · ↓ 2 new · ▕███░░░░░▏ 40% · Ctrl+End latest
+ *
+ * `percent` is how much of the logical transcript sits ABOVE/AT the
+ * viewport bottom, so 100% means the newest content is on screen.
+ */
+export function scrollPositionLabel(
+  viewport: Pick<ViewportResult, "start" | "end" | "hasAbove" | "belowCount">,
+  totalMessages: number,
+  options: { barWidth?: number; hint?: string } = {},
+): string {
+  const total = Math.max(1, totalMessages);
+  const percent = Math.max(0, Math.min(100, Math.round((viewport.end / total) * 100)));
+  const barWidth = options.barWidth ?? 8;
+  const filled = Math.round((percent / 100) * barWidth);
+  const bar = BAR_FILLED.repeat(filled) + BAR_EMPTY.repeat(Math.max(0, barWidth - filled));
+  const parts: string[] = [];
+  if (viewport.hasAbove) parts.push(`↑ ${viewport.start} older`);
+  if (viewport.belowCount > 0) parts.push(`↓ ${viewport.belowCount} new`);
+  parts.push(`${bar} ${percent}%`);
+  const hint = options.hint ?? "Ctrl+End latest";
+  if (hint) parts.push(hint);
+  return parts.join(" · ");
 }

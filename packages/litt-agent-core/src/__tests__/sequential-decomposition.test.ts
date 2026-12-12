@@ -98,6 +98,35 @@ test("handles a trailing report step referencing prior output", () => {
   assert.equal(steps?.[2], "summarize what happened");
 });
 
+test("splits 'and'-joined creation/editing instructions", () => {
+  // Live gap (2026-12-09): "create a.mjs and create b.mjs" reached ONE
+  // write clause, so only the first file was created. Each independent
+  // create/edit instruction is its own step.
+  assert.deepEqual(
+    decomposeSequentialRequest("create .litt-live/a.mjs and create .litt-live/b.mjs"),
+    ["create .litt-live/a.mjs", "create .litt-live/b.mjs"],
+  );
+  assert.deepEqual(
+    decomposeSequentialRequest("create a.txt containing alpha and write b.txt containing beta"),
+    ["create a.txt containing alpha", "write b.txt containing beta"],
+  );
+  assert.deepEqual(
+    decomposeSequentialRequest("edit src/a.ts and edit src/b.ts"),
+    ["edit src/a.ts", "edit src/b.ts"],
+  );
+});
+
+test("does not split an 'and' that is part of a payload or a read follow-up", () => {
+  assert.equal(
+    decomposeSequentialRequest("create a.txt containing apples and oranges"),
+    null,
+  );
+  assert.equal(
+    decomposeSequentialRequest("read README.md and summarize it"),
+    null,
+  );
+});
+
 test("treats append/prepend/insert as action verbs", () => {
   // Regression: "append" was not an action verb, so
   // "create c.txt containing first then append second to c.txt" folded the

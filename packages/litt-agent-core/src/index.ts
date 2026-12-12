@@ -228,6 +228,7 @@ export {
   detectCreationRequest,
   detectExecRequest,
   decomposeSequentialRequest,
+  canonicalToolCallKey,
   PROJECT_EVIDENCE_TOOL_ID,
   FILE_ABSENCE_MESSAGE_RE,
 } from "./agent-loop.js";

@@ -1,0 +1,466 @@
+PASS  cockpit boots in a real PTY
+PASS  read README.md returns the file's real content
+PASS  read README.md is served by read tools, not a model
+PASS  read README.md does not answer with a byte count only
+PASS  read README.md reports the tool actions it ran
+---- read transcript tail ----
+uch as
+
+    `/chat` and `/agent-chat` redirect into the consolidated Studio experience. Core
+
+    application code lives in `src/app`, `src/components`, and `src/lib`. Database changes
+
+    belong in `supabase/migrations/`.
+
+
+
+    ## Deployment
+
+
+
+    Production deploys run through Railway. The terminal service and voice worker are
+
+    deployed as separate Railway services. See `RAILWAY.md` for the full deployment guide
+
+    and `docs/ENVIRONMENTS.md` for which environments exist and how CI relates to
+
+    production. Heavy Studio and media builds are intended for GitHub Codespaces, as
+
+    described in `.devin-config.json`.
+
+
+
+    Never commit `.env.local` or any secret-bearing environment file.
+
+    Read Tools
+
+
+
+    → 4 actions this turn · Ctrl+O to show
+
+
+
+    ↑ 0 older · ████████ 100% · Ctrl+End latest
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  › ▌Ask LiTT anything...
+
+  Act · ask before changes✓ Complete
+
+    ▄       ▪  ▄▄▄▄▄▄  ▄▄▄▄▄▄Read Tools · Ollama · local
+
+    █       █    █       █   
+
+    █▄▄▄▄   █    █       █   
+
+    ╰─────────────────────╼ ◆
+
+    T H I N K . B U I L D .
+
+  litlabs-website / main · 1 modified
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  ◈ … earlier text clipped · PgUp to read the start
+
+    ──────────────────────────────────────────────────────────────────────────────────────
+
+
+
+    The app uses the LiTT surfaces at `/litt` and `/litt-terminal`; older routes such as
+
+    `/chat` and `/agent-chat` redirect into the consolidated Studio experience. Core
+
+    application code lives in `src/app`, `src/components`, and `src/lib`. Database changes
+
+    belong in `supabase/migrations/`.
+
+
+
+    ## Deployment
+
+
+
+    Production deploys run through Railway. The terminal service and voice worker are
+
+    deployed as separate Railway services. See `RAILWAY.md` for the full deployment guide
+
+    and `docs/ENVIRONMENTS.md` for which environments exist and how CI relates to
+
+    production. Heavy Studio and media builds are intended for GitHub Codespaces, as
+
+    described in `.devin-config.json`.
+
+
+
+    Never commit `.env.local` or any secret-bearing environment file.
+
+    Read Tools
+
+
+
+    → 4 actions this turn · Ctrl+O to show
+
+
+
+    ↑ 0 older · ████████ 100% · Ctrl+End latest
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  ›  Ask LiTT anything...
+
+  Act · ask before changes✓ Complete
+
+
+PASS  directory listing returns real entries
+PASS  directory listing includes directories and files
+PASS  directory listing marks directories and reports the remainder
+PASS  directory listing is not a bare match count
+---- listing transcript tail ----
+────────────────────────────────────────────────────────────────────────────
+
+  ›  Ask LiTT anything...
+
+  Act · ask before changes✓ Complete
+
+    ▄       ▪  ▄▄▄▄▄▄  ▄▄▄▄▄▄Read Tools · Ollama · local
+
+    █       █    █       █   
+
+    █▄▄▄▄   █    █       █   
+
+    ╰─────────────────────╼ ◆
+
+    T H I N K . B U I L D .
+
+  litlabs-website / main · 1 modified
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  ◈ .github/  .gitignore  .gitleaks.baseline  .gitleaks.toml  .gitleaksignore  .hg/
+
+    .litt/
+
+     .muse/  .next/  .npmrc  .playwright-mcp/  .pre-commit-config.yaml  .qwen/  .sl/
+
+    .vscode/  .windsurf/  .workspaces.json  .worktrees/  2026-11-25/  2026-11-26/
+
+    2026-12-01/  ACCEPTANCE-MATRIX.md  AGENTS.md  architecture.manifest.json  artifacts/
+
+    cf-www-redirect/  cli/  config.json  DECISION_TREE.md  dependency-graph.json
+
+    e2e-live/  eslint.config.mjs  evidence/  FINAL_STATUS.md  GEMINI.md  grafana/cs/
+
+    ha-addon/  MARKETING-CLAIM-MATRIX.md  memory/  MISSION-STATE.md  music-worker/  n8n/
+
+    next-env.d.ts  next.config.ts  nixpacks.toml  node_modules/  nul  outputs/
+
+    P0-INFRASTRUCTURE-REALITY-CHECK.md  package.json  packages/
+
+    PHASE0_ARCHITECTURE_MAP.md
+
+     playwright-report/  playwright.config.ts  pnpm-lock.yaml  pnpm-workspace.yaml
+
+    postcss.config.mjs  pr-body.md  pr-body.txt  prds/  PRODUCTION_READY_CHECKLIST.md
+
+    QUALIFICATION-RESULTS.json  RAILWAY.md  README.md  RELEASE-COMPLETION-LEDGER.md
+
+    scripts/  SECURITY_INVENTORY.md  sentry.client.config.ts  sentry.server.config.ts
+
+    SETTINGS_AUDIT.md  setup-link.sh  SETUP.md  SITE_REFERENCE.md
+
+    … and 24 more
+
+    Read Tools
+
+
+
+    → 4 actions this turn · Ctrl+O to show
+
+
+
+    ↑ 0 older · ████████ 100% · Ctrl+End latest
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  ›  Ask LiTT anything...
+
+  Act · ask before changes                                              / commands  ? help
+
+
+PASS  summarize request produces a grounded summary
+PASS  summarize request is served by the local model
+PASS  summary does not claim the filesystem is inaccessible
+---- summary transcript tail ----
+▪  ▄▄▄▄▄▄  ▄▄▄▄▄▄litt-builder:8k · Ollama · local
+
+    █       █    █       █   
+
+    █▄▄▄▄   █    █       █   
+
+    ╰─────────────────────╼ ◆
+
+    T H I N K . B U I L D .
+
+  litlabs-website / main · 1 modified
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  ◬ LiTT ◑ RUNNING · 0:00
+
+
+
+  ● Project.Read File
+
+
+
+    → READ       Read and summarize README.md.
+
+    ✓ PASS     + Project.Read File · 3ms
+
+    ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  › LiTT is working…Esc to stop
+
+  Act · ask before changes◆ Running · 0:00
+
+    ▄       ▪  ▄▄▄▄▄▄  ▄▄▄▄▄▄litt-builder:8k · Ollama · local
+
+    █       █    █       █   
+
+    █▄▄▄▄   █    █       █   
+
+    ╰─────────────────────╼ ◆
+
+    T H I N K . B U I L D .
+
+  litlabs-website / main · 1 modified
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  ◬ LiTT ◒ RUNNING · 0:00
+
+
+
+  ● Project.Read File
+
+
+
+    → READ       Read and summarize README.md.
+
+    ✓ PASS     + Project.Read File · 3ms
+
+    ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  › LiTT is working…Esc to stop
+
+  Act · ask before changes◆ Running · 0:00
+
+    ▄       ▪  ▄▄▄▄▄▄  ▄▄▄▄▄▄litt-builder:8k · Ollama · local
+
+    █       █    █       █   
+
+    █▄▄▄▄   █    █       █   
+
+    ╰─────────────────────╼ ◆
+
+    T H I N K . B U I L D .
+
+  litlabs-website / main · 1 modified
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  ◬ LiTT ◒ RUNNING · 0:00
+
+
+
+  ● Project.Read File
+
+
+
+    → READ       Read and summarize README.md.
+
+    ✓ PASS     + Project.Read File · 3ms
+
+    ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  › LiTT is working…Esc to stop
+
+  Act · ask before changes◆ Running · 0:01
+
+    ▄       ▪  ▄▄▄▄▄▄  ▄▄▄▄▄▄litt-builder:8k · Ollama · local
+
+    █       █    █       █   
+
+    █▄▄▄▄   █    █       █   
+
+    ╰─────────────────────╼ ◆
+
+    T H I N K . B U I L D .
+
+  litlabs-website / main · 1 modified
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  ◬ LiTT ◉ RUNNING · 0:00
+
+
+
+  ● Project.Read File
+
+
+
+    → READ       Read and summarize README.md.
+
+    ✓ PASS     + Project.Read File · 3ms
+
+    ✓ READ     + Read README.md: README.md (1300 bytes): # LiTTree Lab Studios LiTTree La…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────
+
+  › LiTT is working…Esc to stop
+
+  Act · ask before changes◆ Running · 0:01
+
+

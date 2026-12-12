@@ -28,6 +28,11 @@ import { ApprovalBridge } from "../ink/approval-bridge.js";
 import { SessionEventBridge } from "../ink/session-event-bridge.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
 import { resetLocalLaneCache } from "../lib/local-lane.js";
+// Same ANSI-grid reader shell-ansi-grid.test.tsx and composer-visibility.test.tsx
+// use to turn a captured byte stream into the true final screen (cursor moves
+// and erases replayed, not just stripped) — needed here to count blank rows
+// in the actual rendered frame rather than across several concatenated writes.
+import { emulateAnsiFrame } from "./helpers/ansi-frame.js";
 
 const INSTALLED = "qwen3:4b-instruct";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -118,6 +123,8 @@ async function mount() {
   return {
     writes: () => writes,
     output: () => stripAnsi(out),
+    /** Raw bytes as written, ANSI intact — for the grid emulator. */
+    raw: () => out,
     type: async (s: string) => { stdin.write(s); await sleep(250); },
     cleanup: () => { instance.unmount(); stdin.end(); },
   };
@@ -157,6 +164,28 @@ describe("idle cockpit does not repaint", () => {
       await c.type("hello");
       expect(c.writes()).toBeGreaterThan(before);
       expect(c.output()).toContain("hello");
+    } finally {
+      c.cleanup();
+    }
+  }, 30000);
+});
+
+describe("idle cockpit layout", () => {
+  it("idle Welcome state does not reserve full-height blank space", async () => {
+    process.env.LITT_MODEL = INSTALLED;
+    const c = await mount();
+    try {
+      // The byte stream shaped by the real ANSI emulator — the true final
+      // frame (cursor moves/erases replayed), not several writes pasted
+      // together. See emulateAnsiFrame and its header comment.
+      const grid = emulateAnsiFrame(c.raw());
+      // Count blank lines anywhere in the idle frame — the bug reserves
+      // a ~10-line dead block under the Welcome screen because the swap
+      // container is given the FULL content height even though Welcome
+      // only has a handful of lines to show. A natural-flow Welcome
+      // should produce at most a couple of spacer lines.
+      const blankRun = grid.filter((l) => l.trim() === "").length;
+      expect(blankRun).toBeLessThan(6);
     } finally {
       c.cleanup();
     }

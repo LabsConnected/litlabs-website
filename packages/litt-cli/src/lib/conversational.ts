@@ -84,6 +84,35 @@ export function isConversationalPrompt(question: string): boolean {
   return !CONVERSATIONAL_EVIDENCE_RE.test(rest);
 }
 
+/**
+ * True when the request can only be answered by touching the workspace:
+ * it names a real file, names the README, or pairs a read/list/search
+ * verb with a file/directory/repo noun.
+ *
+ * This is the guard the lean chat lane was missing. `conversationalChat`
+ * used to be `intent === "chat" || isConversationalPrompt(...)`, which is
+ * unconditionally true inside the chat branch — so EVERY chat-classified
+ * turn ran with a zero-tool registry. "Read and summarize README.md"
+ * classifies chat (no mission trigger), reached the model with no tools,
+ * and the model answered that it could not access the filesystem. A
+ * request that names a file must never be stripped of the tools that can
+ * read it.
+ *
+ * Prohibition clauses are masked first: "do not modify files" restricts
+ * the answer, it does not request workspace access.
+ */
+export function needsWorkspaceAccess(prompt: string): boolean {
+  const masked = maskProhibitionClauses(prompt);
+  // A concrete filename (extension required) — README.md, src/app.ts.
+  if (/\b[\w./~-]+\.(?:md|markdown|json|jsonc|ts|tsx|mts|cts|js|jsx|mjs|cjs|py|rb|go|rs|java|kt|cs|php|sh|bash|ps1|yml|yaml|toml|ini|cfg|conf|txt|log|csv|xml|html?|css|scss|less|sql|lock)\b/i.test(masked)) {
+    return true;
+  }
+  if (/\breadme\b/i.test(masked)) return true;
+  const accessVerb = /\b(?:read|open|cat|view|show|list|display|print|dump|inspect|search|find|locate|grep|summari[sz]e|explain|describe|analy[sz]e)\b/i.test(masked);
+  const workspaceNoun = /\b(?:files?|folders?|directories|directory|repo|repository|project|workspace|codebase|tree|source)\b/i.test(masked);
+  return accessVerb && workspaceNoun;
+}
+
 // ─── Deterministic greeting ─────────────────────────────────────────
 //
 // A pure greeting is the single most common first message and the worst

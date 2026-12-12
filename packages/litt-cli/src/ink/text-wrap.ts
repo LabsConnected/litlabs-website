@@ -8,35 +8,93 @@
 /** Reading measure — the comfortable content width for conversation. */
 export const CONTENT_MEASURE = 88;
 
+/** Default tab stop used when measuring output that contains tabs. */
+export const TAB_STOP = 8;
+
 /**
- * Word-wrap text to a width, preserving existing newlines. Long words
- * (URLs, paths) are broken to avoid overflow. Returns wrapped lines.
+ * Expand tabs to spaces so MEASURED width equals RENDERED width.
+ *
+ * Ink does not know about tab stops: a `\t` occupies one character in our
+ * line math but the terminal jumps it to the next multiple of 8, so any
+ * output aligned with tabs (columnar command output) overflowed its box and
+ * wrapped unpredictably. Expanding once, before measuring, keeps the
+ * alignment the command produced.
+ */
+export function expandTabs(text: string, tabStop = TAB_STOP): string {
+  if (!text.includes("\t")) return text;
+  return text.split("\n").map((line) => {
+    if (!line.includes("\t")) return line;
+    let out = "";
+    for (const ch of line) {
+      if (ch === "\t") out += " ".repeat(tabStop - (out.length % tabStop));
+      else out += ch;
+    }
+    return out;
+  }).join("\n");
+}
+
+/**
+ * Collapse runs of blank rows to ONE blank row and trim leading/trailing
+ * blanks. Model output routinely arrives with 2–4 consecutive empty lines
+ * between paragraphs; rendered verbatim that is most of the screen, and it
+ * inflated the height estimate so the viewport under-showed real content.
+ */
+export function collapseBlankLines(text: string): string {
+  return text
+    .replace(/[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/^\n+/, "")
+    .replace(/\n+$/, "");
+}
+
+/** Message body normalization shared by the renderer AND the height
+ *  estimator, so the fixed region never disagrees with the paint. */
+export function normalizeMessageBody(text: string): string {
+  return collapseBlankLines(expandTabs(text));
+}
+
+/**
+ * Word-wrap text to a width, preserving existing newlines and the line's
+ * own leading indentation on continuation lines. Long words (URLs, paths)
+ * are broken to avoid overflow. Returns wrapped lines.
+ *
+ * Indentation is preserved because command output and code blocks are
+ * indented: every wrapped continuation used to restart at column 0, which
+ * destroyed list nesting and columnar output alignment.
  */
 export function wrapText(text: string, width: number): string[] {
   const safe = Math.max(8, Math.floor(width));
   if (text.length === 0) return [];
   const lines: string[] = [];
-  for (const raw of text.split("\n")) {
+  for (const rawLine of text.split("\n")) {
+    const raw = expandTabs(rawLine);
     if (raw.length === 0) {
       lines.push("");
       continue;
     }
+    const indent = (raw.match(/^ */) ?? [""])[0];
+    // Only carry an indent that leaves a usable measure behind it.
+    const useIndent = indent.length > 0 && indent.length <= safe - 8;
     let rest = raw;
+    let first = true;
     while (rest.length > 0) {
-      if (rest.length <= safe) {
-        lines.push(rest);
+      const prefix = first ? "" : (useIndent ? indent : "");
+      const avail = Math.max(4, safe - prefix.length);
+      if (prefix.length + rest.length <= safe) {
+        lines.push(prefix + rest);
         break;
       }
       // Find the last space within the width; if none, break the word.
-      const slice = rest.slice(0, safe);
+      const slice = rest.slice(0, avail);
       const spaceIdx = slice.lastIndexOf(" ");
       if (spaceIdx > 0) {
-        lines.push(slice.slice(0, spaceIdx));
+        lines.push(prefix + slice.slice(0, spaceIdx));
         rest = rest.slice(spaceIdx + 1);
       } else {
-        lines.push(slice);
-        rest = rest.slice(safe);
+        lines.push(prefix + slice);
+        rest = rest.slice(avail);
       }
+      first = false;
     }
   }
   return lines;

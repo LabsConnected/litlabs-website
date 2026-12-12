@@ -243,8 +243,12 @@ describe("Agent Loop", () => {
     const shell = new NodeShellExecutor(process.cwd());
     const store = new RuntimeStore(() => {});
     const tools = createDefaultRegistry();
+    // Distinct inputs per round: an exact repeat of a successful
+    // read-only call would stop early on the duplicate-evidence path.
     const model = makeMockModel([
-      '```tool_call\n{ "tool": "project.status", "inputs": {} }\n```',
+      '```tool_call\n{ "tool": "project.status", "inputs": { "probe": 1 } }\n```',
+      '```tool_call\n{ "tool": "project.status", "inputs": { "probe": 2 } }\n```',
+      '```tool_call\n{ "tool": "project.status", "inputs": { "probe": 3 } }\n```',
     ]);
 
     const result = await runAgentLoop("Keep calling tools", {
@@ -299,19 +303,21 @@ describe("Agent Loop", () => {
     assert.ok(modelCallCount <= 5, `model should be called at most 5 times, got ${modelCallCount}`);
     assert.ok(result.rounds <= 5, `rounds should be <= 5, got ${result.rounds}`);
     // The identical-call guard fires first: the tool EXECUTES once, then
-    // every repeat is refused before dispatch. Before the guard the same
-    // project.status ran on all five rounds (measured live with a model
-    // that repeated one successful project.run).
+    // the repeat is refused before dispatch and — because this turn asks
+    // for no mutation/execution — the loop stops on that FIRST refusal
+    // with the evidence already collected. Before the early stop the run
+    // paid three refusals' worth of inference (~43 s measured live).
     const executed = result.toolCalls.filter((tc) => tc.result.success);
     const refused = result.toolCalls.filter(
       (tc) => (tc.result.data as { code?: string } | undefined)?.code === "DUPLICATE_CALL",
     );
     assert.equal(executed.length, 1, `tool should execute exactly once, got ${executed.length}`);
     assert.equal(result.toolCalls[0].toolId, "project.status");
-    assert.equal(refused.length, 3, `expected 3 refused repeats, got ${refused.length}`);
+    assert.equal(refused.length, 1, `expected 1 refused repeat, got ${refused.length}`);
     // Termination is the truthful repeat stop, never a silent max_rounds.
     assert.notEqual(result.termination, "max_rounds");
-    assert.match(result.content, /repeat|duplicate/i);
+    assert.equal(result.termination, "complete");
+    assert.match(result.content, /already collected|duplicate|repeat/i);
     // Promise resolved (we got here)
     assert.ok(result, "promise must resolve with a result");
 

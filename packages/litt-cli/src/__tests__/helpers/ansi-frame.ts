@@ -54,6 +54,14 @@ export function emulateAnsiFrame(buf: string): string[] {
         const parts = seqOf(buf, i, j).split(";");
         row = Math.max(0, (parseInt(parts[0] || "1", 10) || 1) - 1);
         col = Math.max(0, (parseInt(parts[1] || "1", 10) || 1) - 1);
+      } else if (cmd === "G") {
+        // CHA — absolute column. Ink's diff writer uses this to jump to a
+        // changed cell; ignoring it painted text at the previous column and
+        // produced phantom "rows exceed width" failures.
+        col = Math.max(0, (parseInt(seqOf(buf, i, j) || "1", 10) || 1) - 1);
+      } else if (cmd === "d") {
+        // VPA — absolute row.
+        row = Math.max(0, (parseInt(seqOf(buf, i, j) || "1", 10) || 1) - 1);
       } else if (cmd === "J") {
         const mode = parseInt(seqOf(buf, i, j) || "0", 10);
         if (mode === 2 || mode === 3) { grid.length = 0; row = 0; col = 0; }

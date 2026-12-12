@@ -110,20 +110,21 @@ describe("probeLocalLane — integration with resolver", () => {
     expect(status.reason).toContain("not reachable at http://10.255.255.1:11434");
   });
 
-  it("11b. timeout failures get exactly one bounded retry", async () => {
+  it("11b. a timeout is NOT retried — one attempt, one budget", async () => {
+    // Behaviour change (Phase 4): the old bounded retry re-ran the whole route
+    // walk on a timeout, so an unreachable daemon cost 2 x the probe budget
+    // (2 x 8s measured) for the same unanswered question. The probe already
+    // races every candidate inside one budget, so recovery now belongs to the
+    // negative-cache TTL, not to a second synchronous probe. A timeout must
+    // make exactly one attempt — the previous "retry" contract is superseded.
     process.env.LITT_OLLAMA_URL = "http://192.168.0.77:11434";
 
     const timeout = new DOMException("The operation was aborted after 8000ms", "TimeoutError");
-    const mockFetch = vi.fn()
-      .mockRejectedValueOnce(timeout)
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ models: [{ model: "qwen3:4b" }] }),
-      } as unknown as Response);
+    const mockFetch = vi.fn().mockRejectedValue(timeout);
 
     const status = await probeLocalLane({ fetchImpl: mockFetch, force: true });
-    expect(status.available).toBe(true);
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(status.available).toBe(false);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it("11c. non-timeout failures are NOT retried", async () => {

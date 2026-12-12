@@ -84,14 +84,17 @@ describe("matchReadTools", () => {
     expect(m!.calls).toHaveLength(2);
     const toolIds = m!.calls.map((c) => c.toolId).sort();
     expect(toolIds).toEqual(["project.branch", "project.profile"]);
-    expect(m!.needsSynthesis).toBe(true);
+    // Both tools render their own evidence, so a compound query no longer
+    // pays a model round-trip to restate two results the runtime can print
+    // (a large share of the 32–75s simple-request latency).
+    expect(m!.needsSynthesis).toBe(false);
   });
 
   it("maps 'what framework and branch is this' to both tools", () => {
     const m = matchReadTools("what framework and branch is this");
     expect(m).not.toBeNull();
     expect(m!.calls).toHaveLength(2);
-    expect(m!.needsSynthesis).toBe(true);
+    expect(m!.needsSynthesis).toBe(false);
   });
 
   it("returns null for unmatched queries", () => {

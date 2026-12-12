@@ -82,10 +82,27 @@ export interface ProbeOllamaRouteOptions {
   getEnv?: EnvGetter;
   /** Injected fetch, for tests. */
   fetchImpl?: typeof fetch;
-  /** Per-candidate timeout in ms. Kept short — this may probe up to 3 hosts. */
+  /**
+   * Timeout in ms. Per candidate when probing sequentially (the default);
+   * the whole-probe budget when `parallel` is set.
+   */
   timeoutMs?: number;
   /** Pre-built candidate list — skips resolveOllamaRouteCandidates. For tests. */
   candidates?: OllamaRouteCandidate[];
+  /**
+   * Probe every candidate concurrently instead of one after another.
+   *
+   * Priority still decides the winner — when several tiers answer, the
+   * highest-priority one wins (local > LAN > Tailscale), exactly as the
+   * sequential path does. Parallelism only changes the *cost* of failure:
+   * one hung endpoint no longer consumes its timeout before a healthy
+   * lower-priority tier is even tried, so the whole probe is bounded by
+   * `timeoutMs` rather than `candidates.length * timeoutMs`.
+   *
+   * Default is off, so existing callers keep the sequential contract (and
+   * its "stops at the first success" attempt list).
+   */
+  parallel?: boolean;
 }
 
 const DEFAULT_ROUTE_TIMEOUT_MS = 3_000;
@@ -105,15 +122,76 @@ function parseTagNames(body: unknown): string[] {
   return tags;
 }
 
+/** One candidate's probe, including the model tags it reported (if any). */
+interface CandidateProbeOutcome extends OllamaRouteAttempt {
+  models: string[];
+}
+
+/**
+ * Probe a single candidate's GET /api/tags once, never throwing.
+ *
+ * Uses an explicit controller plus a ref'd timer, NOT AbortSignal.timeout():
+ * that helper's timer is unref'd, so when a probe is the only work left the
+ * event loop drains before the abort ever fires and this promise never
+ * settles. Real fetch hides it (an open socket refs the loop); an injected
+ * fetch does not, which is why it surfaces under the test runner.
+ */
+async function probeCandidate(
+  candidate: OllamaRouteCandidate,
+  doFetch: typeof fetch,
+  timeoutMs: number,
+): Promise<CandidateProbeOutcome> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(
+      new DOMException(`The operation was aborted after ${timeoutMs}ms`, "TimeoutError"),
+    );
+  }, timeoutMs);
+  try {
+    const response = await doFetch(`${candidate.endpoint}/api/tags`, {
+      redirect: "error",
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      return { ...candidate, ok: false, error: `HTTP ${response.status}`, models: [] };
+    }
+    const body = (await response.json()) as unknown;
+    const models = parseTagNames(body);
+    if (models.length === 0) {
+      return { ...candidate, ok: false, error: "reachable but no models installed", models: [] };
+    }
+    return { ...candidate, ok: true, error: null, models };
+  } catch (error) {
+    return {
+      ...candidate,
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+      models: [],
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Strip the internal model list back down to the public attempt shape. */
+function toAttempt(outcome: CandidateProbeOutcome): OllamaRouteAttempt {
+  const { models: _models, ...attempt } = outcome;
+  return attempt;
+}
+
 /**
  * Probe candidate Ollama endpoints in priority order and return the
- * first that answers GET /api/tags with at least one model installed.
+ * first (highest-priority) one that answers GET /api/tags with at least
+ * one model installed.
  *
- * Probes run strictly in sequence (not in parallel): the whole point of
- * the priority order is "prefer local over LAN over Tailscale", and a
- * parallel race could hand the win to a slower-but-lower-priority tier.
- * With a short per-candidate timeout the worst case (everything down)
- * is still well under a second per hop.
+ * Sequential by default: the whole point of the priority order is
+ * "prefer local over LAN over Tailscale", and stopping at the first
+ * success keeps the attempt list honest about what was actually tried.
+ *
+ * With `parallel: true` every candidate is probed at once and the winner
+ * is still chosen by priority, not by who answered first — that keeps the
+ * preference intact while bounding the probe to a single `timeoutMs`
+ * instead of one timeout per hung candidate.
  *
  * Never throws — an unreachable network is an expected outcome here,
  * not an error condition.
@@ -130,54 +208,52 @@ export async function probeOllamaRoute(
   const doFetch = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_ROUTE_TIMEOUT_MS;
 
+  if (options.parallel && candidates.length > 1) {
+    // Bounded by ONE timeoutMs for the whole probe, not one per candidate.
+    // Array order is priority order, so .find() picks the highest-priority
+    // success rather than whichever endpoint happened to answer first.
+    const outcomes = await Promise.all(
+      candidates.map((candidate) => probeCandidate(candidate, doFetch, timeoutMs)),
+    );
+    const attempts = outcomes.map(toAttempt);
+    const winner = outcomes.find((outcome) => outcome.ok);
+    if (!winner) {
+      return {
+        ok: false,
+        tier: null,
+        label: "",
+        endpoint: null,
+        models: [],
+        attempts,
+        reason: buildFailureReason(attempts),
+      };
+    }
+    return {
+      ok: true,
+      tier: winner.tier,
+      label: winner.label,
+      endpoint: winner.endpoint,
+      models: winner.models,
+      attempts,
+      reason: null,
+    };
+  }
+
   const attempts: OllamaRouteAttempt[] = [];
 
   for (const candidate of candidates) {
-    // An explicit controller plus a ref'd timer, NOT AbortSignal.timeout():
-    // that helper's timer is unref'd, so when a probe is the only work left
-    // the event loop drains before the abort ever fires and this promise
-    // never settles. Real fetch hides it (an open socket refs the loop); an
-    // injected fetch does not, which is why it surfaces under the test runner.
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      controller.abort(
-        new DOMException(`The operation was aborted after ${timeoutMs}ms`, "TimeoutError"),
-      );
-    }, timeoutMs);
-    try {
-      const response = await doFetch(`${candidate.endpoint}/api/tags`, {
-        redirect: "error",
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        attempts.push({ ...candidate, ok: false, error: `HTTP ${response.status}` });
-        continue;
-      }
-      const body = (await response.json()) as unknown;
-      const models = parseTagNames(body);
-      if (models.length === 0) {
-        attempts.push({ ...candidate, ok: false, error: "reachable but no models installed" });
-        continue;
-      }
-      attempts.push({ ...candidate, ok: true, error: null });
-      return {
-        ok: true,
-        tier: candidate.tier,
-        label: candidate.label,
-        endpoint: candidate.endpoint,
-        models,
-        attempts,
-        reason: null,
-      };
-    } catch (error) {
-      attempts.push({
-        ...candidate,
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      clearTimeout(timer);
-    }
+    const outcome = await probeCandidate(candidate, doFetch, timeoutMs);
+    attempts.push(toAttempt(outcome));
+    if (!outcome.ok) continue;
+    return {
+      ok: true,
+      tier: outcome.tier,
+      label: outcome.label,
+      endpoint: outcome.endpoint,
+      models: outcome.models,
+      attempts,
+      reason: null,
+    };
   }
 
   return {

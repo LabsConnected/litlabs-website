@@ -109,6 +109,23 @@ describe("filterRedundantToolCalls", () => {
     assert.deepEqual(filterRedundantToolCalls(calls, prior), calls);
   });
 
+  // Live gap: a model "re-checking" a file it already read respells the
+  // path ("./README.md", "README.md", "readme.md"). Raw-string comparison
+  // treated each spelling as new evidence, so the successful read re-ran.
+  it("drops a repeat that only respells its path", () => {
+    const prior = [succeeded("project.read_file", { path: "README.md" })];
+    for (const respelling of ["./README.md", '"README.md"', "README.md/"]) {
+      const calls: ParsedToolCall[] = [
+        { toolId: "project.read_file", inputs: { path: respelling } },
+      ];
+      assert.deepEqual(
+        filterRedundantToolCalls(calls, prior),
+        [],
+        `expected ${respelling} to be recognised as the same read`,
+      );
+    }
+  });
+
   it("keeps a repeat of a call that previously FAILED (not evidence yet)", () => {
     const calls: ParsedToolCall[] = [{ toolId: "project.log", inputs: {} }];
     const prior: AgentToolCallRecord[] = [{
@@ -243,5 +260,39 @@ describe("runAgentLoop — prose attached to a redundant tool call is not swallo
     // project.log ran exactly once — the redundant re-call was dropped,
     // not silently executed a second time.
     assert.equal(result.toolCalls.length, 1);
+  });
+
+  // Live gap (2026-12-09): a read-only turn whose model re-emitted ONLY
+  // the already-successful call (no prose) kept paying inference rounds
+  // until the 3-strike bound — measured ~43 s to answer a question whose
+  // evidence had been collected in round 1. The evidence IS the answer,
+  // so the loop must stop at the FIRST duplicate refusal.
+  it("stops inference on the first duplicate refusal of a read-only turn", async () => {
+    const listTool = makeTool("project.list_files", {
+      status: "success",
+      success: true,
+      message: "packages, src, tests",
+      data: { count: 3 },
+    });
+    const registry = makeRegistry([listTool]);
+    const call = '```tool_call\n{ "tool": "project.list_files", "inputs": { "path": "." } }\n```';
+    const model = mockModelMultiRound([call, call, call, call]);
+
+    const result = await runAgentLoop(
+      "List the actual directory contents.",
+      { model, tools: registry, shell: null as unknown as any, cwd: process.cwd(), maxRounds: 6 },
+    );
+
+    // One execution + one duplicate refusal — not a 3-strike wait.
+    assert.equal(result.rounds, 2);
+    assert.equal(result.termination, "complete");
+    assert.match(result.content, /Answered from the real tool result already collected/);
+    assert.match(result.content, /packages, src, tests/);
+    // The second record is the refusal receipt, not a second execution.
+    assert.equal(result.toolCalls.filter((tc) => tc.result.success).length, 1);
+    assert.equal(
+      result.toolCalls.filter((tc) => tc.result.data?.code === "DUPLICATE_CALL").length,
+      1,
+    );
   });
 });

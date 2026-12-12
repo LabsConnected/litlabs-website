@@ -38,6 +38,7 @@ import type {
   ToolDefinition,
 } from "@litt/agent-core";
 import { getProvider, ensureOllamaModelResident, resolveOllamaRouteCandidates, type ProviderId } from "@litt/models";
+import { readOllamaOptions } from "./config.js";
 import { resolveLocalLaneEndpoint } from "./local-lane.js";
 import type { RoutedModel } from "./model-runtime.js";
 import {
@@ -278,6 +279,67 @@ function resolveOllamaReasoningEffort(): string | undefined {
 function resolveOllamaKeepAlive(): string | undefined {
   const v = process.env.OLLAMA_KEEP_ALIVE?.trim();
   return v || undefined;
+}
+
+/**
+ * Per-request Ollama runtime options (num_gpu, num_ctx, num_thread, ...).
+ *
+ * Measured 2026-12-08 on the target PC (i5-9300H / 32 GB / GTX 1050 3 GB):
+ * litt-builder:8k decodes 11.5 tok/s when the daemon is left to place the
+ * 2.73 GB model itself and 17.2 tok/s with num_gpu 32 (~50 % offload), which is
+ * also 29 % less wall time for the same 96 tokens. Full offload (num_gpu 99)
+ * spills and lands back at 11 tok/s.
+ *
+ * The split is machine-specific — on a GPU-less device it would be wrong — so
+ * it is never hardcoded: the operator sets LITT_OLLAMA_OPTIONS (JSON) and the
+ * value is passed through only when it parses to a flat numeric/string map.
+ * Unset or invalid means the request body is byte-identical to before.
+ */
+const OLLAMA_OPTION_KEYS = new Set([
+  "num_ctx",
+  "num_batch",
+  "num_gpu",
+  "num_thread",
+  "num_predict",
+  "num_keep",
+  "temperature",
+  "top_k",
+  "top_p",
+  "repeat_penalty",
+  "seed",
+]);
+
+function resolveOllamaOptions(): Record<string, number | string> | undefined {
+  const fromEnv = resolveOllamaOptionsFromEnv();
+  if (fromEnv) return fromEnv;
+  // Per-machine persistence: ~/.litt/config.json { "ollamaOptions": {...} },
+  // written from measured benchmarks on this device.
+  const fromConfig = readOllamaOptions();
+  if (!fromConfig) return undefined;
+  const filtered: Record<string, number | string> = {};
+  for (const [key, value] of Object.entries(fromConfig)) {
+    if (OLLAMA_OPTION_KEYS.has(key)) filtered[key] = value;
+  }
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
+function resolveOllamaOptionsFromEnv(): Record<string, number | string> | undefined {
+  const raw = process.env.LITT_OLLAMA_OPTIONS?.trim();
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const out: Record<string, number | string> = {};
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!OLLAMA_OPTION_KEYS.has(key)) continue;
+    if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+    else if (typeof value === "string") out[key] = value;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 // ─── Max tokens policy ──────────────────────────────────────────────
@@ -1145,6 +1207,11 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
           // the daemon's own default applies (preserves prior behavior).
           ...(this.providerId === "ollama" && resolveOllamaKeepAlive()
             ? { keep_alive: resolveOllamaKeepAlive() }
+            : {}),
+          // Measured runtime knobs (see resolveOllamaOptions). Omitted when no
+          // validated value is configured, so the body is unchanged by default.
+          ...(this.providerId === "ollama" && resolveOllamaOptions()
+            ? { options: resolveOllamaOptions() }
             : {}),
         }),
         signal: abort.signal,
