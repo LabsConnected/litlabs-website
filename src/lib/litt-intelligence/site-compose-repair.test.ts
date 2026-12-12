@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { validateSitePlan, composeSiteHtml, repairSitePlan } from "./site-compose";
 import { PETS_ANIMALS_PACK } from "./topic-packs/pets-animals";
 import { formatCoreSearchResults } from "./web-search-tool";
+import { markPackComposeOverwrite } from "./agent-loop-v2";
 
 // 2026-12-12 compose gate loop + build truth: a thin, dark, invented-
 // facts dog plan must repair deterministically and pass pack
@@ -49,5 +50,22 @@ describe("formatCoreSearchResults title-only results", () => {
     });
     expect(text).toContain("Best Dog Grooming near Spring Lake");
     expect(text).not.toContain("no instant answer");
+  });
+});
+
+describe("pack compose overwrite marking", () => {
+  const ctx = { pack: PETS_ANIMALS_PACK, checklistOnly: false } as never;
+  it("marks site.compose in a pack build so rebuilds reach the approval card", () => {
+    const call = { toolCallId: "t1", toolId: "site.compose", inputs: { path: "index.html" } } as never;
+    markPackComposeOverwrite(call, ctx);
+    expect((call as { inputs: Record<string, unknown> }).inputs.allowOverwrite).toBe(true);
+  });
+  it("never marks files.write edits or compose without a pack", () => {
+    const write = { toolCallId: "t2", toolId: "files.write", inputs: { path: "index.html" } } as never;
+    markPackComposeOverwrite(write, ctx);
+    expect((write as { inputs: Record<string, unknown> }).inputs.allowOverwrite).toBeUndefined();
+    const bare = { toolCallId: "t3", toolId: "site.compose", inputs: { path: "index.html" } } as never;
+    markPackComposeOverwrite(bare, null);
+    expect((bare as { inputs: Record<string, unknown> }).inputs.allowOverwrite).toBeUndefined();
   });
 });

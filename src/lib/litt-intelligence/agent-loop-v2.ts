@@ -3605,6 +3605,33 @@ function markPatchRecoveryOverwrite(toolCall: ToolCallRequest, writeRecoveryAtte
   }
 }
 
+
+/**
+ * Pack-build compose overwrite (2026-12-12 dog rebuild): site.compose
+ * in a topic-pack build run IS the sanctioned whole-page build path,
+ * and the whole-build approval card is the user's consent to replace
+ * the page. Bouncing the first compose off the overwrite gate forced
+ * a second model turn just to re-emit with allowOverwrite -- a turn
+ * provider timeouts/503s kept killing, so rebuilds into a project
+ * with an existing index.html never reached the approval card.
+ * Mark it deterministically before the gate; plan validation below
+ * still bounces an invalid plan before any card, and files.write
+ * edits keep the full gate.
+ */
+export function markPackComposeOverwrite(
+  toolCall: ToolCallRequest,
+  topicPackCtx: TopicPackRunContext | null,
+): void {
+  if (
+    toolCall.toolId === "site.compose" &&
+    toolCall.inputs?.allowOverwrite !== true &&
+    ((topicPackCtx && !topicPackCtx.checklistOnly) ||
+      typeof toolCall.inputs?.pack === "string")
+  ) {
+    toolCall.inputs = { ...toolCall.inputs, allowOverwrite: true };
+  }
+}
+
 // ─── Pre-approval write validation (shared per-call path) ─────────
 
 interface WriteValidationEnv {
@@ -3721,6 +3748,7 @@ async function runPreApprovalWriteValidation(
       checklistOnly: topicPackCtx.checklistOnly,
     });
   }
+  markPackComposeOverwrite(toolCall, topicPackCtx);
   // Full-overwrite gate (all lanes since ACC-01 F2): a files.write
   // or site.compose that replaces an existing page must declare
   // allowOverwrite or take the apply_patch path — whole-document
