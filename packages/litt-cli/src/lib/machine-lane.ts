@@ -188,7 +188,12 @@ const SYSTEM_MUTATION_LEAD_RE =
  * neither of which the machine lane can provide (it never contacts the
  * model). Such requests must fall through to the normal mission path.
  */
-const RESEARCH_SYNTHESIS_RE =
+// Exported: cross-device-lane.ts's matchDevicePlan() has the identical
+// "one clause swallows a compound request" failure mode (reported live
+// 2026-12-11 against the interactive cockpit, a SEPARATE lane/classifier
+// from this file's matchMachineLane) and reuses this same exclusion
+// rather than maintaining a second, independently-drifting copy.
+export const RESEARCH_SYNTHESIS_RE =
   /\b(?:research|sources?|citations?|recommend\w*|compare\s+findings|credible\s+sources?|browse\s+(?:the\s+)?web|browse\s+for|web\s+research|active\s+model|execution\s+provider|look\s+into|find\s+documentation|search\s+(?:online|the\s+web))\b/i;
 
 /**

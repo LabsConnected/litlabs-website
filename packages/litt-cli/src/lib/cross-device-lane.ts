@@ -24,6 +24,7 @@
 import type { DeviceId, DeviceOs, DeviceRegistry, DeviceSpec } from "./device-registry.js";
 import { getDevice, otherDeviceId } from "./device-registry.js";
 import type { DeviceCommand, DeviceHealth, DeviceRunResult, InferenceProbe } from "./device-bridge.js";
+import { RESEARCH_SYNTHESIS_RE } from "./machine-lane.js";
 
 export type DevicePurpose = "health" | "workspace" | "model" | "explicit";
 
@@ -164,6 +165,14 @@ export function matchDevicePlan(
 
   if (MUTATION_LEAD_RE.test(trimmed)) return null;
   if (DEFINITIONAL_LEAD_RE.test(trimmed) && !POSSESSIVE_DEVICE_RE.test(trimmed)) return null;
+  // A device/model/health clause that is only ONE part of a larger request
+  // for web research, source comparison or citations is not a pure
+  // device-lane query: this lane never contacts the model or the web, so
+  // it cannot satisfy the rest of the ask. Measured live 2026-12-11: "...
+  // Identify your active model, execution provider..." alone matched
+  // MODEL_RE+MODEL_QUERY_RE and returned a zero-command plan, dropping the
+  // request's actual research/synthesis/citation requirements entirely.
+  if (RESEARCH_SYNTHESIS_RE.test(trimmed)) return null;
 
   const deviceId = detectDeviceTarget(trimmed, registry);
   if (!deviceId) return null;

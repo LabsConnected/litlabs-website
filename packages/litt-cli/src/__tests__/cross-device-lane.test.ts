@@ -224,3 +224,44 @@ describe("health formatting keeps the four axes apart", () => {
     expect(lines.some((l) => l.includes("inference") && l.includes("ok"))).toBe(true);
   });
 });
+
+describe("P0 2026-12-11: does not hijack a compound research request", () => {
+  // Live-reproduced via the REAL interactive cockpit: the owner's reported
+  // prompt names "active model" + "execution provider" inside a much larger
+  // compound request, which MODEL_RE+MODEL_QUERY_RE alone matched (any
+  // sentence containing the word "is" satisfies MODEL_QUERY_RE), returning
+  // a zero-command "inference model identity" plan and completing in 0.1s
+  // with no research, no CPU/RAM data and no synthesized answer. This is
+  // the SAME failure class machine-lane.ts's isSystemDiagnosticRequest was
+  // fixed for, in a different, independent classifier the cockpit also
+  // calls — matchMachineLane() being correct does not cover this path.
+  const compound =
+    "Act as my personal AI systems engineer. Inspect my current CPU, RAM, " +
+    "GPU and storage usage. Identify your active model, execution provider " +
+    "and available tools. Research current Ollama performance optimization " +
+    "techniques relevant to my hardware. Open three credible sources, " +
+    "compare findings against my system, recommend five improvements and " +
+    "provide verified citations. Do not modify anything.";
+
+  it("falls through to the normal mission/model path instead of a bare model-identity plan", () => {
+    expect(matchDevicePlan(compound, onPc)).toBeNull();
+    expect(
+      matchDevicePlan(
+        "Identify your active model and execution provider, then research how to speed up Ollama and give me three sources.",
+        onPc,
+      ),
+    ).toBeNull();
+    expect(
+      matchDevicePlan(
+        "Check my CPU and RAM, then look into ways to speed up Ollama and find documentation on it.",
+        onPc,
+      ),
+    ).toBeNull();
+  });
+
+  it("plain single-intent model/health/workspace requests are unaffected", () => {
+    expect(matchDevicePlan("Identify the currently loaded PC AI model.", onPhone)!.purpose).toBe("model");
+    expect(matchDevicePlan("Check my PC health.", onPhone)!.purpose).toBe("health");
+    expect(matchDevicePlan("Inspect my Windows canonical repository.", onPhone)!.purpose).toBe("workspace");
+  });
+});
