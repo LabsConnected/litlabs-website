@@ -3769,8 +3769,8 @@ async function runPreApprovalWriteValidation(
   // ("approved workspace operation failed"). Feeding the errors back
   // lets the model fix the plan and re-emit instead.
   if (!writeError && toolCall.toolId === "site.compose") {
-    const { validateSitePlan } = await import("./site-compose");
-    const planInput =
+    const { validateSitePlan, repairSitePlan } = await import("./site-compose");
+    let planInput =
       toolCall.inputs.plan !== undefined
         ? toolCall.inputs.plan
         : Object.fromEntries(
@@ -3786,6 +3786,19 @@ async function runPreApprovalWriteValidation(
       composePack =
         getPack(typeof toolCall.inputs.pack === "string" ? toolCall.inputs.pack : undefined) ??
         (topicPackCtx && !topicPackCtx.checklistOnly ? topicPackCtx.pack : undefined);
+    }
+    // Deterministic pack repair first (2026-12-12 compose gate loop):
+    // fixable completeness gaps are filled from the pack so the plan
+    // reaches the approval card promptly instead of bouncing through
+    // slow model retries. The repaired plan is written back into the
+    // tool inputs so approval freezes exactly what will execute.
+    if (composePack && planInput && typeof planInput === "object" && !Array.isArray(planInput)) {
+      planInput = repairSitePlan(planInput as Record<string, unknown>, composePack);
+      if (toolCall.inputs.plan !== undefined) {
+        toolCall.inputs = { ...toolCall.inputs, plan: planInput };
+      } else {
+        toolCall.inputs = { ...toolCall.inputs, ...(planInput as Record<string, unknown>) };
+      }
     }
     const v = validateSitePlan(planInput, composePack ? { pack: composePack } : undefined);
     if (!v.ok) {
@@ -3857,7 +3870,13 @@ async function runPreApprovalWriteValidation(
   // the content-aware fix above only changes which bounces count against
   // THAT limit, never removes the overall bound.
   env.writeRecoveryBudget.count += 1;
-  const attemptExhausted = recoveryAttempt >= WRITE_RECOVERY_ATTEMPT_LIMIT;
+  // site.compose gets a tight bound (2026-12-12 compose gate loop):
+  // pack plans are repaired deterministically pre-validation, so a
+  // compose bounce means something genuinely unfixable — two bounces
+  // total, then a plain stop, never ~19 minutes of model retries.
+  const composeExhausted =
+    toolCall.toolId === "site.compose" && env.writeRecoveryBudget.count >= 2;
+  const attemptExhausted = recoveryAttempt >= WRITE_RECOVERY_ATTEMPT_LIMIT || composeExhausted;
   const budgetExhausted = env.writeRecoveryBudget.count > WRITE_RECOVERY_BOUNCE_BUDGET;
   const recoveryMessage = toolCall.toolId === "apply_patch"
     ? await buildPatchRecoveryMessage(toolCall.inputs, transport, writeError, recoveryAttempt)
@@ -3912,10 +3931,14 @@ async function runPreApprovalWriteValidation(
       cancelReason: budgetExhausted && !attemptExhausted
         ? `Write-recovery budget exhausted (${WRITE_RECOVERY_BOUNCE_BUDGET} bounced writes this segment); last invalid ${toolCall.toolId} write for ${recoveryPath}: ${writeError}`
         : `The model repeated an invalid ${toolCall.toolId} write for ${recoveryPath} after recovery feedback; no mutation was executed: ${writeError}`,
-      finalText:
-        `I stopped: my ${toolCall.toolId} write to ${recoveryPath} did not pass validation after repeated recovery attempts, ` +
-        `even after I re-read the current file and fed back the exact problem. No change was made to ${recoveryPath}, ` +
-        `and everything completed earlier in this run is preserved — try again to continue.`,
+      // Settlement truth (2026-12-12): if an earlier write in this run
+      // already landed, say so — never claim "no change was made"
+      // while the built page sits in the preview.
+      finalText: toolCallLog.some((t) => t.success && t.mutating)
+        ? `I stopped: my ${toolCall.toolId} follow-up step did not pass validation, but your page was already built and is preserved in the preview — take a look, and ask me to continue from there.`
+        : `I stopped: my ${toolCall.toolId} write to ${recoveryPath} did not pass validation after repeated recovery attempts, ` +
+          `even after I re-read the current file and fed back the exact problem. No change was made to ${recoveryPath}, ` +
+          `and everything completed earlier in this run is preserved — try again to continue.`,
     };
   }
   if (toolCall.toolId === "apply_patch" || toolCall.toolId === "files.write") {

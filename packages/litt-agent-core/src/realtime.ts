@@ -1057,7 +1057,7 @@ async function bingSearchOnce(
     const title = decodeEntities(link[2].replace(/<[^>]+>/g, "").trim());
     if (!title) continue;
     titles.push({ href: decodeEntities(link[1]), title });
-    const cap = block.match(/class="b_caption"[^>]*>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/);
+    const cap = block.match(/class="b_caption[^"]*"[^>]*>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/);
     snippets.push(cap ? decodeEntities(cap[1].replace(/<[^>]+>/g, "").trim()) : null);
   }
   if (titles.length === 0) {

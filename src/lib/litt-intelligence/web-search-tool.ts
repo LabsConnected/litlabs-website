@@ -152,6 +152,13 @@ export function formatCoreSearchResults(
     for (const line of detail.slice(0, 3)) lines.push(`• ${line}`);
   }
 
+  // Title-only results are still real sources (Bing captions can
+  // parse empty) — list them instead of claiming nothing was found
+  // (2026-12-12 empty-lookup defect).
+  if (lines.length === 0 && liteResults.length > 0) {
+    lines.push(`Here's what I found for "${result.query}":`);
+    for (const r of liteResults.slice(0, 5)) lines.push(`• ${cleanSearchText(r.title)}`);
+  }
   if (lines.length === 0) {
     return `I searched the web for "${result.query}" but found no instant answer or sources to cite. Try rephrasing the question or naming a specific site.`;
   }
