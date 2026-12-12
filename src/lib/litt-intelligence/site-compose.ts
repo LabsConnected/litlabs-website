@@ -410,12 +410,21 @@ function renderGallery(sec: SitePlanSection): string {
 
 function renderTestimonials(sec: SitePlanSection): string {
   const items = (sec.items ?? []).slice(0, 6);
-  const cards = items.map((it) =>
-    `<figure class="quote"><p>&ldquo;${esc(it.quote ?? it.text ?? "", 320)}&rdquo;</p>` +
-    `<figcaption><cite>${esc(it.author ?? it.name ?? "Customer", 80)}</cite>` +
-    (it.role ? ` <span style="color:var(--muted)">&middot; ${esc(it.role, 60)}</span>` : "") +
-    `</figcaption></figure>`,
-  ).join("\n");
+  // Testimonials are facts: the renderer labels every one a sample,
+  // deterministically, whatever attribution the plan carried — a
+  // model-invented name ("Pet Services", dog-build proof 2026-12-12)
+  // must never reach the page as a real customer. The repair pass
+  // does the same on the plan; this is the last line so no plan
+  // shape (author vs name vs role) can slip an invented attribution
+  // past the fabrication guard at settlement.
+  const cards = items.map((it) => {
+    const rawQuote = String(it.quote ?? it.text ?? "");
+    const quote = /sample/i.test(rawQuote)
+      ? rawQuote
+      : `Sample review — replace with a real customer review. ${rawQuote}`.trim();
+    return `<figure class="quote"><p>&ldquo;${esc(quote, 320)}&rdquo;</p>` +
+      `<figcaption><cite>Sample review</cite></figcaption></figure>`;
+  }).join("\n");
   return `<div class="grid">${cards}</div>`;
 }
 
