@@ -38,7 +38,7 @@ backups preserved) without touching credentials or config.
 | `litt devices` text + `--json` | PASS | both devices: connection, execution, filesystem, inference all ok (`devices-7177.json`) |
 | Windows / phone candidate identity | PASS | identical sha256 + `.build-meta.json` |
 | Auth session persistence | PASS | signed in before suite; `whoami` still signed in after 262-file/4256-test run |
-| Test credential isolation | PASS | temp HOME + test-only keychain namespace; regression tests; real session survived suite |
+| CLI test credential isolation | PASS | temp HOME + test-only keychain namespace; regression tests; real session survived suite |
 | Authenticated browsing (controlled origin) | PASS | approved login form → cookie-authenticated `/private` rendered `AUTHENTICATED_PRIVATE_OK` |
 | Approval-gated browser click/type | PASS | denied click never navigated; approved type+click executed through ExecutionGateway |
 | Browser network security | PASS | private/metadata/rebinding refusals, egress-proxy 403s, 24 live Chrome tests |
@@ -93,6 +93,9 @@ injectable and tests run against an isolated store.
 5. The Windows cockpit's model-backed last prompt had no observable synthesis
    start and settled at 30.5 s; it passed, but local-model latency remains
    variable.
+6. The isolation guard lives in the CLI package (the suite that handles auth).
+   The repository-root and Studio test suites were not modified or re-run for
+   this qualification.
 
 ## 6. Rollback
 
