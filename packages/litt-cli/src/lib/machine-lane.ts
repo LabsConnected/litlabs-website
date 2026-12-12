@@ -189,7 +189,7 @@ const SYSTEM_MUTATION_LEAD_RE =
  * model). Such requests must fall through to the normal mission path.
  */
 const RESEARCH_SYNTHESIS_RE =
-  /\b(?:research|sources?|citations?|recommend\w*|compare\s+findings|credible\s+sources?|browse\s+(?:the\s+)?web|web\s+research|active\s+model|execution\s+provider)\b/i;
+  /\b(?:research|sources?|citations?|recommend\w*|compare\s+findings|credible\s+sources?|browse\s+(?:the\s+)?web|browse\s+for|web\s+research|active\s+model|execution\s+provider|look\s+into|find\s+documentation|search\s+(?:online|the\s+web))\b/i;
 
 /**
  * True when the natural-language request asks for a LOCAL system

@@ -76,6 +76,55 @@ describe("machine-lane: natural-language system diagnostics", () => {
     expect(isSystemDiagnosticRequest("check my system health")).toBe(true);
   });
 
+  it("generalizes beyond the exact reported phrasing (other research-cue framings)", () => {
+    // The fix's exclusion list (research/sources/citations/recommend/
+    // "compare findings"/"credible sources"/"browse web") missed other
+    // common research framings. Each case below names a diagnostic
+    // noun+intent AND independent external-research intent the machine
+    // lane cannot satisfy (it never contacts the model or the web).
+    expect(
+      isSystemDiagnosticRequest(
+        "Check my CPU and RAM usage, then look into ways to speed up my Ollama setup and find documentation on it.",
+      ),
+    ).toBe(false);
+    expect(
+      isSystemDiagnosticRequest(
+        "Inspect my disk usage and browse for tutorials on cleaning it up.",
+      ),
+    ).toBe(false);
+    expect(
+      isSystemDiagnosticRequest(
+        "What is my current memory usage? Also search online for upgrade guides and tell me what you find.",
+      ),
+    ).toBe(false);
+    expect(
+      isSystemDiagnosticRequest(
+        "Check my CPU temperature and search the web for cooling tips.",
+      ),
+    ).toBe(false);
+  });
+
+  it("generalizes regardless of clause order (diagnostic clause last)", () => {
+    expect(
+      isSystemDiagnosticRequest(
+        "Research current best practices for keeping a PC cool, then check my CPU temperature.",
+      ),
+    ).toBe(false);
+    expect(
+      isSystemDiagnosticRequest(
+        "Open three credible sources on SSD longevity, then inspect my disk usage.",
+      ),
+    ).toBe(false);
+  });
+
+  it("true-negative: pure diagnostics with zero research intent still match, however phrased", () => {
+    // Guards against the exclusion becoming so broad it defeats the lane.
+    expect(isSystemDiagnosticRequest("Check my current disk usage.")).toBe(true);
+    expect(isSystemDiagnosticRequest("Diagnose my CPU performance.")).toBe(true);
+    expect(isSystemDiagnosticRequest("What's eating my memory right now?")).toBe(true);
+    expect(matchMachineLane("Check my current disk usage.")).not.toBeNull();
+  });
+
   it("builds read-only commands per platform", () => {
     const win = systemDiagnosticCommands("win32");
     expect(win.map((c) => c.command)).toEqual(["systeminfo", "tasklist"]);
