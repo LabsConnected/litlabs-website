@@ -2152,6 +2152,29 @@ export const FILE_ABSENCE_MESSAGE_RE =
 const REPO_ANALYSIS_REQUEST_RE =
   /\b(?:identify|find|suggest|recommend|propose|list)\s+(?:up\s+to\s+)?(?:\d+|two|three|four|five|six|several|a few)\s+(?:[\w-]+\s+){0,3}(?:improvements?|issues?|problems?|risks?|findings?|weakness(?:es)?|opportunities)\b|\b(?:analy[sz]e|audit|review|assess|evaluate|examine)\w*\b[^.?!]{0,120}\b(?:repo(?:sitory)?|code\s?base|architecture|structure)\b[^.?!]{0,120}\b(?:quality|improve\w*|weakness\w*|risk\w*|finding\w*|recommend\w*|issue\w*|problem\w*|strength\w*)\b/i;
 
+// A compound request can contain "recommend five improvements" about
+// something that is NOT the repository — e.g. "inspect my CPU/RAM/GPU
+// usage ... research Ollama performance ... recommend five improvements
+// and provide verified citations" matched the first alternative above on
+// that one clause alone, pre-grounding the run on repo files (profile,
+// status, a root listing) and excluding them from ever seeing the real
+// hardware/web evidence it needed. Live-verified 2026-12-11. Narrow,
+// symmetric exclusion with the two sibling fixes made the same day
+// (machine-lane.ts / cross-device-lane.ts): a hardware/system-metrics
+// clause with no actual repo-context anchor means this was never a
+// codebase-quality request, no matter which verb/count phrasing matched.
+const HARDWARE_METRIC_RE =
+  /\b(?:cpu|gpu|vram|ram|processor|hardware|cores?|disk\s+(?:space|usage)|storage\s+usage|memory\s+usage)\b/i;
+const REPO_CONTEXT_ANCHOR_RE =
+  /\b(?:repo(?:sitory)?|code\s?base|project|codebase|source\s+code|the\s+code|this\s+code)\b/i;
+
+/** Exported for tests — see the HARDWARE_METRIC_RE exclusion comment above. */
+export function matchesRepositoryAnalysisRequest(prompt: string): boolean {
+  if (!REPO_ANALYSIS_REQUEST_RE.test(prompt)) return false;
+  if (HARDWARE_METRIC_RE.test(prompt) && !REPO_CONTEXT_ANCHOR_RE.test(prompt)) return false;
+  return true;
+}
+
 function promptRequiresFileEvidence(prompt: string): boolean {
   return FILE_MENTION_RE.test(prompt) && FILE_EVIDENCE_REQUEST_RE.test(prompt);
 }
@@ -3192,7 +3215,7 @@ export async function runAgentLoop(
   // (and lifecycle events) as any model-selected call. Exactly once per
   // run, never for a mutating goal, and never guessing a path.
   const isRepositoryAnalysisRequest =
-    !options.directAnswer && REPO_ANALYSIS_REQUEST_RE.test(prompt);
+    !options.directAnswer && matchesRepositoryAnalysisRequest(prompt);
   const ANALYSIS_MIN_DISTINCT_READS = 3;
   const distinctSuccessfulReads = (): number =>
     new Set(
