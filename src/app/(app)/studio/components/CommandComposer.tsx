@@ -1445,7 +1445,7 @@ function TtsPopover({
                     data-testid="voice-picker-option"
                   >
                     <span className="min-w-0 truncate">
-                      {voice.name}
+                      {voice.name.replace(/ - English.*$/, "")}
                       <span className="ml-1 font-semibold" style={{ color: "var(--text-muted)" }}>
                         {voiceGender(voice.name) === "man"
                           ? "Man"
