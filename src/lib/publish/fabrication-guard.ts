@@ -390,7 +390,12 @@ export function validateNoFabricatedContent(input: {
     //    only in a quote+attribution shape, so ordinary prose that
     //    mentions a person's name is never flagged.
     const testimonialMatch = matchAttributedTestimonial(visibleContent);
-    if (testimonialMatch && !traceable(testimonialMatch.name)) {
+    // A clearly labeled sample review is not fabrication — it tells
+    // the owner exactly what to replace (2026-12-12 build truth).
+    const labeledSample = testimonialMatch
+      ? /\b(sample|example) review\b/i.test(testimonialMatch.matched) || /\b(sample|example)\b/i.test(testimonialMatch.name)
+      : false;
+    if (testimonialMatch && !labeledSample && !traceable(testimonialMatch.name)) {
       add(
         "Testimonials",
         `Your Testimonials section shows a review attributed to "${testimonialMatch.name}" that did not come from one of your customers. ` +

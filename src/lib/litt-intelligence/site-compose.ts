@@ -824,7 +824,7 @@ export function repairSitePlan(
           ? "Sample review — replace this with a real customer review."
           : f === "author" ? "Sample review"
           : f === "title" ? `${label} ${i + 1}`
-          : `Sample text — update with your real ${label.toLowerCase()} details.`;
+          : `Starter wording — update with your real ${label.toLowerCase()} details.`;
       }
       if (!item.title && fields.includes("text")) item.title = `${label} ${i + 1}`;
       return item;
@@ -837,7 +837,7 @@ export function repairSitePlan(
       sec.images = allowedSubjects.slice(0, Math.max(n, pack.completeness.galleryMinImages, 4));
     } else if (req.kind === "hours") {
       sec.items = [{ day: "Hours", hours: "By appointment — book online for current hours" }];
-      sec.text = "Placeholder hours — update with your real opening hours.";
+      sec.text = "Hours to confirm — update with your real opening hours.";
     } else if (req.kind === "contact") {
       sec.items = [{ title: "Book online", text: "Use the booking form — add your phone number and address here." }];
     } else if (req.kind === "booking" || req.kind === "form") {
@@ -850,9 +850,9 @@ export function repairSitePlan(
         type: name === "phone" ? "tel" : name === "date" ? "date" : name === "email" ? "email" : "text",
       }));
     } else if (req.kind === "about" || req.kind === "text" || req.kind === "prose") {
-      sec.text = `Welcome to ${title}. Sample text — tell your story here: who you are, how you work, and what customers can expect.`;
+      sec.text = `Welcome to ${title}. Starter wording — tell your story here: who you are, how you work, and what customers can expect.`;
     } else if (req.kind === "footer") {
-      sec.text = `${title} — sample footer text, update with your real details.`;
+      sec.text = `${title} — starter footer wording, update with your real details.`;
     } else if (req.kind === "testimonials") {
       sec.items = genericItems(req.label, Math.max(n, pack.completeness.testimonialsMin, 2), ["quote", "author"]);
     } else if (req.kind === "pricing") {
@@ -891,7 +891,7 @@ export function repairSitePlan(
     } else if (req.kind === "hours") {
       // Hours are facts: never present model-invented times as real.
       sec.items = [{ day: "Hours", hours: "By appointment — book online for current hours" }];
-      if (!str(sec.text, 400)) sec.text = "Placeholder hours — update with your real opening hours.";
+      if (!str(sec.text, 400)) sec.text = "Hours to confirm — update with your real opening hours.";
     } else if (req.kind === "booking" || req.kind === "form") {
       const block = pack.requiredBlocks.find((b) => b.block === "booking" || b.block === "form");
       if (block?.formKind) sec.formKind = block.formKind;
@@ -917,7 +917,7 @@ export function repairSitePlan(
       Object.assign(sec, fresh);
     }
     if ((req.kind === "about" || req.kind === "text" || req.kind === "prose") && !str(sec.text, 1200) && !str(sec.subheading, 1200)) {
-      sec.text = `Welcome to ${title}. Sample text — tell your story here.`;
+      sec.text = `Welcome to ${title}. Starter wording — tell your story here.`;
     }
   }
   // Testimonials are facts too: label every one a sample.
