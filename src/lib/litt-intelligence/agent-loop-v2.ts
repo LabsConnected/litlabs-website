@@ -3846,6 +3846,9 @@ async function runPreApprovalWriteValidation(
     }
   }
   if (!writeError) return { kind: "clear" };
+  // Bounce reasons must be visible server-side — the 2026-12-12
+  // compose gate loop was undiagnosable from the UI alone.
+  console.warn(`[pre-approval-bounce] ${toolCall.toolId}: ${writeError.slice(0, 500)}`);
 
   const recoveryKey = writeRecoveryKey(toolCall.toolId, toolCall.inputs);
   // D-A fix (2026-12-04 staging defect brief): a strike only accumulates
