@@ -1000,7 +1000,7 @@ async function bingSearch(
   // query returns the real local results. Retry stripped when the
   // top hits barely mention the query's content words.
   const words = q.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/)
-    .filter((w) => w.length > 3 && !["what", "where", "when", "with", "near"].includes(w));
+    .filter((w) => w.length > 3 && !["what", "where", "when", "with", "near", "tell", "about", "them", "please", "look", "find", "show", "give"].includes(w));
   const topText = first.slice(0, 3).map((r) => `${r.title} ${r.snippet ?? ""}`).join(" ").toLowerCase();
   const hits = words.filter((w) => topText.includes(w)).length;
   if (words.length >= 3 && hits < Math.ceil(words.length / 2)) {
@@ -1026,7 +1026,14 @@ async function bingSearch(
     const text = `${r.title} ${r.snippet ?? ""}`.toLowerCase();
     return words.filter((w) => text.includes(w)).length >= Math.min(2, words.length);
   });
-  return relevant;
+  if (relevant.length > 0) return relevant;
+  // Filler-heavy phrasing ("puppies and tell me about them") must not
+  // zero out real hits: keep results mentioning at least one content
+  // word (2026-12-12 empty-lookup defect).
+  return first.filter((r) => {
+    const text = `${r.title} ${r.snippet ?? ""}`.toLowerCase();
+    return words.some((w) => text.includes(w));
+  });
 }
 
 async function bingSearchOnce(
