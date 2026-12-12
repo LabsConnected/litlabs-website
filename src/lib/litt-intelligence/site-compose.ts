@@ -213,7 +213,10 @@ a:hover{text-decoration:underline}
   padding-top:14px;padding-bottom:14px;gap:16px}
 .brand{font-family:var(--font-display);font-weight:700;font-size:1.15rem;color:var(--text);
   text-decoration:none;letter-spacing:-.01em}
-.nav-links{display:flex;gap:4px;flex-wrap:wrap;list-style:none;margin:0;padding:0}
+.nav-links{display:flex;gap:4px;flex-wrap:nowrap;list-style:none;margin:0;padding:0}
+.nav-cta{padding:10px 20px;white-space:nowrap}
+.nav-toggle{display:none;background:transparent;border:1.5px solid var(--border);border-radius:var(--radius-sm);
+  color:var(--text);padding:9px 14px;font-weight:600;cursor:pointer}
 .nav-links a{color:var(--muted);padding:8px 13px;border-radius:var(--radius-sm);
   font-size:.93rem;font-weight:500;transition:color .15s,background .15s}
 .nav-links a:hover{color:var(--text);background:var(--surface-alt);text-decoration:none}
@@ -347,7 +350,11 @@ a:hover{text-decoration:underline}
   .hero-split .container,.split-2{grid-template-columns:1fr}
   .hero{min-height:auto}.hero .container{padding-top:56px;padding-bottom:56px}
   .nav-links{display:none}
-  .site-nav .container{justify-content:center}
+  .nav-links.open{display:flex;flex-direction:column;position:absolute;top:100%;left:0;right:0;
+    background:var(--bg);border-bottom:1px solid var(--border);padding:10px 24px 16px;gap:2px}
+  .site-nav{position:sticky}
+  .nav-toggle{display:inline-flex;align-items:center}
+  .nav-cta{padding:9px 14px}
 }
 `.trim();
 }
@@ -1158,8 +1165,11 @@ export function composeSiteHtml(plan: SitePlan): string {
     return k === "form" || k === "booking";
   });
 
+  const hero = renderHero(plan.hero, plan.title, plan.description);
+  const bookingSec = rendered.find((r) => /booking|contact|form/.test(r.id));
+  const navCtaHref = bookingSec ? `#${bookingSec.id}` : "#main";
   const body = [
-    renderHero(plan.hero, plan.title, plan.description).html,
+    hero.html,
     `<main id="main">`,
     ...rendered.map((r) => r.html),
     `</main>`,
@@ -1180,8 +1190,11 @@ export function composeSiteHtml(plan: SitePlan): string {
 <a class="skip-link" href="#main">Skip to content</a>
 <nav class="site-nav"><div class="container">
 <a class="brand" href="#top">${esc(plan.title, 40)}</a>
-<ul class="nav-links">${navHtml}</ul>
+<ul class="nav-links" id="nav-links">${navHtml}</ul>
+<a class="btn nav-cta" href="${navCtaHref}">${hero.navCta}</a>
+<button class="nav-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-links">Menu</button>
 </div></nav>
+<script>document.querySelector(".nav-toggle")?.addEventListener("click",function(){var l=document.getElementById("nav-links");var open=l.classList.toggle("open");this.setAttribute("aria-expanded",String(open))});</script>
 ${body}
 </body>
 </html>`;

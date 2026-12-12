@@ -3,6 +3,7 @@ import { validateSitePlan, composeSiteHtml, repairSitePlan } from "./site-compos
 import { PETS_ANIMALS_PACK } from "./topic-packs/pets-animals";
 import { formatCoreSearchResults } from "./web-search-tool";
 import { markPackComposeOverwrite } from "./agent-loop-v2";
+import { findHeaderNavViolations } from "./rendered-layout";
 
 // 2026-12-12 compose gate loop + build truth: a thin, dark, invented-
 // facts dog plan must repair deterministically and pass pack
@@ -93,5 +94,28 @@ describe("kind-less section repair", () => {
     const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
     expect(v.errors).toEqual([]);
     expect(v.ok).toBe(true);
+  });
+});
+
+// 2026-12-12 header settlement: the compose renderer emitted no header
+// CTA and hid phone nav links with no menu button, so every composed
+// page failed its own header judge after approval. The renderer now
+// emits exactly one header button and a working menu toggle.
+describe("composed header passes the header judge", () => {
+  it("one CTA, no wrap, phone menu button", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake", cta: "Book a Visit" },
+      sections: [
+        { kind: "services", heading: "Services", items: [{ title: "Bath", text: "From $45" }] },
+        { kind: "booking", heading: "Book a Visit", fields: [{ name: "name", label: "Name", type: "text" }] },
+      ],
+    };
+    const v = validateSitePlan(plan);
+    expect(v.ok).toBe(true);
+    const html = composeSiteHtml(v.plan!);
+    expect(html).toContain('class="btn nav-cta"');
+    expect(html).toContain('class="nav-toggle"');
+    expect(findHeaderNavViolations(html)).toEqual([]);
   });
 });
