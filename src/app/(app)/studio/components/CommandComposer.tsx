@@ -21,6 +21,7 @@ import {
   type VoiceState,
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
+import { voiceGender } from "@/features/voice/lib/browser-voice";
 import {
   getWebBrowsingEnabled,
   setWebBrowsingEnabled,
@@ -1446,7 +1447,11 @@ function TtsPopover({
                     <span className="min-w-0 truncate">
                       {voice.name}
                       <span className="ml-1 font-semibold" style={{ color: "var(--text-muted)" }}>
-                        {voice.lang}
+                        {voiceGender(voice.name) === "man"
+                          ? "Man"
+                          : voiceGender(voice.name) === "woman"
+                            ? "Woman"
+                            : voice.lang.replace(/_/g, "-")}
                       </span>
                     </span>
                     <span

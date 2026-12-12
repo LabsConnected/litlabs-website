@@ -195,24 +195,73 @@ export function chunkForSpeech(text: string, maxChunkChars = 220): string[] {
  */
 export const VOICE_CHOICE_PREF_KEY = "litt:voice:voiceName";
 
-const NATURAL_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
-  /google us english/i,
-  /natural/i,
-  /neural/i,
-  /\b(aria|jenny|samantha|guy|christopher|eric|davis)\b/i,
-  /google/i,
+/**
+ * Larry, 2026-12-11 22:38 ET: "That guy that you gave me it's a
+ * different voice and I did hear the voice not the correct voice."
+ * The approved sample was a MAN. Ranking therefore prefers a natural
+ * male en-US voice first; a male English voice with another accent
+ * (Google UK English Male) still beats a female en-US voice.
+ *
+ * Android Chrome reality: getVoices() there returns one entry per
+ * locale with ICU display names ("English United States", lang
+ * "en_US") and no gender in the name at all - the gender is whatever
+ * the device TTS engine defaults to (Larry's is female). When no
+ * male-named voice exists, voicePitchFor lowers the pitch so the
+ * reply at least sits in a male register; the picker still lets
+ * Larry choose by ear, and a persisted pick always wins.
+ */
+const MALE_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bmale\b/i,
+  /\b(guy|christopher|eric|davis|david|mark|ryan|brian|matthew|james|daniel|alex|fred|tom|george|aaron|arthur|gordon)\b/i,
 ];
+
+const FEMALE_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
+  /female/i,
+  /google us english/i,
+  /\b(aria|jenny|samantha|zira|michelle|ana|emma|joanna|salli|ivy|kendra|kimberly|amy|nicole|hazel|susan|catherine|karen|moira|fiona|veena)\b/i,
+];
+
+/** "man" / "woman" when the voice name says so, else null. */
+export function voiceGender(name: string): "man" | "woman" | null {
+  // Female first: "Female" contains "male".
+  if (FEMALE_VOICE_PATTERNS.some((re) => re.test(name))) return "woman";
+  if (MALE_VOICE_PATTERNS.some((re) => re.test(name))) return "man";
+  return null;
+}
+
+/**
+ * Pitch for the chosen voice. A known man speaks at natural pitch.
+ * A woman or an unnamed Android locale voice (gender hidden by the
+ * platform, female on Larry's phone) is lowered toward a male
+ * register. Spark keeps her brighter pitch.
+ */
+export function voicePitchFor(
+  voice: SpeechSynthesisVoice | null,
+  agentId?: string | null | undefined,
+): number {
+  if (agentId === "spark") return 1.05;
+  if (voice && voiceGender(voice.name) === "man") return 1;
+  return 0.85;
+}
+
+function normalizedLang(lang: string): string {
+  // Android Chrome reports "en_US"; everyone else "en-US".
+  return lang.replace(/_/g, "-");
+}
 
 export function rankBrowserVoices(
   voices: SpeechSynthesisVoice[],
 ): SpeechSynthesisVoice[] {
   const score = (v: SpeechSynthesisVoice): number => {
     let s = 0;
-    if (v.lang === "en-US") s += 100;
-    else if (v.lang.startsWith("en")) s += 40;
-    NATURAL_VOICE_PATTERNS.forEach((re, i) => {
-      if (re.test(v.name)) s += (NATURAL_VOICE_PATTERNS.length - i) * 10;
-    });
+    const lang = normalizedLang(v.lang);
+    if (lang === "en-US") s += 100;
+    else if (lang.startsWith("en")) s += 40;
+    const gender = voiceGender(v.name);
+    if (gender === "man") s += 70;
+    else if (gender === "woman") s -= 70;
+    if (/natural|neural/i.test(v.name)) s += 30;
+    if (/google/i.test(v.name)) s += 10;
     if (v.default) s += 1;
     return s;
   };
@@ -224,7 +273,7 @@ export function listPickableVoices(
   voices: SpeechSynthesisVoice[],
 ): SpeechSynthesisVoice[] {
   const ranked = rankBrowserVoices(voices);
-  const english = ranked.filter((v) => v.lang.startsWith("en"));
+  const english = ranked.filter((v) => normalizedLang(v.lang).startsWith("en"));
   return (english.length > 0 ? english : ranked).slice(0, 8);
 }
 

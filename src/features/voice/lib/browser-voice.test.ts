@@ -14,6 +14,8 @@ import {
   isBrowserVoiceSupported,
   pickBrowserVoice,
   listPickableVoices,
+  voiceGender,
+  voicePitchFor,
   spokenForm,
 } from "./browser-voice";
 
@@ -150,12 +152,60 @@ describe("voice selection — chosen, never arbitrary default", () => {
   const voice = (name: string, lang: string, isDefault = false) =>
     ({ name, lang, default: isDefault }) as SpeechSynthesisVoice;
 
-  it("prefers Google US English over an arbitrary en-US default", () => {
+  it("male-first: generic en-US default beats female Google US English", () => {
+    // Larry 2026-12-11 22:38 ET: the approved sample was a man;
+    // Google US English is a woman and must not win by default.
     const voices = [
       voice("English United States", "en-US", true),
       voice("Google US English", "en-US"),
     ];
-    expect(pickBrowserVoice(voices, "litt")?.name).toBe("Google US English");
+    expect(pickBrowserVoice(voices, "litt")?.name).toBe("English United States");
+  });
+
+  it("prefers a natural male en-US voice over Google US English", () => {
+    const voices = [
+      voice("Google US English", "en-US"),
+      voice("Microsoft Guy Online (Natural)", "en-US"),
+      voice("Microsoft Aria Online (Natural)", "en-US"),
+    ];
+    expect(pickBrowserVoice(voices, "litt")?.name)
+      .toBe("Microsoft Guy Online (Natural)");
+  });
+
+  it("male with another accent beats female en-US", () => {
+    const voices = [
+      voice("Google US English", "en-US"),
+      voice("Google UK English Female", "en-GB"),
+      voice("Google UK English Male", "en-GB"),
+    ];
+    expect(pickBrowserVoice(voices, "litt")?.name).toBe("Google UK English Male");
+  });
+
+  it("Android locale voices (en_US) rank US first", () => {
+    const voices = [
+      voice("English United Kingdom", "en_GB"),
+      voice("English United States", "en_US", true),
+      voice("English Australia", "en_AU"),
+    ];
+    expect(pickBrowserVoice(voices, "litt")?.name).toBe("English United States");
+    expect(listPickableVoices(voices)[0].name).toBe("English United States");
+  });
+
+  it("voiceGender labels man/woman/unknown plainly", () => {
+    expect(voiceGender("Google UK English Male")).toBe("man");
+    expect(voiceGender("Microsoft David")).toBe("man");
+    expect(voiceGender("Google UK English Female")).toBe("woman");
+    expect(voiceGender("Google US English")).toBe("woman");
+    expect(voiceGender("Microsoft Zira")).toBe("woman");
+    expect(voiceGender("English United States")).toBeNull();
+  });
+
+  it("pitch lowers woman/unnamed voices toward a male register", () => {
+    expect(voicePitchFor(voice("Microsoft David", "en-US"), "litt")).toBe(1);
+    expect(voicePitchFor(voice("Google US English", "en-US"), "litt")).toBe(0.85);
+    expect(voicePitchFor(voice("English United States", "en_US"), "litt")).toBe(0.85);
+    expect(voicePitchFor(voice("Microsoft Zira", "en-US"), "spark")).toBe(1.05);
+    expect(voicePitchFor(null, "litt")).toBe(0.85);
   });
 
   it("persisted pick wins over ranking", () => {
@@ -180,7 +230,8 @@ describe("voice selection — chosen, never arbitrary default", () => {
       voice("Google US English", "en-US"),
     ];
     const pickable = listPickableVoices(voices);
-    expect(pickable[0].name).toBe("Google US English");
+    // Male-first ranking: generic en-US ahead of female Google voice.
+    expect(pickable[0].name).toBe("English United States");
     expect(pickable.every((v) => v.lang.startsWith("en"))).toBe(true);
   });
 });
