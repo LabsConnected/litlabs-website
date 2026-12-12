@@ -988,6 +988,50 @@ describe("deriveGoalEvidenceContracts", () => {
     expect(deriveGoalEvidenceContracts("")).toEqual([]);
     expect(deriveGoalEvidenceContracts(null)).toEqual([]);
   });
+
+  // Live acceptance failure (2026-12-12, qualify-compound-research.mjs):
+  // the owner's compound request named real hardware figures AND asked for
+  // cited web research, but nothing required system.resources/web.fetch
+  // evidence before the mission could report success — the model answered
+  // from its own memory and still passed. A goal that explicitly asks to
+  // inspect hardware, or to research/cite sources, must demand the real
+  // tool's evidence the same way write/execute/verify/delete already do.
+  it("detects a hardware-inspection contract", () => {
+    const kinds = deriveGoalEvidenceContracts(
+      "Inspect my current CPU, RAM, GPU and storage usage",
+    ).map((c) => c.kind);
+    expect(kinds).toEqual(["hardware"]);
+  });
+
+  it("detects a research/citation contract", () => {
+    const kinds = deriveGoalEvidenceContracts(
+      "Research current Ollama performance optimization techniques, open three credible sources and provide verified citations",
+    ).map((c) => c.kind);
+    expect(kinds).toEqual(["research"]);
+  });
+
+  it("detects both hardware and research contracts on the reported compound prompt", () => {
+    const kinds = deriveGoalEvidenceContracts(
+      "Act as my personal AI systems engineer. Inspect my current CPU, RAM, GPU and storage usage. " +
+        "Identify your active model, execution provider and available tools. Research current Ollama " +
+        "performance optimization techniques relevant to my hardware. Open three credible sources, " +
+        "compare findings against my system, recommend five improvements and provide verified citations. " +
+        "Do not modify anything.",
+    ).map((c) => c.kind);
+    expect(kinds).toEqual(["hardware", "research"]);
+  });
+
+  it("does not demand hardware evidence for a definitional question", () => {
+    expect(
+      deriveGoalEvidenceContracts("what does RAM stand for?").map((c) => c.kind),
+    ).toEqual([]);
+  });
+
+  it("does not demand research evidence for an unrelated recommendation", () => {
+    expect(
+      deriveGoalEvidenceContracts("recommend a good pizza place nearby").map((c) => c.kind),
+    ).toEqual([]);
+  });
 });
 
 describe("goalContractStates", () => {
@@ -1056,6 +1100,34 @@ describe("goalContractStates", () => {
     t.recordToolCall("project.read_file", { path: "missing.txt" });
     t.recordToolResult("project.read_file", false, "File not found: missing.txt");
     expect(t.hasFailedEvidence()).toBe(true);
+  });
+
+  it("hardware goal: unsatisfied until system.resources succeeds", () => {
+    const t = createMissionEvidenceTracker(MUTATION);
+    const contracts = deriveGoalEvidenceContracts("inspect my current CPU and RAM usage");
+    t.recordToolCall("project.status");
+    t.recordToolResult("project.status", true, "clean");
+    let states = t.goalContractStates(contracts);
+    expect(states.find((s) => s.kind === "hardware")?.satisfied).toBe(false);
+    t.recordToolCall("system.resources");
+    t.recordToolResult("system.resources", true, "cpu/ram/gpu/disk report");
+    states = t.goalContractStates(contracts);
+    expect(states.find((s) => s.kind === "hardware")?.satisfied).toBe(true);
+  });
+
+  it("research goal: unsatisfied until web.fetch or web.search succeeds", () => {
+    const t = createMissionEvidenceTracker(MUTATION);
+    const contracts = deriveGoalEvidenceContracts(
+      "research this and open three credible sources with citations",
+    );
+    t.recordToolCall("project.status");
+    t.recordToolResult("project.status", true, "clean");
+    let states = t.goalContractStates(contracts);
+    expect(states.find((s) => s.kind === "research")?.satisfied).toBe(false);
+    t.recordToolCall("web.search", { query: "ollama performance" });
+    t.recordToolResult("web.search", true, "3 results");
+    states = t.goalContractStates(contracts);
+    expect(states.find((s) => s.kind === "research")?.satisfied).toBe(true);
   });
 });
 
