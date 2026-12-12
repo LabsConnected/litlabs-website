@@ -1,0 +1,136 @@
+import { describe, it, expect } from "vitest";
+import { validateSitePlan, composeSiteHtml, repairSitePlan } from "./site-compose";
+import { PETS_ANIMALS_PACK } from "./topic-packs/pets-animals";
+import { formatCoreSearchResults } from "./web-search-tool";
+import { markPackComposeOverwrite } from "./agent-loop-v2";
+import { findHeaderNavViolations } from "./rendered-layout";
+
+// 2026-12-12 compose gate loop + build truth: a thin, dark, invented-
+// facts dog plan must repair deterministically and pass pack
+// validation in ONE shot — no model retry loop, no invented phone or
+// hours, no cat in a dog gallery, light archetype theme.
+describe("pack plan repair", () => {
+  const thinDogPlan = {
+    title: "Lakeside Paws",
+    theme: "dark",
+    hero: { heading: "Dog grooming in Spring Lake", image: "cat resting in sunny window" },
+    sections: [
+      { kind: "services", heading: "Services", items: [
+        { title: "Bath & brush", text: "From $45" },
+        { title: "Full groom", text: "From $75" },
+      ] },
+      { kind: "gallery", heading: "Happy guests", images: ["cat resting in sunny window", "groomer brushing fluffy dog"] },
+      { kind: "hours", heading: "Hours", items: [{ day: "Mon-Fri", hours: "8 AM - 6 PM" }] },
+      { kind: "contact", heading: "Contact", items: [{ title: "Call us", text: "Call (616) 555-0198 to book" }] },
+      { kind: "testimonials", items: [{ quote: "Great groom!", author: "Jane D." }] },
+    ],
+  };
+
+  it("repairs a thin dog plan to pack-valid in one pass", () => {
+    const v = validateSitePlan(repairSitePlan(thinDogPlan, PETS_ANIMALS_PACK), { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+    expect(v.ok).toBe(true);
+    expect(v.plan?.theme).not.toBe("dark");
+    const html = composeSiteHtml(v.plan!);
+    expect(html).not.toContain("555-0198");
+    expect(html).not.toContain("8 AM - 6 PM");
+    expect(html.toLowerCase()).not.toContain("cat resting");
+    expect(html).toContain("Sample review");
+    expect(html).toContain("Hours to confirm");
+  });
+});
+
+describe("formatCoreSearchResults title-only results", () => {
+  it("lists real titles instead of claiming nothing was found", () => {
+    const text = formatCoreSearchResults({
+      query: "dog grooming businesses in Spring Lake, Michigan",
+      answer: null, abstract: null, abstractSource: null, abstractUrl: null,
+      relatedTopics: [],
+      results: [{ title: "Best Dog Grooming near Spring Lake, MI - Yelp", url: "https://yelp.com", snippet: null }],
+      empty: false,
+    });
+    expect(text).toContain("Best Dog Grooming near Spring Lake");
+    expect(text).not.toContain("no instant answer");
+  });
+});
+
+describe("pack compose overwrite marking", () => {
+  const ctx = { pack: PETS_ANIMALS_PACK, checklistOnly: false } as never;
+  it("marks site.compose in a pack build so rebuilds reach the approval card", () => {
+    const call = { toolCallId: "t1", toolId: "site.compose", inputs: { path: "index.html" } } as never;
+    markPackComposeOverwrite(call, ctx);
+    expect((call as { inputs: Record<string, unknown> }).inputs.allowOverwrite).toBe(true);
+  });
+  it("never marks files.write edits or compose without a pack", () => {
+    const write = { toolCallId: "t2", toolId: "files.write", inputs: { path: "index.html" } } as never;
+    markPackComposeOverwrite(write, ctx);
+    expect((write as { inputs: Record<string, unknown> }).inputs.allowOverwrite).toBeUndefined();
+    const bare = { toolCallId: "t3", toolId: "site.compose", inputs: { path: "index.html" } } as never;
+    markPackComposeOverwrite(bare, null);
+    expect((bare as { inputs: Record<string, unknown> }).inputs.allowOverwrite).toBeUndefined();
+  });
+});
+
+describe("kind-less section repair", () => {
+  it("infers kinds from headings/shape instead of bouncing every section", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { heading: "Our Services", items: [{ title: "Bath", text: "From $45" }] },
+        { type: "reviews", items: [{ quote: "Great!", author: "Jane" }] },
+        { heading: "Gallery", images: ["groomer brushing fluffy dog"] },
+        { heading: "Book a Visit", fields: [{ name: "name", label: "Name", type: "text" }] },
+        { heading: "Mystery" },
+      ],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const kinds = (repaired.sections as Array<Record<string, unknown>>).map((s) => s.kind);
+    expect(kinds).toContain("services");
+    expect(kinds).toContain("testimonials");
+    expect(kinds).toContain("gallery");
+    expect(kinds).toContain("booking");
+    expect(kinds.every((k) => typeof k === "string" && k.length > 0)).toBe(true);
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+    expect(v.ok).toBe(true);
+  });
+});
+
+// 2026-12-12 header settlement: the compose renderer emitted no header
+// CTA and hid phone nav links with no menu button, so every composed
+// page failed its own header judge after approval. The renderer now
+// emits exactly one header button and a working menu toggle.
+describe("composed header passes the header judge", () => {
+  it("one CTA, no wrap, phone menu button", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake", cta: "Book a Visit" },
+      sections: [
+        { kind: "services", heading: "Services", items: [{ title: "Bath", text: "From $45" }] },
+        { kind: "booking", heading: "Book a Visit", fields: [{ name: "name", label: "Name", type: "text" }] },
+      ],
+    };
+    const v = validateSitePlan(plan);
+    expect(v.ok).toBe(true);
+    const html = composeSiteHtml(v.plan!);
+    expect(html).toContain('class="btn nav-cta"');
+    expect(html).toContain('class="nav-toggle"');
+    expect(findHeaderNavViolations(html)).toEqual([]);
+  });
+});
+
+describe("seoTitle repair", () => {
+  it("regenerates a model seoTitle lacking the pack literal", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      seoTitle: "Lakeside Paws Dog Grooming",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [{ kind: "services", heading: "Services", items: [{ title: "Bath", text: "From $45" }] }],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    expect(String(repaired.seoTitle).toLowerCase()).toContain("pet services in");
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+  });
+});

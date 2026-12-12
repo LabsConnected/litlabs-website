@@ -34,6 +34,7 @@ const PROVIDER_ENVS = [
   "LITT_OLLAMA_URL",
   "OLLAMA_MODEL",
   "LITT_DISABLE_OLLAMA",
+  "LITT_LOCAL_FIRST",
   "OPENROUTER_MODEL",
   "GROQ_REQUEST_TOKEN_CEILING",
   "RAILWAY_ENVIRONMENT",
@@ -474,9 +475,13 @@ describe("provider registry — BUILD writer filter covers every provider (Journ
     // requirement they carry no servable models. Before the fix these
     // exact strings headed the providers' attempt lists on BUILD plans.
     for (const provider of ["groq", "mistral", "cloudflare"]) {
-      const route = plan.providers.find((p) => p.provider === provider);
-      expect(route, provider).toBeDefined();
-      expect(route!.models).toEqual([]);
+      // FR-090: empty routes are excluded with a named reason instead of
+      // being pushed with models: [] (which logged misleading fallbacks).
+      expect(plan.providers.find((p) => p.provider === provider), provider).toBeUndefined();
+      expect(plan.excluded).toContainEqual({
+        provider,
+        reason: "no_reliable_file_writer_models",
+      });
     }
     // The invariant, stated positively: every model remaining anywhere
     // in a BUILD plan resolves to a registry record that proves
@@ -491,6 +496,32 @@ describe("provider registry — BUILD writer filter covers every provider (Journ
     // Proven writers still serve: gemini and openrouter keep candidates.
     expect(plan.providers.find((p) => p.provider === "gemini")!.models.length).toBeGreaterThan(0);
     expect(plan.providers.find((p) => p.provider === "openrouter")!.models.length).toBeGreaterThan(0);
+  });
+
+  it("FR-090: BUILD plan offers registry-proven local writers for ollama (never empty auto)", () => {
+    stubAllManagedCredentials();
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    vi.stubEnv("OLLAMA_MODEL", "");
+    vi.stubEnv("LITT_LOCAL_FIRST", "");
+    const plan = planBasicRoutes(BUILD_REQ);
+    const ollama = plan.providers.find((p) => p.provider === "ollama");
+    expect(ollama).toBeDefined();
+    expect(ollama!.models).toEqual(["litt-hermes:64k", "litt-coder:32k", "litt-coder:16k"]);
+    // Cloud-first by default.
+    expect(plan.providers[0].provider).toBe("gemini");
+  });
+
+  it("FR-090: LITT_LOCAL_FIRST=1 ranks the LOCAL route first; non-build keeps auto", () => {
+    stubAllManagedCredentials();
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    vi.stubEnv("OLLAMA_MODEL", "");
+    vi.stubEnv("LITT_LOCAL_FIRST", "1");
+    const buildPlan = planBasicRoutes(BUILD_REQ);
+    expect(buildPlan.providers[0].provider).toBe("ollama");
+    const chatPlan = planBasicRoutes(TOOL_REQ);
+    expect(chatPlan.providers.find((p) => p.provider === "ollama")!.models).toEqual(["auto"]);
   });
 
   it("leaves groq/mistral/cloudflare routing unchanged when no writer is required", () => {

@@ -9,7 +9,7 @@ import { ClerkProvider } from "@clerk/nextjs";
 import { ClerkAuthContextProvider } from "@/context/ClerkAuthContext";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { AuthorityJsonLd } from "@/components/seo/AuthorityJsonLd";
-import { GhlAffiliateScript, GhlAffiliateSignupTracker } from "@/components/GhlAffiliateTracker";
+import { GhlAffiliateSignupTracker } from "@/components/GhlAffiliateTracker";
 import {
   DEFAULT_DESCRIPTION,
   DEFAULT_OG_IMAGE,
@@ -158,7 +158,9 @@ export default function RootLayout({
         style={{ backgroundColor: "#03050b" }}
         suppressHydrationWarning
       >
-        <GhlAffiliateScript />
+        {/* FR-094: GhlAffiliateScript removed — it loaded link.msgsndr.com
+            on every page with no consent gate for a program whose
+            conversion endpoint is disabled/dead. */}
         <a
           href="#main-content"
           className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[9999] focus:rounded-lg focus:bg-accent focus:px-4 focus:py-2 focus:text-sm focus:font-bold focus:text-on-accent"

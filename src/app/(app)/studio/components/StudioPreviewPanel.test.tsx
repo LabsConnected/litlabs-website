@@ -206,11 +206,11 @@ describe("StudioPreviewPanel", () => {
     render(<StudioPreviewPanel projectId="project-1" projectName="Demo" repositoryName={null} branch={null} workspaceStatus="ready" />);
 
     await waitFor(() => {
-      expect(screen.getByText("Static View runtime unreachable")).toBeTruthy();
+      expect(screen.getByText("Preview service is not answering")).toBeTruthy();
     });
     // The truthful error reason must be visible
     await waitFor(() => {
-      expect(screen.getByText(/Terminal server connection refused/)).toBeTruthy();
+      expect(screen.getByText(/preview service is not answering/)).toBeTruthy();
     });
   });
 
@@ -264,7 +264,7 @@ describe("StudioPreviewPanel", () => {
     mockFetch(() => jsonResponse({ runtimeStatus: "unreachable", previewUrl: null, runtimeError: null }));
     render(<StudioPreviewPanel projectId="project-1" projectName="Demo" repositoryName={null} branch={null} workspaceStatus="ready" />);
 
-    await screen.findByText("Static View runtime unreachable");
+    await screen.findByText("Preview service is not answering");
     expect(screen.queryByTestId("preview-stop")).toBeNull();
   });
 

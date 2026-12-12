@@ -50,6 +50,9 @@ export const NO_INVENTED_FACTS_PROMPT =
   "star ratings, review counts, testimonials or customer names/quotes, years in business, founding years, or statistics. " +
   "When an essential detail (phone, email, address, opening hours) was not provided, write a clearly-marked placeholder " +
   "in the form [Your phone number], [Your email], [Your address], [Your opening hours] — never a plausible-looking invented value. " +
+  "Every menu or service item price the user did not provide is [Your price] — never an example dollar amount. " +
+  "Never state a closed day or an opening time the user did not provide. " +
+  "Illustrative item names are allowed only under a heading that says they are examples to replace. " +
   "Leave testimonials, star ratings, review counts and years-in-business claims out entirely unless the user provided them.";
 
 export interface FabricationCheckFile {
@@ -160,6 +163,10 @@ export function validateNoFabricatedContent(input: {
    * and definitionally-fake placeholders are never "provided facts".
    */
   providedFacts?: string;
+  /** FR-093: at publish, unresolved [Your ...] placeholders block. At
+   *  build settlement they are the CORRECT honest outcome, so the
+   *  settlement check leaves this off. */
+  flagUnresolvedPlaceholders?: boolean;
 }): FabricationCheckResult {
   const violations: FabricationViolation[] = [];
   const seen = new Set<string>();
@@ -383,7 +390,12 @@ export function validateNoFabricatedContent(input: {
     //    only in a quote+attribution shape, so ordinary prose that
     //    mentions a person's name is never flagged.
     const testimonialMatch = matchAttributedTestimonial(visibleContent);
-    if (testimonialMatch && !traceable(testimonialMatch.name)) {
+    // A clearly labeled sample review is not fabrication — it tells
+    // the owner exactly what to replace (2026-12-12 build truth).
+    const labeledSample = testimonialMatch
+      ? /\b(sample|example) review\b/i.test(testimonialMatch.matched) || /\b(sample|example)\b/i.test(testimonialMatch.name)
+      : false;
+    if (testimonialMatch && !labeledSample && !traceable(testimonialMatch.name)) {
       add(
         "Testimonials",
         `Your Testimonials section shows a review attributed to "${testimonialMatch.name}" that did not come from one of your customers. ` +
@@ -391,6 +403,66 @@ export function validateNoFabricatedContent(input: {
         file.path,
         excerpt(visibleContent, testimonialMatch.matched),
       );
+    }
+
+    // 10. Invented prices (FR-093): a currency amount in visible text
+    //     that does not trace to facts the user provided (profile or
+    //     their own request). Only when facts were supplied — with no
+    //     facts at all we cannot tell a real price from an invented
+    //     one, and blocking a real price list would be its own lie.
+    //     The prompt + [Your price] placeholder is the prevention;
+    //     this is the settlement backstop.
+    if (input.providedFacts !== undefined) {
+      for (const m of visibleContent.matchAll(/\$\s?\d[\d,]*(?:\.\d{2})?\b/g)) {
+        const amount = m[0].replace(/\s/g, "");
+        const bare = amount.replace(/^\$/, "").replace(/,/g, "");
+        if (traceable(amount) || traceable(bare) || traceable(`$${bare}`)) continue;
+        add(
+          "Prices",
+          `Your site shows a price (${amount}) that was not provided for your business. ` +
+            `Replace it with your real price, or mark it [Your price] until you set it.`,
+          file.path,
+          excerpt(visibleContent, m[0]),
+        );
+        break;
+      }
+
+      // 11. Invented opening hours (FR-093): closed-day / open-daily /
+      //     weekday time-range claims not traceable to provided facts.
+      const hoursMatch =
+        visibleContent.match(/\bclosed\s+(?:on\s+)?(?:mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b/i) ??
+        visibleContent.match(/\bopen\s+(?:daily|7\s*days|seven\s+days)\b/i) ??
+        visibleContent.match(/\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s*[-\u2013]\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))?\s*:?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*[-\u2013]\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i);
+      if (hoursMatch) {
+        const claim = hoursMatch[0].trim().toLowerCase().replace(/\s+/g, " ");
+        const weekday = claim.match(/monday|tuesday|wednesday|thursday|friday|saturday|sunday/)?.[0] ?? "";
+        const traced =
+          traceable(claim) ||
+          (weekday !== "" && facts.includes(weekday) && /\d/.test(facts));
+        if (!traced) {
+          add(
+            "Opening hours",
+            `Your site states opening hours ("${hoursMatch[0].trim()}") that were not provided for your business. ` +
+              `Replace them with your real hours, or mark them [Your opening hours] until you set them.`,
+            file.path,
+            excerpt(visibleContent, hoursMatch[0]),
+          );
+        }
+      }
+    }
+
+    // 12. Unresolved [Your ...] placeholders at publish (FR-093).
+    if (input.flagUnresolvedPlaceholders) {
+      const placeholderMatch = visibleContent.match(/\[Your [^\]]{1,60}\]/);
+      if (placeholderMatch) {
+        add(
+          "Unfinished details",
+          `Your site still shows "${placeholderMatch[0]}" — a detail only you can fill in. ` +
+            `Replace it with the real detail before publishing.`,
+          file.path,
+          excerpt(visibleContent, placeholderMatch[0]),
+        );
+      }
     }
   }
 

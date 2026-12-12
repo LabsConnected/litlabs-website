@@ -32,6 +32,18 @@ export type MessageRole = "user" | "assistant" | "system" | "tool";
 export interface MessageSource {
   title: string;
   url: string;
+  /**
+   * Topic-true picture for this source (Larry, 2026-12-11: a lookup
+   * answer must show a pic, not only text). Carried on the same
+   * jsonb sources channel so it persists and reloads with the
+   * message; the transcript renders the first source image as the
+   * answer's picture with its credit. https only — extraction
+   * validates before it ever reaches the row.
+   */
+  imageUrl?: string;
+  imageAlt?: string;
+  /** Plain credit line, e.g. "Wikipedia" or "Photo by X via Openverse". */
+  imageCredit?: string;
 }
 
 export type MessageStatus = "pending" | "streaming" | "completed" | "failed" | "cancelled" | "awaiting_approval";

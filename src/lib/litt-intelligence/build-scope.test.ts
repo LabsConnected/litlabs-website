@@ -89,5 +89,7 @@ describe("build-scope — the scope line", () => {
     expect(reason).toContain("does NOT cover publishing or deploying");
     expect(reason).toContain("deleting files");
     expect(reason).toContain("those will still ask for their own approval");
+    // FR-091: no raw tool id jargon on the card.
+    expect(reason).not.toContain("files.write");
   });
 });

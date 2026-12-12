@@ -26,9 +26,11 @@
  *    SENSITIVE_ACTIONS and wins over scope in every check.
  *  - terminal.execute is never in scope: shell commands keep their
  *    per-command classification.
- *  - Scope never crosses runs: it is granted by one approval, carried
- *    on that run's paused-run record across its own resumes, and
- *    dies with the run.
+ *  - Scope never crosses runs, with one exception (FR-091): an
+ *    explicit Retry of the failed turn the grant belonged to carries
+ *    it forward, verified server-side against the approved paused
+ *    run for the same user + conversation + project. An ordinary new
+ *    message never inherits scope.
  */
 
 import { getDelegateToolId } from "./tool-delegates";
@@ -103,7 +105,7 @@ export function buildScopeCoversTool(scopeAuthorized: boolean, toolId: string): 
  */
 export function buildScopeApprovalReason(toolId: string): string {
   return (
-    `Approve this build step (${toolId}) and the build it belongs to. ` +
+    `Approve this build step and the build it belongs to. ` +
     `This one approval covers the whole build: writing and editing this project's files, ` +
     `composing its pages, and fetching or generating the images and media the build needs — ` +
     `you will not be asked again for those steps. ` +

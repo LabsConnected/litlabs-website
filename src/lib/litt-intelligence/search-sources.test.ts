@@ -75,6 +75,36 @@ describe("sourcesFromToolResult", () => {
     expect(sources[4]).toEqual({ title: "Result 5", url: "https://example.org/r5" });
   });
 
+  it("carries a validated https picture with credit, drops non-https", () => {
+    const result = braveRawResult();
+    const raw = result.raw as { data: { results: unknown[] } };
+    raw.data.results = [
+      {
+        title: "Puppy",
+        url: "https://en.wikipedia.org/wiki/Puppy",
+        description: "A puppy is a juvenile dog.",
+        imageUrl: "https://duckduckgo.com/i/a49fa21e.jpg",
+        imageAlt: "Puppy",
+        imageCredit: "Wikipedia",
+      },
+      {
+        title: "Bad image",
+        url: "https://example.org/bad",
+        description: "",
+        imageUrl: "http://example.org/x.jpg",
+      },
+    ];
+    const sources = sourcesFromToolResult(result);
+    expect(sources[0]).toEqual({
+      title: "Puppy",
+      url: "https://en.wikipedia.org/wiki/Puppy",
+      imageUrl: "https://duckduckgo.com/i/a49fa21e.jpg",
+      imageAlt: "Puppy",
+      imageCredit: "Wikipedia",
+    });
+    expect(sources[1].imageUrl).toBeUndefined();
+  });
+
   it("returns no sources for a failed search payload", () => {
     const result = {
       executed: true,

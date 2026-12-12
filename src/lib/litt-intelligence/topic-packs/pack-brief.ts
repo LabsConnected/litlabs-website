@@ -198,6 +198,11 @@ export function buildPackBrief(pack: TopicPack): string {
       (pack.completeness.testimonialsMin ? `, at least ${pack.completeness.testimonialsMin} testimonials` : "") +
       `. A plan that misses a requirement is rejected with the exact missing pieces — fix and re-emit.`,
   );
+  lines.push(
+    "No-invention override (FR-093): required sections/fields never override the no-invention rule. " +
+      "Prices the user did not provide are [Your price]; hours are [Your opening hours]; " +
+      "omit testimonials and must-mention claims the user did not provide rather than inventing them.",
+  );
   lines.push(`Start from this skeleton and fill every shell with real copy for the user's business:`);
   lines.push("```json");
   lines.push(JSON.stringify(buildSkeletonPlan(pack)));

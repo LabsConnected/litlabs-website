@@ -245,7 +245,7 @@ async function tryOpenverse(
     tokens[0] ?? "",
   ].filter((v, i, arr) => v && arr.indexOf(v) === i);
   for (const query of variants.slice(0, 3)) {
-    const picked = await tryOpenverseQuery(query, seed, overall, avoidUrls);
+    const picked = await tryOpenverseQuery(query, keywords, seed, overall, avoidUrls);
     if (overall?.aborted) return null;
     if (picked) {
       attempts?.push({ provider: "openverse", status: "resolved" });
@@ -258,6 +258,7 @@ async function tryOpenverse(
 
 async function tryOpenverseQuery(
   query: string,
+  topicKeywords: string,
   seed: number,
   overall?: AbortSignal,
   avoidUrls?: ReadonlySet<string>,
@@ -296,7 +297,9 @@ async function tryOpenverseQuery(
       const tags = (candidate.tags ?? [])
         .map((t) => (typeof t === "string" ? t : (t.name ?? "")))
         .filter(Boolean);
-      const verdict = await metadataRelevanceScorer.score(query, {
+      // FR-093: score against the ORIGINAL slot topic, not the degraded
+      // query variant — variants widen recall only.
+      const verdict = await metadataRelevanceScorer.score(topicKeywords, {
         title: candidate.title,
         tags,
         url: candidate.url,

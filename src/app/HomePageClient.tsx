@@ -13,6 +13,7 @@ import {
   Check,
   ChevronDown,
   FileStack,
+  MapPin,
   MessageSquare,
   Mic,
   Palette,
@@ -53,10 +54,6 @@ import "@/app/homepage-mockup.css";
      /pricing; Business Services prices are Larry's locked
      offers ($50 / $150 / $20-mo / $400).
    ============================================================ */
-
-/** The live Grand Haven Roofing site — the showcase's lead build. */
-const GRAND_HAVEN_SITE_URL =
-  "https://www.litlabs.net/sites/e15fb697-03a1-43c5-a4d4-71f163ef2d79/";
 
 /**
  * Done-for-you checkout target for the $400 package CTA — the
@@ -117,69 +114,24 @@ function MpSectionHead({
   );
 }
 
-/**
- * A clean visual card for the live Grand Haven Roofing site.
- * It is a labeled link to the real site — not a screenshot and
- * not a recording — and it carries no invented metrics.
- */
-function GrandHavenSiteCard({
-  blurb = "A roofing company site with services up front and one clear call to action — designed, written, and published by LiTT from a single brief. Live today, hosted on LiTT.",
-}: {
-  blurb?: string;
-}) {
-  return (
-    <a
-      href={GRAND_HAVEN_SITE_URL}
-      target="_blank"
-      rel="noreferrer"
-      className="group block overflow-hidden rounded-3xl border border-white/15 bg-[#161618] shadow-2xl"
-    >
-      <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-        <div className="flex gap-1.5">
-          <i className="h-3 w-3 rounded-full bg-red-400" />
-          <i className="h-3 w-3 rounded-full bg-yellow-400" />
-          <i className="h-3 w-3 rounded-full bg-[var(--hm-green)]" />
-        </div>
-        <span className="hm-mono truncate px-3 text-[10px] uppercase tracking-widest text-zinc-400">
-          litlabs.net — live site
-        </span>
-        <span className="rounded-full bg-[var(--hm-green)]/15 px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--hm-green)]">
-          Live
-        </span>
-      </div>
-      <div className="p-6 sm:p-8">
-        <p className="hm-mono text-[11px] uppercase tracking-[0.22em] text-zinc-500">Grand Haven, Michigan</p>
-        <p className="mt-3 text-3xl font-black leading-tight sm:text-4xl">
-          Grand Haven Roofing
-        </p>
-        <p className="mt-2 text-xl font-bold text-[var(--hm-green)]">“Your Roof, Our Priority.”</p>
-        <p className="mt-4 max-w-md text-sm leading-relaxed text-zinc-400">{blurb}</p>
-        <span className="hm-btn-ghost mt-6 inline-flex items-center gap-2 rounded-full border border-white/20 px-5 py-3 font-bold group-hover:border-white/40">
-          Visit the live site <ArrowUpRight size={18} />
-        </span>
-      </div>
-    </a>
-  );
-}
-
 /* ── 1. Hero — the two-path door ─────────────────────────── */
 
 function HeroSection() {
   return (
     <section className="hm-noise hm-grid-bg relative overflow-hidden border-b border-white/10">
-      <div className="mx-auto grid max-w-[1280px] items-center gap-10 px-4 pb-14 pt-28 sm:px-6 sm:pb-16 lg:grid-cols-[1.2fr_.8fr] lg:py-20 lg:pt-32">
-        <div>
+      <div className="mx-auto max-w-[1280px] px-4 pb-14 pt-28 sm:px-6 sm:pb-16 lg:py-20 lg:pt-32">
+        <div className="max-w-3xl">
           <MpPill>
-            <Sparkles size={13} /> The AI Project Operator
+            <MapPin size={13} /> Spring Lake, Michigan · Serving Grand Haven
           </MpPill>
           <h1 className="mt-5 text-[clamp(2.7rem,8vw,5.2rem)] font-black leading-[0.92] tracking-[-0.04em]">
-            From idea to reality.
+            Describe it.
             <br />
-            <span className="hm-glow-green text-[var(--hm-green)]">Powered by LiTT.</span>
+            <span className="hm-glow-green text-[var(--hm-green)]">LiTT builds it.</span>
           </h1>
           <p className="mt-6 max-w-2xl text-lg leading-relaxed text-[#B9B9C0] sm:text-xl">
-            Create websites, build applications and work with AI without the complexity. Everything you need
-            to create, develop and launch — in one connected workspace.
+            Built in Spring Lake, Michigan, for Grand Haven-area businesses that need websites and apps.
+            Tell LiTT what you need, preview it live, edit by talking, and launch it to a real address.
           </p>
           <div className="mt-7 flex flex-wrap gap-3">
             <Link
@@ -202,9 +154,42 @@ function HeroSection() {
           </p>
         </div>
 
-        <GrandHavenSiteCard />
       </div>
     </section>
+  );
+}
+
+/* ── LiTTree diagram artwork ────────────────────────────────
+   Larry's own picture (2026-12-10: "This is where I need to
+   get that put in there. Photo. The other one."), replacing
+   the lotus artwork and the interim code-built diagram.
+   Presented whole and unaltered — headline and footer are
+   baked into the picture. Tap/click opens it full size so
+   the branch text reads on a phone. */
+
+function LittTreeArtwork() {
+  return (
+    <figure className="mx-auto mt-10 max-w-[760px]">
+      <a
+        href="/studio/littree-diagram.jpg"
+        target="_blank"
+        rel="noreferrer"
+        aria-label="Open the LiTTree diagram full size"
+        className="block overflow-hidden rounded-3xl border border-white/10 bg-black"
+      >
+        <Image
+          src="/studio/littree-diagram.jpg"
+          alt="LiTTree diagram: LiTT Studio at the center of one connected creative ecosystem, with branches for Create, Build, Workspace, Quality, Publish, and Business Services. Everything your creative workflow needs, from idea to launch in one connected loop."
+          width={1122}
+          height={1402}
+          sizes="(max-width: 800px) 100vw, 760px"
+          className="h-auto w-full"
+        />
+      </a>
+      <figcaption className="mt-3 text-center text-xs font-semibold text-zinc-500">
+        Tap the diagram to view it full size.
+      </figcaption>
+    </figure>
   );
 }
 
@@ -223,15 +208,7 @@ function PlatformPreviewSection() {
           }
           copy="Describe the outcome. Watch the plan, preview, checks, files, and launch happen in one connected loop."
         />
-        <div className="relative mt-10 aspect-[16/8] overflow-hidden rounded-3xl border border-white/10">
-          <Image
-            src="/studio/creative-engine-hero.png"
-            alt="Artwork produced in LiTT's creative workspace"
-            fill
-            sizes="(max-width: 1280px) 100vw, 1280px"
-            className="object-cover"
-          />
-        </div>
+        <LittTreeArtwork />
         <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
           <p className="max-w-xl text-sm leading-relaxed text-zinc-400">
             No mockups and no staged screenshots: the workspace itself is live. Open Studio and see the real
@@ -446,112 +423,86 @@ type ShowcaseBuild = {
 };
 
 /**
- * The showcase is a data-driven list: to add a build, add one
- * entry here (plus its hero capture in public/showcase/).
- * Rule: only verified, currently-live builds appear, each
- * labeled accurately — example builds and preview builds are
- * not customer work and are never labeled as such.
+ * One featured example per business category (Larry's ruling):
+ * no category repeats and no empty sections. To feature a new
+ * category, add one entry here when a real demo exists for it
+ * (plus its hero capture in public/showcase/). Rule: only
+ * verified, currently-live builds appear, each labeled
+ * accurately - example builds and preview builds are not
+ * customer work and are never labeled as such. Duplicate
+ * roofing demos stay live at their own addresses; they are
+ * simply not all featured here.
  */
-const SHOWCASE_BUILDS: ShowcaseBuild[] = [
+type ShowcaseCategory = {
+  category: string;
+  build: ShowcaseBuild;
+};
+
+const SHOWCASE_CATEGORIES: ShowcaseCategory[] = [
   {
-    name: "Grand Haven Roofing",
-    trade: "Roofing company website",
-    location: "Grand Haven, Michigan",
-    label: "Example build",
-    blurb:
-      "Example build: a roofing site LiTT designed, wrote and published from one brief. Open it, it’s live. Services up front, one clear call to action: request a free estimate. The site is hosted on LiTT.",
-    url: GRAND_HAVEN_SITE_URL,
-    screenshot: "/showcase/hero-grand-haven-roofing.jpg",
+    category: "Roofing",
+    build: {
+      name: "AAA Roofing LLC",
+      trade: "Roofing",
+      location: "Spring Lake, Michigan",
+      label: "Preview build",
+      blurb:
+        "A preview build for a Spring Lake roofing company: services, the towns it serves, click-to-call, and a quote form — a simple, professional one-visit read.",
+      url: "https://litt-preview-aaa-roofing.netlify.app/",
+      screenshot: "/showcase/aaa-roofing.png",
+    },
   },
   {
-    name: "Sterling Maintenance",
-    trade: "Roof cleaning & exterior services",
-    location: "Grand Haven, Michigan",
-    label: "Preview build",
-    blurb:
-      "A preview build for a local roof-cleaning company: a photo-led hero, image-topped service cards, process, service area, and a working quote form.",
-    url: "https://litt-preview-sterling-maintenance.netlify.app/",
-    screenshot: "/showcase/hero-sterling-maintenance.jpg",
+    category: "Plumbing",
+    build: {
+      name: "Affordable Plumbing & Drain Cleaning",
+      trade: "Plumbing & drain cleaning",
+      location: "Grand Haven, Michigan",
+      label: "Preview build",
+      blurb:
+        "A preview build for a Grand Haven plumbing and drain-cleaning company: services laid out plainly, service area, and a working quote form.",
+      url: "https://litt-preview-affordable-plumbing.netlify.app/",
+      screenshot: "/showcase/affordable-plumbing.png",
+    },
   },
   {
-    name: "Roof Cleaning 101",
-    trade: "Roof cleaning",
-    location: "Ferrysburg, Michigan",
-    label: "Preview build",
-    blurb:
-      "A preview build for a roof-cleaning company in business since 1980: a page for each service, a process section, service area, FAQ, and a quote form.",
-    url: "https://litt-preview-roof-cleaning-101.netlify.app/",
-    screenshot: "/showcase/hero-roof-cleaning-101.jpg",
+    category: "Heating & Cooling",
+    build: {
+      name: "Dyer & Deweerd Heating & Cooling",
+      trade: "Heating & cooling (HVAC)",
+      location: "Grand Haven, Michigan",
+      label: "Preview build",
+      blurb:
+        "A preview build for a Grand Haven heating and cooling company: a photo-led hero, heating and cooling services, service area, and a working quote form.",
+      url: "https://litt-preview-dyer-deweerd.netlify.app/",
+      screenshot: "/showcase/dyer-deweerd-hvac.png",
+    },
   },
   {
-    name: "Frank’s Plumbing and Heating",
-    trade: "Plumbing & HVAC",
-    location: "Grand Haven, Michigan",
-    label: "Preview build",
-    blurb:
-      "A preview build for a plumbing and heating company working since 1946: services laid out properly, click-to-call for emergencies, and reviews up front.",
-    url: "https://litt-preview-franks-plumbing.netlify.app/",
-    screenshot: "/showcase/hero-franks-plumbing.jpg",
+    category: "Construction",
+    build: {
+      name: "Murphy Construction",
+      trade: "Construction",
+      location: "Grand Haven, Michigan",
+      label: "Preview build",
+      blurb:
+        "A preview build for a Grand Haven construction company: services up front, service area, and a working quote form.",
+      url: "https://litt-preview-murphy-construction.netlify.app/",
+      screenshot: "/showcase/murphy-construction.png",
+    },
   },
   {
-    name: "Action Roofing & Sheet Metal",
-    trade: "Roofing & sheet-metal fabrication",
-    location: "Grand Haven, Michigan",
-    label: "Preview build",
-    blurb:
-      "A preview build that leads with the sheet-metal fabrication side of the business — roofing and sheet-metal services, a gallery section, and an estimate form.",
-    url: "https://litt-preview-action-roofing.netlify.app/",
-    screenshot: "/showcase/hero-action-roofing.jpg",
-  },
-  {
-    name: "AAA Roofing LLC",
-    trade: "Roofing",
-    location: "Spring Lake, Michigan",
-    label: "Preview build",
-    blurb:
-      "A preview build for a Spring Lake roofing company: services, the towns it serves, click-to-call, and a quote form — a simple, professional one-visit read.",
-    url: "https://litt-preview-aaa-roofing.netlify.app/",
-    screenshot: "/showcase/aaa-roofing.png",
-  },
-  {
-    name: "Dyer & Deweerd Heating & Cooling",
-    trade: "Heating & cooling (HVAC)",
-    location: "Grand Haven, Michigan",
-    label: "Preview build",
-    blurb:
-      "A preview build for a Grand Haven heating and cooling company: a photo-led hero, heating and cooling services, service area, and a working quote form.",
-    url: "https://litt-preview-dyer-deweerd.netlify.app/",
-    screenshot: "/showcase/dyer-deweerd-hvac.png",
-  },
-  {
-    name: "Affordable Plumbing & Drain Cleaning",
-    trade: "Plumbing & drain cleaning",
-    location: "Grand Haven, Michigan",
-    label: "Preview build",
-    blurb:
-      "A preview build for a Grand Haven plumbing and drain-cleaning company: services laid out plainly, service area, and a working quote form.",
-    url: "https://litt-preview-affordable-plumbing.netlify.app/",
-    screenshot: "/showcase/affordable-plumbing.png",
-  },
-  {
-    name: "C & C Roofing",
-    trade: "Roofing",
-    location: "Grand Haven, Michigan",
-    label: "Preview build",
-    blurb:
-      "A preview build for a Grand Haven roofing company: a photo-led hero, roofing services, service area, and a working quote form.",
-    url: "https://litt-preview-cc-roofing.netlify.app/",
-    screenshot: "/showcase/cc-roofing.png",
-  },
-  {
-    name: "Murphy Construction",
-    trade: "Construction",
-    location: "Grand Haven, Michigan",
-    label: "Preview build",
-    blurb:
-      "A preview build for a Grand Haven construction company: services up front, service area, and a working quote form.",
-    url: "https://litt-preview-murphy-construction.netlify.app/",
-    screenshot: "/showcase/murphy-construction.png",
+    category: "Cleaning & Maintenance",
+    build: {
+      name: "Sterling Maintenance",
+      trade: "Roof cleaning & exterior services",
+      location: "Grand Haven, Michigan",
+      label: "Preview build",
+      blurb:
+        "A preview build for a local roof-cleaning company: a photo-led hero, image-topped service cards, process, service area, and a working quote form.",
+      url: "https://litt-preview-sterling-maintenance.netlify.app/",
+      screenshot: "/showcase/hero-sterling-maintenance.jpg",
+    },
   },
 ];
 
@@ -604,11 +555,19 @@ function ShowcaseSection() {
             Real projects. <span className="text-[var(--hm-green)]">Real possibilities.</span>
           </>
         }
-        copy="Only verified, currently-live builds appear here, and each one is labeled accurately — an example build or a preview build, never blurred. Every image is a real capture of the live site it links to."
+        copy="One featured example per business category. Only verified, currently-live builds appear here, and each one is labeled accurately — an example build or a preview build, never blurred. Every image is a real capture of the live site it links to."
       />
-      <div className="mt-10 grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-        {SHOWCASE_BUILDS.map((b, i) => (
-          <ShowcaseCard key={b.name} build={b} lead={i === 0} />
+      <div className="mt-10 grid gap-x-4 gap-y-10 md:grid-cols-2">
+        {SHOWCASE_CATEGORIES.map(({ category, build }, i) => (
+          <div key={category} className={i === 0 ? "md:col-span-2" : ""}>
+            <div className="mb-4 flex items-center gap-3">
+              <h3 className="hm-mono text-xs font-bold uppercase tracking-[0.22em] text-[var(--hm-green)]">
+                {category}
+              </h3>
+              <span aria-hidden="true" className="h-px flex-1 bg-white/10" />
+            </div>
+            <ShowcaseCard build={build} lead={i === 0} />
+          </div>
         ))}
       </div>
     </section>

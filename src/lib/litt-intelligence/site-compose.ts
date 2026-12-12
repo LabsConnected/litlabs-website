@@ -213,7 +213,10 @@ a:hover{text-decoration:underline}
   padding-top:14px;padding-bottom:14px;gap:16px}
 .brand{font-family:var(--font-display);font-weight:700;font-size:1.15rem;color:var(--text);
   text-decoration:none;letter-spacing:-.01em}
-.nav-links{display:flex;gap:4px;flex-wrap:wrap;list-style:none;margin:0;padding:0}
+.nav-links{display:flex;gap:4px;flex-wrap:nowrap;list-style:none;margin:0;padding:0}
+.nav-cta{padding:10px 20px;white-space:nowrap}
+.nav-toggle{display:none;background:transparent;border:1.5px solid var(--border);border-radius:var(--radius-sm);
+  color:var(--text);padding:9px 14px;font-weight:600;cursor:pointer}
 .nav-links a{color:var(--muted);padding:8px 13px;border-radius:var(--radius-sm);
   font-size:.93rem;font-weight:500;transition:color .15s,background .15s}
 .nav-links a:hover{color:var(--text);background:var(--surface-alt);text-decoration:none}
@@ -347,7 +350,11 @@ a:hover{text-decoration:underline}
   .hero-split .container,.split-2{grid-template-columns:1fr}
   .hero{min-height:auto}.hero .container{padding-top:56px;padding-bottom:56px}
   .nav-links{display:none}
-  .site-nav .container{justify-content:center}
+  .nav-links.open{display:flex;flex-direction:column;position:absolute;top:100%;left:0;right:0;
+    background:var(--bg);border-bottom:1px solid var(--border);padding:10px 24px 16px;gap:2px}
+  .site-nav{position:sticky}
+  .nav-toggle{display:inline-flex;align-items:center}
+  .nav-cta{padding:9px 14px}
 }
 `.trim();
 }
@@ -748,6 +755,274 @@ function objArr(v: unknown, maxItems: number): Array<Record<string, unknown>> | 
 }
 
 /**
+ * Deterministic pack-plan repair (Larry, 2026-12-12): a pack-attached
+ * compose plan must reach the approval card promptly, not bounce
+ * through repeated slow model retries for fixable completeness gaps
+ * (missing section, off-list image, missing must-mention, invented
+ * phone/hours, dark theme on a light archetype). Repair fills gaps
+ * from the pack itself and labels every placeholder as a placeholder
+ * — never invented facts presented as real. Structural garbage
+ * (no title, no sections) still fails validation honestly.
+ */
+const PHONE_RE = /(\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/g;
+
+function stripPhones(value: unknown): unknown {
+  if (typeof value === "string") {
+    return value.replace(PHONE_RE, "").replace(/\s{2,}/g, " ").replace(/[\s:,-]+$/, "").trim();
+  }
+  if (Array.isArray(value)) return value.map(stripPhones);
+  if (isObj(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) out[k] = stripPhones(v);
+    return out;
+  }
+  return value;
+}
+
+export function repairSitePlan(
+  raw: Record<string, unknown>,
+  pack: import("./topic-packs/types").TopicPack,
+): Record<string, unknown> {
+  const plan = stripPhones(JSON.parse(JSON.stringify(raw))) as Record<string, unknown>;
+  const title = str(plan.title, 80) ?? "Your Business";
+  plan.title = title;
+  // Light photo-led archetype default: a model-chosen dark theme on a
+  // pack build becomes the pack's own (light) default.
+  const theme = str(plan.theme, 16)?.toLowerCase();
+  if (!theme || theme === "dark" || !THEMES[theme]) {
+    plan.theme = pack.themeDefaults?.theme ?? "light";
+  }
+  if (plan.accentHue === undefined && pack.themeDefaults?.accentHue !== undefined) {
+    plan.accentHue = pack.themeDefaults.accentHue;
+  }
+  if (!str(plan.description, 200) || String(plan.description).trim().length < 30) {
+    plan.description = pack.seo.descriptionPattern
+      .replace(/\{Business\}/g, title).replace(/\{City\}/g, "your area").replace(/\{State\}/g, "").replace(/\s{2,}/g, " ").trim();
+  }
+  // SEO title: regenerate when missing OR when a model-supplied title
+  // lacks the pack pattern's topic literal -- validation bounces that
+  // shape (2026-12-12: "must include pet services in") and the retry
+  // turn is the one provider failures kill.
+  const seoLiteral = pack.seo.titlePattern
+    .split(/\{[^}]+\}/)
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part.length >= 3)
+    .sort((a, b) => b.length - a.length)[0];
+  const seoTitle = str(plan.seoTitle, 140);
+  if (!seoTitle || (seoLiteral && !seoTitle.toLowerCase().includes(seoLiteral))) {
+    plan.seoTitle = pack.seo.titlePattern
+      .replace(/\{Business\}/g, title).replace(/\{City\}/g, "your area").replace(/\{State\}/g, "").replace(/\s{2,}/g, " ").trim();
+  }
+  const rawSections = (Array.isArray(plan.sections) ? plan.sections.filter(isObj) : []) as Array<Record<string, unknown>>;
+  // Kind inference (2026-12-12 dog rebuild): models regularly emit
+  // sections keyed by type/name or heading only, with no kind field.
+  // Validation then bounces every section and the retry turn is the
+  // one provider failures kill. Infer the kind deterministically
+  // from the section's own shape/heading; a section with no usable
+  // shape is dropped and the pack top-up below synthesizes the
+  // required replacement.
+  const KIND_SYNONYMS: Record<string, string> = {
+    service: "services", offerings: "services", packages: "pricing",
+    prices: "pricing", reviews: "testimonials", testimonial: "testimonials",
+    photos: "gallery", images: "gallery", questions: "faq",
+    book: "booking", reservation: "booking", appointment: "booking",
+    story: "about", welcome: "about", location: "contact",
+    "service area": "areas", "service areas": "areas", steps: "process",
+    "how it works": "process", highlights: "features", benefits: "features",
+  };
+  const inferKind = (sec: Record<string, unknown>): string | undefined => {
+    const declared = [sec.kind, sec.type, sec.sectionType, sec.name]
+      .map((v) => (typeof v === "string" ? v.trim().toLowerCase() : ""))
+      .find(Boolean);
+    if (declared) {
+      if (KNOWN_KINDS.has(declared)) return declared;
+      if (KIND_SYNONYMS[declared]) return KIND_SYNONYMS[declared];
+    }
+    const heading = String(sec.heading ?? sec.title ?? "").toLowerCase();
+    for (const [word, kind] of Object.entries(KIND_SYNONYMS)) {
+      if (heading.includes(word)) return kind;
+    }
+    for (const kind of KNOWN_KINDS) if (heading.includes(kind)) return kind;
+    const items = Array.isArray(sec.items) ? sec.items.filter(isObj) : [];
+    if (Array.isArray(sec.images) && sec.images.length) return "gallery";
+    if (Array.isArray(sec.plans) && sec.plans.length) return "pricing";
+    if (Array.isArray(sec.fields) && sec.fields.length) return "booking";
+    if (Array.isArray(sec.towns) && sec.towns.length) return "areas";
+    if (items.some((it) => it.quote)) return "testimonials";
+    if (items.some((it) => it.question)) return "faq";
+    if (items.some((it) => it.price)) return "pricing";
+    if (items.some((it) => it.day && it.hours)) return "hours";
+    if (items.length) return "features";
+    if (str(sec.text, 1200)) return "text";
+    return undefined;
+  };
+  const sections: Array<Record<string, unknown>> = [];
+  for (const sec of rawSections) {
+    const kind = inferKind(sec);
+    if (!kind) continue;
+    sec.kind = kind;
+    sections.push(sec);
+  }
+  plan.sections = sections;
+  // Focus from headings/title only — image keywords themselves must
+  // not defeat the check (a cat keyword in a dog gallery is the bug).
+  const copyText = [title, String(isObj(plan.hero) ? plan.hero.heading ?? "" : ""), ...sections.map((s) => String(s.heading ?? ""))]
+    .join(" ").toLowerCase();
+  const dogFocused = /\bdog\b/.test(copyText) && !/\bcat\b/.test(copyText);
+  const catFocused = /\bcat\b/.test(copyText) && !/\bdog\b/.test(copyText);
+  const subjectOk = (s: string) =>
+    !(dogFocused && /\b(cat|kitten)\b/i.test(s)) && !(catFocused && /\bdog\b/i.test(s));
+  const allowedSubjects = [...pack.images.required, ...pack.images.allowed].filter(subjectOk);
+  const heroSubjects = pack.hero.imageSubjects.filter(subjectOk);
+  const hero = isObj(plan.hero) ? plan.hero : {};
+  plan.hero = hero;
+  if (!str(hero.image, 80) || !subjectOk(String(hero.image))) {
+    hero.image = heroSubjects[0] ?? allowedSubjects[0];
+  }
+  if (!str(hero.heading, 140)) hero.heading = title;
+  if (!str(hero.cta, 40) && !str(hero.button, 40)) hero.cta = pack.hero.cta;
+
+  const genericItems = (label: string, n: number, fields: string[]): Array<Record<string, unknown>> =>
+    Array.from({ length: n }, (_, i) => {
+      const item: Record<string, unknown> = {};
+      for (const f of fields) {
+        item[f] = f === "quote"
+          ? "Sample review — replace this with a real customer review."
+          : f === "author" ? "Sample review"
+          : f === "title" ? `${label} ${i + 1}`
+          : `Starter wording — update with your real ${label.toLowerCase()} details.`;
+      }
+      if (!item.title && fields.includes("text")) item.title = `${label} ${i + 1}`;
+      return item;
+    });
+
+  const synthesize = (req: import("./topic-packs/types").PackSectionReq): Record<string, unknown> => {
+    const sec: Record<string, unknown> = { kind: req.kind, heading: req.headingHints?.[0] ?? req.label };
+    const n = Math.max(req.minItems ?? 1, 1);
+    if (req.kind === "gallery") {
+      sec.images = allowedSubjects.slice(0, Math.max(n, pack.completeness.galleryMinImages, 4));
+    } else if (req.kind === "hours") {
+      sec.items = [{ day: "Hours", hours: "By appointment — book online for current hours" }];
+      sec.text = "Hours to confirm — update with your real opening hours.";
+    } else if (req.kind === "contact") {
+      sec.items = [{ title: "Book online", text: "Use the booking form — add your phone number and address here." }];
+    } else if (req.kind === "booking" || req.kind === "form") {
+      const block = pack.requiredBlocks.find((b) => b.block === "booking" || b.block === "form");
+      sec.formKind = block?.formKind ?? (req.kind === "booking" ? "reservation" : "contact");
+      const names = block?.fields?.length ? block.fields : ["name", "phone", "date"];
+      sec.fields = names.map((name) => ({
+        name: name.replace(/\s+/g, "_"),
+        label: name.replace(/\b\w/g, (c) => c.toUpperCase()),
+        type: name === "phone" ? "tel" : name === "date" ? "date" : name === "email" ? "email" : "text",
+      }));
+    } else if (req.kind === "about" || req.kind === "text" || req.kind === "prose") {
+      sec.text = `Welcome to ${title}. Starter wording — tell your story here: who you are, how you work, and what customers can expect.`;
+    } else if (req.kind === "footer") {
+      sec.text = `${title} — starter footer wording, update with your real details.`;
+    } else if (req.kind === "testimonials") {
+      sec.items = genericItems(req.label, Math.max(n, pack.completeness.testimonialsMin, 2), ["quote", "author"]);
+    } else if (req.kind === "pricing") {
+      sec.plans = [{ name: "Sample package", price: "Ask for pricing", features: ["Sample feature — update with your real offer"] }];
+    } else if (req.kind === "faq") {
+      sec.items = genericItems(req.label, Math.max(n, 3), ["question", "answer"]).map((it, i) => ({
+        question: `Sample question ${i + 1}?`, answer: "Sample answer — replace with your real answer.",
+      }));
+    } else if (req.kind === "areas") {
+      sec.towns = ["Your town — update your service area"];
+    } else {
+      sec.items = genericItems(req.label, n, req.requiredFields?.length ? req.requiredFields : ["title", "text"]);
+    }
+    return sec;
+  };
+
+  // Top up / fix existing sections, then synthesize missing ones.
+  const used = new Set<Record<string, unknown>>();
+  for (const req of pack.requiredSections) {
+    let sec = sections.find((s) => String(s.kind).toLowerCase() === req.kind && !used.has(s));
+    if (!sec) {
+      sec = synthesize(req);
+      sections.push(sec);
+    }
+    used.add(sec);
+    const min = req.minItems ?? 0;
+    if (req.kind === "gallery") {
+      const images = (Array.isArray(sec.images) ? sec.images.filter((x): x is string => typeof x === "string") : [])
+        .filter(subjectOk);
+      for (const s of allowedSubjects) {
+        if (images.length >= Math.max(min, pack.completeness.galleryMinImages, 4)) break;
+        if (!images.includes(s)) images.push(s);
+      }
+      sec.images = images.slice(0, 8);
+      delete sec.items;
+    } else if (req.kind === "hours") {
+      // Hours are facts: never present model-invented times as real.
+      sec.items = [{ day: "Hours", hours: "By appointment — book online for current hours" }];
+      if (!str(sec.text, 400)) sec.text = "Hours to confirm — update with your real opening hours.";
+    } else if (req.kind === "booking" || req.kind === "form") {
+      const block = pack.requiredBlocks.find((b) => b.block === "booking" || b.block === "form");
+      if (block?.formKind) sec.formKind = block.formKind;
+      const fields = Array.isArray(sec.fields) ? sec.fields.filter(isObj) : [];
+      const have = new Set(fields.map((f) => String(f.name ?? "").toLowerCase().replace(/\s+/g, "_")));
+      for (const name of block?.fields ?? []) {
+        const key = name.replace(/\s+/g, "_");
+        if (!have.has(key)) {
+          fields.push({ name: key, label: name.replace(/\b\w/g, (c) => c.toUpperCase()), type: name === "phone" ? "tel" : name === "date" ? "date" : "text" });
+        }
+      }
+      sec.fields = fields;
+    } else if (min > 0 && Array.isArray(sec.items)) {
+      const fields = req.requiredFields?.length ? req.requiredFields : ["title", "text"];
+      while (sec.items.length < min) sec.items.push(...genericItems(req.label, 1, fields));
+      for (const it of sec.items.filter(isObj)) {
+        for (const f of fields) {
+          if (!String(it[f] ?? "").trim()) it[f] = f === "author" ? "Sample review" : `Sample ${f} — update with your real details.`;
+        }
+      }
+    } else if (min > 0 && !Array.isArray(sec.items) && req.kind !== "about") {
+      const fresh = synthesize(req);
+      Object.assign(sec, fresh);
+    }
+    if ((req.kind === "about" || req.kind === "text" || req.kind === "prose") && !str(sec.text, 1200) && !str(sec.subheading, 1200)) {
+      sec.text = `Welcome to ${title}. Starter wording — tell your story here.`;
+    }
+  }
+  // Testimonials are facts too: label every one a sample.
+  for (const sec of sections) {
+    if (String(sec.kind).toLowerCase() === "testimonials" && Array.isArray(sec.items)) {
+      for (const it of sec.items.filter(isObj)) {
+        const author = String(it.author ?? "").trim();
+        if (!/^sample/i.test(author)) it.author = "Sample review";
+        if (!/sample/i.test(String(it.quote ?? ""))) {
+          it.quote = `Sample review — replace with a real customer review. ${String(it.quote ?? "")}`.trim();
+        }
+      }
+    }
+    if (String(sec.kind).toLowerCase() === "contact" && Array.isArray(sec.items)) {
+      for (const it of sec.items.filter(isObj)) {
+        if (!String(it.text ?? "").trim()) it.text = "Book online — add your phone number and address here.";
+      }
+    }
+  }
+  // Must-mention copy + banned phrases.
+  let repairedCopy = JSON.stringify(plan).toLowerCase();
+  for (const fact of pack.copy.mustMention) {
+    if (!repairedCopy.includes(fact.toLowerCase())) {
+      const target = sections.find((s) => ["features", "about", "footer"].includes(String(s.kind).toLowerCase())) ?? sections[sections.length - 1];
+      if (target) target.text = `${String(target.text ?? "")} Please note: ${fact}.`.trim();
+      repairedCopy = JSON.stringify(plan).toLowerCase();
+    }
+  }
+  // Footer last, section cap.
+  const footerIdx = sections.findIndex((s) => String(s.kind).toLowerCase() === "footer");
+  if (footerIdx >= 0 && footerIdx !== sections.length - 1) {
+    const [footer] = sections.splice(footerIdx, 1);
+    sections.push(footer);
+  }
+  plan.sections = sections.slice(0, PACK_MAX_SECTIONS);
+  return plan;
+}
+
+/**
  * Strict structural validation of a model-emitted site plan. Returns
  * {ok:false, errors:[...]} with actionable messages the model can fix on
  * a retry — never a silent default that produces a page the user did not
@@ -900,8 +1175,11 @@ export function composeSiteHtml(plan: SitePlan): string {
     return k === "form" || k === "booking";
   });
 
+  const hero = renderHero(plan.hero, plan.title, plan.description);
+  const bookingSec = rendered.find((r) => /booking|contact|form/.test(r.id));
+  const navCtaHref = bookingSec ? `#${bookingSec.id}` : "#main";
   const body = [
-    renderHero(plan.hero, plan.title, plan.description).html,
+    hero.html,
     `<main id="main">`,
     ...rendered.map((r) => r.html),
     `</main>`,
@@ -922,8 +1200,11 @@ export function composeSiteHtml(plan: SitePlan): string {
 <a class="skip-link" href="#main">Skip to content</a>
 <nav class="site-nav"><div class="container">
 <a class="brand" href="#top">${esc(plan.title, 40)}</a>
-<ul class="nav-links">${navHtml}</ul>
+<ul class="nav-links" id="nav-links">${navHtml}</ul>
+<a class="btn nav-cta" href="${navCtaHref}">${hero.navCta}</a>
+<button class="nav-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-links">Menu</button>
 </div></nav>
+<script>document.querySelector(".nav-toggle")?.addEventListener("click",function(){var l=document.getElementById("nav-links");var open=l.classList.toggle("open");this.setAttribute("aria-expanded",String(open))});</script>
 ${body}
 </body>
 </html>`;

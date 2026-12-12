@@ -375,6 +375,27 @@ export function buildSearchQuery(
 ): string {
   const current = stripResolverAnnotations(message);
 
+  // What-about place swap: rebuild the prior search with the new place
+  // ("dog grooming prices in Spring Lake Michigan" + "Grand Haven" ->
+  // "dog grooming prices in Grand Haven Michigan").
+  if (history && history.length > 0 && isWhatAboutFollowUp(current)) {
+    const place = current
+      .replace(/^(what about|how about|and in|what about in|how about in)\s+/i, "")
+      .replace(/\?+\s*$/, "")
+      .trim();
+    const prior = [...history].reverse().find(
+      (t) => t.role === "user" && detectWebSearchIntent(t.content),
+    );
+    if (place && prior) {
+      const priorQuery = extractSearchQuery(stripResolverAnnotations(prior.content)).replace(/\?+\s*$/, "").trim();
+      const swapped = priorQuery.replace(
+        /\b(?:in|at|near)\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*/,
+        `in ${place}`,
+      );
+      return swapped !== priorQuery ? swapped : `${priorQuery} ${place}`;
+    }
+  }
+
   if (history && history.length > 0 && hasDanglingReference(current)) {
     const referent = extractSearchReferent(history);
     if (referent) {
@@ -398,6 +419,12 @@ export function buildSearchQuery(
  * is a pronoun pointing at an earlier turn ("What is its phone
  * number?" after asking about a park).
  */
+/** "What about in Grand Haven?" / "How about Holland?" — short place swap. */
+export function isWhatAboutFollowUp(message: string): boolean {
+  const trimmed = message.trim();
+  return trimmed.length <= 60 && /^(what about|how about|and in|what about in|how about in)\b/i.test(trimmed);
+}
+
 function isReferentialSearchFollowUp(message: string): boolean {
   if (!hasDanglingReference(message)) return false;
   const trimmed = message.trim();
@@ -512,6 +539,18 @@ export function detectToolIntent(
     }
   }
 
+  // "What about in Grand Haven?" after a lookup (Larry, 2026-12-11):
+  // the follow-up names a new place for the SAME search. Without this
+  // it fell through to the model, which invented prices with no
+  // sources. Only fires when a recent user turn actually searched.
+  if (history && history.length > 0 && isWhatAboutFollowUp(message)) {
+    const recent = history.slice(-6);
+    const searchedBefore = recent.some(
+      (t) => t.role === "user" && detectWebSearchIntent(t.content),
+    );
+    if (searchedBefore) return { tool: "web_search" };
+  }
+
   // Search follow-up: a short referential question ("What is its phone
   // number?") whose subject was named in a recent turn. Runs last so
   // self-contained intents and the weather follow-up keep priority.
@@ -539,7 +578,20 @@ export function detectToolIntent(
 export async function detectAndExecuteTool(
   userId: string,
   message: string,
-  options?: { clientIp?: string; headers?: Headers; history?: ConversationTurn[]; now?: Date },
+  options?: {
+    clientIp?: string;
+    headers?: Headers;
+    history?: ConversationTurn[];
+    now?: Date;
+    /**
+     * Web browsing switch from the chat composer (Larry, 2026-12-11).
+     * False = web_search / web_fetch / browser_screenshot never run;
+     * the turn falls through to the model, which is told browsing is
+     * off. Weather/time are local realtime answers, not browsing,
+     * and are unaffected. Undefined = browsing allowed.
+     */
+    webBrowsingEnabled?: boolean;
+  },
 ): Promise<ToolExecutionResult> {
   const intent = detectToolIntent(message, options?.history);
   if (!intent) {
@@ -557,6 +609,20 @@ export async function detectAndExecuteTool(
 
   if (intent.tool === "time") {
     return executeTimeTool(userId, intent.timePlace ?? null, options?.headers, options?.now);
+  }
+
+  if (
+    options?.webBrowsingEnabled === false &&
+    (intent.tool === "web_search" ||
+      intent.tool === "web_fetch" ||
+      intent.tool === "browser_screenshot")
+  ) {
+    return {
+      executed: false,
+      toolId: "none",
+      text: "",
+      metadata: { tool: "none", provider: "", realtime: false, location: null },
+    };
   }
 
   if (intent.tool === "web_fetch") {

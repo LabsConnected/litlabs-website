@@ -80,17 +80,17 @@ describe("VoicePreferencesCard — persistence wiring", () => {
     expect(toggleFor("Auto-send")).toHaveAttribute("aria-checked", "true");
   });
 
-  it("spoken replies defaults on, persists off, and reads back on remount", () => {
+  it("spoken replies defaults off (no surprise audio), persists on, and reads back on remount", () => {
     const first = renderCard();
     const toggle = toggleFor("Spoken replies");
-    expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
 
     fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute("aria-checked", "false");
-    expect(window.localStorage.getItem("litt:voice:ttsEnabled")).toBe("0");
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(window.localStorage.getItem("litt:voice:ttsEnabled")).toBe("1");
     first.unmount();
 
     renderCard();
-    expect(toggleFor("Spoken replies")).toHaveAttribute("aria-checked", "false");
+    expect(toggleFor("Spoken replies")).toHaveAttribute("aria-checked", "true");
   });
 });

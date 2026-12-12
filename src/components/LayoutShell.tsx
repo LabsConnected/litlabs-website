@@ -113,7 +113,7 @@ export default function LayoutShell({
         {/* GlobalCompanion entry removed app-wide (Larry, 2026-11-13):
             entry point only — provider, routes, and backend untouched. */}
         {!isStudio && <YouTubePlayerShell />}
-        <CookieConsent />
+        {!isStudio && <CookieConsent />}
         <ServiceWorkerRegistration />
       </div>
     </>

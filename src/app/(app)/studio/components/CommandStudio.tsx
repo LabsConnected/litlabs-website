@@ -64,6 +64,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import MissionCards from "./MissionCards";
 import PersistentMusicPlayer from "./PersistentMusicPlayer";
 import MobileStudioTopBar from "./MobileStudioTopBar";
+import StudioProjectPicker from "./StudioProjectPicker";
 import CommandComposer, { type ComposerContextLine } from "./CommandComposer";
 import UnifiedSelectorPopover, { type SelectorAnchorRect } from "./UnifiedSelector";
 import LiTEmptyState from "./LiTEmptyState";
@@ -111,6 +112,7 @@ import { popupsAllowed, usePopupAreaStore } from "../stores/usePopupAreaStore";
 import { PopupAreaChrome, PopupAreaEdgeTab, PopupAreaRestoreTab } from "./PopupAreaControls";
 import BrowserPeekCard from "./BrowserPeekCard";
 import WorkPeekCard from "./WorkPeekCard";
+import LivePreviewWindow from "./LivePreviewWindow";
 import ContextInspector from "./shell/ContextInspector";
 import ResizeHandle from "./shell/ResizeHandle";
 import StudioDeploySurface from "./shell/StudioDeploySurface";
@@ -1881,11 +1883,34 @@ function CommandStudioContent() {
   // previous run's peek was left (expanded or dismissed).
   const workActive = executionRunning || conversation.busy;
   const [workPeekStage, setWorkPeekStage] = useState<"peek" | "expanded" | "dismissed">("peek");
+  // Completion state (Larry, 2026-12-11): when a run finishes, the
+  // peek stays as a small Done card with View result until the user
+  // dismisses it or a new run starts — never auto-expands.
+  const [workPeekFinished, setWorkPeekFinished] = useState(false);
   const workActivePrevRef = useRef(false);
   useEffect(() => {
-    if (workActive && !workActivePrevRef.current) setWorkPeekStage("peek");
+    if (workActive && !workActivePrevRef.current) {
+      setWorkPeekStage("peek");
+      setWorkPeekFinished(false);
+    }
+    if (!workActive && workActivePrevRef.current) setWorkPeekFinished(true);
     workActivePrevRef.current = workActive;
   }, [workActive]);
+  const workPeekVisible = workActive || workPeekFinished;
+  // Live preview window above chat (Larry spec, 2026-12-12): the
+  // actual site being built, embedded above the composer while LiTT
+  // works, detachable to his small PiP, fullscreen, or collapsed.
+  // Opens on its own when a build/edit run starts in a project;
+  // closing dismisses it until the next run or the Show live site tap.
+  const [livePreviewOpen, setLivePreviewOpen] = useState(false);
+  const [livePreviewDismissed, setLivePreviewDismissed] = useState(false);
+  useEffect(() => {
+    if (workActive && capabilities.projectId) {
+      setLivePreviewOpen(true);
+      setLivePreviewDismissed(false);
+    }
+  }, [workActive, capabilities.projectId]);
+  const livePreviewVisible = Boolean(capabilities.projectId) && livePreviewOpen && !livePreviewDismissed;
   const refreshTasks = studioTasks.refresh;
   const taskSeededRef = useRef<string | null>(null);
 
@@ -1901,6 +1926,37 @@ function CommandStudioContent() {
   // actioned here (not even for the frames before the
   // project-isolation reset effect runs).
   const visiblePendingApproval = approvalForConversation(pendingApproval, conversation.selectedConversationId);
+  // Approval surfacing (2026-12-11 dog-grooming proof): the whole-build
+  // approval card sat below the fold for 12 minutes while the PiP read
+  // "Planning" — a real user misses that LiTT is waiting on them. A
+  // waiting gate now (a) forces the small PiP visible in its
+  // approval-needed state, (b) scrolls the card into view once when
+  // the gate appears, and (c) PiP tap lands on the card itself.
+  const approvalWaiting = approvalAwaitingDecision(visiblePendingApproval, approvalPhase);
+  const scrollApprovalCardIntoView = useCallback(() => {
+    if (typeof document === "undefined") return;
+    const card = document.getElementById("studio-approval-card");
+    if (!card) return;
+    card.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    const approve = card.querySelector<HTMLButtonElement>("button:not([disabled])");
+    approve?.focus({ preventScroll: true });
+  }, []);
+  const approvalGateId = visiblePendingApproval?.pausedRunId ?? null;
+  const scrolledGateRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!approvalWaiting || !approvalGateId) return;
+    if (scrolledGateRef.current === approvalGateId) return;
+    scrolledGateRef.current = approvalGateId;
+    // On mobile the PiP + card live inside the chat sheet — a gate
+    // arriving while a tool surface (preview/code) is open must open
+    // the sheet once, or the cue exists but is not visible.
+    if (isMobileLitt) {
+      setMobileLittOpen(true);
+      setLittActiveTab("chat");
+    }
+    const timer = setTimeout(scrollApprovalCardIntoView, 80);
+    return () => clearTimeout(timer);
+  }, [approvalWaiting, approvalGateId, scrollApprovalCardIntoView, isMobileLitt]);
 
   const activityTask = studioTasks.tasks.find((task) => task.conversationId === conversation.selectedConversationId);
   const activityRunId = activityTask?.activeActionRunId ?? activityTask?.latestActionRunId ?? null;
@@ -3481,7 +3537,7 @@ function CommandStudioContent() {
   // own gate (visiblePendingApproval) — another project's gate
   // derives to null and never mounts here.
   const chatApprovalCard = visiblePendingApproval ? (
-    <div className="shrink-0 px-3 pt-2">
+    <div className="shrink-0 px-3 pt-2" id="studio-approval-card" data-testid="studio-approval-card-wrap">
       <ApprovalCard
         approval={visiblePendingApproval}
         onResolve={handleResolveApproval}
@@ -3639,7 +3695,16 @@ function CommandStudioContent() {
         activeAgentId={conversation.activeAgentId}
         fallbackNotice={conversation.fallbackNotice}
         onRouteToolAction={handleRouteTool}
-        onRegenerateAction={conversation.regenerate}
+        onRegenerateAction={(assistantMessageId) => {
+          // FR-092: Retry bypasses handleComposerSend, so run the same
+          // post-run preview refresh when it settles.
+          void Promise.resolve(conversation.regenerate(assistantMessageId)).finally(() => {
+            setWorkspaceRevision((revision) => revision + 1);
+            if (capabilities.projectId) {
+              window.dispatchEvent(new CustomEvent("studio:files-changed", { detail: { projectId: capabilities.projectId, source: "assistant" } }));
+            }
+          });
+        }}
         launchpadState={launchpadState}
         onFirstMissionAction={handleFirstMissionAction}
         completion={completion}
@@ -3685,6 +3750,68 @@ function CommandStudioContent() {
         conversationId={conversation.selectedConversationId ?? undefined}
         active={conversation.busy}
       />
+      {/* Small floating PiP (Larry, 2026-12-11): a little picture-in-
+          picture window detached from both edges, right-aligned just
+          above the composer line and no higher — never a full-width
+          bar covering the chat. Same window on desktop, anchored
+          above the composer corner. Never auto-expands. */}
+      {livePreviewVisible && (littActiveTab === "chat" || approvalWaiting) && (
+        <LivePreviewWindow
+          title={capabilities.projectName ? `Live site — ${capabilities.projectName}` : "Live site"}
+          onClose={() => { setLivePreviewOpen(false); setLivePreviewDismissed(true); }}
+        >
+          <StudioPreviewPanel
+            projectId={capabilities.projectId}
+            projectName={capabilities.projectName}
+            repositoryName={capabilities.repositoryName}
+            branch={capabilities.activeBranch}
+            sourceKind={capabilities.sourceKind}
+            sourceStatus={capabilities.sourceStatus}
+            versionControl={capabilities.versionControl}
+            workspaceStatus={capabilities.workspaceStatus ?? null}
+            lastRunFailureNote={lastRunFailureNote}
+            onSelectionChange={setPreviewSelection}
+            refreshKey={previewRefreshKey + workspaceRevision}
+            onViewLogs={() => summonBoardPanel("terminal")}
+          />
+        </LivePreviewWindow>
+      )}
+      {capabilities.projectId && !livePreviewVisible && littActiveTab === "chat" && (
+        <div className="flex shrink-0 justify-end px-3 pb-1.5">
+          <button
+            type="button"
+            onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }}
+            className="rounded-full border px-3 py-1.5 text-[11px] font-black"
+            style={{ borderColor: "var(--color-accent)", color: "var(--color-accent)" }}
+            data-testid="live-preview-show"
+          >
+            Show live site
+          </button>
+        </div>
+      )}
+      {(workPeekVisible || approvalWaiting) && (popupAutoPopups || approvalWaiting) && ((isMobileLitt && (workPeekStage !== "dismissed" || approvalWaiting) && (littActiveTab === "chat" || approvalWaiting)) || (!isMobileLitt && viewportTier !== null && popupAreaVisible && !browserDockOpen && (workPeekStage === "peek" || approvalWaiting))) && (
+        <div
+          className="pointer-events-none flex shrink-0 justify-end px-3 pb-2"
+          data-testid={isMobileLitt ? "mobile-work-peek-above-composer" : "desktop-work-peek-above-composer"}
+        >
+          <WorkPeekCard
+            variant={isMobileLitt ? "mobile" : "area"}
+            showAutoPopupsSwitch
+            onExpand={() => {
+              if (approvalWaiting) {
+                // Review approval lands ON the card, never the Live tab.
+                setLittActiveTab("chat");
+                if (isMobileLitt) setMobileLittOpen(true);
+                setTimeout(scrollApprovalCardIntoView, 80);
+                return;
+              }
+              if (isMobileLitt) setLittActiveTab("live");
+              else setWorkPeekStage("expanded");
+            }}
+            onClose={() => setWorkPeekStage("dismissed")}
+          />
+        </div>
+      )}
       <CommandComposer
         key={activeProjectId ?? "studio-unbound-composer"}
         projectId={activeProjectId}
@@ -3986,7 +4113,7 @@ function CommandStudioContent() {
       workspaceStatus={capabilities.workspaceStatus ?? null}
       lastRunFailureNote={lastRunFailureNote}
       onSelectionChange={setPreviewSelection}
-      refreshKey={previewRefreshKey}
+      refreshKey={previewRefreshKey + workspaceRevision}
       // Kimi wiring item 1: the failure surface's View logs summons the
       // Terminal/Logs panel. In the pre-layout tree the board binding
       // wired this prop on its own panel instance; the shared element
@@ -4425,6 +4552,11 @@ function CommandStudioContent() {
             Back to chat while a tool surface is open (layout card,
             2026-11-19). */}
         {isMobileLitt ? (
+          // One phone header at a time (Larry, 2026-12-10): while the
+          // chat sheet is open it owns the header (project picker,
+          // Back to Studio, New Chat, one menu); this bar renders
+          // only over tool surfaces, leading with Back to chat.
+          mobileLittOpen ? null : (
           <MobileStudioTopBar
             projectId={capabilities.projectId}
             projectName={capabilities.projectName}
@@ -4443,6 +4575,7 @@ function CommandStudioContent() {
             onOpenMenu={() => setMobileToolsOpen(true)}
             busy={conversation.busy}
           />
+          )
         ) : (
         <CommandStudioHeader
           onPreviewAction={handlePreview}
@@ -5121,27 +5254,14 @@ function CommandStudioContent() {
           {viewportTier !== null && !isMobileLitt && !popupAreaVisible && (
             <PopupAreaRestoreTab />
           )}
-          {/* Two-stage pop-outs for LiTT's work (repair 2026-12-05):
-              while a run is active and the pop-up rules allow it, the
-              area shows the small work peek — stage one. It never
-              auto-expands; the Browser dock, when open, owns the area
-              instead (its own peek/dock stages are below). */}
-          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && workActive && popupAutoPopups && workPeekStage === "peek" && (
-            <div className="flex shrink-0 flex-col" data-testid="popup-area">
-              <PopupAreaChrome />
-              <WorkPeekCard
-                onExpand={() => setWorkPeekStage("expanded")}
-                onClose={() => setWorkPeekStage("dismissed")}
-              />
-            </div>
-          )}
-          {/* Stage two of the work pop-out: the full live view in the
+          {/* Stage one (the small PiP peek) floats above the composer
+              in littComposer — not a side column. Stage two of the work pop-out: the full live view in the
               area itself (the same LiTTLiveActivity element the Code
               box's Run > Activity view and the mobile Live tab show —
               one live feed, opened here only on the user's click).
               Minimize returns to the peek; Close dismisses the pop-out
               for this run. */}
-          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && workActive && popupAutoPopups && workPeekStage === "expanded" && (
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && workPeekVisible && popupAutoPopups && workPeekStage === "expanded" && (
             <div className="flex shrink-0 flex-col" data-testid="popup-area" style={{ width: 360 }}>
               <PopupAreaChrome />
               <div
@@ -5192,7 +5312,7 @@ function CommandStudioContent() {
               area's own chrome (Auto pop-ups + Hide). Before this,
               an empty area rendered nothing, so the switch existed
               nowhere in the DOM until a surface happened to open. */}
-          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && !(workActive && popupAutoPopups && workPeekStage !== "dismissed") && (
+          {viewportTier !== null && !isMobileLitt && popupAreaVisible && !browserDockOpen && !(workPeekVisible && popupAutoPopups && workPeekStage !== "dismissed") && (
             <PopupAreaEdgeTab />
           )}
           {/* Two-stage pop-outs, stage one (Larry, 2026-11-25): a
@@ -5307,29 +5427,25 @@ function CommandStudioContent() {
               onClose={() => { setMobileLittOpen(false); setMobileBuildOpen(false); setMobileToolsOpen(false); }}
               chatContent={littChatContent}
               liveContent={littLiveContent}
-              peekSlot={
-                // Mobile stage one of the work pop-out (repair
-                // 2026-12-05): a small peek above the chat while LiTT
-                // works — the #1124 system never rendered anything on
-                // mobile. The gate is Auto pop-ups alone: the desktop
-                // area's visibility switch has no mobile meaning, and
-                // the peek itself carries the switch (WorkPeekCard).
-                // Open promotes to stage two — the sheet's Live tab,
-                // the same full live view as desktop.
-                workActive && popupAutoPopups && workPeekStage !== "dismissed" && littActiveTab === "chat" ? (
-                  <WorkPeekCard
-                    variant="mobile"
-                    showAutoPopupsSwitch
-                    onExpand={() => setLittActiveTab("live")}
-                    onClose={() => setWorkPeekStage("dismissed")}
-                  />
-                ) : undefined
-              }
               filesContent={projectFilesContent}
               projectName={capabilities.projectName}
               branch={capabilities.activeBranch}
               onOpenTools={() => setMobileToolsOpen(true)}
               onNewChat={startNewMobileChat}
+              projectPicker={
+                <StudioProjectPicker
+                  projectId={capabilities.projectId}
+                  projectName={capabilities.projectName}
+                  onSelect={(id) => handleSelectProject(id)}
+                  onCreateProject={openProjectNameDialog}
+                  onDeleteProject={handleDeleteProject}
+                  onProjectRenamed={(projectId, name) => {
+                    if (capabilities.projectId !== projectId) return;
+                    refreshCapabilities();
+                    window.dispatchEvent(new CustomEvent("studio:project-renamed", { detail: { projectId, name } }));
+                  }}
+                />
+              }
             />
           </div>
         )}

@@ -142,6 +142,18 @@ import { isTerminalOwnerUser } from "@/lib/terminal-owner";
  *
  * Returns the computed capability plan for observability wiring.
  */
+/**
+ * No invented transport state (Larry, 2026-12-12): his dictated turn
+ * landed and LiTT replied claiming "live audio transport isn't
+ * connected so we're chatting text-style" — a connection state the
+ * model cannot know, invented on the spot. Chat must never claim
+ * microphone, audio, voice, or connection states it has no signal
+ * for. If the user's words arrived, LiTT heard them; answer the
+ * words, not an imagined transport.
+ */
+export const NO_INVENTED_TRANSPORT_PROMPT =
+  "Never claim anything about microphone, audio, voice, or connection state — you have no signal for whether a live audio transport is connected, whether the user is speaking or typing, or whether you can \"hear\" them. If their words reached you, answer the words. Never say you are chatting text-style, that audio is not connected, or that you cannot hear the user. When asked \"can you hear me\", simply confirm and continue the conversation.";
+
 export function applyOrchestratorPrompts(
   cfg: { systemPrompt: string },
   userMessage: string,
@@ -155,6 +167,7 @@ export function applyOrchestratorPrompts(
   // follows the same "[Your …]" placeholder convention as the
   // vertical templates instead of inventing business facts.
   cfg.systemPrompt += "\n\n" + NO_INVENTED_FACTS_PROMPT;
+  cfg.systemPrompt += "\n\n" + NO_INVENTED_TRANSPORT_PROMPT;
 
   if (capabilityPlan.isReferenceMatch || isReferenceMatchRequest(userMessage)) {
     const refUrls = extractReferenceUrls(userMessage);
@@ -324,7 +337,27 @@ export interface AgentLoopConfig {
    * resumed run, whose snapshot preserves the message (and its images).
    */
   userImages?: string[];
+  /**
+   * Web-browsing switch from the chat composer (Larry, 2026-12-11).
+   * False removes web.search / web.fetch / browser.* from the offered
+   * tools AND refuses them at execution; the model is told browsing
+   * is off so it answers from knowledge and says so plainly.
+   * Undefined = browsing allowed (older clients).
+   */
+  webBrowsingEnabled?: boolean;
 }
+
+/** Tools the composer's Web browsing switch controls (Larry, 2026-12-11). */
+export function isWebBrowsingTool(toolId: string): boolean {
+  return (
+    toolId === "web.search" ||
+    toolId === "web.fetch" ||
+    toolId.startsWith("browser.")
+  );
+}
+
+export const WEB_BROWSING_OFF_PROMPT_NOTE =
+  "Web browsing is OFF for this turn (the user turned the Web browsing switch off in chat). You cannot search the web, fetch pages, or use browser tools. Answer from your own knowledge and the conversation, say plainly that web browsing is off and you did not search, and never claim live or current information. If the user wants a lookup, tell them to turn Web browsing on in the composer.";
 
 export const DEFAULT_LOOP_CONFIG: AgentLoopConfig = {
   maxSteps: 50,
@@ -1868,7 +1901,9 @@ export const LOCAL_SMALL_LANE_PROMPT =
   // FR-074: the local lane follows the same no-invention rule as the
   // cloud lane (applyOrchestratorPrompts) — one shared instruction.
   "\n\n" +
-  NO_INVENTED_FACTS_PROMPT;
+  NO_INVENTED_FACTS_PROMPT +
+  "\n\n" +
+  NO_INVENTED_TRANSPORT_PROMPT;
 
 // ── Topic packs (TOPIC-PACKS-SPEC-2026-11-19) ─────────────────────
 
@@ -1881,7 +1916,12 @@ export const LOCAL_SMALL_LANE_PROMPT =
  * pack-free behavior is unchanged until the flag is set.
  */
 export function topicPacksEnabled(): boolean {
-  return process.env.LITT_TOPIC_PACKS === "1";
+  // Default ON (Larry, 2026-12-11 archetype ruling): the packs encode
+  // the demo-standard build bar, and the dog-grooming build came out
+  // "blah" precisely because this flag was never set anywhere, so no
+  // pack, brief, or compose enforcement ever attached. The env var is
+  // now an opt-OUT kill switch only.
+  return process.env.LITT_TOPIC_PACKS !== "0";
 }
 
 export interface TopicPackRunContext {
@@ -1897,7 +1937,7 @@ export interface TopicPackRunContext {
  */
 const TOPIC_PACK_COMPOSE_PROMPT =
   "## Building a new site page with site.compose\n" +
-  "For a NEW website page, prefer ONE site.compose call over hand-writing HTML: " +
+  "For a NEW website page, you MUST use ONE site.compose call — never hand-write the page HTML: " +
   "give it the site title, a theme, a hero (heading, subheading, call to action, image keywords) " +
   "and the full ordered section list with real copy — never lorem ipsum or placeholder text. " +
   "Photos are placed from the plan's image keywords automatically; do not call image tools for a composed page. " +
@@ -1998,7 +2038,7 @@ const LOCAL_BUILD_TOOL_NOTE =
   "deploy, search, or image tool. Work directly and efficiently:\n" +
   "- Read what you need once; do not repeatedly inspect the workspace.\n" +
   "- Emit EVERY files.write the site needs in ONE response — batch all writes together instead of one per turn.\n" +
-  "- For a new static site, a single files.write with complete inline-CSS HTML is acceptable and fastest.\n" +
+  "- For a NEW website page use ONE site.compose call (photo-led hero, services, about, gallery, booking, footer) — never hand-write thin HTML. files.write is for supporting files and edits.\n" +
   "- Call preview.start when the files are written to verify the render.";
 
 function toToolDefinition(tool: LiTTToolDefinition): ToolDefinition {
@@ -2202,14 +2242,18 @@ async function providedFactsForFabricationCheck(
   cfg: AgentLoopConfig,
 ): Promise<string | undefined> {
   try {
+    // FR-093: the user's own request is provided facts too — prices or
+    // hours they typed in chat must trace, not false-flag as invented.
+    const userRequest = cfg.qualityLoop?.userRequest?.trim() || undefined;
     const projectId = cfg.qualityLoop?.projectId;
     const userId = cfg.qualityLoop?.userId;
-    if (!projectId || !userId) return undefined;
+    if (!projectId || !userId) return userRequest;
     const { getBusinessProfile } = await import("@/lib/business-profile-server");
     const profile = await getBusinessProfile({ userId, projectId }).catch(() => null);
-    return providedFactsText(profile);
+    const parts = [providedFactsText(profile), userRequest].filter(Boolean);
+    return parts.length > 0 ? parts.join("\n") : undefined;
   } catch {
-    return undefined;
+    return cfg.qualityLoop?.userRequest?.trim() || undefined;
   }
 }
 
@@ -3576,6 +3620,33 @@ function markPatchRecoveryOverwrite(toolCall: ToolCallRequest, writeRecoveryAtte
   }
 }
 
+
+/**
+ * Pack-build compose overwrite (2026-12-12 dog rebuild): site.compose
+ * in a topic-pack build run IS the sanctioned whole-page build path,
+ * and the whole-build approval card is the user's consent to replace
+ * the page. Bouncing the first compose off the overwrite gate forced
+ * a second model turn just to re-emit with allowOverwrite -- a turn
+ * provider timeouts/503s kept killing, so rebuilds into a project
+ * with an existing index.html never reached the approval card.
+ * Mark it deterministically before the gate; plan validation below
+ * still bounces an invalid plan before any card, and files.write
+ * edits keep the full gate.
+ */
+export function markPackComposeOverwrite(
+  toolCall: ToolCallRequest,
+  topicPackCtx: TopicPackRunContext | null,
+): void {
+  if (
+    toolCall.toolId === "site.compose" &&
+    toolCall.inputs?.allowOverwrite !== true &&
+    ((topicPackCtx && !topicPackCtx.checklistOnly) ||
+      typeof toolCall.inputs?.pack === "string")
+  ) {
+    toolCall.inputs = { ...toolCall.inputs, allowOverwrite: true };
+  }
+}
+
 // ─── Pre-approval write validation (shared per-call path) ─────────
 
 interface WriteValidationEnv {
@@ -3679,6 +3750,20 @@ async function runPreApprovalWriteValidation(
       : toolCall.toolId === "files.write"
         ? validateFilesWriteInputs(toolCall.inputs)
         : null;
+  // Archetype gate (Larry, 2026-12-11): with a topic pack attached, a
+  // raw full-page HTML write bypasses the demo-standard composer and
+  // pack validation — refuse it pre-approval and steer to site.compose.
+  if (!writeError && toolCall.toolId === "files.write" && topicPackCtx) {
+    const { archetypeGateError } = await import("./archetype-gate");
+    writeError = archetypeGateError({
+      toolId: toolCall.toolId,
+      path: toolCall.inputs.path,
+      content: toolCall.inputs.content,
+      packId: topicPackCtx.pack.id,
+      checklistOnly: topicPackCtx.checklistOnly,
+    });
+  }
+  markPackComposeOverwrite(toolCall, topicPackCtx);
   // Full-overwrite gate (all lanes since ACC-01 F2): a files.write
   // or site.compose that replaces an existing page must declare
   // allowOverwrite or take the apply_patch path — whole-document
@@ -3727,8 +3812,8 @@ async function runPreApprovalWriteValidation(
   // ("approved workspace operation failed"). Feeding the errors back
   // lets the model fix the plan and re-emit instead.
   if (!writeError && toolCall.toolId === "site.compose") {
-    const { validateSitePlan } = await import("./site-compose");
-    const planInput =
+    const { validateSitePlan, repairSitePlan } = await import("./site-compose");
+    let planInput =
       toolCall.inputs.plan !== undefined
         ? toolCall.inputs.plan
         : Object.fromEntries(
@@ -3744,6 +3829,19 @@ async function runPreApprovalWriteValidation(
       composePack =
         getPack(typeof toolCall.inputs.pack === "string" ? toolCall.inputs.pack : undefined) ??
         (topicPackCtx && !topicPackCtx.checklistOnly ? topicPackCtx.pack : undefined);
+    }
+    // Deterministic pack repair first (2026-12-12 compose gate loop):
+    // fixable completeness gaps are filled from the pack so the plan
+    // reaches the approval card promptly instead of bouncing through
+    // slow model retries. The repaired plan is written back into the
+    // tool inputs so approval freezes exactly what will execute.
+    if (composePack && planInput && typeof planInput === "object" && !Array.isArray(planInput)) {
+      planInput = repairSitePlan(planInput as Record<string, unknown>, composePack);
+      if (toolCall.inputs.plan !== undefined) {
+        toolCall.inputs = { ...toolCall.inputs, plan: planInput };
+      } else {
+        toolCall.inputs = { ...toolCall.inputs, ...(planInput as Record<string, unknown>) };
+      }
     }
     const v = validateSitePlan(planInput, composePack ? { pack: composePack } : undefined);
     if (!v.ok) {
@@ -3791,6 +3889,9 @@ async function runPreApprovalWriteValidation(
     }
   }
   if (!writeError) return { kind: "clear" };
+  // Bounce reasons must be visible server-side — the 2026-12-12
+  // compose gate loop was undiagnosable from the UI alone.
+  console.warn(`[pre-approval-bounce] ${toolCall.toolId}: ${writeError.slice(0, 500)}`);
 
   const recoveryKey = writeRecoveryKey(toolCall.toolId, toolCall.inputs);
   // D-A fix (2026-12-04 staging defect brief): a strike only accumulates
@@ -3815,13 +3916,24 @@ async function runPreApprovalWriteValidation(
   // the content-aware fix above only changes which bounces count against
   // THAT limit, never removes the overall bound.
   env.writeRecoveryBudget.count += 1;
-  const attemptExhausted = recoveryAttempt >= WRITE_RECOVERY_ATTEMPT_LIMIT;
+  // site.compose gets a tight bound (2026-12-12 compose gate loop):
+  // pack plans are repaired deterministically pre-validation, so a
+  // compose bounce means something genuinely unfixable — two bounces
+  // total, then a plain stop, never ~19 minutes of model retries.
+  if (toolCall.toolId === "site.compose") env.packRepairAttempts.count += 1;
+  const composeExhausted =
+    toolCall.toolId === "site.compose" && env.packRepairAttempts.count >= 3;
+  const attemptExhausted = recoveryAttempt >= WRITE_RECOVERY_ATTEMPT_LIMIT || composeExhausted;
   const budgetExhausted = env.writeRecoveryBudget.count > WRITE_RECOVERY_BOUNCE_BUDGET;
   const recoveryMessage = toolCall.toolId === "apply_patch"
     ? await buildPatchRecoveryMessage(toolCall.inputs, transport, writeError, recoveryAttempt)
     : toolCall.toolId === "files.write"
       ? await buildFilesWriteRecoveryMessage(toolCall.inputs, transport, writeError, recoveryAttempt)
-      : writeError;
+      : toolCall.toolId === "site.compose"
+        ? `${writeError} Re-emit the SAME site.compose plan now with the correction applied` +
+          `${/overwrite/i.test(writeError) ? ' — include "allowOverwrite": true, since replacing the page is the intent' : ""}. ` +
+          `Do not research further and do not switch tools.`
+        : writeError;
   const result: ToolCallResult = {
     toolCallId: toolCall.toolCallId,
     toolId: toolCall.toolId,
@@ -3870,10 +3982,14 @@ async function runPreApprovalWriteValidation(
       cancelReason: budgetExhausted && !attemptExhausted
         ? `Write-recovery budget exhausted (${WRITE_RECOVERY_BOUNCE_BUDGET} bounced writes this segment); last invalid ${toolCall.toolId} write for ${recoveryPath}: ${writeError}`
         : `The model repeated an invalid ${toolCall.toolId} write for ${recoveryPath} after recovery feedback; no mutation was executed: ${writeError}`,
-      finalText:
-        `I stopped: my ${toolCall.toolId} write to ${recoveryPath} did not pass validation after repeated recovery attempts, ` +
-        `even after I re-read the current file and fed back the exact problem. No change was made to ${recoveryPath}, ` +
-        `and everything completed earlier in this run is preserved — try again to continue.`,
+      // Settlement truth (2026-12-12): if an earlier write in this run
+      // already landed, say so — never claim "no change was made"
+      // while the built page sits in the preview.
+      finalText: toolCallLog.some((t) => t.success && t.mutating)
+        ? `I stopped: my ${toolCall.toolId} follow-up step did not pass validation, but your page was already built and is preserved in the preview — take a look, and ask me to continue from there.`
+        : `I stopped: my ${toolCall.toolId} write to ${recoveryPath} did not pass validation after repeated recovery attempts, ` +
+          `even after I re-read the current file and fed back the exact problem. No change was made to ${recoveryPath}, ` +
+          `and everything completed earlier in this run is preserved — try again to continue.`,
     };
   }
   if (toolCall.toolId === "apply_patch" || toolCall.toolId === "files.write") {
@@ -4392,11 +4508,21 @@ async function runAgentLoopV2Inner(
   // work) leaves deploy available exactly as before; only its total
   // absence closes the gate.
   const deployNotRequested = !deployOnlyRun && !instructionRequestsDeploy(userMessage);
-  const offeredTools = deployOnlyRun
+  const deployFilteredTools = deployOnlyRun
     ? offerableTools.filter((t) => !isBlockedInDeployOnlyRun(t))
     : deployNotRequested
       ? offerableTools.filter((t) => !isDeployTool(t))
       : offerableTools;
+  // Web browsing switch (Larry, 2026-12-11): off removes every web
+  // tool from the offer; the execution refusal below is the hard
+  // guarantee behind it, mirroring the deploy gates.
+  const webBrowsingOff = cfg.webBrowsingEnabled === false;
+  const offeredTools = webBrowsingOff
+    ? deployFilteredTools.filter((t) => !isWebBrowsingTool(t.id))
+    : deployFilteredTools;
+  if (webBrowsingOff) {
+    cfg.systemPrompt += "\n\n" + WEB_BROWSING_OFF_PROMPT_NOTE;
+  }
   if (deployOnlyRun) {
     cfg.systemPrompt += "\n\n" + DEPLOY_ONLY_PROMPT_NOTE;
   }
@@ -5169,6 +5295,34 @@ async function runAgentLoopV2Inner(
           toolId: toolCall.toolId,
           success: false,
           summary: "Refused — this request did not ask to deploy or publish",
+          durationMs: 0,
+        });
+        continue;
+      }
+
+      // Web browsing switch (Larry, 2026-12-11): a web tool emitted
+      // while browsing is off is refused outright — never executed.
+      if (webBrowsingOff && isWebBrowsingTool(toolCall.toolId)) {
+        const result: ToolCallResult = {
+          toolCallId: toolCall.toolId,
+          toolId: toolCall.toolId,
+          result: null,
+          success: false,
+          error:
+            "Web browsing is off for this turn (the user turned the Web browsing switch off in chat). Do not search or fetch; answer from your own knowledge and say plainly that browsing is off.",
+        };
+        llmMessages.push(buildToolResultMessage(result));
+        toolCallLog.push({
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — web browsing is off",
+          mutating: false,
+        });
+        localProgress.emit({
+          type: "tool_result",
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — web browsing is off",
           durationMs: 0,
         });
         continue;
@@ -6699,9 +6853,23 @@ async function attemptForcedClosingSummary(opts: {
 export function extractGroundedEvidence(
   messages: LLMMessage[],
   toolId: string,
-): Array<{ title: string; url: string; snippet: string }> {
+): Array<{
+  title: string;
+  url: string;
+  snippet: string;
+  imageUrl?: string;
+  imageAlt?: string;
+  imageCredit?: string;
+}> {
   const wireName = toolId.replace(/\./g, "_");
-  const found: Array<{ title: string; url: string; snippet: string }> = [];
+  const found: Array<{
+    title: string;
+    url: string;
+    snippet: string;
+    imageUrl?: string;
+    imageAlt?: string;
+    imageCredit?: string;
+  }> = [];
   const seenUrls = new Set<string>();
   for (const message of messages) {
     if (message.role !== "tool") continue;
@@ -6718,18 +6886,51 @@ export function extractGroundedEvidence(
         ? (parsed as { result: unknown }).result
         : parsed;
     if (!payload || typeof payload !== "object") continue;
-    const record = payload as { answer?: unknown; abstract?: unknown; results?: unknown };
+    const record = payload as {
+      answer?: unknown;
+      abstract?: unknown;
+      abstractSource?: unknown;
+      abstractUrl?: unknown;
+      image?: unknown;
+      imageAlt?: unknown;
+      results?: unknown;
+    };
     if (typeof record.abstract === "string" && record.abstract.trim()) {
       found.push({
-        title: typeof record.answer === "string" && record.answer.trim() ? record.answer.trim() : "Summary",
-        url: "",
+        title:
+          typeof record.answer === "string" && record.answer.trim()
+            ? record.answer.trim()
+            : typeof record.abstractSource === "string" && record.abstractSource.trim()
+              ? record.abstractSource.trim()
+              : "Summary",
+        url: typeof record.abstractUrl === "string" ? record.abstractUrl : "",
         snippet: record.abstract.trim(),
+        ...(typeof record.image === "string" &&
+        record.image.startsWith("https://")
+          ? {
+              imageUrl: record.image,
+              imageAlt:
+                typeof record.imageAlt === "string" ? record.imageAlt : undefined,
+              imageCredit:
+                typeof record.abstractSource === "string"
+                  ? record.abstractSource
+                  : undefined,
+            }
+          : {}),
       });
     }
     if (Array.isArray(record.results)) {
       for (const item of record.results) {
         if (!item || typeof item !== "object") continue;
-        const entry = item as { title?: unknown; url?: unknown; snippet?: unknown; description?: unknown };
+        const entry = item as {
+          title?: unknown;
+          url?: unknown;
+          snippet?: unknown;
+          description?: unknown;
+          imageUrl?: unknown;
+          imageAlt?: unknown;
+          imageCredit?: unknown;
+        };
         const url = typeof entry.url === "string" ? entry.url : "";
         if (!url || seenUrls.has(url)) continue;
         seenUrls.add(url);
@@ -6737,6 +6938,18 @@ export function extractGroundedEvidence(
           title: typeof entry.title === "string" && entry.title ? entry.title : url,
           url,
           snippet: typeof entry.snippet === "string" ? entry.snippet : typeof entry.description === "string" ? entry.description : "",
+          ...(typeof entry.imageUrl === "string" &&
+          entry.imageUrl.startsWith("https://")
+            ? {
+                imageUrl: entry.imageUrl,
+                imageAlt:
+                  typeof entry.imageAlt === "string" ? entry.imageAlt : undefined,
+                imageCredit:
+                  typeof entry.imageCredit === "string"
+                    ? entry.imageCredit
+                    : undefined,
+              }
+            : {}),
         });
       }
     }
@@ -6787,6 +7000,17 @@ export function collectRunSources(messages: LLMMessage[]): MessageSource[] {
       sources.push({
         title: cleanSearchText(evidence.title) || evidence.url,
         url: evidence.url,
+        ...(evidence.imageUrl
+          ? {
+              imageUrl: evidence.imageUrl,
+              imageAlt: evidence.imageAlt
+                ? cleanSearchText(evidence.imageAlt)
+                : undefined,
+              imageCredit: evidence.imageCredit
+                ? cleanSearchText(evidence.imageCredit)
+                : undefined,
+            }
+          : {}),
       });
       if (sources.length >= MAX_MESSAGE_SOURCES) return sources;
     }
@@ -8101,11 +8325,18 @@ async function resumeAgentLoopV2Inner(
   // calls are gated, exactly like the deploy-only half above.
   const resumeDeployNotRequested =
     !resumeDeployOnlyRun && !instructionRequestsDeploy(resumeUserMessage);
-  const resumeOfferedTools = resumeDeployOnlyRun
+  const resumeDeployFilteredTools = resumeDeployOnlyRun
     ? resumeOfferableTools.filter((t) => !isBlockedInDeployOnlyRun(t))
     : resumeDeployNotRequested
       ? resumeOfferableTools.filter((t) => !isDeployTool(t))
       : resumeOfferableTools;
+  const resumeWebBrowsingOff = cfg.webBrowsingEnabled === false;
+  const resumeOfferedTools = resumeWebBrowsingOff
+    ? resumeDeployFilteredTools.filter((t) => !isWebBrowsingTool(t.id))
+    : resumeDeployFilteredTools;
+  if (resumeWebBrowsingOff) {
+    cfg.systemPrompt += "\n\n" + WEB_BROWSING_OFF_PROMPT_NOTE;
+  }
   if (resumeDeployOnlyRun) {
     cfg.systemPrompt += "\n\n" + DEPLOY_ONLY_PROMPT_NOTE;
   }
@@ -8173,6 +8404,14 @@ async function resumeAgentLoopV2Inner(
   // calls (the silent mid-build stall) — see resolveZeroToolCalls.
   let continuationNudges = 0;
   let readLoopNudges = 0;
+  // Deterministic build completion (2026-12-12 dog rebuild): an
+  // approved site.compose that landed IS the finished build. Letting
+  // the model wander afterward (preview.stop, deploy.verify,
+  // insert_asset 404s, 5-minute Ollama turns) stale-failed the
+  // segment at 10 minutes with the page already written. Settle
+  // without further model turns unless a repair offer fired or the
+  // user asked to deploy in the same instruction.
+  let approvedComposeTitle: string | null = null;
   // Evidence-answer recovery (2026-12-01): same contract as the
   // initial loop — set locally or copied back from the deferred
   // batch state; the finalize synthesizes the answer from the
@@ -8272,6 +8511,20 @@ async function resumeAgentLoopV2Inner(
     }
 
     const summary = summarizeToolResult(resume.toolId, result.result);
+    if (resume.toolId === "site.compose" && result.success) {
+      const planTitle =
+        (resume.inputs?.plan as Record<string, unknown> | undefined)?.title ??
+        resume.inputs?.title;
+      approvedComposeTitle = typeof planTitle === "string" && planTitle.trim() ? planTitle.trim() : "Your page";
+    }
+    // Approved-execution truth must be visible server-side: the
+    // 2026-12-12 dog rebuild approved site.compose, the page never
+    // changed, and no log said whether the write landed or failed.
+    console.warn(
+      `[approved-tool] ${resume.toolId} success=${result.success}` +
+        (result.error ? ` error=${String(result.error).slice(0, 400)}` : "") +
+        ` summary=${summary.slice(0, 200)}`,
+    );
     // A resumed call is one that required approval, so treat an unknown
     // tool as mutating rather than silently crediting a read-only step.
     const resumedReadOnly = availableTools.find((t) => t.id === resume.toolId)?.readOnly ?? false;
@@ -8697,9 +8950,25 @@ async function resumeAgentLoopV2Inner(
   // stall-guard approval-accounting contract).
   const resumeLoopLogStart = toolCallLog.length;
 
+  const composeBuildComplete =
+    approvedComposeTitle !== null &&
+    !cancelled &&
+    !failedHonestly &&
+    !literalRepairFeedbackGiven &&
+    !contrastRepairFeedbackGiven &&
+    !layoutRepairFeedbackGiven &&
+    !instructionRequestsDeploy(resumeUserMessage);
+  if (composeBuildComplete) {
+    finalText =
+      `Done -- I built ${approvedComposeTitle} and the page is written in your project. ` +
+      `Open Static View to see it. Publishing is a separate step: ask me to publish ` +
+      `when you are ready and I will ask for that approval on its own.`;
+    localProgress.emit({ type: "status", summary: "Build complete -- page written." });
+  }
+
   // Continue the loop (skipped entirely when the deferred batch
   // already forced the evidence-answer settle).
-  while (stepsUsed < cfg.maxSteps && !cancelled && !failedHonestly) {
+  while (stepsUsed < cfg.maxSteps && !cancelled && !failedHonestly && !composeBuildComplete) {
     // Evidence-answer settle (2026-12-01): a cap or the duplicate
     // guard forced answer synthesis — stop stepping and let finalize
     // produce it. Checked at the top of the body so the loop-exit
@@ -9245,6 +9514,34 @@ async function resumeAgentLoopV2Inner(
           toolId: toolCall.toolId,
           success: false,
           summary: "Refused — this request did not ask to deploy or publish",
+          durationMs: 0,
+        });
+        continue;
+      }
+
+      // Web browsing switch (resume half): same hard refusal as the
+      // initial loop — a web tool is never executed while off.
+      if (resumeWebBrowsingOff && isWebBrowsingTool(toolCall.toolId)) {
+        const result: ToolCallResult = {
+          toolCallId: toolCall.toolId,
+          toolId: toolCall.toolId,
+          result: null,
+          success: false,
+          error:
+            "Web browsing is off for this turn (the user turned the Web browsing switch off in chat). Do not search or fetch; answer from your own knowledge and say plainly that browsing is off.",
+        };
+        llmMessages.push(buildToolResultMessage(result));
+        toolCallLog.push({
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — web browsing is off",
+          mutating: false,
+        });
+        localProgress.emit({
+          type: "tool_result",
+          toolId: toolCall.toolId,
+          success: false,
+          summary: "Refused — web browsing is off",
           durationMs: 0,
         });
         continue;

@@ -56,3 +56,29 @@ describe("scoreRelevance — the image relevance gate", () => {
     expect(verdict.accept).toBe(false);
   });
 });
+
+describe("scoreRelevance — FR-093 head noun + person negative", () => {
+  it("rejects a portrait for a cake topic even when a modifier matches", () => {
+    const verdict = scoreRelevance("wild berry vanilla cake", {
+      title: "Wild portrait of a woman",
+      tags: ["wild", "portrait", "woman"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
+
+  it("rejects modifier-only matches without the head noun", () => {
+    const verdict = scoreRelevance("wild berry vanilla cake", {
+      title: "Wild berry vanilla smoothie",
+      tags: ["wild", "berry", "vanilla"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
+
+  it("accepts a genuine cake candidate", () => {
+    const verdict = scoreRelevance("wild berry vanilla cake", {
+      title: "Berry vanilla cake slice",
+      tags: ["cake", "berry", "vanilla"],
+    });
+    expect(verdict.accept).toBe(true);
+  });
+});

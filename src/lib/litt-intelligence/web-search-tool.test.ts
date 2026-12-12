@@ -94,9 +94,11 @@ describe("executeWebSearch", () => {
     expect(res.success).toBe(true);
     if (res.success) {
       expect(res.provider).toBe("duckduckgo");
-      // The formatted answer cites its sources.
-      expect(res.formatted).toContain("https://litlabs.net");
-      expect(res.formatted).toContain("https://litlabs.net/studio");
+      // Clean prose (Larry, 2026-12-11): no raw URLs inline — the
+      // sources channel carries the linked list under the answer.
+      expect(res.formatted).not.toContain("https://");
+      expect(res.formatted).toContain("Live web search");
+      expect(res.data.results.map((r) => r.url)).toContain("https://litlabs.net");
     }
   });
 
@@ -128,7 +130,8 @@ describe("executeWebSearch", () => {
     expect(res.success).toBe(true);
     if (res.success) {
       expect(res.provider).toBe("duckduckgo");
-      expect(res.formatted).toContain("https://litlabs.net");
+      expect(res.formatted).not.toContain("https://");
+      expect(res.data.results.map((r) => r.url)).toContain("https://litlabs.net");
     }
   });
 
@@ -172,7 +175,7 @@ describe("executeWebSearch", () => {
     expect(res.success).toBe(true);
     if (res.success) {
       expect(res.provider).toBe("duckduckgo");
-      expect(res.formatted).toContain("Grand Haven State Park - Michigan DNR");
+      expect(res.data.results.map((r) => r.title)).toContain("Grand Haven State Park - Michigan DNR");
       expect(res.formatted).toContain("616-847-1309");
       expect(res.data.results.length).toBeGreaterThan(0);
       expect(res.data.results[0].url).toContain("michigan.gov");
@@ -369,7 +372,8 @@ describe("formatCoreSearchResults", () => {
       ],
       empty: false,
     });
-    expect(text).toContain("Sources:");
+    expect(text).not.toContain("Sources:");
+    expect(text).not.toContain("https://");
     expect(text).toContain("616-847-1309");
     expect(text).not.toContain("found no instant answer");
   });
@@ -395,7 +399,7 @@ describe("formatCoreSearchResults", () => {
       empty: false,
     });
     expect(text.startsWith("Phone: 616-847-1309.")).toBe(true);
-    expect(text.indexOf("Phone: 616-847-1309.")).toBeLessThan(text.indexOf("Sources:"));
+    expect(text.indexOf("Phone: 616-847-1309.")).toBeLessThan(text.indexOf("Live web search"));
   });
 
   it("strips raw HTML and decodes entities from lite titles and snippets", () => {
@@ -420,7 +424,8 @@ describe("formatCoreSearchResults", () => {
     expect(text).not.toContain("&amp;");
     expect(text).not.toContain("&quot;");
     expect(text).toContain("(616) 847-1309");
-    expect(text).toContain("Grand Haven State Park");
+    // Title lives in the sources channel list, not duplicated in prose.
+    expect(text).not.toContain("https://");
   });
 
   it("leads with the abstract when the payload carries one, and cleans it", () => {
@@ -435,9 +440,10 @@ describe("formatCoreSearchResults", () => {
     });
     expect(text.startsWith("LiTTree LabStudios builds LiTT, an AI project operator.")).toBe(true);
     expect(text).not.toContain("<strong>");
-    expect(text).toContain("Sources:");
-    expect(text).toContain("https://litlabs.net");
-    expect(text).toContain("https://litlabs.net/studio");
+    expect(text).not.toContain("Sources:");
+    expect(text).not.toContain("https://");
+    expect(text).toContain("LiTT Studio overview");
+    expect(text).toContain("Live web search");
   });
 
   it("leads with the Instant Answer when the payload carries one", () => {

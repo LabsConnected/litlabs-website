@@ -4,6 +4,7 @@ import Image from "next/image";
 import { FormEvent, useEffect, useRef, useState, useCallback } from "react";
 import {
   Camera,
+  Globe,
   Mic,
   MicOff,
   MousePointer2,
@@ -20,6 +21,11 @@ import {
   type VoiceState,
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
+import { voiceGender } from "@/features/voice/lib/browser-voice";
+import {
+  getWebBrowsingEnabled,
+  setWebBrowsingEnabled,
+} from "../lib/web-browsing-preference";
 import {
   useStudioAgentStore,
   AGENT_META,
@@ -65,6 +71,30 @@ export function sendErrorMessage(errorKind: string | undefined): string | null {
     default:
       return "Couldn't send that — try again.";
   }
+}
+
+/**
+ * Render a plain-language voice error with any URL as a tappable link.
+ * The insecure-origin remedy IS a link (the secure Studio address) —
+ * as dead text Larry would have to retype it; as a link one tap fixes
+ * the mic. Only http(s) URLs linkify; everything else stays text.
+ */
+export function linkifyErrorMessage(message: string) {
+  const parts = message.split(/(https?:\/\/[^\s]+)/g);
+  return parts.map((part, i) =>
+    /^https?:\/\//.test(part) ? (
+      <a
+        key={i}
+        href={part}
+        className="break-all underline underline-offset-2"
+        style={{ color: "#4ade80" }}
+      >
+        {part}
+      </a>
+    ) : (
+      <span key={i}>{part}</span>
+    ),
+  );
 }
 
 /** Composer execution modes. */
@@ -172,6 +202,20 @@ export default function CommandComposer({
   // reason is shown to the user. Cleared on the next edit or send attempt
   // so it never lingers as stale information.
   const [sendError, setSendError] = useState<string | null>(null);
+  // Web browsing switch (Larry, 2026-12-11): visible on/off status in
+  // the composer, persisted, default ON. Initial state matches the
+  // server render (on); the stored choice syncs after mount.
+  const [webBrowsing, setWebBrowsing] = useState(true);
+  useEffect(() => {
+    setWebBrowsing(getWebBrowsingEnabled());
+  }, []);
+  const toggleWebBrowsing = useCallback(() => {
+    setWebBrowsing((prev) => {
+      const next = !prev;
+      setWebBrowsingEnabled(next);
+      return next;
+    });
+  }, []);
   const [snapshots, setSnapshots] = useState<string[]>([]);
   const [showAttach, setShowAttach] = useState(false);
   const [showProjectPicker, setShowProjectPicker] = useState(false);
@@ -183,6 +227,7 @@ export default function CommandComposer({
   const [ttsPopoverOpen, setTtsPopoverOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingVoiceReplyRef = useRef(false);
   const attachTriggerRef = useRef<HTMLButtonElement>(null);
 
   // F1 selection context chips (SLICE B). The structured payload prop wins
@@ -235,7 +280,22 @@ export default function CommandComposer({
     stopSpeaking,
     voiceOutputState,
     voiceAvailable,
+    conversationMode = false,
+    micStatus = null,
+    exitConversation,
+    resumeConversation,
+    pauseConversation,
+    voiceName = null,
+    availableVoices = [],
+    selectVoice,
   } = useVoiceSession();
+  const conversationModeRef = useRef(false);
+  useEffect(() => {
+    conversationModeRef.current = conversationMode;
+  }, [conversationMode]);
+  const startConversation = useCallback(() => {
+    void startVoice({ conversation: true });
+  }, [startVoice]);
 
   // Canonical voice pipeline: final transcript -> onSend -> speakText.
   // The handler RETURNS its promise (B-02): VoiceSessionContext releases
@@ -245,19 +305,80 @@ export default function CommandComposer({
   useEffect(() => {
     setOnTurn((text) =>
       onSend(text).then((result) => {
-        if (result?.reply) void speakText(result.reply);
+        if (result?.reply) void speakText(result.reply, { voiceTurn: true });
       }),
     );
   }, [onSend, setOnTurn, speakText]);
 
-  // Unified dictation: finalized transcripts write directly into the composer.
-  // No separate transcript review panel — the composer IS the review surface.
+  // Unified dictation (Larry, 2026-12-11): silence-stop finalizes the
+  // words. Auto-send ON means done talking sends them and the reply is
+  // spoken. Auto-send OFF (or a busy run) lands them in the composer for
+  // review, with the labeled Send button carrying the voice-turn flag.
   useEffect(() => {
     setOnTranscriptComplete((text) => {
-      onChange(text);
+      const dictated = text.trim();
+      if (!dictated) return;
+      pendingVoiceReplyRef.current = true;
+      onChange(dictated);
+      // Conversation mode (Larry, 2026-12-11): talk, silence sends,
+      // LiTT answers and acts immediately, mic reopens — no manual
+      // end/start per message. It sends even when the auto-send
+      // preference is off; that preference governs one-shot dictation.
+      if (!conversationModeRef.current && (!autoSendEnabled || busy || disabled)) return;
+      if (busy || disabled) {
+        pendingVoiceReplyRef.current = false;
+        pauseConversation?.(
+          "LiTT is still working — your words are in the box. Tap Send when ready, or tap the mic to talk again.",
+        );
+        return;
+      }
+      onChange("");
+      void (async () => {
+        try {
+          const result = await onSend(dictated);
+          if (result?.detached) {
+            pendingVoiceReplyRef.current = false;
+            pauseConversation?.("That conversation changed — voice conversation paused. Tap the mic to talk again.");
+            return;
+          }
+          if (result?.accepted) {
+            onChange("");
+            const stillInConversation = conversationModeRef.current;
+            // Voice in = voice out for one-shot dictation too; typing
+            // during the send clears this and suppresses the reply.
+            const speakReply = stillInConversation || pendingVoiceReplyRef.current;
+            pendingVoiceReplyRef.current = false;
+            if (result.pendingApproval) {
+              // Approvals still surface for his tap (small PiP); the
+              // loop pauses instead of listening over the decision.
+              pauseConversation?.("Waiting for your approval — tap Review approval in the little window.");
+              if (result.reply && speakReply) {
+                void speakText(result.reply, { voiceTurn: true });
+              }
+            } else if (result.reply) {
+              if (speakReply) {
+                // speakText reopens the mic when speech ends.
+                void speakText(result.reply, { voiceTurn: true });
+              }
+            } else if (stillInConversation) {
+              resumeConversation?.();
+            }
+          } else {
+            pendingVoiceReplyRef.current = false;
+            onChange(dictated);
+            exitConversation?.();
+            setSendError(sendErrorMessage(result?.errorKind));
+          }
+        } catch {
+          pendingVoiceReplyRef.current = false;
+          onChange(dictated);
+          exitConversation?.();
+          setSendError(sendErrorMessage("network"));
+        }
+      })();
     });
     return () => setOnTranscriptComplete(null);
-  }, [onChange, setOnTranscriptComplete]);
+  }, [autoSendEnabled, busy, disabled, exitConversation, onChange, onSend, pauseConversation, resumeConversation, setOnTranscriptComplete, speakText]);
 
   // Auto-resize textarea.
   useEffect(() => {
@@ -361,7 +482,10 @@ export default function CommandComposer({
         // Note: new attachment system files are not restored — user re-adds
         setSendError(sendErrorMessage(result?.errorKind));
       }
-      if (result?.reply) speakText(result.reply);
+      if (result?.reply) {
+        void speakText(result.reply, { voiceTurn: pendingVoiceReplyRef.current });
+      }
+      if (result?.accepted) pendingVoiceReplyRef.current = false;
     } finally {
       submittingRef.current = false;
     }
@@ -379,11 +503,11 @@ export default function CommandComposer({
   const micState = (() => {
     switch (voiceState) {
       case "idle": return {
-        icon: Mic, color: "var(--text-muted)", disabled: false, onClick: startVoice,
-        ariaLabel: "Start voice",
+        icon: Mic, color: "var(--text-muted)", disabled: false, onClick: startConversation,
+        ariaLabel: "Start voice conversation",
         title: voiceAvailable
-          ? "Start voice"
-          : "Voice unavailable — the voice service could not be reached on this deployment. Tap to try again.",
+          ? "Start voice conversation — talk, pause, LiTT answers"
+          : "Voice input isn't supported in this browser. Tap for details.",
       };
       case "requesting_permission":
       case "connecting": return {
@@ -393,14 +517,14 @@ export default function CommandComposer({
       case "listening":
       case "user_speaking": return {
         icon: Mic, color: "var(--color-accent)", disabled: false, onClick: stopVoice,
-        ariaLabel: "Stop voice", title: "Stop voice",
+        ariaLabel: "Stop and send", title: "Stop and send",
       };
       case "processing": return {
         icon: Loader2, color: "var(--color-accent)", disabled: true, onClick: undefined,
         ariaLabel: STATUS_LABELS.processing, title: STATUS_LABELS.processing,
       };
       case "transcript_ready": return {
-        icon: Mic, color: "var(--color-accent)", disabled: false, onClick: startVoice,
+        icon: Mic, color: "var(--color-accent)", disabled: false, onClick: startConversation,
         ariaLabel: "Start voice", title: "Start voice",
       };
       case "sending": return {
@@ -409,14 +533,14 @@ export default function CommandComposer({
       };
       case "assistant_speaking": return {
         icon: Square, color: "#e3b341", disabled: false, onClick: interrupt,
-        ariaLabel: "Stop voice", title: "Stop voice",
+        ariaLabel: "Jump in — stop LiTT speaking and listen", title: "Jump in — stop LiTT speaking and listen",
       };
       case "muted": return {
         icon: MicOff, color: "#e3b341", disabled: false, onClick: toggleMute,
         ariaLabel: "Stop voice", title: "Muted — tap to unmute",
       };
       case "permission_denied": return {
-        icon: MicOff, color: "#ef4444", disabled: false, onClick: startVoice,
+        icon: MicOff, color: "#ef4444", disabled: false, onClick: startConversation,
         ariaLabel: "Microphone permission denied — tap to retry",
         title: errorMessage ?? "Microphone permission denied — allow microphone access, then tap to retry.",
       };
@@ -425,12 +549,12 @@ export default function CommandComposer({
         ariaLabel: STATUS_LABELS.unsupported, title: STATUS_LABELS.unsupported,
       };
       case "error": return {
-        icon: MicOff, color: "#ef4444", disabled: false, onClick: startVoice,
+        icon: MicOff, color: "#ef4444", disabled: false, onClick: startConversation,
         ariaLabel: "Voice unavailable — tap to retry",
         title: errorMessage ?? "Voice unavailable — connection rejected. Tap to retry.",
       };
       default: return {
-        icon: Mic, color: "var(--text-muted)", disabled: false, onClick: startVoice,
+        icon: Mic, color: "var(--text-muted)", disabled: false, onClick: startConversation,
         ariaLabel: "Start voice", title: "Start voice",
       };
     }
@@ -730,6 +854,78 @@ export default function CommandComposer({
             menu) and the mobile Tools sheet; CommandStudio owns its
             open state. */}
 
+        {/* Web browsing switch — the user always sees whether chat may
+            search the web, and flips it here (Larry, 2026-12-11). The
+            choice persists and rides every send as `webBrowsing`. */}
+        <div className="order-first flex w-full items-center gap-2 px-1 pb-1">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={webBrowsing}
+            aria-label="Web browsing"
+            data-testid="web-browsing-toggle"
+            onClick={toggleWebBrowsing}
+            title={
+              webBrowsing
+                ? "Web browsing is on — LiTT can search the web. Tap to turn off."
+                : "Web browsing is off — LiTT answers without searching. Tap to turn on."
+            }
+            className="flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition"
+            style={{
+              color: webBrowsing ? "#177a36" : "var(--text-muted)",
+              borderColor: webBrowsing
+                ? "rgba(23,122,54,0.45)"
+                : "var(--studio-border-strong)",
+              backgroundColor: webBrowsing
+                ? "rgba(23,122,54,0.08)"
+                : "transparent",
+            }}
+          >
+            <Globe size={13} className="pointer-events-none shrink-0" />
+            Web browsing {webBrowsing ? "on" : "off"}
+            <span
+              aria-hidden="true"
+              className="relative inline-block h-4 w-7 shrink-0 rounded-full transition"
+              style={{
+                backgroundColor: webBrowsing
+                  ? "#177a36"
+                  : "var(--studio-border-strong)",
+              }}
+            >
+              <span
+                className="absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all"
+                style={{ left: webBrowsing ? "14px" : "2px" }}
+              />
+            </span>
+          </button>
+          <span
+            className="hidden min-w-0 truncate text-[10px] min-[430px]:block"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {webBrowsing
+              ? "LiTT can search the web"
+              : "Answers without searching"}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={ttsEnabled}
+            aria-label="Voice replies"
+            data-testid="composer-tts-toggle"
+            onClick={toggleTts}
+            title={ttsEnabled ? "Voice replies are on. Tap to turn off." : "Voice replies are off. Tap to turn on."}
+            className="ml-auto flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition"
+            style={{
+              color: ttsEnabled ? "#177a36" : "var(--text-muted)",
+              borderColor: ttsEnabled ? "rgba(23,122,54,0.45)" : "var(--studio-border-strong)",
+              backgroundColor: ttsEnabled ? "rgba(23,122,54,0.08)" : "transparent",
+            }}
+          >
+            {ttsEnabled ? <Volume2 size={13} className="pointer-events-none" /> : <VolumeX size={13} className="pointer-events-none" />}
+            Voice replies {ttsEnabled ? "on" : "off"}
+          </button>
+        </div>
+
         {/* Pre-send expectation hint — sits directly above the textarea so the
             user sees it before typing a build request. Send stays enabled:
             chat always works; this only sets expectations. */}
@@ -752,7 +948,18 @@ export default function CommandComposer({
           name="command-composer-message"
           ref={textareaRef}
           value={value}
-          onChange={(e) => { if (sendError) setSendError(null); onChange(e.target.value); }}
+          onChange={(e) => {
+            if (sendError) setSendError(null);
+            // Typing means the user is taking over — exit the voice
+            // conversation and stop speaking immediately.
+            if (conversationModeRef.current || voiceOutputState === "speaking") {
+              conversationModeRef.current = false;
+              pendingVoiceReplyRef.current = false;
+              exitConversation?.();
+              stopSpeaking();
+            }
+            onChange(e.target.value);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
@@ -776,17 +983,20 @@ export default function CommandComposer({
           data-testid="studio-command-input"
         />
 
-        {/* TTS settings — hidden on mobile to save space */}
+        {/* Spoken replies toggle — visible at phone width too: Larry
+            drives Studio from his phone, and a speak-back control he
+            cannot see is a control he does not have (2026-12-11). */}
         <button
           type="button"
           onClick={() => setTtsPopoverOpen((v) => !v)}
-          className="pointer-events-auto hidden sm:flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5"
+          data-testid="composer-tts-settings"
+          className="pointer-events-auto flex h-11 w-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-all hover:bg-black/5"
           style={{
-            color: ttsEnabled ? "#65f4ff" : "var(--text-muted)",
-            boxShadow: voiceOutputState === "speaking" ? "0 0 0 2px rgba(101,244,255,0.3)" : undefined,
+            color: ttsEnabled ? "var(--color-accent)" : "var(--text-muted)",
+            boxShadow: voiceOutputState === "speaking" ? "0 0 0 2px color-mix(in srgb, var(--color-accent) 35%, transparent)" : undefined,
           }}
-          aria-label={ttsEnabled ? "Reply speech settings" : "Reply speech is off"}
-          title="Reply speech settings"
+          aria-label="Voice reply settings"
+          title={ttsEnabled ? "Spoken replies on" : "Spoken replies off"}
         >
           {ttsEnabled ? (
             <Volume2 size={17} className="pointer-events-none shrink-0" />
@@ -802,6 +1012,9 @@ export default function CommandComposer({
             isSpeaking={voiceOutputState === "speaking"}
             autoSendEnabled={autoSendEnabled}
             toggleAutoSend={toggleAutoSend}
+            voiceName={voiceName}
+            availableVoices={availableVoices}
+            selectVoice={selectVoice}
             onClose={() => setTtsPopoverOpen(false)}
           />
         )}
@@ -892,7 +1105,7 @@ export default function CommandComposer({
           data-testid="studio-send-button"
           onClick={busy ? onCancel : submit}
           disabled={disabled || (!busy && !value.trim() && snapshots.length === 0 && attachments.length === 0)}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 text-[12px] font-black transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
           aria-label={busy ? "Cancel response" : "Send message"}
           title={busy ? "Cancel response" : "Send message"}
           style={{
@@ -908,7 +1121,10 @@ export default function CommandComposer({
           {busy ? (
             <Square size={16} className="pointer-events-none shrink-0" />
           ) : (
-            <Send size={18} className="pointer-events-none shrink-0" />
+            <>
+              <Send size={18} className="pointer-events-none shrink-0" />
+              {(value.trim() || snapshots.length || attachments.length) ? <span>Send</span> : null}
+            </>
           )}
         </button>
       </div>
@@ -916,14 +1132,18 @@ export default function CommandComposer({
       {/* Inline recording indicator — replaces the old transcript review panel.
           Shows waveform, timer, and Cancel/Stop while recording.
           No separate textarea, no duplicate Send button. */}
-      {(voiceState === "listening" ||
+      {(conversationMode ||
+        (micStatus && voiceState === "idle" && !errorMessage) ||
+        voiceState === "listening" ||
         voiceState === "user_speaking" ||
         voiceState === "requesting_permission" ||
         voiceState === "connecting" ||
-        voiceState === "processing") && (
+        voiceState === "processing" ||
+        voiceState === "sending" ||
+        voiceState === "assistant_speaking") && (
         <div
-          className="flex items-center gap-2.5 px-1 text-[11px] font-bold"
-          style={{ color: "var(--text-muted)" }}
+          className="flex min-h-12 flex-wrap items-center gap-2 rounded-xl border px-2.5 py-1.5 text-[12px] font-bold"
+          style={{ color: "var(--text-muted)", borderColor: "var(--color-accent)", backgroundColor: "color-mix(in srgb, var(--color-accent) 8%, var(--studio-elevated))" }}
           data-testid="recording-indicator"
         >
           {/* Waveform / level meter — 5 bars that scale with micLevel */}
@@ -953,21 +1173,65 @@ export default function CommandComposer({
           )}
 
           {/* Status text */}
-          <span>
-            {STATUS_LABELS[voiceState]}
+          <span
+            className="min-w-0 flex-1 leading-snug"
+            data-testid="mic-status-line"
+            role="status"
+            aria-live="polite"
+          >
+            <span className="font-black uppercase tracking-wide">
+              {voiceState === "assistant_speaking"
+                ? "Speaking"
+                : voiceState === "processing" || voiceState === "sending"
+                  ? "Thinking"
+                  : voiceState === "idle"
+                    ? "Paused"
+                    : "Listening"}
+            </span>
+            {" — "}
+            {micStatus ??
+              (voiceState === "listening" || voiceState === "user_speaking"
+                ? autoSendEnabled || conversationMode
+                  ? "Listening — pause when done and I will send"
+                  : "Listening — pause when done"
+                : STATUS_LABELS[voiceState])}
             {isMuted ? " · muted" : ""}
           </span>
 
-          {/* Cancel button — discards recording */}
-          {(voiceState === "listening" || voiceState === "user_speaking" || voiceState === "processing") && (
+          {(voiceState === "processing" ||
+            voiceState === "sending" ||
+            voiceState === "assistant_speaking") && (
             <button
               type="button"
-              onClick={cancelRecording}
-              className="ml-auto rounded px-2 py-0.5 text-[10px] font-bold hover:bg-black/5"
-              style={{ color: "var(--text-muted)" }}
-              aria-label="Cancel recording"
+              onClick={() => {
+                conversationModeRef.current = false;
+                pendingVoiceReplyRef.current = false;
+                exitConversation?.();
+              }}
+              className="ml-auto min-h-11 shrink-0 whitespace-nowrap rounded-xl px-4 text-[12px] font-black hover:bg-black/5"
+              style={{ color: "#e3b341" }}
+              aria-label="Stop voice conversation"
+              data-testid="voice-conversation-stop"
             >
-              Cancel
+              Stop
+            </button>
+          )}
+
+          {/* Cancel button — discards recording and exits the loop */}
+          {(voiceState === "listening" || voiceState === "user_speaking") && (
+            <button
+              type="button"
+              onClick={() => {
+                conversationModeRef.current = false;
+                pendingVoiceReplyRef.current = false;
+                cancelRecording();
+              }}
+              className="ml-auto min-h-11 shrink-0 whitespace-nowrap rounded-lg px-3 text-[12px] font-bold hover:bg-black/5"
+              style={{ color: conversationMode ? "#e3b341" : "var(--text-muted)" }}
+              aria-label={conversationMode ? "Stop voice conversation" : "Cancel recording"}
+              data-testid={conversationMode ? "voice-conversation-stop" : undefined}
+            >
+              {conversationMode ? "Stop" : "Cancel"}
             </button>
           )}
 
@@ -976,10 +1240,10 @@ export default function CommandComposer({
             <button
               type="button"
               onClick={stopVoice}
-              className="rounded bg-accent px-2.5 py-0.5 text-[10px] font-bold text-on-accent"
-              aria-label="Stop recording"
+              className="min-h-11 shrink-0 whitespace-nowrap rounded-xl bg-accent px-4 text-[12px] font-black text-on-accent"
+              aria-label={autoSendEnabled ? "Stop and send recording" : "Stop recording"}
             >
-              Stop
+              {autoSendEnabled ? "Stop & send" : "Stop"}
             </button>
           )}
         </div>
@@ -991,14 +1255,18 @@ export default function CommandComposer({
           so render it alone instead of "label — label repeated…". The
           generic error state keeps label + message. */}
       {(voiceState === "permission_denied" || voiceState === "unsupported" || voiceState === "error") && (
-        <div className="px-1 text-[11px] font-bold leading-snug" style={{ color: "#ef4444" }} role="alert">
+        <div className="px-3 py-1 text-[11px] font-bold leading-snug" style={{ color: "#ef4444" }} role="alert" data-testid="mic-error-status">
           {voiceState === "error" ? (
             <>
               {STATUS_LABELS[voiceState]}
-              {errorMessage && <span className="ml-1">— {errorMessage}</span>}
+              {errorMessage && (
+                <span className="ml-1">— {linkifyErrorMessage(errorMessage)}</span>
+              )}
             </>
+          ) : errorMessage ? (
+            linkifyErrorMessage(errorMessage)
           ) : (
-            (errorMessage ?? STATUS_LABELS[voiceState])
+            STATUS_LABELS[voiceState]
           )}
         </div>
       )}
@@ -1011,8 +1279,8 @@ export default function CommandComposer({
           restart recording explains itself here instead of looking
           like a dead button. */}
       {(voiceState === "idle" || voiceState === "transcript_ready") && errorMessage && (
-        <div className="px-1 text-[11px] font-bold leading-snug" style={{ color: "#ef4444" }} role="alert">
-          {errorMessage}
+        <div className="px-3 py-1 text-[11px] font-bold leading-snug" style={{ color: "#ef4444" }} role="alert" data-testid="mic-error-status">
+          {linkifyErrorMessage(errorMessage)}
         </div>
       )}
 
@@ -1060,6 +1328,9 @@ function TtsPopover({
   isSpeaking,
   autoSendEnabled,
   toggleAutoSend,
+  voiceName,
+  availableVoices,
+  selectVoice,
   onClose,
 }: {
   ttsEnabled: boolean;
@@ -1068,6 +1339,9 @@ function TtsPopover({
   isSpeaking: boolean;
   autoSendEnabled: boolean;
   toggleAutoSend: () => void;
+  voiceName?: string | null;
+  availableVoices?: SpeechSynthesisVoice[];
+  selectVoice?: (name: string) => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -1141,6 +1415,59 @@ function TtsPopover({
             style={{ backgroundColor: autoSendEnabled ? "var(--color-accent)" : "rgba(255,255,255,0.2)" }}
           />
         </button>
+
+        {/* Voice picker — choose by ear (Larry: "not the correct
+            voice"). Tap a voice to hear a preview line in it; the
+            pick persists. Best natural voice is first and is the
+            automatic choice until he picks. */}
+        {selectVoice && availableVoices && availableVoices.length > 1 && (
+          <>
+            <div className="my-1 h-px" style={{ backgroundColor: "var(--studio-border)" }} />
+            <div
+              className="px-2.5 pb-1 pt-1 text-[10px] font-black uppercase tracking-[0.14em]"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              LiTT voice — tap to hear
+            </div>
+            <div className="max-h-44 overflow-y-auto" data-testid="voice-picker">
+              {availableVoices.map((voice) => {
+                const selected =
+                  voiceName === voice.name ||
+                  (!voiceName && voice === availableVoices[0]);
+                return (
+                  <button
+                    key={`${voice.name}-${voice.lang}`}
+                    type="button"
+                    onClick={() => selectVoice(voice.name)}
+                    className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] font-bold transition hover:bg-black/5"
+                    style={{ color: "var(--text-primary)" }}
+                    aria-pressed={selected}
+                    data-testid="voice-picker-option"
+                  >
+                    <span className="min-w-0 truncate">
+                      {voice.name.replace(/ - English.*$/, "")}
+                      <span className="ml-1 font-semibold" style={{ color: "var(--text-muted)" }}>
+                        {voiceGender(voice.name) === "man"
+                          ? "Man"
+                          : voiceGender(voice.name) === "woman"
+                            ? "Woman"
+                            : voice.lang.replace(/_/g, "-")}
+                      </span>
+                    </span>
+                    <span
+                      className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{
+                        backgroundColor: selected
+                          ? "var(--color-accent)"
+                          : "rgba(255,255,255,0.2)",
+                      }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

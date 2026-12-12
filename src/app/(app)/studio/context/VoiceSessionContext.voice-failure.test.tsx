@@ -2,31 +2,26 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, act, cleanup } from "@testing-library/react";
 import React from "react";
 import { createInitialTimingMetrics } from "@/features/voice/types";
-import { voiceFailureError } from "@/features/voice/lib/voice-failure";
+import { MockRecognition, installMockRecognition } from "./mock-recognition";
 
 /**
  * Mobile voice failure scenarios (Larry's Android Chrome report: tapping
- * the Studio mic failed silently). These pin the session-state contract
- * the composer renders from:
+ * the Studio mic failed silently), on the free browser-voice path
+ * (2026-12-11). These pin the session-state contract the composer
+ * renders from:
  *
  *  2. Permission denial lands in the dedicated permission_denied state
  *     carrying the exact recovery message — not the generic error state.
  *  3. Permission recovery: after a denial, the next tap (permission now
- *     granted) reaches listening on the SAME mounted session — no page
- *     reload, no wedged guard.
- *  4. A transport/transcription failure surfaces an honest message —
- *     never silence, never a fabricated transcript.
- *  5. Repeated start/stop cycles — including a stop that captured no
- *     speech — never wedge the state machine or stack stale errors.
+ *     granted) reaches listening on the SAME mounted session.
+ *  4. A recognition failure surfaces an honest message — never silence,
+ *     never a fabricated transcript.
+ *  5. Repeated start/stop cycles never wedge the state machine.
+ *  6. A browser without recognition lands in the unsupported state with
+ *     a plain message — never a silent dead button, never cloud fallback.
  */
 
-type TranscriptOptions = {
-  onTranscript?: (text: string, final: boolean, metadata?: { speechDurationMs?: number }) => void;
-  onError?: (msg: string) => void;
-};
-
 const mocks = vi.hoisted(() => {
-  const holder: { options: TranscriptOptions | null } = { options: null };
   const inworld = {
     speakText: vi.fn(async () => {}),
     pauseMic: vi.fn(),
@@ -35,17 +30,10 @@ const mocks = vi.hoisted(() => {
     stopListening: vi.fn(),
     disconnect: vi.fn(),
     interrupt: vi.fn(),
-    connect: vi.fn(async () => {}),
-    startMicrophone: vi.fn(async () => {}),
-    triggerResponse: vi.fn(),
-    isMicPaused: vi.fn(() => false),
     getVadState: vi.fn((): string => "idle"),
     getLastSpeechDurationMs: vi.fn(() => 0),
     getPeakLevel: vi.fn(() => 0),
     didLastTtsPlayAudio: vi.fn(() => false),
-    isConnected: true,
-    isListening: false,
-    error: null as string | null,
   };
   const state = {
     activeAgent: "litt",
@@ -56,14 +44,11 @@ const mocks = vi.hoisted(() => {
   const useVoiceStore = (sel?: (s: typeof state) => unknown) =>
     sel ? sel(state) : state;
   (useVoiceStore as { getState?: () => typeof state }).getState = () => state;
-  return { holder, inworld, state, useVoiceStore };
+  return { inworld, state, useVoiceStore };
 });
 
 vi.mock("@/features/voice/hooks/useInworldSession", () => ({
-  useInworldSession: (options: TranscriptOptions) => {
-    mocks.holder.options = options;
-    return mocks.inworld;
-  },
+  useInworldSession: () => mocks.inworld,
 }));
 
 vi.mock("@/features/voice/store/useVoiceStore", () => ({
@@ -72,47 +57,31 @@ vi.mock("@/features/voice/store/useVoiceStore", () => ({
 
 import { VoiceSessionProvider, useVoiceSession, type VoiceSessionCtx } from "./VoiceSessionContext";
 
-function stubNavigator(withMic: boolean) {
-  vi.stubGlobal(
-    "navigator",
-    Object.defineProperty({}, "mediaDevices", {
-      value: withMic
-        ? {
-            getUserMedia: vi.fn(async () => ({
-              getTracks: () => [],
-              getAudioTracks: () => [],
-            })),
-            enumerateDevices: vi.fn(async () => []),
-            addEventListener: vi.fn(),
-            removeEventListener: vi.fn(),
-          }
-        : {
-            // No getUserMedia at all — the unsupported-browser shape.
-            enumerateDevices: vi.fn(async () => []),
-            addEventListener: vi.fn(),
-            removeEventListener: vi.fn(),
-          },
-      configurable: true,
-    }),
-  );
-}
-
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
-  mocks.holder.options = null;
   mocks.state.timing = createInitialTimingMetrics();
-  mocks.inworld.getLastSpeechDurationMs.mockReturnValue(0);
-  mocks.inworld.getVadState.mockReturnValue("idle");
-  mocks.inworld.getPeakLevel.mockReturnValue(0);
-  mocks.inworld.startListening.mockImplementation(async () => {});
-  stubNavigator(true);
+  installMockRecognition();
+  vi.stubGlobal(
+    "navigator",
+    Object.defineProperty({}, "mediaDevices", {
+      value: {
+        getUserMedia: vi.fn(async () => ({
+          getTracks: () => [],
+          getAudioTracks: () => [],
+        })),
+        enumerateDevices: vi.fn(async () => []),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      configurable: true,
+    }),
+  );
 });
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  vi.useRealTimers();
 });
 
 function mountSession() {
@@ -131,13 +100,12 @@ function mountSession() {
 
 describe("scenario 2 — permission denial is a named state with the recovery message", () => {
   it("lands in permission_denied (not generic error) with the Android Chrome recovery steps", async () => {
-    mocks.inworld.startListening.mockRejectedValueOnce(
-      voiceFailureError("permission_denied"),
-    );
     const getSession = mountSession();
-
     await act(async () => {
       await getSession().startVoice();
+    });
+    act(() => {
+      MockRecognition.latest().emitError("not-allowed");
     });
 
     expect(getSession().voiceState).toBe("permission_denied");
@@ -145,39 +113,21 @@ describe("scenario 2 — permission denial is a named state with the recovery me
     expect(getSession().errorMessage).toMatch(/address bar/);
     expect(getSession().errorMessage).toMatch(/Permissions/);
     expect(getSession().errorMessage).toMatch(/reload the page/);
-  });
-
-  it("a raw NotAllowedError from the transport also lands in permission_denied", async () => {
-    mocks.inworld.startListening.mockRejectedValueOnce(
-      new DOMException("Permission denied", "NotAllowedError"),
-    );
-    const getSession = mountSession();
-
-    await act(async () => {
-      await getSession().startVoice();
-    });
-
-    expect(getSession().voiceState).toBe("permission_denied");
-    expect(getSession().errorMessage).toMatch(/address bar/);
+    expect(mocks.inworld.startListening).not.toHaveBeenCalled();
   });
 });
 
 describe("scenario 3 — permission recovery without a page reload", () => {
   it("denial then grant: the next tap on the same session reaches listening and clears the error", async () => {
-    mocks.inworld.startListening.mockRejectedValueOnce(
-      voiceFailureError("permission_denied"),
-    );
     const getSession = mountSession();
-
     await act(async () => {
       await getSession().startVoice();
     });
+    act(() => {
+      MockRecognition.latest().emitError("not-allowed");
+    });
     expect(getSession().voiceState).toBe("permission_denied");
 
-    // The user follows the message (site permission → Allow) and taps
-    // the mic again. No remount, no reload: the same provider instance
-    // must accept the start — the state guard must treat
-    // permission_denied as startable.
     await act(async () => {
       await getSession().startVoice();
     });
@@ -187,23 +137,21 @@ describe("scenario 3 — permission recovery without a page reload", () => {
   });
 });
 
-describe("scenario 4 — transport/transcription failure is honest, never silent, never fake", () => {
-  it("a connect timeout surfaces the check-your-connection message in the error state", async () => {
-    mocks.inworld.startListening.mockRejectedValueOnce(
-      new Error("Voice connection timed out. Please try again."),
-    );
+describe("scenario 4 — recognition failure is honest, never silent, never fake", () => {
+  it("a network failure surfaces the check-your-connection message in the error state", async () => {
     const getSession = mountSession();
-
     await act(async () => {
       await getSession().startVoice();
     });
+    act(() => {
+      MockRecognition.latest().emitError("network");
+    });
 
     expect(getSession().voiceState).toBe("error");
-    expect(getSession().errorMessage).toMatch(/took too long/i);
     expect(getSession().errorMessage).toMatch(/connection/i);
   });
 
-  it("a mid-session transcription error reaches the user verbatim and writes nothing to the composer", async () => {
+  it("a mid-session recognition error writes nothing to the composer", async () => {
     const getSession = mountSession();
     const composer = vi.fn();
     act(() => {
@@ -215,12 +163,10 @@ describe("scenario 4 — transport/transcription failure is honest, never silent
     expect(getSession().voiceState).toBe("listening");
 
     act(() => {
-      mocks.holder.options?.onError?.("Inworld transcription failed");
+      MockRecognition.latest().emitError("network");
     });
 
     expect(getSession().voiceState).toBe("error");
-    expect(getSession().errorMessage).toMatch(/transcription failed/i);
-    // No fabricated transcript was delivered anywhere.
     expect(composer).not.toHaveBeenCalled();
   });
 });
@@ -233,47 +179,31 @@ describe("scenario 5 — repeated cycles never wedge", () => {
       getSession().setOnTranscriptComplete(composer);
     });
 
-    // Cycle 1: record, stop with nothing heard.
     await act(async () => {
       await getSession().startVoice();
     });
     expect(getSession().voiceState).toBe("listening");
-
-    vi.useFakeTimers();
     act(() => {
       getSession().stopVoice();
     });
-    act(() => {
-      vi.advanceTimersByTime(8_000);
-    });
     expect(getSession().voiceState).toBe("idle");
     expect(getSession().errorMessage).toMatch(/didn't hear/i);
-    vi.useRealTimers();
 
-    // Cycle 2: the didn't-hear notice must not wedge or carry over —
-    // a fresh start clears it and reaches listening.
     await act(async () => {
       await getSession().startVoice();
     });
     expect(getSession().voiceState).toBe("listening");
     expect(getSession().errorMessage).toBeNull();
 
-    // Real speech this time: push-to-talk stop, then the transcript the
-    // STT wait was holding for lands in the composer (speechDurationMs 0
-    // is the proven PTT-stop delivery shape — see the transcript-delivery
-    // suite).
     act(() => {
-      getSession().stopVoice();
+      MockRecognition.latest().emitFinal("build me a bakery site");
     });
     act(() => {
-      mocks.holder.options?.onTranscript?.("build me a bakery site", true, {
-        speechDurationMs: 0,
-      });
+      getSession().stopVoice();
     });
     expect(composer).toHaveBeenCalledWith("build me a bakery site");
     expect(getSession().voiceState).toBe("idle");
 
-    // Cycle 3: still startable after a completed turn.
     await act(async () => {
       await getSession().startVoice();
     });
@@ -282,21 +212,24 @@ describe("scenario 5 — repeated cycles never wedge", () => {
   });
 
   it("two failures in a row leave the latest message, and a later success still starts", async () => {
-    mocks.inworld.startListening
-      .mockRejectedValueOnce(voiceFailureError("permission_denied"))
-      .mockRejectedValueOnce(new Error("Voice connection failed. Please try again."));
     const getSession = mountSession();
 
     await act(async () => {
       await getSession().startVoice();
+    });
+    act(() => {
+      MockRecognition.latest().emitError("not-allowed");
     });
     expect(getSession().voiceState).toBe("permission_denied");
 
     await act(async () => {
       await getSession().startVoice();
     });
+    act(() => {
+      MockRecognition.latest().emitError("network");
+    });
     expect(getSession().voiceState).toBe("error");
-    expect(getSession().errorMessage).toMatch(/couldn't be reached/i);
+    expect(getSession().errorMessage).toMatch(/connection/i);
 
     await act(async () => {
       await getSession().startVoice();
@@ -307,8 +240,9 @@ describe("scenario 5 — repeated cycles never wedge", () => {
 });
 
 describe("unsupported browser — the dedicated state is reachable", () => {
-  it("no getUserMedia → unsupported state with the try-another-browser message", async () => {
-    stubNavigator(false);
+  it("no speech recognition → unsupported state with a plain message, no cloud fallback", async () => {
+    vi.stubGlobal("webkitSpeechRecognition", undefined);
+    vi.stubGlobal("SpeechRecognition", undefined);
     const getSession = mountSession();
 
     await act(async () => {
@@ -324,19 +258,16 @@ describe("unsupported browser — the dedicated state is reachable", () => {
 describe("mic tap while a transcript waits — never a silent dead button", () => {
   it("sets a visible notice instead of swallowing the tap", async () => {
     const getSession = mountSession();
-    // No setOnTranscriptComplete: push-to-talk stop, then a
-    // content-bearing transcript that the VAD-duration gate rejects
-    // falls back to the transcript_ready draft.
+    // No setOnTranscriptComplete: dictation falls back to the
+    // transcript_ready draft.
     await act(async () => {
       await getSession().startVoice();
     });
     act(() => {
-      getSession().stopVoice();
+      MockRecognition.latest().emitFinal("a real sentence here");
     });
     act(() => {
-      mocks.holder.options?.onTranscript?.("a real sentence here", true, {
-        speechDurationMs: 0,
-      });
+      getSession().stopVoice();
     });
     expect(getSession().voiceState).toBe("transcript_ready");
 
@@ -344,8 +275,6 @@ describe("mic tap while a transcript waits — never a silent dead button", () =
       await getSession().startVoice();
     });
 
-    // The tap must not vanish: a notice explains why recording didn't
-    // restart, and the waiting transcript is left untouched.
     expect(getSession().errorMessage).toMatch(/transcript/i);
     expect(getSession().voiceState).toBe("transcript_ready");
   });

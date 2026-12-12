@@ -16,7 +16,7 @@ describe("WorkPeekCard", () => {
   beforeEach(() => {
     localStorage.clear();
     usePopupAreaStore.setState({ areaVisible: true, autoPopups: true });
-    useExecutionStore.setState({ phase: "editing", isRunning: true });
+    useExecutionStore.setState({ phase: "editing", isRunning: true, pendingApproval: null, approvalPhase: "idle" } as never);
   });
 
   it("renders the small peek with the run's live phase and an explicit Open action", () => {
@@ -30,6 +30,29 @@ describe("WorkPeekCard", () => {
     useExecutionStore.setState({ phase: "awaiting_approval", isRunning: true });
     render(<WorkPeekCard onExpand={vi.fn()} onClose={vi.fn()} />);
     expect(screen.getByTestId("work-peek-status")).toHaveTextContent("Waiting for your approval");
+  });
+
+  it("a pending approval reads Waiting for your approval even when the raw phase says Planning", () => {
+    useExecutionStore.setState({
+      phase: "planning",
+      isRunning: true,
+      pendingApproval: { toolId: "files.write", reason: "Approve this build step", pausedRunId: "p1" },
+      approvalPhase: "idle",
+    } as never);
+    render(<WorkPeekCard variant="mobile" onExpand={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId("work-peek-status")).toHaveTextContent("Waiting for your approval");
+    expect(screen.getByTestId("work-peek-open")).toHaveTextContent("Review approval");
+  });
+
+  it("an approved publish in flight reads Publishing, not waiting", () => {
+    useExecutionStore.setState({
+      phase: "awaiting_approval",
+      isRunning: true,
+      pendingApproval: { toolId: "deploy.preview", reason: "Publish", pausedRunId: "p2" },
+      approvalPhase: "executing",
+    } as never);
+    render(<WorkPeekCard variant="mobile" onExpand={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId("work-peek-status")).toHaveTextContent("Publishing…");
   });
 
   it("Open calls onExpand (stage two) and the close control calls onClose — nothing auto-expands", () => {
@@ -48,8 +71,15 @@ describe("WorkPeekCard", () => {
     expect(screen.queryByTestId("popup-area-auto-switch")).toBeNull();
   });
 
-  it("the mobile variant carries the area's own Auto pop-ups switch, wired to the same store", () => {
+  it("the mobile variant is a small floating PiP window with its Auto pop-ups switch", () => {
     render(<WorkPeekCard variant="mobile" showAutoPopupsSwitch onExpand={vi.fn()} onClose={vi.fn()} />);
+    const card = screen.getByTestId("work-peek-card");
+    expect(card).toHaveAttribute("aria-label", "LiTT work window");
+    expect(card.className).toContain("rounded-2xl");
+    expect(card.className).toContain("w-[208px]");
+    expect(card.className).not.toContain("w-[calc(100%-16px)]");
+    expect(screen.getByTestId("work-peek-titlebar")).toBeTruthy();
+    expect(screen.getByTestId("work-peek-open").className).toContain("min-h-9");
     const toggle = screen.getByTestId("popup-area-auto-switch");
     expect(toggle).toHaveAttribute("aria-checked", "true");
     fireEvent.click(toggle);
