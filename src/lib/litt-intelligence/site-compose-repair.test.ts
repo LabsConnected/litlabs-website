@@ -69,3 +69,29 @@ describe("pack compose overwrite marking", () => {
     expect((bare as { inputs: Record<string, unknown> }).inputs.allowOverwrite).toBeUndefined();
   });
 });
+
+describe("kind-less section repair", () => {
+  it("infers kinds from headings/shape instead of bouncing every section", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { heading: "Our Services", items: [{ title: "Bath", text: "From $45" }] },
+        { type: "reviews", items: [{ quote: "Great!", author: "Jane" }] },
+        { heading: "Gallery", images: ["groomer brushing fluffy dog"] },
+        { heading: "Book a Visit", fields: [{ name: "name", label: "Name", type: "text" }] },
+        { heading: "Mystery" },
+      ],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const kinds = (repaired.sections as Array<Record<string, unknown>>).map((s) => s.kind);
+    expect(kinds).toContain("services");
+    expect(kinds).toContain("testimonials");
+    expect(kinds).toContain("gallery");
+    expect(kinds).toContain("booking");
+    expect(kinds.every((k) => typeof k === "string" && k.length > 0)).toBe(true);
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+    expect(v.ok).toBe(true);
+  });
+});
