@@ -89,7 +89,10 @@ const PHONE_DEFAULTS = {
   host: "100.96.125.123",
   port: 8022,
   user: "u0_a235",
-  inference: "http://127.0.0.1:11434",
+  // The phone runs no Ollama daemon; its inference is PC-assisted. Probing
+  // localhost on the phone produced a false negative there while probing the
+  // same default from the PC hit the PC daemon and produced a false positive.
+  inference: PC_DEFAULTS.inference,
 } as const;
 
 /** Termux's home. Used ONLY when the phone is a REMOTE device: `homedir()`
@@ -197,7 +200,9 @@ export function loadDeviceRegistry(
         ? join(homedir(), "litt-canonical")
         : `${TERMUX_HOME}/litt-canonical`),
     inferenceEndpoint:
-      env.LITT_PHONE_OLLAMA ?? file.phone?.inferenceEndpoint ?? PHONE_DEFAULTS.inference,
+      env.LITT_PHONE_OLLAMA ??
+      file.phone?.inferenceEndpoint ??
+      (localId === "phone" ? env.LITT_OLLAMA_URL ?? PHONE_DEFAULTS.inference : PHONE_DEFAULTS.inference),
   };
 
   const devices: DeviceSpec[] = [

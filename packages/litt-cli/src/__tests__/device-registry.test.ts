@@ -64,6 +64,13 @@ describe("independent registration", () => {
     expect(getDevice(reg, "phone").workspace).toBe("/home/u/beta");
   });
 
+  it("routes phone inference to the PC-assisted endpoint, not its empty localhost", () => {
+    const onPc = loadDeviceRegistry({}, "win32");
+    expect(getDevice(onPc, "phone").inferenceEndpoint).toBe("http://100.107.123.73:11434");
+    const onPhone = loadDeviceRegistry({ LITT_OLLAMA_URL: "http://10.1.2.3:11434" }, "android");
+    expect(getDevice(onPhone, "phone").inferenceEndpoint).toBe("http://10.1.2.3:11434");
+  });
+
   it("separates the workspace from the inference endpoint", () => {
     const reg = loadDeviceRegistry(
       { LITT_PC_WORKSPACE: "D:/only-files", LITT_PC_OLLAMA: "http://10.0.0.9:11434" },
