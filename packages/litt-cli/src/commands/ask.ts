@@ -62,7 +62,6 @@ import {
   runtimeCandidatesForPath,
 } from "../lib/run-file.js";
 import { createRuntimeSession } from "../lib/runtime-session.js";
-import { BROWSER_TOOL_ENTRIES } from "../lib/browser/tools.js";
 import { configuredMcpServers, registerMcpTools } from "../lib/mcp/register.js";
 import {
   isEditRequest,
@@ -776,10 +775,17 @@ export async function askCommand(args: string[], session?: RuntimeSession): Prom
   // call (policy, approval, path safety). Exact-answer prompts need no
   // repository evidence either way (observed: `Reply with exactly...` ->
   // project.check), so they get the zero-tool registry in every lane.
-  const tools = new ToolRegistry(
-    directAnswerOnly ? {} : BROWSER_TOOL_ENTRIES,
-    { includeDefaults: !directAnswerOnly },
-  );
+  //
+  // The agent-mode registry comes from sess.getDefaultTools() — the SAME
+  // accessor the cockpit (controller.ts) builds its gateway from — rather
+  // than a second, hand-built ToolRegistry(BROWSER_TOOL_ENTRIES) that
+  // happened to compute the same content. Two independently-maintained
+  // copies of "what tools exist" is exactly the shape of bug fixed
+  // elsewhere this session (machine-lane, intent-router): they agree
+  // today and silently drift the next time either one changes.
+  const tools = directAnswerOnly
+    ? new ToolRegistry({}, { includeDefaults: false })
+    : sess.getDefaultTools();
   // ask's own ToolRegistry (exact-answer/lane scoping) and its own
   // TTY-driven ApprovalBridge both need a gateway built for THIS call —
   // createGateway still shares the session's shell/executor/store rather
