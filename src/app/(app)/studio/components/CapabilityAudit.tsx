@@ -51,9 +51,9 @@ export default function CapabilityAudit({ projectId }: { projectId: string | nul
 
     const imgs = (preview.text.match(/<img\b/gi) ?? []).length;
     const placeholder = /placeholder\.svg/i.test(preview.text);
-    out.push({ name: "Photos", pass: preview.ok && imgs > 0 && !placeholder, detail: placeholder ? "Placeholder image still in page" : `${imgs} photo(s) in page` });
+    out.push({ name: "Photos", pass: preview.ok && imgs > 0 && !placeholder, detail: placeholder ? `${(preview.text.match(/placeholder\.svg/gi) ?? []).length} placeholder image(s) still in page` : `${imgs} photo(s) in page` });
 
-    const voiceOk = typeof window !== "undefined" && "speechSynthesis" in window && window.isSecureContext;
+    const voiceOk = typeof window !== "undefined" && window.isSecureContext && ("speechSynthesis" in window || "webkitSpeechRecognition" in window || "SpeechRecognition" in window);
     out.push({ name: "Voice", pass: voiceOk, detail: voiceOk ? "Speech available on secure link" : "Speech unavailable here (needs secure link)" });
 
     const files = projectId

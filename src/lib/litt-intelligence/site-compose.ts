@@ -738,7 +738,7 @@ function renderHero(hero: SitePlanSection | undefined, title: string, descriptio
       html:
         `<section class="hero hero-split no-image"><div class="container"><div>` +
         `<h1>${headline}</h1><p class="lead">${sub}</p>` +
-        `<div class="actions"><a class="btn" href="${ctaHref}">${cta}</a></div></div>` +
+        `<div class="actions"><a class="btn" href="${ctaHref}">${cta}</a><a class="btn btn-ghost" href="#services-1">See services</a></div></div>` +
         `<div class="hero-media"><img data-litt-image="${esc(heroImage, 80)}" alt="${headline}" fetchpriority="high"></div>` +
         `</div></section>`,
     };
@@ -748,7 +748,7 @@ function renderHero(hero: SitePlanSection | undefined, title: string, descriptio
     html:
       `<section class="${cls}"${bgAttr}><div class="container" style="max-width:760px;text-align:center">` +
       `<h1>${headline}</h1><p class="lead" style="margin-left:auto;margin-right:auto">${sub}</p>` +
-      `<div class="actions" style="justify-content:center"><a class="btn" href="${ctaHref}">${cta}</a></div>` +
+      `<div class="actions" style="justify-content:center"><a class="btn" href="${ctaHref}">${cta}</a><a class="btn btn-ghost" href="#services-1">See services</a></div>` +
       `</div></section>`,
   };
 }
@@ -758,7 +758,7 @@ function renderHero(hero: SitePlanSection | undefined, title: string, descriptio
 const MAX_SECTIONS = 12;
 const MAX_PLAN_BYTES = 8000;
 /** §4.5 option A: pack-attached plans get headroom for completeness. */
-const PACK_MAX_SECTIONS = 16;
+const PACK_MAX_SECTIONS = 20;
 const PACK_MAX_PLAN_BYTES = 12000;
 
 export interface ValidateSitePlanOptions {
@@ -1123,6 +1123,49 @@ export function repairSitePlan(
       repairedCopy = JSON.stringify(plan).toLowerCase();
     }
   }
+  // Full-love standard (Larry 2026-12-13): every pack build carries
+  // services 6+, gallery 4+, how, why, area, FAQ 5+, quote form, footer.
+  const ensureKind = (kind: string, heading: string, make: () => Record<string, unknown>) => {
+    let sec = sections.find((x) => String(x.kind).toLowerCase() === kind);
+    if (!sec) { sec = { kind, heading, ...make() }; sections.push(sec); }
+    return sec;
+  };
+  const svc = ensureKind("services", "Services", () => ({ items: [] }));
+  if (!Array.isArray(svc.items)) svc.items = [];
+  while ((svc.items as unknown[]).length < 6) {
+    const demoSvc = pack.demoServices?.[(svc.items as unknown[]).length % Math.max(pack.demoServices.length, 1)];
+    (svc.items as unknown[]).push(demoSvc ? { ...demoSvc } : { title: `${pack.label} service ${(svc.items as unknown[]).length + 1}`, text: pack.summary });
+  }
+  const gal = ensureKind("gallery", "Gallery", () => ({ images: [] }));
+  if (!Array.isArray(gal.images) || gal.images.length < 4) gal.images = allowedSubjects.slice(0, Math.max(4, Array.isArray(gal.images) ? gal.images.length : 0));
+  ensureKind("process", "How it works", () => ({ items: [
+    { title: "Tell us what you need", text: "Share the details in the request form." },
+    { title: "We confirm the plan", text: "We reply with next steps and timing to confirm." },
+    { title: "We get it done", text: "Quality work, checked before we call it finished." },
+  ] }));
+  ensureKind("features", "Why choose us", () => ({ items: demo?.features?.length ? demo.features.slice(0, 4).map((d) => ({ ...d })) : [
+    { title: "Local and accountable", text: pack.summary },
+    { title: "Clear communication", text: "Straight answers before, during, and after the job." },
+    { title: "Quality checked", text: "We check the finished work before calling it done." },
+  ] }));
+  ensureKind("areas", "Service area", () => ({ towns: ["Your town — update your service area"] }));
+  const faq = ensureKind("faq", "Frequently asked questions", () => ({ items: [] }));
+  if (!Array.isArray(faq.items)) faq.items = [];
+  const faqSeed = [
+    ["How do I get started?", "Use the request form and we will confirm the next step."],
+    ["What does it cost?", "Pricing depends on the job — ask for a quote; no price is promised here."],
+    ["How soon can you help?", "Timing depends on availability; we confirm it with you directly."],
+    ["What areas do you serve?", "See the service area section; ask if your town is not listed."],
+    ["What should I prepare?", "Share photos and details in your request so we can plan properly."],
+  ];
+  while ((faq.items as unknown[]).length < 5) {
+    const [question, answer] = faqSeed[(faq.items as unknown[]).length];
+    (faq.items as unknown[]).push({ question, answer });
+  }
+  if (!sections.some((x) => ["form", "booking"].includes(String(x.kind).toLowerCase()))) {
+    sections.push(synthesize({ kind: "form", label: "Request a quote", headingHints: ["Request a quote"] } as never));
+  }
+  ensureKind("footer", "Footer", () => ({ text: footerText }));
   // Footer last, section cap.
   const footerIdx = sections.findIndex((s) => String(s.kind).toLowerCase() === "footer");
   if (footerIdx >= 0 && footerIdx !== sections.length - 1) {

@@ -61,7 +61,9 @@ function page(header: string, extraBody = ""): string {
     "<!DOCTYPE html>",
     "<html><head><title>QA Test Roofing — Grand Haven</title></head><body>",
     header,
-    `<main><section class="hero"><h1>Roofing done right</h1><p>${BODY_TEXT}</p></section>${extraBody}</main>`,
+    `<style>.site-nav{position:sticky}</style><main><section class="hero"><h1>Roofing done right</h1><p>${BODY_TEXT}</p><img data-litt-image="homeowner and roofer inspecting roof" alt="Roofer"></section>` +
+      ["Services","Gallery","How it works","Why choose us","Service area","FAQ Questions"].map((h) => `<section><h2>${h}</h2>${"<img data-litt-image=\"homeowner and roofer inspecting roof\" alt=\"Roof\">".repeat(1)}</section>`).join("") +
+      `<section><form><input name="name"></form></section>${extraBody}</main>`,
     "<footer><p>QA Test Roofing · Grand Haven, MI</p></footer>",
     "</body></html>",
   ].join("\n");

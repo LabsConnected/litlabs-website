@@ -25,6 +25,7 @@ export interface ArchetypeAssessment {
   gaps: string[];
 }
 
+import { assessFullLoveHtml } from "./full-love";
 const SECTION_RE = /<section[\s>]/gi;
 
 export function assessArchetypeHtml(content: string): ArchetypeAssessment {
@@ -50,6 +51,7 @@ export function assessArchetypeHtml(content: string): ArchetypeAssessment {
   const depthMarkers = ["gallery", "about", "book", "contact", "hours", "reviews", "faq"]
     .filter((m) => lower.includes(m)).length;
   if (depthMarkers < 3) gaps.push("thin section depth (gallery/about/booking/contact)");
+  for (const g of assessFullLoveHtml(html)) if (!gaps.includes(g)) gaps.push(g);
   return { isFullPage: true, gaps };
 }
 
@@ -77,7 +79,7 @@ export function archetypeGateError(input: {
   return (
     `files.write refused: this run has the "${input.packId}" topic pack attached, and a new ` +
     `business page must be built with ONE site.compose call satisfying that pack — photo-led ` +
-    `hero, services with prices, about, gallery, booking/contact, footer — not hand-written ` +
+    `hero, 6+ services, gallery, how-it-works, why-choose-us, service area, FAQ, quote form, footer (full-love standard) — not hand-written ` +
     `HTML.${gapText} Emit site.compose with "pack": "${input.packId}" and the full plan now. ` +
     `Edits to an existing page still go through apply_patch or site.patch.`
   );

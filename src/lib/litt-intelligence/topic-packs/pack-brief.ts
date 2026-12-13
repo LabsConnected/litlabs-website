@@ -16,6 +16,7 @@
 import type { SitePlan, SitePlanSection } from "../site-compose";
 import type { BlockReq, PackSectionReq, TopicPack } from "./types";
 import { normText } from "./pack-validation";
+import { FULL_LOVE_PROMPT } from "../full-love";
 
 // ─── Skeleton (§4.3.2) ───────────────────────────────────────────────
 
@@ -153,6 +154,7 @@ export function buildPackBrief(pack: TopicPack): string {
   const lines: string[] = [];
   lines.push(`## Topic pack: ${pack.label} (${pack.id})`);
   lines.push(pack.summary);
+  lines.push(FULL_LOVE_PROMPT);
   lines.push(
     `Build this site with ONE site.compose call whose plan satisfies the ${pack.id} pack, and pass "pack": "${pack.id}" in the call. ` +
       `Theme default: ${pack.themeDefaults.theme}, accentHue ${pack.themeDefaults.accentHue} (override only if the user asked).`,

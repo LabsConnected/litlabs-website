@@ -48,6 +48,7 @@ import { checkHeaderNav } from "../litt-intelligence/rendered-layout";
 import { checkDesignContract } from "../litt-intelligence/design-contract";
 import { checkImageTopics } from "../litt-intelligence/image-topic-check";
 import { loadProjectDesignSpec } from "../litt-intelligence/design-spec-flow";
+import { assessFullLoveHtml } from "../litt-intelligence/full-love";
 import { getPack } from "../litt-intelligence/topic-packs";
 import type { PublishGateInput, PublishGateResult } from "./publish-gates";
 
@@ -151,6 +152,14 @@ export async function runBuildQualityGate(
     }
   }
 
+  if (pack) {
+    const gaps: JudgedViolation[] = [];
+    for (const path of htmlPaths) {
+      const content = byPath.get(path.replace(/\\/g, "/").replace(/^\/+/, "")) ?? "";
+      for (const g of assessFullLoveHtml(content)) gaps.push({ path, detail: g });
+    }
+    if (gaps.length) sections.push(section("The page is below Larry's full-love build standard (sticky header/mobile menu, photo hero, 6+ services, gallery, how, why, area, FAQ, quote form, footer, real photos rendering in preview):", gaps));
+  }
   if (sections.length === 0) return pass;
 
   return {

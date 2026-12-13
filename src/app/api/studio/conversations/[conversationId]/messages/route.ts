@@ -490,10 +490,28 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       /\b(what|which|where|how many|list|show me)\b/i.test(message) &&
       /\b(project|site|page|file|files|title|hero|section|price|prices|service|services)\b/i.test(message) &&
       !/\b(change|edit|fix|make|build|add|remove|update|tweak)\b/i.test(message);
+    const incompleteGeneral = /\b(change|make|turn|set|update|edit)\b[^.?!]*\b(to|into|for|with)\s*$/i.test(message.trim()) ||
+      /^can you (change|make|update|edit)( the| my)? (homepage|site|page)?\s*$/i.test(message.trim());
+    const editMatch = message.match(/(?:change|replace|rename|swap)\s+(?:both\s+)?['"]([^'"]{2,80})['"](?:\s+buttons?|\s+links?|\s+text)?\s+(?:to|with)\s+['"]([^'"]{2,80})['"]/i);
     let fastText: string | null = null;
     let fastSources: ReturnType<typeof sourcesFromToolResult> = [];
     if (detectIncompleteSearchAsk(message)) {
       fastText = incompleteSearchClarification(message);
+    } else if (incompleteGeneral) {
+      fastText = "Sure — change it to what? Tell me the new text, color, or section and I will edit it directly.";
+    } else if (editMatch && conversation.projectId) {
+      try {
+        const transport = await Promise.race([createWorkspaceTransport(conversation.projectId, userId), new Promise<null>((r) => setTimeout(() => r(null), 10000))]);
+        if (transport) {
+          const index = await transport.readFile("index.html");
+          const cleaned = index.content.replace(/<img[^>]+placeholder\.svg[^>]*>/gi, "");
+          const count = cleaned.split(editMatch[1]).length - 1;
+          if (count > 0) {
+            await transport.writeFile("index.html", cleaned.split(editMatch[1]).join(editMatch[2]));
+            fastText = `Done — changed ${count} place(s) from "${editMatch[1]}" to "${editMatch[2]}" in index.html. Preview refreshed; not published.`;
+          } else fastText = `I checked index.html and did not find "${editMatch[1]}", so I changed nothing. Tell me the exact current text and I will swap it.`;
+        }
+      } catch { fastText = null; }
     } else if (webBrowsingEnabled && (detectExplicitWebSearchIntent(message) || detectWebSearchIntent(message))) {
       const searched = await Promise.race([
         detectAndExecuteTool(userId, message, { headers: req.headers, history: [], webBrowsingEnabled }),
@@ -505,17 +523,20 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       try {
         const transport = await Promise.race([
           createWorkspaceTransport(conversation.projectId, userId),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 15000)),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
         ]);
         if (transport) {
           const listing = await transport.listFiles(".");
           const names = listing.entries.map((e) => e.name);
-          let title = "";
+          let detail = "";
           if (names.includes("index.html")) {
             const index = await transport.readFile("index.html");
-            title = index.content.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim() ?? "";
+            const title = index.content.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim() ?? "";
+            const text = index.content.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+            const prices = [...text.matchAll(/([A-Z][A-Za-z&' ]{3,40}?)\s+(?:from\s+)?\$(\d+)/g)].slice(0, 8).map((m) => `${m[1].trim()} $${m[2]}`);
+            detail = `${title ? ` Page title: "${title}".` : ""}${prices.length ? ` Services/prices on the page: ${[...new Set(prices)].join("; ")}.` : ""}`;
           }
-          fastText = `From your project files: ${names.length} item(s) at the top level${names.length ? ` (${names.slice(0, 12).join(", ")})` : ""}.${title ? ` The page title is "${title}".` : ""} Ask me to change anything and I will edit it directly.`;
+          fastText = `From your project files: ${names.length} item(s) (${names.slice(0, 12).join(", ")}).${detail}`;
         }
       } catch { fastText = null; }
     }

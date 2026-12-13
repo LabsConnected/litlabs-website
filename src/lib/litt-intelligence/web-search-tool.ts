@@ -110,8 +110,12 @@ export function formatCoreSearchResults(
 ): string {
   const lines: string[] = [];
 
-  const answer = result.answer ? cleanSearchText(result.answer) : "";
-  const abstract = result.abstract ? cleanSearchText(result.abstract) : "";
+  const queryTerms0 = result.query.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length > 2 && !["nearest","closest","near","search","find","the","for","and","with","tell","name","address","source"].includes(w));
+  const relevant = (t: string) => !t || queryTerms0.length === 0 || queryTerms0.some((term) => t.toLowerCase().includes(term) || t.toLowerCase().includes(term.replace(/s$/, "")));
+  const answerRaw = result.answer ? cleanSearchText(result.answer) : "";
+  const abstractRaw = result.abstract ? cleanSearchText(result.abstract) : "";
+  const answer = relevant(answerRaw) ? answerRaw : "";
+  const abstract = relevant(abstractRaw) ? abstractRaw : "";
   const queryTerms = result.query.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/)
     .filter((w) => w.length > 2 && !["nearest","closest","near","search","find","the","for","and","with"].includes(w));
   const liteResults = (result.results ?? []).filter((r) => r.title)
@@ -120,7 +124,7 @@ export function formatCoreSearchResults(
       const score = queryTerms.filter((term) => hay.includes(term) || hay.includes(term.replace(/s$/, ""))).length;
       return { r, score };
     })
-    .filter(({ score }) => queryTerms.length === 0 || score > 0)
+    .filter(({ score }) => queryTerms.length === 0 || score >= Math.min(2, queryTerms.length))
     .sort((a, b) => b.score - a.score)
     .map(({ r }) => r);
 
