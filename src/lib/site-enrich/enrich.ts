@@ -968,7 +968,7 @@ export async function enrichStaticSiteVisuals(
         // slot drops out entirely (fewer slots, quality over count);
         // hero/about slots keep the honest labeled placeholder and
         // stay named unresolved so the quality gate still sees them.
-        const isGallerySlot = /data-litt-slot\s*=\s*["']gallery["']/i.test(slot.raw) || slots.indexOf(slot) > 0 || /gallery|happy|guest/i.test(slot.raw);
+        const isGallerySlot = /data-litt-slot\s*=\s*["']gallery["']/i.test(slot.raw);
         if (!sitePath && isGallerySlot) {
           html = html.replace(slot.raw, "");
           changed = true;
@@ -1010,7 +1010,14 @@ export async function enrichStaticSiteVisuals(
           placementFromTag(full, file, "bg", phase2Snapshot, m.index ?? 0),
         );
         const sitePath = placed?.sitePath ?? null;
-        if (!sitePath) continue;
+        if (!sitePath) {
+          // Hero/background failure must be named, not silent
+          // (Larry 2026-12-13: hero shipped with no photo).
+          report.placeholdersUsed += 1;
+          const label = `background slot: ${String(kw)}`;
+          if (!report.unresolvedPlaceholders.includes(label)) report.unresolvedPlaceholders.push(label);
+          continue;
+        }
         const styleM = (pre + post).match(STYLE_ATTR_RE);
         const bgDecl = `background-image:url('${sitePath}');background-size:cover;background-position:center;`;
         const inner = styleM

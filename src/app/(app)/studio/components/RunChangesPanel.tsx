@@ -66,10 +66,13 @@ export default function RunChangesPanel({
   projectId,
   busy,
   refreshKey,
+  hideWhenEmpty = false,
 }: {
   projectId: string | null;
   busy: boolean;
   refreshKey: unknown;
+  /** Jobs: render nothing instead of a dead empty panel. */
+  hideWhenEmpty?: boolean;
 }) {
   // Re-read once a run finishes (busy → false) or files change.
   const { before, after, loading, error, reload } = useRunCheckpoints(projectId, `${busy}:${String(refreshKey)}`);
@@ -114,15 +117,16 @@ export default function RunChangesPanel({
   }, [projectId, before, after]);
 
   if (!projectId) {
-    return <Empty text="Open a project to see its changes." />;
+    return hideWhenEmpty ? null : <Empty text="Open a project to see its changes." />;
   }
   if (loading && !after && !before) {
-    return <Empty text="Loading changes…" />;
+    return hideWhenEmpty ? null : <Empty text="Loading changes…" />;
   }
   if (error) {
     return <Empty text={error} />;
   }
   if (!after) {
+    if (hideWhenEmpty && !busy) return null;
     return <Empty text={busy ? "LiTT is working — changes appear here when the run saves them." : "No LiTT changes yet. Every change LiTT makes is saved as a checkpoint you can accept or revert."} />;
   }
 

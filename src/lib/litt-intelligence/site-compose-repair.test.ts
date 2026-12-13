@@ -36,7 +36,8 @@ describe("pack plan repair", () => {
     expect(html).not.toContain("8 AM - 6 PM");
     expect(html.toLowerCase()).not.toContain("cat resting");
     expect(html).toContain("Sample review");
-    expect(html).toContain("Hours to confirm");
+    expect(html).toContain("By appointment");
+    expect(html).not.toContain("Hours to confirm");
   });
 });
 

@@ -220,7 +220,11 @@ export function scoreRelevance(
   const SIGNAGE_TOKENS = ["sign", "signage", "storefront", "shopfront", "facade", "lettering", "logo", "banner", "poster", "advertisement"];
   const topicAsksSignage = wanted.some((t) => SIGNAGE_TOKENS.includes(t) || t === "exterior" || t === "shop" || t === "store");
   const phoneLike = /(?:\+\d{1,3}[\s().-]?)?(?:\(?0\d{2,4}\)?[\s().-])\d{3,4}[\s().-]\d{3,4}\b/.test(rawSignalText);
-  if (!topicAsksSignage && (SIGNAGE_TOKENS.some((t) => weighted.has(t)) || phoneLike)) {
+  // "Dog Grooming by Heidi" — another business's name in the title is
+  // signage/branding even when no sign token is tagged (Larry 2026-12-13).
+  const otherBusinessName = /\b(?:grooming|salon|studio|shop|parlour|parlor)\s+by\s+[a-z]+\b/i.test(rawSignalText)
+    || /\bby\s+heidi\b/i.test(rawSignalText);
+  if (!topicAsksSignage && (SIGNAGE_TOKENS.some((t) => weighted.has(t)) || phoneLike || otherBusinessName)) {
     return { score: 0, accept: false, unknown: false, reasons: ["candidate signals signage/storefront text for a non-signage topic"] };
   }
   const GROOMING_TOKENS = ["groom", "grooming", "groomed", "bath", "bathing", "brush", "brushing", "trim", "nail"];

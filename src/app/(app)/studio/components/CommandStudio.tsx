@@ -28,8 +28,10 @@ import { approvalAwaitingDecision } from "../lib/approval-awaiting";
 import { useConversationStore } from "../stores/useConversationStore";
 import {
   mapStudioTaskToWorktab,
+  dedupeVisibleTasks,
   displayWorktabTitle,
   isPlaceholderTaskTitle,
+  resolveProjectDisplayName,
   resolveAdoptedTaskTitle,
   useWorktabSelections,
   type Worktab,
@@ -2976,19 +2978,19 @@ function CommandStudioContent() {
 
   const serverTasks = studioTasks.tasks;
   const serverActiveTaskId = studioTasks.activeTaskId;
-  const projectDisplayName = capabilities.projectName?.trim() || "New conversation";
+  // Dog site, not "LiTT Chat" (Larry 2026-12-13): generic project
+  // names yield to the built page's own title everywhere below.
+  const displayProjectName = resolveProjectDisplayName(capabilities.projectName, liveSiteTitle);
+  const projectDisplayName = displayProjectName;
 
   // Keep stale placeholder rows recoverable on the server, but do not make
   // a new user stare at inherited "Untitled N" / "Current work" tabs. The
   // active row is retained so its conversation remains bound; the existing
   // send path renames it as soon as the user provides a real request.
-  const visibleServerTasks = useMemo(() => {
-    const meaningful = serverTasks.filter((task) => !isPlaceholderTaskTitle(task.title));
-    const active = serverTasks.find((task) => task.id === serverActiveTaskId);
-    if (meaningful.length === 0) return active ? [active] : serverTasks.slice(0, 1);
-    if (active && !meaningful.some((task) => task.id === active.id)) return [active, ...meaningful];
-    return meaningful;
-  }, [serverActiveTaskId, serverTasks]);
+  const visibleServerTasks = useMemo(
+    () => dedupeVisibleTasks(serverTasks, serverActiveTaskId),
+    [serverActiveTaskId, serverTasks],
+  );
 
   const worktabTabs = useMemo<Worktab[]>(
     () =>
@@ -3074,6 +3076,16 @@ function CommandStudioContent() {
   }, [serverTasks, serverActiveTaskId, worktabTabs, bindWorktab, currentSurface, studioTasks]);
 
   const handleNewWorktab = useCallback(async () => {
+    // Reuse an existing empty placeholder tab instead of minting
+    // another identical "New conversation" (Larry 2026-12-13).
+    const empty = serverTasks.find((t) => !t.conversationId && isPlaceholderTaskTitle(t.title));
+    if (empty) {
+      useExecutionStore.getState().setActiveTaskId(empty.id);
+      void studioTasks.activateTask(empty.id, currentSurface);
+      bindWorktab(mapStudioTaskToWorktab(empty, { surface: currentSurface, selection: null, fallbackTitle: projectDisplayName }));
+      if (studioShellActive) setLittCollapsed(false);
+      return;
+    }
     const task = await studioTasks.createTask({
       title: "New conversation",
       taskType: "general",
@@ -3089,7 +3101,7 @@ function CommandStudioContent() {
     // Shell: a fresh task expands the left LiTT panel — it's where the
     // task gets its first prompt (which also names the task).
     if (studioShellActive) setLittCollapsed(false);
-  }, [studioTasks, bindWorktab, currentSurface, projectDisplayName, studioShellActive]);
+  }, [serverTasks, studioTasks, bindWorktab, currentSurface, projectDisplayName, studioShellActive]);
 
   const handleCloseWorktab = useCallback(async (id: string) => {
     const idx = serverTasks.findIndex((t) => t.id === id);
@@ -3592,7 +3604,7 @@ function CommandStudioContent() {
         onRetry={approvalExpired ? handleReRequestApproval : () => handleResolveApproval("approved")}
         // Names the target of zero-arg gates (project.deploy): the card's
         // structural subject uses the run's own project name verbatim.
-        projectName={capabilities.projectName || undefined}
+        projectName={displayProjectName || undefined}
       />
     </div>
   ) : null;
@@ -3813,7 +3825,7 @@ function CommandStudioContent() {
         >
           <StudioPreviewPanel
             projectId={capabilities.projectId}
-            projectName={capabilities.projectName}
+            projectName={displayProjectName}
             repositoryName={capabilities.repositoryName}
             branch={capabilities.activeBranch}
             sourceKind={capabilities.sourceKind}
@@ -3856,7 +3868,7 @@ function CommandStudioContent() {
       <CommandComposer
         key={activeProjectId ?? "studio-unbound-composer"}
         projectId={activeProjectId}
-        projectName={capabilities.projectName}
+        projectName={displayProjectName}
         value={composerValue}
         onChange={setComposerValue}
         onSend={handleComposerSend}
@@ -3985,6 +3997,7 @@ function CommandStudioContent() {
       conversationId={conversation.selectedConversationId}
       jobsBusy={conversation.busy}
       jobsRefreshKey={workspaceRevision}
+      siteTitle={displayProjectName}
       onOpenChecks={() => requestCodeView("run", "checks")}
     />
   );
@@ -3995,7 +4008,7 @@ function CommandStudioContent() {
   // only (header/menu entries were removed with the header cleanup).
   const boardChatContent = (
     <BoardChatPanel
-      projectName={capabilities.projectName}
+      projectName={displayProjectName}
       transcript={littTranscript}
       composer={
         <div
@@ -4147,7 +4160,7 @@ function CommandStudioContent() {
   const previewContent = (
     <StudioPreviewPanel
       projectId={capabilities.projectId}
-      projectName={capabilities.projectName}
+      projectName={displayProjectName}
       repositoryName={capabilities.repositoryName}
       branch={capabilities.activeBranch}
       sourceKind={capabilities.sourceKind}
@@ -4317,7 +4330,7 @@ function CommandStudioContent() {
           runId={activityRunId}
           busy={conversation.busy}
           modelLabel={modelLabel}
-          projectName={capabilities.projectName}
+          projectName={displayProjectName}
           terminalStatus={terminalHealthOf(capabilities).label}
         />
       }
@@ -4441,7 +4454,7 @@ function CommandStudioContent() {
             runId={activityRunId}
             busy={conversation.busy}
             modelLabel={modelLabel}
-            projectName={capabilities.projectName}
+            projectName={displayProjectName}
             terminalStatus={terminalHealthOf(capabilities).label}
             missionContent={
               <MissionCards
@@ -4602,7 +4615,7 @@ function CommandStudioContent() {
           mobileLittOpen ? null : (
           <MobileStudioTopBar
             projectId={capabilities.projectId}
-            projectName={capabilities.projectName}
+            projectName={displayProjectName}
             onProjectSelect={handleSelectProject}
             onCreateProject={openProjectNameDialog}
             onDeleteProject={handleDeleteProject}
@@ -5185,7 +5198,7 @@ function CommandStudioContent() {
                   runId={activityRunId}
                   busy={conversation.busy}
                   modelLabel={modelLabel}
-                  projectName={capabilities.projectName}
+                  projectName={displayProjectName}
                   terminalStatus={terminalHealthOf(capabilities).label}
                   missionContent={
                     <MissionCards
@@ -5471,14 +5484,14 @@ function CommandStudioContent() {
               chatContent={littChatContent}
               liveContent={littLiveContent}
               filesContent={projectFilesContent}
-              projectName={capabilities.projectName}
+              projectName={displayProjectName}
               branch={capabilities.activeBranch}
               onOpenTools={() => setMobileToolsOpen(true)}
               onNewChat={startNewMobileChat}
               projectPicker={
                 <StudioProjectPicker
                   projectId={capabilities.projectId}
-                  projectName={capabilities.projectName}
+                  projectName={displayProjectName}
                   onSelect={(id) => handleSelectProject(id)}
                   onCreateProject={openProjectNameDialog}
                   onDeleteProject={handleDeleteProject}

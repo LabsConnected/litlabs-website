@@ -50,7 +50,7 @@ export function mapStudioTaskToWorktab(
 /** Placeholder task names are implementation history, not user-facing identity. */
 export function isPlaceholderTaskTitle(title: string | null | undefined): boolean {
   const normalized = (title ?? "").trim();
-  return !normalized || /^(?:untitled(?: \d+)?|current work|new task)$/i.test(normalized);
+  return !normalized || /^(?:untitled(?: \d+)?|current work|new task|new conversation)$/i.test(normalized);
 }
 
 export function displayWorktabTitle(
@@ -110,4 +110,60 @@ export function useWorktabSelections() {
   );
 
   return { selections, getSelection, setSelection };
+}
+
+/**
+ * Larry 2026-12-13: four identical "New conversation" tabs. Visible tabs
+ * are deduped by conversation, then by normalized title (active wins),
+ * and placeholder tabs collapse to the active one only — real titles stay.
+ */
+export function dedupeVisibleTasks<T extends { id: string; title: string; conversationId: string | null }>(
+  tasks: T[],
+  activeId: string | null | undefined,
+): T[] {
+  const meaningful = tasks.filter((t) => !isPlaceholderTaskTitle(t.title));
+  const active = tasks.find((t) => t.id === activeId);
+  const pool = meaningful.length === 0
+    ? (active ? [active] : tasks.slice(0, 1))
+    : active && !meaningful.some((t) => t.id === active.id)
+      ? [active, ...meaningful]
+      : meaningful;
+  const seenConv = new Set<string>();
+  const seenTitle = new Set<string>();
+  const out: T[] = [];
+  // Active first for dedupe priority, then restore pool order.
+  const ordered = [...pool].sort((a, b) => Number(b.id === activeId) - Number(a.id === activeId));
+  const keep = new Set<string>();
+  for (const t of ordered) {
+    const conv = t.conversationId?.trim();
+    const title = t.title.trim().toLowerCase();
+    if (conv && seenConv.has(conv)) continue;
+    if (!isPlaceholderTaskTitle(t.title) && seenTitle.has(title)) continue;
+    if (conv) seenConv.add(conv);
+    seenTitle.add(title);
+    keep.add(t.id);
+  }
+  for (const t of pool) if (keep.has(t.id)) out.push(t);
+  return out;
+}
+
+/** Built-site title, short form: "Spring Lake Dog Grooming — Pet…" -> "Spring Lake Dog Grooming". */
+export function cleanSiteTitle(title: string | null | undefined): string | null {
+  const raw = (title ?? "").replace(/\s+/g, " ").trim();
+  if (raw.length <= 2) return null;
+  const head = raw.split(/\s+[—–|]\s+/)[0]?.trim();
+  return head && head.length > 2 ? head : raw;
+}
+
+const GENERIC_PROJECT_NAMES = /^(?:litt chat|untitled(?: \d+)?|new conversation|new task|current work)$/i;
+
+/** Dog site, not "LiTT Chat": generic project names yield to the built page title. */
+export function resolveProjectDisplayName(
+  projectName: string | null | undefined,
+  siteTitle: string | null | undefined,
+): string {
+  const project = (projectName ?? "").trim();
+  const site = cleanSiteTitle(siteTitle);
+  if (project && !GENERIC_PROJECT_NAMES.test(project)) return project;
+  return site ?? project ?? "New conversation";
 }

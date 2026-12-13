@@ -961,9 +961,9 @@ export function repairSitePlan(
       sec.images = allowedSubjects.slice(0, Math.max(n, pack.completeness.galleryMinImages, 4));
     } else if (req.kind === "hours") {
       sec.items = [{ day: "Hours", hours: "By appointment — book online for current hours" }];
-      sec.text = "Hours to confirm — update with your real opening hours.";
+      sec.text = "By appointment — book online for current availability.";
     } else if (req.kind === "contact") {
-      sec.items = [{ title: "Book online", text: "Use the booking form — add your phone number and address here." }];
+      sec.items = [{ title: "Book online", text: "Use the booking form below and we will confirm your visit." }];
     } else if (req.kind === "booking" || req.kind === "form") {
       const block = pack.requiredBlocks.find((b) => b.block === "booking" || b.block === "form");
       sec.formKind = block?.formKind ?? (req.kind === "booking" ? "reservation" : "contact");
@@ -980,13 +980,13 @@ export function repairSitePlan(
     } else if (req.kind === "testimonials") {
       sec.items = genericItems(req.label, Math.max(n, pack.completeness.testimonialsMin, 2), ["quote", "author"]);
     } else if (req.kind === "pricing") {
-      sec.plans = [{ name: "Sample package", price: "Ask for pricing", features: ["Sample feature — update with your real offer"] }];
+      sec.plans = [{ name: "Sample package", price: "Ask for pricing", features: ["Sample pricing — final quote confirmed before work starts"] }];
     } else if (req.kind === "faq") {
       sec.items = genericItems(req.label, Math.max(n, 3), ["question", "answer"]).map((it, i) => ({
-        question: `Sample question ${i + 1}?`, answer: "Sample answer — replace with your real answer.",
+        question: ["How do I get started?","What does it cost?","How soon can you help?"][i % 3], answer: "Use the request form and we will confirm details, timing, and pricing with you directly.",
       }));
     } else if (req.kind === "areas") {
-      sec.towns = ["Your town — update your service area"];
+      sec.towns = [title.replace(/\s+(dog grooming|grooming|salon|studio|services?)$/i, "").trim() || "Local area"];
     } else if (req.kind === "services" && pack.demoServices?.length) {
       // Content archetype (2026-12-12): a synthesized services
       // section carries real demo service names + sample prices,
@@ -1020,7 +1020,7 @@ export function repairSitePlan(
     } else if (req.kind === "hours") {
       // Hours are facts: never present model-invented times as real.
       sec.items = [{ day: "Hours", hours: "By appointment — book online for current hours" }];
-      if (!str(sec.text, 400)) sec.text = "Hours to confirm — update with your real opening hours.";
+      if (!str(sec.text, 400)) sec.text = "By appointment — book online for current availability.";
     } else if (req.kind === "booking" || req.kind === "form") {
       const block = pack.requiredBlocks.find((b) => b.block === "booking" || b.block === "form");
       if (block?.formKind) sec.formKind = block.formKind;
@@ -1110,7 +1110,7 @@ export function repairSitePlan(
     }
     if (String(sec.kind).toLowerCase() === "contact" && Array.isArray(sec.items)) {
       for (const it of sec.items.filter(isObj)) {
-        if (!String(it.text ?? "").trim()) it.text = "Book online — add your phone number and address here.";
+        if (!String(it.text ?? "").trim() || /add your (phone|address)/i.test(String(it.text))) it.text = "Book online using the form below.";
       }
     }
   }
@@ -1123,6 +1123,54 @@ export function repairSitePlan(
       repairedCopy = JSON.stringify(plan).toLowerCase();
     }
   }
+  // Duplicate form fields/sections (Larry 2026-12-13): model + pack
+  // top-up produced Name/Your name, Phone/phone_number twice, and
+  // form+booking both. Canonicalize field identity, merge into ONE form.
+  const canonField = (f: Record<string, unknown>): string => {
+    const raw = `${String(f.name ?? "")} ${String(f.label ?? "")}`.toLowerCase().replace(/[^a-z]+/g, " ").trim();
+    if (/\b(e ?mail)\b/.test(raw)) return "email";
+    if (/\b(phone|tel|mobile|cell)\b/.test(raw)) return "phone";
+    if (/\b(date|day|when)\b/.test(raw)) return "date";
+    if (/\b(time)\b/.test(raw)) return "time";
+    if (/\b(pet|dog|breed)\b/.test(raw)) return "pet";
+    if (/\b(service|treatment|package)\b/.test(raw)) return "service";
+    if (/\b(note|message|detail|comment|request)\b/.test(raw)) return "notes";
+    if (/\b(name)\b/.test(raw)) return "name";
+    return raw.replace(/\s+/g, "_") || "field";
+  };
+  const formSections = sections.filter((x) => ["form", "booking"].includes(String(x.kind).toLowerCase()));
+  if (formSections.length > 0) {
+    const keep = formSections[0];
+    const seen = new Set<string>();
+    const merged: Array<Record<string, unknown>> = [];
+    for (const sec of formSections) {
+      for (const f of (Array.isArray(sec.fields) ? sec.fields.filter(isObj) : [])) {
+        const key = canonField(f);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push({ ...f });
+      }
+    }
+    keep.fields = merged;
+    for (const extra of formSections.slice(1)) sections.splice(sections.indexOf(extra), 1);
+  }
+  // Dedupe gallery subjects + service titles (no repeats).
+  for (const sec of sections) {
+    if (Array.isArray(sec.images)) {
+      sec.images = [...new Set(sec.images.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean))];
+    }
+    if (String(sec.kind).toLowerCase() === "services" && Array.isArray(sec.items)) {
+      const seenT = new Set<string>();
+      sec.items = sec.items.filter((it) => {
+        if (!isObj(it)) return false;
+        const t = String(it.title ?? it.name ?? "").trim().toLowerCase();
+        if (!t || seenT.has(t)) return false;
+        seenT.add(t);
+        return true;
+      });
+    }
+  }
+
   // Full-love standard (Larry 2026-12-13): every pack build carries
   // services 6+, gallery 4+, how, why, area, FAQ 5+, quote form, footer.
   const ensureKind = (kind: string, heading: string, make: () => Record<string, unknown>) => {
@@ -1132,9 +1180,20 @@ export function repairSitePlan(
   };
   const svc = ensureKind("services", "Services", () => ({ items: [] }));
   if (!Array.isArray(svc.items)) svc.items = [];
-  while ((svc.items as unknown[]).length < 6) {
-    const demoSvc = pack.demoServices?.[(svc.items as unknown[]).length % Math.max(pack.demoServices.length, 1)];
-    (svc.items as unknown[]).push(demoSvc ? { ...demoSvc } : { title: `${pack.label} service ${(svc.items as unknown[]).length + 1}`, text: pack.summary });
+  {
+    const haveTitles = new Set((svc.items as Array<Record<string, unknown>>).map((i) => String(i.title ?? i.name ?? "").trim().toLowerCase()));
+    for (const d of pack.demoServices ?? []) {
+      if ((svc.items as unknown[]).length >= 6) break;
+      if (haveTitles.has(d.title.trim().toLowerCase())) continue;
+      haveTitles.add(d.title.trim().toLowerCase());
+      (svc.items as unknown[]).push({ ...d });
+    }
+    const extras = ["Consultation", "Maintenance", "Follow-up care", "Custom work"];
+    for (const title2 of extras) {
+      if ((svc.items as unknown[]).length >= 6) break;
+      if (haveTitles.has(title2.toLowerCase())) continue;
+      (svc.items as unknown[]).push({ title: title2, text: pack.summary });
+    }
   }
   const gal = ensureKind("gallery", "Gallery", () => ({ images: [] }));
   if (!Array.isArray(gal.images) || gal.images.length < 4) gal.images = allowedSubjects.slice(0, Math.max(4, Array.isArray(gal.images) ? gal.images.length : 0));
@@ -1148,7 +1207,7 @@ export function repairSitePlan(
     { title: "Clear communication", text: "Straight answers before, during, and after the job." },
     { title: "Quality checked", text: "We check the finished work before calling it done." },
   ] }));
-  ensureKind("areas", "Service area", () => ({ towns: ["Your town — update your service area"] }));
+  ensureKind("areas", "Service area", () => ({ towns: [title.replace(/\s+(dog grooming|grooming|salon|studio|services?)$/i, "").trim() || "Local area"] }));
   const faq = ensureKind("faq", "Frequently asked questions", () => ({ items: [] }));
   if (!Array.isArray(faq.items)) faq.items = [];
   const faqSeed = [

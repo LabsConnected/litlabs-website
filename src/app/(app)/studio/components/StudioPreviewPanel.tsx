@@ -79,7 +79,7 @@ const STATUS_DOT_COLOR: Record<PreviewState, string> = {
  * "Health check" is never marked current: nothing in the status payload
  * distinguishes it, so it stays upcoming until the preview is ready.
  * null means the stage cannot be distinguished — the panel then renders the
- * single honest "Preparing Static View…" state instead of inventing stages.
+ * single honest "Preparing preview…" state instead of inventing stages.
  */
 type StartPhase = "provision" | "install" | "build" | "devserver" | null;
 
@@ -1364,7 +1364,7 @@ export default function StudioPreviewPanel({
   // detail/body strings below keep "preview" for the dev-server
   // session and its content, which is the machinery sense, and the
   // Code panel's own preview concept is untouched.
-  const label = !projectId ? "Select a project" : state === "loading" ? "Checking Static View status…" : state === "starting" ? "Preparing Static View…" : state === "restarting" ? "Restarting dev server…" : state === "ready" ? (frameFailed ? "Static View failed to load" : stylingFailed ? "Static View styling failed to apply" : frameCheck === "ok" ? "Static View ready" : "Loading Static View…") : state === "stale" ? "Static View may be stale" : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : awaitingFirstContent ? "No Static View yet" : "Static View not started") : state === "unreachable" ? "Preview service is not answering" : state === "failed" ? (isAuthConfigError ? "Authentication configuration error" : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : "Static View failed to start") : "Preview service is not answering";
+  const label = !projectId ? "Select a project" : state === "loading" ? "Checking preview…" : state === "starting" ? "Preparing preview…" : state === "restarting" ? "Restarting dev server…" : state === "ready" ? (frameFailed ? "Preview failed to load" : stylingFailed ? "Preview styling failed to apply" : frameCheck === "ok" ? "Preview ready" : "Loading preview…") : state === "stale" ? "Preview may be stale" : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : awaitingFirstContent ? "No preview yet" : "Preview not started") : state === "unreachable" ? "Preview service is not answering" : state === "failed" ? (isAuthConfigError ? "Authentication configuration error" : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : "Preview failed to start") : "Preview service is not answering";
   const detail = !projectId ? "Choose an existing project or start a blank project to launch a preview." : state === "ready" && frameFailed ? (frameError ?? "The preview address did not load. Retry to check it again.") : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : awaitingFirstContent ? "Build something in this project and the preview will start automatically. Already have files? Start it manually." : "Preparing your preview automatically…") : state === "unreachable" ? "The preview service is not answering right now — your site and files are safe. Tap Retry to reconnect it." : state === "starting" ? (serveMode === "production-build" ? "Provisioning the workspace, installing dependencies, and running the production build…" : "Provisioning the workspace and starting the dev server…") : state === "restarting" ? "Restarting the dev server…" : state === "stale" ? "A file changed — reloading the preview…" : state === "failed" ? (isAuthConfigError ? (humanError ?? "The Clerk secret key or publishable key is invalid, stale, or mismatched. This is NOT a generic preview failure — add both keys to this project's Studio secrets or the workspace .env.local, then restart the preview.") : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : humanError ?? "The preview failed to start. Try restarting it.") : humanError ?? "The preview surface reports only real project runtime state.";
   const dotColor = stylingFailed ? STATUS_DOT_COLOR.stale : STATUS_DOT_COLOR[state];
   const isLive = state === "ready" || state === "stale";
@@ -1438,10 +1438,10 @@ export default function StudioPreviewPanel({
     const status: BoardPanelStatus =
       state === "ready"
         ? frameFailed
-          ? { tone: "error", label: "Static View failed to load" }
+          ? { tone: "error", label: "Preview failed to load" }
           : stylingFailed
-            ? { tone: "working", label: "Static View styling failed to apply" }
-            : { tone: "ready", label: "Static View ready" }
+            ? { tone: "working", label: "Preview styling failed to apply" }
+            : { tone: "ready", label: "Preview ready" }
         : state === "starting"
           ? {
               tone: "working",
@@ -1450,20 +1450,20 @@ export default function StudioPreviewPanel({
                   ? "Provisioning workspace"
                   : startPhase === "devserver"
                     ? "Starting dev server"
-                    : "Preparing Static View…",
+                    : "Preparing preview…",
               pulse: true,
             }
           : state === "restarting"
             ? { tone: "working", label: "Restarting dev server", pulse: true }
             : state === "loading"
-              ? { tone: "working", label: "Checking Static View status…", pulse: true }
+              ? { tone: "working", label: "Checking preview…", pulse: true }
               : state === "stale"
-                ? { tone: "working", label: "Static View may be stale" }
+                ? { tone: "working", label: "Preview may be stale" }
                 : state === "failed"
-                  ? { tone: "error", label: "Static View failed to start" }
+                  ? { tone: "error", label: "Preview failed to start" }
                   : state === "unreachable"
                     ? { tone: "error", label: "Preview service is not answering" }
-                    : { tone: "idle", label: "Static View not started" };
+                    : { tone: "idle", label: "Preview not started" };
     setPanelStatus("preview", status);
   }, [state, startPhase, frameFailed, stylingFailed, setPanelStatus]);
   useEffect(() => () => setPanelStatus("preview", null), [setPanelStatus]);
@@ -1989,7 +1989,7 @@ export default function StudioPreviewPanel({
                 starts (Kimi wiring item 1 presentation over the SAME
                 derived stages). Segments render ONLY when startPhase
                 distinguishes a stage from real signals; when it cannot,
-                no segments appear — the single "Preparing Static View…"
+                no segments appear — the single "Preparing preview…"
                 label above and the elapsed timer below are all that is
                 claimed. The timer measures this panel's actual wait. */}
             {(state === "starting" || state === "restarting") && (

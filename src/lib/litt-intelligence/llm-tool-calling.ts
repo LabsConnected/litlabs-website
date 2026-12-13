@@ -2197,56 +2197,89 @@ export function deterministicComposeResponse(
   const composeTool = tools.find((t) => t.id === "site.compose");
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const alreadyComposed = messages.some((m) => m.role === "tool" && /site\.compose|Compose Site/i.test(m.content ?? ""));
-  if (!composeTool || alreadyComposed || !/\b(build|make|create|fix|improve|website|site|page)\b/i.test(lastUser)) {
-    return null;
-  }
+  // Detailed rebuild/redesign briefs are builds (Larry 2026-12-13):
+  // they must edit via compose, never route to deploy/generic template.
+  const isBuild = /\b(build|rebuild|make|create|fix|improve|redesign|website|site|page|homepage)\b/i.test(lastUser);
+  if (!composeTool || alreadyComposed || !isBuild) return null;
   const dog = /dog|groom/i.test(lastUser);
-  const title = dog ? "Spring Lake Dog Grooming" : "Your Website";
+  const quoted = lastUser.match(/["“]([^"”]{3,60})["”]/)?.[1]?.trim();
+  const forMatch = lastUser.match(/\bfor\s+(?:a\s+|an\s+|the\s+)?([A-Z][A-Za-z0-9&' ]{2,50}?)(?:\s+in\s+|\s+with\b|[.,]|$)/)?.[1]?.trim();
+  const title = dog ? "Spring Lake Dog Grooming" : (quoted || forMatch || "Your Website");
+  const town = /spring lake/i.test(lastUser) ? "Spring Lake" : null;
+  const services = dog ? [
+    { title: "Bath & brush", text: "Sample price from $45 — warm bath, blow-dry, brush-out, ear check." },
+    { title: "Full groom", text: "Sample price from $75 — bath, haircut to breed or owner style, nails, ears." },
+    { title: "Puppy's first groom", text: "Sample price from $40 — gentle intro visit, short and positive." },
+    { title: "De-shedding treatment", text: "Sample price from $55 — undercoat removal, bath, blow-out." },
+    { title: "Nail trim & grind", text: "Sample price $20 — quick, careful nail care." },
+    { title: "Teeth & breath care", text: "Sample price from $15 — gentle teeth cleaning add-on." },
+  ] : [
+    { title: "Core service", text: "The main service, done carefully and checked before we call it finished." },
+    { title: "Repairs & fixes", text: "Honest diagnosis first, then the fix we agreed together." },
+    { title: "Maintenance", text: "Regular upkeep that prevents bigger problems later." },
+    { title: "Consultation", text: "Straight answers and a clear plan before any work starts." },
+    { title: "Custom work", text: "Tell us what you need — we confirm scope and timing first." },
+    { title: "Follow-up care", text: "We check the finished work and stand behind it." },
+  ];
   return {
-    text: "Here is the plan \u2014 tap Continue and I will build it.",
+    text: "Here is the plan — tap Continue and I will build it.",
     toolCalls: [{
       toolCallId: `deterministic-compose-${Date.now()}`,
       toolId: "site.compose",
       inputs: {
         title,
-        description: dog ? "Gentle grooming and spa care for Spring Lake dogs." : "A professional website, ready to customize.",
+        description: dog ? "Gentle grooming and spa care for Spring Lake dogs." : `${title} — quality service, clear communication, easy booking.`,
         theme: /blue|ocean|dog|groom/i.test(lastUser) ? "ocean" : "light",
         accentHue: 210,
         hero: {
           variant: "split",
-          heading: dog ? "Gentle Grooming & Spa for Spring Lake Dogs" : "Welcome",
+          heading: dog ? "Gentle Grooming & Spa for Spring Lake Dogs" : title,
           subheading: dog ? "Baths, full grooms, puppy first visits, and nail care — book a visit today." : "Quality service, clear prices, easy booking.",
           cta: "Book a visit",
           href: "#booking",
-          image: dog ? "dog grooming salon happy dog" : "small business storefront",
+          image: dog ? "dog grooming salon happy dog" : "small business team working",
         },
         sections: [
-          { kind: "services", heading: "Services", items: dog ? [
-            { title: "Bath & brush", text: "Sample price from $45 — warm bath, blow-dry, brush-out." },
-            { title: "Full groom", text: "Sample price from $75 — bath, haircut, nails, ears." },
-            { title: "Puppy's first groom", text: "Sample price from $40 — gentle intro visit." },
-            { title: "De-shedding", text: "Sample price from $55 — undercoat removal and bath." },
-            { title: "Nail trim & grind", text: "Sample price $20 — quick, careful nail care." },
-          ] : [
-            { title: "Our services", text: "Tell us what you need and we will take care of it." },
-          ] },
+          { kind: "services", heading: "Services", items: services },
           { kind: "gallery", heading: dog ? "Happy guests" : "Gallery", images: dog
-            ? ["dog grooming bath", "happy groomed dog", "dog haircut salon", "puppy grooming"]
-            : ["small business team", "storefront interior"] },
+            ? ["dog grooming bath", "happy groomed dog", "dog haircut salon", "puppy grooming", "dog nail trim grooming", "dog brush grooming salon"]
+            : ["small business team", "workshop tools", "finished project", "customer service", "local business interior", "craftsman working"] },
+          { kind: "process", heading: "How it works", items: [
+            { title: "Tell us what you need", text: "Share the details in the booking form below." },
+            { title: "We confirm the plan", text: "We reply with timing and next steps to confirm." },
+            { title: dog ? "Groom day" : "We get it done", text: dog ? "Gentle handling, quality products, checked before pickup." : "Quality work, checked before we call it finished." },
+          ] },
+          { kind: "features", heading: "Why choose us", items: [
+            { title: "Local and accountable", text: town ? `Based in ${town} — you talk to the people doing the work.` : "You talk to the people doing the work." },
+            { title: "Clear communication", text: "Straight answers before, during, and after." },
+            { title: "Quality checked", text: "Finished work is checked before it is called done." },
+            { title: "Easy booking", text: "Request a time online in under a minute." },
+          ] },
+          { kind: "areas", heading: "Service area", towns: town ? [town, "Grand Haven", "Ferrysburg", "Fruitport"] : ["Local area"] },
+          { kind: "faq", heading: "Frequently asked questions", items: [
+            { question: "How do I get started?", answer: "Use the booking form and we will confirm the next step." },
+            { question: "What does it cost?", answer: dog ? "Sample prices are listed with each service; final price depends on size and coat." : "Pricing depends on the job — ask for a quote; no price is promised here." },
+            { question: "How soon can you help?", answer: "Timing depends on availability; we confirm it with you directly." },
+            { question: "What areas do you serve?", answer: "See the service area section; ask if your town is not listed." },
+            { question: "What should I prepare?", answer: dog ? "Bring your dog on a leash and tell us about any sensitivities." : "Share photos and details in your request so we can plan properly." },
+          ] },
           { kind: "testimonials", heading: "Reviews", items: [
             { quote: "Sample review — friendly, careful, and our dog came home happy.", author: "Sample review" },
           ] },
           { kind: "booking", heading: "Book a visit", formKind: "reservation", button: "Request this time", fields: [
             { name: "name", label: "Name", type: "text", required: true },
             { name: "phone", label: "Phone", type: "tel", required: true },
-            { name: "pet", label: dog ? "Pet name" : "Details", type: "text" },
-            { name: "date", label: "Date", type: "date" },
+            { name: "email", label: "Email", type: "email" },
+            { name: "pet", label: dog ? "Pet name & breed" : "Details", type: "text" },
+            { name: "service", label: "Service", type: "text" },
+            { name: "date", label: "Preferred date", type: "date" },
+            { name: "notes", label: "Notes", type: "textarea" },
           ] },
           { kind: "contact", heading: "Contact", items: [
-            { label: "Hours", value: "By appointment — hours to confirm" },
-            { label: "Location", value: dog ? "Spring Lake, Michigan" : "Add your address" },
+            { label: "Hours", value: "By appointment" },
+            { label: "Location", value: town ? `${town}, Michigan` : "Local service area" },
           ] },
-          { kind: "footer", text: title },
+          { kind: "footer", text: `${title}${town ? ` — ${town}, Michigan` : ""}` },
         ],
       },
     }],

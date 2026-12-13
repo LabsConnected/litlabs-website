@@ -50,29 +50,20 @@ beforeEach(() => {
 });
 
 describe("ChatJobsView (shared Jobs tab body — Board + Regular)", () => {
-  it("shows honest empty states when no project or conversation is in scope", () => {
+  it("shows one compact status card, no dead empty panels (Larry 2026-12-13)", () => {
     wrap(<ChatJobsView />);
     expect(screen.getByTestId("board-chat-jobs")).toBeInTheDocument();
-    // Plan / work log / checks summaries are present but empty-honest.
-    expect(screen.getByTestId("board-chat-jobs-plan")).toHaveTextContent("No plan yet");
-    expect(screen.getByTestId("board-chat-jobs-worklog")).toHaveTextContent("No work logged yet");
-    expect(screen.getByTestId("board-chat-jobs-checks")).toHaveTextContent(
-      "No checks have run for this conversation yet.",
-    );
-    // No conversation → the live-steps empty note, never the strip.
-    expect(screen.getByTestId("board-chat-jobs-live-steps-empty")).toBeInTheDocument();
+    expect(screen.getByTestId("board-chat-jobs-status")).toHaveTextContent("No project open");
+    expect(screen.queryByTestId("board-chat-jobs-plan")).toBeNull();
+    expect(screen.queryByTestId("board-chat-jobs-worklog")).toBeNull();
+    expect(screen.queryByTestId("board-chat-jobs-checks")).toBeNull();
+    expect(screen.queryByTestId("board-chat-jobs-live-steps-empty")).toBeNull();
     expect(screen.queryByTestId("jobs-live-steps-stub")).toBeNull();
-    // No project → approvals/changes stay unmounted with honest notes.
-    expect(screen.getByTestId("board-chat-jobs-approvals")).toHaveTextContent(
-      "Approvals appear here once a project is open.",
-    );
     expect(screen.queryByTestId("jobs-approvals-stub")).toBeNull();
-    expect(screen.getByTestId("board-chat-jobs-changes")).toHaveTextContent(
-      "Changes appear here once a project is open.",
-    );
     expect(screen.queryByTestId("jobs-changes-stub")).toBeNull();
-    // No checks summon without a handler.
     expect(screen.queryByTestId("board-chat-jobs-open-checks")).toBeNull();
+    expect(screen.getByTestId("board-chat-jobs")).not.toHaveTextContent("No plan yet");
+    expect(screen.getByTestId("board-chat-jobs")).not.toHaveTextContent("No work logged yet");
   });
 
   it("mounts the run-status strip ONLY here, fed by the conversation in scope", () => {
@@ -158,10 +149,9 @@ describe("ChatJobsView checks — durable fallback to the persisted run (ACC-08 
     const persisted = await screen.findByTestId("board-chat-jobs-checks-persisted");
     expect(persisted).toHaveTextContent("Build — passed");
     expect(persisted).toHaveTextContent("TypeScript — could not run");
-    expect(persisted).toHaveTextContent("Accessibility — not configured");
+    expect(persisted).not.toHaveTextContent("not configured");
     const section = screen.getByTestId("board-chat-jobs-checks");
     expect(section).toHaveTextContent("Saved results from this conversation's last completed build");
-    expect(section).not.toHaveTextContent("No checks have run for this conversation yet.");
   });
 
   it("labels a persisted run from another conversation as the project's latest, with its time", async () => {
@@ -177,7 +167,7 @@ describe("ChatJobsView checks — durable fallback to the persisted run (ACC-08 
     expect(section).not.toHaveTextContent("Saved results from this conversation's last completed build");
   });
 
-  it("keeps the honest empty sentence when the GET carries no persisted run (placeholder set only)", async () => {
+  it("shows no checks section when the GET carries no persisted run (placeholder set only)", async () => {
     stubChecksFetch({ checks: PERSISTED_CHECKS });
     wrap(<ChatJobsView projectId="project-1" conversationId="conv-1" />);
 
@@ -185,9 +175,7 @@ describe("ChatJobsView checks — durable fallback to the persisted run (ACC-08 
     // placeholder payload did NOT become "results".
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.queryByTestId("board-chat-jobs-checks-persisted")).toBeNull();
-    expect(screen.getByTestId("board-chat-jobs-checks")).toHaveTextContent(
-      "No checks have run for this conversation yet.",
-    );
+    expect(screen.queryByTestId("board-chat-jobs-checks")).toBeNull();
   });
 
   it("the live store stays authoritative — persisted results never override live ones", async () => {
