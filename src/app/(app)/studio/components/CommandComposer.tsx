@@ -869,26 +869,7 @@ export default function CommandComposer({
         {/* Web browsing switch — the user always sees whether chat may
             search the web, and flips it here (Larry, 2026-12-11). The
             choice persists and rides every send as `webBrowsing`. */}
-        <div className="order-first flex w-full items-center gap-2 px-1 pb-1">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={ttsEnabled}
-            aria-label="Voice replies"
-            data-testid="composer-tts-toggle"
-            onClick={toggleTts}
-            title={ttsEnabled ? "Voice replies are on. Tap to turn off." : "Voice replies are off. Tap to turn on."}
-            className="ml-auto flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition"
-            style={{
-              color: ttsEnabled ? "#177a36" : "var(--text-muted)",
-              borderColor: ttsEnabled ? "rgba(23,122,54,0.45)" : "var(--studio-border-strong)",
-              backgroundColor: ttsEnabled ? "rgba(23,122,54,0.08)" : "transparent",
-            }}
-          >
-            {ttsEnabled ? <Volume2 size={13} className="pointer-events-none" /> : <VolumeX size={13} className="pointer-events-none" />}
-            Voice replies {ttsEnabled ? "on" : "off"}
-          </button>
-        </div>
+        {/* Voice replies pill removed (Larry 2026-12-13): bottom icon next to gear only. */}
 
         {showSettings && (
           <div className="order-first w-full rounded-2xl border p-3" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="composer-settings-sheet">
