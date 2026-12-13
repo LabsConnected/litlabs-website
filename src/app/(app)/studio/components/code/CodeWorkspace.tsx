@@ -336,12 +336,21 @@ export function CodeWorkspace({
   const [viewMode, setViewMode] = useState<ViewMode>("split");
   // Files panel hideable one tap, remembered (Larry 2026-12-13).
   const [filesHidden, setFilesHidden] = useState(() => {
-    try { return window.localStorage.getItem("litt-code-files-hidden") === "1"; } catch { return false; }
+    try { return window.localStorage.getItem("litt-code-files-hidden") !== "0"; } catch { return true; }
   });
   const toggleFiles = () => setFilesHidden((v) => {
     try { window.localStorage.setItem("litt-code-files-hidden", v ? "0" : "1"); } catch {}
     return !v;
   });
+  const [splitPct, setSplitPct] = useState(() => { try { const v = Number(window.localStorage.getItem("litt-code-split-pct")); return v >= 25 && v <= 75 ? v : 55; } catch { return 55; } });
+  const splitRowRef = useRef<HTMLDivElement | null>(null);
+  const onDividerPointer = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const row = splitRowRef.current; if (!row) return;
+    const move = (ev: PointerEvent) => { const r = row.getBoundingClientRect(); const pct = Math.min(75, Math.max(25, ((ev.clientX - r.left) / r.width) * 100)); setSplitPct(pct); try { window.localStorage.setItem("litt-code-split-pct", String(Math.round(pct))); } catch {} };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  };
   const [codeBoxView, setCodeBoxView] = useState<CodeBoxView>("code");
   // Rail consolidation: the run section's active tab (Plan first).
   const [runSection, setRunSection] = useState<CodeRunSection>("plan");
@@ -1182,10 +1191,10 @@ export function CodeWorkspace({
         </div>
 
         {/* Center: Editor + Preview */}
-        <div className="flex min-w-0 flex-1 flex-row">
+        <div ref={splitRowRef} className="flex min-w-0 flex-1 flex-row">
           {/* Editor — shown in code and split modes */}
           {(viewMode === "code" || viewMode === "split") && (
-            <div className="flex min-w-[180px] flex-1 flex-col" style={viewMode === "split" ? { borderRight: "1px solid var(--studio-border)", flexGrow: 2 } : {}} data-testid="code-editor-region">
+            <div className="flex min-w-[180px] flex-1 flex-col" style={viewMode === "split" ? { borderRight: "1px solid var(--studio-border)", flexBasis: `${splitPct}%`, flexGrow: 0, flexShrink: 1 } : {}} data-testid="code-editor-region">
               {/* Tabs */}
               <div className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b px-1" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)", minHeight: 32 }}>
                 {openTabs.length === 0 && (
@@ -1392,6 +1401,10 @@ export function CodeWorkspace({
               the preview's current home. CodeWorkspace never mounts
               its own StudioPreviewPanel. Device toggles and preview
               logs travel with StudioPreviewPanel itself. */}
+          {viewMode === "split" && (
+            <div role="separator" aria-label="Drag to resize editor and preview" data-testid="code-split-divider" onPointerDown={onDividerPointer} className="w-2 shrink-0 cursor-col-resize touch-none" style={{ background: "var(--studio-border)" }} />
+          )}
+          {viewMode !== "code" && (
           <div
             className="flex min-w-0 flex-1 flex-col"
             data-testid="code-preview-region"
@@ -1419,6 +1432,7 @@ export function CodeWorkspace({
               </div>
             )}
           </div>
+          )}
         </div>
         </div>
       )}

@@ -95,13 +95,13 @@ function PlanCard({
 }) {
   return (
     <div
-      className="glass-panel rounded-xl border p-4"
+      className="glass-panel rounded-lg border px-2.5 py-2"
       style={{
         borderColor: "var(--studio-border)",
         backgroundColor: "var(--studio-card)",
       }}
     >
-      <div className="mb-3 flex items-center gap-2">
+      <div className="mb-1 flex items-center gap-1.5">
         <Icon size={15} strokeWidth={2} className="pointer-events-none" style={{ color: accent ?? "var(--text-secondary)" }} />
         <span
           className="text-[10px] font-black uppercase tracking-[0.12em]"
@@ -235,13 +235,13 @@ export default function StudioPlanSurface({
   /* ── Main render ────────────────────────────────────────────── */
   return (
     <div
-      className="h-full overflow-y-auto studio-scroll p-4"
+      className="h-full overflow-y-auto studio-scroll p-2"
       data-testid="studio-plan-surface"
     >
-      <div className="mx-auto flex max-w-4xl flex-col gap-3">
+      <div className="mx-auto flex max-w-4xl flex-col gap-1.5">
 
         {/* ── Project header ──────────────────────────────────── */}
-        <PlanCard title="Project" icon={FolderOpen}>
+        <PlanCard title="Project — what you are building" icon={FolderOpen}>
           <div className="grid grid-cols-2 gap-x-6">
             <PlanRow label="Name" value={capabilities.projectName} />
             <PlanRow label="Source" value={sourceRow.source} />
@@ -254,7 +254,7 @@ export default function StudioPlanSurface({
         </PlanCard>
 
         {/* ── Run status ──────────────────────────────────────── */}
-        <PlanCard title="Run Status" icon={PhaseIcon} accent={phaseCfg.color}>
+        <PlanCard title="Run Status — what LiTT is doing now" icon={PhaseIcon} accent={phaseCfg.color}>
           <div className="flex items-center gap-3 py-1">
             <PhaseIcon size={20} strokeWidth={2} style={{ color: phaseCfg.color }} />
             <div className="flex-1">
@@ -291,7 +291,7 @@ export default function StudioPlanSurface({
         </PlanCard>
 
         {/* ── Agent & execution mode ──────────────────────────── */}
-        <PlanCard title="Agent" icon={Zap}>
+        <PlanCard title="Agent — the model doing the work" icon={Zap}>
           <div className="grid grid-cols-2 gap-x-6">
             <PlanRow label="Active agent" value={agentMeta?.displayName ?? activeAgentId} />
             <PlanRow label="Execution mode" value={executionMode.toUpperCase()} />
@@ -301,7 +301,7 @@ export default function StudioPlanSurface({
         </PlanCard>
 
         {/* ── Checkpoint ──────────────────────────────────────── */}
-        <PlanCard title="Checkpoint" icon={GitCommit}>
+        <PlanCard title="Checkpoint — last saved point" icon={GitCommit}>
           {hasCheckpoint ? (
             <div className="flex items-center justify-between py-1">
               <div>
@@ -327,7 +327,7 @@ export default function StudioPlanSurface({
         </PlanCard>
 
         {/* ── Recent activity ──────────────────────────────────── */}
-        <PlanCard title="Recent Activity" icon={Activity}>
+        <PlanCard title="Recent Activity — latest changes" icon={Activity}>
           {recentEvents.length === 0 ? (
             <div className="py-1 text-[12px] italic" style={{ color: "var(--text-muted)" }}>
               No activity yet. Start a task from LiTT chat.
@@ -371,8 +371,6 @@ export default function StudioPlanSurface({
         {/* ── Actions ──────────────────────────────────────────── */}
         <div className="flex flex-wrap gap-2 pt-1">
           <ActionButton label="Open Code" icon={Hammer} onClick={onOpenCode} />
-          <ActionButton label="Open Canvas" icon={Layout} onClick={onOpenCanvas} />
-          <ActionButton label="Open Preview" icon={Play} onClick={onOpenPreview} />
           <ActionButton label="Open Files" icon={FolderOpen} onClick={onOpenFiles} />
           <ActionButton label="Open Terminal" icon={Terminal} onClick={onOpenTerminal} />
           <ActionButton label="View Activity" icon={Activity} onClick={onOpenActivity} />
