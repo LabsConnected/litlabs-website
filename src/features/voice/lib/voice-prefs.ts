@@ -66,7 +66,7 @@ export function writeAutoSendEnabled(enabled: boolean): void {
  */
 export function readTtsEnabled(): boolean {
   const stored = safeGet(TTS_ENABLED_STORAGE_KEY);
-  return stored === null ? false : stored === "1";
+  return stored === null ? true : stored === "1";
 }
 
 /** Persist the spoken-replies preference in the session context's format. */

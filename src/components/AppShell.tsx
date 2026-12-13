@@ -454,8 +454,7 @@ function TopBar() {
           href="/studio"
           size={isStudio ? 34 : 30}
           showText={false}
-          variant="full"
-          className="rounded-lg bg-white px-1.5 py-1 shadow-sm ring-1 ring-black/15"
+          variant="mark"
         />
 
         {/* Desktop nav — canonical main items, all visible (the More

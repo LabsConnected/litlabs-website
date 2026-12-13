@@ -242,16 +242,44 @@ function hostnameOf(hostHeader: string): string {
  * Binding to loopback does not make a request trusted: ngrok, Cloudflare
  * Tunnel, nginx or Tailscale Funnel forward untrusted traffic to 127.0.0.1.
  */
+export const TAILNET_TERMINAL_HOSTS_VAR = "LITT_TAILNET_TERMINAL_HOSTS";
+
+/** Exact tailnet hosts the owner approved for phone+PC CLI (Larry, 2026-12-13). */
+export function tailnetTerminalHosts(env: Record<string, string | undefined> = process.env): Set<string> {
+  return new Set((env[TAILNET_TERMINAL_HOSTS_VAR] ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+}
+
+function isTailnetIp(ip: string): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip.trim());
+  if (!m) return ip.trim() === "::1";
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 127 || (a === 100 && b >= 64 && b <= 127); // loopback or Tailscale CGNAT 100.64/10
+}
+
 export function isUntrustedLocalRequest(
   headers: Record<string, string | string[] | undefined>,
+  env: Record<string, string | undefined> = process.env,
 ): boolean {
   const get = (n: string) => {
     const v = headers[n];
     return Array.isArray(v) ? v[0] : v;
   };
-  if (PROXY_HEADERS.some((h) => get(h) !== undefined)) return true;
   const host = get("host");
-  return !host || !LOOPBACK_HOSTS.has(hostnameOf(host));
+  if (!host) return true;
+  const hostname = hostnameOf(host);
+  if (LOOPBACK_HOSTS.has(hostname)) {
+    return PROXY_HEADERS.some((h) => get(h) !== undefined);
+  }
+  // Owner-approved tailnet route only: exact host allowlist, no CDN/tunnel
+  // headers, and any forwarded client must itself be a tailnet/loopback IP.
+  // Token + owner gates downstream are unchanged.
+  if (!tailnetTerminalHosts(env).has(hostname)) return true;
+  if (["cf-connecting-ip", "cf-ray", "true-client-ip", "via"].some((h) => get(h) !== undefined)) return true;
+  const forwardedFor = get("x-forwarded-for") ?? get("x-real-ip");
+  if (forwardedFor && !forwardedFor.split(",").every((ip) => isTailnetIp(ip))) return true;
+  const forwardedHost = get("x-forwarded-host");
+  if (forwardedHost && hostnameOf(forwardedHost) !== hostname) return true;
+  return false;
 }
 
 export function evaluateTerminalIsolation(input: TerminalIsolationInput): TerminalIsolationVerdict {

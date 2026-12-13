@@ -82,14 +82,12 @@ describe("build-scope — the scope line", () => {
 
   it("the approval card text displays what the approval authorizes — and excludes", () => {
     const reason = buildScopeApprovalReason("files.write");
-    expect(reason).toContain("covers the whole build");
-    expect(reason).toContain("writing and editing this project's files");
-    expect(reason).toContain("images and media the build needs");
-    expect(reason).toContain("will not be asked again for those steps");
-    expect(reason).toContain("does NOT cover publishing or deploying");
-    expect(reason).toContain("deleting files");
-    expect(reason).toContain("those will still ask for their own approval");
+    expect(reason).toContain("Approve this build?");
+    expect(reason).toContain("writing its files");
+    expect(reason).toContain("photos");
+    expect(reason).toContain("Publishing still asks separately");
     // FR-091: no raw tool id jargon on the card.
     expect(reason).not.toContain("files.write");
   });
 });
+

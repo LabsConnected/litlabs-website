@@ -886,7 +886,7 @@ export function ApprovalCard({
         </div>
       ) : (
         showButtons && (
-          <div className="flex gap-1.5">
+          <div className="sticky bottom-0 z-10 flex gap-1.5 pb-1 pt-2" style={{ backgroundColor: "var(--studio-card)" }}>
             <button
               type="button"
               data-testid="approval-approve"

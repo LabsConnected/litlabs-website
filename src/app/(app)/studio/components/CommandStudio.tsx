@@ -3713,18 +3713,7 @@ function CommandStudioContent() {
   // littChatContent = transcript + composer.
   const littTranscript = (
     <>
-      {capabilities.projectId && (
-        <div className="shrink-0 px-3 pt-2 pb-1" data-testid="chat-top-controls">
-          <button type="button" onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }} className="flex min-h-14 w-full items-center gap-3 rounded-2xl border px-4 py-3 text-left" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="live-site-card">
-            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: "var(--color-accent)" }} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[14px] font-black" style={{ color: "var(--text-primary)" }}>Live Site{(liveSiteTitle ?? capabilities.projectName) ? ` — ${liveSiteTitle ?? capabilities.projectName}` : ""}</span>
-              <span className="block truncate text-[12px]" style={{ color: "var(--text-muted)" }}>Tap to view your site</span>
-            </span>
-            <span className="text-[14px]" style={{ color: "var(--text-muted)" }}>›</span>
-          </button>
-        </div>
-      )}
+      {/* Live Site card removed from chat (Larry 2026-12-13): access only via settings gear toggle. */}
       {/* Mission cards — compact pinned intelligence above the chat.
           The Plan workspace tab's live summary, folded into collapsible
           cards: mission · checkpoints · next actions. All data comes from
@@ -3875,7 +3864,8 @@ function CommandStudioContent() {
         busy={conversation.busy || creatingProject}
         disabled={conversation.requiresReauth}
         onToggleCamera={() => setCameraDock((v) => ({ ...v, open: !v.open }))}
-        onOpenLiveSite={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }}
+        onOpenLiveSite={() => { if (livePreviewVisible) { setLivePreviewOpen(false); setLivePreviewDismissed(true); } else { setLivePreviewOpen(true); setLivePreviewDismissed(false); } }}
+        liveSiteOn={livePreviewVisible}
         onToggleLive={() => {
           // The live voice overlay (z-[10020]) renders under the mobile sheet
           // (z-[10021]) — close the sheet so the voice session is visible.

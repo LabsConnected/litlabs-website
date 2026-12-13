@@ -133,7 +133,7 @@ describe("ACC-07 build scope — the approval architecture", () => {
     expect(result.pendingApproval?.toolId).toBe("files.write");
     expect(result.pendingApproval?.grantsBuildScope).toBe(true);
     expect(result.pendingApproval?.buildScopeApproved).toBe(false);
-    expect(result.pendingApproval?.reason).toContain("covers the whole build");
+    expect(result.pendingApproval?.reason).toContain("Approve this build?");
     expect(result.pendingApproval?.reason).toContain("does NOT cover publishing or deploying");
   });
 

@@ -131,6 +131,7 @@ interface CommandComposerProps {
   onAgentChange?: (agentId: import("../stores/useStudioAgentStore").AgentId) => void;
   onToggleCamera?: () => void;
   onOpenLiveSite?: () => void;
+  liveSiteOn?: boolean;
   onToggleLive?: () => void;
   liveActive?: boolean;
   contextLine?: ComposerContextLine;
@@ -184,6 +185,7 @@ export default function CommandComposer({
   // chat header menu / mobile Tools sheet.
   onToggleCamera,
   onOpenLiveSite,
+  liveSiteOn = false,
   onToggleLive,
   liveActive = false,
   contextLine,
@@ -891,7 +893,7 @@ export default function CommandComposer({
         {showSettings && (
           <div className="order-first w-full rounded-2xl border p-3" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="composer-settings-sheet">
             <div className="mb-2 text-[12px] font-black" style={{ color: "var(--text-primary)" }}>Settings</div>
-            <button type="button" onClick={() => { onOpenLiveSite?.(); setShowSettings(false); }} className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-left text-[13px] font-semibold hover:bg-black/5" style={{ color: "var(--text-primary)" }}>Live Site <span style={{ color: "var(--text-muted)" }}>›</span></button>
+            <button type="button" role="switch" aria-checked={liveSiteOn} data-testid="settings-live-site-toggle" onClick={() => { onOpenLiveSite?.(); }} className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-left text-[13px] font-semibold hover:bg-black/5" style={{ color: "var(--text-primary)" }}>Live Site <span className="text-[11px] font-black" style={{ color: liveSiteOn ? "#177a36" : "var(--text-muted)" }}>{liveSiteOn ? "On" : "Off"}</span></button>
             <div className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>Browser <span className="text-[11px] font-black" style={{ color: "#177a36" }}>Always on</span></div>
             <div className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
               Voice

@@ -145,6 +145,11 @@ const ALLOWED_ORIGINS = [
   // Always allow local development origins
   "http://localhost:3000",
   "http://localhost:3001",
+  "http://localhost:3100",
+  // Owner-approved tailnet hosts (phone + PC CLI, Larry 2026-12-13)
+  ...(process.env.LITT_TAILNET_TERMINAL_HOSTS || "")
+    .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+    .flatMap((h) => [`https://${h}`, `http://${h}:3100`]),
 ].filter((v, i, arr) => arr.indexOf(v) === i); // dedupe
 const WORKSPACE_ROOT = process.env.TERMINAL_WORKSPACE_ROOT || resolve("/tmp/littree-workspaces");
 const USE_DOCKER = process.env.TERMINAL_USE_DOCKER === "true";

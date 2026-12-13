@@ -87,6 +87,14 @@ export function resolveTerminalBrowserBaseUrl(configured: string, requestHostnam
   if (!isLoopbackHost(url.hostname)) return configured;
   const host = (requestHostname ?? "").trim().toLowerCase();
   if (!host || WILDCARD_HOSTS.has(host)) return configured;
+  const tailnetHosts = new Set(
+    (process.env.LITT_TAILNET_TERMINAL_HOSTS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
+  );
+  if (tailnetHosts.has(host)) {
+    // Phone route: Tailscale Serve terminates TLS on the terminal port and
+    // proxies to the loopback terminal server. PC/localhost stays direct.
+    return `https://${host}:${url.port || "4001"}`;
+  }
   url.hostname = host;
   return url.toString().replace(/\/$/, "");
 }

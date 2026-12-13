@@ -104,12 +104,5 @@ export function buildScopeCoversTool(scopeAuthorized: boolean, toolId: string): 
  * not just the single step.
  */
 export function buildScopeApprovalReason(toolId: string): string {
-  return (
-    `Approve this build step and the build it belongs to. ` +
-    `This one approval covers the whole build: writing and editing this project's files, ` +
-    `composing its pages, and fetching or generating the images and media the build needs — ` +
-    `you will not be asked again for those steps. ` +
-    `It does NOT cover publishing or deploying the site, deleting files, pushing code, ` +
-    `or anything outside this build — those will still ask for their own approval.`
-  );
+  return "Approve this build? One tap covers writing its files and photos. Publishing still asks separately.";
 }
