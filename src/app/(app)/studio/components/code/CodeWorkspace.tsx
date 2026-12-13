@@ -334,6 +334,14 @@ export function CodeWorkspace({
   const [mutating, setMutating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("split");
+  // Files panel hideable one tap, remembered (Larry 2026-12-13).
+  const [filesHidden, setFilesHidden] = useState(() => {
+    try { return window.localStorage.getItem("litt-code-files-hidden") === "1"; } catch { return false; }
+  });
+  const toggleFiles = () => setFilesHidden((v) => {
+    try { window.localStorage.setItem("litt-code-files-hidden", v ? "0" : "1"); } catch {}
+    return !v;
+  });
   const [codeBoxView, setCodeBoxView] = useState<CodeBoxView>("code");
   // Rail consolidation: the run section's active tab (Plan first).
   const [runSection, setRunSection] = useState<CodeRunSection>("plan");
@@ -347,6 +355,7 @@ export function CodeWorkspace({
   // yank the scroll position.
   const pendingRevealRef = useRef<{ path: string; line: number } | null>(null);
   const activeTabRef = useRef<string | null>(null);
+  const openFileRef = useRef<((path: string) => Promise<void>) | null>(null);
   useEffect(() => {
     activeTabRef.current = activeTab;
   }, [activeTab]);
@@ -464,7 +473,14 @@ export function CodeWorkspace({
       setConflictPaths(new Set());
       setError(null);
     }
-    if (projectId) void loadDirectory(".");
+    if (projectId) {
+      void loadDirectory(".");
+      // Restore last open file (Larry 2026-12-13: open file lost on return).
+      try {
+        const last = window.localStorage.getItem(`litt-code-open-file:${projectId}`);
+        if (last) void openFileRef.current?.(last);
+      } catch {}
+    }
   }, [projectId, loadDirectory]);
 
   // Find a file entry by path to get metadata (size, etc.)
@@ -512,6 +528,12 @@ export function CodeWorkspace({
       setFileLoading(false);
     }
   }, [projectId, requestJson, openTabs, findFileEntry]);
+
+  useEffect(() => { openFileRef.current = openFile; }, [openFile]);
+  useEffect(() => {
+    if (!projectId || !activeTab) return;
+    try { window.localStorage.setItem(`litt-code-open-file:${projectId}`, activeTab); } catch {}
+  }, [projectId, activeTab]);
 
   // Save file
   const saveFile = useCallback(async (path: string) => {
@@ -984,6 +1006,7 @@ export function CodeWorkspace({
           })}
         </div>
         )}
+        <button type="button" onClick={toggleFiles} className="shrink-0 rounded px-2 py-0.5 text-[10px] font-bold transition" style={{ color: "var(--text-muted)" }} aria-label={filesHidden ? "Show files" : "Hide files"} title={filesHidden ? "Show files" : "Hide files"} data-testid="code-files-toggle">{filesHidden ? "Show files" : "Hide files"}</button>
         <div className="flex-1" />
         {/* Editor-region toggle — only meaningful in the Code view */}
         {effectiveCodeBoxView === "code" && (
@@ -1048,7 +1071,7 @@ export function CodeWorkspace({
         {/* Left: File Explorer */}
         <div
           className="w-[220px] shrink-0 overflow-y-auto glass-panel max-[640px]:w-[132px]"
-          style={{ borderRight: "1px solid var(--glass-border)", borderRadius: 0 }}
+          style={{ display: filesHidden ? "none" : undefined, borderRight: "1px solid var(--glass-border)", borderRadius: 0 }}
         >
           <div className="sticky top-0 z-10 flex items-center justify-between px-2.5 py-2" style={{ backgroundColor: "var(--studio-surface)", borderBottom: "1px solid var(--studio-border)" }}>
             <span className="text-[10px] font-black uppercase tracking-[0.1em]" style={{ color: "var(--text-muted)" }}>Files</span>
@@ -1145,7 +1168,7 @@ export function CodeWorkspace({
         </div>
 
         {/* Center: Editor + Preview */}
-        <div className="flex min-w-0 flex-1 max-[640px]:flex-col">
+        <div className="flex min-w-0 flex-1 flex-row">
           {/* Editor — shown in code and split modes */}
           {(viewMode === "code" || viewMode === "split") && (
             <div className="flex min-w-0 flex-1 flex-col" style={viewMode === "split" ? { borderRight: "1px solid var(--studio-border)" } : {}}>
@@ -1171,7 +1194,7 @@ export function CodeWorkspace({
                       }}
                       title={conflicted ? "Changed by LiTT — reload to see the latest before saving" : undefined}
                     >
-                      <span className="truncate max-w-[120px]">{name}</span>
+                      <span className="max-w-[140px] break-all text-left leading-tight" title={tab.path}>{name}</span>
                       {conflicted && <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#ef4444" }} aria-label="External change conflict" />}
                       {!conflicted && dirty && <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#e3b341" }} />}
                       <button
@@ -1555,7 +1578,7 @@ function FileTree({
               >
                 {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                 <Folder size={12} style={{ color: "var(--text-muted)" }} />
-                <span className="truncate text-[11px] font-medium">{name}</span>
+                <span className="min-w-0 break-all text-left text-[11px] font-medium leading-tight" title={item.path}>{name}</span>
                 {item.gitStatus && <GitBadge status={item.gitStatus} />}
               </button>
               <div className="flex shrink-0 items-center opacity-0 transition group-hover:opacity-100">
@@ -1579,7 +1602,7 @@ function FileTree({
             style={{ color: isActive ? "#9b4dff" : "var(--text-secondary)" }}
           >
             <FileText size={11} style={{ color: isActive ? "#9b4dff" : "var(--text-muted)" }} />
-            <span className="truncate text-[11px]" style={{ fontWeight: isActive ? 700 : 400 }}>{name}</span>
+            <span className="min-w-0 break-all text-left text-[11px] leading-tight" style={{ fontWeight: isActive ? 700 : 400 }} title={item.path}>{name}</span>
             {item.gitStatus && <GitBadge status={item.gitStatus} />}
           </button>
           <div className="flex shrink-0 items-center opacity-0 transition group-hover:opacity-100">

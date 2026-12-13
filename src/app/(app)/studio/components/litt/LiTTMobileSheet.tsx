@@ -66,6 +66,16 @@ export default function LiTTMobileSheet({
   const vv = useVisualViewport();
   const contentRef = useRef<HTMLDivElement>(null);
   const [safeBottom, setSafeBottom] = useState(0);
+  // Compact by default (Larry 2026-12-13: chat so huge): sheet takes
+  // ~58% height so Code/preview stays visible beside/above it; expand
+  // tap goes full height. Choice remembered.
+  const [expanded, setExpanded] = useState(() => {
+    try { return window.localStorage.getItem("litt-mobile-sheet-expanded") === "1"; } catch { return false; }
+  });
+  const toggleExpanded = () => setExpanded((v) => {
+    try { window.localStorage.setItem("litt-mobile-sheet-expanded", v ? "0" : "1"); } catch {}
+    return !v;
+  });
 
   // Read the bottom safe-area once (env() cannot be read directly in JS).
   useEffect(() => {
@@ -104,7 +114,10 @@ export default function LiTTMobileSheet({
     Math.round(vv.height) + MOBILE_BOTTOM_NAV_H - (bottomInset > 0 ? 0 : safeBottom);
   // Never let the sheet render at (near-)0px — a bad viewport reading
   // should degrade to "small but usable", not "invisible/unusable".
-  const sheetHeight = Math.max(MIN_SHEET_HEIGHT, rawSheetHeight);
+  const fullSheetHeight = Math.max(MIN_SHEET_HEIGHT, rawSheetHeight);
+  const keyboardOpen = bottomInset > 0;
+  const sheetHeight = expanded || keyboardOpen ? fullSheetHeight : Math.round(fullSheetHeight * 0.58);
+  const sheetTop = topOffset + (fullSheetHeight - sheetHeight);
 
   const loggedDegenerateRef = useRef(false);
   useEffect(() => {
@@ -154,14 +167,14 @@ export default function LiTTMobileSheet({
         data-testid="litt-mobile-backdrop"
       />
       <div
-        className="fixed inset-x-0 z-[10021] flex min-h-0 min-w-0 flex-col overflow-hidden border-t"
+        className="fixed inset-x-0 z-[10021] flex min-h-0 min-w-0 flex-col overflow-hidden rounded-t-2xl border-t"
         style={{
-          top: `${topOffset}px`,
+          top: `${sheetTop}px`,
           height: `${sheetHeight}px`,
           backgroundColor: "var(--studio-surface)",
           borderColor: "var(--studio-border)",
         }}
-        data-testid="litt-mobile-sheet"
+        data-testid="litt-mobile-sheet" data-expanded={expanded || undefined}
         role="dialog"
         aria-label="LiTT assistant"
         aria-modal="true"
@@ -251,6 +264,7 @@ export default function LiTTMobileSheet({
               <span className="pointer-events-none">New Chat</span>
             </button>
           )}
+          <button type="button" onClick={toggleExpanded} className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg text-[11px] font-bold transition active:scale-95" style={{ color: "var(--text-secondary)" }} aria-label={expanded ? "Shrink chat" : "Expand chat"} title={expanded ? "Shrink chat" : "Expand chat"} data-testid="litt-mobile-sheet-expand">{expanded ? "Shrink" : "Expand"}</button>
           {onOpenTools && (
             <button
               type="button"

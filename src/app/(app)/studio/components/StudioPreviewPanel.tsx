@@ -545,7 +545,7 @@ export default function StudioPreviewPanel({
       const onMessage = (event: MessageEvent) => {
         if (bridgeRef.current !== bridge) return;
         if (event.source !== bridge.target || (bridge.origin === "*" ? event.origin !== "null" : event.origin !== bridge.origin)) return;
-        const data = event.data as { source?: unknown; type?: unknown; payload?: unknown } | null;
+        const data = event.data as { source?: unknown; type?: unknown; token?: unknown; payload?: unknown } | null;
         if (!data || data.source !== "litt-inspector" || typeof data.type !== "string" || data.token !== token) return;
         if (data.type === "ready") {
           bridge.ready = true;
@@ -841,7 +841,7 @@ export default function StudioPreviewPanel({
     }
     const handler = (event: MessageEvent) => {
       if (event.origin !== previewOrigin) return;
-      const data = event.data as { source?: unknown; type?: unknown; payload?: unknown } | null;
+      const data = event.data as { source?: unknown; type?: unknown; token?: unknown; payload?: unknown } | null;
       if (!data || data.source !== "litt-inspector" || data.type !== "style-probe") return;
       const p = data.payload as { tailwindDetected?: unknown; styled?: unknown } | null;
       setStyleProbe({
