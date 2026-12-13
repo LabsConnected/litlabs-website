@@ -1321,13 +1321,12 @@ export function CodeWorkspace({
                       { label: "Explain", prompt: `Explain what ${activeTabData.path} does` },
                       { label: "Fix", prompt: `Find and fix bugs in ${activeTabData.path}` },
                       { label: "Refactor", prompt: `Refactor ${activeTabData.path} for clarity` },
-                      { label: "Ask LiTT", prompt: `Review ${activeTabData.path}` },
                     ].map((action) => (
                       <button
                         key={action.label}
                         type="button"
                         onClick={() => window.dispatchEvent(new CustomEvent("studio:quick-action", { detail: { prompt: action.prompt } }))}
-                        className="rounded px-1.5 py-0.5 text-[9px] font-bold transition hover:bg-white/8"
+                        className="min-h-8 rounded px-2 py-1 text-[10px] font-bold transition hover:bg-white/8 active:scale-95"
                         style={{ color: "var(--text-muted)" }}
                         title={action.prompt}
                       >

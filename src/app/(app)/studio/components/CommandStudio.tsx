@@ -2372,6 +2372,12 @@ function CommandStudioContent() {
       return { accepted: false, persisted: false, errorKind: "network" as const };
     }
   }, [conversation, capabilities.projectId, capabilities.projectName, refreshCapabilities, isMobileLitt, studioShellActive, openStageSurface, studioTasks]);
+  // Code quick actions (Explain/Fix/Refactor) send through main chat.
+  useEffect(() => {
+    const onQuick = (e: Event) => { const prompt = (e as CustomEvent<{ prompt?: string }>).detail?.prompt; if (prompt) void handleComposerSend(prompt); };
+    window.addEventListener("studio:quick-action", onQuick);
+    return () => window.removeEventListener("studio:quick-action", onQuick);
+  }, [handleComposerSend]);
 
   // ACC-05 item 4: keep the ask-litt listener's send ref current.
   useEffect(() => {
