@@ -342,7 +342,7 @@ export function CodeWorkspace({
     try { window.localStorage.setItem("litt-code-files-hidden", v ? "0" : "1"); } catch {}
     return !v;
   });
-  const [splitPct, setSplitPct] = useState(() => { try { const v = Number(window.localStorage.getItem("litt-code-split-pct")); return v >= 25 && v <= 75 ? v : 55; } catch { return 55; } });
+  const [splitPct, setSplitPct] = useState(() => { try { const v = Number(window.localStorage.getItem("litt-code-split-pct")); return v >= 25 && v <= 75 ? v : 45; } catch { return 45; } });
   const splitRowRef = useRef<HTMLDivElement | null>(null);
   const onDividerPointer = (e: React.PointerEvent) => {
     e.preventDefault();

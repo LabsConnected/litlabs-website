@@ -6056,6 +6056,7 @@ export function MediaWorkspacePanel({
                       alt={asset.name}
                       className="h-full w-full object-cover"
                       loading="lazy"
+                      onError={(e) => { const t = e.currentTarget; if (t.src !== asset.url) { t.src = asset.url; } else { t.style.display = "none"; } }}
                     />
                   ) : (
                     <span

@@ -218,7 +218,7 @@ export default function LiTTMobileSheet({
             <button
               type="button"
               onClick={() => onTabChange("chat")}
-              className="flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-bold transition active:scale-95"
+              className="flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-bold transition active:scale-95"
               style={{ color: "var(--litt-primary)" }}
               aria-label="Back to chat"
               data-testid="litt-mobile-back-to-chat"
@@ -239,7 +239,7 @@ export default function LiTTMobileSheet({
           <button
             type="button"
             onClick={onClose}
-            className="flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-bold transition active:scale-95"
+            className="flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-bold transition active:scale-95"
             style={{ color: "var(--text-secondary)" }}
             aria-label="Back to Studio"
             data-testid="litt-mobile-back-to-studio"
@@ -251,7 +251,7 @@ export default function LiTTMobileSheet({
             <button
               type="button"
               onClick={onNewChat}
-              className="flex min-h-11 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition active:scale-95"
+              className="flex min-h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition active:scale-95"
               style={{
                 borderColor: "color-mix(in srgb, var(--litt-primary) 40%, transparent)",
                 color: "var(--litt-primary)",
@@ -264,12 +264,12 @@ export default function LiTTMobileSheet({
               <span className="pointer-events-none">New Chat</span>
             </button>
           )}
-          <button type="button" onClick={toggleExpanded} className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg text-[11px] font-bold transition active:scale-95" style={{ color: "var(--text-secondary)" }} aria-label={expanded ? "Shrink chat" : "Expand chat"} title={expanded ? "Shrink chat" : "Expand chat"} data-testid="litt-mobile-sheet-expand">{expanded ? "Shrink" : "Expand"}</button>
+          <button type="button" onClick={toggleExpanded} className="grid min-h-8 min-w-8 shrink-0 place-items-center rounded-lg text-[11px] font-bold transition active:scale-95" style={{ color: "var(--text-secondary)" }} aria-label={expanded ? "Shrink chat" : "Expand chat"} title={expanded ? "Shrink chat" : "Expand chat"} data-testid="litt-mobile-sheet-expand">{expanded ? "Shrink" : "Expand"}</button>
           {onOpenTools && (
             <button
               type="button"
               onClick={onOpenTools}
-              className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+              className="grid min-h-8 min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
               style={{ color: "var(--text-secondary)" }}
               aria-label="Menu"
               data-testid="litt-mobile-tools-button"
@@ -297,7 +297,7 @@ export default function LiTTMobileSheet({
             <button
               type="button"
               onClick={() => onTabChange("live")}
-              className="flex min-h-11 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
+              className="flex min-h-8 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
               style={{
                 color: activeTab === "live" ? "var(--color-accent)" : "var(--text-muted)",
                 backgroundColor: activeTab === "live" ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",
@@ -313,7 +313,7 @@ export default function LiTTMobileSheet({
                 <button
                   type="button"
                   onClick={() => onTabChange("files")}
-                  className="flex min-h-11 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
+                  className="flex min-h-8 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
                   style={{
                     color: activeTab === "files" ? "var(--color-accent)" : "var(--text-muted)",
                     backgroundColor: activeTab === "files" ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",
@@ -327,7 +327,7 @@ export default function LiTTMobileSheet({
                 <button
                   type="button"
                   onClick={() => onTabChange("components")}
-                  className="flex min-h-11 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
+                  className="flex min-h-8 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
                   style={{
                     color: activeTab === "components" ? "var(--color-accent)" : "var(--text-muted)",
                     backgroundColor: activeTab === "components" ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",
