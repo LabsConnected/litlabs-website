@@ -793,7 +793,7 @@ export default function CommandComposer({
           )}
         </button>
         <button type="button" onClick={() => setShowSettings((v) => !v)} className="relative grid h-11 w-11 shrink-0 place-items-center rounded-xl border transition" style={{ color: showSettings ? "#177a36" : "var(--text-muted)", borderColor: showSettings ? "var(--studio-border-strong)" : "transparent", backgroundColor: showSettings ? "rgba(23,122,54,0.08)" : "transparent" }} aria-label="Chat settings" title="Settings" aria-expanded={showSettings} data-testid="composer-settings-button">
-          <Settings size={18} className="pointer-events-none shrink-0" />
+          <Settings size={18} className="pointer-events-none shrink-0" />{executionHint ? <span data-testid="settings-status-dot" className="absolute right-1 top-1 h-2 w-2 rounded-full" style={{ backgroundColor: "#e3b341" }} /> : null}
         </button>
         {/* AttachmentMenu stays mounted once the attach button has been
             used (anchorRect is set on first click and never cleared): its
@@ -874,6 +874,7 @@ export default function CommandComposer({
         {showSettings && (
           <div className="order-first w-full rounded-2xl border p-3" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="composer-settings-sheet">
             <div className="mb-2 text-[12px] font-black" style={{ color: "var(--text-primary)" }}>Settings</div>
+            <div className="flex w-full items-center gap-2 rounded-lg px-2 py-2.5 text-[12px] font-semibold" style={{ color: "var(--text-primary)" }} data-testid="settings-status-row"><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: executionHint ? "#e3b341" : "#177a36" }} />{executionHint ?? "Live status feed connected"}</div>
             <button type="button" role="switch" aria-checked={liveSiteOn} data-testid="settings-live-site-toggle" onClick={() => { onOpenLiveSite?.(); }} className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-left text-[13px] font-semibold hover:bg-black/5" style={{ color: "var(--text-primary)" }}>Live Site <span className="text-[11px] font-black" style={{ color: liveSiteOn ? "#177a36" : "var(--text-muted)" }}>{liveSiteOn ? "On" : "Off"}</span></button>
             <div className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>Browser <span className="text-[11px] font-black" style={{ color: "#177a36" }}>Always on</span></div>
             <div className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
@@ -909,16 +910,7 @@ export default function CommandComposer({
         {/* Pre-send expectation hint — sits directly above the textarea so the
             user sees it before typing a build request. Send stays enabled:
             chat always works; this only sets expectations. */}
-        {executionHint && (
-          <div
-            className="order-first w-full px-1 pb-1 text-[10px] font-semibold leading-snug"
-            style={{ color: "#e3b341" }}
-            data-testid="composer-execution-hint"
-            role="status"
-          >
-            {executionHint}
-          </div>
-        )}
+        {/* Status hint moved to settings gear dot (Larry 2026-12-13). */}
 
         {/* Text input — min 14px font.
             While recording, the interim transcript appears as live placeholder
