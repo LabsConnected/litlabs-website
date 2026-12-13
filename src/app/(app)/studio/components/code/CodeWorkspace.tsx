@@ -342,6 +342,7 @@ export function CodeWorkspace({
     try { window.localStorage.setItem("litt-code-files-hidden", v ? "0" : "1"); } catch {}
     return !v;
   });
+  const [copiedAll, setCopiedAll] = useState(false);
   const [splitPct, setSplitPct] = useState(() => { try { const v = Number(window.localStorage.getItem("litt-code-split-pct")); return v >= 25 && v <= 75 ? v : 45; } catch { return 45; } });
   const splitRowRef = useRef<HTMLDivElement | null>(null);
   const onDividerPointer = (e: React.PointerEvent) => {
@@ -1232,6 +1233,9 @@ export function CodeWorkspace({
                   );
                 })}
                 <div className="flex-1" />
+                {activeTabData && (
+                  <button type="button" data-testid="code-copy-all" onClick={() => { void navigator.clipboard?.writeText(activeTabData.content ?? "").then(() => { setCopiedAll(true); window.setTimeout(() => setCopiedAll(false), 1600); }).catch(() => {}); }} className="flex shrink-0 items-center gap-1 rounded px-2 py-1 text-[10px] font-bold transition hover:bg-white/8" style={{ color: "var(--text-muted)" }} title="Copy all code in this file">{copiedAll ? "Copied" : "Copy all"}</button>
+                )}
                 {activeTab && isDirty && writeAccess && (
                   <button
                     type="button"
