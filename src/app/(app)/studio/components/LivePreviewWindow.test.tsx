@@ -64,6 +64,17 @@ describe("LivePreviewWindow", () => {
     expect(screen.getByTestId("preview-child")).toBe(childBefore);
   });
 
+  it("embedded controls live in a header row, never floating over preview banners (Larry 2026-12-13)", () => {
+    render(
+      <LivePreviewWindow onClose={vi.fn()} compact>
+        <div data-testid="preview-child">site</div>
+      </LivePreviewWindow>,
+    );
+    const header = screen.getByTestId("live-preview-header");
+    expect(header.contains(screen.getByTestId("live-preview-controls"))).toBe(true);
+    expect(screen.getByTestId("live-preview-window").style.height).toContain("196px");
+  });
+
   it("close dismisses through the parent", () => {
     const onClose = vi.fn();
     render(

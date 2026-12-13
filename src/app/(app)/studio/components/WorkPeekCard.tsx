@@ -111,6 +111,8 @@ interface WorkPeekCardProps {
   showAutoPopupsSwitch?: boolean;
   /** Mobile vs desktop anchoring; both render the same small PiP window. */
   variant?: "area" | "mobile";
+  /** Narrower when sitting beside the live preview in one row. */
+  compact?: boolean;
 }
 
 export default function WorkPeekCard({
@@ -118,6 +120,7 @@ export default function WorkPeekCard({
   onClose,
   showAutoPopupsSwitch = false,
   variant = "area",
+  compact = false,
 }: WorkPeekCardProps) {
   const phase = useExecutionStore((s) => s.phase);
   const isRunning = useExecutionStore((s) => s.isRunning);
@@ -179,7 +182,9 @@ export default function WorkPeekCard({
   return (
     <div
       className={
-        variant === "mobile"
+        compact
+          ? "pointer-events-auto flex max-h-[196px] w-[168px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
+          : variant === "mobile"
           ? "pointer-events-auto flex max-h-[190px] w-[208px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
           : "pointer-events-auto flex max-h-[190px] w-[220px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
       }

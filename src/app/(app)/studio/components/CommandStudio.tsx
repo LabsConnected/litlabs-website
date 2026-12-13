@@ -3742,6 +3742,9 @@ function CommandStudioContent() {
     </>
   );
 
+  const previewShown = livePreviewVisible && (littActiveTab === "chat" || approvalWaiting);
+  const workPeekShown = (workPeekVisible || approvalWaiting) && (popupAutoPopups || approvalWaiting) && ((isMobileLitt && (workPeekStage !== "dismissed" || approvalWaiting) && (littActiveTab === "chat" || approvalWaiting)) || (!isMobileLitt && viewportTier !== null && popupAreaVisible && !browserDockOpen && (workPeekStage === "peek" || approvalWaiting)));
+
   const littComposer = (
     <>
       {/* Browser session chip — above the composer so takeover state is
@@ -3755,8 +3758,18 @@ function CommandStudioContent() {
           above the composer line and no higher — never a full-width
           bar covering the chat. Same window on desktop, anchored
           above the composer corner. Never auto-expands. */}
-      {livePreviewVisible && (littActiveTab === "chat" || approvalWaiting) && (
+      {/* Windows side by side in ONE row (Larry, 2026-12-13): live
+          preview + work PiP share the row above the composer, never
+          stacked full-width taking the screen. PiP alone stays the
+          small 208px floating window right-aligned. */}
+      {(previewShown || workPeekShown) && (
+        <div
+          className={"pointer-events-none flex shrink-0 items-end gap-2 px-3 pb-2 " + (previewShown ? "" : "justify-end")}
+          data-testid="studio-windows-row"
+        >
+          {previewShown && (
         <LivePreviewWindow
+          compact={workPeekShown}
           title={capabilities.projectName ? `Live site — ${capabilities.projectName}` : "Live site"}
           onClose={() => { setLivePreviewOpen(false); setLivePreviewDismissed(true); }}
         >
@@ -3775,26 +3788,11 @@ function CommandStudioContent() {
             onViewLogs={() => summonBoardPanel("terminal")}
           />
         </LivePreviewWindow>
-      )}
-      {capabilities.projectId && !livePreviewVisible && littActiveTab === "chat" && (
-        <div className="flex shrink-0 justify-end px-3 pb-1.5">
-          <button
-            type="button"
-            onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }}
-            className="rounded-full border px-3 py-1.5 text-[11px] font-black"
-            style={{ borderColor: "var(--color-accent)", color: "var(--color-accent)" }}
-            data-testid="live-preview-show"
-          >
-            Show live site
-          </button>
-        </div>
-      )}
-      {(workPeekVisible || approvalWaiting) && (popupAutoPopups || approvalWaiting) && ((isMobileLitt && (workPeekStage !== "dismissed" || approvalWaiting) && (littActiveTab === "chat" || approvalWaiting)) || (!isMobileLitt && viewportTier !== null && popupAreaVisible && !browserDockOpen && (workPeekStage === "peek" || approvalWaiting))) && (
-        <div
-          className="pointer-events-none flex shrink-0 justify-end px-3 pb-2"
-          data-testid={isMobileLitt ? "mobile-work-peek-above-composer" : "desktop-work-peek-above-composer"}
-        >
+          )}
+          {workPeekShown && (
+            <div data-testid={isMobileLitt ? "mobile-work-peek-above-composer" : "desktop-work-peek-above-composer"}>
           <WorkPeekCard
+            compact={previewShown}
             variant={isMobileLitt ? "mobile" : "area"}
             showAutoPopupsSwitch
             onExpand={() => {
@@ -3810,6 +3808,21 @@ function CommandStudioContent() {
             }}
             onClose={() => setWorkPeekStage("dismissed")}
           />
+            </div>
+          )}
+        </div>
+      )}
+      {capabilities.projectId && !livePreviewVisible && littActiveTab === "chat" && (
+        <div className="flex shrink-0 justify-end px-3 pb-1.5">
+          <button
+            type="button"
+            onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }}
+            className="rounded-full border px-3 py-1.5 text-[11px] font-black"
+            style={{ borderColor: "var(--color-accent)", color: "var(--color-accent)" }}
+            data-testid="live-preview-show"
+          >
+            Show live site
+          </button>
         </div>
       )}
       <CommandComposer

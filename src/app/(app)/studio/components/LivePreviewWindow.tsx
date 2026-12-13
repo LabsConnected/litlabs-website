@@ -32,10 +32,13 @@ export default function LivePreviewWindow({
   children,
   onClose,
   title = "Live site",
+  compact = false,
 }: {
   children: ReactNode;
   onClose: () => void;
   title?: string;
+  /** Side-by-side with the work PiP: shorter, shares the row, never full-width stacking. */
+  compact?: boolean;
 }) {
   const [mode, setMode] = useState<LivePreviewMode>("embedded");
   const [pipSize, setPipSize] = useState(PIP_DEFAULT);
@@ -123,12 +126,12 @@ export default function LivePreviewWindow({
 
   const containerClass =
     mode === "collapsed"
-      ? "pointer-events-auto mx-3 mb-2 flex shrink-0 flex-col overflow-hidden rounded-2xl border"
+      ? "pointer-events-auto flex min-w-0 flex-1 shrink flex-col overflow-hidden rounded-2xl border"
       : mode === "fullscreen"
       ? "pointer-events-auto fixed inset-0 z-[10040] flex flex-col"
       : mode === "pip"
         ? "pointer-events-auto fixed z-[10035] flex flex-col overflow-hidden rounded-2xl border shadow-2xl"
-        : "pointer-events-auto mx-3 mb-2 flex shrink-0 flex-col overflow-hidden rounded-2xl border shadow-2xl";
+        : "pointer-events-auto flex min-w-0 flex-1 shrink flex-col overflow-hidden rounded-2xl border shadow-2xl";
   const containerStyle =
     mode === "collapsed"
       ? { backgroundColor: "var(--studio-elevated)", borderColor: "var(--color-accent)", height: 44 }
@@ -147,7 +150,7 @@ export default function LivePreviewWindow({
         : {
             backgroundColor: "var(--studio-elevated)",
             borderColor: "var(--color-accent)",
-            height: "min(280px, 34dvh)",
+            height: compact ? "min(196px, 26dvh)" : "min(240px, 30dvh)",
             boxShadow: "0 14px 36px rgba(0,0,0,0.48)",
           };
 
@@ -178,10 +181,15 @@ export default function LivePreviewWindow({
           {controls}
         </div>
       )}
+      {mode === "embedded" && (
+        <div className="flex shrink-0 items-center gap-2 border-b px-2.5 py-1" style={{ borderColor: "var(--studio-border)" }} data-testid="live-preview-header">
+          <span className="min-w-0 flex-1 truncate text-[11px] font-black uppercase tracking-[0.08em]" style={{ color: "var(--text-main)" }}>{title}</span>
+          {controls}
+        </div>
+      )}
       <div className="relative min-h-0 flex-1" style={mode === "collapsed" ? { display: "none" } : undefined}>
         <div className="absolute inset-0 [&_[data-testid=preview-toolbar]]:hidden">{children}</div>
-        {/* Floating window controls over the panel toolbar — no
-            second header row, no squeezed layout. */}
+        {mode !== "embedded" && (
         <div className="pointer-events-none absolute right-1.5 top-1.5 z-10 flex items-center gap-1">
           {mode === "pip" && (
             <button
@@ -200,6 +208,7 @@ export default function LivePreviewWindow({
           )}
           {controls}
         </div>
+        )}
         {mode === "pip" && (
           <button
             type="button"
