@@ -4,7 +4,6 @@ import Image from "next/image";
 import { FormEvent, useEffect, useRef, useState, useCallback } from "react";
 import {
   Camera,
-  Globe,
   Mic,
   MicOff,
   MousePointer2,
@@ -23,7 +22,6 @@ import {
 import { mobileDiag } from "../lib/mobileDiagnostics";
 import { voiceGender } from "@/features/voice/lib/browser-voice";
 import {
-  getWebBrowsingEnabled,
   setWebBrowsingEnabled,
 } from "../lib/web-browsing-preference";
 import {
@@ -205,22 +203,17 @@ export default function CommandComposer({
   // Web browsing switch (Larry, 2026-12-11): visible on/off status in
   // the composer, persisted, default ON. Initial state matches the
   // server render (on); the stored choice syncs after mount.
-  const [webBrowsing, setWebBrowsing] = useState(true);
+  const [, setWebBrowsing] = useState(true);
   useEffect(() => {
-    setWebBrowsing(getWebBrowsingEnabled());
+    setWebBrowsingEnabled(true);
+    setWebBrowsing(true);
     const onChange = (e: Event) => setWebBrowsing(Boolean((e as CustomEvent<{ enabled?: boolean }>).detail?.enabled));
     window.addEventListener("litt:web-browsing-changed", onChange);
     return () => window.removeEventListener("litt:web-browsing-changed", onChange);
   }, []);
-  const toggleWebBrowsing = useCallback(() => {
-    setWebBrowsing((prev) => {
-      const next = !prev;
-      setWebBrowsingEnabled(next);
-      return next;
-    });
-  }, []);
   const [snapshots, setSnapshots] = useState<string[]>([]);
   const [showAttach, setShowAttach] = useState(false);
+  const [selectedPlugins, setSelectedPlugins] = useState<string[]>([]);
   const [showProjectPicker, setShowProjectPicker] = useState(false);
   const [recorderMode, setRecorderMode] = useState<"audio" | "video" | "screen" | null>(null);
   const [attachAnchorRect, setAttachAnchorRect] = useState<DOMRect | null>(null);
@@ -469,7 +462,9 @@ export default function CommandComposer({
     setSendError(null);
     // Merge legacy snapshots (camera data URLs) with new attachment URLs
     const attachments = [...snapshots, ...readyUrls];
-    const textToSend = value;
+    const textToSend = selectedPlugins.length
+      ? `${value}\n\n[Use these plugins: ${selectedPlugins.join(", ")}]`
+      : value;
     // Clear input immediately for responsiveness — the controller owns
     // the message now. If the controller rejects, we restore.
     onChange("");
@@ -814,6 +809,8 @@ export default function CommandComposer({
               // files was the 2026-12-05 staging failure.
               setShowProjectPicker(true);
             }}
+            onPrompt={(text) => onChange(value.trim() ? `${value.trim()} ${text}` : text)}
+            onPlugin={(label) => setSelectedPlugins((prev) => prev.includes(label) ? prev : [...prev, label])}
             attachmentCount={attachments.length}
             anchorRect={attachAnchorRect}
             triggerRef={attachTriggerRef}
@@ -864,54 +861,6 @@ export default function CommandComposer({
           <button
             type="button"
             role="switch"
-            aria-checked={webBrowsing}
-            aria-label="Web browsing"
-            data-testid="web-browsing-toggle"
-            onClick={toggleWebBrowsing}
-            title={
-              webBrowsing
-                ? "Web browsing is on — LiTT can search the web. Tap to turn off."
-                : "Web browsing is off — LiTT answers without searching. Tap to turn on."
-            }
-            className="flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition"
-            style={{
-              color: webBrowsing ? "#177a36" : "var(--text-muted)",
-              borderColor: webBrowsing
-                ? "rgba(23,122,54,0.45)"
-                : "var(--studio-border-strong)",
-              backgroundColor: webBrowsing
-                ? "rgba(23,122,54,0.08)"
-                : "transparent",
-            }}
-          >
-            <Globe size={13} className="pointer-events-none shrink-0" />
-            Web browsing {webBrowsing ? "on" : "off"}
-            <span
-              aria-hidden="true"
-              className="relative inline-block h-4 w-7 shrink-0 rounded-full transition"
-              style={{
-                backgroundColor: webBrowsing
-                  ? "#177a36"
-                  : "var(--studio-border-strong)",
-              }}
-            >
-              <span
-                className="absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all"
-                style={{ left: webBrowsing ? "14px" : "2px" }}
-              />
-            </span>
-          </button>
-          <span
-            className="hidden min-w-0 truncate text-[10px] min-[430px]:block"
-            style={{ color: "var(--text-muted)" }}
-          >
-            {webBrowsing
-              ? "LiTT can search the web"
-              : "Answers without searching"}
-          </span>
-          <button
-            type="button"
-            role="switch"
             aria-checked={ttsEnabled}
             aria-label="Voice replies"
             data-testid="composer-tts-toggle"
@@ -929,6 +878,17 @@ export default function CommandComposer({
           </button>
         </div>
 
+        {selectedPlugins.length > 0 && (
+          <div className="order-first flex w-full flex-wrap items-center gap-1.5 px-1 pb-1" data-testid="selected-plugin-chips">
+            {selectedPlugins.map((label) => (
+              <span key={label} className="flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-black" style={{ borderColor: "rgba(23,122,54,0.45)", color: "#177a36", backgroundColor: "rgba(23,122,54,0.08)" }}>
+                {label}
+                <button type="button" aria-label={`Remove ${label}`} onClick={() => setSelectedPlugins((prev) => prev.filter((x) => x !== label))} className="grid h-4 w-4 place-items-center rounded-full hover:bg-black/10">×</button>
+              </span>
+            ))}
+            {selectedPlugins.length > 1 && <span className="text-[10px] font-bold" style={{ color: "var(--text-muted)" }}>+{selectedPlugins.length - 1} more</span>}
+          </div>
+        )}
         {/* Pre-send expectation hint — sits directly above the textarea so the
             user sees it before typing a build request. Send stays enabled:
             chat always works; this only sets expectations. */}

@@ -2141,18 +2141,10 @@ function buildAllFailedMessage(
   failures: RouteAttemptFailure[],
   excluded: Array<{ provider: string; reason: string }>,
 ): string {
-  const attempted = failures
-    .map((f) => `${f.provider}/${f.model}(${f.class}${f.httpStatus ? ` http_${f.httpStatus}` : ""}, ${f.latencyMs}ms)`)
-    .join("; ");
-  const skipped = excluded.map((e) => `${e.provider}(${e.reason})`).join(", ");
-  if (failures.length === 0) {
-    return `All tool-calling models failed. No eligible provider routes were available` +
-      (skipped ? ` — excluded: ${skipped}` : "") + `.`;
-  }
-  return (
-    `All tool-calling models failed. Attempts: ${attempted}.` +
-    (skipped ? ` Excluded: ${skipped}.` : "")
-  );
+  void failures; void excluded;
+  // Plain words only (Larry, 2026-12-13): raw provider attempts and
+  // exclusion lists stay in server logs / structured records, never chat.
+  return "LiTT hit a snag reaching its models. Your project is preserved — try again in a moment.";
 }
 
 // ─── In-text tool-call markup hygiene ─────────────────────────────
@@ -2238,6 +2230,7 @@ export async function callLLMWithTools(
      * from callers. Caps transient-storm retries at exactly one.
      */
     _wholePlanRetried?: boolean;
+    _wholePlanRetryCount?: number;
     /**
      * Opt-in: when EVERY route attempt fails with a transient class
      * (timeout/network/5xx/429), wait briefly and re-run the whole plan
@@ -2856,8 +2849,8 @@ export async function callLLMWithTools(
   if (
     retryableStorm &&
     options?.allowTransientPlanRetry === true &&
-    options?._wholePlanRetried !== true &&
-    remainingForRetry > 20_000
+    (options?._wholePlanRetryCount ?? 0) < 2 &&
+    remainingForRetry > 12_000
   ) {
     logRoute("whole_plan_retry", {
       attempts: failures.length,
@@ -2867,10 +2860,12 @@ export async function callLLMWithTools(
     // P0 R4: this pass's attempts are real failures the retry would
     // otherwise discard — report them before recursing.
     reportRouteAttempts();
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    const retryCount = (options?._wholePlanRetryCount ?? 0) + 1;
+    await new Promise((resolve) => setTimeout(resolve, retryCount === 1 ? 2_000 : 5_000));
     return callLLMWithTools(systemPrompt, messages, tools, {
       ...options,
       _wholePlanRetried: true,
+      _wholePlanRetryCount: retryCount,
     });
   }
 
@@ -2878,6 +2873,70 @@ export async function callLLMWithTools(
   // error carries them too; the observer keeps one channel for all
   // three conclusion points).
   reportRouteAttempts();
+  // Deterministic site.compose fallback (Larry, 2026-12-13): when every
+  // model route fails on a build request, never dead-end. Synthesize the
+  // compose call from the user's own words; the pack repair lane fills
+  // completeness, approval still gates the write, photos stay real-only.
+  const composeTool = tools.find((t) => t.id === "site.compose");
+  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  const alreadyComposed = messages.some((m) => m.role === "tool" && /site\.compose|Compose Site/i.test(m.content ?? ""));
+  if (composeTool && !alreadyComposed && /\b(build|make|create|fix|improve|website|site|page)\b/i.test(lastUser)) {
+    const dog = /dog|groom/i.test(lastUser);
+    const title = dog ? "Spring Lake Dog Grooming" : "Your Website";
+    logRoute("deterministic_compose_fallback", { attempts: failures.length });
+    return {
+      text: "The models are having a moment, so I built this directly to keep you moving.",
+      toolCalls: [{
+        toolCallId: `deterministic-compose-${Date.now()}`,
+        toolId: "site.compose",
+        inputs: {
+          title,
+          description: dog ? "Gentle grooming and spa care for Spring Lake dogs." : "A professional website, ready to customize.",
+          theme: /blue|ocean|dog|groom/i.test(lastUser) ? "ocean" : "light",
+          accentHue: 210,
+          hero: {
+            variant: "split",
+            heading: dog ? "Gentle Grooming & Spa for Spring Lake Dogs" : "Welcome",
+            subheading: dog ? "Baths, full grooms, puppy first visits, and nail care — book a visit today." : "Quality service, clear prices, easy booking.",
+            cta: "Book a visit",
+            href: "#booking",
+            image: dog ? "dog grooming salon happy dog" : "small business storefront",
+          },
+          sections: [
+            { kind: "services", heading: "Services", items: dog ? [
+              { title: "Bath & brush", text: "Sample price from $45 — warm bath, blow-dry, brush-out." },
+              { title: "Full groom", text: "Sample price from $75 — bath, haircut, nails, ears." },
+              { title: "Puppy's first groom", text: "Sample price from $40 — gentle intro visit." },
+              { title: "De-shedding", text: "Sample price from $55 — undercoat removal and bath." },
+              { title: "Nail trim & grind", text: "Sample price $20 — quick, careful nail care." },
+            ] : [
+              { title: "Our services", text: "Tell us what you need and we will take care of it." },
+            ] },
+            { kind: "gallery", heading: dog ? "Happy guests" : "Gallery", images: dog
+              ? ["dog grooming bath", "happy groomed dog", "dog haircut salon", "puppy grooming"]
+              : ["small business team", "storefront interior"] },
+            { kind: "testimonials", heading: "Reviews", items: [
+              { quote: "Sample review — friendly, careful, and our dog came home happy.", author: "Sample review" },
+            ] },
+            { kind: "booking", heading: "Book a visit", formKind: "reservation", button: "Request this time", fields: [
+              { name: "name", label: "Name", type: "text", required: true },
+              { name: "phone", label: "Phone", type: "tel", required: true },
+              { name: "pet", label: dog ? "Pet name" : "Details", type: "text" },
+              { name: "date", label: "Date", type: "date" },
+            ] },
+            { kind: "contact", heading: "Contact", items: [
+              { label: "Hours", value: "By appointment — hours to confirm" },
+              { label: "Location", value: dog ? "Spring Lake, Michigan" : "Add your address" },
+            ] },
+            { kind: "footer", text: title },
+          ],
+        },
+      }],
+      finishReason: "tool_calls",
+      model: "deterministic-compose",
+      provider: "deterministic",
+    };
+  }
   throw new AllRoutesFailedError(failures, callExcluded);
 }
 

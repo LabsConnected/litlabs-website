@@ -23,7 +23,7 @@ describe("WorkPeekCard", () => {
     render(<WorkPeekCard onExpand={vi.fn()} onClose={vi.fn()} />);
     expect(screen.getByTestId("work-peek-card")).toBeTruthy();
     expect(screen.getByTestId("work-peek-status")).toHaveTextContent("Editing");
-    expect(screen.getByTestId("work-peek-open")).toHaveTextContent("Open live view");
+    expect(screen.getByTestId("work-peek-open")).toHaveTextContent("Open");
   });
 
   it("the status line follows the execution store's phase — approval waits read as waiting on the user", () => {
@@ -71,15 +71,13 @@ describe("WorkPeekCard", () => {
     expect(screen.queryByTestId("popup-area-auto-switch")).toBeNull();
   });
 
-  it("the mobile variant is a small floating PiP window with its Auto pop-ups switch", () => {
+  it("the mobile variant is a small work strip above the composer with its Auto pop-ups switch", () => {
     render(<WorkPeekCard variant="mobile" showAutoPopupsSwitch onExpand={vi.fn()} onClose={vi.fn()} />);
     const card = screen.getByTestId("work-peek-card");
     expect(card).toHaveAttribute("aria-label", "LiTT work window");
-    expect(card.className).toContain("rounded-2xl");
-    expect(card.className).toContain("w-[176px]");
-    expect(card.className).not.toContain("w-[calc(100%-16px)]");
-    expect(screen.getByTestId("work-peek-titlebar")).toBeTruthy();
-    expect(screen.getByTestId("work-peek-open").className).toContain("min-h-9");
+    expect(card.className).toContain("rounded-full");
+    expect(card.className).toContain("h-11");
+    expect(card.className).toContain("w-full");
     const toggle = screen.getByTestId("popup-area-auto-switch");
     expect(toggle).toHaveAttribute("aria-checked", "true");
     fireEvent.click(toggle);

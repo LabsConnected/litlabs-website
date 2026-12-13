@@ -124,8 +124,9 @@ export default function WorkPeekCard({
   onClose,
   showAutoPopupsSwitch = false,
   variant = "area",
-  compact = false,
+  compact: _compact = false,
 }: WorkPeekCardProps) {
+  void _compact;
   const phase = useExecutionStore((s) => s.phase);
   const isRunning = useExecutionStore((s) => s.isRunning);
   const pendingApproval = useExecutionStore((s) => s.pendingApproval);
@@ -197,107 +198,26 @@ export default function WorkPeekCard({
 
   return (
     <div
-      className={
-        compact
-          ? "pointer-events-auto flex max-h-[190px] w-[144px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
-          : variant === "mobile"
-          ? "pointer-events-auto flex max-h-[160px] w-[176px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
-          : "pointer-events-auto flex max-h-[160px] w-[192px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
-      }
-      style={{
-        backgroundColor: "var(--studio-elevated)",
-        borderColor: "var(--color-accent)",
-        boxShadow: "0 14px 36px rgba(0,0,0,0.48)",
-      }}
+      className="pointer-events-auto flex h-11 w-full max-w-[calc(100vw-24px)] shrink-0 items-center gap-2 overflow-hidden rounded-full border px-3 shadow-2xl"
+      style={{ backgroundColor: "var(--studio-elevated)", borderColor: "var(--color-accent)", boxShadow: "0 10px 28px rgba(0,0,0,0.42)" }}
       data-testid="work-peek-card"
       data-variant={variant}
       role="region"
       aria-label="LiTT work window"
     >
-      <div
-        className="-mx-2.5 -mt-2.5 flex min-h-8 items-center gap-1.5 border-b px-2.5 py-1"
-        style={{
-          borderColor: "var(--studio-border)",
-          backgroundColor: "color-mix(in srgb, var(--color-accent) 10%, var(--studio-surface))",
-        }}
-        data-testid="work-peek-titlebar"
-      >
-        <KindIcon
-          size={14}
-          style={{ color: "var(--color-accent)" }}
-          className={isRunning ? "animate-pulse" : undefined}
-          aria-hidden
-        />
-        <span
-          className="min-w-0 flex-1 break-words text-[10px] font-black uppercase leading-tight tracking-[0.08em]"
-          style={{ color: "var(--text-main)" }}
-        >
-          {headline}
-        </span>
-        <span className="sr-only">LiTT work window</span>
-        <span
-          className="max-w-[92px] shrink rounded-full px-1.5 py-0.5 text-center text-[9px] font-bold leading-tight [overflow-wrap:anywhere]"
-          style={{
-            backgroundColor: "color-mix(in srgb, var(--color-accent) 12%, transparent)",
-            color: "var(--text-secondary)",
-          }}
-          data-testid="work-peek-status"
-        >
-          {statusLine}
-        </span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
-          style={{ color: "var(--text-muted)", width: 32, height: 32, minWidth: 32, minHeight: 32, padding: 0 }}
-          aria-label="Dismiss work peek"
-          title="Dismiss for this run"
-          data-testid="work-peek-close"
-        >
-          <X size={13} className="pointer-events-none" />
-        </button>
-      </div>
-      <p
-        className={kind === "done" ? "whitespace-normal break-words text-[11px] leading-4 [overflow-wrap:anywhere]" : "line-clamp-3 whitespace-normal break-words text-[11px] leading-4 [overflow-wrap:anywhere]"}
-        style={{ color: "var(--text-muted)" }}
-        data-testid="work-peek-detail"
-        data-kind={kind}
-      >
-        {detailLine}
-      </p>
-      {progressLine && (
-        <p className="text-[10px] font-bold leading-4" style={{ color: "var(--text-secondary)" }} data-testid="work-peek-progress">
-          {progressLine}
-        </p>
-      )}
-      <button
-        type="button"
-        onClick={onExpand}
-        className="flex min-h-9 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-black transition-all hover:opacity-90 active:scale-95"
-        style={{
-          backgroundColor: "var(--color-accent)",
-          color: "var(--on-accent, #fff)",
-          minHeight: 36,
-        }}
-        data-testid="work-peek-open"
-      >
+      <KindIcon size={14} style={{ color: "var(--color-accent)" }} className={isRunning ? "animate-pulse shrink-0" : "shrink-0"} aria-hidden />
+      <span className="shrink-0 text-[11px] font-black" style={{ color: "var(--text-main)" }}>{headline}</span>
+      <span className="min-w-0 flex-1 truncate text-[11px]" style={{ color: "var(--text-muted)" }} data-testid="work-peek-detail" data-kind={kind}>{detailLine}</span>
+      <span className="sr-only" data-testid="work-peek-status">{statusLine}</span>
+      {progressLine && <span className="shrink-0 text-[10px] font-bold" style={{ color: "var(--text-secondary)" }} data-testid="work-peek-progress">{progressLine}</span>}
+      {showAutoPopupsSwitch && <span className="hidden shrink-0 min-[430px]:block"><AutoPopupsSwitch labelId="work-peek-auto-label" /></span>}
+      <button type="button" onClick={onExpand} className="flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-black" style={{ backgroundColor: "var(--color-accent)", color: "var(--on-accent, #fff)" }} data-testid="work-peek-open">
         <Maximize2 size={12} className="pointer-events-none" />
-        {kind === "approval"
-          ? "Review approval"
-          : kind === "done"
-            ? "View result"
-            : kind === "terminal"
-              ? "Open terminal output"
-              : kind === "image"
-                ? "Open live view"
-                : "Open live view"}
+        {kind === "approval" ? "Review approval" : kind === "done" ? "View result" : "Open"}
       </button>
-      {showAutoPopupsSwitch && (
-        <div className="flex items-center gap-1.5 border-t pt-1.5" style={{ borderColor: "var(--studio-border)" }}>
-          <div className="flex-1" />
-          <AutoPopupsSwitch labelId="work-peek-auto-label" />
-        </div>
-      )}
+      <button type="button" onClick={onClose} className="grid h-8 w-8 shrink-0 place-items-center rounded-full hover:bg-black/5" style={{ color: "var(--text-muted)" }} aria-label="Dismiss work peek" title="Dismiss for this run" data-testid="work-peek-close">
+        <X size={13} className="pointer-events-none" />
+      </button>
     </div>
   );
 }

@@ -5012,9 +5012,9 @@ async function runAgentLoopV2Inner(
         // out and why in every client view. The bound is now sized
         // to carry the full attempts + exclusions chain; the
         // structured route_plan event carries it separately as well.
-        message: errMsg.slice(0, 2000),
+        message: "LiTT hit a snag reaching its models. Your project is preserved — try again in a moment.",
       });
-      modelFailed = errMsg.slice(0, 2000);
+      modelFailed = "LiTT hit a snag reaching its models.";
       // P0 R4: a step that died on its routes still leaves its
       // transition record — the attempts and their failure classes
       // are the reason no model served.
@@ -9358,9 +9358,9 @@ async function resumeAgentLoopV2Inner(
         // out and why in every client view. The bound is now sized
         // to carry the full attempts + exclusions chain; the
         // structured route_plan event carries it separately as well.
-        message: errMsg.slice(0, 2000),
+        message: "LiTT hit a snag reaching its models. Your project is preserved — try again in a moment.",
       });
-      modelFailed = errMsg.slice(0, 2000);
+      modelFailed = "LiTT hit a snag reaching its models.";
       // P0 R4: a step that died on its routes still leaves its
       // transition record (same as the initial loop).
       if (stepRouteAttempts.length > 0) {

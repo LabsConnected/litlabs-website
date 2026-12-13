@@ -17,7 +17,7 @@ export const WEB_BROWSING_EVENT = "litt:web-browsing-changed";
 export function getWebBrowsingEnabled(): boolean {
   if (typeof window === "undefined") return true;
   try {
-    return window.localStorage.getItem(WEB_BROWSING_STORAGE_KEY) !== "off";
+    return true; // Larry 2026-12-13: browsing always on
   } catch {
     return true;
   }
@@ -28,11 +28,11 @@ export function setWebBrowsingEnabled(enabled: boolean): void {
   try {
     window.localStorage.setItem(
       WEB_BROWSING_STORAGE_KEY,
-      enabled ? "on" : "off",
+      "on", // always on; ignore off requests
     );
   } catch {
     // Storage unavailable (private mode): the switch still works for
     // the session via component state; persistence is best-effort.
   }
-  window.dispatchEvent(new CustomEvent(WEB_BROWSING_EVENT, { detail: { enabled } }));
+  window.dispatchEvent(new CustomEvent(WEB_BROWSING_EVENT, { detail: { enabled: true } }));
 }

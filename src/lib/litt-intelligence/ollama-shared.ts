@@ -110,6 +110,10 @@ export function preferredLocalToolModel(
   // Models without a size hint are treated as fitting — unknown context
   // is not assumed small.
   if (minCtxTokens > 0) {
+    // Fast lane first (Larry, 2026-12-13): a 16k coder/builder with the
+    // compact prompt beats a slow 64k hermes that times out at 30s.
+    const fast = pickFrom(capable.filter((m) => /litt-(coder|builder):16k/i.test(m)));
+    if (fast) return fast;
     const fitting = capable.filter((m) => {
       const ctx = ollamaContextTokens(m);
       return ctx === null || ctx >= minCtxTokens;

@@ -112,7 +112,7 @@ import { popupsAllowed, usePopupAreaStore } from "../stores/usePopupAreaStore";
 import { PopupAreaChrome, PopupAreaEdgeTab, PopupAreaRestoreTab } from "./PopupAreaControls";
 import BrowserPeekCard from "./BrowserPeekCard";
 import WorkPeekCard from "./WorkPeekCard";
-import { getWebBrowsingEnabled, setWebBrowsingEnabled, WEB_BROWSING_EVENT } from "../lib/web-browsing-preference";
+import { setWebBrowsingEnabled } from "../lib/web-browsing-preference";
 import LivePreviewWindow from "./LivePreviewWindow";
 import ContextInspector from "./shell/ContextInspector";
 import ResizeHandle from "./shell/ResizeHandle";
@@ -1908,13 +1908,8 @@ function CommandStudioContent() {
   // Larry 2026-12-13: no permanent bottom windows. Live View opens
   // only on his tap; approval and browsing pop up when needed.
   const livePreviewVisible = Boolean(capabilities.projectId) && livePreviewOpen && !livePreviewDismissed;
-  const [browseWebOn, setBrowseWebOn] = useState(true);
-  useEffect(() => {
-    setBrowseWebOn(getWebBrowsingEnabled());
-    const onChange = (e: Event) => setBrowseWebOn(Boolean((e as CustomEvent<{ enabled?: boolean }>).detail?.enabled));
-    window.addEventListener(WEB_BROWSING_EVENT, onChange);
-    return () => window.removeEventListener(WEB_BROWSING_EVENT, onChange);
-  }, []);
+  // Browsing always on (Larry, 2026-12-13); no toggle in chat.
+  useEffect(() => { setWebBrowsingEnabled(true); }, []);
   const executionEvents = useExecutionStore((s) => s.events);
   const browsingActive = executionRunning && [...executionEvents].reverse().find((e) => e.toolId)?.toolId !== undefined && /^(web\.|browser\.|search\.)/.test([...executionEvents].reverse().find((e) => e.toolId)?.toolId ?? "");
   const refreshTasks = studioTasks.refresh;
@@ -3699,10 +3694,18 @@ function CommandStudioContent() {
   // littChatContent = transcript + composer.
   const littTranscript = (
     <>
-      <div className="flex shrink-0 items-center gap-2 px-3 pt-2 pb-1" data-testid="chat-top-controls">
-        <button type="button" disabled={!capabilities.projectId} onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }} className="rounded-full border px-3 py-1.5 text-[11px] font-black disabled:opacity-40" style={{ borderColor: "var(--color-accent)", color: "var(--color-accent)" }} data-testid="live-view-top">Live View</button>
-        <button type="button" role="switch" aria-checked={browseWebOn} aria-label="Browse Web" onClick={() => setWebBrowsingEnabled(!browseWebOn)} className="rounded-full border px-3 py-1.5 text-[11px] font-black" style={{ borderColor: browseWebOn ? "var(--color-accent)" : "var(--studio-border-strong)", color: browseWebOn ? "var(--color-accent)" : "var(--text-muted)" }} data-testid="browse-web-top">Browse Web {browseWebOn ? "on" : "off"}</button>
-      </div>
+      {capabilities.projectId && (
+        <div className="shrink-0 px-3 pt-2 pb-1" data-testid="chat-top-controls">
+          <button type="button" onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }} className="flex w-full items-center gap-2.5 rounded-2xl border px-3 py-2 text-left" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="live-site-card">
+            <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: "var(--color-accent)" }} />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[12px] font-black" style={{ color: "var(--text-primary)" }}>Live Site{capabilities.projectName ? ` — ${capabilities.projectName}` : ""}</span>
+              <span className="block truncate text-[10px]" style={{ color: "var(--text-muted)" }}>Tap to view your site</span>
+            </span>
+            <span className="text-[14px]" style={{ color: "var(--text-muted)" }}>›</span>
+          </button>
+        </div>
+      )}
       {/* Mission cards — compact pinned intelligence above the chat.
           The Plan workspace tab's live summary, folded into collapsible
           cards: mission · checkpoints · next actions. All data comes from
@@ -3791,7 +3794,7 @@ function CommandStudioContent() {
           small 208px floating window right-aligned. */}
       {(previewShown || workPeekShown) && (
         <div
-          className={"pointer-events-none flex shrink-0 items-end gap-2 px-3 pb-2 " + (previewShown ? "" : "justify-end")}
+          className="pointer-events-none flex shrink-0 flex-col items-stretch gap-2 px-3 pb-2"
           data-testid="studio-windows-row"
         >
           {previewShown && (
@@ -3839,6 +3842,10 @@ function CommandStudioContent() {
           )}
         </div>
       )}
+      <div className="flex shrink-0 items-center justify-center gap-6 px-3 pb-1" data-testid="chat-browser-tabs">
+        <button type="button" onClick={() => setLittActiveTab("chat")} className="border-b-2 px-2 pb-1 text-[12px] font-black" style={{ borderColor: littActiveTab === "chat" ? "var(--color-accent)" : "transparent", color: littActiveTab === "chat" ? "var(--color-accent)" : "var(--text-muted)" }}>Chat</button>
+        <button type="button" onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }} className="border-b-2 border-transparent px-2 pb-1 text-[12px] font-black" style={{ color: "var(--text-muted)" }}>Browser</button>
+      </div>
       <CommandComposer
         key={activeProjectId ?? "studio-unbound-composer"}
         projectId={activeProjectId}
