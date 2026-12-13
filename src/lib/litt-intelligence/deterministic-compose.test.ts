@@ -1,0 +1,20 @@
+import { describe, it, expect } from "vitest";
+import { callLLMWithTools, deterministicComposeResponse } from "./llm-tool-calling";
+
+const tools = [{ id: "site.compose", name: "Compose Site", description: "x", parameters: {} }] as never[];
+const ask = [{ role: "user", content: "Make a website for a dog grooming business in Spring Lake, Michigan, blue, with services, prices and a booking button." }] as never[];
+
+describe("instant approval plan (Larry 2026-12-13)", () => {
+  it("precomputes the compose plan with no model wait on BUILD step one", async () => {
+    const t0 = Date.now();
+    const res = await callLLMWithTools("sys", ask, tools, { fastFirstStep: true });
+    const elapsed = Date.now() - t0;
+    expect(elapsed).toBeLessThan(1000);
+    expect(res.toolCalls?.[0]?.toolId).toBe("site.compose");
+    expect((res.toolCalls?.[0]?.inputs as { title?: string })?.title).toBe("Spring Lake Dog Grooming");
+  });
+  it("does not precompute for non-build asks or after a compose ran", () => {
+    expect(deterministicComposeResponse([{ role: "user", content: "hello there" }] as never[], tools)).toBeNull();
+    expect(deterministicComposeResponse([...ask, { role: "tool", content: "site.compose done" }] as never[], tools)).toBeNull();
+  });
+});
