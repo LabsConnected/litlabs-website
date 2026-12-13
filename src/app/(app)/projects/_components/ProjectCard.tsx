@@ -23,7 +23,7 @@
  */
 
 import Link from "next/link";
-import { ArrowRight, Loader2, RefreshCw, Sprout, Trash2 } from "lucide-react";
+import { ArrowRight, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import type { AppShellColors } from "@/components/app-shell/LiTTAppShell";
 import {
   describeProjectState,
@@ -140,22 +140,25 @@ export default function ProjectCard({
         </span>
       )}
 
-      {/* Branded placeholder art — no thumbnail data source exists. */}
+      {/* Real site preview inside the card (Larry, 2026-12-13): the
+          project's actual index.html, scaled down, never a logo/icon
+          placeholder. Cache-busted by updatedAt so edits refresh it;
+          same preview source Discover cards will use. */}
       <div
         aria-hidden="true"
-        className="relative flex h-28 items-center justify-center overflow-hidden rounded-xl border"
-        style={{
-          background: `linear-gradient(135deg, ${T.accentColor}18, ${T.elevatedBg ?? T.boxBg} 55%, ${T.bgColor})`,
-          borderColor: `${T.borderColor}35`,
-        }}
+        className="relative h-36 overflow-hidden rounded-xl border bg-white"
+        style={{ borderColor: `${T.borderColor}35` }}
+        data-testid="project-card-preview"
       >
-        <Sprout size={40} style={{ color: T.accentColor }} />
-        <span
-          className="absolute bottom-2 left-3 text-[9px] font-black uppercase tracking-[0.18em]"
-          style={{ color: T.textMuted }}
-        >
-          {project.workspaceType || project.framework || typeLine(project)}
-        </span>
+        <iframe
+          title={`${name} preview`}
+          src={`/api/preview/${encodeURIComponent(project.id)}/index.html?v=${encodeURIComponent(project.updatedAt ?? "")}`}
+          loading="lazy"
+          sandbox="allow-same-origin"
+          tabIndex={-1}
+          className="pointer-events-none absolute left-0 top-0 origin-top-left border-0"
+          style={{ width: "400%", height: "400%", transform: "scale(0.25)" }}
+        />
         {project.previewUrl && (
           <span
             className="absolute right-3 top-2 rounded-full px-2 py-0.5 text-[9px] font-black uppercase"
