@@ -10,6 +10,11 @@ import { devTerminalConnectSrcEntries } from "./src/lib/terminal-csp";
 export const nextConfig: NextConfig = {
   reactCompiler: true,
 
+  // Larry, 2026-12-13: the Next dev-tools "N" badge overlaps the Studio
+  // header/composer on his phone in local-first dev. Off everywhere;
+  // build errors still surface as overlays and in the terminal.
+  devIndicators: false,
+
   // Standalone output — produces a minimal self-contained server in
   // .next/standalone that doesn't need node_modules at runtime. This is
   // the recommended mode for Docker deployments (Railway). The Dockerfile
