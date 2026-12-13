@@ -335,7 +335,7 @@ vi.mock("../stores/useExecutionStore", () => {
     (selector: (s: Record<string, unknown>) => unknown) => selector(execState.state),
     { getState: () => execState.state },
   );
-  return { useExecutionStore, approvalForConversation: (approval: { conversationId?: string } | null, conversationId?: string | null) => (approval && approval.conversationId && approval.conversationId !== conversationId ? null : approval) };
+  return { useExecutionStore, customerToolLabel: (id: string) => id, approvalForConversation: (approval: { conversationId?: string } | null, conversationId?: string | null) => (approval && approval.conversationId && approval.conversationId !== conversationId ? null : approval) };
 });
 
 vi.mock("../stores/useConversationStore", () => ({
@@ -459,9 +459,12 @@ describe("MobileStudioTopBar — chat-first surfaces", () => {
 
   it("renders the slim top bar with project name, New Chat, and one menu — no bottom dock", async () => {
     await renderMobileCommandStudio();
-    const bar = screen.getByTestId("mobile-studio-topbar");
-    expect(within(bar).getByTestId("mobile-new-chat")).toBeTruthy();
-    expect(within(bar).getByTestId("mobile-studio-menu")).toBeTruthy();
+    // One phone header (Larry, 2026-12-10): chat home sheet owns it;
+    // the tool-surface bar must NOT also render.
+    expect(screen.queryByTestId("mobile-studio-topbar")).toBeNull();
+    const bar = screen.getByTestId("litt-mobile-topbar");
+    expect(within(bar).getByTestId("litt-mobile-new-chat")).toBeTruthy();
+    expect(within(bar).getByTestId("litt-mobile-tools-button")).toBeTruthy();
     // The retired bottom dock and floating affordances must not render.
     expect(screen.queryByRole("navigation", { name: "Studio navigation" })).toBeNull();
     expect(screen.queryByTestId("mobile-surface-switcher")).toBeNull();
@@ -481,7 +484,7 @@ describe("MobileStudioTopBar — chat-first surfaces", () => {
 
   it("menu opens the tools sheet with Back to chat and surface entries", async () => {
     const { user } = await renderMobileCommandStudio();
-    await user.click(screen.getByTestId("mobile-studio-menu"));
+    await user.click(screen.getByTestId("litt-mobile-tools-button"));
     await waitFor(() => {
       expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy();
     });
@@ -497,7 +500,7 @@ describe("MobileStudioTopBar — chat-first surfaces", () => {
     await waitFor(() => {
       expect(screen.getByTestId("litt-mobile-sheet-mount")).not.toHaveStyle({ display: "none" });
     });
-    await user.click(screen.getByTestId("mobile-studio-menu"));
+    await user.click(screen.getByTestId("litt-mobile-tools-button"));
     await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
     await user.click(within(screen.getByTestId("mobile-tools-sheet")).getByTestId("mobile-tool-preview"));
     await waitFor(() => {

@@ -578,7 +578,7 @@ describe("LiTT Tool Executor — Web Search Execution", () => {
     expect(result.metadata.tool).toBe("web_search");
     expect(result.metadata.provider).toBe("brave_search");
     expect(result.metadata.realtime).toBe(true);
-    expect(result.text).toContain("Best Pizza in Chicago");
+    expect(result.text).toContain("Top 10 pizza places"); // answer detail; title/link render in sources channel
 
     delete process.env.BRAVE_SEARCH_API_KEY;
   });

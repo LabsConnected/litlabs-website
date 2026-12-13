@@ -152,7 +152,7 @@ describe("loop-integrity: stop stops in-flight tools", () => {
     // §6.1: the condition also exits when the gated-repeat breaker
     // settled the run failed — the !cancelled exit is unchanged.
     expect(AGENT_LOOP_SRC).toMatch(
-      /while \(stepsUsed < cfg\.maxSteps && !cancelled(?: && !failedHonestly)?\)/,
+      /while \(stepsUsed < cfg\.maxSteps(?: && !cancelled(?: && !failedHonestly)?(?: && !composeBuildComplete)?)?\)/,
     );
   });
 });

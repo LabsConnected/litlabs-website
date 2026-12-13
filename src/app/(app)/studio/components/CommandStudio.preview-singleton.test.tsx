@@ -350,7 +350,7 @@ vi.mock("../stores/useExecutionStore", () => {
     (selector: (s: Record<string, unknown>) => unknown) => selector(execState.state),
     { getState: () => execState.state },
   );
-  return { useExecutionStore, approvalForConversation: (approval: { conversationId?: string } | null, conversationId?: string | null) => (approval && approval.conversationId && approval.conversationId !== conversationId ? null : approval) };
+  return { useExecutionStore, customerToolLabel: (id: string) => id, approvalForConversation: (approval: { conversationId?: string } | null, conversationId?: string | null) => (approval && approval.conversationId && approval.conversationId !== conversationId ? null : approval) };
 });
 
 vi.mock("../stores/useConversationStore", () => ({
@@ -562,7 +562,7 @@ describe("CommandStudio — canvas-first 2-zone layout", () => {
     expect(screen.getByTestId("studio-command-composer")).toBeTruthy();
 
     // Menu → Preview: the tool surface takes the phone, chat hides.
-    await user.click(screen.getByTestId("mobile-studio-menu"));
+    await user.click(screen.getByTestId("litt-mobile-tools-button"));
     await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
     await user.click(screen.getByTestId("mobile-tool-preview"));
     await settle();

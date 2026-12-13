@@ -28,7 +28,7 @@ describe("MobileStudioTopBar stacking (FR-062)", () => {
     // covered for exactly the whole time it existed (live finding,
     // staging 52f96fc0, Android: click reported covered, Enter worked).
     expect(bar.classList.contains("relative")).toBe(true);
-    expect(bar.classList.contains("z-[10022]")).toBe(true);
+    expect(bar.classList.contains("z-[10022]")).toBe(false); // one-header architecture (Larry 2026-12-10): no overlay stacking
     // The switcher itself is the control this protects.
     expect(screen.getByTitle("Switch active project")).toBeTruthy();
   });

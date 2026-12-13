@@ -912,7 +912,12 @@ export function repairSitePlan(
   const heroSubjects = pack.hero.imageSubjects.filter(subjectOk);
   const hero = isObj(plan.hero) ? plan.hero : {};
   plan.hero = hero;
-  if (!str(hero.image, 80) || !subjectOk(String(hero.image))) {
+  // Off-list hero subjects bounce pre-approval (2026-12-12 compose
+  // read-back proof: "coffee shop" vs restaurant-food subjects) — snap
+  // to a pack hero subject deterministically instead of a model retry.
+  const heroImage = str(hero.image, 80);
+  if (!heroImage || !subjectOk(heroImage) ||
+      !heroSubjects.some((s) => s.toLowerCase() === heroImage.toLowerCase())) {
     hero.image = heroSubjects[0] ?? allowedSubjects[0];
   }
   if (!str(hero.heading, 140)) hero.heading = title;
@@ -1005,7 +1010,7 @@ export function repairSitePlan(
     const min = req.minItems ?? 0;
     if (req.kind === "gallery") {
       const images = (Array.isArray(sec.images) ? sec.images.filter((x): x is string => typeof x === "string") : [])
-        .filter(subjectOk);
+        .filter((x) => subjectOk(x) && allowedSubjects.some((s) => s.toLowerCase() === x.toLowerCase()));
       for (const s of allowedSubjects) {
         if (images.length >= Math.max(min, pack.completeness.galleryMinImages, 4)) break;
         if (!images.includes(s)) images.push(s);

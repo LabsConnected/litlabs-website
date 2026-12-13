@@ -1032,7 +1032,10 @@ export function planBasicRoutes(
       // serve a build step. Non-build runs never reach this filter —
       // their routing is unchanged.
       models = models.filter(
-        (m) => findModelRecord(def.provider, m)?.capabilities.reliableFileWriting === true,
+        // BYOK serves OpenAI models on the user's key: its registry
+        // record lives under "openai", not "byok" (2026-12-12: the
+        // filter silently emptied the BYOK route on build runs).
+        (m) => findModelRecord(def.provider === "byok" ? "openai" : def.provider, m)?.capabilities.reliableFileWriting === true,
       );
     }
 

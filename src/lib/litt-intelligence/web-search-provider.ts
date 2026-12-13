@@ -160,6 +160,10 @@ export function formatSearchResults(
   const lead = shown.find((r) => r.description)?.description;
   if (lead) {
     lines.push(trimToAnswerLead(lead, 600));
+  } else {
+    // Title-only results must still answer with something real — the
+    // titles themselves (2026-12-12: empty answer over Bare Title).
+    for (const r of shown.slice(0, 3)) lines.push(`• ${r.title}`);
   }
   const detail = shown
     .filter((r) => r.description && r.description !== lead)

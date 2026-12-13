@@ -332,7 +332,7 @@ vi.mock("../stores/useExecutionStore", () => {
     (selector: (s: Record<string, unknown>) => unknown) => selector(state),
     { getState: () => state },
   );
-  return { useExecutionStore, approvalForConversation: (approval: { conversationId?: string } | null, conversationId?: string | null) => (approval && approval.conversationId && approval.conversationId !== conversationId ? null : approval) };
+  return { useExecutionStore, customerToolLabel: (id: string) => id, approvalForConversation: (approval: { conversationId?: string } | null, conversationId?: string | null) => (approval && approval.conversationId && approval.conversationId !== conversationId ? null : approval) };
 });
 
 vi.mock("../stores/useConversationStore", () => ({
@@ -1365,9 +1365,11 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       expect(screen.queryByTestId("litt-ambient-hud")).toBeNull();
       // Chat-first layout: the chat sheet is the home surface on entry.
       expect(screen.getByTestId("litt-mobile-sheet-mount").style.display).toBe("");
-      expect(screen.getByTestId("mobile-studio-topbar")).toBeTruthy();
+      // One phone header (Larry, 2026-12-10): sheet owns it on chat home.
+      expect(screen.queryByTestId("mobile-studio-topbar")).toBeNull();
+      expect(screen.getByTestId("litt-mobile-topbar")).toBeTruthy();
       // A tool surface takes over via the menu; Back to chat returns.
-      await user.click(screen.getByTestId("mobile-studio-menu"));
+      await user.click(screen.getByTestId("litt-mobile-tools-button"));
       await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
       await user.click(screen.getByTestId("mobile-tool-preview"));
       await waitFor(() => {
@@ -1392,14 +1394,13 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       // Mobile density redesign: the composer context line is hidden on
       // mobile; project + branch moved to the slim sheet header row.
       expect(screen.queryByTestId("studio-workspace-context")).toBeNull();
-      expect(screen.getByTestId("litt-mobile-project-name").textContent).toContain("Test Project");
-      expect(screen.getByTestId("litt-mobile-project-name").textContent).toContain("main");
+      expect(screen.getByTestId("litt-mobile-project-picker").textContent).toContain("Test Project");
       expect(document.activeElement).toBe(input);
       expect(screen.getByRole("button", { name: /send message|cancel response/i })).toBeVisible();
 
       // A tool surface hides chat via display:none (chat state — composer
       // drafts, SSE connections, scroll — survives); Back to chat restores.
-      await user.click(screen.getByTestId("mobile-studio-menu"));
+      await user.click(screen.getByTestId("litt-mobile-tools-button"));
       await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
       await user.click(screen.getByTestId("mobile-tool-preview"));
       await waitFor(() => {
@@ -1525,7 +1526,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       // The mobile chat sheet is open on entry.
       expect(screen.getByTestId("litt-mobile-sheet")).toBeTruthy();
       // Files opens the sheet's sub-surface, whose tab row reaches Live.
-      await user.click(screen.getByTestId("mobile-studio-menu"));
+      await user.click(screen.getByTestId("litt-mobile-tools-button"));
       await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
       await user.click(screen.getByTestId("mobile-tool-files"));
       await waitFor(() => expect(screen.getByTestId("litt-mobile-tab-live")).toBeTruthy());
@@ -1544,7 +1545,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       expect(screen.getByTestId("litt-mobile-sheet")).toBeTruthy();
       expect(localStorage.getItem("littree:studio:litt-collapsed")).toBe("false");
       // And an explicit open via Back to chat must not mutate it either.
-      await user.click(screen.getByTestId("mobile-studio-menu"));
+      await user.click(screen.getByTestId("litt-mobile-tools-button"));
       await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
       await user.click(screen.getByTestId("mobile-tool-preview"));
       await waitFor(() => {
