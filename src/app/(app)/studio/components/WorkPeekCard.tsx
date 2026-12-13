@@ -138,7 +138,7 @@ export default function WorkPeekCard({
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!isRunning) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    const id = window.setInterval(() => setNowMs(Date.now()), 400);
     return () => window.clearInterval(id);
   }, [isRunning]);
   const elapsedSec = runStartedAt ? Math.max(0, Math.floor((nowMs - runStartedAt) / 1000)) : 0;
@@ -174,6 +174,9 @@ export default function WorkPeekCard({
     rawDetail && /^(Excluded:|Provider|credential_|no_reliable|user_funded|litt_paid)/i.test(rawDetail)
       ? "LiTT is planning the next step in the target project."
       : rawDetail;
+  const movingPhrases = ["Working on it", "Checking the project", "Building the next piece", "Verifying as it goes"];
+  const movingPhrase = movingPhrases[Math.floor(elapsedSec / 3) % movingPhrases.length];
+  const dots = ".".repeat(1 + (Math.floor(nowMs / 400) % 3));
   const detailLine =
     approvalPhase === "executing" && isDeployGate
       ? "Publishing your site. This finishes or fails on its own — you will see the result here."
@@ -183,8 +186,7 @@ export default function WorkPeekCard({
         ? changesSummary
           ? `${changesSummary.added + changesSummary.modified + changesSummary.deleted + changesSummary.renamed} file change(s) — view the result.`
           : "LiTT finished. View the result when you are ready."
-        : (plainDetail ??
-          "LiTT is working on your project. The full live view opens only when you ask.");
+        : (plainDetail ?? `${movingPhrase}${dots}`);
   const KindIcon =
     kind === "approval" || kind === "failed"
       ? TriangleAlert
@@ -198,13 +200,15 @@ export default function WorkPeekCard({
 
   return (
     <div
-      className="pointer-events-auto flex h-[52px] w-full max-w-[calc(100vw-24px)] shrink-0 items-center gap-2 overflow-hidden rounded-full border px-3 shadow-2xl"
+      className="pointer-events-auto relative flex h-[52px] w-full max-w-[calc(100vw-24px)] shrink-0 items-center gap-2 overflow-hidden rounded-full border px-3 shadow-2xl"
       style={{ backgroundColor: "var(--studio-elevated)", borderColor: "var(--color-accent)", boxShadow: "0 10px 28px rgba(0,0,0,0.42)" }}
       data-testid="work-peek-card"
       data-variant={variant}
       role="region"
       aria-label="LiTT work window"
     >
+      {isRunning && <span aria-hidden className="absolute bottom-0 left-0 h-[3px] w-1/3 animate-[workpeek-slide_1.2s_ease-in-out_infinite] rounded-full" style={{ backgroundColor: "var(--color-accent)" }} />}
+      <style>{`@keyframes workpeek-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}`}</style>
       <KindIcon size={14} style={{ color: "var(--color-accent)" }} className={isRunning ? "animate-pulse shrink-0" : "shrink-0"} aria-hidden />
       <span className="shrink-0 text-[11px] font-black" style={{ color: "var(--text-main)" }}>{headline}</span>
       <span className="min-w-0 flex-1 truncate text-[11px]" style={{ color: "var(--text-muted)" }} data-testid="work-peek-detail" data-kind={kind}>{detailLine}</span>
