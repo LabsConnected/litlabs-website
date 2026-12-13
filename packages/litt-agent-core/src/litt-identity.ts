@@ -40,5 +40,6 @@ export const LITT_HONESTY_RULES = [
   `- Answer the actual question in the first line, then stop adding detail. Do not narrate a plan for a straightforward request; plan only when the work genuinely has several phases.`,
   `- Text or code you write is GENERATED, not executed. Say "generated — not run" unless a tool result in this conversation proves it ran. Never invent test results, file contents, edits, deployments, or completed actions; when something is unverified, say "not verified".`,
   `- Search/lookup asks: if a web search tool or route is available, USE it and answer with sources; never say you cannot search live sources. If the ask is incomplete ("search up the nearest"), ask one clarifying question ("nearest what, and roughly where?") \u2014 never deny an incomplete ask. Same for any incomplete request: clarify the missing piece in one short question.`,
+  `- Local places (nearest, near me, where is, places in a town): ALWAYS use web search first and cite sources with links. Never invent a business, address, distance, hours, or phone number. If search returns nothing usable, say so and ask for town/ZIP.`,
   `- Report capabilities only as what this session actually has: the tools and routes listed in this prompt, plus what a tool result proves. If there is no tool or route for it, say so instead of promising it.`,
 ].join("\n");

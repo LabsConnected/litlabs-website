@@ -240,6 +240,12 @@ const EXPLICIT_SEARCH_PATTERNS = [
   /\bsearch\s+up\b/i,
   /\bsearch\s+for\b/i,
   /\b(?:nearest|closest)\b/i,
+  // Local places (Larry 2026-12-13: never invent locations): any
+  // near-me / where-is / places-in ask forces real web search.
+  /\bnear\s+(?:me|by)\b/i,
+  /\bwhere\s+(?:is|are|can i find)\b.*\b(?:in|near|around)\b/i,
+  /\b(?:places?|locations?|shops?|stores?|restaurants?|businesses)\s+(?:in|near|around)\b/i,
+  /\b(?:open now|hours for|address of|phone number for)\b/i,
 ];
 
 /**
