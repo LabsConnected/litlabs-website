@@ -1,32 +1,32 @@
 {
-  "name": "LiTTree Lab Studios",
-  "short_name": "LiTTree",
-  "description": "The Creator Network With AI Agents \u2014 build, share, and grow with agents at your side.",
-  "start_url": "/",
+  "name": "LiTT Studio",
+  "short_name": "LiTT",
+  "description": "LiTT \u2014 AI project operator and creative workspace by LiTTree LabStudios, built in Spring Lake, Michigan.",
+  "start_url": "/studio",
   "display": "standalone",
-  "background_color": "#0a0a12",
-  "theme_color": "#ff00a0",
+  "background_color": "#0a0a0b",
+  "theme_color": "#0a0a0b",
   "orientation": "portrait-primary",
   "scope": "/",
   "icons": [
     {
-      "src": "/brand/litt-robot-192.png",
+      "src": "/brand/litt-robot-192.png?v=litt2",
       "sizes": "192x192",
       "type": "image/png"
     },
     {
-      "src": "/brand/litt-robot-512.png",
+      "src": "/brand/litt-robot-512.png?v=litt2",
       "sizes": "512x512",
       "type": "image/png"
     },
     {
-      "src": "/brand/litt-robot-maskable-192.png",
+      "src": "/brand/litt-robot-maskable-192.png?v=litt2",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/brand/litt-robot-maskable-512.png",
+      "src": "/brand/litt-robot-maskable-512.png?v=litt2",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
@@ -46,7 +46,7 @@
       "url": "/studio",
       "icons": [
         {
-          "src": "/brand/litt-robot-96.png",
+          "src": "/brand/litt-robot-96.png?v=litt2",
           "sizes": "96x96"
         }
       ]
@@ -58,7 +58,7 @@
       "url": "/marketplace",
       "icons": [
         {
-          "src": "/brand/litt-robot-96.png",
+          "src": "/brand/litt-robot-96.png?v=litt2",
           "sizes": "96x96"
         }
       ]
@@ -70,7 +70,7 @@
       "url": "/settings",
       "icons": [
         {
-          "src": "/brand/litt-robot-96.png",
+          "src": "/brand/litt-robot-96.png?v=litt2",
           "sizes": "96x96"
         }
       ]
