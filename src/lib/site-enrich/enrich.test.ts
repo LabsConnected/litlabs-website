@@ -832,9 +832,10 @@ describe("enrichStaticSiteVisuals", () => {
     const html = transport.files.get("index.html")!;
     expect(report.imagesResolved).toBe(2);
     // Download failures retry the same real-photo provider with a
-    // fresh seed inside the resolve (no generator lane behind it);
-    // the floor still counts the resolves that ultimately failed.
-    expect(report.imagesFailed).toBe(4);
+    // fresh seed inside the resolve (no generator lane behind it),
+    // and a missed slot retries once with topic keywords; the floor
+    // still counts the resolves that ultimately failed.
+    expect(report.imagesFailed).toBe(2);
     expect(html).toContain("litt-gallery");
     expect(html).toContain('src="assets/images/g10.jpg"');
     expect(html).toContain('src="assets/images/g11.jpg"');

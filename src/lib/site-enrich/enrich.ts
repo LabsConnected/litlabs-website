@@ -827,13 +827,22 @@ export async function enrichStaticSiteVisuals(
       placement?: SlotPlacementInput,
     ): Promise<{ sitePath: string; url: string; assetId: string | null } | null> => {
       if (signal.aborted) return null;
-      if (report.imagesResolved + report.imagesFailed >= budget) return null;
+      // Failed resolves must not starve later slots (2026-12-12 dog
+      // proof: two gallery slots shipped placeholder after earlier
+      // provider misses consumed the budget).
+      if (report.imagesResolved >= budget) return null;
       // Dedupe: distinct keywords can still resolve to the same photo
       // (provider seed collisions shipped visibly duplicated gallery
       // images) — hash the saved bytes and retry once with a bumped seed
       // and varied keywords; a still-identical image counts as a failure
       // so the slot falls back to the honest placeholder.
       let attempt = await downloadViaProviders(keywords, keywords.slice(0, 30), signal);
+      if (!attempt && topic && topic !== keywords) {
+        // Slot-specific keywords missed every real-photo provider;
+        // retry once with the site topic before honest placeholder.
+        seed += 7;
+        attempt = await downloadViaProviders(topic, topic.slice(0, 30), signal);
+      }
       let hash = attempt?.hash ?? null;
       if (hash && usedHashes.has(hash)) {
         // Duplicate bytes — remove the just-written copy so the workspace
