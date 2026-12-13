@@ -155,7 +155,8 @@ const MODE_PATTERNS: ModePattern[] = [
   {
     mode: "ship",
     patterns: [
-      /\b(deploy|deployment|publish|ship|release|go live|push to prod)\b/i,
+      // Negated publish/deploy ("do not publish") is a build brief, not ship.
+      /^(?![\s\S]*?\b(?:do not|don't|dont|never|without|no)\s+(?:publish|deploy|ship|release)\b)[\s\S]*?\b(deploy|deployment|publish|ship|release|go live|push to prod)\b/i,
       /\b(vercel|netlify|cloudflare pages|aws|gcp|azure)\b.*\b(deploy|publish)\b/i,
       /\b(pr|pull request|merge|release)\b/i,
     ],
@@ -225,6 +226,7 @@ const MODE_PATTERNS: ModePattern[] = [
       // code) — "build a browser extension" must stay build, not
       // browser-session control.
       /\b(build|create|make|generate|scaffold|set up|gimme)\b.*\b(website|web ?site|web ?app|site|landing site|landing page|homepage|web page|webpage|blog|portfolio|store|shop|dashboard|app|extension)\b/i,
+      /\b(rebuild|redesign|full[- ]love)\b.*\b(website|web ?site|site|homepage|landing page|page|grooming|business)\b/i,
       // Question-form desire: "what about a landing page for my barbershop?"
       // has no build verb, so it fell through to create's bare artifact-noun
       // pattern — a chat reply, nothing built.

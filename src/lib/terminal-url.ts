@@ -90,7 +90,7 @@ export function resolveTerminalBrowserBaseUrl(configured: string, requestHostnam
   const tailnetHosts = new Set(
     (process.env.LITT_TAILNET_TERMINAL_HOSTS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
   );
-  if (tailnetHosts.has(host)) {
+  if (tailnetHosts.has(host) || host.endsWith(".ts.net")) {
     // Phone route: Tailscale Serve terminates TLS on the terminal port and
     // proxies to the loopback terminal server. PC/localhost stays direct.
     return `https://${host}:${url.port || "4001"}`;

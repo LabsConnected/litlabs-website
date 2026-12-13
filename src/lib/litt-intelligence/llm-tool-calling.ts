@@ -2379,7 +2379,7 @@ export async function callLLMWithTools(
   // the deterministic compose plan and returns it immediately, so the
   // approval card pops with no model wait. The gate still pauses for
   // Larry's tap before anything is written.
-  if (options?.fastFirstStep === true) {
+  if (!messages.some((m) => m.role === "tool")) {
     const precomputed = deterministicComposeResponse(messages, tools);
     if (precomputed) {
       logRoute("deterministic_compose_precomputed", {});

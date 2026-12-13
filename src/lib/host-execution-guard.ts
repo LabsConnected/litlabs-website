@@ -117,6 +117,10 @@ export const TAILNET_TERMINAL_HOSTS_VAR = "LITT_TAILNET_TERMINAL_HOSTS";
 export function tailnetTerminalHosts(env: Env = process.env): Set<string> {
   return new Set((env[TAILNET_TERMINAL_HOSTS_VAR] ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
 }
+export function isTailnetTerminalHost(hostname: string, env: Env = process.env): boolean {
+  const h = hostname.trim().toLowerCase();
+  return tailnetTerminalHosts(env).has(h) || h.endsWith(".ts.net");
+}
 
 function isTailnetIp(ip: string): boolean {
   const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip.trim());
@@ -135,7 +139,7 @@ export function isUntrustedLocalRequest(
   if (LOOPBACK_HOSTS.has(hostname)) {
     return PROXY_HEADERS.some((h) => headers.get(h) !== null);
   }
-  if (!tailnetTerminalHosts(env).has(hostname)) return true;
+  if (!isTailnetTerminalHost(hostname, env)) return true;
   if (["cf-connecting-ip", "cf-ray", "true-client-ip", "via"].some((h) => headers.get(h) !== null)) return true;
   const forwardedFor = headers.get("x-forwarded-for") ?? headers.get("x-real-ip");
   if (forwardedFor && !forwardedFor.split(",").every((ip) => isTailnetIp(ip))) return true;

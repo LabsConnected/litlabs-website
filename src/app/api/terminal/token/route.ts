@@ -6,7 +6,7 @@ import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { getWorkspaceInternal } from "@/lib/terminal-internal-client";
 import { isFeatureEnabled } from "@/config/feature-flags";
 import { isTerminalOwnerUser } from "@/lib/terminal-owner";
-import { isUntrustedLocalRequest, tailnetTerminalHosts } from "@/lib/host-execution-guard";
+import { isTailnetTerminalHost, isUntrustedLocalRequest } from "@/lib/host-execution-guard";
 
 export const runtime = "nodejs";
 
@@ -50,7 +50,7 @@ export async function GET(request: NextRequest) {
   const requestHost = (request.headers.get("host") ?? request.nextUrl.hostname).split(":")[0].toLowerCase();
   const trustedLocalRoute =
     !isUntrustedLocalRequest(request.headers) &&
-    (["localhost", "127.0.0.1", "::1"].includes(requestHost) || tailnetTerminalHosts().has(requestHost));
+    (["localhost", "127.0.0.1", "::1"].includes(requestHost) || isTailnetTerminalHost(requestHost));
   if (!isFeatureEnabled("terminalRuntime") && !isTerminalOwnerUser(userId) && !trustedLocalRoute) {
     return NextResponse.json(
       {

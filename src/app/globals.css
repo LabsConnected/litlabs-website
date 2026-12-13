@@ -4293,3 +4293,9 @@ html[data-theme-mode="dark"] .studio-shell {
     animation: none !important;
   }
 }
+
+@keyframes litt-dot-bounce { 0%,100% { transform: translateY(0) scale(1); opacity:.55 } 50% { transform: translateY(-7px) scale(1.25); opacity:1 } }
+.litt-loading-dot { display:inline-block; width:9px; height:9px; border-radius:9999px; background:var(--litt-primary,#22c55e); animation:litt-dot-bounce .9s ease-in-out infinite; }
+@keyframes litt-bar-slide { 0% { transform:translateX(-110%); width:45% } 55% { width:65% } 100% { transform:translateX(240%); width:45% } }
+.litt-loading-bar { animation:litt-bar-slide 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .litt-loading-dot,.litt-loading-bar { animation-duration:2.4s; } }

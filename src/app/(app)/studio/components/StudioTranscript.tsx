@@ -253,7 +253,12 @@ function StreamingProgress() {
   const phase = useExecutionStore((s) => s.phase);
   const events = useExecutionStore((s) => s.events);
   const isRunning = useExecutionStore((s) => s.isRunning);
+  const runStartedAt = useExecutionStore((s) => s.runStartedAt);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { if (!isRunning) return; const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, [isRunning]);
   if (!isRunning) return null;
+  const elapsedS = runStartedAt ? Math.max(0, Math.floor((now - runStartedAt) / 1000)) : 0;
+  const rotating = ["Reading your project", "Planning the build", "Writing the page", "Checking photos and sections", "Verifying the preview"][Math.floor(elapsedS / 3) % 5];
 
   const lastPreview = [...events].reverse().find((e) => e.type === "preview");
   const lastDeploy = [...events].reverse().find((e) => e.type === "deploy");
@@ -283,10 +288,12 @@ function StreamingProgress() {
 
   return (
     <div data-testid="studio-live-progress" className="mb-2 border-b pb-2" style={{ borderColor: "color-mix(in srgb, var(--color-accent) 18%, transparent)" }} aria-live="polite">
-      <div className="flex items-center gap-2 text-[11px] font-bold" style={{ color: "var(--text-main)" }}>
-        <span className="studio-anim-blink inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--litt-primary)" }} aria-hidden />
-        {headline}
+      <div className="flex items-center gap-2 text-[12px] font-bold" style={{ color: "var(--text-main)" }}>
+        <span className="flex gap-1" aria-hidden><span className="litt-loading-dot" /><span className="litt-loading-dot" style={{ animationDelay: "0.18s" }} /><span className="litt-loading-dot" style={{ animationDelay: "0.36s" }} /></span>
+        <span>{headline} — {rotating}…</span>
+        <span className="ml-auto tabular-nums" data-testid="loading-timer">{elapsedS}s</span>
       </div>
+      <div className="mt-2 h-1.5 overflow-hidden rounded-full" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 18%, transparent)" }} role="progressbar" aria-label="LiTT working"><div className="litt-loading-bar h-full rounded-full" style={{ backgroundColor: "var(--litt-primary)" }} /></div>
       {steps.length > 0 && (
         <ul className="mt-1.5 flex flex-col gap-1">
           {steps.map((event) => (
@@ -1023,11 +1030,11 @@ export default function StudioTranscript({
                       style={{ color: "var(--text-muted)" }}
                     >
                       <span className="flex gap-1" aria-hidden>
-                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[color:var(--litt-primary)] [animation-delay:-0.3s]" />
-                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[color:var(--litt-primary)] [animation-delay:-0.15s]" />
-                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[color:var(--litt-primary)]" />
+                        <span className="litt-loading-dot" />
+                        <span className="litt-loading-dot" style={{ animationDelay: "0.18s" }} />
+                        <span className="litt-loading-dot" style={{ animationDelay: "0.36s" }} />
                       </span>
-                      <span>LiTT is thinking…</span>
+                      <span>LiTT is working…</span>
                     </div>
                   ) : isFailed ? (
                     // Mobile layout card (2026-11-19): chat errors say

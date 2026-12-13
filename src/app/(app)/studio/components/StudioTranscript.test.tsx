@@ -306,7 +306,7 @@ describe("StudioTranscript — Phase 1.1 functional tests", () => {
       />,
     );
     // The streaming assistant bubble should now visibly show thinking state.
-    expect(screen.getByText(/LiTT is thinking/i)).toBeTruthy();
+    expect(screen.getByText(/LiTT is working/i)).toBeTruthy();
   });
 
   it("shows Retry button for failed assistant messages", () => {

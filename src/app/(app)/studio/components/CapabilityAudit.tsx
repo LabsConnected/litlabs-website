@@ -47,7 +47,9 @@ export default function CapabilityAudit({ projectId }: { projectId: string | nul
       ? await fetchOk(`/api/preview/${encodeURIComponent(projectId)}/index.html`)
       : { ok: false, text: "", status: 0 };
     const title = preview.text.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim();
-    out.push({ name: "Build", pass: preview.ok && Boolean(title), detail: preview.ok ? (title ?? "Page served, no title") : "No built page served yet" });
+    const sections = (preview.text.match(/<section\b/gi) ?? []).length;
+    const buildOk = preview.ok && Boolean(title) && !/placeholder\.svg/i.test(preview.text) && sections >= 5 && /<form\b/i.test(preview.text) && /<footer\b/i.test(preview.text);
+    out.push({ name: "Build", pass: buildOk, detail: buildOk ? `${title} — ${sections} sections, form + footer` : preview.ok ? `Page served but not full-love yet (${sections} sections${/placeholder\.svg/i.test(preview.text) ? ", placeholders" : ""})` : "No built page served yet" });
 
     const imgs = (preview.text.match(/<img\b/gi) ?? []).length;
     const placeholder = /placeholder\.svg/i.test(preview.text);
@@ -61,8 +63,11 @@ export default function CapabilityAudit({ projectId }: { projectId: string | nul
       : { ok: false, text: "", status: 0 };
     out.push({ name: "Code", pass: files.ok, detail: files.ok ? "Project files readable" : "Files API not answering" });
     out.push({ name: "Files", pass: files.ok && /index\.html/.test(files.text), detail: /index\.html/.test(files.text) ? "index.html present" : "index.html not listed" });
-    out.push({ name: "Media", pass: preview.ok && imgs > 0, detail: imgs > 0 ? `${imgs} media item(s) referenced` : "No media referenced yet" });
-    out.push({ name: "Publish", pass: preview.ok, detail: preview.ok ? "Publish-ready page served (not published)" : "Nothing publishable yet" });
+    const cli = projectId ? await fetchOk(`/api/terminal/token?projectId=${encodeURIComponent(projectId)}`) : { ok: false, text: "", status: 0 };
+    let cliOk = false; let cliDetail = "CLI token not issued";
+    try { const j = JSON.parse(cli.text) as { token?: string; baseUrl?: string; code?: string }; cliOk = Boolean(j.token && j.baseUrl); cliDetail = cliOk ? "CLI token issued for phone + PC" : `CLI unavailable (${j.code ?? cli.status})`; } catch { /* honest fail */ }
+    out.push({ name: "CLI", pass: cliOk, detail: cliDetail });
+    out.push({ name: "Publish", pass: buildOk, detail: buildOk ? "Publish-ready page served (not published)" : "Not publish-ready until build passes" });
 
     const conns = await fetchOk("/api/connections");
     let connected = 0;
@@ -113,7 +118,7 @@ export default function CapabilityAudit({ projectId }: { projectId: string | nul
         </div>
       ) : (
         <p className="py-1 text-[12px]" style={{ color: "var(--text-muted)" }}>
-          One check of everything: chat, search, build, photos, voice, code, files, media, publish, plugins.
+          One check of everything: chat, search, build, photos, voice, code, files, CLI, publish, plugins.
         </p>
       )}
     </div>

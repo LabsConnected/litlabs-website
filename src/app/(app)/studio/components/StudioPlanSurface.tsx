@@ -14,7 +14,7 @@
  * Actions reuse existing handlers passed from CommandStudio.
  */
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -42,6 +42,7 @@ import { useExecutionStore, type ExecutionPhase } from "../stores/useExecutionSt
 import { useStudioAgentStore, AGENT_META } from "../stores/useStudioAgentStore";
 import { useConversationStore } from "../stores/useConversationStore";
 import CapabilityAudit from "./CapabilityAudit";
+import { resolveProjectDisplayName } from "../hooks/useServerWorktabs";
 
 /* ── Phase config (mirrors LiTTLiveActivity) ──────────────────── */
 
@@ -202,6 +203,18 @@ export default function StudioPlanSurface({
   const recentEvents = useMemo(() => events.slice(-6).reverse(), [events]);
   const activeConversation = conversations.find((c) => c.id === selectedConversationId);
 
+  const [siteTitle, setSiteTitle] = useState<string | null>(null);
+  useEffect(() => {
+    const pid = capabilities.projectId;
+    if (!pid) { setSiteTitle(null); return; }
+    let cancelled = false;
+    fetch(`/api/preview/${encodeURIComponent(pid)}/index.html`, { credentials: "include", cache: "no-store" })
+      .then((r) => (r.ok ? r.text() : ""))
+      .then((html) => { if (!cancelled) setSiteTitle(html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() ?? null); })
+      .catch(() => { if (!cancelled) setSiteTitle(null); });
+    return () => { cancelled = true; };
+  }, [capabilities.projectId]);
+  const displayName = resolveProjectDisplayName(capabilities.projectName, siteTitle);
   const sourceRow = describeSourceRows(capabilities);
   const hasProject = Boolean(capabilities.projectId);
   const hasCheckpoint = Boolean(checkpoint?.gitSha);
@@ -246,7 +259,7 @@ export default function StudioPlanSurface({
         {/* ── Project header ──────────────────────────────────── */}
         <PlanCard title="Project — what you are building" icon={FolderOpen}>
           <div className="grid grid-cols-2 gap-x-6">
-            <PlanRow label="Name" value={capabilities.projectName} />
+            <PlanRow label="Name" value={displayName} />
             <PlanRow label="Source" value={sourceRow.source} />
             <PlanRow label="Version control" value={sourceRow.versionControl} mono />
             <PlanRow label="Branch" value={sourceRow.branch} mono />

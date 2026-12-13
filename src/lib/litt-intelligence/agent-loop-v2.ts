@@ -6020,6 +6020,10 @@ async function runAgentLoopV2Inner(
     }
 
     if (cancelled) break;
+    if (!failedHonestly && toolCallLog.some((c) => c.toolId === "site.compose" && c.success) && !/\b(deploy|publish|go live)\b/i.test(userMessage.replace(/\b(?:do not|don't|dont|never|without|no)\s+(?:publish|deploy|ship|release)\b/gi, ""))) {
+      finalText = "Done — I built your page and it is written in your project. Open Preview to see it. Publishing is a separate step when you are ready.";
+      break;
+    }
     // Evidence recovery exits the step loop too — finalize owes the
     // user a synthesized answer from the gathered evidence.
     if (evidenceAnswerForced) break;
