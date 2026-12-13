@@ -3423,6 +3423,11 @@ function CommandStudioContent() {
   const isCode = destination === "studio" && studioMode === "code";
   const isPreview = destination === "studio" && studioMode === "preview";
   const isMedia = destination === "studio" && studioMode === "media";
+  useEffect(() => {
+    if (destination === "studio" && (studioMode === "preview" || studioMode === "files" || studioMode === "design")) {
+      setStudioMode("code");
+    }
+  }, [destination, studioMode]);
   // The stage's effective mode: the legacy design mode (creator route,
   // ?tool=design) forces Design; the in-stage toggle owns the rest.
   const effectiveCanvasDesignMode: CanvasDesignMode =
@@ -3453,9 +3458,13 @@ function CommandStudioContent() {
   // taxonomies keep working underneath (adapter, not replacement).
   // Chat lives inside the LiTT left panel (Chat | Live tabs).
   // Media shows generated images, video, music, and audio artifacts.
-  const workspaceTabs: { id: DirectiveStage; label: string }[] = DIRECTIVE_STAGES.map(
-    (id) => ({ id, label: DIRECTIVE_STAGE_LABELS[id] }),
-  );
+  // Simplification (Larry YES 2026-12-13): one Code workspace carries
+  // Files | Editor | Preview; Design controls live inside Preview
+  // (inspector). Separate Static View + Canvas & Design top-level
+  // tabs removed — Plan | Code | Media only.
+  const workspaceTabs: { id: DirectiveStage; label: string }[] = DIRECTIVE_STAGES
+    .filter((id) => id !== "canvas-design" && id !== "preview")
+    .map((id) => ({ id, label: DIRECTIVE_STAGE_LABELS[id] }));
 
   // LiTT Chat/Live content — built ONCE per render and reused by whichever
   // single LiTT surface is actually mounted (desktop/laptop rail via
