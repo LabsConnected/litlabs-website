@@ -954,6 +954,7 @@ export async function enrichStaticSiteVisuals(
       // 1. Materialize <img data-litt-image="kw"> slots.
       const phase1Snapshot = html;
       const slots = extractImageRefs(html).filter((r) => r.kind === "img" && r.keywords !== null);
+      const resolvedSlotPaths: string[] = [];
       for (const slot of slots) {
         const placed = await resolveImage(
           slotKeywords(slot.keywords ?? "", topic),
@@ -961,11 +962,16 @@ export async function enrichStaticSiteVisuals(
           placementFromTag(slot.raw, file, "img", phase1Snapshot, slot.index),
         );
         const sitePath = placed?.sitePath ?? null;
-        // Never leave a slot src-less (2026-12-12 dog proof: hero +
-        // gallery shipped alt-text-only). File placeholder first,
-        // inline data-URI when even that write fails.
-        const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport)) ?? PLACEHOLDER_DATA_URI;
-        if (!sitePath) {
+        if (sitePath) resolvedSlotPaths.push(sitePath);
+        // A real photo already resolved for this page beats the
+        // placeholder when providers miss a later slot (2026-12-12
+        // dog proof: two gallery slots placeholder while hero and
+        // siblings resolved). Rotate to avoid adjacent duplicates.
+        const reusePath = !sitePath && resolvedSlotPaths.length > 0
+          ? resolvedSlotPaths[resolvedSlotPaths.length % resolvedSlotPaths.length]
+          : null;
+        const finalSrc = sitePath ?? reusePath ?? (await ensurePlaceholderSvg(transport)) ?? PLACEHOLDER_DATA_URI;
+        if (!sitePath && !reusePath) {
           report.placeholdersUsed += 1;
           fileSet.add(PLACEHOLDER_SVG_PATH);
           if (!report.unresolvedPlaceholders.includes(`image slot: ${slot.keywords ?? "photo"}`)) {
@@ -984,7 +990,7 @@ export async function enrichStaticSiteVisuals(
             placed?.assetId ? ` data-litt-asset="${placed.assetId}"` : "",
           );
         const withSrc = / src\s*=/i.test(newTag) ? newTag : newTag.replace(/<img\b/i, `<img src="${finalSrc}"`);
-        if (!sitePath) phase1FallbackTags.add(withSrc);
+        if (!sitePath && !reusePath) phase1FallbackTags.add(withSrc);
         html = html.replace(slot.raw, withSrc);
         changed = true;
       }
