@@ -112,7 +112,17 @@ export function formatCoreSearchResults(
 
   const answer = result.answer ? cleanSearchText(result.answer) : "";
   const abstract = result.abstract ? cleanSearchText(result.abstract) : "";
-  const liteResults = (result.results ?? []).filter((r) => r.title);
+  const queryTerms = result.query.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/)
+    .filter((w) => w.length > 2 && !["nearest","closest","near","search","find","the","for","and","with"].includes(w));
+  const liteResults = (result.results ?? []).filter((r) => r.title)
+    .map((r) => {
+      const hay = `${r.title} ${r.snippet ?? ""} ${r.url ?? ""}`.toLowerCase();
+      const score = queryTerms.filter((term) => hay.includes(term) || hay.includes(term.replace(/s$/, ""))).length;
+      return { r, score };
+    })
+    .filter(({ score }) => queryTerms.length === 0 || score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map(({ r }) => r);
 
   // Full-detail conversational answer (Larry, 2026-12-11): the direct
   // answer and abstract in full, then supporting detail as plain

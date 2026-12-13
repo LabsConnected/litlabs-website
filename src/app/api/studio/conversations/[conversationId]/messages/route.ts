@@ -481,6 +481,65 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     });
   }
 
+  // FAST DETERMINISTIC PATH (Larry 2026-12-13 smart-test failures):
+  // incomplete asks clarify instantly, local/search asks run real web
+  // search, project questions answer from files — all BEFORE heavy
+  // context building that made these think for minutes.
+  if (images.length === 0 && !duplicate) {
+    const isProjectQuestion = Boolean(conversation.projectId) &&
+      /\b(what|which|where|how many|list|show me)\b/i.test(message) &&
+      /\b(project|site|page|file|files|title|hero|section|price|prices|service|services)\b/i.test(message) &&
+      !/\b(change|edit|fix|make|build|add|remove|update|tweak)\b/i.test(message);
+    let fastText: string | null = null;
+    let fastSources: ReturnType<typeof sourcesFromToolResult> = [];
+    if (detectIncompleteSearchAsk(message)) {
+      fastText = incompleteSearchClarification(message);
+    } else if (webBrowsingEnabled && (detectExplicitWebSearchIntent(message) || detectWebSearchIntent(message))) {
+      const searched = await Promise.race([
+        detectAndExecuteTool(userId, message, { headers: req.headers, history: [], webBrowsingEnabled }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 25000)),
+      ]);
+      fastText = searched?.executed ? searched.text : "I searched but it timed out. Try again with the town or ZIP and I will pull real sources.";
+      if (searched) fastSources = sourcesFromToolResult(searched);
+    } else if (isProjectQuestion && conversation.projectId) {
+      try {
+        const transport = await Promise.race([
+          createWorkspaceTransport(conversation.projectId, userId),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 15000)),
+        ]);
+        if (transport) {
+          const listing = await transport.listFiles(".");
+          const names = listing.entries.map((e) => e.name);
+          let title = "";
+          if (names.includes("index.html")) {
+            const index = await transport.readFile("index.html");
+            title = index.content.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim() ?? "";
+          }
+          fastText = `From your project files: ${names.length} item(s) at the top level${names.length ? ` (${names.slice(0, 12).join(", ")})` : ""}.${title ? ` The page title is "${title}".` : ""} Ask me to change anything and I will edit it directly.`;
+        }
+      } catch { fastText = null; }
+    }
+    if (fastText) {
+      const { message: fastAssistant } = await insertMessage({
+        conversationId: conversation.id, ownerId: userId, projectId: conversation.projectId,
+        role: "assistant", agentSlug, agentInstanceId: runtimeAgent?.agentInstanceId || null,
+        content: fastText, status: "completed", parentMessageId: userMessage.id,
+        ...(fastSources.length > 0 ? { sources: fastSources } : {}),
+      });
+      if (fastAssistant) {
+        const enc = new TextEncoder();
+        const evt = (o: unknown) => enc.encode(`data: ${JSON.stringify(o)}\n\n`);
+        const fastStream = new ReadableStream({ start(controller) {
+          controller.enqueue(evt({ type: "text", text: fastText }));
+          controller.enqueue(evt({ type: "done", userMessage, assistantMessage: { ...fastAssistant, content: fastText, status: "completed", ...(fastSources.length ? { sources: fastSources } : {}) }, revision: newRevision, turnKind: "tool_answer" }));
+          controller.enqueue(enc.encode("data: [DONE]\n\n"));
+          controller.close();
+        }});
+        return new Response(fastStream, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" } });
+      }
+    }
+  }
+
   // 5. Resolve the project this RUN operates in — one identity for the
   // whole request. `effectiveProjectId` feeds EVERYTHING below: the
   // canonical runtime context, workspace transport creation, the agent
@@ -1628,6 +1687,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // (POST .../cancel), an intentional execution deadline, or controlled
   // server shutdown may abort it.
   const executionAbort = new AbortController();
+  // Hard timeout (Larry 2026-12-13): no 5-minute thinking. Abort at
+  // 90s; settlement below returns a plain fallback instead of hanging.
+  const executionDeadline = setTimeout(() => executionAbort.abort(new Error("hard_timeout_90s")), 90000);
+  executionAbort.signal.addEventListener("abort", () => clearTimeout(executionDeadline), { once: true });
   let transportOpen = true;
   const markTransportDetached = (via: string) => {
     if (!transportOpen) return;
