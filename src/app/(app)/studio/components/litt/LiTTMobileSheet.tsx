@@ -70,7 +70,7 @@ export default function LiTTMobileSheet({
   // ~58% height so Code/preview stays visible beside/above it; expand
   // tap goes full height. Choice remembered.
   const [expanded, setExpanded] = useState(() => {
-    try { return window.localStorage.getItem("litt-mobile-sheet-expanded") === "1"; } catch { return false; }
+    try { return window.localStorage.getItem("litt-mobile-sheet-expanded") !== "0"; } catch { return true; }
   });
   const toggleExpanded = () => setExpanded((v) => {
     try { window.localStorage.setItem("litt-mobile-sheet-expanded", v ? "0" : "1"); } catch {}
@@ -264,7 +264,7 @@ export default function LiTTMobileSheet({
               <span className="pointer-events-none">New Chat</span>
             </button>
           )}
-          <button type="button" onClick={toggleExpanded} className="grid min-h-8 min-w-8 shrink-0 place-items-center rounded-lg text-[11px] font-bold transition active:scale-95" style={{ color: "var(--text-secondary)" }} aria-label={expanded ? "Shrink chat" : "Expand chat"} title={expanded ? "Shrink chat" : "Expand chat"} data-testid="litt-mobile-sheet-expand">{expanded ? "Shrink" : "Expand"}</button>
+          <button type="button" onClick={toggleExpanded} className="grid min-h-8 min-w-8 shrink-0 place-items-center rounded-lg text-[11px] font-bold transition active:scale-95" style={{ color: "var(--text-secondary)" }} aria-label={expanded ? "Minimize chat" : "Expand chat"} title={expanded ? "Minimize chat" : "Expand chat"} data-testid="litt-mobile-sheet-expand">{expanded ? "Minimize" : "Expand"}</button>
           {onOpenTools && (
             <button
               type="button"
