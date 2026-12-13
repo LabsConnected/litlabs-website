@@ -1405,3 +1405,25 @@ describe("P0. publication verification integrity", () => {
     expect(store.files.size).toBe(0);
   });
 });
+
+describe("collectStaticArtifact — orphaned build photos (2026-12-12 dog proof)", () => {
+  it("prunes unreferenced binaries only when over the size limit", async () => {
+    const big = Buffer.alloc(6 * 1024 * 1024, 1).toString("base64");
+    const transport: DeploySourceTransport = {
+      userId: "u", projectId: "p", workspaceId: "w",
+      async listFiles(path: string) {
+        if (path === ".") return { entries: [
+          { name: "index.html", type: "file" },
+          { name: "used.jpg", type: "file" },
+          { name: "orphan.jpg", type: "file" },
+        ]};
+        return { entries: [] };
+      },
+      async readFile() { return { content: '<img src="used.jpg">', size: 20 }; },
+      async readBinaryFile() { return { content: big, size: big.length }; },
+    };
+    const files = await collectStaticArtifact(transport);
+    expect(files.map((f) => f.path)).toContain("used.jpg");
+    expect(files.map((f) => f.path)).not.toContain("orphan.jpg");
+  });
+});

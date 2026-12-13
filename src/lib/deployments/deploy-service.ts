@@ -30,6 +30,7 @@ import { createHash, randomBytes } from "node:crypto";
 
 import {
   validateArtifact,
+  extractLocalAssetRefs,
   artifactBytes,
   contentTypeFor,
   isBinaryContentType,
@@ -280,7 +281,26 @@ export async function collectStaticArtifact(
     }
   }
 
-  return collected;
+  // Prune unreferenced binary assets: repeated builds accumulate
+  // photos in the workspace, and counting every orphaned image made
+  // publish fail "artifact too large" for a page referencing five
+  // (2026-12-12 dog proof, 11.5MB > 10MB). Text files always ship;
+  // binaries ship only when HTML/CSS/JS references them.
+  const totalBytes = collected.reduce((sum, f) => sum + artifactBytes(f), 0);
+  if (totalBytes <= DEPLOYMENT_LIMITS.maxTotalBytes) return collected;
+  const referenced = new Set<string>();
+  for (const file of collected) {
+    if (!/\.(html?|css|js|mjs)$/i.test(file.path)) continue;
+    const fromDir = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : "";
+    for (const ref of extractLocalAssetRefs(file.content ?? "", fromDir)) referenced.add(ref);
+    // JS string literals naming asset paths (dynamic galleries).
+    for (const m of (file.content ?? "").matchAll(/["']([\w./-]+\.(?:png|jpe?g|gif|webp|avif|svg|ico|mp4|webm|mp3|woff2?|ttf))["']/gi)) {
+      referenced.add(m[1].replace(/^\//, ""));
+    }
+  }
+  return collected.filter(
+    (file) => file.encoding !== "base64" || referenced.has(file.path),
+  );
 }
 
 /** Stable content identity for duplicate suppression. */
