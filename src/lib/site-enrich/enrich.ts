@@ -1193,7 +1193,7 @@ export async function enrichStaticSiteVisuals(
         const galleryImg = (sitePath: string, n: number, assetId?: string | null) => {
           const alt = `${title || h1 || "Site"} — photo ${n}`.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
           const assetAttr = assetId ? ` data-litt-asset="${assetId}"` : "";
-          return `<img src="${sitePath}"${assetAttr} alt="${alt}" style="width:100%;height:220px;object-fit:cover;border-radius:12px;display:block;" loading="lazy">`;
+          return `<img src="${sitePath}"${assetAttr} alt="${alt}" style="width:100%;height:220px;object-fit:cover;border-radius:12px;display:block;" loading="eager">`;
         };
 
         // Workspace top-up first. Images already persisted in the
