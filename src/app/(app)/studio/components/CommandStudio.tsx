@@ -3621,7 +3621,9 @@ function CommandStudioContent() {
     Object.keys(s.messagesByConversationId ?? {}).join(""),
   );
   const lastRunFailed = (selectedRunOutcome ?? projectRunOutcome) === "failed";
-  const lastRunFailureNote = projectRunFailureNote;
+  // A new run supersedes the old failure record: while work is live the
+  // preview must not keep showing "last build failed" starter copy.
+  const lastRunFailureNote = executionRunning || conversation.busy ? null : projectRunFailureNote;
   // The failed run's finish time, from whichever derivation produced
   // the outcome: the open conversation's own settled run when it has
   // one, otherwise the project fallback's. Null when the record

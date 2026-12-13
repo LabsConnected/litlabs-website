@@ -1,11 +1,15 @@
 // @vitest-environment node
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import {
   registerExecution,
   unregisterExecution,
   getActiveExecution,
   requestExecutionCancellation,
   resetExecutionRegistryForTests,
+  activeRunMarkerPath,
 } from "./execution-registry";
 
 /**
@@ -120,5 +124,24 @@ describe("execution-registry", () => {
     const cancelB = requestExecutionCancellation("conv-1", "user-1", "request-B");
     expect(cancelB.status).toBe("aborted");
     expect(runB.controller.signal.aborted).toBe(true);
+  });
+
+  it("mirrors active runs to the build-survival marker file", () => {
+    const marker = join(tmpdir(), `litt-active-run-test-${Date.now()}.json`);
+    process.env.LITT_ACTIVE_RUN_MARKER = marker;
+    try {
+      const entry = makeEntry();
+      const { key } = registerExecution(entry);
+      expect(activeRunMarkerPath()).toBe(marker);
+      expect(existsSync(marker)).toBe(true);
+      const parsed = JSON.parse(readFileSync(marker, "utf8"));
+      expect(parsed.count).toBe(1);
+      expect(parsed.startedAt).toBeGreaterThan(0);
+      unregisterExecution("conv-1", key);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      delete process.env.LITT_ACTIVE_RUN_MARKER;
+      rmSync(marker, { force: true });
+    }
   });
 });

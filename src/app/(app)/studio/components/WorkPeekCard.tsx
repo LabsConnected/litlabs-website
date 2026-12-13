@@ -25,6 +25,7 @@
  * the area's own Auto pop-ups switch itself (showAutoPopupsSwitch).
  */
 
+import { useEffect, useState } from "react";
 import { Activity, CheckCircle2, Image as ImageIcon, Maximize2, Terminal, TriangleAlert, X } from "lucide-react";
 import { useExecutionStore, type ExecutionPhase } from "../stores/useExecutionStore";
 import { AutoPopupsSwitch } from "./PopupAreaControls";
@@ -128,6 +129,15 @@ export default function WorkPeekCard({
   const approvalPhase = useExecutionStore((s) => s.approvalPhase);
   const events = useExecutionStore((s) => s.events);
   const changesSummary = useExecutionStore((s) => s.changesSummary);
+  const currentStep = useExecutionStore((s) => s.currentStep);
+  const runStartedAt = useExecutionStore((s) => s.runStartedAt);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isRunning) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isRunning]);
+  const elapsedSec = runStartedAt ? Math.max(0, Math.floor((nowMs - runStartedAt) / 1000)) : 0;
   const isDeployGate =
     pendingApproval?.toolId === "project.deploy" || pendingApproval?.toolId === "deploy.preview";
   const latestEvent = [...events].reverse().find((e) => e.summary?.trim());
@@ -152,6 +162,9 @@ export default function WorkPeekCard({
           ? "Sending approval…"
           : (PHASE_LABELS[phase] ?? "Working…");
   const headline = KIND_HEADLINES[kind];
+  const progressLine = isRunning
+    ? `Step ${Math.max(1, currentStep)} · ${elapsedSec}s${elapsedSec >= 20 && kind !== "approval" ? " — still working, waiting on the model" : ""}`
+    : null;
   const rawDetail = latestEvent?.summary?.trim();
   const plainDetail =
     rawDetail && /^(Excluded:|Provider|credential_|no_reliable|user_funded|litt_paid)/i.test(rawDetail)
@@ -183,10 +196,10 @@ export default function WorkPeekCard({
     <div
       className={
         compact
-          ? "pointer-events-auto flex max-h-[196px] w-[168px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
+          ? "pointer-events-auto flex max-h-[160px] w-[144px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
           : variant === "mobile"
-          ? "pointer-events-auto flex max-h-[190px] w-[208px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
-          : "pointer-events-auto flex max-h-[190px] w-[220px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
+          ? "pointer-events-auto flex max-h-[160px] w-[176px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
+          : "pointer-events-auto flex max-h-[160px] w-[192px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
       }
       style={{
         backgroundColor: "var(--studio-elevated)",
@@ -249,6 +262,11 @@ export default function WorkPeekCard({
       >
         {detailLine}
       </p>
+      {progressLine && (
+        <p className="text-[10px] font-bold leading-4" style={{ color: "var(--text-secondary)" }} data-testid="work-peek-progress">
+          {progressLine}
+        </p>
+      )}
       <button
         type="button"
         onClick={onExpand}

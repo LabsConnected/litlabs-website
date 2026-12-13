@@ -76,7 +76,7 @@ describe("WorkPeekCard", () => {
     const card = screen.getByTestId("work-peek-card");
     expect(card).toHaveAttribute("aria-label", "LiTT work window");
     expect(card.className).toContain("rounded-2xl");
-    expect(card.className).toContain("w-[208px]");
+    expect(card.className).toContain("w-[176px]");
     expect(card.className).not.toContain("w-[calc(100%-16px)]");
     expect(screen.getByTestId("work-peek-titlebar")).toBeTruthy();
     expect(screen.getByTestId("work-peek-open").className).toContain("min-h-9");
@@ -85,5 +85,19 @@ describe("WorkPeekCard", () => {
     fireEvent.click(toggle);
     expect(usePopupAreaStore.getState().autoPopups).toBe(false);
     expect(toggle).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("shows visible step + elapsed progress while running (never silent Thinking)", () => {
+    useExecutionStore.setState({
+      phase: "planning",
+      isRunning: true,
+      currentStep: 2,
+      runStartedAt: Date.now() - 45000,
+      pendingApproval: null,
+      approvalPhase: "idle",
+    } as never);
+    render(<WorkPeekCard onExpand={vi.fn()} onClose={vi.fn()} variant="mobile" />);
+    expect(screen.getByTestId("work-peek-progress")).toHaveTextContent(/Step 2 · 4[0-9]s/);
+    expect(screen.getByTestId("work-peek-progress")).toHaveTextContent(/still working/);
   });
 });

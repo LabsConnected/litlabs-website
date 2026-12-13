@@ -25,8 +25,8 @@ import { ChevronDown, GripHorizontal, Maximize2, Minimize2, PictureInPicture2, X
 
 export type LivePreviewMode = "embedded" | "pip" | "fullscreen" | "collapsed";
 
-const PIP_DEFAULT = { width: 208, height: 152 };
-const PIP_MIN = { width: 160, height: 120 };
+const PIP_DEFAULT = { width: 176, height: 128 };
+const PIP_MIN = { width: 128, height: 96 };
 
 export default function LivePreviewWindow({
   children,
@@ -90,7 +90,7 @@ export default function LivePreviewWindow({
   };
 
   const controlBtn =
-    "grid h-8 w-8 shrink-0 place-items-center rounded-lg transition hover:bg-white/10";
+    "grid h-7 w-7 shrink-0 place-items-center rounded-lg transition hover:bg-white/10";
   const controlStyle = {
     color: "var(--text-main)",
     backgroundColor: "color-mix(in srgb, var(--studio-elevated) 88%, transparent)",
@@ -150,7 +150,7 @@ export default function LivePreviewWindow({
         : {
             backgroundColor: "var(--studio-elevated)",
             borderColor: "var(--color-accent)",
-            height: compact ? "min(196px, 26dvh)" : "min(240px, 30dvh)",
+            height: compact ? "min(148px, 22dvh)" : "min(180px, 26dvh)",
             boxShadow: "0 14px 36px rgba(0,0,0,0.48)",
           };
 

@@ -156,6 +156,8 @@ interface ExecutionStore {
   phase: ExecutionPhase;
   isRunning: boolean;
   currentStep: number;
+  /** Wall-clock start of the current run — visible elapsed progress. */
+  runStartedAt: number | null;
   pendingApproval: PendingApproval | null;
   /**
    * pausedRunIds whose gates have reached a terminal decision (approved /
@@ -757,6 +759,7 @@ export const useExecutionStore = create<ExecutionStore>((set, get) => ({
   phase: "idle",
   isRunning: false,
   currentStep: 0,
+  runStartedAt: null,
   pendingApproval: null,
   resolvedPausedRunIds: [],
   approvalPhase: "idle",
@@ -779,6 +782,7 @@ export const useExecutionStore = create<ExecutionStore>((set, get) => ({
       phase: "planning",
       isRunning: true,
       currentStep: 0,
+      runStartedAt: Date.now(),
       pendingApproval: null,
       approvalPhase: "idle",
       approvalError: null,

@@ -467,7 +467,12 @@ function providerDefs(requirements?: RouteRequirements): ProviderDef[] {
       // load (multi-GB GGUF) plus a real single-page generation measured
       // ~117s on this dev host (CPU-heavy inference). Per-route cap only;
       // the agent deadline still bounds the attempt.
-      timeoutMs: Number(process.env.OLLAMA_TIMEOUT_MS) || 300_000,
+      // Local-first cap 150s: measured first steps sat silent 215-618s
+      // (Larry, 2026-12-13) because a 300s Ollama attempt stacked ahead
+      // of cloud fallbacks. 150s still covers the ~117s cold generation.
+      timeoutMs:
+        Number(process.env.OLLAMA_TIMEOUT_MS) ||
+        (process.env.LITT_LOCAL_FIRST === "1" ? 150_000 : 300_000),
       credentialState: () => "not_required",
       // FR-090: on BUILD runs the reliable-file-writer filter below drops
       // the "auto" sentinel (no registry record), which silently emptied

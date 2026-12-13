@@ -20,7 +20,7 @@ describe("LivePreviewWindow", () => {
     expect(screen.getByTestId("preview-child")).toBeTruthy();
   });
 
-  it("detaches into the small PiP (208x152 default) without remounting the preview", () => {
+  it("detaches into the small PiP (176x128 default) without remounting the preview", () => {
     const { rerender } = render(
       <LivePreviewWindow onClose={vi.fn()}>
         <div data-testid="preview-child">site</div>
@@ -30,8 +30,8 @@ describe("LivePreviewWindow", () => {
     fireEvent.click(screen.getByTestId("live-preview-pip"));
     const win = screen.getByTestId("live-preview-window");
     expect(win).toHaveAttribute("data-mode", "pip");
-    expect(win.style.width).toBe("208px");
-    expect(win.style.height).toBe("152px");
+    expect(win.style.width).toBe("176px");
+    expect(win.style.height).toBe("128px");
     expect(screen.getByTestId("live-preview-grip")).toBeTruthy();
     expect(screen.getByTestId("live-preview-resize")).toBeTruthy();
     // Same DOM node — the iframe inside never reloads across modes.
@@ -72,7 +72,7 @@ describe("LivePreviewWindow", () => {
     );
     const header = screen.getByTestId("live-preview-header");
     expect(header.contains(screen.getByTestId("live-preview-controls"))).toBe(true);
-    expect(screen.getByTestId("live-preview-window").style.height).toContain("196px");
+    expect(screen.getByTestId("live-preview-window").style.height).toContain("148px");
   });
 
   it("close dismisses through the parent", () => {
