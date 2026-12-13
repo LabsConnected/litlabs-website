@@ -64,6 +64,7 @@ export type WorkPeekKind =
   | "terminal"
   | "image"
   | "build"
+  | "browsing"
   | "done"
   | "failed"
   | "working";
@@ -82,6 +83,7 @@ export function deriveWorkPeekKind(input: {
   if (input.phase === "done") return "done";
   if (input.phase === "failed" || input.phase === "cancelled") return "failed";
   const tool = input.latestToolId ?? "";
+  if (/^(web\.|browser\.|search\.)/.test(tool)) return "browsing";
   if (tool === "terminal.execute" || input.phase === "running") return "terminal";
   if (tool.startsWith("image.") || input.phase === "creating") return "image";
   if (
@@ -100,6 +102,7 @@ const KIND_HEADLINES: Record<WorkPeekKind, string> = {
   terminal: "Terminal",
   image: "Making image",
   build: "Building",
+  browsing: "Browsing the web",
   done: "Done",
   failed: "Stopped",
   working: "Working",

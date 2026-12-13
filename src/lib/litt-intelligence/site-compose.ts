@@ -845,7 +845,7 @@ export function repairSitePlan(
     .filter((part) => part.length >= 3)
     .sort((a, b) => b.length - a.length)[0];
   const seoTitle = str(plan.seoTitle, 140);
-  if (!seoTitle || (seoLiteral && !seoTitle.toLowerCase().includes(seoLiteral))) {
+  if (!seoTitle || !seoTitle.toLowerCase().includes(title.toLowerCase()) || (seoLiteral && !seoTitle.toLowerCase().includes(seoLiteral))) {
     plan.seoTitle = pack.seo.titlePattern
       .replace(/\{Business\}/g, title).replace(/\{City\}/g, "your area").replace(/\{State\}/g, "").replace(/\s{2,}/g, " ").trim();
   }

@@ -112,6 +112,7 @@ import { popupsAllowed, usePopupAreaStore } from "../stores/usePopupAreaStore";
 import { PopupAreaChrome, PopupAreaEdgeTab, PopupAreaRestoreTab } from "./PopupAreaControls";
 import BrowserPeekCard from "./BrowserPeekCard";
 import WorkPeekCard from "./WorkPeekCard";
+import { getWebBrowsingEnabled, setWebBrowsingEnabled, WEB_BROWSING_EVENT } from "../lib/web-browsing-preference";
 import LivePreviewWindow from "./LivePreviewWindow";
 import ContextInspector from "./shell/ContextInspector";
 import ResizeHandle from "./shell/ResizeHandle";
@@ -1904,13 +1905,18 @@ function CommandStudioContent() {
   // closing dismisses it until the next run or the Show live site tap.
   const [livePreviewOpen, setLivePreviewOpen] = useState(false);
   const [livePreviewDismissed, setLivePreviewDismissed] = useState(false);
-  useEffect(() => {
-    if (workActive && capabilities.projectId) {
-      setLivePreviewOpen(true);
-      setLivePreviewDismissed(false);
-    }
-  }, [workActive, capabilities.projectId]);
+  // Larry 2026-12-13: no permanent bottom windows. Live View opens
+  // only on his tap; approval and browsing pop up when needed.
   const livePreviewVisible = Boolean(capabilities.projectId) && livePreviewOpen && !livePreviewDismissed;
+  const [browseWebOn, setBrowseWebOn] = useState(true);
+  useEffect(() => {
+    setBrowseWebOn(getWebBrowsingEnabled());
+    const onChange = (e: Event) => setBrowseWebOn(Boolean((e as CustomEvent<{ enabled?: boolean }>).detail?.enabled));
+    window.addEventListener(WEB_BROWSING_EVENT, onChange);
+    return () => window.removeEventListener(WEB_BROWSING_EVENT, onChange);
+  }, []);
+  const executionEvents = useExecutionStore((s) => s.events);
+  const browsingActive = executionRunning && [...executionEvents].reverse().find((e) => e.toolId)?.toolId !== undefined && /^(web\.|browser\.|search\.)/.test([...executionEvents].reverse().find((e) => e.toolId)?.toolId ?? "");
   const refreshTasks = studioTasks.refresh;
   const taskSeededRef = useRef<string | null>(null);
 
@@ -3693,6 +3699,10 @@ function CommandStudioContent() {
   // littChatContent = transcript + composer.
   const littTranscript = (
     <>
+      <div className="flex shrink-0 items-center gap-2 px-3 pt-2 pb-1" data-testid="chat-top-controls">
+        <button type="button" disabled={!capabilities.projectId} onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }} className="rounded-full border px-3 py-1.5 text-[11px] font-black disabled:opacity-40" style={{ borderColor: "var(--color-accent)", color: "var(--color-accent)" }} data-testid="live-view-top">Live View</button>
+        <button type="button" role="switch" aria-checked={browseWebOn} aria-label="Browse Web" onClick={() => setWebBrowsingEnabled(!browseWebOn)} className="rounded-full border px-3 py-1.5 text-[11px] font-black" style={{ borderColor: browseWebOn ? "var(--color-accent)" : "var(--studio-border-strong)", color: browseWebOn ? "var(--color-accent)" : "var(--text-muted)" }} data-testid="browse-web-top">Browse Web {browseWebOn ? "on" : "off"}</button>
+      </div>
       {/* Mission cards — compact pinned intelligence above the chat.
           The Plan workspace tab's live summary, folded into collapsible
           cards: mission · checkpoints · next actions. All data comes from
@@ -3760,7 +3770,7 @@ function CommandStudioContent() {
   );
 
   const previewShown = livePreviewVisible && (littActiveTab === "chat" || approvalWaiting);
-  const workPeekShown = (workPeekVisible || approvalWaiting) && (popupAutoPopups || approvalWaiting) && ((isMobileLitt && (workPeekStage !== "dismissed" || approvalWaiting) && (littActiveTab === "chat" || approvalWaiting)) || (!isMobileLitt && viewportTier !== null && popupAreaVisible && !browserDockOpen && (workPeekStage === "peek" || approvalWaiting)));
+  const workPeekShown = (approvalWaiting || browsingActive) && (littActiveTab === "chat" || approvalWaiting);
 
   const littComposer = (
     <>
@@ -3827,19 +3837,6 @@ function CommandStudioContent() {
           />
             </div>
           )}
-        </div>
-      )}
-      {capabilities.projectId && !livePreviewVisible && littActiveTab === "chat" && (
-        <div className="flex shrink-0 justify-end px-3 pb-1.5">
-          <button
-            type="button"
-            onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }}
-            className="rounded-full border px-3 py-1.5 text-[11px] font-black"
-            style={{ borderColor: "var(--color-accent)", color: "var(--color-accent)" }}
-            data-testid="live-preview-show"
-          >
-            Show live site
-          </button>
         </div>
       )}
       <CommandComposer

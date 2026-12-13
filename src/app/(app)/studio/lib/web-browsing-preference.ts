@@ -12,6 +12,7 @@
  */
 
 export const WEB_BROWSING_STORAGE_KEY = "litt-studio-web-browsing";
+export const WEB_BROWSING_EVENT = "litt:web-browsing-changed";
 
 export function getWebBrowsingEnabled(): boolean {
   if (typeof window === "undefined") return true;
@@ -33,4 +34,5 @@ export function setWebBrowsingEnabled(enabled: boolean): void {
     // Storage unavailable (private mode): the switch still works for
     // the session via component state; persistence is best-effort.
   }
+  window.dispatchEvent(new CustomEvent(WEB_BROWSING_EVENT, { detail: { enabled } }));
 }

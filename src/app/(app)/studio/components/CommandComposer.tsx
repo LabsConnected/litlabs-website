@@ -208,6 +208,9 @@ export default function CommandComposer({
   const [webBrowsing, setWebBrowsing] = useState(true);
   useEffect(() => {
     setWebBrowsing(getWebBrowsingEnabled());
+    const onChange = (e: Event) => setWebBrowsing(Boolean((e as CustomEvent<{ enabled?: boolean }>).detail?.enabled));
+    window.addEventListener("litt:web-browsing-changed", onChange);
+    return () => window.removeEventListener("litt:web-browsing-changed", onChange);
   }, []);
   const toggleWebBrowsing = useCallback(() => {
     setWebBrowsing((prev) => {

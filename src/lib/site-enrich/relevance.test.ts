@@ -145,3 +145,21 @@ describe("scoreRelevance — FR-093 head noun + person negative", () => {
     expect(verdict.accept).toBe(true);
   });
 });
+
+describe("grooming gallery relevance (Larry 2026-12-13)", () => {
+  it("rejects storefront signage with a phone number", () => {
+    expect(scoreRelevance("dog grooming gallery", { title: "Dog Grooming by Heidi storefront sign 01234 567890", tags: ["dog", "grooming", "sign"] }).accept).toBe(false);
+  });
+  it("rejects a vet exam for a grooming topic", () => {
+    expect(scoreRelevance("dog grooming bath", { title: "Veterinarian examination of a dog at clinic", tags: ["dog", "vet", "exam"] }).accept).toBe(false);
+  });
+  it("accepts a real grooming photo", () => {
+    expect(scoreRelevance("dog grooming bath", { title: "Dog grooming bath with bubbles", tags: ["dog", "grooming", "bath"] }).accept).toBe(true);
+  });
+});
+
+describe("beach rejection", () => {
+  it("rejects a beach dog for a grooming topic", () => {
+    expect(scoreRelevance("dog grooming bath", { title: "Dog running on beach by ocean", tags: ["dog", "beach", "ocean"] }).accept).toBe(false);
+  });
+});

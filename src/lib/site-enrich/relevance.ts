@@ -230,6 +230,11 @@ export function scoreRelevance(
   if (topicIsGrooming && !topicAsksVet && VET_EXAM_TOKENS.some((t) => weighted.has(t))) {
     return { score: 0, accept: false, unknown: false, reasons: ["candidate signals a vet exam for a grooming topic"] };
   }
+  const OUTDOOR_TOKENS = ["beach", "ocean", "shore", "seaside", "lake", "river", "forest", "mountain", "snow"];
+  const topicAsksOutdoor = wanted.some((t) => OUTDOOR_TOKENS.includes(t));
+  if (topicIsGrooming && !topicAsksOutdoor && OUTDOOR_TOKENS.some((t) => weighted.has(t))) {
+    return { score: 0, accept: false, unknown: false, reasons: ["candidate signals an outdoor scene for a grooming topic"] };
+  }
   let covered = 0;
   let maxWeight = 0;
   const matched: string[] = [];
