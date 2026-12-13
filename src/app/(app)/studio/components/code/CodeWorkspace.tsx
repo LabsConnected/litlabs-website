@@ -530,6 +530,20 @@ export function CodeWorkspace({
   }, [projectId, requestJson, openTabs, findFileEntry]);
 
   useEffect(() => { openFileRef.current = openFile; }, [openFile]);
+  // Auto-open main file (Larry 2026-12-13: never blank "No file open"
+  // when the project has files): index.html first, else first text file.
+  const autoOpenedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!projectId || activeTab || openTabs.length > 0) return;
+    if (autoOpenedRef.current === projectId) return;
+    const root = entries["."];
+    if (!root || root.length === 0) return;
+    const main = root.find((e) => e.type === "file" && e.name === "index.html")
+      ?? root.find((e) => e.type === "file" && isTextFile(e.path));
+    if (!main) return;
+    autoOpenedRef.current = projectId;
+    void openFile(main.path);
+  }, [projectId, entries, activeTab, openTabs.length, openFile]);
   useEffect(() => {
     if (!projectId || !activeTab) return;
     try { window.localStorage.setItem(`litt-code-open-file:${projectId}`, activeTab); } catch {}
