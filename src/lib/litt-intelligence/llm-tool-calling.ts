@@ -2225,6 +2225,8 @@ export async function callLLMWithTools(
      * guard (buildCapabilityGuard) stays as the mid-run safety net.
      */
     requireReliableFileWriting?: boolean;
+    /** BUILD step one: cap the local attempt at 30s (approval latency). */
+    fastFirstStep?: boolean;
     /**
      * P1: Server-derived entitlement for managed paid providers.
      * NEVER from client input. When true, LITT_PAID routes (managed
@@ -2278,6 +2280,7 @@ export async function callLLMWithTools(
     coding: tools.length > 0,
     vision: options?.requireVision === true,
     reliableFileWriting: options?.requireReliableFileWriting === true,
+    fastFirstStep: options?.fastFirstStep === true,
   };
 
   const planOpts = {

@@ -196,7 +196,7 @@ export default function WorkPeekCard({
     <div
       className={
         compact
-          ? "pointer-events-auto flex max-h-[160px] w-[144px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
+          ? "pointer-events-auto flex max-h-[190px] w-[144px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
           : variant === "mobile"
           ? "pointer-events-auto flex max-h-[160px] w-[176px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
           : "pointer-events-auto flex max-h-[160px] w-[192px] max-w-[calc(100vw-32px)] shrink-0 flex-col gap-1.5 overflow-hidden rounded-2xl border p-2.5 shadow-2xl"
@@ -226,14 +226,14 @@ export default function WorkPeekCard({
           aria-hidden
         />
         <span
-          className="min-w-0 flex-1 truncate text-[10px] font-black uppercase tracking-[0.1em]"
+          className="min-w-0 flex-1 break-words text-[10px] font-black uppercase leading-tight tracking-[0.08em]"
           style={{ color: "var(--text-main)" }}
         >
           {headline}
         </span>
         <span className="sr-only">LiTT work window</span>
         <span
-          className="max-w-[104px] shrink-0 rounded-full px-1.5 py-0.5 text-center text-[9px] font-bold leading-tight"
+          className="max-w-[92px] shrink rounded-full px-1.5 py-0.5 text-center text-[9px] font-bold leading-tight [overflow-wrap:anywhere]"
           style={{
             backgroundColor: "color-mix(in srgb, var(--color-accent) 12%, transparent)",
             color: "var(--text-secondary)",
@@ -255,7 +255,7 @@ export default function WorkPeekCard({
         </button>
       </div>
       <p
-        className="line-clamp-2 text-[11px] leading-4"
+        className={kind === "done" ? "whitespace-normal break-words text-[11px] leading-4 [overflow-wrap:anywhere]" : "line-clamp-3 whitespace-normal break-words text-[11px] leading-4 [overflow-wrap:anywhere]"}
         style={{ color: "var(--text-muted)" }}
         data-testid="work-peek-detail"
         data-kind={kind}

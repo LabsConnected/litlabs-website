@@ -56,7 +56,7 @@ const STOPWORDS = new Set([
   // "dog after grooming portrait" slot required a literal "portrait"
   // match as head noun, rejecting every real dog photo. "after" is
   // temporal filler with the same diluting effect.
-  "portrait", "closeup", "after", "before",
+  "portrait", "closeup", "after", "before", "gallery",
 ]);
 
 /** Minimal synonym expansion for the pairs real slots actually use.
@@ -207,6 +207,28 @@ export function scoreRelevance(
       unknown: false,
       reasons: [`candidate signals no ${animalWanted.join("/")} for an animal topic`],
     };
+  }
+  // Polish residuals (2026-12-13 dog proof): a storefront-sign photo
+  // (signage + UK phone number) and a vet-exam photo landed in a
+  // grooming gallery. Signage/text-heavy candidates never satisfy an
+  // activity/gallery topic, and vet-exam candidates never satisfy a
+  // grooming topic — unless the topic itself asks for that subject.
+  const rawSignalText = [signals.title, signals.altText, ...(signals.tags ?? [])]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  const SIGNAGE_TOKENS = ["sign", "signage", "storefront", "shopfront", "facade", "lettering", "logo", "banner", "poster", "advertisement"];
+  const topicAsksSignage = wanted.some((t) => SIGNAGE_TOKENS.includes(t) || t === "exterior" || t === "shop" || t === "store");
+  const phoneLike = /(?:\+\d{1,3}[\s().-]?)?(?:\(?0\d{2,4}\)?[\s().-])\d{3,4}[\s().-]\d{3,4}\b/.test(rawSignalText);
+  if (!topicAsksSignage && (SIGNAGE_TOKENS.some((t) => weighted.has(t)) || phoneLike)) {
+    return { score: 0, accept: false, unknown: false, reasons: ["candidate signals signage/storefront text for a non-signage topic"] };
+  }
+  const GROOMING_TOKENS = ["groom", "grooming", "groomed", "bath", "bathing", "brush", "brushing", "trim", "nail"];
+  const VET_EXAM_TOKENS = ["vet", "veterinarian", "veterinary", "clinic", "examination", "exam", "checkup", "stethoscope", "syringe", "vaccination", "injection"];
+  const topicIsGrooming = wanted.some((t) => GROOMING_TOKENS.includes(t));
+  const topicAsksVet = wanted.some((t) => VET_EXAM_TOKENS.includes(t));
+  if (topicIsGrooming && !topicAsksVet && VET_EXAM_TOKENS.some((t) => weighted.has(t))) {
+    return { score: 0, accept: false, unknown: false, reasons: ["candidate signals a vet exam for a grooming topic"] };
   }
   let covered = 0;
   let maxWeight = 0;

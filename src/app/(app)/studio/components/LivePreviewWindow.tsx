@@ -89,8 +89,10 @@ export default function LivePreviewWindow({
     setPipPos((prev) => (prev ? clampPos(prev.left, prev.top, width, height) : prev));
   };
 
-  const controlBtn =
-    "grid h-7 w-7 shrink-0 place-items-center rounded-lg transition hover:bg-white/10";
+  const controlBtn = compact
+    ? "grid h-6 w-6 shrink-0 place-items-center rounded-md transition hover:bg-white/10"
+    : "grid h-7 w-7 shrink-0 place-items-center rounded-lg transition hover:bg-white/10";
+  const iconSize = compact ? 12 : 14;
   const controlStyle = {
     color: "var(--text-main)",
     backgroundColor: "color-mix(in srgb, var(--studio-elevated) 88%, transparent)",
@@ -98,28 +100,28 @@ export default function LivePreviewWindow({
   } as const;
 
   const controls = (
-    <div className="pointer-events-auto flex items-center gap-1" data-testid="live-preview-controls">
+    <div className={`pointer-events-auto flex shrink-0 items-center ${compact ? "gap-0.5" : "gap-1"}`} data-testid="live-preview-controls" data-compact={compact || undefined}>
       {mode !== "pip" && (
         <button type="button" className={controlBtn} style={controlStyle} onClick={enterPip} aria-label="Detach preview into floating window" title="Floating window" data-testid="live-preview-pip">
-          <PictureInPicture2 size={14} className="pointer-events-none" />
+          <PictureInPicture2 size={iconSize} className="pointer-events-none" />
         </button>
       )}
       {mode === "fullscreen" ? (
         <button type="button" className={controlBtn} style={controlStyle} onClick={() => setMode("embedded")} aria-label="Exit fullscreen preview" title="Exit fullscreen" data-testid="live-preview-exit-fullscreen">
-          <Minimize2 size={14} className="pointer-events-none" />
+          <Minimize2 size={iconSize} className="pointer-events-none" />
         </button>
       ) : (
         <button type="button" className={controlBtn} style={controlStyle} onClick={() => setMode("fullscreen")} aria-label="Expand preview fullscreen" title="Fullscreen" data-testid="live-preview-fullscreen">
-          <Maximize2 size={14} className="pointer-events-none" />
+          <Maximize2 size={iconSize} className="pointer-events-none" />
         </button>
       )}
       {mode !== "collapsed" && (
         <button type="button" className={controlBtn} style={controlStyle} onClick={() => setMode("collapsed")} aria-label="Collapse preview" title="Collapse" data-testid="live-preview-collapse">
-          <ChevronDown size={14} className="pointer-events-none" />
+          <ChevronDown size={iconSize} className="pointer-events-none" />
         </button>
       )}
       <button type="button" className={controlBtn} style={controlStyle} onClick={onClose} aria-label="Close live preview" title="Close" data-testid="live-preview-close">
-        <X size={14} className="pointer-events-none" />
+        <X size={iconSize} className="pointer-events-none" />
       </button>
     </div>
   );
@@ -182,8 +184,8 @@ export default function LivePreviewWindow({
         </div>
       )}
       {mode === "embedded" && (
-        <div className="flex shrink-0 items-center gap-2 border-b px-2.5 py-1" style={{ borderColor: "var(--studio-border)" }} data-testid="live-preview-header">
-          <span className="min-w-0 flex-1 truncate text-[11px] font-black uppercase tracking-[0.08em]" style={{ color: "var(--text-main)" }}>{title}</span>
+        <div className={`flex shrink-0 items-center border-b ${compact ? "gap-1 px-2 py-0.5" : "gap-2 px-2.5 py-1"}`} style={{ borderColor: "var(--studio-border)" }} data-testid="live-preview-header" data-compact={compact || undefined}>
+          <span className={`min-w-0 flex-1 truncate font-black uppercase ${compact ? "text-[10px] tracking-[0.04em]" : "text-[11px] tracking-[0.08em]"}`} style={{ color: "var(--text-main)" }} title={title}>{title}</span>
           {controls}
         </div>
       )}
@@ -203,7 +205,7 @@ export default function LivePreviewWindow({
               title="Move"
               data-testid="live-preview-grip"
             >
-              <GripHorizontal size={14} className="pointer-events-none" />
+              <GripHorizontal size={iconSize} className="pointer-events-none" />
             </button>
           )}
           {controls}

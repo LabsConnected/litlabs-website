@@ -1862,8 +1862,11 @@ export default function StudioPreviewPanel({
         </div>
       )}
       {selectionError && selectionMode && (
-        <div className="mx-2 mt-2 inline-flex max-w-full shrink-0 items-start gap-1.5 self-start rounded-md border px-2 py-1 text-[10px] font-semibold shadow-sm" style={{ borderColor: "rgba(180,120,20,0.45)", backgroundColor: "#fff7e0", color: "#6b4a00" }} role="status">
-          {selectionError}
+        <div className="mx-2 mt-1.5 flex max-w-[230px] shrink-0 items-center gap-1 self-start rounded-full border py-0.5 pl-2 pr-1 text-[9px] font-semibold leading-3 shadow-sm" style={{ borderColor: "rgba(180,120,20,0.45)", backgroundColor: "#fff7e0", color: "#6b4a00" }} role="status" data-testid="preview-selection-warning">
+          <span className="min-w-0 flex-1 line-clamp-2">{selectionError}</span>
+          <button type="button" onClick={() => setSelectionError(null)} className="grid h-5 w-5 shrink-0 place-items-center rounded-full hover:bg-black/10" aria-label="Dismiss element selection warning" title="Dismiss">
+            <X size={10} className="pointer-events-none" />
+          </button>
         </div>
       )}
 

@@ -4884,6 +4884,10 @@ async function runAgentLoopV2Inner(
           // initial routing starts on a proven file writer instead of a
           // chat-only model that the 3-step guard would rule out anyway.
           requireReliableFileWriting: cfg.buildCapabilityGuard != null,
+          // Approval latency (Larry 2026-12-13): step one of a build
+          // caps the local attempt at 30s — 163s to first approval
+          // was a 150s local timeout stacked ahead of cloud fallback.
+          fastFirstStep: cfg.buildCapabilityGuard != null && stepsUsed === 1,
           // Vision: while any message carries images (this turn's
           // attachments), the step must route to a vision-capable model
           // or the images are silently dropped by the serializer.
@@ -9238,6 +9242,10 @@ async function resumeAgentLoopV2Inner(
           // Same preventive BUILD guard as the main loop: a resumed BUILD
           // run starts on a proven file writer.
           requireReliableFileWriting: cfg.buildCapabilityGuard != null,
+          // Approval latency (Larry 2026-12-13): step one of a build
+          // caps the local attempt at 30s — 163s to first approval
+          // was a 150s local timeout stacked ahead of cloud fallback.
+          fastFirstStep: cfg.buildCapabilityGuard != null && stepsUsed === 1,
           // Vision (parity with the main loop): the paused snapshot
           // preserves the user message and its images, so a resumed
           // run still needs a vision route while they are present.

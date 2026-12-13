@@ -121,4 +121,27 @@ describe("scoreRelevance — FR-093 head noun + person negative", () => {
     });
     expect(verdict.accept).toBe(false);
   });
+  it("rejects a storefront sign with a phone number for a grooming gallery (2026-12-13 polish)", () => {
+    const verdict = scoreRelevance("dog grooming gallery", {
+      title: "Happy Hounds dog grooming storefront sign 01632 960123",
+      tags: ["dog", "grooming", "storefront", "sign"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
+
+  it("rejects a vet exam photo for a grooming gallery (2026-12-13 polish)", () => {
+    const verdict = scoreRelevance("dog grooming gallery", {
+      title: "Vet examination of a dog at the clinic",
+      tags: ["dog", "vet", "exam", "clinic"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
+
+  it("still accepts a real grooming photo for a grooming gallery", () => {
+    const verdict = scoreRelevance("dog grooming gallery", {
+      title: "Dog being groomed and brushed",
+      tags: ["dog", "grooming", "brush"],
+    });
+    expect(verdict.accept).toBe(true);
+  });
 });

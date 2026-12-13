@@ -133,6 +133,14 @@ export interface RouteRequirements {
    * as the safety net for mid-run degradation of the proven models.
    */
   reliableFileWriting?: boolean;
+  /**
+   * First step of a BUILD run (approval latency, Larry 2026-12-13):
+   * the local route gets a short attempt cap so a slow local model
+   * cannot stack 150s ahead of the cloud fallback before the user
+   * even sees an approval card. Local still goes first; it just has
+   * 30s to prove it on step one.
+   */
+  fastFirstStep?: boolean;
 }
 
 export interface RoutePlanOptions {
@@ -472,7 +480,11 @@ function providerDefs(requirements?: RouteRequirements): ProviderDef[] {
       // of cloud fallbacks. 150s still covers the ~117s cold generation.
       timeoutMs:
         Number(process.env.OLLAMA_TIMEOUT_MS) ||
-        (process.env.LITT_LOCAL_FIRST === "1" ? 150_000 : 300_000),
+        (requirements?.fastFirstStep
+          ? 30_000
+          : process.env.LITT_LOCAL_FIRST === "1"
+            ? 150_000
+            : 300_000),
       credentialState: () => "not_required",
       // FR-090: on BUILD runs the reliable-file-writer filter below drops
       // the "auto" sentinel (no registry record), which silently emptied

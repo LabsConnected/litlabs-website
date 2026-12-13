@@ -131,6 +131,16 @@ describe("provider registry — Basic cost policy", () => {
     expect(ollama!.credentialState).toBe("not_required");
   });
 
+  it("caps the local attempt at 30s on a build first step (approval latency)", () => {
+    vi.stubEnv("GEMINI_API_KEY", "x");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    vi.stubEnv("LITT_LOCAL_FIRST", "1");
+    const fast = planBasicRoutes({ ...TOOL_REQ, reliableFileWriting: true, fastFirstStep: true });
+    expect(fast.providers.find((p) => p.provider === "ollama")?.timeoutMs).toBe(30_000);
+    const normal = planBasicRoutes({ ...TOOL_REQ, reliableFileWriting: true });
+    expect(normal.providers.find((p) => p.provider === "ollama")?.timeoutMs).toBe(150_000);
+  });
+
   it("excludes ollama on deployed runtimes when not explicitly configured", () => {
     vi.stubEnv("GEMINI_API_KEY", "x");
     vi.stubEnv("RAILWAY_ENVIRONMENT", "production");
