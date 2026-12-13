@@ -194,6 +194,7 @@ export function chunkForSpeech(text: string, maxChunkChars = 220): string[] {
  *   4. Any en-US, then any English, then the browser default.
  */
 export const VOICE_CHOICE_PREF_KEY = "litt:voice:voiceName";
+export const VOICE_GENDER_PREF_KEY = "litt:voice:gender";
 
 /**
  * Larry, 2026-12-11 22:38 ET: "That guy that you gave me it's a
@@ -239,9 +240,9 @@ export function voicePitchFor(
   voice: SpeechSynthesisVoice | null,
   agentId?: string | null | undefined,
 ): number {
-  if (agentId === "spark") return 1.05;
-  if (voice && voiceGender(voice.name) === "man") return 1;
-  return 0.85;
+  // Natural pitch always (Larry, 2026-12-13: lowered pitch sounded robotic).
+  void voice;
+  return agentId === "spark" ? 1.02 : 1;
 }
 
 function normalizedLang(lang: string): string {
@@ -251,15 +252,19 @@ function normalizedLang(lang: string): string {
 
 export function rankBrowserVoices(
   voices: SpeechSynthesisVoice[],
+  preferredGender?: "man" | "woman" | null,
 ): SpeechSynthesisVoice[] {
+  const want = preferredGender ?? (typeof window !== "undefined" ? (window.localStorage.getItem(VOICE_GENDER_PREF_KEY) as "man" | "woman" | null) : null);
   const score = (v: SpeechSynthesisVoice): number => {
     let s = 0;
     const lang = normalizedLang(v.lang);
     if (lang === "en-US") s += 100;
     else if (lang.startsWith("en")) s += 40;
     const gender = voiceGender(v.name);
-    if (gender === "man") s += 70;
-    else if (gender === "woman") s -= 70;
+    if (want && gender === want) s += 70;
+    else if (want && gender && gender !== want) s -= 70;
+    else if (!want && gender === "man") s += 70;
+    else if (!want && gender === "woman") s -= 70;
     if (/natural|neural/i.test(v.name)) s += 30;
     if (/google/i.test(v.name)) s += 10;
     if (v.default) s += 1;

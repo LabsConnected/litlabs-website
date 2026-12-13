@@ -202,10 +202,10 @@ describe("voice selection — chosen, never arbitrary default", () => {
 
   it("pitch lowers woman/unnamed voices toward a male register", () => {
     expect(voicePitchFor(voice("Microsoft David", "en-US"), "litt")).toBe(1);
-    expect(voicePitchFor(voice("Google US English", "en-US"), "litt")).toBe(0.85);
-    expect(voicePitchFor(voice("English United States", "en_US"), "litt")).toBe(0.85);
-    expect(voicePitchFor(voice("Microsoft Zira", "en-US"), "spark")).toBe(1.05);
-    expect(voicePitchFor(null, "litt")).toBe(0.85);
+    expect(voicePitchFor(voice("Google US English", "en-US"), "litt")).toBe(1);
+    expect(voicePitchFor(voice("English United States", "en_US"), "litt")).toBe(1);
+    expect(voicePitchFor(voice("Microsoft Zira", "en-US"), "spark")).toBe(1.02);
+    expect(voicePitchFor(null, "litt")).toBe(1);
   });
 
   it("persisted pick wins over ranking", () => {

@@ -3857,6 +3857,7 @@ function CommandStudioContent() {
         busy={conversation.busy || creatingProject}
         disabled={conversation.requiresReauth}
         onToggleCamera={() => setCameraDock((v) => ({ ...v, open: !v.open }))}
+        onOpenLiveSite={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }}
         onToggleLive={() => {
           // The live voice overlay (z-[10020]) renders under the mobile sheet
           // (z-[10021]) — close the sheet so the voice session is visible.

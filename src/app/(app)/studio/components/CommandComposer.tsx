@@ -11,6 +11,7 @@ import {
   Square,
   Loader2,
   Plus,
+  Settings,
   X,
   Volume2,
   VolumeX,
@@ -20,7 +21,7 @@ import {
   type VoiceState,
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
-import { voiceGender } from "@/features/voice/lib/browser-voice";
+import { voiceGender, loadBrowserVoices, pickBrowserVoice } from "@/features/voice/lib/browser-voice";
 import {
   setWebBrowsingEnabled,
 } from "../lib/web-browsing-preference";
@@ -129,6 +130,7 @@ interface CommandComposerProps {
   disabled?: boolean;
   onAgentChange?: (agentId: import("../stores/useStudioAgentStore").AgentId) => void;
   onToggleCamera?: () => void;
+  onOpenLiveSite?: () => void;
   onToggleLive?: () => void;
   liveActive?: boolean;
   contextLine?: ComposerContextLine;
@@ -181,6 +183,7 @@ export default function CommandComposer({
   // switching moved out of the composer — see UnifiedSelector and the
   // chat header menu / mobile Tools sheet.
   onToggleCamera,
+  onOpenLiveSite,
   onToggleLive,
   liveActive = false,
   contextLine,
@@ -214,6 +217,10 @@ export default function CommandComposer({
   const [snapshots, setSnapshots] = useState<string[]>([]);
   const [showAttach, setShowAttach] = useState(false);
   const [selectedPlugins, setSelectedPlugins] = useState<string[]>([]);
+  const [showSettings, setShowSettings] = useState(false);
+  const [voiceGenderPref, setVoiceGenderPref] = useState<"man" | "woman">(() => {
+    try { return window.localStorage.getItem("litt:voice:gender") === "woman" ? "woman" : "man"; } catch { return "man"; }
+  });
   const [showProjectPicker, setShowProjectPicker] = useState(false);
   const [recorderMode, setRecorderMode] = useState<"audio" | "video" | "screen" | null>(null);
   const [attachAnchorRect, setAttachAnchorRect] = useState<DOMRect | null>(null);
@@ -783,6 +790,9 @@ export default function CommandComposer({
             </span>
           )}
         </button>
+        <button type="button" onClick={() => setShowSettings((v) => !v)} className="relative grid h-11 w-11 shrink-0 place-items-center rounded-xl border transition" style={{ color: showSettings ? "#177a36" : "var(--text-muted)", borderColor: showSettings ? "var(--studio-border-strong)" : "transparent", backgroundColor: showSettings ? "rgba(23,122,54,0.08)" : "transparent" }} aria-label="Chat settings" title="Settings" aria-expanded={showSettings} data-testid="composer-settings-button">
+          <Settings size={18} className="pointer-events-none shrink-0" />
+        </button>
         {/* AttachmentMenu stays mounted once the attach button has been
             used (anchorRect is set on first click and never cleared): its
             hidden file inputs must remain in the document while Android's
@@ -878,6 +888,30 @@ export default function CommandComposer({
           </button>
         </div>
 
+        {showSettings && (
+          <div className="order-first w-full rounded-2xl border p-3" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="composer-settings-sheet">
+            <div className="mb-2 text-[12px] font-black" style={{ color: "var(--text-primary)" }}>Settings</div>
+            <button type="button" onClick={() => { onOpenLiveSite?.(); setShowSettings(false); }} className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-left text-[13px] font-semibold hover:bg-black/5" style={{ color: "var(--text-primary)" }}>Live Site <span style={{ color: "var(--text-muted)" }}>›</span></button>
+            <div className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>Browser <span className="text-[11px] font-black" style={{ color: "#177a36" }}>Always on</span></div>
+            <div className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
+              Voice
+              <span className="flex items-center gap-1.5">
+                {(["man", "woman"] as const).map((g) => (
+                  <button key={g} type="button" onClick={() => { setVoiceGenderPref(g); try { window.localStorage.setItem("litt:voice:gender", g); window.localStorage.removeItem("litt:voice:voiceName"); } catch {} }} className="rounded-full border px-3 py-1 text-[11px] font-black capitalize" style={{ borderColor: voiceGenderPref === g ? "#177a36" : "var(--studio-border-strong)", color: voiceGenderPref === g ? "#177a36" : "var(--text-muted)", backgroundColor: voiceGenderPref === g ? "rgba(23,122,54,0.08)" : "transparent" }}>{g}</button>
+                ))}
+                <button type="button" onClick={async () => {
+                  const voices = await loadBrowserVoices();
+                  const voice = pickBrowserVoice(voices, null, null);
+                  const u = new SpeechSynthesisUtterance("Hi Larry, this is LiTT. How does this voice sound?");
+                  if (voice) u.voice = voice;
+                  u.rate = 0.98; u.pitch = 1;
+                  window.speechSynthesis.cancel();
+                  window.speechSynthesis.speak(u);
+                }} className="rounded-full border px-3 py-1 text-[11px] font-black" style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}>Test</button>
+              </span>
+            </div>
+          </div>
+        )}
         {selectedPlugins.length > 0 && (
           <div className="order-first flex w-full flex-wrap items-center gap-1.5 px-1 pb-1" data-testid="selected-plugin-chips">
             {selectedPlugins.map((label) => (

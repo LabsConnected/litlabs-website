@@ -12,29 +12,23 @@ import {
   FolderOpen,
   X,
   Paperclip,
-  Library,
-  History,
-  Puzzle,
+  BookOpen,
+  Clock,
+  Sparkles,
   Globe,
-  Presentation,
+  Monitor,
   Smartphone,
-  Github,
+  GitBranch,
   HardDrive,
   Mail,
   Calendar,
   CreditCard,
   Database,
-  TrainFront,
-  Workflow,
-  Telescope,
+  Zap,
+  Search,
   Gamepad2,
-  Table2,
-  Clock,
   Phone,
   MessageSquare,
-  BookOpen,
-  Wand2,
-  AudioLines,
   ChevronRight,
 } from "lucide-react";
 import { ACCEPT_STRINGS, MAX_ATTACHMENTS, isLinkUrl } from "../lib/attachment-types";
@@ -433,9 +427,9 @@ export default function AttachmentMenu({
               ))}
             </div>
             {[
-              { label: "Library", icon: <Library size={16} />, action: () => handleAction("project-file") },
-              { label: "Recent tasks", icon: <History size={16} />, prompt: "Show my recent tasks and what is still open." },
-              { label: "Skills", icon: <Puzzle size={16} />, prompt: "What skills can you use for this project? List them plainly." },
+              { label: "BookOpen", icon: <BookOpen size={16} />, action: () => handleAction("project-file") },
+              { label: "Recent tasks", icon: <Clock size={16} />, prompt: "Show my recent tasks and what is still open." },
+              { label: "Skills", icon: <Sparkles size={16} />, prompt: "What skills can you use for this project? List them plainly." },
             ].map((row) => (
               <button key={row.label} type="button" onClick={() => row.action ? row.action() : promptAction(row.prompt!)} className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left text-[13px] font-semibold transition hover:bg-black/5" style={{ color: "var(--text-primary)" }}>
                 <span style={{ color: "var(--text-muted)" }}>{row.icon}</span>{row.label}
@@ -444,15 +438,15 @@ export default function AttachmentMenu({
             <div className="my-1.5 border-t" style={{ borderColor: "var(--studio-border)" }} />
             {[
               { label: "Build website", icon: <Globe size={16} />, prompt: "Build a professional website for: " },
-              { label: "Create slides", icon: <Presentation size={16} />, prompt: "Create slides about: " },
+              { label: "Create slides", icon: <Monitor size={16} />, prompt: "Create slides about: " },
               { label: "Develop apps", icon: <Smartphone size={16} />, prompt: "Develop an app that: " },
               { label: "Create image", icon: <ImageIcon size={16} />, prompt: "Create an image of: " },
               { label: "Create video", icon: <Video size={16} />, prompt: "Create a video of: " },
-              { label: "Edit image", icon: <Wand2 size={16} />, prompt: "Edit this image: " },
-              { label: "Generate audio", icon: <AudioLines size={16} />, prompt: "Generate audio: " },
+              { label: "Edit image", icon: <Sparkles size={16} />, prompt: "Edit this image: " },
+              { label: "Generate audio", icon: <Music size={16} />, prompt: "Generate audio: " },
               { label: "Create games", icon: <Gamepad2 size={16} />, prompt: "Create a game: " },
-              { label: "Create spreadsheet", icon: <Table2 size={16} />, prompt: "Create a spreadsheet for: " },
-              { label: "Research", icon: <Telescope size={16} />, prompt: "Research this on the web with sources: " },
+              { label: "Create spreadsheet", icon: <FileText size={16} />, prompt: "Create a spreadsheet for: " },
+              { label: "Research", icon: <Search size={16} />, prompt: "Research this on the web with sources: " },
             ].map((row) => (
               <button key={row.label} type="button" onClick={() => promptAction(row.prompt)} className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left text-[13px] font-semibold transition hover:bg-black/5" style={{ color: "var(--text-primary)" }}>
                 <span style={{ color: "var(--text-muted)" }}>{row.icon}</span>{row.label}
@@ -461,14 +455,14 @@ export default function AttachmentMenu({
             <div className="my-1.5 border-t" style={{ borderColor: "var(--studio-border)" }} />
             <div className="px-2.5 py-1 text-[10px] font-black uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Plugins</div>
             {[
-              { provider: "github", label: "GitHub", icon: <Github size={16} />, prompt: "Use GitHub for this project: " },
+              { provider: "github", label: "GitHub", icon: <GitBranch size={16} />, prompt: "Use GitHub for this project: " },
               { provider: "google-drive", label: "Google Drive", icon: <HardDrive size={16} />, prompt: "Use Google Drive: " },
               { provider: "gmail", label: "Gmail", icon: <Mail size={16} />, prompt: "Use Gmail: " },
               { provider: "google-calendar", label: "Calendar", icon: <Calendar size={16} />, prompt: "Use my calendar: " },
               { provider: "stripe", label: "Stripe", icon: <CreditCard size={16} />, prompt: "Use Stripe: " },
               { provider: "supabase", label: "Supabase", icon: <Database size={16} />, prompt: "Use Supabase: " },
-              { provider: "railway", label: "Railway", icon: <TrainFront size={16} />, prompt: "Use Railway: " },
-              { provider: "n8n", label: "n8n", icon: <Workflow size={16} />, prompt: "Use n8n: " },
+              { provider: "railway", label: "Railway", icon: <Globe size={16} />, prompt: "Use Railway: " },
+              { provider: "n8n", label: "n8n", icon: <Zap size={16} />, prompt: "Use n8n: " },
             ].map((plugin) => {
               const conn = connections[plugin.provider];
               const connected = Boolean(conn?.isConnected);

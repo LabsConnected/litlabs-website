@@ -363,7 +363,7 @@ export function VoiceSessionProvider({
         );
         if (voice) utterance.voice = voice;
         utterance.lang = "en-US";
-        utterance.rate = 1;
+        utterance.rate = 0.98;
         utterance.pitch = voicePitchFor(voice, null);
         window.speechSynthesis.speak(utterance);
       });
@@ -1433,7 +1433,7 @@ export function VoiceSessionProvider({
         const utterance = new SpeechSynthesisUtterance(chunk);
         if (voice) utterance.voice = voice;
         utterance.lang = "en-US";
-        utterance.rate = agentId === "spark" ? 1.05 : 1;
+        utterance.rate = agentId === "spark" ? 1.0 : 0.98;
         utterance.pitch = voicePitchFor(voice, agentId);
         utterance.onend = () => {
           if (index === chunks.length - 1) finishSpeaking();
