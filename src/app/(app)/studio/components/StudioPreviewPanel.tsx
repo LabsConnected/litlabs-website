@@ -518,10 +518,6 @@ export default function StudioPreviewPanel({
       // static route injects no inspector. Say so immediately and
       // precisely instead of timing out a doomed handshake and reporting
       // a generic failure that reads as transient (wave-3 Finding 5).
-      if (framework === "static") {
-        setSelectionError("Element selection isn't available for static previews — it works on live dev-server previews.");
-        return;
-      }
       // Cross-origin preview (the normal case — previews are served by the
       // terminal-server host). Try the injected inspector bridge; if the
       // frame is not instrumented the bridge never answers and we report
@@ -529,8 +525,11 @@ export default function StudioPreviewPanel({
       let origin: string;
       let token: string;
       try {
+        // Static previews are opaque-origin ("null"): the injected
+        // inspector answers postMessage with targetOrigin "*", gated
+        // by the per-attach token verified on every reply.
         const parsed = new URL(previewUrl ?? "", window.location.href);
-        origin = parsed.origin;
+        origin = framework === "static" ? "*" : parsed.origin;
         token = parsed.searchParams.get("token") ?? "";
       } catch {
         setSelectionError("Element selection is unavailable for this preview.");
@@ -545,9 +544,9 @@ export default function StudioPreviewPanel({
       bridgeRef.current = bridge;
       const onMessage = (event: MessageEvent) => {
         if (bridgeRef.current !== bridge) return;
-        if (event.source !== bridge.target || event.origin !== bridge.origin) return;
+        if (event.source !== bridge.target || (bridge.origin === "*" ? event.origin !== "null" : event.origin !== bridge.origin)) return;
         const data = event.data as { source?: unknown; type?: unknown; payload?: unknown } | null;
-        if (!data || data.source !== "litt-inspector" || typeof data.type !== "string") return;
+        if (!data || data.source !== "litt-inspector" || typeof data.type !== "string" || data.token !== token) return;
         if (data.type === "ready") {
           bridge.ready = true;
           if (bridgeTimerRef.current) {
@@ -1641,7 +1640,6 @@ export default function StudioPreviewPanel({
             // banner) — the toggle must not render ON/active there.
             // Honest disabled state instead (Larry's polish pass,
             // 2026-11-13).
-            disabled={isStaticProject}
             onClick={() => {
               const next = !selectionMode;
               setSelectionMode(next);
@@ -1654,12 +1652,12 @@ export default function StudioPreviewPanel({
             }}
             className="grid min-h-9 min-w-9 lg:min-h-8 lg:min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
             style={{
-              backgroundColor: selectionMode && !isStaticProject ? "color-mix(in srgb, var(--color-accent) 12%, transparent)" : "transparent",
-              color: selectionMode && !isStaticProject ? "var(--color-accent-strong)" : "var(--text-muted)",
+              backgroundColor: selectionMode ? "color-mix(in srgb, var(--color-accent) 12%, transparent)" : "transparent",
+              color: selectionMode ? "var(--color-accent-strong)" : "var(--text-muted)",
             }}
-            aria-label={isStaticProject ? "Element selection is unavailable for static previews" : selectionMode ? "Disable preview element selection" : "Select an element in the preview"}
-            aria-pressed={isStaticProject ? false : selectionMode}
-            title={isStaticProject ? "Element selection is unavailable for static previews" : selectionMode ? "Element selection on" : "Select an element in the preview"}
+            aria-label={selectionMode ? "Disable preview element selection" : "Select an element in the preview"}
+            aria-pressed={selectionMode}
+            title={selectionMode ? "Element selection on" : "Select an element in the preview"}
             data-testid="preview-select"
           >
             <MousePointer2 size={13} className="pointer-events-none" />

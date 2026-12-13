@@ -176,7 +176,7 @@ describe("StudioPreviewPanel starter-template honesty", () => {
     );
   });
 
-  it("static previews report selection as unavailable immediately — no doomed bridge handshake", async () => {
+  it("static previews start the inspector bridge — tap-to-select works (Larry 2026-12-13)", async () => {
     mockFetch({ scaffolded: false, touched: true, starterContent: false }, STATIC_READY);
     renderPanel();
 
@@ -194,7 +194,10 @@ describe("StudioPreviewPanel starter-template honesty", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(screen.getByText(/isn't available for static previews/i)).toBeInTheDocument();
-    expect(postMessageSpy).not.toHaveBeenCalled();
+    expect(screen.queryByText(/isn't available for static previews/i)).toBeNull();
+    expect(postMessageSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ source: "litt-inspector", type: "enable" }),
+      "*",
+    );
   });
 });

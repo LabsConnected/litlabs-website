@@ -258,6 +258,57 @@ export function scanPreviewDocument(
  * File access stays bound to the owner's verified workspace; the sandbox,
  * CSP and ownership checks are unchanged.
  */
+
+/**
+ * Static-preview element inspector (Larry, 2026-12-13): tap-to-select
+ * must work on static previews too. The frame stays sandboxed to an
+ * opaque origin — this script only postMessages the tapped element's
+ * label/selector/text/rect to the parent, gated by the per-attach
+ * token the parent sends in its "enable" message. It grants the
+ * preview document no access to the parent.
+ */
+export const STATIC_INSPECTOR_SCRIPT = `<script data-litt-static-inspector>(function(){
+var token=null,enabled=false,highlighted=null,prevOutline="",prevOffset="";
+function label(el){
+  var named=el.closest("[data-litt-name],[data-litt-slot],[aria-label]");
+  if(named){var n=named.getAttribute("data-litt-name")||named.getAttribute("data-litt-slot")||named.getAttribute("aria-label");if(n)return n;}
+  var h=el.closest("section,header,footer,nav,main,article,form,button,a,h1,h2,h3");
+  var t=(h||el).textContent.trim().replace(/\\s+/g," ").slice(0,60);
+  var tag=(h||el).tagName.toLowerCase();
+  return t?tag+": "+t:tag;
+}
+function selector(el){
+  var parts=[],node=el;
+  while(node&&node.nodeType===1&&parts.length<6){
+    var part=node.tagName.toLowerCase();
+    if(node.id){part+="#"+node.id;parts.unshift(part);break;}
+    var cls=(node.className&&typeof node.className==="string")?node.className.trim().split(/\\s+/).filter(Boolean)[0]:null;
+    if(cls)part+="."+cls;
+    var parent=node.parentElement;
+    if(parent){var sib=Array.prototype.filter.call(parent.children,function(c){return c.tagName===node.tagName;});if(sib.length>1)part+=":nth-of-type("+(sib.indexOf(node)+1)+")";}
+    parts.unshift(part);node=parent;
+  }
+  return parts.join(" > ");
+}
+function clearHi(){if(highlighted){highlighted.style.outline=prevOutline;highlighted.style.outlineOffset=prevOffset;highlighted=null;}}
+document.addEventListener("click",function(e){
+  if(!enabled)return;
+  var el=e.target;if(!el||el.nodeType!==1)return;
+  e.preventDefault();e.stopPropagation();
+  clearHi();highlighted=el;prevOutline=el.style.outline;prevOffset=el.style.outlineOffset;
+  el.style.outline="2px solid #72f238";el.style.outlineOffset="2px";
+  var r=el.getBoundingClientRect();
+  parent.postMessage({source:"litt-inspector",type:"select",token:token,payload:{label:label(el),selector:selector(el),tagName:el.tagName.toLowerCase(),text:(el.textContent||"").trim().replace(/\\s+/g," ").slice(0,240),rect:{x:r.x,y:r.y,width:r.width,height:r.height}}},"*");
+},true);
+window.addEventListener("message",function(e){
+  var d=e.data;if(!d||d.source!=="litt-inspector")return;
+  if(d.type==="enable"){token=d.token;enabled=true;parent.postMessage({source:"litt-inspector",type:"ready",token:token},"*");}
+  else if(d.token!==token)return;
+  else if(d.type==="disable"){enabled=false;clearHi();}
+  else if(d.type==="clear"){clearHi();}
+});
+})();</script>`;
+
 export async function prepareStaticPreviewDocument(
   html: string,
   entryPath: string,
@@ -366,5 +417,11 @@ export async function prepareStaticPreviewDocument(
     }
   };
   await visit(document);
-  return { html: changed ? serialize(document) : html, scriptAssets };
+  const base = changed ? serialize(document) : html;
+  const withInspector = base.includes("data-litt-static-inspector")
+    ? base
+    : base.replace(/<\/body>/i, `${STATIC_INSPECTOR_SCRIPT}</body>`) === base
+      ? base + STATIC_INSPECTOR_SCRIPT
+      : base.replace(/<\/body>/i, `${STATIC_INSPECTOR_SCRIPT}</body>`);
+  return { html: withInspector, scriptAssets };
 }

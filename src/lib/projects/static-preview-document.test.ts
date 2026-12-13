@@ -35,7 +35,7 @@ describe("authenticated static preview document", () => {
       { path: "b.js", module: false },
     ]);
     expect(result).toContain(`<head><script defer="" src="${ASSET_BASE}a.js"></script><script type="module" src="${ASSET_BASE}m.js"></script></head>`);
-    expect(result).toContain(`<body><p>x</p><script src="${ASSET_BASE}b.js"></script></body>`);
+    expect(result).toContain(`<body><p>x</p><script src="${ASSET_BASE}b.js"></script><script data-litt-static-inspector>`);
     expect(readStylesheet).not.toHaveBeenCalled();
   });
 
@@ -63,7 +63,7 @@ describe("authenticated static preview document", () => {
     const readStylesheet = vi.fn(async () => null);
     const html = '<link rel="stylesheet" href="https://outside.test/style.css"><script src="//outside.test/app.js"></script><script src="/.private/key.js"></script><script src="%2e%2e%2f.env.js"></script><script src="secret.env"></script>';
     const { html: result, scriptAssets } = await prepareStaticPreviewDocument(html, "index.html", { assetBase: ASSET_BASE, readStylesheet });
-    expect(result).toBe(html);
+    expect(result).toContain("data-litt-static-inspector");
     expect(scriptAssets).toEqual([]);
     expect(readStylesheet).not.toHaveBeenCalled();
   });
@@ -71,7 +71,7 @@ describe("authenticated static preview document", () => {
   it("does not parse apparent link tags inside scripts as resources", async () => {
     const readStylesheet = vi.fn(async () => null);
     const html = '<script>const example = \'<link rel="stylesheet" href="secret.css">\';</script>';
-    expect((await prepareStaticPreviewDocument(html, "index.html", { assetBase: ASSET_BASE, readStylesheet })).html).toBe(html);
+    expect((await prepareStaticPreviewDocument(html, "index.html", { assetBase: ASSET_BASE, readStylesheet })).html).toContain("data-litt-static-inspector");
     expect(readStylesheet).not.toHaveBeenCalled();
   });
 
