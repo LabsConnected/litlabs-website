@@ -1904,6 +1904,25 @@ function CommandStudioContent() {
   // Opens on its own when a build/edit run starts in a project;
   // closing dismisses it until the next run or the Show live site tap.
   const [livePreviewOpen, setLivePreviewOpen] = useState(false);
+  // Live Site card names the SITE, not the chat project (Larry
+  // 2026-12-13: card read "LiTT Chat" over the dog site). Title comes
+  // from the built page itself; project name is only a fallback.
+  const [liveSiteTitle, setLiveSiteTitle] = useState<string | null>(null);
+  useEffect(() => {
+    const pid = capabilities.projectId;
+    if (!pid) { setLiveSiteTitle(null); return; }
+    let cancelled = false;
+    fetch(`/api/preview/${encodeURIComponent(pid)}/index.html`, { credentials: "include" })
+      .then((r) => (r.ok ? r.text() : ""))
+      .then((html) => {
+        if (cancelled) return;
+        const m = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+        const t = m?.[1]?.replace(/\s+/g, " ").trim();
+        setLiveSiteTitle(t && t.length > 2 ? t : null);
+      })
+      .catch(() => { if (!cancelled) setLiveSiteTitle(null); });
+    return () => { cancelled = true; };
+  }, [capabilities.projectId, workspaceRevision]);
   const [livePreviewDismissed, setLivePreviewDismissed] = useState(false);
   // Larry 2026-12-13: no permanent bottom windows. Live View opens
   // only on his tap; approval and browsing pop up when needed.
@@ -3699,7 +3718,7 @@ function CommandStudioContent() {
           <button type="button" onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }} className="flex w-full items-center gap-2.5 rounded-2xl border px-3 py-2 text-left" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="live-site-card">
             <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: "var(--color-accent)" }} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[12px] font-black" style={{ color: "var(--text-primary)" }}>Live Site{capabilities.projectName ? ` — ${capabilities.projectName}` : ""}</span>
+              <span className="block truncate text-[12px] font-black" style={{ color: "var(--text-primary)" }}>Live Site{(liveSiteTitle ?? capabilities.projectName) ? ` — ${liveSiteTitle ?? capabilities.projectName}` : ""}</span>
               <span className="block truncate text-[10px]" style={{ color: "var(--text-muted)" }}>Tap to view your site</span>
             </span>
             <span className="text-[14px]" style={{ color: "var(--text-muted)" }}>›</span>
@@ -3800,7 +3819,7 @@ function CommandStudioContent() {
           {previewShown && (
         <LivePreviewWindow
           compact={workPeekShown}
-          title={capabilities.projectName ? `Live site — ${capabilities.projectName}` : "Live site"}
+          title={(liveSiteTitle ?? capabilities.projectName) ? `Live site — ${liveSiteTitle ?? capabilities.projectName}` : "Live site"}
           onClose={() => { setLivePreviewOpen(false); setLivePreviewDismissed(true); }}
         >
           <StudioPreviewPanel
@@ -3842,10 +3861,9 @@ function CommandStudioContent() {
           )}
         </div>
       )}
-      <div className="flex shrink-0 items-center justify-center gap-6 px-3 pb-1" data-testid="chat-browser-tabs">
-        <button type="button" onClick={() => setLittActiveTab("chat")} className="border-b-2 px-2 pb-1 text-[12px] font-black" style={{ borderColor: littActiveTab === "chat" ? "var(--color-accent)" : "transparent", color: littActiveTab === "chat" ? "var(--color-accent)" : "var(--text-muted)" }}>Chat</button>
-        <button type="button" onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }} className="border-b-2 border-transparent px-2 pb-1 text-[12px] font-black" style={{ color: "var(--text-muted)" }}>Browser</button>
-      </div>
+      {/* No Chat/Browser tabs (Larry 2026-12-13): chat stays clean;
+          the browser/live surface pops only when browsing or live
+          preview is actually needed (work peek / Live Site card). */}
       <CommandComposer
         key={activeProjectId ?? "studio-unbound-composer"}
         projectId={activeProjectId}

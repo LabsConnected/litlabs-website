@@ -1139,7 +1139,7 @@ export default function CommandComposer({
         voiceState === "sending" ||
         voiceState === "assistant_speaking") && (
         <div
-          className="flex min-h-12 flex-wrap items-center gap-2 rounded-xl border px-2.5 py-1.5 text-[12px] font-bold"
+          className="flex h-9 max-h-9 flex-nowrap items-center gap-2 overflow-hidden rounded-full border px-3 py-0 text-[11px] font-bold"
           style={{ color: "var(--text-muted)", borderColor: "var(--color-accent)", backgroundColor: "color-mix(in srgb, var(--color-accent) 8%, var(--studio-elevated))" }}
           data-testid="recording-indicator"
         >
@@ -1171,7 +1171,7 @@ export default function CommandComposer({
 
           {/* Status text */}
           <span
-            className="min-w-0 flex-1 leading-snug"
+            className="min-w-0 flex-1 truncate leading-none"
             data-testid="mic-status-line"
             role="status"
             aria-live="polite"
@@ -1205,7 +1205,7 @@ export default function CommandComposer({
                 pendingVoiceReplyRef.current = false;
                 exitConversation?.();
               }}
-              className="ml-auto min-h-11 shrink-0 whitespace-nowrap rounded-xl px-4 text-[12px] font-black hover:bg-black/5"
+              className="ml-auto h-7 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[11px] font-black hover:bg-black/5"
               style={{ color: "#e3b341" }}
               aria-label="Stop voice conversation"
               data-testid="voice-conversation-stop"
@@ -1223,7 +1223,7 @@ export default function CommandComposer({
                 pendingVoiceReplyRef.current = false;
                 cancelRecording();
               }}
-              className="ml-auto min-h-11 shrink-0 whitespace-nowrap rounded-lg px-3 text-[12px] font-bold hover:bg-black/5"
+              className="ml-auto h-7 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[11px] font-bold hover:bg-black/5"
               style={{ color: conversationMode ? "#e3b341" : "var(--text-muted)" }}
               aria-label={conversationMode ? "Stop voice conversation" : "Cancel recording"}
               data-testid={conversationMode ? "voice-conversation-stop" : undefined}
@@ -1237,7 +1237,7 @@ export default function CommandComposer({
             <button
               type="button"
               onClick={stopVoice}
-              className="min-h-11 shrink-0 whitespace-nowrap rounded-xl bg-accent px-4 text-[12px] font-black text-on-accent"
+              className="h-7 shrink-0 whitespace-nowrap rounded-full bg-accent px-2.5 text-[11px] font-black text-on-accent"
               aria-label={autoSendEnabled ? "Stop and send recording" : "Stop recording"}
             >
               {autoSendEnabled ? "Stop & send" : "Stop"}

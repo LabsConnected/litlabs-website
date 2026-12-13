@@ -347,6 +347,13 @@ const REFUSAL_PATTERNS: ReadonlyArray<{ name: string; re: RegExp }> = [
     re: /\bi(?:'m|\s+am)\s+unable\s+to\b[^.!?]{0,50}\b(?:files?|workspace|tools?)\b/i,
   },
   {
+    // Larry 2026-12-13: "I can't search live web sources directly on
+    // this turn" while browsing is always on. A search refusal is a
+    // toolless refusal; the route rescues it by searching/clarifying.
+    name: "cant-search-live",
+    re: /\bi\s+(?:can'?t|cannot|can\s+not)\s+(?:directly\s+)?(?:search|browse|look\s+up)\b[^.!?]{0,60}\b(?:live|web|internet|online|sources?)\b/i,
+  },
+  {
     name: "tools-on-this-turn",
     re: /\btools?\b[^.!?]{0,50}\bon\s+this\s+turn\b|\bon\s+this\s+turn\b[^.!?]{0,60}\btools?\b/i,
   },

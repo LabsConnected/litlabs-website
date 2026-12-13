@@ -66,6 +66,7 @@ import { classifyIntent } from "@/lib/litt-kernel";
 import { classifyStudioNewProjectRequest } from "@/lib/studio/new-project-guard";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
 import { detectAndExecuteTool, detectExplicitWebSearchIntent, detectWebFetchIntent, detectWebSearchIntent, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
+import { detectIncompleteSearchAsk, incompleteSearchClarification } from "@/lib/litt-intelligence/search-intent";
 import {
   appendMediaShowToFinalText,
   mediaShowMarkdown,
@@ -914,6 +915,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // to turn browsing back on.
   if (
     !webBrowsingEnabled &&
+    toolResult?.toolId !== "clarify" &&
     images.length === 0 &&
     (detectExplicitWebSearchIntent(message) ||
       detectWebSearchIntent(message) ||
@@ -2634,7 +2636,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             // failure and settled the run) — skip the V1 finalization below.
             return;
           }
-          const v1RefusalFailed = v1RefusalHit !== null && refusalEditSignal;
+          const v1RefusalFailed = v1RefusalHit !== null && refusalEditSignal && v1RefusalHit.pattern !== "cant-search-live";
 
           // Prose tool-intent completion guard (Defect A): the markup
           // detector above cannot see a narration — a reply that
@@ -2691,6 +2693,32 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             } catch {
               // Lookup execution failed — the prose hit stands and the
               // turn fails honestly below.
+            }
+          }
+
+          // Search-refusal rescue (Larry 2026-12-13): browsing is
+          // always on, so "I can't search live web sources" never
+          // settles. Incomplete ask -> clarify; complete -> search.
+          if (
+            webBrowsingEnabled && !visionConversation &&
+            v1RefusalHit?.pattern === "cant-search-live"
+          ) {
+            if (detectIncompleteSearchAsk(message)) {
+              assistantText = incompleteSearchClarification(message);
+              safeEvent({ type: "text", text: assistantText });
+            } else {
+              try {
+                const announced = await executeAnnouncedWebSearch(userId, message, {
+                  headers: req.headers,
+                  history,
+                });
+                if (announced.executed && (announced.raw as { success?: boolean } | undefined)?.success === true) {
+                  assistantText = announced.text;
+                  const s = sourcesFromToolResult(announced);
+                  if (s.length > 0) v1Sources = s;
+                  safeEvent({ type: "text", text: announced.text });
+                }
+              } catch { /* keep original; v1Failed path below */ }
             }
           }
 

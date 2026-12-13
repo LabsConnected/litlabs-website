@@ -41,6 +41,7 @@ import { describeSourceRows } from "../lib/source-rows";
 import { useExecutionStore, type ExecutionPhase } from "../stores/useExecutionStore";
 import { useStudioAgentStore, AGENT_META } from "../stores/useStudioAgentStore";
 import { useConversationStore } from "../stores/useConversationStore";
+import CapabilityAudit from "./CapabilityAudit";
 
 /* ── Phase config (mirrors LiTTLiveActivity) ──────────────────── */
 
@@ -239,6 +240,8 @@ export default function StudioPlanSurface({
       data-testid="studio-plan-surface"
     >
       <div className="mx-auto flex max-w-4xl flex-col gap-1.5">
+
+        <CapabilityAudit projectId={capabilities.projectId} />
 
         {/* ── Project header ──────────────────────────────────── */}
         <PlanCard title="Project — what you are building" icon={FolderOpen}>

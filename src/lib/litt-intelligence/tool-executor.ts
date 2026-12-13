@@ -39,10 +39,14 @@ import {
 } from "./time-tool";
 import { checkPermission, recordToolCall } from "./permission-gate";
 import type { ConversationTurn } from "./turn-resolver";
+import {
+  detectIncompleteSearchAsk,
+  incompleteSearchClarification,
+} from "./search-intent";
 
 /* ── Types ──────────────────────────────────────────────────────── */
 
-export type ToolId = "weather" | "time" | "web_search" | "web_fetch" | "browser_screenshot" | "none";
+export type ToolId = "weather" | "time" | "web_search" | "web_fetch" | "browser_screenshot" | "clarify" | "none";
 
 /* ── Explicit location extraction ──────────────────────────────── */
 
@@ -142,6 +146,9 @@ const WEATHER_KEYWORDS = [
 
 const WEB_SEARCH_KEYWORDS = [
   "search for",
+  "search up",
+  "nearest",
+  "closest",
   "google",
   "look up",
   "find online",
@@ -226,6 +233,13 @@ const EXPLICIT_SEARCH_PATTERNS = [
   /\bweb\s+search\b/i,
   /\bgoogle\s+(?:it|this|that)\b/i,
   /\blook\s+it\s+up\s+online\b/i,
+  // Larry 2026-12-13: plain spoken search asks are explicit too.
+  // "can you search up the nearest dog groomer" must run the search
+  // tool, never reach a model that refuses live search.
+  /\b(?:can|could)\s+you\s+(?:search|google|look\s+up|find)\b/i,
+  /\bsearch\s+up\b/i,
+  /\bsearch\s+for\b/i,
+  /\b(?:nearest|closest)\b/i,
 ];
 
 /**
@@ -266,7 +280,7 @@ export function detectWebSearchIntent(message: string): boolean {
 export function extractSearchQuery(message: string): string {
   const patterns = [
     /(?:search\s+(?:the\s+)?(?:web|internet|online)\s+for)\s+(.+)/i,
-    /(?:search for|google|look up|find online)\s+(.+)/i,
+    /(?:search up|search for|google|look up|find online)\s+(?:the\s+)?(.+)/i,
     /(?:what's the latest|what is the latest|what's happening|what is happening)\s+(?:on|with|in|about)?\s*(.+)/i,
     /(?:what's the|what is the|current)\s+(?:price of|cost of)?\s*(.+)/i,
     /(?:who won|who is winning|what's the score)\s+(.+)/i,
@@ -593,6 +607,16 @@ export async function detectAndExecuteTool(
     webBrowsingEnabled?: boolean;
   },
 ): Promise<ToolExecutionResult> {
+  // Incomplete search ask (Larry 2026-12-13): clarify, never deny,
+  // never run a garbage search. Settles here deterministically.
+  if (detectIncompleteSearchAsk(message)) {
+    return {
+      executed: true,
+      toolId: "clarify",
+      text: incompleteSearchClarification(message),
+      metadata: { tool: "clarify", provider: "", realtime: false, location: null },
+    };
+  }
   const intent = detectToolIntent(message, options?.history);
   if (!intent) {
     return {
