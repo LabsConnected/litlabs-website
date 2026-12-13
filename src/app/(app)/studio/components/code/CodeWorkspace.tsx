@@ -1171,7 +1171,7 @@ export function CodeWorkspace({
         <div className="flex min-w-0 flex-1 flex-row">
           {/* Editor — shown in code and split modes */}
           {(viewMode === "code" || viewMode === "split") && (
-            <div className="flex min-w-0 flex-1 flex-col" style={viewMode === "split" ? { borderRight: "1px solid var(--studio-border)" } : {}}>
+            <div className="flex min-w-[180px] flex-1 flex-col" style={viewMode === "split" ? { borderRight: "1px solid var(--studio-border)", flexGrow: 2 } : {}} data-testid="code-editor-region">
               {/* Tabs */}
               <div className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b px-1" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)", minHeight: 32 }}>
                 {openTabs.length === 0 && (
@@ -1355,7 +1355,7 @@ export function CodeWorkspace({
 
           {/* File Preview — shown in split and file-preview modes */}
           {(viewMode === "split" || viewMode === "file-preview") && (
-            <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex min-w-0 flex-1 flex-col max-[640px]:hidden" data-testid="code-file-preview-region">
               <StudioFilePreview
                 projectId={projectId}
                 selection={{
@@ -1391,7 +1391,7 @@ export function CodeWorkspace({
             // in Split mode, 2/3 in Code mode) while the editor and
             // file preview keep their full shares relative to each
             // other.
-            style={{ borderLeft: "1px solid var(--studio-border)", flexGrow: 2 }}
+            style={{ borderLeft: "1px solid var(--studio-border)", flexGrow: 1, minWidth: 120 }}
           >
             {previewContent ?? previewPlaceholder ?? (
               <div
