@@ -52,6 +52,11 @@ const STOPWORDS = new Set([
   "the", "a", "an", "and", "or", "of", "in", "on", "at", "to", "for",
   "with", "by", "from", "photo", "photograph", "image", "picture",
   "professional", "high", "quality", "natural", "lighting",
+  // Framing descriptors, not subjects (2026-12-13 dog proof): a
+  // "dog after grooming portrait" slot required a literal "portrait"
+  // match as head noun, rejecting every real dog photo. "after" is
+  // temporal filler with the same diluting effect.
+  "portrait", "closeup", "after", "before",
 ]);
 
 /** Minimal synonym expansion for the pairs real slots actually use.
@@ -64,6 +69,23 @@ const SYNONYMS: Record<string, string[]> = {
   shop: ["workshop", "store"],
   workshop: ["shop"],
   store: ["shop"],
+  // Pet-care vocabulary (2026-12-13 dog proof): providers label these
+  // "vet", "checkup", "dog" — never "veterinarian examining puppy".
+  veterinarian: ["vet", "veterinary"],
+  vet: ["veterinarian", "veterinary"],
+  veterinary: ["vet", "veterinarian"],
+  examin: ["examination", "exam", "checkup", "check"],
+  examination: ["examin", "exam", "checkup"],
+  exam: ["examin", "examination", "checkup"],
+  checkup: ["examin", "examination", "exam"],
+  puppy: ["dog"],
+  dog: ["puppy"],
+  kitten: ["cat"],
+  cat: ["kitten"],
+  groom: ["grooming", "groomed"],
+  groomed: ["groom", "grooming"],
+  bath: ["bathing"],
+  bathing: ["bath"],
 };
 
 function stem(word: string): string {
@@ -97,6 +119,17 @@ function topicTokens(topic: string): string[] {
     for (const syn of SYNONYMS[token] ?? []) expanded.add(syn);
   }
   return [...expanded];
+}
+
+/** One group per raw topic token: the token plus its synonyms. Coverage
+ *  counts GROUPS, so synonym expansion widens recall without diluting
+ *  the score (expanding "veterinarian" to vet/veterinary used to triple
+ *  that token's weight in the denominator). */
+function topicGroups(topic: string): string[][] {
+  return tokenize(topic.replace(/,/g, " ")).map((token) => [
+    token,
+    ...(SYNONYMS[token] ?? []),
+  ]);
 }
 
 function signalTokens(signals: ImageCandidateSignals): {
@@ -178,17 +211,18 @@ export function scoreRelevance(
   let covered = 0;
   let maxWeight = 0;
   const matched: string[] = [];
-  for (const token of wanted) {
-    const weight = weighted.get(token);
-    if (weight !== undefined) {
+  const groups = topicGroups(topic);
+  for (const group of groups) {
+    const hit = group.find((token) => weighted.has(token));
+    if (hit !== undefined) {
       covered += 1;
-      maxWeight = Math.max(maxWeight, weight);
-      matched.push(token);
+      maxWeight = Math.max(maxWeight, weighted.get(hit) ?? 0);
+      matched.push(hit);
     }
   }
   // Coverage is the primary measure; a match carried only by weak URL
   // tokens counts for less than one backed by tags/title/alt text.
-  const coverage = covered / wanted.length;
+  const coverage = groups.length ? covered / groups.length : 0;
   const score = coverage * (maxWeight >= 2 ? 1 : 0.5);
   const rawTokens = tokenize(topic.replace(/,/g, " "));
   const headNoun = rawTokens[rawTokens.length - 1];

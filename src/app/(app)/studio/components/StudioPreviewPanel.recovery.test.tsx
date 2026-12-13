@@ -251,7 +251,7 @@ describe("StudioPreviewPanel recovery", () => {
       });
       render(panel("project-a"));
 
-      await waitFor(() => expect(screen.getByText("index.html is not being served for this project (HTTP 404).")).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText(/Nothing to preview yet/)).toBeInTheDocument());
       expect(screen.queryByText("Static View ready")).toBeNull();
 
       served = true;

@@ -62,6 +62,51 @@ function sanitizeKeywords(raw: string): string {
     .join(",");
 }
 
+/** Stock-vocabulary substitutions: providers label photos "vet",
+ *  "checkup", "dog" — slot subjects say "veterinarian examining
+ *  puppy" (2026-12-13 dog proof, consistent provider misses). */
+const QUERY_SYNONYMS: Record<string, string> = {
+  veterinarian: "vet",
+  examining: "checkup",
+  examination: "checkup",
+  puppy: "dog",
+  kitten: "cat",
+  portrait: "",
+  after: "",
+  before: "",
+  freshly: "",
+  happy: "",
+  fluffy: "",
+};
+
+/**
+ * Query variants for one slot, strictest first: the full subject, its
+ * stock-vocabulary substitution, head/tail reductions, and the bare
+ * subject token. Every variant's candidates are still relevance-scored
+ * against the ORIGINAL slot topic, so variants widen recall only —
+ * never admit off-topic photos. Distinct gallery slots need distinct
+ * photos: broader variants give each slot its own candidate pool
+ * instead of every slot collapsing onto the one photo that matched.
+ */
+export function queryVariants(keywords: string): string[] {
+  const tokens = keywords.replace(/,/g, " ").toLowerCase().split(/\s+/).filter(Boolean);
+  const substituted = tokens.map((t) => QUERY_SYNONYMS[t] ?? t).filter(Boolean).join(" ");
+  const subject = tokens.find((t) =>
+    ["dog", "puppy", "cat", "kitten", "pet", "horse", "bird", "fish"].includes(t),
+  );
+  const subjectToken = subject === "puppy" ? "dog" : subject === "kitten" ? "cat" : subject;
+  const variants = [
+    tokens.join(" "),
+    substituted,
+    tokens.slice(0, 3).join(" "),
+    tokens.slice(-2).join(" "),
+    subjectToken && substituted ? `${substituted.split(" ")[0]} ${subjectToken}` : "",
+    subjectToken ?? "",
+    tokens[tokens.length - 1] ?? "",
+  ];
+  return variants.filter((v, i, arr) => v && arr.indexOf(v) === i).slice(0, 6);
+}
+
 /** Retryable upstream condition — worth one more attempt before
  *  disqualifying the provider. Definitive answers (4xx other than
  *  402/408/429, non-image payloads) are permanent, never retried.
@@ -130,6 +175,7 @@ async function probe(url: string, overall?: AbortSignal): Promise<boolean> {
 
 async function tryPexels(
   keywords: string,
+  seed: number,
   overall?: AbortSignal,
   attempts?: ProviderAttempt[],
   avoidUrls?: ReadonlySet<string>,
@@ -140,10 +186,12 @@ async function tryPexels(
     return null;
   }
   if (overall?.aborted) return null;
-  try {
+  for (const query of queryVariants(keywords).slice(0, 3)) {
+   if (overall?.aborted) return null;
+   try {
     const url = new URL(PEXELS_API_URL);
-    url.searchParams.set("query", keywords.replace(/,/g, " "));
-    url.searchParams.set("per_page", "6");
+    url.searchParams.set("query", query);
+    url.searchParams.set("per_page", "15");
     url.searchParams.set("orientation", "landscape");
     let resp: Response | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -158,10 +206,7 @@ async function tryPexels(
       }
       if (resp !== null && !isTransientStatus(resp.status)) break;
     }
-    if (!resp?.ok) {
-      attempts?.push({ provider: "pexels", status: "failed" });
-      return null;
-    }
+    if (!resp?.ok) continue;
     const data = (await resp.json()) as {
       photos?: Array<{
         src?: { large?: string; large2x?: string; original?: string };
@@ -176,7 +221,7 @@ async function tryPexels(
     // passes, the provider counts as failed for this slot and the chain
     // falls through instead of shipping an off-topic photo.
     const photos = data.photos ?? [];
-    let best: { url: string; photographer?: string; score: number } | null = null;
+    const accepted: Array<{ url: string; photographer?: string; score: number }> = [];
     for (const p of photos) {
       const u = p.src?.large2x ?? p.src?.large ?? p.src?.original;
       if (!u || avoidUrls?.has(u)) continue;
@@ -184,24 +229,26 @@ async function tryPexels(
         altText: p.alt,
         url: u,
       });
-      if (verdict.accept && (!best || verdict.score > best.score)) {
-        best = { url: u, photographer: p.photographer, score: verdict.score };
-      }
+      if (verdict.accept) accepted.push({ url: u, photographer: p.photographer, score: verdict.score });
     }
-    if (!best) {
-      attempts?.push({ provider: "pexels", status: "failed" });
-      return null;
-    }
+    if (accepted.length === 0) continue;
+    // Seed-rotate among near-best candidates so distinct slots with
+    // similar subjects land on distinct photos, not the same winner.
+    accepted.sort((a, b) => b.score - a.score);
+    const pool = accepted.filter((c) => c.score >= accepted[0].score - 0.01);
+    const best = pool[Math.abs(seed) % pool.length];
     attempts?.push({ provider: "pexels", status: "resolved" });
     return {
       url: best.url,
       provider: "pexels",
       attribution: best.photographer ? `Photo by ${best.photographer} on Pexels` : "Pexels",
     };
-  } catch {
-    attempts?.push({ provider: "pexels", status: "failed" });
-    return null;
+   } catch {
+    continue;
+   }
   }
+  attempts?.push({ provider: "pexels", status: "failed" });
+  return null;
 }
 
 interface OpenverseResult {
@@ -237,18 +284,8 @@ async function tryOpenverse(
   // 2026-12-01). Each variant's candidates are still relevance-scored
   // against THAT variant's tokens, so a reduced query can only widen
   // recall for the dominant subject, never admit off-topic images.
-  const tokens = keywords.replace(/,/g, " ").split(/\s+/).filter(Boolean);
-  // Tail variants too (2026-12-12 dog proof): slot keywords lead with
-  // the actor/verb ("groomer brushing fluffy dog") — head variants hit
-  // snow groomers while the subject sits at the tail ("fluffy dog").
-  const variants = [
-    keywords.replace(/,/g, " ").trim(),
-    tokens.slice(0, 3).join(" "),
-    tokens.slice(-2).join(" "),
-    tokens[0] ?? "",
-    tokens[tokens.length - 1] ?? "",
-  ].filter((v, i, arr) => v && arr.indexOf(v) === i);
-  for (const query of variants.slice(0, 4)) {
+  const variants = queryVariants(keywords);
+  for (const query of variants) {
     const picked = await tryOpenverseQuery(query, keywords, seed, overall, avoidUrls);
     if (overall?.aborted) return null;
     if (picked) {
@@ -272,7 +309,7 @@ async function tryOpenverseQuery(
     url.searchParams.set("q", query);
     url.searchParams.set("license_type", "commercial");
     url.searchParams.set("size", "large");
-    url.searchParams.set("page_size", "10");
+    url.searchParams.set("page_size", "20");
     let resp: Response | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (overall?.aborted) return null;
@@ -357,7 +394,7 @@ export async function resolveSlotImage(
   if (overall?.aborted) return null;
 
   if (!exclude?.has("pexels")) {
-    const pexels = await tryPexels(kw, overall, attempts, avoidUrls);
+    const pexels = await tryPexels(kw, seed, overall, attempts, avoidUrls);
     if (pexels) return pexels;
     if (overall?.aborted) return null;
   }
@@ -377,9 +414,11 @@ export async function resolveSlotImage(
   // anymore either: it is keyword-agnostic by design and the relevance
   // gate rejects it by policy — recorded as failed so the run evidence
   // shows the floor was removed on purpose, not lost to an outage.
-  const candidates: Array<{ url: string; provider: string }> = [
-    { url: loremFlickrUrl(kw, seed), provider: "loremflickr" },
-  ];
+  // Reduced variants too: LoremFlickr AND-matches its keyword list, so
+  // a four-token subject often 500s where "dog,grooming" resolves.
+  const candidates: Array<{ url: string; provider: string }> = queryVariants(kw)
+    .slice(0, 4)
+    .map((variant, i) => ({ url: loremFlickrUrl(variant, seed + i * 101), provider: "loremflickr" }));
   for (const c of candidates) {
     if (overall?.aborted) return null;
     if (exclude?.has(c.provider)) continue;

@@ -844,7 +844,7 @@ export async function enrichStaticSiteVisuals(
         attempt = await downloadViaProviders(topic, topic.slice(0, 30), signal);
       }
       let hash = attempt?.hash ?? null;
-      if (hash && usedHashes.has(hash)) {
+      for (let dupRound = 0; hash && usedHashes.has(hash) && dupRound < 3; dupRound++) {
         // Duplicate bytes — remove the just-written copy so the workspace
         // never carries two identical images, then retry for a different
         // photo with a bumped seed and varied keywords.
@@ -857,21 +857,22 @@ export async function enrichStaticSiteVisuals(
           }
         }
         seed += 1000;
-        const varied = `${keywords} scene`;
+        const varied = dupRound === 0 ? `${keywords} scene` : topic;
         attempt = await downloadViaProviders(varied, varied.slice(0, 30), signal);
         hash = attempt?.hash ?? null;
-        if (hash && usedHashes.has(hash)) {
-          seed += 1;
-          report.imagesFailed += 1;
-          if (attempt?.saved.path) {
-            try {
-              await transport.deleteFile(attempt.saved.path);
-            } catch {
-              // See above — unreferenced duplicate is acceptable.
-            }
+        if (!attempt) break;
+      }
+      if (hash && usedHashes.has(hash)) {
+        seed += 1;
+        report.imagesFailed += 1;
+        if (attempt?.saved.path) {
+          try {
+            await transport.deleteFile(attempt.saved.path);
+          } catch {
+            // See above — unreferenced duplicate is acceptable.
           }
-          return null;
         }
+        return null;
       }
       seed += 1;
       if (!attempt) {
@@ -954,7 +955,6 @@ export async function enrichStaticSiteVisuals(
       // 1. Materialize <img data-litt-image="kw"> slots.
       const phase1Snapshot = html;
       const slots = extractImageRefs(html).filter((r) => r.kind === "img" && r.keywords !== null);
-      const resolvedSlotPaths: string[] = [];
       for (const slot of slots) {
         const placed = await resolveImage(
           slotKeywords(slot.keywords ?? "", topic),
@@ -962,16 +962,20 @@ export async function enrichStaticSiteVisuals(
           placementFromTag(slot.raw, file, "img", phase1Snapshot, slot.index),
         );
         const sitePath = placed?.sitePath ?? null;
-        if (sitePath) resolvedSlotPaths.push(sitePath);
-        // A real photo already resolved for this page beats the
-        // placeholder when providers miss a later slot (2026-12-12
-        // dog proof: two gallery slots placeholder while hero and
-        // siblings resolved). Rotate to avoid adjacent duplicates.
-        const reusePath = !sitePath && resolvedSlotPaths.length > 0
-          ? resolvedSlotPaths[resolvedSlotPaths.length % resolvedSlotPaths.length]
-          : null;
-        const finalSrc = sitePath ?? reusePath ?? (await ensurePlaceholderSvg(transport)) ?? PLACEHOLDER_DATA_URI;
-        if (!sitePath && !reusePath) {
+        // NO REPEATS (Larry ruling 2026-12-13): a resolved photo is
+        // never reused in a second slot — the groomer photo appearing
+        // twice in one gallery reads as fake. An exhausted GALLERY
+        // slot drops out entirely (fewer slots, quality over count);
+        // hero/about slots keep the honest labeled placeholder and
+        // stay named unresolved so the quality gate still sees them.
+        const isGallerySlot = /data-litt-slot\s*=\s*["']gallery["']/i.test(slot.raw);
+        if (!sitePath && isGallerySlot) {
+          html = html.replace(slot.raw, "");
+          changed = true;
+          continue;
+        }
+        const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport)) ?? PLACEHOLDER_DATA_URI;
+        if (!sitePath) {
           report.placeholdersUsed += 1;
           fileSet.add(PLACEHOLDER_SVG_PATH);
           if (!report.unresolvedPlaceholders.includes(`image slot: ${slot.keywords ?? "photo"}`)) {
@@ -990,7 +994,7 @@ export async function enrichStaticSiteVisuals(
             placed?.assetId ? ` data-litt-asset="${placed.assetId}"` : "",
           );
         const withSrc = / src\s*=/i.test(newTag) ? newTag : newTag.replace(/<img\b/i, `<img src="${finalSrc}"`);
-        if (!sitePath && !reusePath) phase1FallbackTags.add(withSrc);
+        if (!sitePath) phase1FallbackTags.add(withSrc);
         html = html.replace(slot.raw, withSrc);
         changed = true;
       }

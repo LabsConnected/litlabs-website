@@ -98,6 +98,22 @@ describe("scoreRelevance — FR-093 head noun + person negative", () => {
     expect(verdict.accept).toBe(false);
   });
 
+  it("accepts a vet-check photo for a veterinarian slot (2026-12-13 dog proof)", () => {
+    const verdict = scoreRelevance("veterinarian examining puppy", {
+      title: "Vet checking a dog at the clinic",
+      tags: ["vet", "dog", "checkup"],
+    });
+    expect(verdict.accept).toBe(true);
+  });
+
+  it("accepts a groomed dog for a grooming-portrait slot — portrait is framing, not subject", () => {
+    const verdict = scoreRelevance("dog after grooming portrait", {
+      title: "Freshly groomed dog smiling",
+      tags: ["dog", "grooming"],
+    });
+    expect(verdict.accept).toBe(true);
+  });
+
   it("still rejects snow groomers for a dog grooming slot", () => {
     const verdict = scoreRelevance("groomer brushing fluffy dog", {
       title: "Snow groomer Weissfluhjoch",

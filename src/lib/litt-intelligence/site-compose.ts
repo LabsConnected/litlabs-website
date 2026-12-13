@@ -416,7 +416,7 @@ function renderGallery(sec: SitePlanSection): string {
   const html = imgs.map((img) => {
     const kw = typeof img === "string" ? img : String((img as Record<string, unknown>)?.keywords ?? (img as Record<string, unknown>)?.q ?? "");
     const alt = esc(kw || sec.heading || "Photo", 120);
-    return `<img data-litt-image="${esc(kw || "photography", 80)}" alt="${alt}" loading="eager">`;
+    return `<img data-litt-image="${esc(kw || "photography", 80)}" data-litt-slot="gallery" alt="${alt}" loading="eager">`;
   }).join("\n");
   return `<div class="gallery-grid">${html}</div>`;
 }

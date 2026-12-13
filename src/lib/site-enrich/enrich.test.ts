@@ -333,6 +333,21 @@ describe("enrichStaticSiteVisuals", () => {
     expect(html).not.toContain("data-litt-image");
   });
 
+  it("drops an exhausted gallery slot instead of repeating a photo (Larry 2026-12-13)", async () => {
+    const transport = makeTransport({
+      "index.html": `<html><body><div class="gallery-grid"><img data-litt-image="dog grooming" data-litt-slot="gallery" alt="Groomed dog"></div></body></html>`,
+    });
+    mockInsertAssetFromUrl.mockResolvedValue({ success: false, error: "download failed" });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 503, headers: new Map() })));
+
+    const report = await enrichStaticSiteVisuals(transport as never, {});
+    const html = transport.files.get("index.html")!;
+    // Fewer gallery slots, quality over count: no placeholder, no repeat.
+    expect(html).not.toContain("data-litt-image");
+    expect(html).not.toContain("placeholder.svg");
+    expect(report.placeholdersUsed).toBe(0);
+  });
+
   it("repairs a model-authored local placeholder.svg ref into a real photo", async () => {
     // The Food Court shape: the model wrote the finished page with two
     // <img src="assets/images/placeholder.svg"> slots directly (no

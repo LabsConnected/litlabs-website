@@ -1079,7 +1079,7 @@ export default function StudioPreviewPanel({
         } else {
           setState("failed");
           setPreviewUrl(null);
-          setError(probe ? `index.html is not being served for this project (HTTP ${probe.status}).` : "The static preview could not be reached. Retry to check it again.");
+          setError(probe?.status === 404 ? "Nothing to preview yet — this project has no index.html built. Build it in chat, then Retry." : probe ? `index.html is not being served for this project (HTTP ${probe.status}).` : "The static preview could not be reached. Retry to check it again.");
           setErrorCode(null);
         }
         return;

@@ -645,6 +645,32 @@ describe("GET /api/preview/[projectId]/[[...path]] — workspace durability", ()
     expect(ensureMock).not.toHaveBeenCalled();
   });
 
+  it("heals a missing index.html from the latest deployment (2026-12-13 dog proof)", async () => {
+    fetchSequence(missing("File not found"), ok(REAL_HTML));
+    restoreMock.mockResolvedValue({ kind: "restored", deploymentId: "dep-1", fileCount: 3 } as never);
+
+    const res = await sessionGet(["index.html"]);
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("Grand Haven Roofing");
+    expect(restoreMock).toHaveBeenCalledWith({
+      projectId: "proj-1",
+      userId: "user-1",
+      workspaceId: "ws-1",
+    });
+    expect(ensureMock).not.toHaveBeenCalled();
+  });
+
+  it("answers a plain index-not-built 404 when nothing was ever deployed", async () => {
+    fetchSequence(missing("File not found"));
+    // restoreMock default: no-deployments.
+
+    const res = await sessionGet(["index.html"]);
+
+    expect(res.status).toBe(404);
+    expect((await res.json()).code).toBe("index-not-built");
+  });
+
   it("does NOT run recovery for token-mode requests (the session probe heals)", async () => {
     // Token mode exists only WITHOUT a session — with a session the
     // /t/<token>/ prefix is mere URL decoration and the request is a
