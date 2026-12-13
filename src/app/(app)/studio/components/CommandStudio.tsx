@@ -2272,7 +2272,7 @@ function CommandStudioContent() {
         const activeTask = studioTasks.tasks.find((t) => t.id === execTaskId);
         if (activeTask) {
           const current = activeTask.title?.trim() ?? "";
-          if (!current || /^untitled/i.test(current) || current === "New task") {
+          if (!current || /^untitled/i.test(current) || current === "New task" || current === "New conversation") {
             const derived = value.trim().replace(/\s+/g, " ").slice(0, 60);
             if (derived) void studioTasks.updateTask(activeTask.id, { title: derived });
           }
