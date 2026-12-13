@@ -76,7 +76,7 @@ describe("WorkPeekCard", () => {
     const card = screen.getByTestId("work-peek-card");
     expect(card).toHaveAttribute("aria-label", "LiTT work window");
     expect(card.className).toContain("rounded-full");
-    expect(card.className).toContain("h-11");
+    expect(card.className).toContain("h-[52px]");
     expect(card.className).toContain("w-full");
     const toggle = screen.getByTestId("popup-area-auto-switch");
     expect(toggle).toHaveAttribute("aria-checked", "true");

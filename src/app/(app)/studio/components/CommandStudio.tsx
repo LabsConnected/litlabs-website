@@ -3715,11 +3715,11 @@ function CommandStudioContent() {
     <>
       {capabilities.projectId && (
         <div className="shrink-0 px-3 pt-2 pb-1" data-testid="chat-top-controls">
-          <button type="button" onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }} className="flex w-full items-center gap-2.5 rounded-2xl border px-3 py-2 text-left" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="live-site-card">
-            <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: "var(--color-accent)" }} />
+          <button type="button" onClick={() => { setLivePreviewOpen(true); setLivePreviewDismissed(false); }} className="flex min-h-14 w-full items-center gap-3 rounded-2xl border px-4 py-3 text-left" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="live-site-card">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: "var(--color-accent)" }} />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-[12px] font-black" style={{ color: "var(--text-primary)" }}>Live Site{(liveSiteTitle ?? capabilities.projectName) ? ` — ${liveSiteTitle ?? capabilities.projectName}` : ""}</span>
-              <span className="block truncate text-[10px]" style={{ color: "var(--text-muted)" }}>Tap to view your site</span>
+              <span className="block truncate text-[14px] font-black" style={{ color: "var(--text-primary)" }}>Live Site{(liveSiteTitle ?? capabilities.projectName) ? ` — ${liveSiteTitle ?? capabilities.projectName}` : ""}</span>
+              <span className="block truncate text-[12px]" style={{ color: "var(--text-muted)" }}>Tap to view your site</span>
             </span>
             <span className="text-[14px]" style={{ color: "var(--text-muted)" }}>›</span>
           </button>

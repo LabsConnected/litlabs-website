@@ -198,7 +198,7 @@ export default function WorkPeekCard({
 
   return (
     <div
-      className="pointer-events-auto flex h-11 w-full max-w-[calc(100vw-24px)] shrink-0 items-center gap-2 overflow-hidden rounded-full border px-3 shadow-2xl"
+      className="pointer-events-auto flex h-[52px] w-full max-w-[calc(100vw-24px)] shrink-0 items-center gap-2 overflow-hidden rounded-full border px-3 shadow-2xl"
       style={{ backgroundColor: "var(--studio-elevated)", borderColor: "var(--color-accent)", boxShadow: "0 10px 28px rgba(0,0,0,0.42)" }}
       data-testid="work-peek-card"
       data-variant={variant}

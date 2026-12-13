@@ -1139,7 +1139,7 @@ export default function CommandComposer({
         voiceState === "sending" ||
         voiceState === "assistant_speaking") && (
         <div
-          className="flex h-9 max-h-9 flex-nowrap items-center gap-2 overflow-hidden rounded-full border px-3 py-0 text-[11px] font-bold"
+          className="flex h-11 max-h-11 flex-nowrap items-center gap-2 overflow-hidden rounded-full border px-3 py-0 text-[11px] font-bold"
           style={{ color: "var(--text-muted)", borderColor: "var(--color-accent)", backgroundColor: "color-mix(in srgb, var(--color-accent) 8%, var(--studio-elevated))" }}
           data-testid="recording-indicator"
         >

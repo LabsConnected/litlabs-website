@@ -576,7 +576,7 @@ export function ApprovalCard({
           className="pointer-events-none shrink-0"
         />
         <span
-          className="text-[10px] font-black uppercase tracking-wider"
+          className="text-[12px] font-black uppercase tracking-wider"
           style={{ color: accentColor }}
         >
           {isDeploy ? "Deploy approval — always requires you" : "Approval required"}
@@ -586,8 +586,8 @@ export function ApprovalCard({
             data-testid="approval-mode"
             className={
               mode === "act"
-                ? "ml-auto rounded-full border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-accent"
-                : "ml-auto rounded-full border px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider"
+                ? "ml-auto rounded-full border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[13px] font-black uppercase tracking-wider text-accent"
+                : "ml-auto rounded-full border px-1.5 py-0.5 text-[13px] font-black uppercase tracking-wider"
             }
             style={
               mode === "act"
@@ -609,23 +609,23 @@ export function ApprovalCard({
         className={`leading-tight ${compact ? "pb-1.5" : "pb-2"}`}
         style={{ color: "var(--text-secondary)" }}
       >
-        <div className="text-[11px]">
+        <div className="text-[13px]">
           <span className="font-bold">{toolLabel}</span>
           {affectedCount !== null && (
             <span
-              className="ml-1.5 text-[10px] font-medium"
+              className="ml-1.5 text-[12px] font-medium"
               style={{ color: "var(--text-muted)" }}
             >
               · {affectedCount} {affectedCount === 1 ? "file" : "files"} affected
             </span>
           )}
         </div>
-        <div className="pt-0.5 text-[10px]" style={{ color: "var(--text-muted)" }}>
+        <div className="pt-0.5 text-[12px]" style={{ color: "var(--text-muted)" }}>
           {approval.reason}
         </div>
         {approval.pausedRunId && (
           <div
-            className="pt-1 font-mono text-[9px]"
+            className="pt-1 font-mono text-[13px]"
             style={{ color: "var(--text-muted)" }}
           >
             run {approval.pausedRunId.slice(0, 8)}
@@ -647,12 +647,12 @@ export function ApprovalCard({
           {affectedFiles.slice(0, 12).map((f) => (
             <div
               key={f.path}
-              className="flex items-center gap-1.5 py-0.5 font-mono text-[10px] leading-snug"
+              className="flex items-center gap-1.5 py-0.5 font-mono text-[12px] leading-snug"
               style={{ color: "var(--text-secondary)" }}
             >
               {f.action && (
                 <span
-                  className="shrink-0 rounded-full border px-1 py-px text-[8px] font-black uppercase tracking-wider"
+                  className="shrink-0 rounded-full border px-1 py-px text-[12px] font-black uppercase tracking-wider"
                   style={{
                     borderColor: f.action === "delete" ? "#ef444466" : "rgba(255,255,255,0.12)",
                     color: f.action === "delete" ? "#fca5a5" : "var(--text-muted)",
@@ -665,7 +665,7 @@ export function ApprovalCard({
             </div>
           ))}
           {affectedFiles.length > 12 && (
-            <div className="pt-0.5 text-[9px]" style={{ color: "var(--text-muted)" }}>
+            <div className="pt-0.5 text-[13px]" style={{ color: "var(--text-muted)" }}>
               +{affectedFiles.length - 12} more
             </div>
           )}
@@ -685,7 +685,7 @@ export function ApprovalCard({
           }}
         >
           <div
-            className="pb-1 text-[9px] font-black uppercase tracking-wider"
+            className="pb-1 text-[13px] font-black uppercase tracking-wider"
             style={{ color: "var(--text-muted)" }}
           >
             Request details
@@ -693,7 +693,7 @@ export function ApprovalCard({
           {requestDetails.subject && (
             <div
               data-testid="approval-request-subject"
-              className="text-[11px] leading-snug"
+              className="text-[13px] leading-snug"
               style={{ color: "var(--text-secondary)" }}
             >
               <span style={{ color: "var(--text-muted)" }}>{requestDetails.subject.label}: </span>
@@ -703,7 +703,7 @@ export function ApprovalCard({
           {requestDetails.destination && (
             <div
               data-testid="approval-request-destination"
-              className="truncate pt-0.5 font-mono text-[10px]"
+              className="truncate pt-0.5 font-mono text-[12px]"
               style={{ color: "var(--text-secondary)" }}
               title={requestDetails.destination}
             >
@@ -715,7 +715,7 @@ export function ApprovalCard({
               {requestDetails.params.map(({ key, value }) => (
                 <span
                   key={key}
-                  className="rounded-full border px-1.5 py-0.5 text-[9px] font-bold"
+                  className="rounded-full border px-1.5 py-0.5 text-[13px] font-bold"
                   style={{
                     borderColor: "rgba(255,255,255,0.1)",
                     backgroundColor: "rgba(255,255,255,0.04)",
@@ -743,7 +743,7 @@ export function ApprovalCard({
           }}
         >
           <div
-            className="pb-1 text-[9px] font-black uppercase tracking-wider"
+            className="pb-1 text-[13px] font-black uppercase tracking-wider"
             style={{ color: "var(--text-muted)" }}
           >
             Image request
@@ -760,7 +760,7 @@ export function ApprovalCard({
                 className="max-h-40 w-full rounded-md object-cover"
               />
               <div
-                className="pt-1 text-[9px]"
+                className="pt-1 text-[13px]"
                 style={{ color: "var(--text-muted)" }}
               >
                 Attached image — came with the request, not generated.
@@ -773,7 +773,7 @@ export function ApprovalCard({
             // generated instead of rendering an empty "Image request" box.
             <div
               data-testid="approval-image-structural"
-              className="pt-1 text-[11px] leading-snug"
+              className="pt-1 text-[13px] leading-snug"
               style={{ color: "var(--text-secondary)" }}
             >
               {structuralSubjectFor("image.generate")?.value}
@@ -782,7 +782,7 @@ export function ApprovalCard({
           {imagePrompt && (
             <div
               data-testid="approval-image-prompt"
-              className="pt-1 text-[11px] italic leading-snug"
+              className="pt-1 text-[13px] italic leading-snug"
               style={{ color: "var(--text-secondary)" }}
             >
               &ldquo;{imagePrompt}&rdquo;
@@ -793,7 +793,7 @@ export function ApprovalCard({
               {imageParams.map(({ key, value }) => (
                 <span
                   key={key}
-                  className="rounded-full border px-1.5 py-0.5 text-[9px] font-bold"
+                  className="rounded-full border px-1.5 py-0.5 text-[13px] font-bold"
                   style={{
                     borderColor: "rgba(255,255,255,0.1)",
                     backgroundColor: "rgba(255,255,255,0.04)",
@@ -807,7 +807,7 @@ export function ApprovalCard({
           )}
           {!attachedImageUrl && (
             <div
-              className="pt-1 text-[9px]"
+              className="pt-1 text-[13px]"
               style={{ color: "var(--text-muted)" }}
             >
               No image generated yet — approving runs the generation.
@@ -820,7 +820,7 @@ export function ApprovalCard({
       {phase === "submitting" && (
         <div
           data-testid="approval-status"
-          className="pb-1.5 text-[10px] font-bold"
+          className="pb-1.5 text-[12px] font-bold"
           style={{ color: "var(--text-secondary)" }}
         >
           Submitting approval…
@@ -829,7 +829,7 @@ export function ApprovalCard({
       {phase === "executing" && (
         <div
           data-testid="approval-status"
-          className="pb-1.5 text-[10px] font-bold"
+          className="pb-1.5 text-[12px] font-bold"
           style={{ color: "var(--text-secondary)" }}
         >
           Approved — running… ({executingLabel})
@@ -843,7 +843,7 @@ export function ApprovalCard({
       {phase === "failed" && (
         <div
           data-testid="approval-error"
-          className="mb-1.5 rounded-lg border px-2 py-1.5 text-[10px] leading-snug"
+          className="mb-1.5 rounded-lg border px-2 py-1.5 text-[12px] leading-snug"
           style={{
             borderColor: "#ef444466",
             backgroundColor: "#ef444412",
@@ -859,7 +859,7 @@ export function ApprovalCard({
       {/* Actions */}
       {autoApproved ? (
         <div
-          className="text-[10px] italic"
+          className="text-[12px] italic"
           style={{ color: "var(--text-muted)" }}
         >
           Auto-approved in AUTO mode
@@ -871,13 +871,13 @@ export function ApprovalCard({
               type="button"
               data-testid="approval-retry"
               onClick={onRetry}
-              className="flex-1 rounded-lg border border-accent/40 bg-accent/10 px-2 py-1.5 text-[10px] font-bold text-accent transition hover:bg-accent/20"
+              className="flex-1 rounded-lg border border-accent/40 bg-accent/10 min-h-11 px-3 py-2.5 text-[13px] font-bold text-accent transition hover:bg-accent/20"
             >
               {expired ? "Request again" : "Retry approval"}
             </button>
           ) : (
             <div
-              className="flex-1 py-1.5 text-center text-[10px]"
+              className="flex-1 py-1.5 text-center text-[12px]"
               style={{ color: "var(--text-muted)" }}
             >
               This approval can no longer be retried.
@@ -892,7 +892,7 @@ export function ApprovalCard({
               data-testid="approval-approve"
               onClick={() => onResolve?.("approved")}
               disabled={buttonsDisabled}
-              className="flex-1 rounded-lg border border-accent/40 bg-accent/10 px-2 py-1.5 text-[10px] font-bold text-accent transition hover:bg-accent/20 disabled:opacity-40"
+              className="flex-1 rounded-lg border border-accent/40 bg-accent/10 min-h-11 px-3 py-2.5 text-[13px] font-bold text-accent transition hover:bg-accent/20 disabled:opacity-40"
             >
               {phase === "submitting" ? "Submitting…" : phase === "executing" ? "Running…" : isBatch ? "Approve all" : "Approve"}
             </button>
@@ -901,7 +901,7 @@ export function ApprovalCard({
                 type="button"
                 data-testid="approval-edit"
                 onClick={onEdit}
-                className="rounded-lg border px-3 py-1.5 text-[10px] font-bold transition hover:bg-white/10"
+                className="rounded-lg border min-h-11 px-4 py-2.5 text-[13px] font-bold transition hover:bg-white/10"
                 style={{
                   borderColor: "rgba(255,255,255,0.07)",
                   backgroundColor: "rgba(255,255,255,0.04)",
@@ -916,7 +916,7 @@ export function ApprovalCard({
               data-testid="approval-deny"
               onClick={() => onResolve?.("rejected")}
               disabled={buttonsDisabled}
-              className="flex-1 rounded-lg border px-2 py-1.5 text-[10px] font-bold transition hover:bg-white/10 disabled:opacity-40"
+              className="flex-1 rounded-lg border min-h-11 px-3 py-2.5 text-[13px] font-bold transition hover:bg-white/10 disabled:opacity-40"
               style={{
                 borderColor: "#ef444466",
                 backgroundColor: "#ef444412",
