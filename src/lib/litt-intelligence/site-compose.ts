@@ -927,7 +927,7 @@ export function repairSitePlan(
       if (!first) { seenKind.set(kind, sections[i]); continue; }
       // iterating backwards: sections[i] is earlier = keeper
       if (kind === "gallery") {
-        const imgs: unknown[] = [...(Array.isArray(sections[i].images) ? sections[i].images : []), ...(Array.isArray(first.images) ? first.images : [])];
+        const imgs: unknown[] = [...(Array.isArray(sections[i].images) ? (sections[i].images as unknown[]) : []), ...(Array.isArray(first.images) ? (first.images as unknown[]) : [])];
         sections[i].images = [...new Set(imgs.filter((x): x is string => typeof x === "string"))];
       }
       sections.splice(sections.indexOf(first), 1);
