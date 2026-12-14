@@ -37,7 +37,9 @@ if (code !== 0) {
         }
       }
       if (shown === 0) {
-        console.log(`::error title=vitest shard ${shard}::exit ${code} with no failed suite/test in JSON report (unhandled error or worker exit)`);
+        const suites = data.testResults ?? [];
+        const last = suites.slice(-3).map((x) => x.name).join(" | ");
+        console.log(`::error title=vitest shard ${shard}::exit ${code} with no failed suite/test in JSON report (unhandled error or worker exit); suites=${suites.length} passed=${data.numPassedTests ?? "?"} failed=${data.numFailedTests ?? "?"} last=${clean(last)}`);
       }
     } catch (e) {
       console.log(`::error title=vitest shard ${shard}::could not parse JSON report: ${e.message}`);
