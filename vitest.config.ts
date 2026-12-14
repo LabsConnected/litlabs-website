@@ -11,6 +11,8 @@ export default defineConfig({
       // committed, source-controlled path so the test suite is reproducible
       // from a clean clone — not in an ignored local directory.
       "server-only": path.resolve(__dirname, "tests/stubs/server-only.ts"),
+      // terminal-server owns simple-git; root tests import its workspace code.
+      "simple-git": path.resolve(__dirname, "terminal-server/node_modules/simple-git"),
     },
   },
   test: {
