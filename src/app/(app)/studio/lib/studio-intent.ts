@@ -229,6 +229,13 @@ export function detectIntent(input: string): IntentResult | null {
     return buildIntentResult(generateCode.intent, generateCode.tool, text);
   }
 
+  for (const mediaIntent of ["generate_video", "generate_image", "generate_music"] as const) {
+    const entry = INTENT_PATTERNS.find(({ intent }) => intent === mediaIntent);
+    if (entry?.patterns.some((pattern) => pattern.test(text))) {
+      return buildIntentResult(entry.intent, entry.tool, text);
+    }
+  }
+
   if (isLikelyMutationRequest(text)) return null;
 
   for (const { intent, patterns, tool } of INTENT_PATTERNS) {

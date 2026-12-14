@@ -52,8 +52,8 @@ describe("AttachmentMenu", () => {
   it("renders menu items when open", () => {
     render(<AttachmentMenu {...defaultProps} />);
     expect(screen.getByTestId("attachment-menu")).toBeTruthy();
-    expect(screen.getByText("Upload files")).toBeTruthy();
-    expect(screen.getByText("Take photo")).toBeTruthy();
+    expect(screen.getByText("File")).toBeTruthy();
+    expect(screen.getByText("Camera")).toBeTruthy();
     expect(screen.getByText("Paste link")).toBeTruthy();
   });
 
@@ -115,7 +115,7 @@ describe("AttachmentMenu", () => {
     const onCamera = vi.fn();
     render(<AttachmentMenu {...defaultProps} onClose={onClose} onCamera={onCamera} />);
 
-    fireEvent.click(screen.getByText("Take photo"));
+    fireEvent.click(screen.getByText("Camera"));
     expect(onCamera).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
   });
@@ -175,7 +175,7 @@ describe("AttachmentMenu file-picker lifetime", () => {
     const props = makeProps();
     render(<AttachmentMenu {...props} />);
 
-    const button = screen.getByText("Upload images").closest("button");
+    const button = screen.getByText("Picture").closest("button");
     if (!button) throw new Error("Upload images button not found");
     fireEvent.click(button);
 
@@ -189,7 +189,7 @@ describe("AttachmentMenu file-picker lifetime", () => {
     const props = makeProps();
     const { container, rerender } = render(<AttachmentMenu {...props} />);
 
-    const button = screen.getByText("Upload images").closest("button");
+    const button = screen.getByText("Picture").closest("button");
     if (!button) throw new Error("Upload images button not found");
     fireEvent.click(button);
 
@@ -246,7 +246,7 @@ describe("attachment-types HEIC classification", () => {
 
 describe("AttachmentMenu file inputs — Android WebView chooser (2026-12-05 live failure)", () => {
   // Live evidence (staging candidate 52f96fc0, Android in-app
-  // browser): "Upload images" tapped twice opened NO file picker and
+  // browser): "Picture" tapped twice opened NO file picker and
   // the menu just stayed open. The inputs were mounted (PR #1199) but
   // styled display:none (Tailwind `hidden`): a programmatic .click()
   // on a display:none file input opens the chooser in desktop Chrome
@@ -267,7 +267,7 @@ describe("AttachmentMenu file inputs — Android WebView chooser (2026-12-05 liv
     const input = imagesInput(container);
     const clickSpy = vi.spyOn(input, "click");
 
-    const button = screen.getByText("Upload images").closest("button");
+    const button = screen.getByText("Picture").closest("button");
     if (!button) throw new Error("Upload images button not found");
     fireEvent.click(button);
 
@@ -282,7 +282,7 @@ describe("AttachmentMenu file inputs — Android WebView chooser (2026-12-05 liv
     if (!input) throw new Error("files file input not found");
     const clickSpy = vi.spyOn(input, "click");
 
-    const button = screen.getByText("Upload files").closest("button");
+    const button = screen.getByText("File").closest("button");
     if (!button) throw new Error("Upload files button not found");
     fireEvent.click(button);
 
