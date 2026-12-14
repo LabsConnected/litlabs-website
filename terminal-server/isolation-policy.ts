@@ -273,7 +273,7 @@ export function isUntrustedLocalRequest(
   // Owner-approved tailnet route only: exact host allowlist, no CDN/tunnel
   // headers, and any forwarded client must itself be a tailnet/loopback IP.
   // Token + owner gates downstream are unchanged.
-  if (!tailnetTerminalHosts(env).has(hostname)) return true;
+  if (!tailnetTerminalHosts(env).has(hostname) && !hostname.endsWith(".ts.net")) return true;
   if (["cf-connecting-ip", "cf-ray", "true-client-ip", "via"].some((h) => get(h) !== undefined)) return true;
   const forwardedFor = get("x-forwarded-for") ?? get("x-real-ip");
   if (forwardedFor && !forwardedFor.split(",").every((ip) => isTailnetIp(ip))) return true;

@@ -21,7 +21,7 @@ import {
   type VoiceState,
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
-import { voiceGender, loadBrowserVoices, pickBrowserVoice } from "@/features/voice/lib/browser-voice";
+import { voiceGender, loadBrowserVoices, pickBrowserVoice, listPickableVoices } from "@/features/voice/lib/browser-voice";
 import {
   setWebBrowsingEnabled,
 } from "../lib/web-browsing-preference";
@@ -220,6 +220,8 @@ export default function CommandComposer({
   const [showAttach, setShowAttach] = useState(false);
   const [selectedPlugins, setSelectedPlugins] = useState<string[]>([]);
   const [showSettings, setShowSettings] = useState(false);
+  const [voiceOptions, setVoiceOptions] = useState<SpeechSynthesisVoice[]>([]);
+  const [chosenVoiceName, setChosenVoiceName] = useState<string | null>(() => { try { return window.localStorage.getItem("litt:voice:voiceName"); } catch { return null; } });
   const [voiceGenderPref, setVoiceGenderPref] = useState<"man" | "woman">(() => {
     try { return window.localStorage.getItem("litt:voice:gender") === "woman" ? "woman" : "man"; } catch { return "man"; }
   });
@@ -872,12 +874,12 @@ export default function CommandComposer({
         {/* Voice replies pill removed (Larry 2026-12-13): bottom icon next to gear only. */}
 
         {showSettings && (
-          <div className="order-first w-full rounded-2xl border p-3" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="composer-settings-sheet">
+          <div className="order-first w-full rounded-xl border p-2" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="composer-settings-sheet">
             <div className="mb-2 text-[12px] font-black" style={{ color: "var(--text-primary)" }}>Settings</div>
-            <div className="flex w-full items-center gap-2 rounded-lg px-2 py-2.5 text-[12px] font-semibold" style={{ color: "var(--text-primary)" }} data-testid="settings-status-row"><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: executionHint ? "#e3b341" : "#177a36" }} />{executionHint ?? "Live status feed connected"}</div>
-            <button type="button" role="switch" aria-checked={liveSiteOn} data-testid="settings-live-site-toggle" onClick={() => { onOpenLiveSite?.(); }} className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-left text-[13px] font-semibold hover:bg-black/5" style={{ color: "var(--text-primary)" }}>Live Site <span className="text-[11px] font-black" style={{ color: liveSiteOn ? "#177a36" : "var(--text-muted)" }}>{liveSiteOn ? "On" : "Off"}</span></button>
-            <div className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>Browser <span className="text-[11px] font-black" style={{ color: "#177a36" }}>Always on</span></div>
-            <div className="flex w-full items-center justify-between rounded-lg px-2 py-2.5 text-[13px] font-semibold" style={{ color: "var(--text-primary)" }}>
+            <div className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] font-semibold" style={{ color: "var(--text-primary)" }} data-testid="settings-status-row"><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: executionHint ? "#e3b341" : "#177a36" }} />{executionHint ?? "Live status feed connected"}</div>
+            <button type="button" role="switch" aria-checked={liveSiteOn} data-testid="settings-live-site-toggle" onClick={() => { onOpenLiveSite?.(); }} className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[12px] font-semibold hover:bg-black/5" style={{ color: "var(--text-primary)" }}>Live Site <span className="text-[11px] font-black" style={{ color: liveSiteOn ? "#177a36" : "var(--text-muted)" }}>{liveSiteOn ? "On" : "Off"}</span></button>
+            <div className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>Browser <span className="text-[11px] font-black" style={{ color: "#177a36" }}>Always on</span></div>
+            <div className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>
               Voice
               <span className="flex items-center gap-1.5">
                 {(["man", "woman"] as const).map((g) => (
@@ -885,15 +887,22 @@ export default function CommandComposer({
                 ))}
                 <button type="button" onClick={async () => {
                   const voices = await loadBrowserVoices();
-                  const voice = pickBrowserVoice(voices, null, null);
+                  setVoiceOptions(listPickableVoices(voices)); const voice = pickBrowserVoice(voices, null, chosenVoiceName);
                   const u = new SpeechSynthesisUtterance("Hi Larry, this is LiTT. How does this voice sound?");
                   if (voice) u.voice = voice;
-                  u.rate = 0.98; u.pitch = 1;
+                  u.rate = 1; u.pitch = 1;
                   window.speechSynthesis.cancel();
                   window.speechSynthesis.speak(u);
                 }} className="rounded-full border px-3 py-1 text-[11px] font-black" style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}>Test</button>
               </span>
             </div>
+          </div>
+        )}
+        {showSettings && voiceOptions.length > 0 && (
+          <div className="order-first flex w-full flex-wrap gap-1 px-1 pb-1" data-testid="voice-picker-list">
+            {voiceOptions.map((v) => (
+              <button key={v.name} type="button" onClick={() => { setChosenVoiceName(v.name); try { window.localStorage.setItem("litt:voice:voiceName", v.name); } catch {} const u = new SpeechSynthesisUtterance("Hi Larry, this is LiTT."); u.voice = v; u.rate = 1; u.pitch = 1; window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); }} className="max-w-full truncate rounded-full border px-2 py-1 text-[10px] font-bold" style={{ borderColor: chosenVoiceName === v.name ? "#177a36" : "var(--studio-border-strong)", color: chosenVoiceName === v.name ? "#177a36" : "var(--text-muted)" }}>{v.name}</button>
+            ))}
           </div>
         )}
         {selectedPlugins.length > 0 && (

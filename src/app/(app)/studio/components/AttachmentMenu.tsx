@@ -341,8 +341,8 @@ export default function AttachmentMenu({
         ref={menuRef}
         style={{
           ...style,
-          width: showLinkInput ? 300 : "min(400px, calc(100vw - 16px))",
-          maxHeight: "86vh",
+          width: showLinkInput ? 280 : "min(340px, calc(100vw - 16px))",
+          maxHeight: "72dvh",
           overflowY: "auto",
           backgroundColor: "var(--studio-elevated)",
           borderColor: "var(--studio-border)",
@@ -421,17 +421,17 @@ export default function AttachmentMenu({
                 { id: "images", label: "Picture", icon: <ImageIcon size={20} /> },
                 { id: "files", label: "File", icon: <Paperclip size={20} /> },
               ].map((tile) => (
-                <button key={tile.id} type="button" disabled={!canAdd} onClick={() => handleAction(tile.id)} className="flex flex-col items-center gap-1.5 rounded-2xl px-2 py-3.5 text-[12px] font-bold transition hover:bg-black/5 disabled:opacity-40" style={{ backgroundColor: "var(--studio-card)", color: "var(--text-primary)" }}>
+                <button key={tile.id} type="button" disabled={!canAdd} onClick={() => handleAction(tile.id)} className="flex flex-col items-center gap-1.5 rounded-2xl px-2 py-2.5 text-[12px] font-bold transition hover:bg-black/5 disabled:opacity-40" style={{ backgroundColor: "var(--studio-card)", color: "var(--text-primary)" }}>
                   {tile.icon}{tile.label}
                 </button>
               ))}
             </div>
             {[
-              { label: "BookOpen", icon: <BookOpen size={16} />, action: () => handleAction("project-file") },
+              { label: "Library", icon: <BookOpen size={15} />, id: "project-file" },
               { label: "Recent tasks", icon: <Clock size={16} />, prompt: "Show my recent tasks and what is still open." },
               { label: "Skills", icon: <Sparkles size={16} />, prompt: "What skills can you use for this project? List them plainly." },
             ].map((row) => (
-              <button key={row.label} type="button" onClick={() => row.action ? row.action() : promptAction(row.prompt!)} className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left text-[13px] font-semibold transition hover:bg-black/5" style={{ color: "var(--text-primary)" }}>
+              <button key={row.label} type="button" onClick={() => "id" in row && row.id ? handleAction(row.id) : promptAction(row.prompt!)} className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12px] font-semibold transition hover:bg-black/5" style={{ color: "var(--text-primary)" }}>
                 <span style={{ color: "var(--text-muted)" }}>{row.icon}</span>{row.label}
               </button>
             ))}
@@ -448,7 +448,7 @@ export default function AttachmentMenu({
               { label: "Create spreadsheet", icon: <FileText size={16} />, prompt: "Create a spreadsheet for: " },
               { label: "Research", icon: <Search size={16} />, prompt: "Research this on the web with sources: " },
             ].map((row) => (
-              <button key={row.label} type="button" onClick={() => promptAction(row.prompt)} className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left text-[13px] font-semibold transition hover:bg-black/5" style={{ color: "var(--text-primary)" }}>
+              <button key={row.label} type="button" onClick={() => promptAction(row.prompt)} className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12px] font-semibold transition hover:bg-black/5" style={{ color: "var(--text-primary)" }}>
                 <span style={{ color: "var(--text-muted)" }}>{row.icon}</span>{row.label}
               </button>
             ))}
@@ -472,7 +472,7 @@ export default function AttachmentMenu({
                     if (connected) { onPlugin?.(plugin.label); handleClose(); return; }
                     window.location.href = conn?.connectUrl || "/settings/connections";
                   }}
-                  className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-left text-[13px] font-semibold transition hover:bg-black/5" style={{ color: "var(--text-primary)" }}>
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12px] font-semibold transition hover:bg-black/5" style={{ color: "var(--text-primary)" }}>
                   <span style={{ color: "var(--text-muted)" }}>{plugin.icon}</span>
                   <span className="flex-1">{plugin.label}</span>
                   <span className="text-[10px] font-bold" style={{ color: connected ? "#177a36" : "var(--text-muted)" }}>
@@ -498,7 +498,7 @@ export default function AttachmentMenu({
               { label: "Chat mode", icon: <MessageSquare size={16} /> },
               { label: "Playbook", icon: <BookOpen size={16} /> },
             ].map((row) => (
-              <div key={row.label} aria-disabled="true" className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2.5 text-[13px] font-semibold opacity-50" style={{ color: "var(--text-primary)" }}>
+              <div key={row.label} aria-disabled="true" className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12px] font-semibold opacity-50" style={{ color: "var(--text-primary)" }}>
                 <span style={{ color: "var(--text-muted)" }}>{row.icon}</span>
                 <span className="flex-1">{row.label}</span>
                 <span className="rounded-full px-2 py-0.5 text-[9px] font-black" style={{ backgroundColor: "var(--studio-card)", color: "var(--text-muted)" }}>Coming soon</span>
