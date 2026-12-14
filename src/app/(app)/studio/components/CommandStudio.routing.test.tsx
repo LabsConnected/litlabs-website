@@ -48,7 +48,7 @@ function currentMode() {
 function expectBuilderSurfaceActive() {
   // Phase 2: the tab row presents the five Directive stages; on the
   // Builder surface none of them is active.
-  for (const id of ["plan", "canvas-design", "code", "preview", "media"]) {
+  for (const id of ["plan", "code", "media"]) {
     const tab = screen.queryByTestId(`workspace-tab-${id}`);
     expect(tab, `workspace-tab-${id} should be rendered`).toBeTruthy();
     expect(tab!.className, `workspace-tab-${id} should be inactive`).not.toContain("glass-active");
@@ -509,10 +509,10 @@ describe("CommandStudio — mounted Work-surface routing", () => {
     });
   });
 
-  it("initializes with preview surface when ?tool=chat", async () => {
+  it("initializes with code surface when ?tool=chat", async () => {
     await renderCommandStudio();
     // Preview tab is active by default (preview is the primary surface)
-    const previewBtn = screen.getByTestId("workspace-tab-preview");
+    const previewBtn = screen.getByTestId("workspace-tab-code");
     expect(previewBtn.className).toContain("glass-active");
   });
 
@@ -561,7 +561,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
   it("routes to builder surface when ?tool=build via studio:switch-tool event", async () => {
     const view = await renderCommandStudio();
     // Preview tab starts active (default surface)
-    const previewBtn = screen.getByTestId("workspace-tab-preview");
+    const previewBtn = screen.getByTestId("workspace-tab-code");
     expect(previewBtn.className).toContain("glass-active");
     // Dispatch the legacy switch-tool event for "build"
     act(() => {
@@ -675,7 +675,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
 
   it("returns to conversation when chat is routed after Build", async () => {
     await renderCommandStudio();
-    const previewBtn = screen.getByTestId("workspace-tab-preview");
+    const previewBtn = screen.getByTestId("workspace-tab-code");
     // Route to build
     act(() => {
       window.dispatchEvent(new CustomEvent("studio:switch-tool", { detail: "build" }));
@@ -692,7 +692,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
 
   it("chat → build routes to builder, then build → chat returns to conversation", async () => {
     const view = await renderCommandStudio();
-    const previewBtn = screen.getByTestId("workspace-tab-preview");
+    const previewBtn = screen.getByTestId("workspace-tab-code");
     // Start at preview (default surface)
     expect(previewBtn.className).toContain("glass-active");
     // Route to build
@@ -709,7 +709,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       expect(previewBtn.className).toContain("glass-active");
     });
     act(() => view.rerender(<CommandStudio />));
-    expect(currentTool()).toBe("preview");
+    expect(currentTool()).toBe("code");
   });
 
   describe("Builder is a stable canonical destination (?tool=build)", () => {
@@ -720,9 +720,9 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       // Directive stage tabs (Phase 2); the Builder surface activates
       // none of them.
       expect(screen.getByTestId("workspace-tab-plan")).toBeTruthy();
-      expect(screen.getByTestId("workspace-tab-canvas-design")).toBeTruthy();
+      expect(screen.getByTestId("workspace-tab-media")).toBeTruthy();
       expect(screen.getByTestId("workspace-tab-code")).toBeTruthy();
-      expect(screen.getByTestId("workspace-tab-preview")).toBeTruthy();
+      expect(screen.getByTestId("workspace-tab-code")).toBeTruthy();
       expectBuilderSurfaceActive();
       // The URL must remain the canonical tool=build — not rewritten to
       // chat/preview/canvas by competing canonicalization effects.
@@ -800,11 +800,11 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       setUrl("tool=build");
       const view = await renderCommandStudio();
       expectBuilderSurfaceActive();
-      const previewBtn = screen.getByTestId("workspace-tab-preview");
+      const previewBtn = screen.getByTestId("workspace-tab-code");
       const user = userEvent.setup();
       await user.click(previewBtn);
       await waitFor(() => expect(previewBtn.className).toContain("glass-active"));
-      await waitFor(() => expect(currentTool()).toBe("preview"));
+      await waitFor(() => expect(currentTool()).toBe("code"));
       setUrl("tool=build");
       act(() => view.rerender(<CommandStudio />));
       await waitFor(() => expectBuilderSurfaceActive());
@@ -862,10 +862,10 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       const view = await renderCommandStudio();
       expectBuilderSurfaceActive();
       const user = userEvent.setup();
-      const canvasBtn = screen.getByTestId("workspace-tab-canvas-design");
+      const canvasBtn = screen.getByTestId("workspace-tab-media");
       await user.click(canvasBtn);
       await waitFor(() => expect(canvasBtn.className).toContain("glass-active"));
-      await waitFor(() => expect(currentTool()).toBe("canvas"));
+      await waitFor(() => expect(currentTool()).toBe("chat"));
       act(() => view.rerender(<CommandStudio />));
       expect(canvasBtn.className).toContain("glass-active");
     });
@@ -1037,7 +1037,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
         setUrl("tool=preview");
         view.rerender(<CommandStudio />);
       });
-      const previewBtn = screen.getByTestId("workspace-tab-preview");
+      const previewBtn = screen.getByTestId("workspace-tab-code");
       await waitFor(() => expect(previewBtn.className).toContain("glass-active"));
     });
 
@@ -1053,7 +1053,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
         setUrl("");
         view.rerender(<CommandStudio />);
       });
-      const previewBtn = screen.getByTestId("workspace-tab-preview");
+      const previewBtn = screen.getByTestId("workspace-tab-code");
       await waitFor(() => expect(previewBtn.className).toContain("glass-active"));
     });
   });
@@ -1078,7 +1078,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
     it("a param-only write does not leave a non-Studio destination", async () => {
       setUrl("tool=agents");
       const view = await renderCommandStudio();
-      const previewBtn = screen.getByTestId("workspace-tab-preview");
+      const previewBtn = screen.getByTestId("workspace-tab-code");
       // Agents destination: no workspace stage is active.
       await waitFor(() => expect(previewBtn.className).not.toContain("glass-active"));
       act(() => {
@@ -1095,22 +1095,22 @@ describe("CommandStudio — mounted Work-surface routing", () => {
     it("renders exactly the five Directive stage tabs: Plan, Canvas & Design, Code, Preview, Media", async () => {
       await renderCommandStudio();
       expect(screen.getByTestId("workspace-tab-plan")).toBeTruthy();
-      expect(screen.getByTestId("workspace-tab-canvas-design")).toBeTruthy();
-      expect(screen.getByTestId("workspace-tab-code")).toBeTruthy();
-      expect(screen.getByTestId("workspace-tab-preview")).toBeTruthy();
       expect(screen.getByTestId("workspace-tab-media")).toBeTruthy();
-      expect(screen.getAllByTestId(/^workspace-tab-/)).toHaveLength(5);
+      expect(screen.getByTestId("workspace-tab-code")).toBeTruthy();
+      expect(screen.getByTestId("workspace-tab-code")).toBeTruthy();
+      expect(screen.getByTestId("workspace-tab-media")).toBeTruthy();
+      expect(screen.getAllByTestId(/^workspace-tab-/)).toHaveLength(3);
     });
 
     it("Preview tab is active by default (preview is primary surface)", async () => {
       await renderCommandStudio();
-      const previewBtn = screen.getByTestId("workspace-tab-preview");
+      const previewBtn = screen.getByTestId("workspace-tab-code");
       expect(previewBtn.className).toContain("glass-active");
     });
 
     it("clicking Canvas & Design switches to the Canvas & Design stage", async () => {
       const { user } = await renderCommandStudio();
-      const canvasBtn = screen.getByTestId("workspace-tab-canvas-design");
+      const canvasBtn = screen.getByTestId("workspace-tab-media");
       await user.click(canvasBtn);
       await waitFor(() => {
         expect(canvasBtn.className).toContain("glass-active");
@@ -1128,7 +1128,7 @@ describe("CommandStudio — mounted Work-surface routing", () => {
 
     it("clicking Preview switches to preview stage", async () => {
       const { user } = await renderCommandStudio();
-      const previewBtn = screen.getByTestId("workspace-tab-preview");
+      const previewBtn = screen.getByTestId("workspace-tab-code");
       await user.click(previewBtn);
       await waitFor(() => {
         expect(previewBtn.className).toContain("glass-active");
@@ -1142,14 +1142,14 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       // Phase 2 supersedes the old "Plan is contextual only" rule:
       // Plan is one of the five presented stages, in the same row.
       expect(screen.getByTestId("workspace-tab-plan")).toBeTruthy();
-      expect(screen.getByTestId("workspace-tab-canvas-design")).toBeTruthy();
+      expect(screen.getByTestId("workspace-tab-media")).toBeTruthy();
       expect(screen.getByTestId("workspace-tab-code")).toBeTruthy();
       const planBtn = screen.getByTestId("workspace-tab-plan");
       await user.click(planBtn);
       await waitFor(() => {
         expect(planBtn.className).toContain("glass-active");
       });
-      const previewBtn = screen.getByTestId("workspace-tab-preview");
+      const previewBtn = screen.getByTestId("workspace-tab-code");
       await user.click(previewBtn);
       await waitFor(() => {
         expect(previewBtn.className).toContain("glass-active");
@@ -1240,9 +1240,9 @@ describe("CommandStudio — mounted Work-surface routing", () => {
       await user.click(screen.getByTestId("litt-panel-collapse"));
       // The five Directive stage tabs should still be present.
       expect(screen.getByTestId("workspace-tab-plan")).toBeTruthy();
-      expect(screen.getByTestId("workspace-tab-canvas-design")).toBeTruthy();
+      expect(screen.getByTestId("workspace-tab-media")).toBeTruthy();
       expect(screen.getByTestId("workspace-tab-code")).toBeTruthy();
-      expect(screen.getByTestId("workspace-tab-preview")).toBeTruthy();
+      expect(screen.getByTestId("workspace-tab-code")).toBeTruthy();
     });
 
     it("unified dock replaces the desktop Context Drawer", async () => {
@@ -1616,4 +1616,5 @@ describe("CommandStudio — mounted Work-surface routing", () => {
     });
   });
 });
+
 

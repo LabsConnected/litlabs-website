@@ -1357,7 +1357,7 @@ export function VoiceSessionProvider({
         finishUnspokenTurn();
         return;
       }
-      if (options?.voiceTurn && !ttsEnabledRef.current && !explicitlyOff) {
+      if (options?.voiceTurn && !explicitlyOff) {
         // Voice in = voice out. Persist the now-visible ON state so the
         // composer pill and Settings agree; only an explicit OFF wins.
         ttsEnabledRef.current = true;

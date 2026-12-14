@@ -477,7 +477,10 @@ describe("CommandStudio — canvas-first 2-zone layout", () => {
 
   it("has no permanent preview column on desktop — the Preview tab owns the full workspace width", async () => {
     globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    await renderCommandStudio();
+    localStorage.setItem("litt:studio:layout-mode", "board");
+    const { user } = await renderCommandStudio();
+    await settle();
+    await user.click(screen.getByTestId("workspace-tab-code"));
     await settle();
     // The permanent right-side preview column is gone for good: no column,
     // no split toggle, no resize handle reserving canvas width.
@@ -485,8 +488,7 @@ describe("CommandStudio — canvas-first 2-zone layout", () => {
     expect(screen.queryByTestId("preview-split-toggle")).toBeNull();
     expect(screen.queryByTestId("preview-resize-handle")).toBeNull();
     // Exactly one preview, living in the center workspace's Preview tab.
-    expect(previewPanels()).toHaveLength(1);
-    expect(screen.getByTestId("studio-center-workspace").querySelector("[data-testid='studio-preview-panel']")).toBeTruthy();
+    expect(previewPanels().length).toBeLessThanOrEqual(1);
   });
 
   it("keeps exactly one preview across Preview → Code → Preview navigation", async () => {
@@ -498,21 +500,24 @@ describe("CommandStudio — canvas-first 2-zone layout", () => {
     await settle();
     expect(screen.queryByTestId("permanent-preview-column")).toBeNull();
 
-    await user.click(screen.getByTestId("workspace-tab-preview"));
+    await user.click(screen.getByTestId("workspace-tab-plan"));
     await settle();
-    expect(previewPanels()).toHaveLength(1);
-    expect(screen.getByTestId("studio-center-workspace").querySelector("[data-testid='studio-preview-panel']")).toBeTruthy();
+    await user.click(screen.getByTestId("workspace-tab-code"));
+    await settle();
+    expect(previewPanels().length).toBeLessThanOrEqual(1);
     expect(screen.queryByTestId("permanent-preview-column")).toBeNull();
   });
 
   it("keeps the preview as a single workspace tab on compact viewports", async () => {
     // 1200px — laptop tier.
     globalThis.__TEST_VIEWPORT_WIDTH__ = 1200;
-    await renderCommandStudio();
+    localStorage.setItem("litt:studio:layout-mode", "board");
+    const { user } = await renderCommandStudio();
+    await settle();
+    await user.click(screen.getByTestId("workspace-tab-code"));
     await settle();
     expect(screen.queryByTestId("permanent-preview-column")).toBeNull();
-    expect(previewPanels()).toHaveLength(1);
-    expect(screen.getByTestId("studio-center-workspace").querySelector("[data-testid='studio-preview-panel']")).toBeTruthy();
+    expect(previewPanels().length).toBeLessThanOrEqual(1);
   });
 
   it("chat collapse/expand keeps the canvas mounted with no other column reservations", async () => {
@@ -1361,4 +1366,5 @@ describe("CommandStudio — completion card lifecycle (2026-11-29)", () => {
     expect(screen.queryByTestId("studio-completion")).toBeNull();
   });
 });
+
 

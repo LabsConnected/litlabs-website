@@ -527,7 +527,7 @@ describe("MobileStudioTopBar — chat-first surfaces", () => {
       expect(screen.getByTestId("studio-preview-panel")).toBeTruthy();
     });
     expect(screen.getByTestId("litt-mobile-sheet-mount")).toHaveStyle({ display: "none" });
-    expect(screen.getByTestId("mobile-surface-label")).toHaveTextContent("Static View");
+    expect(screen.getByTestId("mobile-surface-label")).toHaveTextContent("Code");
     const back = screen.getByTestId("mobile-back-to-chat");
     expect(back).toHaveAttribute("aria-label", "Back to chat");
     // The labeled return works: Back to chat opens the sheet.

@@ -86,26 +86,26 @@ function mountSession() {
 }
 
 describe("speakText — free browser speech, no cloud path", () => {
-  it("does not speak by default (spoken replies default OFF)", async () => {
+  it("speaks by default (spoken replies default ON)", async () => {
     const fetchMock = vi.fn(async () => {
       throw new Error("no network voice calls allowed");
     });
     vi.stubGlobal("fetch", fetchMock);
 
     const getSession = mountSession();
-    expect(getSession().ttsEnabled).toBe(false);
+    expect(getSession().ttsEnabled).toBe(true);
     await act(async () => {
       await getSession().speakText("Hello there");
     });
 
-    expect(vi.mocked(window.speechSynthesis.speak)).not.toHaveBeenCalled();
+    expect(vi.mocked(window.speechSynthesis.speak)).toHaveBeenCalled();
     expect(mocks.inworld.speakText).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("voice-in speaks back when the pref was never set, and persists ON", async () => {
     const getSession = mountSession();
-    expect(getSession().ttsEnabled).toBe(false);
+    expect(getSession().ttsEnabled).toBe(true);
     await act(async () => {
       await getSession().speakText("Hey Larry, I hear you.", { voiceTurn: true });
     });
@@ -148,19 +148,19 @@ describe("speakText — free browser speech, no cloud path", () => {
 
   it("toggleTts persists the choice in the shared pref key", async () => {
     const getSession = mountSession();
-    expect(getSession().ttsEnabled).toBe(false);
-
-    act(() => {
-      getSession().toggleTts();
-    });
     expect(getSession().ttsEnabled).toBe(true);
-    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("1");
 
     act(() => {
       getSession().toggleTts();
     });
     expect(getSession().ttsEnabled).toBe(false);
     expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("0");
+
+    act(() => {
+      getSession().toggleTts();
+    });
+    expect(getSession().ttsEnabled).toBe(true);
+    expect(localStorage.getItem("litt:voice:ttsEnabled")).toBe("1");
   });
 
   it("stopSpeaking cancels browser speech immediately", async () => {
