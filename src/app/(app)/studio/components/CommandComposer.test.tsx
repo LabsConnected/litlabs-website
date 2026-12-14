@@ -616,12 +616,11 @@ describe("CommandComposer — Larry phone voice correction (2026-12-11)", () => 
     voiceMock.transcriptCallback = null;
   });
 
-  it("shows a plain Voice replies pill with its state", () => {
+  it("voice replies live on the bottom icon, no pill", () => {
     voiceMock.ttsEnabled = true;
     render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
-    const pill = screen.getByTestId("composer-tts-toggle");
-    expect(pill).toHaveTextContent("Voice replies on");
-    expect(pill).toHaveAttribute("aria-checked", "true");
+    expect(screen.queryByTestId("composer-tts-toggle")).toBeNull();
+    expect(screen.getByRole("button", { name: "Voice reply settings" })).toBeInTheDocument();
   });
 
   it("auto-send sends finalized dictation and speaks the reply as a voice turn", async () => {

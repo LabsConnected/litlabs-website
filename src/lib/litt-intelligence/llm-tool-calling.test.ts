@@ -1868,7 +1868,7 @@ describe("callLLMWithTools — exhaustion and privacy", () => {
     } catch (err) {
       expect(err).toBeInstanceOf(AllRoutesFailedError);
       const e = err as AllRoutesFailedError;
-      expect(e.message).toMatch(/All tool-calling models failed/);
+      expect(e.message).toMatch(/LiTT hit a snag reaching its models/);
       expect(e.failures.length).toBeGreaterThanOrEqual(2);
       expect(e.failures.map((f) => f.provider)).toContain("gemini");
       expect(e.failures.map((f) => f.provider)).toContain("openrouter");

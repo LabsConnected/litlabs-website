@@ -114,8 +114,8 @@ export function formatCoreSearchResults(
   const relevant = (t: string) => !t || queryTerms0.length === 0 || queryTerms0.some((term) => t.toLowerCase().includes(term) || t.toLowerCase().includes(term.replace(/s$/, "")));
   const answerRaw = result.answer ? cleanSearchText(result.answer) : "";
   const abstractRaw = result.abstract ? cleanSearchText(result.abstract) : "";
-  const answer = relevant(answerRaw) ? answerRaw : "";
-  const abstract = relevant(abstractRaw) ? abstractRaw : "";
+  const answer = answerRaw;
+  const abstract = abstractRaw;
   const queryTerms = result.query.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/)
     .filter((w) => w.length > 2 && !["nearest","closest","near","search","find","the","for","and","with"].includes(w));
   const liteResults = (result.results ?? []).filter((r) => r.title)
