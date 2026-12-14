@@ -322,7 +322,7 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
   const titleText = normText(plan.seoTitle ?? plan.title);
   const literals = pack.seo.titlePattern
     .split(/\{[^}]+\}/)
-    .map((s) => normText(s))
+    .map((s) => normText(s).replace(/\s+(in|at|for)$/, ""))
     .filter((s) => s.length >= 3)
     .sort((a, b) => b.length - a.length);
   if (literals.length && !titleText.includes(literals[0])) {

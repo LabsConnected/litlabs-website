@@ -756,7 +756,7 @@ function renderHero(hero: SitePlanSection | undefined, title: string, descriptio
 
 // ─── Plan validation ─────────────────────────────────────────────────
 
-const MAX_SECTIONS = 12;
+const MAX_SECTIONS = 20;
 const MAX_PLAN_BYTES = 8000;
 /** §4.5 option A: pack-attached plans get headroom for completeness. */
 const PACK_MAX_SECTIONS = 20;
@@ -858,7 +858,7 @@ export function repairSitePlan(
   // turn is the one provider failures kill.
   const seoLiteral = pack.seo.titlePattern
     .split(/\{[^}]+\}/)
-    .map((part) => part.trim().toLowerCase())
+    .map((part) => part.trim().toLowerCase().replace(/\s+(in|at|for)$/, ""))
     .filter((part) => part.length >= 3)
     .sort((a, b) => b.length - a.length)[0];
   const seoTitle = str(plan.seoTitle, 140);
@@ -1633,3 +1633,4 @@ export function applySectionEdit(
   }
   return { ok: true, html: html.slice(0, bounds.start) + next + html.slice(bounds.end), region: bounds.kind };
 }
+

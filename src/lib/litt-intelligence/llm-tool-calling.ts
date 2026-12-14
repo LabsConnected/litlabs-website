@@ -2636,10 +2636,8 @@ export async function callLLMWithTools(
       // Bounded per-attempt timeout from the shared absolute deadline.
       // No single attempt may eat the 90s turn (150s Ollama did):
       // cap at 45s so fallback/deterministic settle inside the turn.
-      const attemptTimeoutMs = computeAttemptTimeout(
-        options?.deadlineMs,
-        Math.min(route.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS, 45_000),
-      );
+      const cappedTimeoutMs = Math.min(route.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS, 45_000);
+      const attemptTimeoutMs = computeAttemptTimeout(options?.deadlineMs, cappedTimeoutMs);
       if (attemptTimeoutMs === null) {
         const remainingMs = options?.deadlineMs ? options.deadlineMs - Date.now() : 0;
         logRoute("budget_exhausted", {
@@ -2653,7 +2651,7 @@ export async function callLLMWithTools(
         );
       }
       const wasDeadlineConstrained =
-        options?.deadlineMs !== undefined && attemptTimeoutMs < route.timeoutMs;
+        options?.deadlineMs !== undefined && attemptTimeoutMs < cappedTimeoutMs;
 
       // Keep the original request and fallback eligibility immutable. Only the
       // selected attempt's output allowance changes, not messages, tools,

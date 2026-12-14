@@ -134,7 +134,7 @@ describe("ACC-07 build scope — the approval architecture", () => {
     expect(result.pendingApproval?.grantsBuildScope).toBe(true);
     expect(result.pendingApproval?.buildScopeApproved).toBe(false);
     expect(result.pendingApproval?.reason).toContain("Approve this build?");
-    expect(result.pendingApproval?.reason).toContain("does NOT cover publishing or deploying");
+    expect(result.pendingApproval?.reason).toContain("Publishing still asks separately");
   });
 
   it("after the scope approval, further in-scope writes proceed without re-prompting", async () => {

@@ -137,7 +137,7 @@ describe("runAgentLoopV2 — deterministic failure reasons", () => {
       },
     );
 
-    expect(result.modelFailed).toContain("Agent budget exhausted");
+    expect(result.modelFailed).toContain("LiTT hit a snag reaching its models");
     expect(result.cancelled).toBe(false);
     expect(result.events.some((e) => e.type === "model_failed")).toBe(true);
     expect(result.events.some((e) => e.type === "finished")).toBe(true);
@@ -159,7 +159,7 @@ describe("runAgentLoopV2 — deterministic failure reasons", () => {
       },
     );
 
-    expect(result.modelFailed).toContain("aborted by upstream");
+    expect(result.modelFailed).toContain("LiTT hit a snag reaching its models");
     expect(result.cancelled).toBe(false);
     expect(result.events.some((e) => e.type === "model_failed")).toBe(true);
     expect(result.events.some((e) => e.type === "finished")).toBe(true);
