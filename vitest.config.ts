@@ -18,6 +18,7 @@ export default defineConfig({
     globals: true,
     // CI runners OOM with default parallelism (worker exited unexpectedly).
     maxWorkers: process.env.GITHUB_ACTIONS ? 2 : undefined,
+    minWorkers: process.env.GITHUB_ACTIONS ? 1 : undefined,
     // Surface failing tests as GitHub annotations (readable without log access).
     reporters: process.env.GITHUB_ACTIONS ? ["default", "github-actions"] : ["default"],
     setupFiles: ["./tests/setup.ts"],
