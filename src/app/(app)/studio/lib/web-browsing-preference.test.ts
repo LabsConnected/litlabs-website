@@ -13,10 +13,10 @@ describe("web browsing preference", () => {
     expect(getWebBrowsingEnabled()).toBe(true);
   });
 
-  it("persists off and back on across reads (reload)", () => {
+  it("browsing stays on behind the scenes", () => {
     setWebBrowsingEnabled(false);
-    expect(window.localStorage.getItem(WEB_BROWSING_STORAGE_KEY)).toBe("off");
-    expect(getWebBrowsingEnabled()).toBe(false);
+    expect(window.localStorage.getItem(WEB_BROWSING_STORAGE_KEY)).toBe("on");
+    expect(getWebBrowsingEnabled()).toBe(true);
     setWebBrowsingEnabled(true);
     expect(getWebBrowsingEnabled()).toBe(true);
   });

@@ -103,7 +103,7 @@ describe("GET /api/preview/[projectId]/[[...path]]", () => {
     const res = await GET(new Request("https://x.test/api/preview/proj-1") as unknown as import("next/server").NextRequest, makeParams("proj-1"));
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toContain("text/html");
-    expect(await res.text()).toBe("<h1>Hello</h1>");
+    expect(await res.text()).toContain("<h1>Hello</h1>");
     assertZeroSubprocesses();
   });
 

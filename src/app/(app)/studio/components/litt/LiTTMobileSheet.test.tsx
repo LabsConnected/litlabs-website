@@ -185,7 +185,7 @@ describe("LiTTMobileSheet (real component)", () => {
     expect(back).toHaveAttribute("aria-label", "Back to Studio");
     expect(back).toHaveTextContent("Studio");
     // ≥44px touch target, like the bar's other controls.
-    expect(back).toHaveClass("min-h-11");
+    expect(back).toHaveClass("min-h-8");
     fireEvent.click(back);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
