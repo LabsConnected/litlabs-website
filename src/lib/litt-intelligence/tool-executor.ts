@@ -238,7 +238,6 @@ const EXPLICIT_SEARCH_PATTERNS = [
   // tool, never reach a model that refuses live search.
   /\b(?:can|could)\s+you\s+(?:search|google|look\s+up|find)\b/i,
   /\bsearch\s+up\b/i,
-  /\bsearch\s+for\b/i,
   /\b(?:nearest|closest)\b/i,
   // Local places (Larry 2026-12-13: never invent locations): any
   // near-me / where-is / places-in ask forces real web search.
@@ -286,7 +285,7 @@ export function detectWebSearchIntent(message: string): boolean {
 export function extractSearchQuery(message: string): string {
   const patterns = [
     /(?:search\s+(?:the\s+)?(?:web|internet|online)\s+for)\s+(.+)/i,
-    /(?:search up|search for|google|look up|find online)\s+(?:the\s+)?(.+)/i,
+    /(?:search up|search for|google|look up|find online)\s+(.+)/i,
     /(?:what's the latest|what is the latest|what's happening|what is happening)\s+(?:on|with|in|about)?\s*(.+)/i,
     /(?:what's the|what is the|current)\s+(?:price of|cost of)?\s*(.+)/i,
     /(?:who won|who is winning|what's the score)\s+(.+)/i,
