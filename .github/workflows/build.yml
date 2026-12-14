@@ -118,25 +118,25 @@ jobs:
       - name: Test shard 1/4
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-        run: pnpm exec vitest run --shard=1/4
+        run: node scripts/ci-vitest-shard.mjs 1/4
 
       - name: Test shard 2/4
         if: always()
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-        run: pnpm exec vitest run --shard=2/4
+        run: node scripts/ci-vitest-shard.mjs 2/4
 
       - name: Test shard 3/4
         if: always()
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-        run: pnpm exec vitest run --shard=3/4
+        run: node scripts/ci-vitest-shard.mjs 3/4
 
       - name: Test shard 4/4
         if: always()
         env:
           NODE_OPTIONS: --max-old-space-size=6144
-        run: pnpm exec vitest run --shard=4/4
+        run: node scripts/ci-vitest-shard.mjs 4/4
 
 
       - name: Production build
