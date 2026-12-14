@@ -60,7 +60,7 @@ describe("LiTTPresence", () => {
 });
 
 describe("LiTTPresence — F1 brand consolidation (slice B)", () => {
-  const BRAND_ALT = "LiTTree LabStudios Logo";
+  const BRAND_ALT = "LiTT";
 
   it.each([
     ["chat-avatar", "thinking", "md"],

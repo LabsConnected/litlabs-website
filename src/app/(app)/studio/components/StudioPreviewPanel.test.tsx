@@ -326,7 +326,7 @@ describe("StudioPreviewPanel", () => {
       expect(screen.getByText("Authentication configuration error")).toBeTruthy();
     });
     // Must NOT show the generic label
-    expect(screen.queryByText("Static View failed to start")).toBeNull();
+    expect(screen.queryByText("Preview failed to start")).toBeNull();
     // Must show the truthful error reason
     await waitFor(() => {
       expect(screen.getByText(/Clerk secret key or publishable key is invalid/)).toBeTruthy();
@@ -346,7 +346,7 @@ describe("StudioPreviewPanel", () => {
     await waitFor(() => {
       expect(screen.getByText("Authentication configuration error")).toBeTruthy();
     });
-    expect(screen.queryByText("Static View failed to start")).toBeNull();
+    expect(screen.queryByText("Preview failed to start")).toBeNull();
     await waitFor(() => {
       expect(screen.getByText(/publishable key/)).toBeTruthy();
     });
@@ -426,7 +426,7 @@ describe("StudioPreviewPanel", () => {
       // Workspace truth has NOT resolved. The preview GET says not_started,
       // which is the auto-start trigger — so a POST here is the race.
       await waitFor(() => {
-        expect(screen.getByText("Static View not started")).toBeTruthy();
+        expect(screen.getByText("Preview not started")).toBeTruthy();
       });
       await new Promise((r) => setTimeout(r, 150));
       expect(postCount).toBe(0);
@@ -445,7 +445,7 @@ describe("StudioPreviewPanel", () => {
       render(<StudioPreviewPanel projectId="project-1" projectName="Demo" repositoryName={null} branch={null} workspaceStatus="not_prepared" />);
 
       await waitFor(() => {
-        expect(screen.getByText("No Static View yet")).toBeTruthy();
+        expect(screen.getByText("No preview yet")).toBeTruthy();
       });
       await new Promise((r) => setTimeout(r, 150));
       expect(postCount).toBe(0);
@@ -482,7 +482,7 @@ describe("StudioPreviewPanel", () => {
 
       const { rerender } = render(<StudioPreviewPanel projectId="project-1" projectName="Demo" repositoryName={null} branch={null} workspaceStatus="not_prepared" />);
 
-      await waitFor(() => expect(screen.getByText("Static View not started")).toBeTruthy());
+      await waitFor(() => expect(screen.getByText("Preview not started")).toBeTruthy());
       expect(postCount).toBe(0);
 
       // Content truth lands AFTER the not_started status is already on screen.
@@ -510,7 +510,7 @@ describe("StudioPreviewPanel", () => {
       render(<StudioPreviewPanel projectId="project-1" projectName="Demo" repositoryName={null} branch={null} workspaceStatus="not_prepared" />);
 
       await waitFor(() => {
-        expect(screen.getByText("No Static View yet")).toBeTruthy();
+        expect(screen.getByText("No preview yet")).toBeTruthy();
       });
       await new Promise((r) => setTimeout(r, 150));
       expect(postCount).toBe(0);
