@@ -2228,6 +2228,8 @@ export function deterministicComposeResponse(
       toolId: "site.compose",
       inputs: {
         title,
+        allowOverwrite: true,
+        seoTitle: dog ? `${title} - Pet Services in Spring Lake, Michigan` : undefined,
         description: dog ? "Gentle grooming and spa care for Spring Lake dogs." : `${title} — quality service, clear communication, easy booking.`,
         theme: /blue|ocean|dog|groom/i.test(lastUser) ? "ocean" : "light",
         accentHue: 210,
@@ -2270,7 +2272,8 @@ export function deterministicComposeResponse(
             { name: "name", label: "Name", type: "text", required: true },
             { name: "phone", label: "Phone", type: "tel", required: true },
             { name: "email", label: "Email", type: "email" },
-            { name: "pet", label: dog ? "Pet name & breed" : "Details", type: "text" },
+            { name: dog ? "pet_name" : "details", label: dog ? "Pet name" : "Details", type: "text" },
+            ...(dog ? [{ name: "breed", label: "Breed", type: "text" }] : []),
             { name: "service", label: "Service", type: "text" },
             { name: "date", label: "Preferred date", type: "date" },
             { name: "notes", label: "Notes", type: "textarea" },
@@ -2631,9 +2634,11 @@ export async function callLLMWithTools(
       }
 
       // Bounded per-attempt timeout from the shared absolute deadline.
+      // No single attempt may eat the 90s turn (150s Ollama did):
+      // cap at 45s so fallback/deterministic settle inside the turn.
       const attemptTimeoutMs = computeAttemptTimeout(
         options?.deadlineMs,
-        route.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS,
+        Math.min(route.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS, 45_000),
       );
       if (attemptTimeoutMs === null) {
         const remainingMs = options?.deadlineMs ? options.deadlineMs - Date.now() : 0;

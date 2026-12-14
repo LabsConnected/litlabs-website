@@ -1148,7 +1148,9 @@ export function repairSitePlan(
         const key = canonField(f);
         if (seen.has(key)) continue;
         seen.add(key);
-        merged.push({ ...f });
+        // Pack validation requires exact "pet name"; canonicalize TO it,
+        // never delete the top-up as duplicate of loose "pet" (bounce loop).
+        merged.push(key === "pet" ? { ...f, name: "pet_name", label: "Pet name" } : { ...f });
       }
     }
     keep.fields = merged;
