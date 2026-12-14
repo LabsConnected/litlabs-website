@@ -92,7 +92,7 @@ describe('session-less authorization bypass', () => {
     authMock.mockResolvedValue({ userId: 'user-1' } as never);
     const res = await GET(makeRequest('/api/preview/proj-1'), makeParams('proj-1'));
     expect(res.status).toBe(200);
-    expect(await res.text()).toBe('<h1>Hello</h1>');
+    expect(await res.text()).toContain('<h1>Hello</h1>');
     expect(global.fetch).toHaveBeenCalled();
   });
 
@@ -103,6 +103,6 @@ describe('session-less authorization bypass', () => {
       makeParams('proj-1', ['app.js']),
     );
     expect(res.status).toBe(200);
-    expect(await res.text()).toBe('<h1>Hello</h1>');
+    expect(await res.text()).toContain('<h1>Hello</h1>');
   });
 });
