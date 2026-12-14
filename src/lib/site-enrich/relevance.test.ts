@@ -163,3 +163,17 @@ describe("beach rejection", () => {
     expect(scoreRelevance("dog grooming bath", { title: "Dog running on beach by ocean", tags: ["dog", "beach", "ocean"] }).accept).toBe(false);
   });
 });
+
+describe("grooming context relevance (2026-12-13 clean flow)", () => {
+  it("rejects pool, office and grass dogs for grooming", () => {
+    for (const title of ["dog lounging by teal pool","puppies with woman in cluttered office","puppy in grass field"]) {
+      expect(scoreRelevance("dog grooming gallery", { title, tags:["dog"] }).accept).toBe(false);
+    }
+  });
+  it("rejects dog-only with no grooming activity", () => {
+    expect(scoreRelevance("dog grooming gallery", { title:"happy dog", tags:["dog","pet"] }).accept).toBe(false);
+  });
+  it("accepts groomer brushing a dog", () => {
+    expect(scoreRelevance("dog grooming gallery", { title:"woman groomer brushing dog in salon", tags:["dog","grooming","brush"] }).accept).toBe(true);
+  });
+});

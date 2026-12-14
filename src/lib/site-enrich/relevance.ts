@@ -186,7 +186,8 @@ export function scoreRelevance(
   // (last topic token — the item itself, e.g. "cake") must match.
   const PERSON_TOKENS = ["person", "people", "face", "portrait", "woman", "man", "girl", "boy", "selfie", "headshot"];
   const topicHasPerson = wanted.some((t) => PERSON_TOKENS.includes(t));
-  if (!topicHasPerson && PERSON_TOKENS.some((t) => weighted.has(t))) {
+  const groomingActivityEarly = ["groom","grooming","bath","bathing","brush","brushing","trim","salon","spa"].some((t) => weighted.has(t));
+  if (!topicHasPerson && !groomingActivityEarly && PERSON_TOKENS.some((t) => weighted.has(t))) {
     return {
       score: 0,
       accept: false,
@@ -238,6 +239,15 @@ export function scoreRelevance(
   const topicAsksOutdoor = wanted.some((t) => OUTDOOR_TOKENS.includes(t));
   if (topicIsGrooming && !topicAsksOutdoor && OUTDOOR_TOKENS.some((t) => weighted.has(t))) {
     return { score: 0, accept: false, unknown: false, reasons: ["candidate signals an outdoor scene for a grooming topic"] };
+  }
+  const CONTEXT_TOKENS = ["pool","swimming","swim","office","desk","computer","grass","field","park","garden","sofa","couch","bedroom","kitchen"];
+  const topicAsksContext = wanted.some((t) => CONTEXT_TOKENS.includes(t));
+  if (topicIsGrooming && !topicAsksContext && CONTEXT_TOKENS.some((t) => weighted.has(t))) {
+    return { score: 0, accept: false, unknown: false, reasons: ["candidate signals pool/office/outdoor-home context for a grooming topic"] };
+  }
+  const ACTIVITY_TOKENS = ["groom","grooming","groomed","bath","bathing","brush","brushing","trim","salon","spa","clipper","scissors","shampoo","dryer","towel"];
+  if (topicIsGrooming && !ACTIVITY_TOKENS.some((t) => weighted.has(t))) {
+    return { score: 0, accept: false, unknown: false, reasons: ["candidate shows an animal but no grooming activity"] };
   }
   let covered = 0;
   let maxWeight = 0;
