@@ -464,12 +464,6 @@ const PLACEHOLDER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1600" he
  */
 export const PLACEHOLDER_DATA_URI = `data:image/svg+xml;utf8,${encodeURIComponent(PLACEHOLDER_SVG)}`;
 
-interface TransportLike {
-  listFiles(path: string): Promise<{ entries: Array<{ name: string; type: string }> }>;
-  readFile(path: string): Promise<{ content: string; size: number }>;
-  writeFile(path: string, content: string): Promise<{ saved: boolean }>;
-}
-
 function slotKeywords(attr: string, fallback: string): string {
   const kw = attr.trim();
   return kw || fallback;
@@ -610,19 +604,6 @@ function stockKeywordsFromHtml(html: string, limit = 6): string {
   // Fewer than three measurable content tokens means the page is too
   // sparse to distill — the caller's title/h1 base carries more signal.
   return picked.length >= 3 ? picked.join(" ") : "";
-}
-
-async function ensurePlaceholderSvg(transport: TransportLike): Promise<string | null> {
-  try {
-    const existing = await transport.listFiles("assets/images").catch(() => null);
-    if (existing?.entries?.some((e) => e.name === "placeholder.svg")) {
-      return PLACEHOLDER_SVG_PATH;
-    }
-    await transport.writeFile(PLACEHOLDER_SVG_PATH, PLACEHOLDER_SVG);
-    return PLACEHOLDER_SVG_PATH;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -837,6 +818,16 @@ export async function enrichStaticSiteVisuals(
       // and varied keywords; a still-identical image counts as a failure
       // so the slot falls back to the honest placeholder.
       let attempt = await downloadViaProviders(keywords, keywords.slice(0, 30), signal);
+      if (!attempt) {
+        // Broader retry: long slot subjects ("groomer brushing fluffy
+        // dog in salon") relevance-reject everywhere; the head nouns
+        // usually resolve a real relevant photo.
+        const broad = keywords.split(/\s+/).filter((w) => w.length > 2).slice(0, 3).join(" ");
+        if (broad && broad !== keywords) {
+          seed += 3;
+          attempt = await downloadViaProviders(broad, broad.slice(0, 30), signal);
+        }
+      }
       if (!attempt && topic && topic !== keywords) {
         // Slot-specific keywords missed every real-photo provider;
         // retry once with the site topic before honest placeholder.
@@ -968,20 +959,19 @@ export async function enrichStaticSiteVisuals(
         // slot drops out entirely (fewer slots, quality over count);
         // hero/about slots keep the honest labeled placeholder and
         // stay named unresolved so the quality gate still sees them.
-        const isGallerySlot = /data-litt-slot\s*=\s*["']gallery["']/i.test(slot.raw);
-        if (!sitePath && isGallerySlot) {
+        if (!sitePath) {
+          // Never ship placeholder.svg (Larry full-love): unresolved
+          // hero/gallery/about slot drops, named unresolved so the
+          // quality gate fails honestly instead of rendering fake.
+          report.placeholdersUsed += 1;
+          if (!report.unresolvedPlaceholders.includes(`image slot: ${slot.keywords ?? "photo"}`)) {
+            report.unresolvedPlaceholders.push(`image slot: ${slot.keywords ?? "photo"}`);
+          }
           html = html.replace(slot.raw, "");
           changed = true;
           continue;
         }
-        const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport)) ?? PLACEHOLDER_DATA_URI;
-        if (!sitePath) {
-          report.placeholdersUsed += 1;
-          fileSet.add(PLACEHOLDER_SVG_PATH);
-          if (!report.unresolvedPlaceholders.includes(`image slot: ${slot.keywords ?? "photo"}`)) {
-            report.unresolvedPlaceholders.push(`image slot: ${slot.keywords ?? "photo"}`);
-          }
-        }
+        const finalSrc = sitePath;
         // The slot label is REPLACED by the permanent asset identity
         // (data-litt-asset="<canonical id>") when registration produced
         // one — never left as a bare keyword slot, never silently
@@ -1130,33 +1120,38 @@ export async function enrichStaticSiteVisuals(
             const alt = ref.raw.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
             const placed = await resolveImage(alt || topic, overallSignal, refPlacement);
             const sitePath = placed?.sitePath ?? null;
-            const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport)) ?? PLACEHOLDER_DATA_URI;
             if (!sitePath) {
               report.placeholdersUsed += 1;
-              fileSet.add(PLACEHOLDER_SVG_PATH);
+              if (!report.unresolvedPlaceholders.includes(src)) report.unresolvedPlaceholders.push(src);
+              html = html.replace(ref.raw, ref.kind === "img" ? "" : ref.raw.replace(src, ""));
+              changed = true;
+              continue;
             }
-            html = html.replace(ref.raw, rewritePlaced(finalSrc, placed?.assetId ?? null));
+            html = html.replace(ref.raw, rewritePlaced(sitePath, placed?.assetId ?? null));
             changed = true;
           }
         } else if (isPlaceholder || isLocalPlaceholder || relMissing) {
           const alt = ref.raw.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
           const placed = await resolveImage(alt || topic, overallSignal, refPlacement);
           const sitePath = placed?.sitePath ?? null;
-          if (!sitePath && ref.kind === "img" && (isPlaceholder || isLocalPlaceholder) && (refs.filter((r) => r.kind === "img").length > 1 || /gallery|happy|guest/i.test(ref.raw))) {
+          if (!sitePath && ref.kind === "img" && (isPlaceholder || isLocalPlaceholder)) {
             // Unresolved placeholder slot drops out (quality over
             // count) instead of shipping placeholder.svg and failing
             // the test-evidence stage.
+            report.placeholdersUsed += 1;
+            if (!report.unresolvedPlaceholders.includes(src)) report.unresolvedPlaceholders.push(src);
             html = html.replace(ref.raw, "");
             changed = true;
             continue;
           }
-          const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport)) ?? PLACEHOLDER_DATA_URI;
           if (!sitePath) {
             report.placeholdersUsed += 1;
-            fileSet.add(PLACEHOLDER_SVG_PATH);
             if (!report.unresolvedPlaceholders.includes(src)) report.unresolvedPlaceholders.push(src);
+            html = html.replace(ref.raw, ref.kind === "img" ? "" : ref.raw.replace(src, ""));
+            changed = true;
+            continue;
           }
-          html = html.replace(ref.raw, rewritePlaced(finalSrc, placed?.assetId ?? null));
+          html = html.replace(ref.raw, rewritePlaced(sitePath, placed?.assetId ?? null));
           changed = true;
         }
       }

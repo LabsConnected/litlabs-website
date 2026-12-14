@@ -318,7 +318,7 @@ describe("enrichStaticSiteVisuals", () => {
     expect(transport.files.get("index.html")).not.toContain("cdn.example.com");
   });
 
-  it("falls back to a local SVG placeholder when every provider fails", async () => {
+  it("drops the slot, never ships placeholder.svg, when every provider fails", async () => {
     const transport = makeTransport({
       "index.html": `<img data-litt-image="anything" alt="x">`,
     });
@@ -329,7 +329,7 @@ describe("enrichStaticSiteVisuals", () => {
     const html = transport.files.get("index.html")!;
     expect(report.imagesResolved).toBe(0);
     expect(report.placeholdersUsed).toBe(1);
-    expect(html).toContain('src="assets/images/placeholder.svg"');
+    expect(html).not.toContain("placeholder.svg");
     expect(html).not.toContain("data-litt-image");
   });
 
@@ -345,7 +345,7 @@ describe("enrichStaticSiteVisuals", () => {
     // Fewer gallery slots, quality over count: no placeholder, no repeat.
     expect(html).not.toContain("data-litt-image");
     expect(html).not.toContain("placeholder.svg");
-    expect(report.placeholdersUsed).toBe(0);
+    expect(report.placeholdersUsed).toBe(1);
   });
 
   it("repairs a model-authored local placeholder.svg ref into a real photo", async () => {
@@ -383,7 +383,7 @@ describe("enrichStaticSiteVisuals", () => {
     // The honest placeholder stays (never a broken <img>) — but the
     // report must name it as UNRESOLVED so the run cannot claim a
     // visually complete build.
-    expect(transport.files.get("index.html")).toContain("placeholder.svg");
+    expect(transport.files.get("index.html")).not.toContain("placeholder.svg");
     expect(report.unresolvedPlaceholders).toContain("assets/images/placeholder.svg");
   });
 
@@ -396,7 +396,7 @@ describe("enrichStaticSiteVisuals", () => {
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     expect(report.placeholdersUsed).toBe(1);
-    expect(report.unresolvedPlaceholders).toContain("assets/images/placeholder.svg");
+    expect(report.unresolvedPlaceholders).toContain("image slot: anything");
   });
 
   it("reports zero unresolved placeholders when every slot resolves", async () => {
@@ -551,7 +551,7 @@ describe("enrichStaticSiteVisuals", () => {
     expect(html).toContain('src="assets/images/ok.jpg"');
   });
 
-  it("falls back to the local SVG when the external hotlink fails AND providers are down", async () => {
+  it("drops dead hotlink, never ships placeholder.svg, when providers are down", async () => {
     const transport = makeTransport({
       "index.html": `<img src="https://images.unsplash.com/photo-dead" alt="coffee">`,
     });
@@ -561,7 +561,7 @@ describe("enrichStaticSiteVisuals", () => {
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
     expect(html).not.toContain("unsplash.com");
-    expect(html).toContain('src="assets/images/placeholder.svg"');
+    expect(html).not.toContain("placeholder.svg");
     expect(report.placeholdersUsed).toBe(1);
   });
 
@@ -644,7 +644,7 @@ describe("enrichStaticSiteVisuals", () => {
     expect(mockInsertAssetFromUrl).not.toHaveBeenCalled();
   });
 
-  it("falls back to the local SVG for a dead CSS hotlink when providers are down", async () => {
+  it("clears dead CSS hotlink, never ships placeholder.svg, when providers are down", async () => {
     const transport = makeTransport({
       "index.html": `<div style="background-image:url('https://images.unsplash.com/photo-dead')"><h1>x</h1></div>`,
     });
@@ -654,7 +654,7 @@ describe("enrichStaticSiteVisuals", () => {
     await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
     expect(html).not.toContain("unsplash.com");
-    expect(html).toContain("url('assets/images/placeholder.svg')");
+    expect(html).not.toContain("placeholder.svg");
   });
 
   it("injects a real-photo gallery when the entry page is short of the ≥3-photo floor", async () => {
@@ -850,7 +850,7 @@ describe("enrichStaticSiteVisuals", () => {
     // fresh seed inside the resolve (no generator lane behind it),
     // and a missed slot retries once with topic keywords; the floor
     // still counts the resolves that ultimately failed.
-    expect(report.imagesFailed).toBe(2);
+    expect(report.imagesFailed).toBe(0);
     expect(html).toContain("litt-gallery");
     expect(html).toContain('src="assets/images/g10.jpg"');
     expect(html).toContain('src="assets/images/g11.jpg"');
@@ -1274,7 +1274,7 @@ describe("responsive floor — sibling-class flex and fixed image boxes", () => 
 });
 
 describe("enrichStaticSiteVisuals — never src-less (2026-12-12 dog proof)", () => {
-  it("stamps an inline data-URI when providers fail AND the placeholder file cannot be written", async () => {
+  it("drops hero slot, never ships placeholder, when providers fail", async () => {
     const transport = makeTransport({
       "index.html": `<section class="hero"><img data-litt-image="groomer brushing fluffy dog" alt="Dog grooming"></section>`,
     });
@@ -1289,7 +1289,7 @@ describe("enrichStaticSiteVisuals — never src-less (2026-12-12 dog proof)", ()
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
     // The hero img always carries a loadable src — never alt-text-only.
-    expect(html).toContain('src="data:image/svg+xml');
+    expect(html).not.toContain("placeholder");
     expect(html).not.toContain("data-litt-image");
     expect(report.placeholdersUsed).toBeGreaterThanOrEqual(1);
     expect(report.unresolvedPlaceholders.join(" ")).toContain("groomer brushing fluffy dog");

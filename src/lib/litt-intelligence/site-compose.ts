@@ -820,8 +820,25 @@ export function repairSitePlan(
   pack: import("./topic-packs/types").TopicPack,
 ): Record<string, unknown> {
   const plan = stripPhones(JSON.parse(JSON.stringify(raw))) as Record<string, unknown>;
-  const title = str(plan.title, 80) ?? "Your Business";
+  const GENERIC_TITLE = /^(your business|your website|litt chat|untitled( project)?|business|website|home|index)$/i;
+  const heroHeading = isObj(plan.hero) ? str(plan.hero.heading, 80) : undefined;
+  let title = str(plan.title, 80) ?? "";
+  if (!title || GENERIC_TITLE.test(title.trim())) {
+    title = heroHeading && !GENERIC_TITLE.test(heroHeading.trim())
+      ? heroHeading.replace(/\s*[|\u2013\u2014-]\s*.*$/, "").trim()
+      : pack.label;
+  }
   plan.title = title;
+  const cityMatch = `${heroHeading ?? ""}`.match(/\bin ([A-Z][A-Za-z]+(?: [A-Z][A-Za-z]+)?)\b/)
+    ?? title.match(/^([A-Z][A-Za-z]+(?: [A-Z][A-Za-z]+)?) (?:Dog|Cat|Pet|Grooming|Salon|Studio|Plumbing|Roofing|Auto|Cleaning|Construction)\b/);
+  const city = cityMatch?.[1] ?? "";
+  const fillPattern = (pattern: string) => pattern
+    .replace(/\{Business\}/g, title)
+    .replace(/\{City\}/g, city)
+    .replace(/\{State\}/g, "")
+    .replace(/\s+in\s*(?=[,|\u2013\u2014-]|$)/g, "")
+    .replace(/\s*([,|])\s*$/g, "")
+    .replace(/\s{2,}/g, " ").trim();
   // Light photo-led archetype default: a model-chosen dark theme on a
   // pack build becomes the pack's own (light) default.
   const theme = str(plan.theme, 16)?.toLowerCase();
@@ -832,8 +849,7 @@ export function repairSitePlan(
     plan.accentHue = pack.themeDefaults.accentHue;
   }
   if (!str(plan.description, 200) || String(plan.description).trim().length < 30) {
-    plan.description = pack.seo.descriptionPattern
-      .replace(/\{Business\}/g, title).replace(/\{City\}/g, "your area").replace(/\{State\}/g, "").replace(/\s{2,}/g, " ").trim();
+    plan.description = fillPattern(pack.seo.descriptionPattern);
   }
   // SEO title: regenerate when missing OR when a model-supplied title
   // lacks the pack pattern's topic literal -- validation bounces that
@@ -845,9 +861,8 @@ export function repairSitePlan(
     .filter((part) => part.length >= 3)
     .sort((a, b) => b.length - a.length)[0];
   const seoTitle = str(plan.seoTitle, 140);
-  if (!seoTitle || !seoTitle.toLowerCase().includes(title.toLowerCase()) || (seoLiteral && !seoTitle.toLowerCase().includes(seoLiteral))) {
-    plan.seoTitle = pack.seo.titlePattern
-      .replace(/\{Business\}/g, title).replace(/\{City\}/g, "your area").replace(/\{State\}/g, "").replace(/\s{2,}/g, " ").trim();
+  if (!seoTitle || /your area|your business|litt chat/i.test(seoTitle) || !seoTitle.toLowerCase().includes(title.toLowerCase()) || (seoLiteral && !seoTitle.toLowerCase().includes(seoLiteral))) {
+    plan.seoTitle = fillPattern(pack.seo.titlePattern);
   }
   const rawSections = (Array.isArray(plan.sections) ? plan.sections.filter(isObj) : []) as Array<Record<string, unknown>>;
   // Kind inference (2026-12-12 dog rebuild): models regularly emit
@@ -898,6 +913,25 @@ export function repairSitePlan(
     if (!kind) continue;
     sec.kind = kind;
     sections.push(sec);
+  }
+  // Singleton dedupe (duplicate Hours/Contact/Gallery shipped when
+  // model + pack top-up both emitted them): keep first, merge gallery.
+  {
+    const SINGLETONS = new Set(["hours","gallery","contact","footer","areas","faq","process"]);
+    const seenKind = new Map<string, Record<string, unknown>>();
+    for (let i = sections.length - 1; i >= 0; i--) {
+      const kind = String(sections[i].kind).toLowerCase();
+      if (!SINGLETONS.has(kind)) continue;
+      const first = seenKind.get(kind);
+      if (!first) { seenKind.set(kind, sections[i]); continue; }
+      // iterating backwards: sections[i] is earlier = keeper
+      if (kind === "gallery") {
+        const imgs = [...(Array.isArray(sections[i].images) ? sections[i].images : []), ...(Array.isArray(first.images) ? first.images : [])];
+        sections[i].images = [...new Set(imgs.filter((x): x is string => typeof x === "string"))];
+      }
+      sections.splice(sections.indexOf(first), 1);
+      seenKind.set(kind, sections[i]);
+    }
   }
   plan.sections = sections;
   // Focus from headings/title only — image keywords themselves must
@@ -960,7 +994,7 @@ export function repairSitePlan(
     if (req.kind === "gallery") {
       sec.images = allowedSubjects.slice(0, Math.max(n, pack.completeness.galleryMinImages, 4));
     } else if (req.kind === "hours") {
-      sec.items = [{ day: "Hours", hours: "By appointment — book online for current hours" }];
+      sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
       sec.text = "By appointment — book online for current availability.";
     } else if (req.kind === "contact") {
       sec.items = [{ title: "Book online", text: "Use the booking form below and we will confirm your visit." }];
@@ -1019,7 +1053,7 @@ export function repairSitePlan(
       delete sec.items;
     } else if (req.kind === "hours") {
       // Hours are facts: never present model-invented times as real.
-      sec.items = [{ day: "Hours", hours: "By appointment — book online for current hours" }];
+      sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
       if (!str(sec.text, 400)) sec.text = "By appointment — book online for current availability.";
     } else if (req.kind === "booking" || req.kind === "form") {
       const block = pack.requiredBlocks.find((b) => b.block === "booking" || b.block === "form");
@@ -1198,7 +1232,17 @@ export function repairSitePlan(
     }
   }
   const gal = ensureKind("gallery", "Gallery", () => ({ images: [] }));
-  if (!Array.isArray(gal.images) || gal.images.length < 4) gal.images = allowedSubjects.slice(0, Math.max(4, Array.isArray(gal.images) ? gal.images.length : 0));
+  {
+    const heroSubj = String((plan.hero as Record<string, unknown>)?.image ?? "").toLowerCase();
+    const have = (Array.isArray(gal.images) ? gal.images.filter((x): x is string => typeof x === "string") : [])
+      .filter((x) => x.toLowerCase() !== heroSubj);
+    for (const subj of allowedSubjects) {
+      if (have.length >= 6) break;
+      if (subj.toLowerCase() === heroSubj || have.some((x) => x.toLowerCase() === subj.toLowerCase())) continue;
+      have.push(subj);
+    }
+    gal.images = have.slice(0, 8);
+  }
   ensureKind("process", "How it works", () => ({ items: [
     { title: "Tell us what you need", text: "Share the details in the request form." },
     { title: "We confirm the plan", text: "We reply with next steps and timing to confirm." },

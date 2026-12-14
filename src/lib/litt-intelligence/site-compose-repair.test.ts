@@ -249,3 +249,28 @@ describe("archetype polish residuals", () => {
     expect(subjects.join(" ").toLowerCase()).not.toContain("cat");
   });
 });
+
+describe("full-love compose residuals", () => {
+  it("dedupes Hours, fixes generic title, distinct hero/gallery", () => {
+    const plan = { title: "LiTT Chat", seoTitle: "LiTT Chat — Pet Services in your area,",
+      hero: { heading: "Spring Lake Dog Grooming", image: "groomer brushing fluffy dog" },
+      sections: [
+        { kind: "hours", heading: "Hours", items: [{ day: "Mon", hours: "9-5" }] },
+        { kind: "hours", heading: "Hours", items: [{ day: "Tue", hours: "9-5" }] },
+        { kind: "gallery", heading: "Gallery", images: ["groomer brushing fluffy dog"] },
+      ] };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const secs = repaired.sections as Array<Record<string, unknown>>;
+    expect(secs.filter((s) => s.kind === "hours")).toHaveLength(1);
+    expect(repaired.title).toBe("Spring Lake Dog Grooming");
+    expect(String(repaired.seoTitle)).not.toContain("your area");
+    const gal = secs.find((s) => s.kind === "gallery")!;
+    expect((gal.images as string[]).length).toBeGreaterThanOrEqual(4);
+    expect(gal.images).not.toContain("groomer brushing fluffy dog");
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+    const html = composeSiteHtml(v.plan!);
+    expect(html).not.toContain("placeholder.svg");
+    expect((html.match(/>Hours</g) ?? []).length).toBeLessThanOrEqual(2);
+  });
+});
