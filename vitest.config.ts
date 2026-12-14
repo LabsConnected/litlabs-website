@@ -16,6 +16,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    // CI runners OOM with default parallelism (worker exited unexpectedly).
+    maxWorkers: process.env.GITHUB_ACTIONS ? 2 : undefined,
     // Surface failing tests as GitHub annotations (readable without log access).
     reporters: process.env.GITHUB_ACTIONS ? ["default", "github-actions"] : ["default"],
     setupFiles: ["./tests/setup.ts"],
