@@ -116,6 +116,8 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Test
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: pnpm exec vitest run --shard=1/4 && pnpm exec vitest run --shard=2/4 && pnpm exec vitest run --shard=3/4 && pnpm exec vitest run --shard=4/4
 
       - name: Production build
