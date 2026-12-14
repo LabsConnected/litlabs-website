@@ -43,6 +43,9 @@ export default defineConfig({
       // Requires a built terminal server and the platform-specific node-pty binary.
       // Run this separately as an integration smoke test in a prepared environment.
       "tests/terminal-server-smoke.test.ts",
+      // Import terminal-server workspace code (simple-git lives there).
+      "tests/remote-protocol-contract.test.ts",
+      "tests/termux-e2e-protocol.test.ts",
       // Real Chromium fixture, run separately with test:preview-browser.
       "tests/preview-static-browser.test.ts",
       // Integration tests that require live Supabase + OpenRouter credentials.
