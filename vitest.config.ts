@@ -18,7 +18,6 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
-    dangerouslyIgnoreUnhandledErrors: !!process.env.GITHUB_ACTIONS,
     isolate: true,
     // CI runners OOM with default parallelism (worker exited unexpectedly).
     maxWorkers: process.env.GITHUB_ACTIONS ? 1 : undefined,
