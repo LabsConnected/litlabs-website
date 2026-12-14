@@ -38,7 +38,7 @@ export function BrandLogo({
       />
 
       {showWordmark && (
-        <span className="truncate text-sm font-black tracking-[-0.02em] text-white">
+        <span className="whitespace-nowrap text-sm font-black tracking-[-0.02em] text-white">
           <span>LiTTree</span>
           <span className="ml-1 text-zinc-300">LabStudios</span>
         </span>
