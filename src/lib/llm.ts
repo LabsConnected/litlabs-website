@@ -913,6 +913,16 @@ async function dispatchProvider(
     p.opts.modelOverride?.[provider] ?? DEFAULT_MODELS[provider];
 
   if (isE2EMockLlmActive()) {
+    // E2E-only deterministic failure injection (same guard as the mock itself:
+    // requires LITT_E2E_MOCK_LLM=true AND CI=true). Used by the isolated suite
+    // to prove real failover/error-recovery paths without weakening the mock
+    // in any non-E2E environment.
+    if (
+      p.prompt.includes("[E2E:PROVIDER_FAIL_ALL]") ||
+      (provider === "gemini" && p.prompt.includes("[E2E:PROVIDER_FAIL_ONCE]"))
+    ) {
+      throw new ProviderError(provider, 503, "E2E mocked provider outage");
+    }
     return { text: e2eMockCompletion(p.prompt), model: "e2e-mock-model" };
   }
 
@@ -1272,6 +1282,12 @@ export async function streamText(
       const chunksBefore = _chunks.length;
       let result: { provider: LLMProvider; model: string; latencyMs: number; failover: LLMProvider[]; finishReason?: string };
       if (isE2EMockLlmActive()) {
+        if (
+          prompt.includes("[E2E:PROVIDER_FAIL_ALL]") ||
+          (provider === "gemini" && prompt.includes("[E2E:PROVIDER_FAIL_ONCE]"))
+        ) {
+          throw new ProviderError(provider, 503, "E2E mocked provider outage");
+        }
         const text = e2eMockCompletion(prompt);
         // Stream in small chunks with a short real delay between them —
         // long enough that a genuine mid-stream cancellation request has a

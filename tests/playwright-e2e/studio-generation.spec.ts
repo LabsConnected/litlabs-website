@@ -154,6 +154,22 @@ function parseDoneEvent(sse: string): Record<string, unknown> | null {
   return null;
 }
 
+function parseAllEvents(sse: string): Array<Record<string, unknown>> {
+  const events: Array<Record<string, unknown>> = [];
+  for (const line of sse.split("\n")) {
+    if (!line.startsWith("data: ")) continue;
+    const raw = line.slice("data: ".length).trim();
+    if (!raw || raw === "[DONE]") continue;
+    try {
+      const payload = JSON.parse(raw);
+      if (payload && typeof payload === "object") events.push(payload);
+    } catch {
+      // not JSON — skip
+    }
+  }
+  return events;
+}
+
 async function readWalletBalance(request: APIRequestContext, page: Page): Promise<number> {
   const resp = await request.get(`${BASE}/api/wallet`, { headers: await freshAuthHeader(page) });
   expect(resp.ok(), `wallet read should succeed, got ${resp.status()}`).toBe(true);
@@ -339,6 +355,122 @@ test.describe("Studio conversational generation (mocked LLM)", () => {
       // not settled as billable.
       const after = await readWalletBalance(context.request, page);
       expect(after).toBe(before);
+    } finally {
+      await deleteProject(context.request, page, projectId);
+    }
+  });
+
+  test("primary provider outage fails over to the next provider and completes (mocked)", async ({
+    page,
+    context,
+  }) => {
+    await page.goto("/studio", { waitUntil: "domcontentloaded" });
+    const projectId = await createDisposableProject(context.request, page);
+    try {
+      const conv = await createConversation(context.request, page, projectId);
+      const { status, body } = await postMessage(context.request, page, conv.id, {
+        message:
+          "Please reply with a short hello after the primary provider outage. [E2E:PROVIDER_FAIL_ONCE]",
+        clientRequestId: `e2e-failover-${Date.now()}`,
+        expectedRevision: conv.revision,
+      });
+      expect(status, `failover send should still succeed, got ${status}`).toBe(200);
+      expect(body).toContain(MOCK_MARKER);
+      const events = parseAllEvents(body);
+      const done = [...events].reverse().find((e) => e.type === "done") as
+        | {
+            provider?: string;
+            assistantMessage?: { status?: string };
+          }
+        | undefined;
+      expect(done, "stream should end with a done event").toBeTruthy();
+      expect(done?.assistantMessage?.status).toBe("completed");
+      expect(done?.provider, "done event should report the serving provider").toBeTruthy();
+      expect(
+        done?.provider,
+        "primary provider (gemini) failed, so the run must complete on a different provider",
+      ).not.toBe("gemini");
+    } finally {
+      await deleteProject(context.request, page, projectId);
+    }
+  });
+
+  test("provider outage reports honest failure, does not bill, and the next turn succeeds", async ({
+    page,
+    context,
+  }) => {
+    await page.goto("/studio", { waitUntil: "domcontentloaded" });
+    const projectId = await createDisposableProject(context.request, page);
+    try {
+      const conv = await createConversation(context.request, page, projectId);
+      const before = await readWalletBalance(context.request, page);
+      const failed = await postMessage(context.request, page, conv.id, {
+        message:
+          "Please reply with a short hello while every provider is down. [E2E:PROVIDER_FAIL_ALL]",
+        clientRequestId: `e2e-outage-${Date.now()}`,
+        expectedRevision: conv.revision,
+      });
+      expect(failed.status).toBe(200);
+      expect(failed.body, "a failed run must not present mock success text").not.toContain(
+        MOCK_MARKER,
+      );
+      const events = parseAllEvents(failed.body);
+      const errorEvent = [...events].reverse().find((e) => e.type === "error") as
+        | { message?: string; revision?: number }
+        | undefined;
+      expect(errorEvent, "all-provider outage must emit a truthful error event").toBeTruthy();
+      expect(String(errorEvent?.message ?? "")).toMatch(/failed|unavailable|provider/i);
+      expect(
+        events.some(
+          (e) =>
+            e.type === "done" &&
+            ((e as { assistantMessage?: { status?: string } }).assistantMessage?.status ?? "") ===
+              "completed",
+        ),
+        "a failed run must never settle as completed",
+      ).toBe(false);
+
+      // The failed assistant turn is persisted as failed for reload truthfulness.
+      await expect
+        .poll(
+          async () => {
+            const listResp = await context.request.get(
+              `${BASE}/api/conversations/${conv.id}/messages`,
+              { headers: await freshAuthHeader(page) },
+            );
+            if (!listResp.ok()) return null;
+            const list = (await listResp.json()) as {
+              messages?: Array<{ role?: string; status?: string }>;
+            };
+            const lastAssistant = [...(list.messages ?? [])]
+              .reverse()
+              .find((m) => m.role === "assistant");
+            return lastAssistant?.status ?? null;
+          },
+          { timeout: 15_000 },
+        )
+        .toBe("failed");
+
+      // Failed runs must not charge credits.
+      await page.waitForTimeout(500);
+      expect(await readWalletBalance(context.request, page)).toBe(before);
+
+      // Recovery: a new turn with the bumped revision succeeds and settles.
+      const nextRevision = conv.revision + 1;
+      const recovered = await postMessage(context.request, page, conv.id, {
+        message: "Providers are back. Give me a one-word answer: ready.",
+        clientRequestId: `e2e-recover-${Date.now()}`,
+        expectedRevision: nextRevision,
+      });
+      expect(recovered.status, `retry should succeed, got ${recovered.status}`).toBe(200);
+      expect(recovered.body).toContain(MOCK_MARKER);
+      const done = parseDoneEvent(recovered.body) as {
+        assistantMessage?: { status?: string };
+      } | null;
+      expect(done?.assistantMessage?.status).toBe("completed");
+      await expect
+        .poll(async () => readWalletBalance(context.request, page), { timeout: 10_000 })
+        .toBeLessThan(before);
     } finally {
       await deleteProject(context.request, page, projectId);
     }

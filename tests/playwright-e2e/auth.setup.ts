@@ -1,5 +1,7 @@
 import { test as setup, expect } from "@playwright/test";
 import { clerk, clerkSetup, setupClerkTestingToken } from "@clerk/testing/playwright";
+import { createClerkClient } from "@clerk/backend";
+import { randomBytes } from "crypto";
 import path from "path";
 
 /**
@@ -21,6 +23,21 @@ import path from "path";
 const DEPLOYMENT_URL = process.env.E2E_BASE_URL ?? "http://127.0.0.1:3001";
 const userEmail = process.env.CLERK_TEST_USER_E2E_EMAIL;
 const userAuthFile = path.join(__dirname, ".clerk", "user-e2e.json");
+const userBAuthFile = path.join(__dirname, ".clerk", "user-e2e-b.json");
+
+/**
+ * Dedicated second dev-instance user for cross-account isolation tests.
+ * Same email domain as the primary disposable test user; created only if it
+ * does not already exist. It is a DEV-instance user (sk_test_ only) and never
+ * touches production data. The password is random and unused (sign-in is by
+ * Clerk testing ticket).
+ */
+function isolationUserEmail(): string {
+  const base = userEmail ?? "";
+  const at = base.lastIndexOf("@");
+  const domain = at >= 0 ? base.slice(at + 1) : "example.com";
+  return `e2e-isolation-b@${domain}`;
+}
 
 /**
  * The Clerk dev-instance API (testing-token mint, sign-in ticket) is an
@@ -84,4 +101,56 @@ setup("authenticate E2E user and save storage state", async ({ page, context }) 
   expect(clerkUserId, "Clerk client session should be active after sign-in").toBeTruthy();
 
   await context.storageState({ path: userAuthFile });
+});
+
+setup("create and authenticate isolation user B (dev instance)", async ({ page, context }) => {
+  expect(
+    process.env.CLERK_SECRET_KEY,
+    "Clerk dev secret key (sk_test_*) must be provided via e2e/env.e2e",
+  ).toMatch(/^sk_test_/);
+  const emailB = isolationUserEmail();
+  const clerkClient = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY });
+
+  const existing = await withClerkRetry("clerk users.getUserList (isolation B)", () =>
+    clerkClient.users.getUserList({ emailAddress: [emailB], limit: 1 }),
+  );
+  let userB = existing.data?.[0];
+  if (!userB) {
+    const password = `E2e!${randomBytes(18).toString("base64url")}9aA`;
+    userB = await withClerkRetry("clerk users.createUser (isolation B)", () =>
+      clerkClient.users.createUser({
+        emailAddress: [emailB],
+        password,
+        skipPasswordChecks: true,
+        firstName: "E2E",
+        lastName: "Isolation B",
+      }),
+    );
+  }
+  expect(userB?.id, "second Clerk dev user must exist for isolation tests").toBeTruthy();
+
+  await withClerkRetry("setupClerkTestingToken (isolation B)", () =>
+    setupClerkTestingToken({ page }),
+  );
+  await page.goto(DEPLOYMENT_URL, { waitUntil: "domcontentloaded", timeout: 90_000 });
+  await page.waitForFunction(
+    () => Boolean((window as Window & { Clerk?: { loaded?: boolean } }).Clerk?.loaded),
+    undefined,
+    { timeout: 30_000 },
+  );
+  await withClerkRetry("clerk.signIn (isolation B)", () =>
+    clerk.signIn({ page, emailAddress: emailB }),
+  );
+  const clerkUserIdB = await page.evaluate(
+    () => (window as Window & { Clerk?: { user?: { id?: string } | null } }).Clerk?.user?.id,
+  );
+  expect(clerkUserIdB, "isolation user B Clerk session should be active").toBeTruthy();
+  const existingA = await withClerkRetry("clerk users.getUserList (user A)", () =>
+    clerkClient.users.getUserList({ emailAddress: [userEmail!], limit: 1 }),
+  );
+  expect(
+    clerkUserIdB,
+    "isolation user B must be a different Clerk user from user A",
+  ).not.toBe(existingA.data?.[0]?.id);
+  await context.storageState({ path: userBAuthFile });
 });
