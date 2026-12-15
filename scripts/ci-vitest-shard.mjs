@@ -46,7 +46,7 @@ function runShard(one) {
     // Direct node + 6GB heap proved the leak is real: shard 25/32 filled
     // 8GB in 1363s (2efd2b2b). 128 sub-shards isolate the leaking suite(s)
     // to ~7-file sets and fail fast instead of GC-thrashing.
-    const args = ["--max-old-space-size=6144", "node_modules/vitest/vitest.mjs", "run", `--shard=${one}`, "--pool=forks", "--maxWorkers=2",
+    const args = ["--max-old-space-size=6144", "node_modules/vitest/vitest.mjs", "run", `--shard=${one}`, "--pool=forks", "--maxWorkers=4",
       "--reporter=default", "--reporter=github-actions", "--reporter=json",
       `--outputFile.json=${report}`, ...extra];
     const started = Date.now();
