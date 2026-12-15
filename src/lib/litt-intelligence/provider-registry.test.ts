@@ -156,7 +156,7 @@ describe("provider registry — Basic cost policy", () => {
     expect(or?.timeoutMs).toBeGreaterThanOrEqual(60_000);
   });
 
-  it("respects preference order: gemini → openrouter → groq → mistral → cloudflare → ollama", () => {
+  it("respects preference order: gemini → groq → openrouter → mistral → cloudflare → ollama", () => {
     for (const k of ["GEMINI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY"]) {
       vi.stubEnv(k, "x");
     }
@@ -166,8 +166,8 @@ describe("provider registry — Basic cost policy", () => {
     const plan = planBasicRoutes(TOOL_REQ);
     expect(plan.providers.map((p) => p.provider)).toEqual([
       "gemini",
-      "openrouter",
       "groq",
+      "openrouter",
       "mistral",
       "cloudflare",
       "ollama",
