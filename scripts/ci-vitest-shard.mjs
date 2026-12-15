@@ -8,8 +8,8 @@
 // OOM (all reported tests passed, exit 1, no failed suite in JSON). 16
 // sub-shards + 6GB heap (284ac55d) still left sub-shards 3/16, 13/16, 14/16
 // dying with failed=0. The workflow file cannot be edited through the GitHub
-// App (no workflows permission), so each 1/8 call here runs as sixteen fresh
-// sequential 1/128 processes (~7 files each) with a 6GB heap (ubuntu-latest
+// App (no workflows permission), so each 1/8 call here runs as thirty-two fresh
+// sequential 1/256 processes (~3 files each) with a 6GB heap (ubuntu-latest
 // has 16GB, single worker). A fresh process per sub-shard resets
 // jsdom/module accumulation. Stderr tail, signal, duration and memory are
 // captured into the failure annotation so a still-dying sub-shard names its
@@ -27,7 +27,7 @@ function subShards(s) {
   const index = Number(m[1]);
   const total = Number(m[2]);
   if (total !== 8) return [s];
-  return Array.from({ length: 16 }, (_, k) => `${index + 8 * k}/128`);
+  return Array.from({ length: 32 }, (_, k) => `${index + 8 * k}/256`);
 }
 
 const clean = (s, n = 500) => String(s).replace(/\s+/g, " ")
