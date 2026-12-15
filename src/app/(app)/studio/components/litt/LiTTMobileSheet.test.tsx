@@ -278,4 +278,12 @@ describe("LiTTMobileSheet — dismiss (Phase 1 #3)", () => {
     fireEvent.keyDown(window, { key: "Enter" });
     expect(onClose).not.toHaveBeenCalled();
   });
+  it("shows current model with one-tap Change model (Larry 2026-12-15)", () => {
+    const onOpenSelector = vi.fn();
+    renderSheet({ modelLabel: "LiTT Auto (free)", onOpenSelector });
+    expect(screen.getByTestId("litt-mobile-model-label")).toHaveTextContent("LiTT Auto (free)");
+    fireEvent.click(screen.getByTestId("litt-mobile-change-model"));
+    expect(onOpenSelector).toHaveBeenCalledTimes(1);
+  });
+
 });

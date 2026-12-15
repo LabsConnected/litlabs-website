@@ -32,6 +32,10 @@ interface ResolveOptions {
   explicitProjectId?: string | null;
   /** Authenticated user ID */
   userId: string;
+  /** Clean-start surfaces (Studio entry) pass false: no explicit
+   *  selection means NO project, never the most-recent old one.
+   *  Old projects stay listed in the picker; nothing is deleted. */
+  allowLatestFallback?: boolean;
 }
 
 /**
@@ -42,12 +46,15 @@ interface ResolveOptions {
 export async function resolveCurrentProject({
   explicitProjectId,
   userId,
+  allowLatestFallback = true,
 }: ResolveOptions): Promise<CurrentProject | null> {
   // 1. An explicit project ID is authoritative. Never silently replace an
   // invalid/stale selection with an unrelated project from auto-resolution.
   if (explicitProjectId) {
     return resolveById(explicitProjectId, userId);
   }
+
+  if (!allowLatestFallback) return null;
 
   // 2. Most recently updated studio_projects row
   const studioProject = await resolveLatestStudioProject(userId);

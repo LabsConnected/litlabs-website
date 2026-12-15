@@ -5487,6 +5487,8 @@ function CommandStudioContent() {
               projectName={displayProjectName}
               branch={capabilities.activeBranch}
               onOpenTools={() => setMobileToolsOpen(true)}
+              modelLabel={modelLabel}
+              onOpenSelector={openSelector}
               onNewChat={startNewMobileChat}
               projectPicker={
                 <StudioProjectPicker
