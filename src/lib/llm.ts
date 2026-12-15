@@ -101,7 +101,9 @@ export function isLittPaidProvider(provider: LLMProvider): boolean {
 }
 
 /** Free-tier chain used when every candidate would spend LiTT's money. */
-const INCLUDED_FALLBACK_CHAIN: LLMProvider[] = ["gemini", "openrouter-free", "groq"];
+// Larry 2026-12-15: free failover is Groq first (fast, direct), then
+// Gemini, then OpenRouter free — never OpenRouter ahead of Groq.
+const INCLUDED_FALLBACK_CHAIN: LLMProvider[] = ["groq", "gemini", "openrouter-free"];
 
 export interface LLMOptions {
   task?: LLMTask;
@@ -393,7 +395,7 @@ function rawDefaultChain(task: LLMTask, opts: LLMOptions): LLMProvider[] {
           ? ["openai", "gemini", "groq", "openrouter-free"]
           : ["gemini", "groq", "openrouter-free"];
       case "free":
-        return ["gemini", "openrouter-free", "groq"];
+        return ["groq", "gemini", "openrouter-free"];
       case "fast":
         return ["groq", "gemini", "openrouter-free"];
       case "code":
@@ -413,7 +415,7 @@ function rawDefaultChain(task: LLMTask, opts: LLMOptions): LLMProvider[] {
   }
 
   if (opts.preferFree) {
-    return ["gemini", "openrouter-free", "groq"];
+    return ["groq", "gemini", "openrouter-free"];
   }
   switch (task) {
     case "code":
