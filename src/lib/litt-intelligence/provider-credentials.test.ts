@@ -106,7 +106,7 @@ describe("provider credential vault (BYOK PR B)", () => {
       { accountId: CUSTOMER, provider: "claude", apiKey: ["fake", "other", "key", "value"].join("-") },
       OTHER,
       false,
-      KEY,
+      KEY_MATERIAL,
     );
     expect(forged.ok).toBe(false);
 
@@ -120,7 +120,7 @@ describe("provider credential vault (BYOK PR B)", () => {
     const stolen = await resolveCredentialForUse(
       store,
       { requestingAccountId: OTHER, credentialAccountId: CUSTOMER, provider: "claude" },
-      KEY,
+      KEY_MATERIAL,
     );
     expect(stolen.ok).toBe(false);
     expect(store.audits.some((a) => a.action === "credential_access_denied" && a.accountId === OTHER)).toBe(true);
@@ -138,7 +138,7 @@ describe("provider credential vault (BYOK PR B)", () => {
         provider: "claude",
         preference: defaultPreference(CUSTOMER, false),
       },
-      KEY,
+      KEY_MATERIAL,
     );
     expect(freeOnly.ok).toBe(false);
 
@@ -158,7 +158,7 @@ describe("provider credential vault (BYOK PR B)", () => {
         spentThisMonthCents: 100,
         estimatedCostCents: 50,
       },
-      KEY,
+      KEY_MATERIAL,
     );
     expect(allowed).toEqual({ ok: true, secret: FAKE_KEY });
 
@@ -172,7 +172,7 @@ describe("provider credential vault (BYOK PR B)", () => {
         spentThisMonthCents: 990,
         estimatedCostCents: 50,
       },
-      KEY,
+      KEY_MATERIAL,
     );
     expect(overCap.ok).toBe(false);
   });
@@ -228,14 +228,14 @@ describe("provider credential vault (BYOK PR B)", () => {
       CUSTOMER,
       "groq",
       async () => ({ ok: true, mocked: false, httpStatus: 200, message: "ok" }),
-      KEY,
+      KEY_MATERIAL,
     );
     const rotated = await saveCredential(
       store,
       { provider: "groq", apiKey: ["fake", "rotated", "key", "value"].join("-") },
       CUSTOMER,
       false,
-      KEY,
+      KEY_MATERIAL,
     );
     if (!rotated.ok) throw new Error(rotated.error);
     expect(rotated.metadata.verification).toBe("unverified");
