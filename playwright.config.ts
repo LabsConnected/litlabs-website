@@ -146,6 +146,9 @@ export default defineConfig({
 
   reporter: [
     ["list"],
+    // GitHub annotations name the failing Playwright test in CI;
+    // without it the job shows only a generic exit-code line.
+    ...(process.env.CI ? [["github"] as const] : []),
     ["html", { open: "never", outputFolder: "playwright-report" }],
     ["junit", { outputFile: "test-results/playwright-junit.xml" }],
   ],
