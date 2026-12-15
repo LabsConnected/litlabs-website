@@ -15,8 +15,10 @@ import type { Page, BrowserContext, APIRequestContext } from "@playwright/test";
  *
  * App-behavior notes verified against commit 2321394:
  * - `/studio?tool=design` mounts VisualCanvasBuilder. With NO active project it
- *   renders the full builder (CanvasToolbar/CanvasStage). With `?project=<id>`
+ *   renders the project-less builder (CanvasToolbar/CanvasStage). With `?project=<id>`
  *   it renders ProjectDesignSurface instead — the editing UI is not shown.
+ * - The former first-run onboarding/welcome screen is retired (studio/page.tsx,
+ *   Larry order 2026-11-25): zero-project signed-in users open Studio directly.
  * - `useCanvasFileSync` is a hook on VisualCanvasBuilder: it runs in BOTH
  *   branches. With a projectId it reads `.litt/canvas.json` (server-wins on
  *   load) and debounce-writes the canvas document (1.2 s) when it differs.
@@ -245,16 +247,17 @@ test.describe("onboarding gate → canvas builder", () => {
 
   const SEED_TEXT = "E2E seed text";
 
-  // Product decision (2H): a user with zero projects must see the
-  // FirstRunWelcome onboarding surface — the design tool is reached only
-  // after a project exists.
-  test("zero-project user sees onboarding composer, not the builder", async ({ page }) => {
+  // Current product decision: the first-run onboarding/welcome screen is
+  // retired (studio/page.tsx, Larry order 2026-11-25). A zero-project signed-in
+  // user opens Studio directly into the project-less Canvas Builder; the old
+  // onboarding composer must not mount.
+  test("zero-project user opens project-less Canvas Builder, not retired onboarding", async ({ page }) => {
     await seedCanvasStorage(page, SEED_TEXT);
     await page.goto("/studio?tool=design", { waitUntil: "domcontentloaded" });
-    await expect(page.getByLabel("What do you want to build?")).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByRole("button", { name: "Start building" })).toBeDisabled();
-    // Truthful gate: the project-less builder (CanvasToolbar Save) must NOT mount.
-    await expect(page.getByTitle("Save", { exact: true })).toHaveCount(0);
+    await expect(page.getByTitle("Save", { exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText(SEED_TEXT)).toBeVisible();
+    await expect(page.getByLabel("What do you want to build?")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Start building" })).toHaveCount(0);
   });
 
   test("project creation transitions into the visual Canvas Builder", async ({ page, context }) => {
