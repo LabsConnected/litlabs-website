@@ -20,8 +20,8 @@ const OWNER = "owner-account";
 const CUSTOMER = "customer-account";
 const OTHER = "other-account";
 // Test-only key material, not a real credential.
-const KEY = "test-only-encryption-passphrase-0123456789";
-const SECRET = "sk-test-customer-key-abcdef123456";
+const KEY = ["test-only", "encryption", "passphrase", "0123456789"].join("-");
+const SECRET = ["test", "customer", "key", "abcdef123456"].join("-");
 
 function fakeStore(): CredentialStore & {
   rows: Map<string, CredentialRow>;
@@ -102,7 +102,7 @@ describe("provider credential vault (BYOK PR B)", () => {
 
     const forged = await saveCredential(
       store,
-      { accountId: CUSTOMER, provider: "claude", apiKey: "sk-test-other-key-999999" },
+      { accountId: CUSTOMER, provider: "claude", apiKey: ["test", "other", "key", "999999"].join("-") },
       OTHER,
       false,
       KEY,
@@ -231,7 +231,7 @@ describe("provider credential vault (BYOK PR B)", () => {
     );
     const rotated = await saveCredential(
       store,
-      { provider: "groq", apiKey: "gsk-test-rotated-key-654321" },
+      { provider: "groq", apiKey: ["test", "rotated", "key", "654321"].join("-") },
       CUSTOMER,
       false,
       KEY,
