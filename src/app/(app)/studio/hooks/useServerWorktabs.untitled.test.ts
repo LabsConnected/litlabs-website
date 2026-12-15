@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { displayWorktabTitle, isPlaceholderTaskTitle, nextUntitledTitle, resolveAdoptedTaskTitle } from "./useServerWorktabs";
+import { dedupeVisibleTasks, displayWorktabTitle, isPlaceholderTaskTitle, nextUntitledTitle, resolveAdoptedTaskTitle, resolveProjectDisplayName } from "./useServerWorktabs";
 
 describe("placeholder worktab identity", () => {
   it("does not expose implementation-generated tab names", () => {
@@ -62,5 +62,22 @@ describe("resolveAdoptedTaskTitle", () => {
 
   it("does not manufacture numbered Untitled tabs for an untitled conversation", () => {
     expect(resolveAdoptedTaskTitle("", ["Untitled 1", "Untitled 2"])).toBe("New conversation");
+  });
+});
+
+describe("dedupeVisibleTasks + display name (Larry 2026-12-13)", () => {
+  const t = (id: string, title: string, conversationId: string | null = null) => ({ id, title, conversationId });
+  it("collapses four New conversation tabs to the active one", () => {
+    const tasks = [t("1","New conversation","c1"),t("2","New conversation","c2"),t("3","New conversation","c3"),t("4","New conversation","c4")];
+    expect(dedupeVisibleTasks(tasks, "3").map((x) => x.id)).toEqual(["3"]);
+  });
+  it("dedupes same conversation and same real title, keeps distinct real titles", () => {
+    const tasks = [t("1","Dog site","c1"),t("2","Dog site","c1"),t("3","Dog site","c2"),t("4","Roofing","c3")];
+    expect(dedupeVisibleTasks(tasks, "1").map((x) => x.id)).toEqual(["1","4"]);
+  });
+  it("names generic LiTT Chat project from the built site", () => {
+    expect(resolveProjectDisplayName("LiTT Chat", "Spring Lake Dog Grooming — Pet Services")).toBe("Spring Lake Dog Grooming");
+    expect(resolveProjectDisplayName("AAA Roofing", "Spring Lake Dog Grooming")).toBe("AAA Roofing");
+    expect(isPlaceholderTaskTitle("New conversation")).toBe(true);
   });
 });

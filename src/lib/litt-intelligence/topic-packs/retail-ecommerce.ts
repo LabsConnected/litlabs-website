@@ -23,6 +23,7 @@ export const RETAIL_ECOMMERCE_PACK: TopicPack = {
     ],
   },
   themeDefaults: { theme: "light", accentHue: 35 },
+  design: { navPattern: "solid-sticky", visualDirection: "modern-minimal" },
   hero: {
     imageSubjects: [
       "boutique clothing rack in sunlight",

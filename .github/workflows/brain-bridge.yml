@@ -1,0 +1,83 @@
+name: Brain Bridge Qualification
+
+# Qualification only. This workflow never provisions Cloudflare infrastructure,
+# deploys Railway, installs a Windows task, or activates an n8n workflow.
+# It has no access to any Cloudflare/Railway/n8n secret: the bridge suite is
+# dependency-free and runs against injected fakes.
+
+on:
+  pull_request:
+    paths:
+      - "tools/brain-bridge/**"
+      - "src/lib/litt-intelligence/brain-bridge-*.ts"
+      - "src/lib/litt-intelligence/runtime-context-injector.ts"
+      - "src/app/api/agents/chat/route.ts"
+      - "tests/brain-bridge-runtime-context.test.ts"
+      - "n8n/workflows/09-brain-connection-proof.json"
+      - "n8n/workflows/10-agent-dispatch.json"
+      - ".github/workflows/brain-bridge.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: brain-bridge-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    name: Bridge security, routing and rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: CI trigger and permission audit
+        run: node tools/brain-bridge/ci/audit-workflows.mjs --self-check
+
+      - name: Validate n8n workflows (inactive, graph-consistent)
+        run: node tools/brain-bridge/ci/validate-workflows.mjs
+
+      - name: Unit, integration, dry-run provisioning, rollback and lane tests
+        run: node --test tools/brain-bridge/test/*.test.mjs
+
+  app:
+    name: App capability and typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          CI: true
+
+      - name: Build workspace dependencies
+        run: pnpm build:workspace-deps
+
+      - name: Typecheck
+        run: pnpm exec tsc --noEmit
+
+      - name: Bridge capability and grounding tests
+        run: >-
+          pnpm exec vitest run
+          tests/brain-bridge-runtime-context.test.ts
+          src/lib/litt-intelligence/brain-bridge-capability.test.ts
+          tests/litt-grounding.test.ts

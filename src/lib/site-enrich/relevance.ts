@@ -52,6 +52,11 @@ const STOPWORDS = new Set([
   "the", "a", "an", "and", "or", "of", "in", "on", "at", "to", "for",
   "with", "by", "from", "photo", "photograph", "image", "picture",
   "professional", "high", "quality", "natural", "lighting",
+  // Framing descriptors, not subjects (2026-12-13 dog proof): a
+  // "dog after grooming portrait" slot required a literal "portrait"
+  // match as head noun, rejecting every real dog photo. "after" is
+  // temporal filler with the same diluting effect.
+  "portrait", "closeup", "after", "before", "gallery",
 ]);
 
 /** Minimal synonym expansion for the pairs real slots actually use.
@@ -61,10 +66,36 @@ const SYNONYMS: Record<string, string[]> = {
   bicycle: ["bike"],
   car: ["automobile"],
   automobile: ["car"],
+  shop: ["workshop", "store"],
+  workshop: ["shop"],
+  store: ["shop"],
+  // Pet-care vocabulary (2026-12-13 dog proof): providers label these
+  // "vet", "checkup", "dog" — never "veterinarian examining puppy".
+  veterinarian: ["vet", "veterinary"],
+  vet: ["veterinarian", "veterinary"],
+  veterinary: ["vet", "veterinarian"],
+  examin: ["examination", "exam", "checkup", "check"],
+  examination: ["examin", "exam", "checkup"],
+  exam: ["examin", "examination", "checkup"],
+  checkup: ["examin", "examination", "exam"],
+  puppy: ["dog"],
+  dog: ["puppy"],
+  kitten: ["cat"],
+  cat: ["kitten"],
+  groom: ["grooming", "groomed"],
+  groomed: ["groom", "grooming"],
+  bath: ["bathing"],
+  bathing: ["bath"],
 };
 
 function stem(word: string): string {
   if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  // Verb/actor forms of the same subject must meet: "grooming" and
+  // "groomer" both stem to "groom", "brushing" to "brush"
+  // (2026-12-12 dog proof — Openverse "Dog Grooming" titles were
+  // relevance-rejected against a "groomer brushing" slot topic).
+  if (word.length > 6 && word.endsWith("ing")) return word.slice(0, -3);
+  if (word.length > 6 && word.endsWith("er")) return word.slice(0, -2);
   if (word.length > 3 && word.endsWith("s") && !word.endsWith("ss")) {
     return word.slice(0, -1);
   }
@@ -88,6 +119,17 @@ function topicTokens(topic: string): string[] {
     for (const syn of SYNONYMS[token] ?? []) expanded.add(syn);
   }
   return [...expanded];
+}
+
+/** One group per raw topic token: the token plus its synonyms. Coverage
+ *  counts GROUPS, so synonym expansion widens recall without diluting
+ *  the score (expanding "veterinarian" to vet/veterinary used to triple
+ *  that token's weight in the denominator). */
+function topicGroups(topic: string): string[][] {
+  return tokenize(topic.replace(/,/g, " ")).map((token) => [
+    token,
+    ...(SYNONYMS[token] ?? []),
+  ]);
 }
 
 function signalTokens(signals: ImageCandidateSignals): {
@@ -139,22 +181,96 @@ export function scoreRelevance(
       reasons: ["candidate carried no relevance signals"],
     };
   }
+  // FR-093: a person/face candidate never satisfies a non-person topic
+  // (a portrait tagged "wild" landed on a cake card), and the head noun
+  // (last topic token — the item itself, e.g. "cake") must match.
+  const PERSON_TOKENS = ["person", "people", "face", "portrait", "woman", "man", "girl", "boy", "selfie", "headshot"];
+  const topicHasPerson = wanted.some((t) => PERSON_TOKENS.includes(t));
+  const groomingActivityEarly = ["groom","grooming","bath","bathing","brush","brushing","trim","salon","spa"].some((t) => weighted.has(t));
+  if (!topicHasPerson && !groomingActivityEarly && PERSON_TOKENS.some((t) => weighted.has(t))) {
+    return {
+      score: 0,
+      accept: false,
+      unknown: false,
+      reasons: ["candidate signals a person/portrait for a non-person topic"],
+    };
+  }
+  // Archetype polish (2026-12-12): an animal subject in the topic
+  // must itself match — "cat resting in sunny window" accepted a
+  // stained-glass window because window/sunny covered the score.
+  const ANIMAL_TOKENS = ["dog", "cat", "puppy", "kitten", "pet", "horse", "bird", "fish"];
+  const animalWanted = wanted.filter((t) => ANIMAL_TOKENS.includes(t));
+  if (animalWanted.length && !animalWanted.some((t) => weighted.has(t) ||
+      (t === "puppy" && weighted.has("dog")) || (t === "kitten" && weighted.has("cat")))) {
+    return {
+      score: 0,
+      accept: false,
+      unknown: false,
+      reasons: [`candidate signals no ${animalWanted.join("/")} for an animal topic`],
+    };
+  }
+  // Polish residuals (2026-12-13 dog proof): a storefront-sign photo
+  // (signage + UK phone number) and a vet-exam photo landed in a
+  // grooming gallery. Signage/text-heavy candidates never satisfy an
+  // activity/gallery topic, and vet-exam candidates never satisfy a
+  // grooming topic — unless the topic itself asks for that subject.
+  const rawSignalText = [signals.title, signals.altText, ...(signals.tags ?? [])]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  const SIGNAGE_TOKENS = ["sign", "signage", "storefront", "shopfront", "facade", "lettering", "logo", "banner", "poster", "advertisement"];
+  const topicAsksSignage = wanted.some((t) => SIGNAGE_TOKENS.includes(t) || t === "exterior" || t === "shop" || t === "store");
+  const phoneLike = /(?:\+\d{1,3}[\s().-]?)?(?:\(?0\d{2,4}\)?[\s().-])\d{3,4}[\s().-]\d{3,4}\b/.test(rawSignalText);
+  // "Dog Grooming by Heidi" — another business's name in the title is
+  // signage/branding even when no sign token is tagged (Larry 2026-12-13).
+  const otherBusinessName = /\b(?:grooming|salon|studio|shop|parlour|parlor)\s+by\s+[a-z]+\b/i.test(rawSignalText)
+    || /\bby\s+heidi\b/i.test(rawSignalText);
+  if (!topicAsksSignage && (SIGNAGE_TOKENS.some((t) => weighted.has(t)) || phoneLike || otherBusinessName)) {
+    return { score: 0, accept: false, unknown: false, reasons: ["candidate signals signage/storefront text for a non-signage topic"] };
+  }
+  const GROOMING_TOKENS = ["groom", "grooming", "groomed", "bath", "bathing", "brush", "brushing", "trim", "nail"];
+  const VET_EXAM_TOKENS = ["vet", "veterinarian", "veterinary", "clinic", "examination", "exam", "checkup", "stethoscope", "syringe", "vaccination", "injection"];
+  const topicIsGrooming = wanted.some((t) => GROOMING_TOKENS.includes(t));
+  const topicAsksVet = wanted.some((t) => VET_EXAM_TOKENS.includes(t));
+  if (topicIsGrooming && !topicAsksVet && VET_EXAM_TOKENS.some((t) => weighted.has(t))) {
+    return { score: 0, accept: false, unknown: false, reasons: ["candidate signals a vet exam for a grooming topic"] };
+  }
+  const OUTDOOR_TOKENS = ["beach", "ocean", "shore", "seaside", "lake", "river", "forest", "mountain", "snow"];
+  const topicAsksOutdoor = wanted.some((t) => OUTDOOR_TOKENS.includes(t));
+  if (topicIsGrooming && !topicAsksOutdoor && OUTDOOR_TOKENS.some((t) => weighted.has(t))) {
+    return { score: 0, accept: false, unknown: false, reasons: ["candidate signals an outdoor scene for a grooming topic"] };
+  }
+  const CONTEXT_TOKENS = ["pool","swimming","swim","office","desk","computer","grass","field","park","garden","sofa","couch","bedroom","kitchen"];
+  const topicAsksContext = wanted.some((t) => CONTEXT_TOKENS.includes(t));
+  if (topicIsGrooming && !topicAsksContext && CONTEXT_TOKENS.some((t) => weighted.has(t))) {
+    return { score: 0, accept: false, unknown: false, reasons: ["candidate signals pool/office/outdoor-home context for a grooming topic"] };
+  }
+  const ACTIVITY_TOKENS = ["groom","grooming","groomed","bath","bathing","brush","brushing","trim","salon","spa","clipper","scissors","shampoo","dryer","towel"];
+  if (topicIsGrooming && !ACTIVITY_TOKENS.some((t) => weighted.has(t))) {
+    return { score: 0, accept: false, unknown: false, reasons: ["candidate shows an animal but no grooming activity"] };
+  }
   let covered = 0;
   let maxWeight = 0;
   const matched: string[] = [];
-  for (const token of wanted) {
-    const weight = weighted.get(token);
-    if (weight !== undefined) {
+  const groups = topicGroups(topic);
+  for (const group of groups) {
+    const hit = group.find((token) => weighted.has(token));
+    if (hit !== undefined) {
       covered += 1;
-      maxWeight = Math.max(maxWeight, weight);
-      matched.push(token);
+      maxWeight = Math.max(maxWeight, weighted.get(hit) ?? 0);
+      matched.push(hit);
     }
   }
   // Coverage is the primary measure; a match carried only by weak URL
   // tokens counts for less than one backed by tags/title/alt text.
-  const coverage = covered / wanted.length;
+  const coverage = groups.length ? covered / groups.length : 0;
   const score = coverage * (maxWeight >= 2 ? 1 : 0.5);
-  const accept = score >= threshold;
+  const rawTokens = tokenize(topic.replace(/,/g, " "));
+  const headNoun = rawTokens[rawTokens.length - 1];
+  const headNounMatched =
+    headNoun !== undefined &&
+    (weighted.has(headNoun) || (SYNONYMS[headNoun] ?? []).some((syn) => weighted.has(syn)));
+  const accept = score >= threshold && headNounMatched;
   return {
     score,
     accept,

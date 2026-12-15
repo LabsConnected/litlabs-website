@@ -1,9 +1,12 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { usePathname } from "next/navigation";
 import { useTheme } from "@/context/ThemeContext";
+import { getConsent, saveConsent } from "@/lib/cookie-consent";
 
 export default function CookieConsent() {
+  const pathname = usePathname() || "/";
   const { resolvedColors: T } = useTheme();
   // Keep the server and first client render identical. Reading localStorage in
   // the state initializer caused React hydration error #418 for new visitors.
@@ -11,8 +14,10 @@ export default function CookieConsent() {
   const [animateIn, setAnimateIn] = useState(false);
 
   useEffect(() => {
-    setVisible(!localStorage.getItem("cookie-consent"));
-  }, []);
+    // FR-094 / Larry 2026-12-11: Studio never carries the consent banner,
+    // including on a fresh origin where no consent record exists yet.
+    setVisible(!pathname.startsWith("/studio") && getConsent() === null);
+  }, [pathname]);
 
   useEffect(() => {
     if (visible) {
@@ -22,36 +27,30 @@ export default function CookieConsent() {
   }, [visible]);
 
   const acceptAll = () => {
-    localStorage.setItem(
-      "cookie-consent",
-      JSON.stringify({
-        essential: true,
-        preferences: true,
-        analytics: true,
-        marketing: true,
-        timestamp: Date.now(),
-      }),
-    );
+    saveConsent({
+      essential: true,
+      preferences: true,
+      analytics: true,
+      marketing: true,
+      timestamp: Date.now(),
+    });
     setAnimateIn(false);
     setTimeout(() => setVisible(false), 300);
   };
 
   const acceptEssential = () => {
-    localStorage.setItem(
-      "cookie-consent",
-      JSON.stringify({
-        essential: true,
-        preferences: false,
-        analytics: false,
-        marketing: false,
-        timestamp: Date.now(),
-      }),
-    );
+    saveConsent({
+      essential: true,
+      preferences: false,
+      analytics: false,
+      marketing: false,
+      timestamp: Date.now(),
+    });
     setAnimateIn(false);
     setTimeout(() => setVisible(false), 300);
   };
 
-  if (!visible) return null;
+  if (!visible || pathname.startsWith("/studio")) return null;
 
   return (
     <div

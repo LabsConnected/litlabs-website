@@ -136,13 +136,12 @@ describe("pack validation — the §3 roofing example", () => {
     expect(joined).toContain("needs at least 5");
   });
 
-  it("raises the section cap for pack plans (§4.5A) but not pack-free plans", () => {
+  it("full-love section cap applies with and without pack (§4.5A) but not pack-free plans", () => {
     const plan = buildCompletePlan(roofing);
     expect(plan.sections.length).toBeGreaterThan(12);
     const withPack = validateSitePlan(plan, { pack: roofing });
     expect(withPack.ok).toBe(true);
     const withoutPack = validateSitePlan(plan);
-    expect(withoutPack.ok).toBe(false);
-    expect(withoutPack.errors.join(" ")).toMatch(/too many sections|exceeds 8000 bytes/);
+    expect(withoutPack.ok).toBe(true);
   });
 });

@@ -11,8 +11,9 @@ describe("ApprovalCard", () => {
   it("renders the tool summary and reason", () => {
     render(<ApprovalCard approval={baseApproval} />);
     expect(screen.getByTestId("approval-card")).toBeTruthy();
-    // toolId underscores become spaces
-    expect(screen.getByText("edit file")).toBeTruthy();
+    // FR-091: plain-words label, never the raw tool id
+    expect(screen.getByText("Editing file")).toBeTruthy();
+    expect(screen.queryByText("edit_file")).toBeNull();
     expect(screen.getByText("File modification requires approval")).toBeTruthy();
     expect(screen.getByText("Approval required")).toBeTruthy();
   });

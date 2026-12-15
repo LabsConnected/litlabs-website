@@ -269,11 +269,15 @@ export default function StudioProjectPicker({
       )}
       {open && (
         <>
-          {/* Outside-click dismiss — the dropdown must not trap mobile users. */}
+          {/* Outside-click dismiss — the dropdown must not trap mobile users.
+              Stacking (FR-062): this layer and the portaled menu below
+              must stack above the mobile LiTT chat sheet (z-[10021]) —
+              at z-40 / z-[200] they rendered UNDER the sheet, so even a
+              keyboard-opened list stayed invisible on phones. */}
           <button
             type="button"
             aria-label="Close project list"
-            className="fixed inset-0 z-40 cursor-default"
+            className="fixed inset-0 z-[10025] cursor-default"
             style={{ background: "transparent" }}
             onClick={() => setOpen(false)}
           />
@@ -370,7 +374,7 @@ function ProjectPickerMenu({
     : 8;
   return (
     <div
-      className="fixed z-[200] max-h-[min(60vh,320px)] w-[min(90vw,256px)] overflow-y-auto rounded-xl border p-1.5 shadow-2xl"
+      className="fixed z-[10030] max-h-[min(60vh,320px)] w-[min(90vw,256px)] overflow-y-auto rounded-xl border p-1.5 shadow-2xl"
       style={{
         left,
         top,

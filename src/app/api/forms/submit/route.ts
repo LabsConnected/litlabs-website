@@ -207,6 +207,11 @@ async function postHandler(req: NextRequest): Promise<NextResponse> {
   }
 
   const email = pickField(data.fields, EMAIL_KEYS);
+  // A supplied email that is malformed is rejected honestly — never
+  // silently dropped while the visitor is told the message was sent.
+  if (email && !EMAIL_PATTERN.test(email)) {
+    return json({ ok: false, error: "Invalid email address" }, 400);
+  }
   const name = pickField(data.fields, NAME_KEYS) ?? email ?? "Website visitor";
   const phone = pickField(data.fields, PHONE_KEYS);
 

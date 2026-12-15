@@ -155,6 +155,13 @@ describe("studio-destinations", () => {
       expect(mapLegacyToolToDestination("clibridge").destination).toBe("more");
     });
 
+    it("maps leads to More / Leads (the owner Leads inbox)", () => {
+      const result = mapLegacyToolToDestination("leads");
+      expect(result.destination).toBe("more");
+      expect(result.mode).toBe("leads");
+      expect(result.legacyTool).toBe("leads");
+    });
+
     it("maps pipeline (legacy) to Missions/Forge", () => {
       expect(mapLegacyToolToDestination("workflows").destination).toBe("missions");
       expect(mapLegacyToolToDestination("pipeline").destination).toBe("missions");
@@ -219,6 +226,7 @@ describe("studio-destinations", () => {
     it("round-trips More destinations back to legacy tools", () => {
       expect(destinationToLegacyTool("more", "plugins")).toBe("plugins");
       expect(destinationToLegacyTool("more", "clibridge")).toBe("clibridge");
+      expect(destinationToLegacyTool("more", "leads")).toBe("leads");
     });
   });
 

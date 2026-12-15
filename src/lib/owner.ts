@@ -97,7 +97,7 @@ export const SIMULATION_OPTIONS: { value: SimulatedPlan; label: string; descript
   { value: "owner", label: "OWNER", description: "Full owner access — all features, unlimited projects" },
   { value: "starter", label: "Starter", description: "1 project, 1,500 LiTTBits (one-time), no terminal/voice/premium" },
   { value: "creator_lite", label: "Creator Lite", description: "3 projects, LiTTBits TBD, private projects" },
-  { value: "creator_beta", label: "Creator", description: "5 projects, 7.5K LiTTBits/mo, voice + GitHub" },
+  { value: "creator_beta", label: "Creator Beta", description: "5 projects, 7.5K LiTTBits/mo, voice + GitHub" },
   { value: "pro_builder_beta", label: "Pro Builder", description: "25 projects, 18K LiTTBits/mo, terminal + premium models" },
   { value: "zero_bits", label: "Zero-LiTTBits Test", description: "Owner access but balance treated as 0 — tests insufficient-credit behavior" },
 ];

@@ -518,7 +518,7 @@ export async function resolveBilling(
     const planMap: Record<string, string> = {
       starter: "Starter",
       creator_lite: "Creator Lite",
-      creator_beta: "Creator",
+      creator_beta: "Creator Beta",
       pro_builder_beta: "Pro Builder",
       founder: "Founding Member",
     };

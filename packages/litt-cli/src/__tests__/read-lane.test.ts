@@ -48,6 +48,18 @@ describe("matchReadTools", () => {
     expect(m!.calls[0].toolId).toBe("project.profile");
   });
 
+  it("maps 'what is the name and version of this project' to one project.profile", () => {
+    // Measured live: this exact question ran project.profile successfully
+    // (repro@1.0.0), then the model repeated the call until the run was
+    // reported failed. A single bounded metadata read has a
+    // deterministic formatter, so it must not need synthesis.
+    const m = matchReadTools("What is the name and version of this project?");
+    expect(m).not.toBeNull();
+    expect(m!.calls).toHaveLength(1);
+    expect(m!.calls[0].toolId).toBe("project.profile");
+    expect(m!.needsSynthesis).toBe(false);
+  });
+
   it("maps 'what files changed' to project.status", () => {
     const m = matchReadTools("what files changed");
     expect(m).not.toBeNull();
@@ -72,14 +84,17 @@ describe("matchReadTools", () => {
     expect(m!.calls).toHaveLength(2);
     const toolIds = m!.calls.map((c) => c.toolId).sort();
     expect(toolIds).toEqual(["project.branch", "project.profile"]);
-    expect(m!.needsSynthesis).toBe(true);
+    // Both tools render their own evidence, so a compound query no longer
+    // pays a model round-trip to restate two results the runtime can print
+    // (a large share of the 32–75s simple-request latency).
+    expect(m!.needsSynthesis).toBe(false);
   });
 
   it("maps 'what framework and branch is this' to both tools", () => {
     const m = matchReadTools("what framework and branch is this");
     expect(m).not.toBeNull();
     expect(m!.calls).toHaveLength(2);
-    expect(m!.needsSynthesis).toBe(true);
+    expect(m!.needsSynthesis).toBe(false);
   });
 
   it("returns null for unmatched queries", () => {
@@ -318,5 +333,19 @@ describe("readCompletionActivityType", () => {
 
   it("is 'agent.stopped' when all read tools fail", () => {
     expect(readCompletionActivityType([failed("project.status")])).toBe("agent.stopped");
+  });
+});
+
+describe("package identity phrasings", () => {
+  it("answers 'what package is this' from the package read, not the model", () => {
+    const match = matchReadTools("what package is this");
+    expect(match).not.toBeNull();
+    expect(match?.calls.map((c) => c.toolId)).toContain("project.profile");
+    expect(match?.needsSynthesis).toBe(false);
+  });
+
+  it("still answers the longer metadata form deterministically", () => {
+    const match = matchReadTools("what is the name and version of this package");
+    expect(match?.needsSynthesis).toBe(false);
   });
 });

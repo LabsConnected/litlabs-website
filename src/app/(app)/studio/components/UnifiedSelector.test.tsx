@@ -244,7 +244,7 @@ describe("CommandComposer row — clean chat bar (Larry, 2026-11-20)", () => {
     expect(screen.queryByTestId("unified-selector-trigger")).toBeNull();
     // The approved bar remains: attach (+), voice (mic), one send button.
     expect(screen.getByLabelText("Attach files, media, or links")).toBeTruthy();
-    expect(screen.getByLabelText("Start voice")).toBeTruthy();
+    expect(screen.getByLabelText("Start voice conversation")).toBeTruthy();
     expect(screen.getByTestId("studio-send-button")).toBeTruthy();
     expect(screen.getByPlaceholderText(/ask litt anything/i)).toBeTruthy();
   });

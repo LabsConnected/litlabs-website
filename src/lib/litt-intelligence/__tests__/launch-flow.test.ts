@@ -1757,3 +1757,67 @@ describe("Launch Flow: media-generation runs", () => {
     expect(result.finalText).toContain("The image provider failed");
   });
 });
+
+// ─── Tests: user image attachments pass-through ──────────────────
+//
+// A photo-only studio send reaches the launch flow with an empty
+// userMessage and the turn's image URLs on options.images. The flow
+// must hand them to the agent loop as config.userImages — that config
+// field is the only channel by which the model ever sees the images.
+
+describe("Launch Flow: user image attachments pass-through", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    toolRegistry.clear();
+    registerInternalTools();
+  });
+
+  function visionAgentResult(overrides: Partial<AgentLoopResult> = {}): AgentLoopResult {
+    return successAgentResult({
+      finalText: "The photo shows a red barn.",
+      stepsUsed: 1,
+      toolCalls: [{ toolId: "files.list", success: true, summary: "listed 1 file", mutating: false }],
+      buildFixResult: undefined,
+      ...overrides,
+    });
+  }
+
+  it("forwards options.images to the agent loop as config.userImages", async () => {
+    const transport = createMockTransport();
+    const runAgentLoop = vi.fn().mockResolvedValue(visionAgentResult());
+    const options = makeOptions({
+      userMessage: "",
+      transport,
+      runAgentLoop,
+      requiresExecution: true,
+      readOnly: true,
+      images: ["https://example.com/photo.png"],
+    });
+
+    const result = await runLaunchFlow(options);
+
+    expect(runAgentLoop).toHaveBeenCalledTimes(1);
+    expect(runAgentLoop.mock.calls[0][2].userImages).toEqual(["https://example.com/photo.png"]);
+    expect(result.success).toBe(true);
+    expect(result.status).toBe("completed");
+    expect(result.finalText).toBe("The photo shows a red barn.");
+  });
+
+  it("leaves config.userImages undefined when the turn has no images", async () => {
+    const transport = createMockTransport();
+    const runAgentLoop = vi.fn().mockResolvedValue(visionAgentResult());
+    const options = makeOptions({
+      userMessage: "List the files in the project I'm currently viewing.",
+      transport,
+      runAgentLoop,
+      requiresExecution: true,
+      readOnly: true,
+    });
+
+    const result = await runLaunchFlow(options);
+
+    expect(runAgentLoop).toHaveBeenCalledTimes(1);
+    expect(runAgentLoop.mock.calls[0][2].userImages).toBeUndefined();
+    expect(result.success).toBe(true);
+  });
+});

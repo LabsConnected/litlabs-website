@@ -44,7 +44,31 @@ export function sourcesFromToolResult(
     seen.add(url);
     const title =
       typeof entry.title === "string" ? cleanSearchText(entry.title) : "";
-    sources.push({ title: title || url, url });
+    // Picture rides the same channel (Larry, 2026-12-11). https only,
+    // alt/credit cleaned like titles — provider text never reaches
+    // the transcript raw.
+    const imageUrl =
+      typeof entry.imageUrl === "string" &&
+      entry.imageUrl.startsWith("https://")
+        ? entry.imageUrl
+        : undefined;
+    sources.push({
+      title: title || url,
+      url,
+      ...(imageUrl
+        ? {
+            imageUrl,
+            imageAlt:
+              typeof entry.imageAlt === "string"
+                ? cleanSearchText(entry.imageAlt) || title || url
+                : title || url,
+            imageCredit:
+              typeof entry.imageCredit === "string"
+                ? cleanSearchText(entry.imageCredit)
+                : undefined,
+          }
+        : {}),
+    });
     if (sources.length >= MAX_MESSAGE_SOURCES) break;
   }
   return sources;

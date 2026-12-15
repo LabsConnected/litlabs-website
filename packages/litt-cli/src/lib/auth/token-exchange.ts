@@ -118,9 +118,14 @@ async function requestTokens(issuer: string, body: URLSearchParams): Promise<Tok
     );
   }
   if (!response.ok) {
+    const oauthError =
+      parsed && typeof parsed === "object" && typeof (parsed as Record<string, unknown>).error === "string"
+        ? ((parsed as Record<string, unknown>).error as string)
+        : undefined;
     throw new AuthError(
       "token_exchange",
       messageFromBody(parsed, `Token request failed with HTTP ${response.status}.`),
+      { status: response.status, oauthError },
     );
   }
 
@@ -158,8 +163,20 @@ export async function refreshAccessToken(params: RefreshParams): Promise<TokenSe
     return await requestTokens(params.issuer, body);
   } catch (error) {
     if (error instanceof AuthError) {
-      // Re-throw with token_refresh code for refresh-specific failures
-      throw new AuthError("token_refresh", error.message);
+      // Only a definitive credential rejection — OAuth invalid_grant,
+      // meaning the refresh token itself is dead — may be reported as
+      // token_refresh. The session layer maps that to auth_expired and
+      // the command layer DELETES the stored credential in response.
+      // Transport failures, timeouts, HTTP 5xx/429 and malformed
+      // responses are transient: the credential may still be valid, so
+      // they surface as token_refresh_unavailable and never trigger
+      // credential clearing.
+      const credentialDead = error.oauthError === "invalid_grant";
+      throw new AuthError(
+        credentialDead ? "token_refresh" : "token_refresh_unavailable",
+        error.message,
+        { status: error.status, oauthError: error.oauthError },
+      );
     }
     throw error;
   }

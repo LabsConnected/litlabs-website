@@ -1,0 +1,320 @@
+{
+  "name": "LiTT Agent Dispatch",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## LiTT Agent Dispatch (INACTIVE)\n\nCentral dispatch for the agent team (Freebuff, Devin, Codex, Claude, Toad, LiTT CLI) into the PC Brain Bridge.\n\n**Lane routing** — QUICK litt-hermes-fast:4k · CHAT litt-builder:8k · BUILD litt-builder:8k · CODE litt-coder:16k · TOOLS litt-tools:4k · OPENCODE litt-opencode:8k\n\n**Gating:** only CHAT and BUILD are enabled (bridge allowlist is litt-builder:8k). Other lanes return `lane_disabled` until Larry approves the model and it is added to `BRIDGE_ALLOWED_MODELS`.\n\nPriority order within a batch: high → normal → low. One inference at a time is enforced by the bridge (429 busy / 409 duplicate handled here as retryable).\n\nCredentials: Custom Auth credential *LiTT Brain Bridge — Access + shared secret*. No secrets in this JSON.",
+        "height": 320,
+        "width": 380,
+        "color": 5
+      },
+      "id": "note-dispatch",
+      "name": "Read me",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [120, 40]
+    },
+    {
+      "parameters": {},
+      "id": "dispatch-sub",
+      "name": "Called By Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [560, 300]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "litt-agent-dispatch",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "dispatch-webhook",
+      "name": "Dispatch Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "litt-agent-dispatch",
+      "position": [560, 480]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json ?? {};\nconst raw = Array.isArray(input.jobs) ? input.jobs : [input];\nconst PRIORITY = { high: 0, normal: 1, low: 2 };\nconst jobs = raw.filter((j) => j && (typeof j.prompt === 'string' || Array.isArray(j.messages))).map((j, i) => ({\n  request_id: String(j.request_id || j.id || ('job-' + Date.now() + '-' + i)),\n  idempotency_key: String(j.idempotency_key || j.request_id || j.id || ('auto-' + Date.now() + '-' + i)),\n  lane: String(j.lane || 'CHAT').toUpperCase(),\n  priority: String(j.priority || 'normal').toLowerCase(),\n  prompt: typeof j.prompt === 'string' ? j.prompt : null,\n  messages: Array.isArray(j.messages) ? j.messages : null,\n  warmup: j.warmup === true,\n  source: String(j.source || 'n8n')\n}));\nconst state = $getWorkflowStaticData('global');\nstate.results = [];\nstate.seen = state.seen || {};\nconst now = Date.now();\nfor (const key of Object.keys(state.seen)) { if (now - state.seen[key] > 900000) delete state.seen[key]; }\njobs.sort((a, b) => (PRIORITY[a.priority] ?? 1) - (PRIORITY[b.priority] ?? 1));\nif (jobs.length === 0) return [{ json: { request_id: 'none', lane: 'CHAT', error: 'no_jobs', dispatch: false } }];\nreturn jobs.map((job) => ({ json: job }));"
+      },
+      "id": "normalize",
+      "name": "Normalize & Order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [800, 360]
+    },
+    {
+      "parameters": { "batchSize": 1, "options": {} },
+      "id": "loop-jobs",
+      "name": "Loop Over Jobs",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1020, 360]
+    },
+    {
+      "parameters": {
+        "jsCode": "const job = $input.first().json ?? {};\nconst LANES = {\n  QUICK: { model: 'litt-opencode:8k', enabled: false, timeout_ms: 60000, max_chars: 4000 },\n  CHAT: { model: 'litt-builder:8k', enabled: true, timeout_ms: 180000, max_chars: 12000 },\n  BUILD: { model: 'litt-builder:8k', enabled: true, timeout_ms: 240000, max_chars: 20000 },\n  CODE: { model: 'litt-coder:16k', enabled: false, timeout_ms: 180000, max_chars: 20000 },\n  TOOLS: { model: 'litt-tools:4k', enabled: false, timeout_ms: 120000, max_chars: 12000 },\n  OPENCODE: { model: 'litt-opencode:8k', enabled: false, timeout_ms: 180000, max_chars: 20000 }\n};\nconst lane = LANES[job.lane];\nconst text = (job.prompt || (job.messages || []).map((m) => (typeof m.content === 'string' ? m.content : '')).join('\\n'));\nconst state = $getWorkflowStaticData('global');\nstate.seen = state.seen || {};\nconst now = Date.now();\nconst duplicate = Boolean(state.seen[job.idempotency_key] && now - state.seen[job.idempotency_key] < 600000);\nconst reason = job.error === 'no_jobs' ? 'no_jobs'\n  : (job.prompt || (job.messages && job.messages.length)) ? (duplicate ? 'duplicate_request' : !lane ? 'unknown_lane' : !lane.enabled ? 'lane_disabled' : text.length > lane.max_chars ? 'context_too_large' : null)\n  : 'empty_request';\nif (!reason) state.seen[job.idempotency_key] = now;\nreturn [{ json: Object.assign({}, job, {\n  model: lane ? lane.model : null,\n  timeout_ms: lane ? lane.timeout_ms : 60000,\n  lane_enabled: Boolean(lane && lane.enabled),\n  max_chars: lane ? lane.max_chars : 0,\n  dispatch: reason === null,\n  skip_reason: reason\n}) }];"
+      },
+      "id": "validate",
+      "name": "Dedupe & Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1240, 360]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "dispatch-true",
+              "leftValue": "={{ $json.dispatch }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "should-dispatch",
+      "name": "Should Dispatch?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1460, 360]
+    },
+    {
+      "parameters": {
+        "jsCode": "const job = $input.first().json ?? {};\nconst state = $getWorkflowStaticData('global');\nstate.results = state.results || [];\nconst row = { request_id: job.request_id, lane: job.lane, model: job.model, status: 'skipped', reason: job.skip_reason, retryable: job.skip_reason === 'duplicate_request', completed_at: new Date().toISOString() };\nstate.results.push(row);\nreturn [{ json: row }];"
+      },
+      "id": "record-skip",
+      "name": "Record Skip",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1680, 520]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://brain.litlabs.net/api/tags",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "options": { "timeout": 10000, "response": { "response": { "neverError": true } } }
+      },
+      "credentials": {
+        "httpCustomAuth": { "id": "brain-bridge-custom-auth", "name": "LiTT Brain Bridge — Access + shared secret" }
+      },
+      "id": "health",
+      "name": "Bridge Health Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1680, 240],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "let job = {};\ntry { job = $('Dedupe & Validate').item.json ?? {}; } catch (e) { job = {}; }\nconst res = $input.first().json ?? {};\nconst models = Array.isArray(res.models) ? res.models.map((m) => m && m.name) : [];\nconst healthy = models.length > 0;\nconst hasModel = models.indexOf(job.model) !== -1;\nreturn [{ json: Object.assign({}, job, {\n  healthy: healthy,\n  has_model: hasModel,\n  health_detail: healthy ? (hasModel ? 'ok' : 'model_missing') : 'brain_offline'\n}) }];"
+      },
+      "id": "evaluate-health",
+      "name": "Evaluate Health",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1900, 240]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "healthy-and-model",
+              "leftValue": "={{ $json.healthy === true && $json.has_model === true }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-healthy",
+      "name": "Brain Healthy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2120, 240]
+    },
+    {
+      "parameters": {
+        "jsCode": "const job = $input.first().json ?? {};\nconst state = $getWorkflowStaticData('global');\nstate.results = state.results || [];\nconst row = { request_id: job.request_id, lane: job.lane, model: job.model, status: 'offline', reason: job.health_detail, retryable: true, completed_at: new Date().toISOString() };\nstate.results.push(row);\nreturn [{ json: row }];"
+      },
+      "id": "record-offline",
+      "name": "Record Offline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2340, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+          "conditions": [
+            {
+              "id": "warmup-true",
+              "leftValue": "={{ $json.warmup === true }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-warmup",
+      "name": "Warmup Requested?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [2340, 160]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://brain.litlabs.net/api/chat",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $('Evaluate Health').item.json.model, stream: false, options: { num_predict: 1, temperature: 0 }, messages: [{ role: 'user', content: 'ok' }] }) }}",
+        "options": { "timeout": 60000, "response": { "response": { "neverError": true } } }
+      },
+      "credentials": {
+        "httpCustomAuth": { "id": "brain-bridge-custom-auth", "name": "LiTT Brain Bridge — Access + shared secret" }
+      },
+      "id": "warmup",
+      "name": "Warm Model",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2560, 80],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://brain.litlabs.net/api/chat",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpCustomAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $('Evaluate Health').item.json.model, stream: false, options: { num_predict: 256 }, messages: $('Evaluate Health').item.json.messages || [{ role: 'user', content: $('Evaluate Health').item.json.prompt }] }) }}",
+        "options": {
+          "timeout": "={{ $('Evaluate Health').item.json.timeout_ms }}",
+          "response": { "response": { "neverError": true } }
+        }
+      },
+      "credentials": {
+        "httpCustomAuth": { "id": "brain-bridge-custom-auth", "name": "LiTT Brain Bridge — Access + shared secret" }
+      },
+      "id": "inference",
+      "name": "Bridge Inference",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2560, 240],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "let job = {};\ntry { job = $('Evaluate Health').item.json ?? {}; } catch (e) { job = {}; }\nconst res = $input.first().json ?? {};\nconst content = res.message && typeof res.message.content === 'string' ? res.message.content : '';\nconst ok = content.trim().length > 0 && !res.error;\nconst state = $getWorkflowStaticData('global');\nstate.results = state.results || [];\nconst row = {\n  request_id: job.request_id,\n  lane: job.lane,\n  model: job.model,\n  status: ok ? 'ok' : 'failed',\n  response_chars: content.trim().length,\n  response_preview: content.trim().slice(0, 120),\n  error: res.error ? String(res.error).slice(0, 120) : null,\n  retryable: !ok,\n  completed_at: new Date().toISOString()\n};\nstate.results.push(row);\nreturn [{ json: row }];"
+      },
+      "id": "validate-response",
+      "name": "Validate & Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2780, 240]
+    },
+    {
+      "parameters": {
+        "jsCode": "const state = $getWorkflowStaticData('global');\nconst results = state.results || [];\nreturn [{ json: {\n  dispatch: 'LiTT Agent Dispatch',\n  total: results.length,\n  ok: results.filter((r) => r.status === 'ok').length,\n  failed: results.filter((r) => r.status === 'failed').length,\n  skipped: results.filter((r) => r.status === 'skipped').length,\n  offline: results.filter((r) => r.status === 'offline').length,\n  results: results,\n  brain_bridge: {\n    status: results.length === 0 ? 'unknown' : results.some((r) => r.status === 'offline') ? 'degraded' : results.some((r) => r.status === 'ok') ? 'operational' : 'offline',\n    model: 'litt-builder:8k',\n    concurrency: 1,\n    enabled_lanes: ['CHAT', 'BUILD'],\n    gated_lanes: ['QUICK', 'CODE', 'TOOLS', 'OPENCODE'],\n    checked_at: new Date().toISOString()\n  },\n  generated_at: new Date().toISOString(),\n  note: 'Inference only. No execution, deploy or spend authority.'\n} }];"
+      },
+      "id": "aggregate",
+      "name": "Aggregate Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1240, 620]
+    }
+  ],
+  "connections": {
+    "Called By Workflow": {
+      "main": [[{ "node": "Normalize & Order", "type": "main", "index": 0 }]]
+    },
+    "Dispatch Webhook": {
+      "main": [[{ "node": "Normalize & Order", "type": "main", "index": 0 }]]
+    },
+    "Normalize & Order": {
+      "main": [[{ "node": "Loop Over Jobs", "type": "main", "index": 0 }]]
+    },
+    "Loop Over Jobs": {
+      "main": [
+        [{ "node": "Dedupe & Validate", "type": "main", "index": 0 }],
+        [{ "node": "Aggregate Report", "type": "main", "index": 0 }]
+      ]
+    },
+    "Dedupe & Validate": {
+      "main": [[{ "node": "Should Dispatch?", "type": "main", "index": 0 }]]
+    },
+    "Should Dispatch?": {
+      "main": [
+        [{ "node": "Bridge Health Check", "type": "main", "index": 0 }],
+        [{ "node": "Record Skip", "type": "main", "index": 0 }]
+      ]
+    },
+    "Record Skip": {
+      "main": [[{ "node": "Loop Over Jobs", "type": "main", "index": 0 }]]
+    },
+    "Bridge Health Check": {
+      "main": [[{ "node": "Evaluate Health", "type": "main", "index": 0 }]]
+    },
+    "Evaluate Health": {
+      "main": [[{ "node": "Brain Healthy?", "type": "main", "index": 0 }]]
+    },
+    "Brain Healthy?": {
+      "main": [
+        [{ "node": "Warmup Requested?", "type": "main", "index": 0 }],
+        [{ "node": "Record Offline", "type": "main", "index": 0 }]
+      ]
+    },
+    "Warmup Requested?": {
+      "main": [
+        [{ "node": "Warm Model", "type": "main", "index": 0 }],
+        [{ "node": "Bridge Inference", "type": "main", "index": 0 }]
+      ]
+    },
+    "Warm Model": {
+      "main": [[{ "node": "Bridge Inference", "type": "main", "index": 0 }]]
+    },
+    "Bridge Inference": {
+      "main": [[{ "node": "Validate & Record", "type": "main", "index": 0 }]]
+    },
+    "Validate & Record": {
+      "main": [[{ "node": "Loop Over Jobs", "type": "main", "index": 0 }]]
+    },
+    "Record Offline": {
+      "main": [[{ "node": "Loop Over Jobs", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "purpose": "central agent dispatch into the PC brain bridge",
+    "enabled_lanes": ["CHAT", "BUILD"],
+    "gated_lanes": ["QUICK", "CODE", "TOOLS", "OPENCODE"],
+    "inference_only": true
+  }
+}

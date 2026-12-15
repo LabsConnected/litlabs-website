@@ -215,6 +215,21 @@ describe("service manager — litt-bridge", () => {
     expect(bridge.detail).toContain("connected");
   });
 
+  it("does not imply a broken bridge on a non-host platform with no status file", async () => {
+    const home = tmpHome();
+    const entries = await probeAllServices({
+      homeDir: home,
+      env: { PATH: "" },
+      platform: "linux",
+      fetchImpl: fetchTagsDown,
+    });
+    const bridge = entries.find((e) => e.id === "litt-bridge")!;
+    expect(bridge.healthy).toBe(false);
+    expect(bridge.platformSupported).toBe(false);
+    expect(bridge.detail).toContain("Windows host");
+    expect(bridge.detail).not.toBe("no bridge status file (~/.litt-bridge/keys/.litt-bridge-status.json)");
+  });
+
   it("reports unavailable on linux even when the status file is stale", async () => {
     const home = bridgeHome("connected", 30 * 60 * 1000);
     const res = await ensureService("litt-bridge", { ctx: baseCtx({ homeDir: home }) });

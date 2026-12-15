@@ -167,6 +167,20 @@ describe("POST /api/forms/submit — invalid submissions", () => {
     expect(mockCreateLead).not.toHaveBeenCalled();
   });
 
+  it("rejects a malformed email address with 400 and stores nothing", async () => {
+    const res = await POST(
+      jsonRequest({
+        deploymentId: "dep_valid_123",
+        fields: { name: "Jane Doe", email: "not-an-email", message: "Hello!" },
+      }),
+    );
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.ok).toBe(false);
+    expect(json.error).toMatch(/email/i);
+    expect(mockCreateLead).not.toHaveBeenCalled();
+  });
+
   it("rejects malformed JSON with 400", async () => {
     const req = new NextRequest("http://localhost/api/forms/submit", {
       method: "POST",

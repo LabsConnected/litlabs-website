@@ -21,6 +21,8 @@
 
 import type { ExecutionRequest, RiskAssessment } from "@litt/agent-core";
 import { normalizeCommand } from "@litt/agent-core";
+import { buildApprovalPreview, type ApprovalPreview } from "../lib/approval-preview.js";
+import { commandFromInputs, isProvablyReadOnly } from "../lib/machine-lane.js";
 
 export interface PendingApproval {
   runId: string;
@@ -33,6 +35,13 @@ export interface PendingApproval {
   createdAt: number;
   /** Total approvals pending (this one + queued behind it). */
   depth: number;
+  /** New-file content, or a diff against disk, for a write approval. */
+  preview?: ApprovalPreview;
+  /**
+   * The runtime proved this command cannot modify state. Changes only the
+   * BADGE (READ instead of WRITE) — the human is still asked.
+   */
+  readOnly: boolean;
 }
 
 /** How far a decision applies: just this call, or the command class for the session. */
@@ -98,6 +107,17 @@ export class ApprovalBridge {
       scope: "project",
       createdAt,
       depth: 0, // filled below
+      preview: buildApprovalPreview(request) ?? undefined,
+      // Truthful badge input: the gateway flags every unknown executable
+      // as elevated/arbitrary_code, which the UI rendered as "[WRITE]"
+      // even for `systeminfo`. Asking the same allowlist the machine lane
+      // refuses on keeps the label honest without skipping consent.
+      readOnly: request.toolId === "project.run"
+        ? (() => {
+            const command = commandFromInputs(request.inputs);
+            return command ? isProvablyReadOnly(command) : false;
+          })()
+        : false,
     };
 
     return new Promise<boolean>((resolve) => {

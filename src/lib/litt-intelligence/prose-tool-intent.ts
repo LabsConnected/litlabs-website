@@ -86,23 +86,40 @@ const LOOKUP_ANNOUNCEMENT_PATTERNS: ReadonlyArray<{
     name: "let-me-look-that-up",
     re: /\blet me\s+look\s+(?:that|this|it)\s+up\b/i,
   },
+  // "Find out" is the same lookup promise in different words — the
+  // FR-040 staging failure (2026-12-05) narrated "I'll find out for
+  // you. May I proceed?", which none of the look-up patterns matched,
+  // so the stall settled as a completed answer and the follow-up
+  // "Yes, go ahead" had no detected stall to resume from.
+  {
+    name: "will-find-out",
+    re: /\bi(?:'ll| will)\s+(?:now\s+)?find out\b/i,
+  },
+  {
+    name: "let-me-find-out",
+    re: /\blet me\s+find out\b/i,
+  },
+  {
+    name: "going-to-find-out",
+    re: /\bi(?:'m| am)\s+going to\s+find out\b/i,
+  },
 ];
 
 const LOOKUP_APPROVAL_PATTERNS: ReadonlyArray<{
   name: string;
   re: RegExp;
 }> = [
-  { name: "may-i-search", re: /\bmay i\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i },
-  { name: "shall-i-search", re: /\bshall i\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i },
-  { name: "should-i-search", re: /\bshould i\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i },
-  { name: "want-me-to-search", re: /\bwant me to\s+(?:search|look up|look (?:that|this|it) up|fetch|check)\b/i },
+  { name: "may-i-search", re: /\bmay i\s+(?:search|look up|look (?:that|this|it) up|fetch|check|find out)\b/i },
+  { name: "shall-i-search", re: /\bshall i\s+(?:search|look up|look (?:that|this|it) up|fetch|check|find out)\b/i },
+  { name: "should-i-search", re: /\bshould i\s+(?:search|look up|look (?:that|this|it) up|fetch|check|find out)\b/i },
+  { name: "want-me-to-search", re: /\bwant me to\s+(?:search|look up|look (?:that|this|it) up|fetch|check|find out)\b/i },
 ];
 
 /** Bare approval asks ("May I proceed?") — stalls only with lookup context. */
 const BARE_APPROVAL_PATTERN =
   /\b(?:may i|shall i|can i|should i)\s+(?:proceed|continue|go ahead)\b|\bwant me to\s+(?:proceed|continue|go ahead)\b|\bplease confirm\b/i;
 const LOOKUP_CONTEXT_PATTERN =
-  /\b(?:web search|look up|look (?:that|this|it) up|search|fetch|sources?|online|google)\b/i;
+  /\b(?:web search|look up|look (?:that|this|it) up|search|fetch|find (?:that |it )?out|sources?|online|google)\b/i;
 
 const ACTION_ANNOUNCEMENT_PATTERN =
   /\bi(?:'ll| will)\s+(?:now\s+)?(?:create|write|build|generate|update|edit|add|make)\b|\blet me\s+(?:create|write|build|generate)\b|\bi(?:'m| am)\s+going to\s+(?:create|write|build|generate)\b/i;

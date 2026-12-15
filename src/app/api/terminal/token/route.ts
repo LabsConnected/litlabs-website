@@ -6,6 +6,7 @@ import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
 import { getWorkspaceInternal } from "@/lib/terminal-internal-client";
 import { isFeatureEnabled } from "@/config/feature-flags";
 import { isTerminalOwnerUser } from "@/lib/terminal-owner";
+import { isTailnetTerminalHost, isUntrustedLocalRequest } from "@/lib/host-execution-guard";
 
 export const runtime = "nodejs";
 
@@ -41,7 +42,16 @@ export async function GET(request: NextRequest) {
   // a state that is neither transient nor a failure. The gate itself is
   // unchanged: no token is minted, and the verdict is latched client-side
   // for the session (terminal-client.ts), so this stays one quiet request.
-  if (!isFeatureEnabled("terminalRuntime") && !isTerminalOwnerUser(userId)) {
+  // Larry 2026-12-13, CLI on phone + PC: on his own local-first box,
+  // an authenticated request arriving via loopback or his allowlisted
+  // tailnet host is the owner route — token + project ownership below
+  // still gate, and the terminal server enforces its own gate. Public
+  // hosted requests keep the flag/owner gate exactly as before.
+  const requestHost = (request.headers.get("host") ?? request.nextUrl.hostname).split(":")[0].toLowerCase();
+  const trustedLocalRoute =
+    !isUntrustedLocalRequest(request.headers) &&
+    (["localhost", "127.0.0.1", "::1"].includes(requestHost) || isTailnetTerminalHost(requestHost));
+  if (!isFeatureEnabled("terminalRuntime") && !isTerminalOwnerUser(userId) && !trustedLocalRoute) {
     return NextResponse.json(
       {
         code: "TERMINAL_DISABLED",

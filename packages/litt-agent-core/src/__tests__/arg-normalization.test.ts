@@ -297,3 +297,40 @@ test("run argv recovery does not apply to other tools", () => {
     { path: "a.txt", content: "x y" }, DEFS);
   assert.equal(r.inputs.content, "x y");
 });
+
+// ─── Positional arrays for tools with no args, and nested argv ─────────
+// Captured live (Windows, litt-coder:16k): `project.build` arrived with a
+// positional array and `project.run` with a nested argv array
+// (["node", ["scratch/probe.js"]]). Both were rejected as "received an
+// array" and the model retried until the round budget was gone.
+
+const NO_ARG_DEF: ToolDefinition = {
+  id: "project.build",
+  name: "build",
+  description: "build",
+  inputSchema: { type: "object", properties: {} },
+  readOnly: false,
+};
+
+test("any positional array maps to {} for a tool that declares no arguments", () => {
+  const r = normalizeToolCallArgs("project.build",
+    ["whatever"] as unknown as Record<string, unknown>, [NO_ARG_DEF]);
+  assert.deepEqual(r.inputs, {});
+  assert.equal(r.changed, true);
+  assert.equal(validateToolCallArgs("project.build", r.inputs, [NO_ARG_DEF]), null);
+});
+
+test("nested argv array maps onto a declared array slot", () => {
+  const r = normalizeToolCallArgs("project.run",
+    ["node", ["scratch/probe.js"]] as unknown as Record<string, unknown>, RUN_DEFS);
+  assert.equal(r.inputs.command, "node");
+  assert.deepEqual(r.inputs.args, ["scratch/probe.js"]);
+  assert.equal(validateToolCallArgs("project.run", r.inputs, RUN_DEFS), null);
+});
+
+test("nested array in a string slot is still refused (nothing invented)", () => {
+  const r = normalizeToolCallArgs("project.write_file",
+    [["not", "a", "path"], "body"] as unknown as Record<string, unknown>, DEFS);
+  assert.notEqual(validateToolCallArgs("project.write_file", r.inputs, DEFS), null);
+  assert.equal(r.changed, false);
+});

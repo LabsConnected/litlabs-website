@@ -63,7 +63,7 @@ describe("LiTTLiveActivity", () => {
 
     render(<LiTTLiveActivity />);
     expect(screen.getByText("Approval Required")).toBeTruthy();
-    expect(screen.getByText("edit file")).toBeTruthy();
+    expect(screen.getByText("Editing file")).toBeTruthy();
   });
 
   // Approve-in-chat consistency (2026-11-11): the Activity card and the

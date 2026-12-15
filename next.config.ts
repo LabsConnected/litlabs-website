@@ -5,8 +5,15 @@ import { PREVIEW_CONTENT_SECURITY_POLICY } from "./src/lib/projects/preview-csp"
 import { PROXIED_DOCUMENT_CSP } from "./src/lib/studio/browser-proxy";
 import { devTerminalConnectSrcEntries } from "./src/lib/terminal-csp";
 
-const nextConfig: NextConfig = {
+// Named export of the plain config (pre-Sentry-wrap) so tests can assert on
+// it directly without invoking withSentryConfig's own side effects.
+export const nextConfig: NextConfig = {
   reactCompiler: true,
+
+  // Larry, 2026-12-13: the Next dev-tools "N" badge overlaps the Studio
+  // header/composer on his phone in local-first dev. Off everywhere;
+  // build errors still surface as overlays and in the terminal.
+  devIndicators: false,
 
   // Standalone output — produces a minimal self-contained server in
   // .next/standalone that doesn't need node_modules at runtime. This is
@@ -29,8 +36,13 @@ const nextConfig: NextConfig = {
   // PERFORMANCE OPTIMIZATIONS
   // ============================================
 
-  // Allow local browser previews and proxy origins in dev
-  allowedDevOrigins: ["127.0.0.1", "localhost", "192.168.0.77"],
+  // Allow local browser previews and proxy origins in dev.
+  // 100.107.123.73 is Larry's PC on his Tailscale tailnet: without it,
+  // Next dev blocks the HMR websocket (and chunk requests carrying an
+  // Origin header) for phone previews over http://100.107.123.73:<port>,
+  // which leaves the page unhydrated -- dead hamburger menu, no Clerk
+  // sign-in form (verified 2026-12-10, local-first preview).
+  allowedDevOrigins: ["127.0.0.1", "localhost", "192.168.0.77", "100.107.123.73", "litreeceo.tail04f279.ts.net"],
 
   // Avoid Windows EPERM errors during .next cleanup
   cleanDistDir: false,
@@ -108,6 +120,12 @@ const nextConfig: NextConfig = {
     formats: ["image/avif", "image/webp"],
     deviceSizes: [640, 750, 828, 1080, 1200, 1920, 2048, 3840],
     imageSizes: [16, 32, 48, 64, 96, 128, 256, 384],
+    // Next 16's optimizer rejects any q= value not explicitly listed here
+    // (default allowlist is [75] only). MEDIA_THUMB_QUALITY (thumbnail.ts)
+    // requests q=60 for every Media grid thumbnail — without 60 listed,
+    // every uploaded-image thumbnail 400s (D-C, 2026-12-04 staging defect
+    // brief). 75 stays listed for every other image path's default quality.
+    qualities: [60, 75],
     remotePatterns: [
       {
         protocol: "https",
@@ -203,14 +221,14 @@ const nextConfig: NextConfig = {
             key: "Content-Security-Policy",
             value: [
               "default-src 'self'",
-              "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://*.clerk.com https://*.clerk.accounts.dev https://js.clerk.dev https://clerk.litlabs.net https://accounts.google.com https://challenges.cloudflare.com https://cdn-cgi.cloudflare.com https://static.cloudflareinsights.com https://litlabs.net https://www.litlabs.net https://cdn.emulatorjs.org https://v8.js-dos.com https://link.msgsndr.com",
-              "script-src-elem 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://*.clerk.com https://*.clerk.accounts.dev https://js.clerk.dev https://clerk.litlabs.net https://accounts.google.com https://challenges.cloudflare.com https://cdn-cgi.cloudflare.com https://static.cloudflareinsights.com https://litlabs.net https://www.litlabs.net https://cdn.emulatorjs.org https://v8.js-dos.com https://link.msgsndr.com",
+              "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://*.clerk.com https://*.clerk.accounts.dev https://js.clerk.dev https://clerk.litlabs.net https://accounts.google.com https://challenges.cloudflare.com https://cdn-cgi.cloudflare.com https://static.cloudflareinsights.com https://litlabs.net https://www.litlabs.net https://cdn.emulatorjs.org https://v8.js-dos.com",
+              "script-src-elem 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://*.clerk.com https://*.clerk.accounts.dev https://js.clerk.dev https://clerk.litlabs.net https://accounts.google.com https://challenges.cloudflare.com https://cdn-cgi.cloudflare.com https://static.cloudflareinsights.com https://litlabs.net https://www.litlabs.net https://cdn.emulatorjs.org https://v8.js-dos.com",
               "script-src-attr 'none'",
               "style-src 'self' 'unsafe-inline' https://*.clerk.com https://cdn.emulatorjs.org https://v8.js-dos.com",
               "style-src-elem 'self' 'unsafe-inline' https://*.clerk.com https://cdn.emulatorjs.org https://v8.js-dos.com",
-              "img-src 'self' data: blob: https://images.unsplash.com https://*.supabase.co https://image.pollinations.ai https://img.clerk.com https://images.clerk.dev https://fal.media https://storage.googleapis.com https://img.youtube.com https://*.googleusercontent.com https://lh3.googleusercontent.com https://avatars.githubusercontent.com https://upload.wikimedia.org https://placehold.co https://vercel.com https://cdn.emulatorjs.org https://v8.js-dos.com https://thumbnails.libretro.com",
+              "img-src 'self' data: blob: https://images.unsplash.com https://*.supabase.co https://image.pollinations.ai https://img.clerk.com https://images.clerk.dev https://fal.media https://storage.googleapis.com https://img.youtube.com https://*.googleusercontent.com https://lh3.googleusercontent.com https://avatars.githubusercontent.com https://upload.wikimedia.org https://placehold.co https://vercel.com https://cdn.emulatorjs.org https://v8.js-dos.com https://thumbnails.libretro.com https://duckduckgo.com https://imgs.search.brave.com https://images.pexels.com https://*.staticflickr.com",
               "font-src 'self' data: https://*.clerk.com https://cdn.emulatorjs.org https://v8.js-dos.com",
-              `connect-src 'self' blob: https://*.clerk.com https://*.clerk.accounts.dev https://api.clerk.dev https://api.clerk.com https://clerk-telemetry.com https://clerk.litlabs.net https://*.supabase.co wss://*.supabase.co https://api.openai.com https://openrouter.ai https://api.stripe.com https://fal.run https://fal.ai wss://*.fal.run https://image.pollinations.ai https://cloud.activepieces.com https://api.minimax.chat https://together.xyz https://api.together.xyz https://cloudflareinsights.com https://litlabs.net https://*.litlabs.net wss://*.litlabs.net https://*.up.railway.app wss://*.up.railway.app wss://*.pusher.com https://*.pusher.com https://cdn.emulatorjs.org https://v8.js-dos.com https://cdn.dos.zone https://backend.leadconnectorhq.com https://link.msgsndr.com https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com https://*.livekit.cloud wss://*.livekit.cloud${process.env.NODE_ENV === "development" ? ` ${devTerminalConnectSrcEntries().join(" ")}` : ""}`,
+              `connect-src 'self' blob: https://*.clerk.com https://*.clerk.accounts.dev https://api.clerk.dev https://api.clerk.com https://clerk-telemetry.com https://clerk.litlabs.net https://*.supabase.co wss://*.supabase.co https://api.openai.com https://openrouter.ai https://api.stripe.com https://fal.run https://fal.ai wss://*.fal.run https://image.pollinations.ai https://cloud.activepieces.com https://api.minimax.chat https://together.xyz https://api.together.xyz https://cloudflareinsights.com https://litlabs.net https://*.litlabs.net wss://*.litlabs.net https://*.up.railway.app wss://*.up.railway.app wss://*.pusher.com https://*.pusher.com https://cdn.emulatorjs.org https://v8.js-dos.com https://cdn.dos.zone https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com https://*.livekit.cloud wss://*.livekit.cloud${process.env.NODE_ENV === "development" ? ` ${devTerminalConnectSrcEntries().join(" ")}` : ""}`,
               "frame-src 'self' blob: data: https://open.spotify.com https://accounts.google.com https://challenges.cloudflare.com https://*.clerk.com https://*.clerk.accounts.dev https://clerk.litlabs.net https://*.github.io https://pacman.platzh1rsch.ch https://*.sudoku100.com https://minesweeper.github.io https://*.browserbase.com https://www.browserbase.com https://terminal.litlabs.net https://litlabs-terminal-server-production-0be1.up.railway.app https://terminal-server-production-68ac.up.railway.app",
               "worker-src 'self' blob: https://litlabs.net https://www.litlabs.net https://cdn.emulatorjs.org https://v8.js-dos.com",
               "media-src 'self' blob: data:",
@@ -511,11 +529,11 @@ export default withSentryConfig(nextConfig, {
   // Upload a larger set of source maps for more accurate stack traces.
   widenClientFileUpload: true,
 
-  // Hides source maps from generated client bundles.
-  // hideSourceMaps was removed from @sentry/nextjs's SentryBuildOptions
-  // type (now sourcemaps.disable) — a pre-existing type error on main,
-  // masked there by incremental tsc caching; any cold-cache typecheck
-  // (every PR branch) surfaces it regardless of what the PR touches.
+  // Hides source maps from generated client bundles. hideSourceMaps was
+  // removed from @sentry/nextjs's SentryBuildOptions type (now
+  // sourcemaps.disable) — this was a real, pre-existing type error on
+  // main, just masked by incremental tsc caching; a cold typecheck (any
+  // fresh PR branch) always surfaces it regardless of what the PR touches.
   sourcemaps: { disable: true },
 
   // Automatically tree-shake Sentry logger statements to reduce bundle size.

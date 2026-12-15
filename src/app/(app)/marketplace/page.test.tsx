@@ -175,7 +175,7 @@ describe("marketplace discovery page", () => {
     expect(screen.getAllByText("Beta")).toHaveLength(1);
     expect(screen.getByText(/browse verified capabilities for LiTT/i)).toBeInTheDocument();
     expect(screen.getByRole("searchbox", { name: "Search capabilities" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "All" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "All" }).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "development" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Explore" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Installed" })).toBeInTheDocument();
@@ -231,11 +231,12 @@ describe("marketplace discovery page", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows featured as a small horizontal row, then Explore", async () => {
+  it("shows featured, then grouped Apps and Skills sections", async () => {
     renderMarketplace();
     await screen.findByText("Code Review");
     expect(screen.getByRole("region", { name: "Featured capabilities" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Explore capabilities" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Apps" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Skills" })).toBeInTheDocument();
     // Featured item appears once (in the row, not duplicated in Explore).
     expect(screen.getAllByText("Brand Kit")).toHaveLength(1);
   });

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 
 // Mock the voice session context before importing the composer.
@@ -8,10 +8,16 @@ const stopVoice = vi.fn();
 const interrupt = vi.fn();
 const toggleMute = vi.fn();
 const speakText = vi.fn();
+const voiceMock = {
+  state: "idle",
+  ttsEnabled: false,
+  autoSendEnabled: true,
+  transcriptCallback: null as ((text: string) => void) | null,
+};
 
 vi.mock("@/app/(app)/studio/context/VoiceSessionContext", () => ({
   useVoiceSession: () => ({
-    voiceState: "idle",
+    voiceState: voiceMock.state,
     voiceOutputState: "idle",
     isMuted: false,
     startVoice,
@@ -21,16 +27,16 @@ vi.mock("@/app/(app)/studio/context/VoiceSessionContext", () => ({
     setOnTurn: vi.fn(),
     speakText,
     stopSpeaking: vi.fn(),
-    ttsEnabled: false,
+    ttsEnabled: voiceMock.ttsEnabled,
     toggleTts: vi.fn(),
-    autoSendEnabled: false,
+    autoSendEnabled: voiceMock.autoSendEnabled,
     toggleAutoSend: vi.fn(),
     cancelRecording: vi.fn(),
     micLevel: 0,
     transcript: "",
     recordingSeconds: 0,
     errorMessage: null,
-    setOnTranscriptComplete: vi.fn(),
+    setOnTranscriptComplete: (cb: ((text: string) => void) | null) => { voiceMock.transcriptCallback = cb; },
   }),
   VoiceSessionProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -52,6 +58,10 @@ import CommandComposer, { sendErrorMessage } from "./CommandComposer";
 describe("CommandComposer — Phase 1.1 functional tests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    voiceMock.state = "idle";
+    voiceMock.ttsEnabled = false;
+    voiceMock.autoSendEnabled = true;
+    voiceMock.transcriptCallback = null;
   });
 
   it("submit calls the real send controller exactly once", async () => {
@@ -138,6 +148,21 @@ describe("CommandComposer — Phase 1.1 functional tests", () => {
     await waitFor(() => expect(onSend).toHaveBeenCalled());
     // Text should be restored after rejection
     expect(onChange).toHaveBeenCalledWith("My message");
+  });
+
+  it("does not restore a detached request into a different project's draft", async () => {
+    let finish!: (result: { accepted: boolean; persisted: boolean; detached: boolean }) => void;
+    const onChange = vi.fn();
+    const onSend = vi.fn(() => new Promise<{ accepted: boolean; persisted: boolean; detached: boolean }>((resolve) => { finish = resolve; }));
+    const view = (value: string) => <CommandComposer value={value} onChange={onChange} onSend={onSend} busy={false} />;
+    const { rerender } = render(view("Project A draft"));
+    fireEvent.click(screen.getByRole("button", { name: /send message/i }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    rerender(view("Project B draft"));
+    await act(async () => finish({ accepted: false, persisted: false, detached: true }));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalledWith("Project A draft");
+    expect(screen.getByRole("textbox")).toHaveValue("Project B draft");
   });
 
   // 2026-12-03 Studio reliability audit: a rejected send previously
@@ -578,5 +603,62 @@ describe("CommandComposer — composer row cleanup (spec §2c)", () => {
     );
     expect(screen.queryByLabelText(/LiTT is working/)).toBeNull();
     expect(screen.getByRole("button", { name: /cancel response/i })).toBeInTheDocument();
+  });
+});
+
+
+describe("CommandComposer — Larry phone voice correction (2026-12-11)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    voiceMock.state = "idle";
+    voiceMock.ttsEnabled = false;
+    voiceMock.autoSendEnabled = true;
+    voiceMock.transcriptCallback = null;
+  });
+
+  it("voice replies live on the bottom icon, no pill", () => {
+    voiceMock.ttsEnabled = true;
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    expect(screen.queryByTestId("composer-tts-toggle")).toBeNull();
+    expect(screen.getByRole("button", { name: "Voice reply settings" })).toBeInTheDocument();
+  });
+
+  it("auto-send sends finalized dictation and speaks the reply as a voice turn", async () => {
+    const onSend = vi.fn().mockResolvedValue({ accepted: true, reply: "I hear you, Larry." });
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={onSend} busy={false} />);
+    await act(async () => {
+      voiceMock.transcriptCallback?.("Eric can you hear me finally");
+    });
+    expect(onSend).toHaveBeenCalledWith("Eric can you hear me finally");
+    expect(speakText).toHaveBeenCalledWith("I hear you, Larry.", { voiceTurn: true });
+  });
+
+  it("review mode lands dictation in the composer with a labeled Send button", () => {
+    voiceMock.autoSendEnabled = false;
+    const onChange = vi.fn();
+    const onSend = vi.fn().mockResolvedValue({ accepted: true, reply: "Okay." });
+    const { rerender } = render(
+      <CommandComposer value="" onChange={onChange} onSend={onSend} busy={false} />,
+    );
+    act(() => {
+      voiceMock.transcriptCallback?.("No name is Larry");
+    });
+    expect(onChange).toHaveBeenCalledWith("No name is Larry");
+    expect(onSend).not.toHaveBeenCalled();
+    rerender(
+      <CommandComposer value="No name is Larry" onChange={onChange} onSend={onSend} busy={false} />,
+    );
+    expect(screen.getByTestId("studio-send-button")).toHaveTextContent("Send");
+  });
+
+  it("recording controls say Stop & send when auto-send is on", () => {
+    voiceMock.state = "listening";
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    expect(screen.getByTestId("recording-indicator")).toHaveTextContent(
+      "Listening — pause when done and I will send",
+    );
+    expect(screen.getByRole("button", { name: /stop and send recording/i })).toHaveTextContent(
+      "Stop & send",
+    );
   });
 });

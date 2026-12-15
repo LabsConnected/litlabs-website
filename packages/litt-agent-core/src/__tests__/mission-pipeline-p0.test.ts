@@ -146,8 +146,38 @@ test("detectMutationRequest honors negation guards", () => {
   assert.equal(detectMutationRequest(
     "Inspect my current project and recommend fixes. Read-only investigation. Do not modify files.",
   ), false);
+  // Coordinated prohibitions distribute the negation over the list:
+  // "do not modify any files or execute commands" negates BOTH verbs
+  // even though "do not" sits several words before the second one.
+  assert.equal(
+    detectMutationRequest("Explain what a REST API is. Do not modify any files or execute commands."),
+    false,
+  );
+  assert.equal(detectMutationRequest("never edit or delete project files"), false);
+  // A negation with no coordinator does not reach a later verb in the
+  // same clause — "but" starts a new request.
+  assert.equal(detectMutationRequest("do not touch tests, but edit src/a.ts"), true);
   assert.equal(detectCreationRequest("build me a website"), true);
   assert.equal(detectCreationRequest("don't build me a website"), false);
+  // ESM/CJS targets count as artifacts. They were missing from every
+  // extension list, so "create a script named x.mjs" matched NO creation
+  // and NO mutation gate and a run that created nothing reported COMPLETE
+  // (measured 4/10 live repetitions, 2026-12-08).
+  assert.equal(detectCreationRequest("Create a Node script named rep4.mjs whose only output is ok"), true);
+  assert.equal(detectMutationRequest("Create a Node script named rep4.mjs whose only output is ok"), true);
+  assert.equal(detectCreationRequest("create rep4.cjs that prints hi"), true);
+  assert.equal(detectCreationRequest("create tools/build.mts"), true);
+  // A read-only question about an .mjs file asks for no mutation.
+  assert.equal(detectMutationRequest("what is in rep4.mjs?"), false);
+});
+
+test("detectMutationRequest ignores questions ABOUT a mutation-shaped noun, not commands to mutate", () => {
+  assert.equal(detectMutationRequest("What does the update function do?"), false);
+  assert.equal(detectMutationRequest("How does the create endpoint work?"), false);
+  assert.equal(detectMutationRequest("Why does the delete button fail?"), false);
+  // Real imperative mutation requests must still be detected — unaffected.
+  assert.equal(detectMutationRequest("update the function to return null"), true);
+  assert.equal(detectMutationRequest("edit src/a.ts"), true);
 });
 
 // ─── Path normalization ────────────────────────────────────────────

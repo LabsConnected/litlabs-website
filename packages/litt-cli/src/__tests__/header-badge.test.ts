@@ -22,7 +22,7 @@
 import { describe, it, expect } from "vitest";
 import { deriveTransport } from "../lib/transport-projection.js";
 import type { ExecutionTarget } from "../lib/execution-target.js";
-import { formatHeaderModel } from "../ink/header.js";
+import { formatHeaderModel, headerRowsForColumns } from "../ink/header.js";
 
 /**
  * Mirror of the Header component's badge decision logic.
@@ -190,5 +190,18 @@ describe("header badge: executionTarget truthfulness", () => {
   it("executionTarget=local + localRuntime=error => LOCAL ERR", () => {
     const badge = deriveHeaderBadge("local", "error", "offline", true);
     expect(badge.primaryLabel).toBe("LOCAL ERR");
+  });
+});
+
+describe("headerRowsForColumns", () => {
+  it("budgets all five Fusion rows plus context and divider at desktop widths", () => {
+    expect(headerRowsForColumns(120)).toBe(7);
+    expect(headerRowsForColumns(80)).toBe(7);
+    expect(headerRowsForColumns(60)).toBe(7);
+  });
+
+  it("budgets the two-row compact lockup below 60 columns", () => {
+    expect(headerRowsForColumns(59)).toBe(4);
+    expect(headerRowsForColumns(50)).toBe(4);
   });
 });

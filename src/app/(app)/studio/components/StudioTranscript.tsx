@@ -12,6 +12,8 @@ import {
   type ExecutionDetailRecord,
 } from "./ExecutionBlock";
 import { useVoiceSession } from "@/app/(app)/studio/context/VoiceSessionContext";
+import { useStudioContextOptional } from "@/app/(app)/studio/context/StudioContext";
+import { resolveChatImageSrc } from "@/lib/assets/display-url";
 import {
   AGENT_META,
   type ChatMessage,
@@ -19,12 +21,13 @@ import {
 } from "../stores/useStudioAgentStore";
 import type { StudioTool } from "../lib/studio-destinations";
 import type { MutationSummary, ExecutionEvent, ExecutionPhase } from "../stores/useExecutionStore";
-import { useExecutionStore } from "../stores/useExecutionStore";
+import { customerToolLabel, useExecutionStore } from "../stores/useExecutionStore";
 import {
   requirementForMode,
   evaluateCompletion,
   workLogLabel,
 } from "@/lib/studio/completion-evidence";
+import { getWalletDisplay } from "@/lib/wallet-display";
 import {
   copyToClipboard,
   markdownToPlainText,
@@ -152,6 +155,24 @@ function deriveWorkLog(
   return { label, color };
 }
 
+/**
+ * FR-079: the run's cost line for the closing summary, from the settled
+ * billing figure on the execution evidence. The number is the ACTUAL
+ * charge from settlement (formatted through the shared wallet formatter,
+ * FR-054) — never an estimate. Absent evidence (no billing run, or an
+ * unconfirmed settlement) renders NO line: a guessed figure would be
+ * worse than none. A fully released run (failed/cancelled — FR-071's
+ * zero-charge guarantee) carries 0 and reads as no charge.
+ */
+function runCostLabel(message: ChatMessage): string | null {
+  const charged = message.execution?.billing?.creditsCharged;
+  if (typeof charged !== "number" || !Number.isFinite(charged) || charged < 0) return null;
+  if (charged === 0) return "No LiTTBits were charged for this run";
+  const display = getWalletDisplay({ balance: charged });
+  const figure = display.kind === "value" ? display.text : charged.toLocaleString();
+  return `This run used ${figure} LiTTBits`;
+}
+
 /* ── Per-run execution details (raw low-level records) ─────────────── */
 
 /**
@@ -161,12 +182,14 @@ function deriveWorkLog(
  * build checks, checkpoints — including low-level reads). These are factual
  * records only: they sit behind the collapsed expander and never pretend to
  * be the run's result. The result is the evidence-derived verdict line.
+ * A record with no recorded summary is labelled through customerToolLabel
+ * (FR-078) — the raw tool ID is internal vocabulary and never renders.
  */
-function executionDetailsFor(message: ChatMessage): ExecutionDetailRecord[] {
+export function executionDetailsFor(message: ChatMessage): ExecutionDetailRecord[] {
   const activity = message.toolActivity ?? [];
   return activity.map((record, index) => ({
     id: `${message.id ?? "msg"}-activity-${index}`,
-    summary: record.summary?.trim() ? record.summary : record.toolId.replace(/_/g, " "),
+    summary: record.summary?.trim() ? record.summary : customerToolLabel(record.toolId),
     dotColor: toolActivityDotColor(record.success),
   }));
 }
@@ -230,7 +253,12 @@ function StreamingProgress() {
   const phase = useExecutionStore((s) => s.phase);
   const events = useExecutionStore((s) => s.events);
   const isRunning = useExecutionStore((s) => s.isRunning);
+  const runStartedAt = useExecutionStore((s) => s.runStartedAt);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { if (!isRunning) return; const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, [isRunning]);
   if (!isRunning) return null;
+  const elapsedS = runStartedAt ? Math.max(0, Math.floor((now - runStartedAt) / 1000)) : 0;
+  const rotating = ["Reading your project", "Planning the build", "Writing the page", "Checking photos and sections", "Verifying the preview"][Math.floor(elapsedS / 3) % 5];
 
   const lastPreview = [...events].reverse().find((e) => e.type === "preview");
   const lastDeploy = [...events].reverse().find((e) => e.type === "deploy");
@@ -260,10 +288,12 @@ function StreamingProgress() {
 
   return (
     <div data-testid="studio-live-progress" className="mb-2 border-b pb-2" style={{ borderColor: "color-mix(in srgb, var(--color-accent) 18%, transparent)" }} aria-live="polite">
-      <div className="flex items-center gap-2 text-[11px] font-bold" style={{ color: "var(--text-main)" }}>
-        <span className="studio-anim-blink inline-block h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--litt-primary)" }} aria-hidden />
-        {headline}
+      <div className="flex items-center gap-2 text-[12px] font-bold" style={{ color: "var(--text-main)" }}>
+        <span className="flex gap-1" aria-hidden><span className="litt-loading-dot" /><span className="litt-loading-dot" style={{ animationDelay: "0.18s" }} /><span className="litt-loading-dot" style={{ animationDelay: "0.36s" }} /></span>
+        <span>{headline} — {rotating}…</span>
+        <span className="ml-auto tabular-nums" data-testid="loading-timer">{elapsedS}s</span>
       </div>
+      <div className="mt-2 h-1.5 overflow-hidden rounded-full" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 18%, transparent)" }} role="progressbar" aria-label="LiTT working"><div className="litt-loading-bar h-full rounded-full" style={{ backgroundColor: "var(--litt-primary)" }} /></div>
       {steps.length > 0 && (
         <ul className="mt-1.5 flex flex-col gap-1">
           {steps.map((event) => (
@@ -611,6 +641,7 @@ export default function StudioTranscript({
   onUndoCompletion,
   onContinueCompletion,
   onOpenPreview,
+  onPublishCompletion,
   ptyUsable = false,
 }: {
   messages: ChatMessage[];
@@ -618,7 +649,21 @@ export default function StudioTranscript({
   activeAgentId: AgentId;
   onRouteToolAction?: (tool: StudioTool, command?: string) => void;
   onRegenerateAction?: (assistantMessageId?: string) => void;
-  completion?: { changes: MutationSummary; previewUpdated: boolean; repaired: boolean } | null;
+  completion?: {
+    changes: MutationSummary;
+    previewUpdated: boolean;
+    repaired: boolean;
+    /** Project/site name for the ready moment (FR-077). Absent when
+     *  the caller has no name to show — the card then omits the line
+     *  rather than inventing one. */
+    siteName?: string | null;
+    /** FR-077: the build landed with a ready preview and the run then
+     *  paused at the publish (project.deploy) approval gate. The ready
+     *  moment still renders — before the pinned approval card — but
+     *  offers no second Publish action: the approval below IS the
+     *  publish step. */
+    awaitingPublishApproval?: boolean;
+  } | null;
   onDismissCompletion?: () => void;
   onUndoCompletion?: () => void;
   onContinueCompletion?: () => void;
@@ -626,6 +671,12 @@ export default function StudioTranscript({
    *  board's Preview panel. Absent outside the board shell — the card
    *  then renders without the button rather than a dead control. */
   onOpenPreview?: () => void;
+  /** Ready moment "Publish" (FR-077): offers publishing as the next
+   *  step through the existing deploy-request path — the deploy still
+   *  pauses at the ApprovalCard gate, so this never publishes by
+   *  itself. Absent when the caller has no publish path — the card
+   *  then renders without the button rather than a dead control. */
+  onPublishCompletion?: () => void;
   /**
    * True when the interactive PTY is usable right now. Sourced from the
    * canonical runtime truth (useProjectRuntime's terminal.usable) by the
@@ -638,6 +689,9 @@ export default function StudioTranscript({
     [rawMessages],
   );
   const { speakText } = useVoiceSession();
+  // Active project for chat image resolution (optional: the transcript
+  // can render outside the Studio provider in tests/previews).
+  const chatProjectId = useStudioContextOptional()?.projectId ?? null;
   // ptyUsable comes from the canonical runtime truth via props (the parent
   // passes runtime.terminal.usable). The "Run in terminal" button genuinely
   // needs the PTY drawer — this is NOT the conflated executionAvailable.
@@ -812,6 +866,27 @@ export default function StudioTranscript({
     lastAssistantStatus === "failed" ||
     lastAssistantStatus === "awaiting_approval" ||
     lastAssistantStatus === "streaming";
+  // FR-077 — the "Your site is ready" moment (docs/product/
+  // QUICK_BUILD.md Screen 6, never built until now). It is earned
+  // ONLY by a run whose build settled with a preview available:
+  // the composer sets `completion` exclusively for settled sends
+  // (failed and cancelled sends return accepted:false and never set
+  // it), and this transcript-side guard reuses the run's own settled
+  // status — a failed or still-streaming last turn suppresses the
+  // ready state even if a stale completion object is passed. A
+  // judge-failed (applied-but-unverified) run settles as failed, so
+  // it can never reach this state; its honest wording is FR-072's
+  // surface, not this one. The one pause that does NOT suppress it
+  // is the publish gate itself: when the composer flags
+  // awaitingPublishApproval, the build has landed and only the
+  // deploy awaits approval — the ready moment renders first and the
+  // pinned approval card below it is the publish step.
+  const siteReady =
+    Boolean(completion?.previewUpdated) &&
+    (!runNeedsContinue || completion?.awaitingPublishApproval === true);
+  // Continue is a recovery action; on the ready moment the next step
+  // is Publish (or its pending approval), never Continue.
+  const showContinue = runNeedsContinue && !siteReady;
 
   return (
     <div
@@ -955,11 +1030,11 @@ export default function StudioTranscript({
                       style={{ color: "var(--text-muted)" }}
                     >
                       <span className="flex gap-1" aria-hidden>
-                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[color:var(--litt-primary)] [animation-delay:-0.3s]" />
-                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[color:var(--litt-primary)] [animation-delay:-0.15s]" />
-                        <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[color:var(--litt-primary)]" />
+                        <span className="litt-loading-dot" />
+                        <span className="litt-loading-dot" style={{ animationDelay: "0.18s" }} />
+                        <span className="litt-loading-dot" style={{ animationDelay: "0.36s" }} />
                       </span>
-                      <span>LiTT is thinking…</span>
+                      <span>LiTT is working…</span>
                     </div>
                   ) : isFailed ? (
                     // Mobile layout card (2026-11-19): chat errors say
@@ -977,7 +1052,14 @@ export default function StudioTranscript({
                             // No lazy: unsized lazy images inside the scroll
                             // container stay 0×0, never intersect, and never
                             // fetch — chat images must render directly.
-                            <img src={src} alt={alt} className="h-auto max-w-full rounded-lg object-contain" decoding="async" />
+                            // The src is resolved through the same display-URL
+                            // pass the Media grid uses (display-url.ts):
+                            // message content carries the raw stored value
+                            // (site-relative workspace path / dead r2.dev
+                            // base), which cannot load from the Studio
+                            // origin — the same image rendered in Media but
+                            // failed to decode here (staging 2026-12-05).
+                            <img src={typeof src === "string" && src ? resolveChatImageSrc(chatProjectId, src) : src} alt={alt} className="h-auto max-w-full rounded-lg object-contain" decoding="async" />
                           ),
                           pre: ({ children }) => {
                             // Extract raw text from the code element for copying
@@ -1074,6 +1156,64 @@ export default function StudioTranscript({
                 */}
                 {!isUser && !isStreaming && hasContent && message.sources && message.sources.length > 0 && (
                   <div className="mt-2 px-1" data-testid="message-sources">
+                    {/* Answer picture (Larry, 2026-12-11): the first
+                        source carrying a topic-true image renders it
+                        inside the answer, credited, tap to enlarge.
+                        https only; a broken image hides itself and
+                        the text answer stands. */}
+                    {(() => {
+                      const pictured = message.sources.find(
+                        (source) =>
+                          source.imageUrl &&
+                          source.imageUrl.startsWith("https://"),
+                      );
+                      if (!pictured?.imageUrl) return null;
+                      return (
+                        <figure
+                          className="mb-2 max-w-full"
+                          data-testid="message-source-picture"
+                        >
+                          <a
+                            href={pictured.imageUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={`View full-size picture: ${pictured.imageAlt ?? pictured.title}`}
+                            className="block w-fit max-w-full"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element -- external search-result picture, unknown dimensions */}
+                            <img
+                              src={pictured.imageUrl}
+                              alt={pictured.imageAlt ?? pictured.title}
+                              loading="lazy"
+                              onError={(e) => {
+                                const fig = e.currentTarget.closest("figure");
+                                if (fig) fig.style.display = "none";
+                              }}
+                              className="max-h-64 w-auto max-w-full rounded-xl border object-cover"
+                              style={{
+                                borderColor: "var(--studio-border-strong)",
+                              }}
+                            />
+                          </a>
+                          <figcaption
+                            className="mt-1 text-[11px] leading-snug"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {pictured.imageAlt ?? pictured.title}
+                            {" — "}
+                            <a
+                              href={pictured.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="underline decoration-dotted underline-offset-2 transition hover:opacity-80"
+                            >
+                              {pictured.imageCredit ?? pictured.title}
+                            </a>
+                            {" · tap picture to enlarge"}
+                          </figcaption>
+                        </figure>
+                      );
+                    })()}
                     <div
                       className="text-[10px] font-bold uppercase tracking-wider"
                       style={{ color: "var(--litt-primary)" }}
@@ -1110,6 +1250,12 @@ export default function StudioTranscript({
                   <ExecutionBlock
                     verdict={workLog}
                     details={executionDetailsFor(message)}
+                    costLabel={runCostLabel(message)}
+                    // FR-076: a failed run's work log is a finished
+                    // record — date it (the message's own timestamp)
+                    // so a reloaded transcript frames it as history,
+                    // not as a live failure about the present.
+                    settledAt={isFailed ? (message.createdAt ?? null) : null}
                   />
                 )}
                 {/* Pinned indicator badge */}
@@ -1186,14 +1332,20 @@ export default function StudioTranscript({
             className="mx-auto w-full max-w-[88%] rounded-xl border px-3 py-2.5"
             style={{ borderColor: "rgba(114,242,56,0.22)", backgroundColor: "rgba(114,242,56,0.05)" }}
             data-testid="studio-completion"
+            data-site-ready={siteReady ? "true" : undefined}
             role="status"
             aria-live="polite"
           >
             <div className="flex items-center gap-2 text-[11px] font-bold" style={{ color: "var(--litt-primary)" }}>
               <IconCheck size={13} />
-              Done
+              {siteReady ? "Your site is ready" : "Done"}
               {completion.repaired && <span className="font-normal" style={{ color: "#e3b341" }}>· recovered automatically</span>}
             </div>
+            {siteReady && completion.siteName && (
+              <div className="mt-0.5 text-[11px] font-semibold" style={{ color: "var(--text-main)" }}>
+                {completion.siteName}
+              </div>
+            )}
             <div className="mt-1 text-[10px]" style={{ color: "var(--text-secondary)" }}>
               {completedMutationCount > 0 ? `${completedMutationCount} file${completedMutationCount === 1 ? "" : "s"} changed` : "No files changed"}
               {completion.previewUpdated ? " · Preview updated" : " · Ready for the next request"}
@@ -1228,7 +1380,32 @@ export default function StudioTranscript({
                   Open Preview
                 </button>
               )}
-              {runNeedsContinue && (
+              {/* FR-077: Publish is the ready moment's next step. It
+                  routes through the existing deploy-request path —
+                  the request lands in chat and the deploy itself
+                  still pauses at the ApprovalCard gate — so this
+                  button never publishes by itself. When the publish
+                  approval is ALREADY pending (the run paused at the
+                  deploy gate), the button is replaced by a pointer
+                  to that approval: a second publish action would
+                  duplicate the gate. */}
+              {siteReady && onPublishCompletion && !completion.awaitingPublishApproval && (
+                <button
+                  type="button"
+                  onClick={onPublishCompletion}
+                  className="rounded-md px-2 py-1 text-[10px] font-bold"
+                  style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}
+                  data-testid="studio-completion-publish"
+                >
+                  Publish
+                </button>
+              )}
+              {siteReady && completion.awaitingPublishApproval && (
+                <span className="text-[10px]" style={{ color: "var(--text-secondary)" }}>
+                  Your publish approval is waiting below.
+                </span>
+              )}
+              {showContinue && (
                 <button type="button" onClick={onContinueCompletion} className="rounded-md px-2 py-1 text-[10px] font-bold" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 14%, transparent)", color: "var(--color-accent)" }}>Continue</button>
               )}
             </div>

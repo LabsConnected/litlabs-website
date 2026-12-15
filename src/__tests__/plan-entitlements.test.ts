@@ -87,6 +87,25 @@ describe("consumers derive from PLAN_ENTITLEMENTS (no divergent hardcodes)", () 
     expect(PLANS.pro_builder_beta.monthlyCredits).toBe(18000);
   });
 
+  it("creator_beta display name is 'Creator Beta' everywhere it is derived", () => {
+    // FR-067: the tier id is creator_beta and marketing calls it Creator
+    // Beta — the config name, the entitlements planName and the Pro Builder
+    // "Everything in …" line must all use that one canonical name.
+    expect(PLANS.creator_beta.name).toBe("Creator Beta");
+    expect(getEntitlementsForPlan("creator_beta").planName).toBe(
+      PLANS.creator_beta.name,
+    );
+    expect(PLANS.pro_builder_beta.features).toContain(
+      `Everything in ${PLANS.creator_beta.name}`,
+    );
+  });
+
+  it("Starter features list Project downloads (FR-080: export has no plan gate)", () => {
+    // The export route checks auth + project access only — Starter CAN
+    // export today, so the pricing feature list must say so.
+    expect(PLANS.starter.features).toContain("Project downloads");
+  });
+
   it("entitlements.ts monthlyCredits matches the canonical allowances", () => {
     expect(getEntitlementsForPlan("starter").monthlyCredits).toBe(1500);
     expect(getEntitlementsForPlan("creator_lite").monthlyCredits).toBe(2500);

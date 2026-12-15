@@ -9,22 +9,28 @@
  * quick-action row. Every quick action wires into the EXISTING
  * Composer through the page's focus-request callback — focus plus an
  * initial mode; no second composer, no new posting path:
- *   - Create a Post → text mode       - Share a Link → link mode
+ *   - Share a Link → link mode
  *   - Start a Poll  → poll mode       - Upload Project → project mode
  * (Project mode's attachment chain has a pre-existing contract bug,
  * audit §3.4, held for a separate backend decision — this button only
  * opens the same project mode the composer's own buttons open.)
  *
+ * Remediation Batch A (2026-12-05): the text-mode "Create a Post"
+ * quick action was removed from this row. Discover carried four
+ * separate create-a-post actions (hero, sidebar promo, composer,
+ * feed empty state); the Composer directly below this header is now
+ * the ONE primary create action, and this row keeps only the
+ * distinct-mode shortcuts that are not duplicates of it.
+ *
  * No stats, counts, or claims are rendered here: none have an honest
  * source.
  */
 
-import { PenLine, Link2, BarChart3, FolderGit2 } from "lucide-react";
+import { Link2, BarChart3, FolderGit2 } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
 import type { ComposerType } from "@/components/feed/Composer";
 
-const QUICK_ACTIONS: { mode: ComposerType; label: string; icon: typeof PenLine }[] = [
-  { mode: "text", label: "Create a Post", icon: PenLine },
+const QUICK_ACTIONS: { mode: ComposerType; label: string; icon: typeof Link2 }[] = [
   { mode: "link", label: "Share a Link", icon: Link2 },
   { mode: "poll", label: "Start a Poll", icon: BarChart3 },
   { mode: "project", label: "Upload Project", icon: FolderGit2 },

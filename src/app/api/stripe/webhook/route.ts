@@ -141,6 +141,51 @@ function planIdForStripePrice(priceId: string | null | undefined): PlanId | null
   return null;
 }
 
+/**
+ * The `subscriptions` row for a `customer.subscription.updated` event —
+ * extracted as a pure function so the field mapping is directly testable
+ * without mocking Stripe signatures or the Supabase admin client.
+ *
+ * D-E (2026-12-04 staging defect brief): cancel_at_period_end is threaded
+ * straight from Stripe, never inferred from status/date — a portal
+ * cancellation keeps status "active" until the period actually ends, and
+ * this field is the only signal Stripe sends for it. Previously omitted
+ * entirely, so the billing page kept showing "Renews" after a real
+ * cancellation.
+ */
+export function buildSubscriptionUpsertRow(
+  sub: Stripe.Subscription,
+  userId: string,
+  planId: PlanId,
+): {
+  user_id: string;
+  stripe_customer_id: string | undefined;
+  stripe_subscription_id: string;
+  plan: PlanId;
+  status: Stripe.Subscription.Status;
+  current_period_start: string | null;
+  current_period_end: string | null;
+  cancel_at_period_end: boolean;
+  updated_at: string;
+} {
+  return {
+    user_id: userId,
+    stripe_customer_id:
+      typeof sub.customer === "string" ? sub.customer : sub.customer?.id,
+    stripe_subscription_id: sub.id,
+    plan: planId,
+    status: sub.status,
+    current_period_start: sub.items?.data?.[0]?.current_period_start
+      ? new Date(sub.items.data[0].current_period_start * 1000).toISOString()
+      : null,
+    current_period_end: sub.items?.data?.[0]?.current_period_end
+      ? new Date(sub.items.data[0].current_period_end * 1000).toISOString()
+      : null,
+    cancel_at_period_end: sub.cancel_at_period_end,
+    updated_at: new Date().toISOString(),
+  };
+}
+
 /** The price actually billed on an invoice's primary line (basil shape). */
 function invoiceLinePriceId(inv: Stripe.Invoice): string | null {
   const priceId = inv.lines?.data?.[0]?.pricing?.price_details?.price;
@@ -771,35 +816,41 @@ export async function POST(req: NextRequest) {
             .single();
           subUserId = subUser?.id ?? null;
         }
-        if (!subUserId && sub.customer && typeof sub.customer === "object") {
-          const { data: subMatch } = await sb
-            .from("subscriptions")
-            .select("user_id")
-            .eq("stripe_customer_id", (sub.customer as Stripe.Customer).id)
-            .single();
-          subUserId = subMatch?.user_id ?? null;
+        if (!subUserId) {
+          // FR-019: Stripe webhook payloads never expand `customer` — it
+          // arrives as the string ID "cus_...". The previous fallback
+          // required an expanded Customer object, so it could never fire
+          // for a real delivery: any subscription event whose metadata
+          // lacked clerk_id (subscriptions created before checkout set
+          // subscription_data metadata, or outside the app checkout) was
+          // silently dropped, so a portal cancellation
+          // (cancel_at_period_end on customer.subscription.updated) never
+          // reached the subscriptions row the billing page reads. Resolve
+          // by the customer ID in the form Stripe actually sends.
+          const customerId =
+            typeof sub.customer === "string"
+              ? sub.customer
+              : sub.customer?.id;
+          if (customerId) {
+            const { data: subMatch } = await sb
+              .from("subscriptions")
+              .select("user_id")
+              .eq("stripe_customer_id", customerId)
+              .single();
+            subUserId = subMatch?.user_id ?? null;
+          }
         }
         if (subUserId) {
           const planId: PlanId = subPlanId ?? "creator_beta";
           await sb.from("subscriptions").upsert(
-            {
-              user_id: subUserId,
-              stripe_customer_id:
-                typeof sub.customer === "string"
-                  ? sub.customer
-                  : sub.customer?.id,
-              stripe_subscription_id: sub.id,
-              plan: planId,
-              status: sub.status,
-              current_period_start: sub.items?.data?.[0]?.current_period_start
-                ? new Date(sub.items.data[0].current_period_start * 1000).toISOString()
-                : null,
-              current_period_end: sub.items?.data?.[0]?.current_period_end
-                ? new Date(sub.items.data[0].current_period_end * 1000).toISOString()
-                : null,
-              updated_at: new Date().toISOString(),
-            },
+            buildSubscriptionUpsertRow(sub, subUserId, planId),
             { onConflict: "user_id", ignoreDuplicates: false },
+          );
+        } else {
+          // Never drop a subscription event silently — an unresolved
+          // owner means the billing page keeps showing stale state.
+          console.error(
+            `[stripe.webhook] ${event.type} for subscription ${sub.id}: owner unresolved (no clerk_id metadata, no subscriptions row for its customer); event not applied`,
           );
         }
         break;

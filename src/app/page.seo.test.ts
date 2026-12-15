@@ -87,7 +87,7 @@ const homeSchema = {
         },
         {
           "@type": "Offer",
-          name: "Creator",
+          name: "Creator Beta",
           price: "19.99",
           priceCurrency: "USD",
           url: absoluteUrl("/pricing"),
@@ -217,7 +217,7 @@ describe("Homepage structured data (JSON-LD)", () => {
     expect(offers.map((o) => o.name)).toEqual([
       "Starter",
       "Creator Lite",
-      "Creator",
+      "Creator Beta",
       "Pro Builder",
     ]);
     expect(offers.map((o) => o.price)).toEqual(["0", "9.99", "19.99", "39"]);

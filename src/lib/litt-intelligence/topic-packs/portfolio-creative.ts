@@ -22,6 +22,7 @@ export const PORTFOLIO_CREATIVE_PACK: TopicPack = {
     ],
   },
   themeDefaults: { theme: "mono", accentHue: 265 },
+  design: { navPattern: "centered", visualDirection: "bold-immersive" },
   hero: {
     imageSubjects: [
       "photographer shooting portrait session",

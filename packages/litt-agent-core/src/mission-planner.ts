@@ -49,6 +49,8 @@ export interface SemanticPlan {
   source: "model" | "fallback";
   /** Classified domain when the fallback was used (source === "fallback"). */
   fallbackDomain?: FallbackDomain;
+  /** Classified goal domain for EVERY plan (model or fallback). */
+  domain?: FallbackDomain;
   /** Raw model text if source === "model" (for debugging/audit). */
   rawModelText?: string;
 }
@@ -83,6 +85,13 @@ export interface PlanMissionOptions {
   projectContext?: ProjectContext | null;
   /** Optional stream callback for live planning output. */
   onModelStream?: (event: ModelStreamEvent) => void;
+  /**
+   * Called after EACH step is persisted on the mission, in plan order.
+   * Lets the cockpit show the plan forming live instead of one summary
+   * line after the whole plan (and its model round) completes. Listener
+   * errors never interrupt planning.
+   */
+  onPlanStep?: (step: MissionStep, index: number, total: number) => void;
   /** Max tokens to spend on planning (default 800). */
   maxPlanTokens?: number;
   /**
@@ -138,6 +147,18 @@ Rules:
   inspection (CPU, memory, disk, processes) — never repository steps.
   For an informational goal, plan research/summary steps. Never copy
   repository steps into a plan for a goal that is not about a repository.
+- TEMP/SCRATCH FILES: throwaway files (temp scripts, scratch output that
+  will be deleted) belong under \`.litt/scratch/\` — LiTT's gitignored
+  workspace, inside the project sandbox. Never place throwaway files in
+  source directories. For requests to create files "outside the
+  repository", \`.litt/scratch/\` IS the authorized location outside the
+  tracked tree.
+- PROPORTIONALITY: plan only the work the goal needs. A temp-script
+  task is create → run → verify output → delete. Do NOT add
+  typecheck/test/build steps unless the goal changes project code.
+- TRUTHFUL VERIFICATION: when a step runs a program, the plan must
+  verify its ACTUAL stdout/exit code; a cleanup step must confirm the
+  file is gone. Never mark a step done on intent alone.
 ${mutationRequested ? "" : `- READ-ONLY MISSION: the user did NOT ask for any changes.
   Plan ONLY inspection, checks, diagnosis, and reporting steps. Do NOT
   include repair/fix/apply/edit/write/deploy steps — there is nothing
@@ -425,6 +446,64 @@ export function isMutationDependentPlanStep(step: SemanticStepSpec): boolean {
 }
 
 /**
+ * Steps whose TITLE names repository/project health work: git state,
+ * typecheck, tests, build, lint, dependency or deploy operations. These
+ * can never be satisfied by a system/PC mission (there is no repository
+ * in scope) and would guarantee a verification failure.
+ */
+const REPO_STEP_TITLE_RE =
+  /\b(?:repository|repo|git|branch|commit|type-?check|tests?|test suite|build|lint|compile|bundler?|package\.json|dependenc(?:y|ies)|node_modules|deploy(?:ment)?|ci\b|pipeline|source code|codebase|src\/)\b/i;
+
+/**
+ * Steps whose TITLE names machine/system inspection: CPU, memory, disk,
+ * processes, startup items, hardware. A repository mission never needs
+ * them and a stray one can never earn repository evidence.
+ */
+const SYSTEM_STEP_TITLE_RE =
+  /\b(?:cpu|processor|memory\s+usage|ram|disk\s+usage|hard\s+drive|process(?:es|\s+list)?|startup\s+(?:items|programs)|hardware|operating\s+system|windows|perfmon|resource\s+monitor|task\s+manager|system\s+performance)\b/i;
+
+/**
+ * Enforce DOMAIN CONSISTENCY on a plan before it is persisted.
+ *
+ * The planner prompt asks the model to plan only for the goal's domain,
+ * but a weak model regularly copies the repository template ("Typecheck",
+ * "Run tests", "Production build") into a PC/system goal. Those steps can
+ * never earn evidence — the system mission runs no repository checks — so
+ * the mission is guaranteed to fail verification even when every
+ * achievable step passed. This is the deterministic safety net, applied to
+ * MODEL plans (fallback plans are already domain-safe by construction).
+ *
+ * Rules:
+ *   - "system" / "info": drop repository-health steps and mutation-
+ *     dependent steps. Nothing in scope can satisfy either.
+ *   - "repo": drop pure machine-inspection steps (the goal named no
+ *     system domain, so there is no machine in scope).
+ *   - "unknown": unchanged — the caller's fail-closed policy owns it.
+ *
+ * Returns the filtered list. May be empty — the caller then falls back to
+ * the domain-safe deterministic plan or fails closed.
+ */
+export function enforcePlanDomain(
+  steps: SemanticStepSpec[],
+  domain: FallbackDomain,
+): SemanticStepSpec[] {
+  if (domain === "unknown") return steps;
+  return steps.filter((step) => {
+    const hasCheckEvidence =
+      step.requiredEvidence?.some((e) => CHECK_EVIDENCE.has(e)) ?? false;
+    if (domain === "system" || domain === "info") {
+      if (hasCheckEvidence) return false;
+      if (REPO_STEP_TITLE_RE.test(step.title)) return false;
+      if (isMutationDependentPlanStep(step)) return false;
+      return true;
+    }
+    // domain === "repo"
+    if (SYSTEM_STEP_TITLE_RE.test(step.title)) return false;
+    return true;
+  });
+}
+
+/**
  * Remove mutation-dependent steps from a plan for a read-only goal.
  * Returns the filtered list, or the ORIGINAL list when filtering would
  * empty it — a plan that loses every step is worse than an imperfect
@@ -621,6 +700,11 @@ export async function planMission(
   // 1. Ask the model for a semantic plan
   let plan: SemanticPlan;
   let planAttempts = 0;
+  // The goal's domain is classified ONCE and enforced against every plan
+  // (model or fallback) before any step is persisted. See
+  // enforcePlanDomain for why a cross-domain step is never harmless.
+  const goalDomain = classifyGoalDomain(options.goal);
+  let domainFiltered = 0;
   try {
     const messages: ChatMessage[] = [
       { role: "system", content: "You are LiTT's mission planner. Output only a JSON array of semantic steps." },
@@ -666,7 +750,19 @@ export async function planMission(
     }
 
     if (modelSteps && modelSteps.length > 0) {
-      plan = { steps: modelSteps, source: "model", rawModelText: modelText };
+      // DOMAIN ENFORCEMENT: a model plan may still contain steps from
+      // another domain (a system goal planned with "Run tests"). Those
+      // steps can never earn evidence, so they are removed BEFORE the
+      // plan is persisted. If nothing survives, the plan is not usable
+      // for this goal — use the domain-safe deterministic plan instead
+      // (which fails closed for an unknown domain).
+      const enforced = enforcePlanDomain(modelSteps, goalDomain);
+      domainFiltered = modelSteps.length - enforced.length;
+      if (enforced.length > 0) {
+        plan = { steps: enforced, source: "model", domain: goalDomain, rawModelText: modelText };
+      } else {
+        plan = await buildFallbackOrBlock(options, modelText);
+      }
     } else {
       plan = await buildFallbackOrBlock(options, modelText);
     }
@@ -696,14 +792,22 @@ export async function planMission(
   });
 
   const steps: MissionStep[] = [];
-  for (const spec of normalizedSteps) {
+  for (let i = 0; i < normalizedSteps.length; i++) {
+    const spec = normalizedSteps[i];
     const step = await options.store.addMissionStep({
       title: spec.title,
       description: spec.description,
       requiredEvidence: spec.requiredEvidence,
       allowedActionScope: spec.scope ? [spec.scope] : undefined,
     });
-    if (step) steps.push(step);
+    if (!step) continue;
+    steps.push(step);
+    // Live plan summary — emitted per persisted step, in order.
+    if (options.onPlanStep) {
+      try {
+        options.onPlanStep(step, i, normalizedSteps.length);
+      } catch { /* listener errors don't crash planning */ }
+    }
   }
 
   // 3. Record planning truth on the mission (source, domain, raw text)
@@ -715,10 +819,13 @@ export async function planMission(
     ...finalMission.metadata,
     plan: {
       source: plan.source,
-      domain: plan.fallbackDomain ?? null,
+      domain: plan.domain ?? plan.fallbackDomain ?? goalDomain,
       stepCount: plan.steps.length,
       rawModelText: plan.rawModelText ?? null,
       attempts: planAttempts || undefined,
+      // How many model steps were removed for cross-domain inconsistency
+      // (0/undefined when the plan was already domain-consistent).
+      domainFilteredSteps: domainFiltered || undefined,
     },
   };
   await options.store.persistMissionNow();
@@ -761,7 +868,7 @@ async function buildFallbackOrBlock(
     throw new MissionPlanningError(failureReason);
   }
 
-  return { steps, source: "fallback", fallbackDomain: domain, rawModelText: modelText };
+  return { steps, source: "fallback", fallbackDomain: domain, domain, rawModelText: modelText };
 }
 
 // ─── Step attachment ───────────────────────────────────────────────
@@ -833,7 +940,7 @@ function toolToScope(toolId: string): string | null {
     return "check";
   }
   // Mutation tools → repair/implement/act
-  if (toolId === "project.edit_file" || toolId === "project.write_file") {
+  if (toolId === "project.write_file") {
     return "repair";
   }
   // Arbitrary run → act
@@ -1085,7 +1192,21 @@ export async function progressMissionStepAfterTool(
   //     the model moved to a new phase)
   if (!evidenceSatisfied) {
     if (!step.requiredEvidence || step.requiredEvidence.length === 0) {
-      // No evidence contract — a successful tool is enough to advance
+      // No evidence contract — a successful tool is enough to advance,
+      // UNLESS the step already recorded a failed action. An unrelated
+      // success must never launder a failed step into "passed" (observed:
+      // a blocked write_file followed by a successful project.status
+      // marked "Create temporary file" as PASSED). Only a retry of a
+      // tool that already failed inside this step — or declared
+      // requiredEvidence — can complete it.
+      const failedTools = new Set(
+        (step.actionHistory ?? [])
+          .filter((a) => a.status === "failed")
+          .map((a) => a.tool),
+      );
+      if (failedTools.size > 0 && !failedTools.has(options.toolId)) {
+        return null;
+      }
       // (but only if there's a next step — checked below)
     } else {
       // Has requiredEvidence — check if the tool's scope differs

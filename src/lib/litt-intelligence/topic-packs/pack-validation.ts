@@ -291,6 +291,12 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
     }
   }
   for (const subject of pack.images.required) {
+    // A dog-focused page must not be forced to carry a cat photo
+    // (and vice versa) by a shared pets pack (2026-12-12).
+    const dogFocused = /\bdog\b/.test(copy) && !/\bcat\b/.test(copy);
+    const catFocused = /\bcat\b/.test(copy) && !/\bdog\b/.test(copy);
+    if (dogFocused && /\b(cat|kitten)\b/i.test(subject)) continue;
+    if (catFocused && /\bdog\b/i.test(subject)) continue;
     if (!keywords.some((kw) => subjectMatches(kw, subject))) {
       errors.push(`${pack.id} pack: no image uses the required subject "${subject}"`);
     }
@@ -316,7 +322,7 @@ export function validatePlanAgainstPack(plan: SitePlan, pack: TopicPack): string
   const titleText = normText(plan.seoTitle ?? plan.title);
   const literals = pack.seo.titlePattern
     .split(/\{[^}]+\}/)
-    .map((s) => normText(s))
+    .map((s) => normText(s).replace(/\s+(in|at|for)$/, ""))
     .filter((s) => s.length >= 3)
     .sort((a, b) => b.length - a.length);
   if (literals.length && !titleText.includes(literals[0])) {

@@ -91,7 +91,7 @@ export function SlashCommandPanel({
     >
       <Box justifyContent="space-between">
         <Text color={COLORS.brandBright} bold>COMMANDS</Text>
-        <Text color={COLORS.secondary}>{commands.length} matches · Tab select · Enter accept</Text>
+        <Text color={COLORS.secondary}>{commands.length} matches · ↑↓ select · Enter accept · Esc clear</Text>
       </Box>
       {start > 0 && <Text color={COLORS.secondaryDim}>↑ more</Text>}
       {visible.map((entry, offset) => {

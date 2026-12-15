@@ -109,6 +109,23 @@ describe("filterRedundantToolCalls", () => {
     assert.deepEqual(filterRedundantToolCalls(calls, prior), calls);
   });
 
+  // Live gap: a model "re-checking" a file it already read respells the
+  // path ("./README.md", "README.md", "readme.md"). Raw-string comparison
+  // treated each spelling as new evidence, so the successful read re-ran.
+  it("drops a repeat that only respells its path", () => {
+    const prior = [succeeded("project.read_file", { path: "README.md" })];
+    for (const respelling of ["./README.md", '"README.md"', "README.md/"]) {
+      const calls: ParsedToolCall[] = [
+        { toolId: "project.read_file", inputs: { path: respelling } },
+      ];
+      assert.deepEqual(
+        filterRedundantToolCalls(calls, prior),
+        [],
+        `expected ${respelling} to be recognised as the same read`,
+      );
+    }
+  });
+
   it("keeps a repeat of a call that previously FAILED (not evidence yet)", () => {
     const calls: ParsedToolCall[] = [{ toolId: "project.log", inputs: {} }];
     const prior: AgentToolCallRecord[] = [{
@@ -163,6 +180,48 @@ describe("filterRedundantToolCalls", () => {
     ];
     assert.deepEqual(filterRedundantToolCalls(calls, prior, [RUN_DEF]), calls);
   });
+
+  // Live repro (2026-12-06): a weak local model emitted the SAME
+  // project.write_file proposal (identical path + content) more than once
+  // in a SINGLE turn, before either had run or succeeded — the cross-round
+  // success filter above does nothing here since neither is in `prior`
+  // yet. Each surviving duplicate would otherwise reach the gateway/
+  // approval flow separately: redundant approval prompts, or (if all
+  // approved) the same mutation applied more than once.
+  it("drops an exact duplicate write_file proposal WITHIN the same batch, with no prior history", () => {
+    const calls: ParsedToolCall[] = [
+      { toolId: "project.write_file", inputs: { path: "calc.js", content: "console.log(2+3)" } },
+      { toolId: "project.write_file", inputs: { path: "calc.js", content: "console.log(2+3)" } },
+    ];
+    assert.deepEqual(filterRedundantToolCalls(calls, []), [calls[0]]);
+  });
+
+  it("keeps the first of 3 identical in-batch duplicates and drops the other 2", () => {
+    const one: ParsedToolCall = { toolId: "project.write_file", inputs: { path: "a.txt", content: "x" } };
+    const calls: ParsedToolCall[] = [one, { ...one }, { ...one }];
+    assert.deepEqual(filterRedundantToolCalls(calls, []), [one]);
+  });
+
+  it("in-batch dedup does not affect genuinely DIFFERENT calls in the same batch", () => {
+    const calls: ParsedToolCall[] = [
+      { toolId: "project.write_file", inputs: { path: "a.txt", content: "x" } },
+      { toolId: "project.write_file", inputs: { path: "b.txt", content: "y" } },
+    ];
+    assert.deepEqual(filterRedundantToolCalls(calls, []), calls);
+  });
+
+  it("in-batch dedup composes with the cross-round success filter", () => {
+    const prior = [succeeded("project.log", {})];
+    const calls: ParsedToolCall[] = [
+      { toolId: "project.log", inputs: {} }, // redundant vs. prior success
+      { toolId: "project.write_file", inputs: { path: "a.txt", content: "x" } },
+      { toolId: "project.write_file", inputs: { path: "a.txt", content: "x" } }, // in-batch dup
+    ];
+    assert.deepEqual(
+      filterRedundantToolCalls(calls, prior),
+      [{ toolId: "project.write_file", inputs: { path: "a.txt", content: "x" } }],
+    );
+  });
 });
 
 // ─── Integration: runAgentLoop must not swallow prose ───────────────
@@ -201,5 +260,39 @@ describe("runAgentLoop — prose attached to a redundant tool call is not swallo
     // project.log ran exactly once — the redundant re-call was dropped,
     // not silently executed a second time.
     assert.equal(result.toolCalls.length, 1);
+  });
+
+  // Live gap (2026-12-09): a read-only turn whose model re-emitted ONLY
+  // the already-successful call (no prose) kept paying inference rounds
+  // until the 3-strike bound — measured ~43 s to answer a question whose
+  // evidence had been collected in round 1. The evidence IS the answer,
+  // so the loop must stop at the FIRST duplicate refusal.
+  it("stops inference on the first duplicate refusal of a read-only turn", async () => {
+    const listTool = makeTool("project.list_files", {
+      status: "success",
+      success: true,
+      message: "packages, src, tests",
+      data: { count: 3 },
+    });
+    const registry = makeRegistry([listTool]);
+    const call = '```tool_call\n{ "tool": "project.list_files", "inputs": { "path": "." } }\n```';
+    const model = mockModelMultiRound([call, call, call, call]);
+
+    const result = await runAgentLoop(
+      "List the actual directory contents.",
+      { model, tools: registry, shell: null as unknown as any, cwd: process.cwd(), maxRounds: 6 },
+    );
+
+    // One execution + one duplicate refusal — not a 3-strike wait.
+    assert.equal(result.rounds, 2);
+    assert.equal(result.termination, "complete");
+    assert.match(result.content, /Answered from the real tool result already collected/);
+    assert.match(result.content, /packages, src, tests/);
+    // The second record is the refusal receipt, not a second execution.
+    assert.equal(result.toolCalls.filter((tc) => tc.result.success).length, 1);
+    assert.equal(
+      result.toolCalls.filter((tc) => tc.result.data?.code === "DUPLICATE_CALL").length,
+      1,
+    );
   });
 });

@@ -25,6 +25,7 @@ import {
 import type { ComponentType, CSSProperties } from "react";
 import { useTheme } from "@/context/ThemeContext";
 import { useExecutionStore, type ExecutionPhase } from "../../stores/useExecutionStore";
+import { formatRunTimestamp } from "../../lib/last-run-outcome";
 
 const PHASE_META: Record<ExecutionPhase, { label: string; icon: ComponentType<{ size?: number; strokeWidth?: number; className?: string; style?: CSSProperties }>; color: string }> = {
   idle: { label: "Idle", icon: Circle, color: "var(--text-muted)" },
@@ -63,6 +64,12 @@ export interface StudioOperatorBarProps {
    * outcome and the bar must not read "Idle" over a failed run.
    */
   lastRunFailed?: boolean;
+  /**
+   * FR-076 — when the failed run finished (ms epoch), when known. The
+   * settled failure is persisted history: the bar dates it so the red
+   * label reads as that run's record, not as the bar's current status.
+   */
+  lastRunFailedAt?: number | null;
 }
 
 export default function StudioOperatorBar({
@@ -74,6 +81,7 @@ export default function StudioOperatorBar({
   terminalStatus,
   modelLabel,
   lastRunFailed = false,
+  lastRunFailedAt = null,
 }: StudioOperatorBarProps) {
   const { tokens } = useTheme();
   const phase = useExecutionStore((s) => s.phase);
@@ -152,6 +160,12 @@ export default function StudioOperatorBar({
         </span>
         <span style={{ color: "var(--text-muted)" }}>·</span>
         <span style={{ color: displayColor }}>{displayLabel}</span>
+        {/* FR-076: date the settled failure — it is the record of a
+            finished run, shown next to its label so the bar's landing
+            impression is history, not a live red alert. */}
+        {showLastRunFailed && lastRunFailedAt ? (
+          <span style={{ color: "var(--text-muted)" }}>· {formatRunTimestamp(lastRunFailedAt)}</span>
+        ) : null}
       </div>
 
       {/* File changes (only when real data exists) */}

@@ -77,6 +77,18 @@ export interface TopicPack {
   /** Overridable by the user/model. theme is a site-compose theme name. */
   themeDefaults: { theme: string; accentHue: number };
 
+  /**
+   * Design-intelligence defaults (Tranche 1, 2026-11-29): the nav
+   * architecture and visual direction this topic defaults to. Consumed
+   * by design-spec derivation (`src/lib/design-spec.ts`) — packs that
+   * omit it fall back to the per-pack default maps there, so adding a
+   * pack never requires setting this.
+   */
+  design?: {
+    navPattern?: "solid-sticky" | "floating-glass" | "centered";
+    visualDirection?: string;
+  };
+
   hero: {
     /** Enrichment keywords, e.g. "roofers installing shingles". */
     imageSubjects: string[];
@@ -105,6 +117,30 @@ export interface TopicPack {
     allowed: string[];
     /** Off-topic subjects that fail validation if used. */
     banned: string[];
+  };
+
+  /**
+   * Clearly-labeled demo services (2026-12-12 content archetype):
+   * real service names with sample prices the repair pass uses when
+   * a plan's services section is missing, thin, or starter-wording
+   * placeholders. Prices are SAMPLES — every entry's text says so —
+   * never invented facts presented as the business's real prices.
+   * A user who asked for services/prices gets a professional-looking
+   * section to edit, not "Services 1 / Starter wording".
+   */
+  demoServices?: Array<{ title: string; text: string; price: string }>;
+
+  /**
+   * Real topic copy for About / Good-to-know / footer (2026-12-12
+   * archetype polish): starter wording never ships. {Business} is
+   * replaced with the plan title. Copy states care/process facts a
+   * pro site for the topic carries — no invented prices, hours, or
+   * credentials presented as the business's own.
+   */
+  demoContent?: {
+    about: string;
+    features: Array<{ title: string; text: string }>;
+    footer: string;
   };
 
   copy: {

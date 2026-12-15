@@ -52,6 +52,8 @@ export interface ModelCapabilities {
   deterministicCodegen?: boolean;
   vision: boolean;
   contextWindow: number;
+  /** Application-side budgets for native structured file generation, not vendor max limits. */
+  fileGenerationOutput?: { initialTokens: number; retryCeilingTokens: number };
 }
 
 export interface ModelRecord {
@@ -126,6 +128,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: true, // reference build model — proven file writer
         vision: true,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 8_192, retryCeilingTokens: 32_768 },
       },
       priority: 20,
       healthState: "unknown",
@@ -142,6 +145,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: true,
         vision: true,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 8_192, retryCeilingTokens: 32_768 },
       },
       // Priority 10 — the version-pinned model verified serving agent
       // tool-calls on staging (2026-11-08): gemini-2.5-flash completed
@@ -170,6 +174,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: false,
         vision: false,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 6_144, retryCeilingTokens: 12_288 },
       },
       priority: 25,
       healthState: "unknown",
@@ -191,6 +196,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: true,
         vision: true,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 8_192, retryCeilingTokens: 32_768 },
       },
       priority: 30,
       healthState: "unknown",
@@ -220,6 +226,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: true,
         vision: false,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 6_144, retryCeilingTokens: 12_288 },
       },
       priority: 22,
       healthState: "unknown",
@@ -241,6 +248,7 @@ function seedRecords(): Map<string, ModelRecord> {
         reliableFileWriting: true,
         vision: false,
         contextWindow: 1_048_576,
+        fileGenerationOutput: { initialTokens: 6_144, retryCeilingTokens: 12_288 },
       },
       priority: 23,
       healthState: "unknown",
@@ -413,6 +421,7 @@ function seedRecords(): Map<string, ModelRecord> {
         vision: false,
         // Verified from the OpenRouter catalog (Nov 2026).
         contextWindow: 1_000_000,
+        fileGenerationOutput: { initialTokens: 8_192, retryCeilingTokens: 8_192 },
       },
       // First free writer in the chain: direct evidence beats the
       // higher-priority nemotron variants' Sep/Oct-era assumptions.
@@ -637,6 +646,50 @@ function seedRecords(): Map<string, ModelRecord> {
       // is reached by explicit pin (the Studio picker) or cloud fallback
       // exhaustion, not by outranking cloud in the default sort.
       priority: 29,
+      healthState: "unknown",
+    },
+    {
+      // litt-coder:32k — same Qwen2.5-Coder 1.5B weights as :16k with
+      // num_ctx 32768. Build prompts measure ~15k tokens (system + tools
+      // + topic pack), which left <900 output tokens in a 16k window and
+      // truncated file writes mid-tool-call (golden re-proof
+      // 2026-12-11). The 32k window leaves room for a full page write.
+      provider: "ollama",
+      canonicalId: "ollama-litt-coder-32k",
+      providerModelId: "litt-coder:32k",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: true,
+        vision: false,
+        contextWindow: 32_768,
+        deterministicCodegen: true,
+      },
+      priority: 28,
+      healthState: "unknown",
+    },
+    {
+      // litt-hermes:64k (4B, num_ctx 65536) — first local build writer:
+      // the 1.5B coder emits bare-JSON tool markup the parser cannot
+      // safely normalize on the full build prompt (golden re-proof
+      // 2026-12-11, three consecutive parse failures), while the 4B
+      // hermes build is the stronger tool caller with window to spare.
+      provider: "ollama",
+      canonicalId: "ollama-litt-hermes-64k",
+      providerModelId: "litt-hermes:64k",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: true,
+        vision: false,
+        contextWindow: 65_536,
+        deterministicCodegen: true,
+      },
+      priority: 27,
       healthState: "unknown",
     },
   ];

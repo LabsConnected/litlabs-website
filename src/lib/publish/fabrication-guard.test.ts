@@ -5,6 +5,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  checkFabricatedContent,
+  fabricationFailureMessage,
+  NO_INVENTED_FACTS_PROMPT,
+  providedFactsText,
   validateNoFabricatedContent,
   type FabricationCheckFile,
 } from "./fabrication-guard";
@@ -191,6 +195,79 @@ describe("validateNoFabricatedContent", () => {
     expect(result.violations[0].matched.length).toBeLessThanOrEqual(140);
   });
 
+  it("detects placeholder contact details shipped on a generated site (Harbor City Cycles shape)", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<footer><p>123 Main St, Grand Haven, MI 49417</p><p>(616) 555-1234</p><p>info@example.com</p></footer>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(false);
+    const v = result.violations.find((x) => x.section === "Contact details");
+    expect(v).toBeDefined();
+    expect(v!.message).toContain("Contact details");
+    expect(v!.message).not.toMatch(/error|exception|stack|undefined/i);
+  });
+
+  it("detects an example-domain email on its own", () => {
+    const result = validateNoFabricatedContent({
+      files: [file("contact.html", `<a href="mailto:hello@example.org">Email us</a>`)],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.violations.some((v) => v.section === "Contact details")).toBe(true);
+  });
+
+  it("detects a 555 placeholder number but not the fictional-safe 0100–0199 block", () => {
+    const flagged = validateNoFabricatedContent({
+      files: [file("index.html", `<p>Call us at 616-555-1234 today.</p>`)],
+    });
+    expect(flagged.ok).toBe(false);
+    const safe = validateNoFabricatedContent({
+      files: [file("index.html", `<p>Call (231) 555-0134 for appointments.</p>`)],
+    });
+    expect(safe.ok).toBe(true);
+  });
+
+  it("detects lorem ipsum and placeholder filler text", () => {
+    const lorem = validateNoFabricatedContent({
+      files: [file("index.html", `<p>Lorem ipsum dolor sit amet, consectetur.</p>`)],
+    });
+    expect(lorem.ok).toBe(false);
+    expect(lorem.violations.some((v) => v.section === "Placeholder text")).toBe(true);
+    const filler = validateNoFabricatedContent({
+      files: [file("index.html", `<p>This is placeholder text for the about section.</p>`)],
+    });
+    expect(filler.ok).toBe(false);
+  });
+
+  it("does not flag example emails inside placeholder attributes (form hints, not contact details)", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<form><input type="email" name="email" placeholder="you@example.com"></form>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
+  it("does not flag a real address, phone, and email", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<footer><p>418 Washington Ave, Grand Haven, MI 49417</p><p>(616) 842-1070</p><p>ride@harborcitycycles.com</p></footer>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
   it("tolerates null/empty content without crashing", () => {
     const result = validateNoFabricatedContent({
       files: [
@@ -199,5 +276,372 @@ describe("validateNoFabricatedContent", () => {
       ],
     });
     expect(result.ok).toBe(true);
+  });
+});
+
+// ─── FR-074: invented-fact claim classes ─────────────────────────
+// Ratings, review counts, years claims and fresh testimonials are
+// flagged as claim PATTERNS (no fingerprint list), unless the claim's
+// key token is traceable to the facts the user actually provided.
+
+describe("validateNoFabricatedContent — FR-074 claim classes", () => {
+  it("detects an invented star rating with review count (the QA Roofing shape)", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<div class="rating"><span>★★★★★</span><p>Rated 4.9 out of 5 from 300+ reviews</p></div>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(false);
+    const v = result.violations.find((x) => x.section === "Ratings and reviews");
+    expect(v).toBeDefined();
+    expect(v!.message).toContain("rating");
+    expect(v!.message).not.toMatch(/error|exception|stack|undefined/i);
+  });
+
+  it("detects a bare star-glyph rating and an N-star claim", () => {
+    const glyphs = validateNoFabricatedContent({
+      files: [file("index.html", `<p>★★★★★</p><p>Our customers love us</p>`)],
+    });
+    expect(glyphs.ok).toBe(false);
+    const nStar = validateNoFabricatedContent({
+      files: [file("index.html", `<p>A 5-star rated roofing crew.</p>`)],
+    });
+    expect(nStar.ok).toBe(false);
+    expect(nStar.violations.some((v) => v.section === "Ratings and reviews")).toBe(true);
+  });
+
+  it("detects an invented review count on its own", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file("index.html", `<p>Based on 1,200 verified reviews across the lakeshore.</p>`),
+      ],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.violations.some((v) => v.section === "Ratings and reviews")).toBe(true);
+  });
+
+  it("does NOT flag a bare decimal, a price, or opening hours", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<p>Now running version 4.9 of our booking app.</p><p>Espresso $4.99.</p><p>Open Monday to Friday, 9 to 5.</p>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
+  it("passes a rating and review count the user actually provided", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<p>Rated 4.9 out of 5 from 300+ reviews</p>`,
+        ),
+      ],
+      providedFacts:
+        "Family roofing crew. We are rated 4.9 on Google with over 300 reviews from lakeshore homeowners.",
+    });
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
+  it("still flags a rating that is NOT in the provided facts", () => {
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", `<p>Rated 4.9 out of 5</p>`)],
+      providedFacts: "Family roofing crew in Grand Haven. Call for a free inspection.",
+    });
+    expect(result.ok).toBe(false);
+  });
+
+  it("detects invented years-in-business and founding claims", () => {
+    const shapes = [
+      `<p>25 years in business and counting.</p>`,
+      `<p>Serving Grand Haven for over 20 years.</p>`,
+      `<p>Family-owned since 1998.</p>`,
+      `<p>Est. 2009 — Grand Haven's roofers.</p>`,
+      `<p>With 30 years of experience on every roof.</p>`,
+    ];
+    for (const html of shapes) {
+      const result = validateNoFabricatedContent({ files: [file("index.html", html)] });
+      expect(result.ok, html).toBe(false);
+      expect(
+        result.violations.some((v) => v.section === "Experience claims"),
+        html,
+      ).toBe(true);
+    }
+  });
+
+  it("does NOT flag a bare duration or warranty", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<p>Every roof carries a 10-year workmanship warranty. Shingles rated for 25 years.</p>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it("passes years claims the user actually provided", () => {
+    const inFacts = validateNoFabricatedContent({
+      files: [file("index.html", `<p>25 years in business.</p><p>Family-owned since 1998.</p>`)],
+      providedFacts:
+        "We have been a family roofing business for 25 years, family-owned since 1998 in Grand Haven.",
+    });
+    expect(inFacts.ok).toBe(true);
+    const notInFacts = validateNoFabricatedContent({
+      files: [file("index.html", `<p>25 years in business.</p>`)],
+      providedFacts: "We started the company last spring and love roofing.",
+    });
+    expect(notInFacts.ok).toBe(false);
+  });
+
+  it("detects a freshly invented testimonial in the site.compose shape (cite attribution)", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<figure class="quote"><p>&ldquo;They replaced our whole roof in two days and left the yard spotless.&rdquo;</p><figcaption><cite>Daniel Whitaker</cite> <span>· Homeowner</span></figcaption></figure>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(false);
+    const v = result.violations.find((x) => x.section === "Testimonials");
+    expect(v).toBeDefined();
+    expect(v!.message).toContain("Daniel Whitaker");
+  });
+
+  it("detects an invented testimonial as a quote with a dash attribution", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<p>“Best crew we have ever hired, hands down. They were on time every single day.” — Melissa Grant</p>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.violations.some((v) => v.section === "Testimonials")).toBe(true);
+  });
+
+  it("detects an invented testimonial inside a blockquote", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<blockquote><p>Fast, fair and friendly from quote to cleanup.</p><footer>— Tom Becker, Spring Lake</footer></blockquote>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(false);
+    expect(result.violations.some((v) => v.section === "Testimonials")).toBe(true);
+  });
+
+  it("does NOT flag a name in ordinary prose, or a quote with no attribution", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<p>Owner Daniel Whitaker answers every call himself.</p><p>Our motto: “Do it right the first time.”</p>`,
+        ),
+      ],
+    });
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+
+  it("passes a testimonial whose reviewer the user actually provided", () => {
+    const result = validateNoFabricatedContent({
+      files: [
+        file(
+          "index.html",
+          `<figure class="quote"><p>&ldquo;They replaced our whole roof in two days.&rdquo;</p><figcaption><cite>Daniel Whitaker</cite></figcaption></figure>`,
+        ),
+      ],
+      providedFacts:
+        "Recent review from Daniel Whitaker: they replaced our whole roof in two days.",
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it("keeps the fingerprint classes strict even when facts are supplied", () => {
+    // providedFacts must never launder a definitionally-fake placeholder.
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", `<p>Call us at 616-555-1234.</p>`)],
+      providedFacts: "Our number is 616-555-1234.",
+    });
+    expect(result.ok).toBe(false);
+  });
+});
+
+describe("checkFabricatedContent — build-settlement adapter (FR-074)", () => {
+  const reader =
+    (files: Record<string, string>) =>
+    async (path: string): Promise<{ content: string }> => {
+      const content = files[path];
+      if (content === undefined) throw new Error(`not found: ${path}`);
+      return { content };
+    };
+
+  it("flags invented facts in the files a build just wrote", async () => {
+    const result = await checkFabricatedContent({
+      candidatePaths: ["index.html"],
+      readFile: reader({
+        "index.html": `<p>Rated 4.9 out of 5 from 300+ reviews</p>`,
+      }),
+    });
+    expect(result.applies).toBe(true);
+    expect(result.violations.length).toBeGreaterThan(0);
+  });
+
+  it("passes a clean build, and renders no opinion when nothing is readable", async () => {
+    const clean = await checkFabricatedContent({
+      candidatePaths: ["index.html"],
+      readFile: reader({ "index.html": `<h1>Grand Haven Roofing</h1><p>Call for a free inspection.</p>` }),
+    });
+    expect(clean.applies).toBe(true);
+    expect(clean.violations).toEqual([]);
+
+    const unreadable = await checkFabricatedContent({
+      candidatePaths: ["index.html", "hero.png"],
+      readFile: reader({}),
+    });
+    expect(unreadable.applies).toBe(false);
+    expect(unreadable.violations).toEqual([]);
+  });
+
+  it("forwards providedFacts so user-provided claims pass at settlement too", async () => {
+    const result = await checkFabricatedContent({
+      candidatePaths: ["index.html"],
+      readFile: reader({ "index.html": `<p>Rated 4.9 out of 5</p>` }),
+      providedFacts: "Rated 4.9 on Google — the owner pasted this from their listing.",
+    });
+    expect(result.applies).toBe(true);
+    expect(result.violations).toEqual([]);
+  });
+});
+
+describe("fabricationFailureMessage + helpers (FR-074)", () => {
+  it("composes a plain-language settlement message from the first violation", () => {
+    const check = validateNoFabricatedContent({
+      files: [file("index.html", `<p>Rated 4.9 out of 5 from 300+ reviews</p>`)],
+    });
+    const message = fabricationFailureMessage(check.violations);
+    expect(message).toContain("isn't real yet");
+    expect(message).toContain("rating");
+    expect(message).not.toMatch(/error|exception|stack|undefined/i);
+  });
+
+  it("has a sane fallback for an empty violation list", () => {
+    expect(fabricationFailureMessage([])).toContain("isn't real yet");
+  });
+
+  it("NO_INVENTED_FACTS_PROMPT carries the placeholder convention", () => {
+    expect(NO_INVENTED_FACTS_PROMPT).toContain("Never invent");
+    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your phone number]");
+    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your email]");
+    expect(NO_INVENTED_FACTS_PROMPT).toContain("[Your address]");
+  });
+
+  it("providedFactsText composes the profile into one searchable blob", () => {
+    expect(providedFactsText(null)).toBeUndefined();
+    expect(providedFactsText({})).toBeUndefined();
+    const text = providedFactsText({
+      description: "Rated 4.9 on Google",
+      businessName: "QA Roofing",
+      services: ["Roof repair"],
+    });
+    expect(text).toContain("Rated 4.9 on Google");
+    expect(text).toContain("QA Roofing");
+    expect(text).toContain("Roof repair");
+  });
+});
+
+describe("validateNoFabricatedContent — FR-093 prices/hours/placeholders", () => {
+  const bakery = `<h1>Spring Lake Bakery</h1><p>Wild Berry Vanilla Cake $18.00</p><p>Sourdough $6.50</p><p>Closed Mondays for baking research</p>`;
+
+  it("flags invented menu prices and closed day when facts were provided", () => {
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", bakery)],
+      providedFacts: "Spring Lake Bakery. Build me a website for my bakery.",
+    });
+    const sections = result.violations.map((v) => v.section);
+    expect(sections).toContain("Prices");
+    expect(sections).toContain("Opening hours");
+  });
+
+  it("passes prices/hours the user actually provided", () => {
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", bakery)],
+      providedFacts: "Cake is $18.00, sourdough $6.50. Closed Mondays.",
+    });
+    expect(result.violations.map((v) => v.section)).not.toContain("Prices");
+    expect(result.violations.map((v) => v.section)).not.toContain("Opening hours");
+  });
+
+  it("honest placeholders pass settlement but block at publish", () => {
+    const html = `<p>Cake [Your price]</p><p>[Your opening hours]</p>`;
+    const settle = validateNoFabricatedContent({
+      files: [file("index.html", html)],
+      providedFacts: "Bakery",
+    });
+    expect(settle.ok).toBe(true);
+    const publish = validateNoFabricatedContent({
+      files: [file("index.html", html)],
+      providedFacts: "Bakery",
+      flagUnresolvedPlaceholders: true,
+    });
+    expect(publish.ok).toBe(false);
+    expect(publish.violations[0].section).toBe("Unfinished details");
+  });
+
+  it("does not price-flag when no facts were supplied at all", () => {
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", bakery)],
+    });
+    expect(result.violations.map((v) => v.section)).not.toContain("Prices");
+  });
+});
+
+describe("validateNoFabricatedContent — labeled demo content (2026-12-12)", () => {
+  it("does not read a gallery img alt as an attributed review", () => {
+    const html = `<h1>Spring Lake Dog Grooming</h1><img src="assets/images/dog-1.jpg" alt="Spring Lake Dog Grooming — Pet Services in Spring Lake, MI photo 1" style="width:100%">`;
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", html)],
+      providedFacts: "Dog grooming in Spring Lake, Michigan",
+    });
+    expect(result.violations.map((v) => v.section)).not.toContain("Testimonials");
+  });
+
+  it("still flags a real attributed quote in visible text", () => {
+    const html = `<p>&ldquo;They treated my dog like family and the groom was perfect.&rdquo; — Sarah Chen</p>`;
+    const result = validateNoFabricatedContent({
+      files: [file("index.html", html)],
+      providedFacts: "Dog grooming in Spring Lake, Michigan",
+    });
+    expect(result.violations.map((v) => v.section)).toContain("Testimonials");
+  });
+
+  it("passes a clearly labeled sample price, flags an unlabeled one", () => {
+    const labeled = `<div class="card"><h3>Bath &amp; brush</h3><div class="card-price">from $45</div><p>Warm bath and brush-out. Sample price — update with your real price.</p></div>`;
+    const okResult = validateNoFabricatedContent({
+      files: [file("index.html", labeled)],
+      providedFacts: "Dog grooming with services and prices",
+    });
+    expect(okResult.violations.map((v) => v.section)).not.toContain("Prices");
+
+    const unlabeled = `<div class="card"><h3>Bath &amp; brush</h3><div class="card-price">from $45</div><p>Warm bath and brush-out.</p></div>`;
+    const badResult = validateNoFabricatedContent({
+      files: [file("index.html", unlabeled)],
+      providedFacts: "Dog grooming with services and prices",
+    });
+    expect(badResult.violations.map((v) => v.section)).toContain("Prices");
   });
 });

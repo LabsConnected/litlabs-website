@@ -39,7 +39,6 @@
 
 import type { ReactNode } from "react";
 import { MessageSquare, Activity, Briefcase, FolderOpen, Component, PanelLeftClose, EyeOff, X } from "lucide-react";
-import { BrandLogo } from "@/components/branding/BrandLogo";
 import LiTTAmbientHUD from "./litt/LiTTAmbientHUD";
 import type { DeviceStatus } from "@/lib/litt/live/types";
 
@@ -202,11 +201,7 @@ export default function LiTTPanel({
             backgroundColor: "var(--studio-surface)",
           }}
         >
-          {/* LiTT identity mark — canonical brand logo (F1 brand consolidation).
-              No invented "L" tiles. */}
-          <span className="mr-0.5 shrink-0" aria-hidden data-testid="litt-panel-brand">
-            <BrandLogo showText={false} size={22} variant="mark" />
-          </span>
+          {/* No logo next to Chat (Larry, 2026-12-13): old colorful mark removed; chat header stays clean. */}
           <button
             type="button"
             onClick={() => onTabChange("chat")}

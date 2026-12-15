@@ -8,11 +8,7 @@ vi.mock("@/lib/litt-intelligence/tool-handlers-v2", () => ({
 }));
 
 import { auditStaticSiteHtml } from "./audit";
-import {
-  __resetPollinationsDownloadGateForTests,
-  applyResponsiveFloor,
-  enrichStaticSiteVisuals,
-} from "./enrich";
+import { applyResponsiveFloor, enrichStaticSiteVisuals } from "./enrich";
 import { resolveSlotImage } from "./resolver";
 
 // Openverse is a JSON API, not an image URL — default it to an empty
@@ -96,10 +92,6 @@ beforeEach(() => {
   vi.restoreAllMocks();
   mockInsertAssetFromUrl.mockReset();
   delete process.env.PEXELS_API_KEY;
-  // The pollinations download gate is process-wide real-time state —
-  // mocked downloads must not queue behind the real 45s+ provider
-  // window, and timestamps must not leak between tests.
-  __resetPollinationsDownloadGateForTests(0);
 });
 
 describe("audit", () => {
@@ -152,13 +144,12 @@ describe("audit", () => {
 });
 
 describe("resolveSlotImage", () => {
-  it("prefers a real-photo provider before the AI generator", async () => {
+  it("resolves real photography only — no AI generator in the chain", async () => {
     vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) =>
       isOpenverse(String(url)) ? openverseEmpty() : fakeImageResponse(String(url))));
     const resolved = await resolveSlotImage("coffee beans", 1);
     expect(resolved).not.toBeNull();
-    // Real photography first — pollinations (AI generation) is the
-    // last-resort backstop, never the first pick.
+    // Real photography only (Larry ruling 2026-12-12).
     expect(resolved!.provider).toBe("loremflickr");
     expect(resolved!.url).toContain("loremflickr");
   });
@@ -216,15 +207,22 @@ describe("resolveSlotImage", () => {
     expect(resolved?.url).toBe("https://b.example/2.jpg");
   });
 
-  it("falls through to the next provider when a probe fails", async () => {
+  it("returns null when every real-photo source fails — never a generated fake", async () => {
+    // Larry ruling 2026-12-12: AI-generated imagery is out of site
+    // builds entirely. No generator backstop: the slot resolves null
+    // and the caller ships its honest labeled placeholder.
+    const seen: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
       const u = String(url);
+      seen.push(u);
       if (isOpenverse(u)) return openverseEmpty();
-      if (u.includes("loremflickr") || u.includes("picsum")) return { ok: false, status: 503, headers: new Map() };
-      return fakeImageResponse(u);
+      return { ok: false, status: 503, headers: new Map() };
     }));
-    const resolved = await resolveSlotImage("coffee", 2);
-    expect(resolved?.provider).toBe("pollinations");
+    const attempts: Array<{ provider: string; status: "resolved" | "failed" | "unconfigured" }> = [];
+    const resolved = await resolveSlotImage("coffee", 2, undefined, attempts);
+    expect(resolved).toBeNull();
+    expect(seen.join(" ")).not.toContain("pollinations");
+    expect(attempts.map((a) => a.provider)).not.toContain("pollinations");
   });
 
   it("retries a transient probe failure inside the same provider first", async () => {
@@ -320,7 +318,7 @@ describe("enrichStaticSiteVisuals", () => {
     expect(transport.files.get("index.html")).not.toContain("cdn.example.com");
   });
 
-  it("falls back to a local SVG placeholder when every provider fails", async () => {
+  it("drops the slot, never ships placeholder.svg, when every provider fails", async () => {
     const transport = makeTransport({
       "index.html": `<img data-litt-image="anything" alt="x">`,
     });
@@ -331,8 +329,23 @@ describe("enrichStaticSiteVisuals", () => {
     const html = transport.files.get("index.html")!;
     expect(report.imagesResolved).toBe(0);
     expect(report.placeholdersUsed).toBe(1);
-    expect(html).toContain('src="assets/images/placeholder.svg"');
+    expect(html).not.toContain("placeholder.svg");
     expect(html).not.toContain("data-litt-image");
+  });
+
+  it("drops an exhausted gallery slot instead of repeating a photo (Larry 2026-12-13)", async () => {
+    const transport = makeTransport({
+      "index.html": `<html><body><div class="gallery-grid"><img data-litt-image="dog grooming" data-litt-slot="gallery" alt="Groomed dog"></div></body></html>`,
+    });
+    mockInsertAssetFromUrl.mockResolvedValue({ success: false, error: "download failed" });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 503, headers: new Map() })));
+
+    const report = await enrichStaticSiteVisuals(transport as never, {});
+    const html = transport.files.get("index.html")!;
+    // Fewer gallery slots, quality over count: no placeholder, no repeat.
+    expect(html).not.toContain("data-litt-image");
+    expect(html).not.toContain("placeholder.svg");
+    expect(report.placeholdersUsed).toBe(1);
   });
 
   it("repairs a model-authored local placeholder.svg ref into a real photo", async () => {
@@ -370,7 +383,7 @@ describe("enrichStaticSiteVisuals", () => {
     // The honest placeholder stays (never a broken <img>) — but the
     // report must name it as UNRESOLVED so the run cannot claim a
     // visually complete build.
-    expect(transport.files.get("index.html")).toContain("placeholder.svg");
+    expect(transport.files.get("index.html")).not.toContain("placeholder.svg");
     expect(report.unresolvedPlaceholders).toContain("assets/images/placeholder.svg");
   });
 
@@ -383,7 +396,7 @@ describe("enrichStaticSiteVisuals", () => {
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     expect(report.placeholdersUsed).toBe(1);
-    expect(report.unresolvedPlaceholders).toContain("assets/images/placeholder.svg");
+    expect(report.unresolvedPlaceholders).toContain("image slot: anything");
   });
 
   it("reports zero unresolved placeholders when every slot resolves", async () => {
@@ -401,7 +414,7 @@ describe("enrichStaticSiteVisuals", () => {
     expect(report.unresolvedPlaceholders).toEqual([]);
   });
 
-  it("falls through to the next provider when a probe-ok download fails", async () => {
+  it("ships the honest placeholder when the only real-photo download fails", async () => {
     // 2026-11-09 staging: picsum probes passed but downloads failed, and
     // the remaining providers were never tried — runs shipped 2/3 photos.
     const transport = makeTransport({
@@ -415,16 +428,15 @@ describe("enrichStaticSiteVisuals", () => {
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
-    // Slot resolve + floor fills must not dead-end on the loremflickr
-    // download failure — the next provider in chain (pollinations)
-    // serves them.
-    expect(report.imagesResolved).toBeGreaterThanOrEqual(1);
-    expect(report.providersUsed).toContain("pollinations");
-    expect(html).toContain('src="assets/images/picsum.jpg"');
+    // No AI-generator backstop (Larry ruling 2026-12-12): the slot
+    // degrades to the labeled placeholder, never a generated fake.
+    expect(report.providersUsed).not.toContain("pollinations");
+    expect(html).not.toContain("pollinations");
+    expect(report.placeholdersUsed).toBeGreaterThanOrEqual(1);
     expect(html).not.toContain("data-litt-image");
   });
 
-  it("falls through when insertAssetFromUrl throws instead of aborting enrichment", async () => {
+  it("does not abort enrichment when insertAssetFromUrl throws", async () => {
     const transport = makeTransport({
       "index.html": `<img data-litt-image="coffee beans" alt="Beans">`,
     });
@@ -437,9 +449,9 @@ describe("enrichStaticSiteVisuals", () => {
     vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) => fakeImageResponse(String(u))));
 
     const report = await enrichStaticSiteVisuals(transport as never, {});
-    expect(report.imagesResolved).toBeGreaterThanOrEqual(1);
-    expect(calls).toBeGreaterThan(1);
-    expect(transport.files.get("index.html")).toContain('src="assets/images/picsum.jpg"');
+    expect(calls).toBeGreaterThanOrEqual(1);
+    expect(report.providersUsed).not.toContain("pollinations");
+    expect(transport.files.get("index.html")).not.toContain("pollinations");
   });
 
   it("gives up within its overall budget when providers never answer (CI #820)", async () => {
@@ -539,7 +551,7 @@ describe("enrichStaticSiteVisuals", () => {
     expect(html).toContain('src="assets/images/ok.jpg"');
   });
 
-  it("falls back to the local SVG when the external hotlink fails AND providers are down", async () => {
+  it("drops dead hotlink, never ships placeholder.svg, when providers are down", async () => {
     const transport = makeTransport({
       "index.html": `<img src="https://images.unsplash.com/photo-dead" alt="coffee">`,
     });
@@ -549,7 +561,7 @@ describe("enrichStaticSiteVisuals", () => {
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
     expect(html).not.toContain("unsplash.com");
-    expect(html).toContain('src="assets/images/placeholder.svg"');
+    expect(html).not.toContain("placeholder.svg");
     expect(report.placeholdersUsed).toBe(1);
   });
 
@@ -632,7 +644,7 @@ describe("enrichStaticSiteVisuals", () => {
     expect(mockInsertAssetFromUrl).not.toHaveBeenCalled();
   });
 
-  it("falls back to the local SVG for a dead CSS hotlink when providers are down", async () => {
+  it("clears dead CSS hotlink, never ships placeholder.svg, when providers are down", async () => {
     const transport = makeTransport({
       "index.html": `<div style="background-image:url('https://images.unsplash.com/photo-dead')"><h1>x</h1></div>`,
     });
@@ -642,7 +654,7 @@ describe("enrichStaticSiteVisuals", () => {
     await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
     expect(html).not.toContain("unsplash.com");
-    expect(html).toContain("url('assets/images/placeholder.svg')");
+    expect(html).not.toContain("placeholder.svg");
   });
 
   it("injects a real-photo gallery when the entry page is short of the ≥3-photo floor", async () => {
@@ -723,7 +735,7 @@ describe("enrichStaticSiteVisuals", () => {
     expect(report.providersFailed).toContain("pexels(unconfigured)");
     expect(report.providersFailed).toContain("loremflickr");
     expect(report.providersFailed).toContain("picsum");
-    expect(report.providersFailed).toContain("pollinations");
+    expect(report.providersFailed).not.toContain("pollinations");
   });
 
   it("keeps filling the photo floor after a transient resolve failure", async () => {
@@ -834,7 +846,11 @@ describe("enrichStaticSiteVisuals", () => {
     const report = await enrichStaticSiteVisuals(transport as never, {});
     const html = transport.files.get("index.html")!;
     expect(report.imagesResolved).toBe(2);
-    expect(report.imagesFailed).toBe(4);
+    // Download failures retry the same real-photo provider with a
+    // fresh seed inside the resolve (no generator lane behind it),
+    // and a missed slot retries once with topic keywords; the floor
+    // still counts the resolves that ultimately failed.
+    expect(report.imagesFailed).toBe(0);
     expect(html).toContain("litt-gallery");
     expect(html).toContain('src="assets/images/g10.jpg"');
     expect(html).toContain('src="assets/images/g11.jpg"');
@@ -912,7 +928,8 @@ describe("enrichStaticSiteVisuals", () => {
     }));
 
     await enrichStaticSiteVisuals(transport as never, {});
-    const floorUrls = seen.filter((u) => u.includes("loremflickr.com") || u.includes("pollinations.ai"));
+    const floorUrls = seen.filter((u) => u.includes("loremflickr.com"));
+    expect(seen.join(" ")).not.toContain("pollinations");
     expect(floorUrls.length).toBeGreaterThan(0);
     const kw = decodeURIComponent(floorUrls[0]);
     // Body-content tokens made it into the provider query...
@@ -1256,21 +1273,47 @@ describe("responsive floor — sibling-class flex and fixed image boxes", () => 
   });
 });
 
-describe("pollinations download gate", () => {
-  it("serializes concurrent pollinations downloads and spaces request starts", async () => {
-    const { __withPollinationsDownloadSlotForTests: gate } = await import("./enrich");
-    __resetPollinationsDownloadGateForTests(30);
-    const starts: number[] = [];
-    const run = () =>
-      gate(async () => {
-        starts.push(Date.now());
-        await new Promise((r) => setTimeout(r, 5));
-        return "ok";
-      });
-    await Promise.all([run(), run(), run()]);
-    expect(starts).toHaveLength(3);
-    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(25);
-    expect(starts[2] - starts[1]).toBeGreaterThanOrEqual(25);
-    __resetPollinationsDownloadGateForTests(0);
+describe("enrichStaticSiteVisuals — never src-less (2026-12-12 dog proof)", () => {
+  it("drops hero slot, never ships placeholder, when providers fail", async () => {
+    const transport = makeTransport({
+      "index.html": `<section class="hero"><img data-litt-image="groomer brushing fluffy dog" alt="Dog grooming"></section>`,
+    });
+    const realWrite = transport.writeFile.bind(transport);
+    transport.writeFile = async (p: string, c: string) => {
+      if (p.endsWith("placeholder.svg")) throw new Error("assets dir not writable");
+      return realWrite(p, c);
+    };
+    mockInsertAssetFromUrl.mockResolvedValue({ success: false, error: "download failed" });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 503, headers: new Map() })));
+
+    const report = await enrichStaticSiteVisuals(transport as never, {});
+    const html = transport.files.get("index.html")!;
+    // The hero img always carries a loadable src — never alt-text-only.
+    expect(html).not.toContain("placeholder");
+    expect(html).not.toContain("data-litt-image");
+    expect(report.placeholdersUsed).toBeGreaterThanOrEqual(1);
+    expect(report.unresolvedPlaceholders.join(" ")).toContain("groomer brushing fluffy dog");
+    // Just-written bytes proof for settlement read-back.
+    expect(report.finalContentHashes["index.html"]).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("no AI-generated imagery in site builds (Larry ruling 2026-12-12)", () => {
+  it("replaces a model-authored pollinations img instead of rehosting it", async () => {
+    const transport = makeTransport({
+      "index.html": `<section class="hero"><img src="https://image.pollinations.ai/prompt/dog%20grooming?seed=1" alt="Dog grooming"></section>`,
+    });
+    mockInsertAssetFromUrl.mockImplementation(async (url: string) => {
+      expect(String(url)).not.toContain("pollinations");
+      return { success: true, path: "assets/images/real-dog.jpg", sitePath: "assets/images/real-dog.jpg", sizeBytes: 120_000 };
+    });
+    vi.stubGlobal("fetch", vi.fn(async (u: RequestInfo | URL) =>
+      isOpenverse(String(u)) ? openverseEmpty() : fakeImageResponse(String(u))));
+
+    const report = await enrichStaticSiteVisuals(transport as never, {});
+    const html = transport.files.get("index.html")!;
+    expect(html).not.toContain("pollinations");
+    expect(report.providersUsed).not.toContain("pollinations");
+    expect(html).toContain('src="assets/images/real-dog.jpg"');
   });
 });

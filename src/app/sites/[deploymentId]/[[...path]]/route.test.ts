@@ -50,6 +50,24 @@ describe("sites route — form deploymentId injection", () => {
     expect(text).not.toContain('name="deploymentId" value=""');
   });
 
+  it("wires a free-hand form with a dead relative action to the platform backend", async () => {
+    const freehand = `<!DOCTYPE html><html><body>
+<form action="/contact" method="post">
+<input name="email" /><textarea name="message"></textarea>
+<button type="submit">Send</button>
+</form></body></html>`;
+    mockRead.mockResolvedValue({ content: freehand, contentType: "text/html" });
+    const res = await GET(req("/sites/dep_abc123/"), {
+      params: Promise.resolve({ deploymentId: "dep_abc123" }),
+    });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain('action="/api/forms/submit"');
+    expect(text).toContain('data-litt-form="1"');
+    expect(text).toContain('name="deploymentId" value="dep_abc123"');
+    expect(text).not.toContain('action="/contact"');
+  });
+
   it("injects the Built with LiTT badge into HTML pages", async () => {
     const plain = "<!DOCTYPE html><html><body><p>Hello</p></body></html>";
     mockRead.mockResolvedValue({ content: plain, contentType: "text/html" });

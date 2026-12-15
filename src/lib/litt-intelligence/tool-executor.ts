@@ -6,9 +6,9 @@
  *   - /api/litt/think   (LiTT command-center)
  *
  * Before calling the LLM, each endpoint runs `detectAndExecuteTool` to check
- * whether the user's message matches a real-time tool intent (weather, etc.).
- * If a tool fires, the formatted live result is returned directly — the LLM
- * is never asked to "guess" real-time data.
+ * whether the user's message matches a real-time tool intent (weather,
+ * current time, etc.). If a tool fires, the formatted live result is
+ * returned directly — the LLM is never asked to "guess" real-time data.
  *
  * When no tool matches, the caller proceeds with normal LLM generation.
  */
@@ -31,11 +31,22 @@ import {
   detectScreenshotIntent,
   extractScreenshotUrl,
 } from "./browser-agent";
+import {
+  detectTimeIntent,
+  resolveTimeZoneForPlace,
+  formatTimeAnswer,
+  isValidTimeZone,
+} from "./time-tool";
+import { checkPermission, recordToolCall } from "./permission-gate";
 import type { ConversationTurn } from "./turn-resolver";
+import {
+  detectIncompleteSearchAsk,
+  incompleteSearchClarification,
+} from "./search-intent";
 
 /* ── Types ──────────────────────────────────────────────────────── */
 
-export type ToolId = "weather" | "web_search" | "web_fetch" | "browser_screenshot" | "none";
+export type ToolId = "weather" | "time" | "web_search" | "web_fetch" | "browser_screenshot" | "clarify" | "none";
 
 /* ── Explicit location extraction ──────────────────────────────── */
 
@@ -135,6 +146,9 @@ const WEATHER_KEYWORDS = [
 
 const WEB_SEARCH_KEYWORDS = [
   "search for",
+  "search up",
+  "nearest",
+  "closest",
   "google",
   "look up",
   "find online",
@@ -219,6 +233,18 @@ const EXPLICIT_SEARCH_PATTERNS = [
   /\bweb\s+search\b/i,
   /\bgoogle\s+(?:it|this|that)\b/i,
   /\blook\s+it\s+up\s+online\b/i,
+  // Larry 2026-12-13: plain spoken search asks are explicit too.
+  // "can you search up the nearest dog groomer" must run the search
+  // tool, never reach a model that refuses live search.
+  /\b(?:can|could)\s+you\s+(?:search|google|look\s+up|find)\b/i,
+  /\bsearch\s+up\b/i,
+  /\b(?:nearest|closest)\b/i,
+  // Local places (Larry 2026-12-13: never invent locations): any
+  // near-me / where-is / places-in ask forces real web search.
+  /\bnear\s+(?:me|by)\b/i,
+  /\bwhere\s+(?:is|are|can i find)\b.*\b(?:in|near|around)\b/i,
+  /\b(?:places?|locations?|shops?|stores?|restaurants?|businesses)\s+(?:in|near|around)\b/i,
+  /\b(?:open now|hours for|address of|phone number for)\b/i,
 ];
 
 /**
@@ -259,7 +285,7 @@ export function detectWebSearchIntent(message: string): boolean {
 export function extractSearchQuery(message: string): string {
   const patterns = [
     /(?:search\s+(?:the\s+)?(?:web|internet|online)\s+for)\s+(.+)/i,
-    /(?:search for|google|look up|find online)\s+(.+)/i,
+    /(?:search up|search for|google|look up|find online)\s+(.+)/i,
     /(?:what's the latest|what is the latest|what's happening|what is happening)\s+(?:on|with|in|about)?\s*(.+)/i,
     /(?:what's the|what is the|current)\s+(?:price of|cost of)?\s*(.+)/i,
     /(?:who won|who is winning|what's the score)\s+(.+)/i,
@@ -368,6 +394,27 @@ export function buildSearchQuery(
 ): string {
   const current = stripResolverAnnotations(message);
 
+  // What-about place swap: rebuild the prior search with the new place
+  // ("dog grooming prices in Spring Lake Michigan" + "Grand Haven" ->
+  // "dog grooming prices in Grand Haven Michigan").
+  if (history && history.length > 0 && isWhatAboutFollowUp(current)) {
+    const place = current
+      .replace(/^(what about|how about|and in|what about in|how about in)\s+/i, "")
+      .replace(/\?+\s*$/, "")
+      .trim();
+    const prior = [...history].reverse().find(
+      (t) => t.role === "user" && detectWebSearchIntent(t.content),
+    );
+    if (place && prior) {
+      const priorQuery = extractSearchQuery(stripResolverAnnotations(prior.content)).replace(/\?+\s*$/, "").trim();
+      const swapped = priorQuery.replace(
+        /\b(?:in|at|near)\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*/,
+        `in ${place}`,
+      );
+      return swapped !== priorQuery ? swapped : `${priorQuery} ${place}`;
+    }
+  }
+
   if (history && history.length > 0 && hasDanglingReference(current)) {
     const referent = extractSearchReferent(history);
     if (referent) {
@@ -391,6 +438,12 @@ export function buildSearchQuery(
  * is a pronoun pointing at an earlier turn ("What is its phone
  * number?" after asking about a park).
  */
+/** "What about in Grand Haven?" / "How about Holland?" — short place swap. */
+export function isWhatAboutFollowUp(message: string): boolean {
+  const trimmed = message.trim();
+  return trimmed.length <= 60 && /^(what about|how about|and in|what about in|how about in)\b/i.test(trimmed);
+}
+
 function isReferentialSearchFollowUp(message: string): boolean {
   if (!hasDanglingReference(message)) return false;
   const trimmed = message.trim();
@@ -413,6 +466,7 @@ export function detectToolIntent(
   tool: ToolId;
   weatherType?: "current" | "hourly" | "daily";
   weatherDayOffset?: number;
+  timePlace?: string | null;
 } | null {
   // An explicit "search the web" directive outranks every keyword
   // shortcut — the user named the tool they want used.
@@ -427,6 +481,18 @@ export function detectToolIntent(
       weatherType,
       weatherDayOffset: extractWeatherDayOffset(message),
     };
+
+  // Current-time/date questions are real-time data, like weather —
+  // but with NO provider to ask: the answer is computed from the
+  // server clock in the place's IANA timezone (time-tool). They must
+  // never fall through to the model lanes or to web search: a search
+  // snippet's clock is frozen at crawl time (production evidence,
+  // 2026-12-05: "time in London" answered ~22 minutes stale from a
+  // Time.is fragment, and ~48 minutes off in a lane that had no
+  // browsing at all). Deterministic interception here is what makes
+  // the behaviour identical across every lane and mode.
+  const timeIntent = detectTimeIntent(message);
+  if (timeIntent) return { tool: "time", timePlace: timeIntent.place };
 
   // Check for explicit URL fetch intent ("read https://…", a bare URL, …).
   // Runs before web search: a concrete URL is a more specific instruction
@@ -492,6 +558,18 @@ export function detectToolIntent(
     }
   }
 
+  // "What about in Grand Haven?" after a lookup (Larry, 2026-12-11):
+  // the follow-up names a new place for the SAME search. Without this
+  // it fell through to the model, which invented prices with no
+  // sources. Only fires when a recent user turn actually searched.
+  if (history && history.length > 0 && isWhatAboutFollowUp(message)) {
+    const recent = history.slice(-6);
+    const searchedBefore = recent.some(
+      (t) => t.role === "user" && detectWebSearchIntent(t.content),
+    );
+    if (searchedBefore) return { tool: "web_search" };
+  }
+
   // Search follow-up: a short referential question ("What is its phone
   // number?") whose subject was named in a recent turn. Runs last so
   // self-contained intents and the weather follow-up keep priority.
@@ -519,8 +597,31 @@ export function detectToolIntent(
 export async function detectAndExecuteTool(
   userId: string,
   message: string,
-  options?: { clientIp?: string; headers?: Headers; history?: ConversationTurn[] },
+  options?: {
+    clientIp?: string;
+    headers?: Headers;
+    history?: ConversationTurn[];
+    now?: Date;
+    /**
+     * Web browsing switch from the chat composer (Larry, 2026-12-11).
+     * False = web_search / web_fetch / browser_screenshot never run;
+     * the turn falls through to the model, which is told browsing is
+     * off. Weather/time are local realtime answers, not browsing,
+     * and are unaffected. Undefined = browsing allowed.
+     */
+    webBrowsingEnabled?: boolean;
+  },
 ): Promise<ToolExecutionResult> {
+  // Incomplete search ask (Larry 2026-12-13): clarify, never deny,
+  // never run a garbage search. Settles here deterministically.
+  if (detectIncompleteSearchAsk(message)) {
+    return {
+      executed: true,
+      toolId: "clarify",
+      text: incompleteSearchClarification(message),
+      metadata: { tool: "clarify", provider: "", realtime: false, location: null },
+    };
+  }
   const intent = detectToolIntent(message, options?.history);
   if (!intent) {
     return {
@@ -533,6 +634,24 @@ export async function detectAndExecuteTool(
 
   if (intent.tool === "weather") {
     return executeWeatherTool(userId, message, intent.weatherType ?? "current", intent.weatherDayOffset ?? 0, options?.headers, options?.history);
+  }
+
+  if (intent.tool === "time") {
+    return executeTimeTool(userId, intent.timePlace ?? null, options?.headers, options?.now);
+  }
+
+  if (
+    options?.webBrowsingEnabled === false &&
+    (intent.tool === "web_search" ||
+      intent.tool === "web_fetch" ||
+      intent.tool === "browser_screenshot")
+  ) {
+    return {
+      executed: false,
+      toolId: "none",
+      text: "",
+      metadata: { tool: "none", provider: "", realtime: false, location: null },
+    };
   }
 
   if (intent.tool === "web_fetch") {
@@ -644,6 +763,87 @@ async function executeWeatherTool(
     metadata,
     raw: result,
   };
+}
+
+/**
+ * Executes the current-time tool for a user.
+ *
+ * The answer is COMPUTED (server clock → IANA timezone), never
+ * fetched and never modelled. Resolution failures are honest:
+ * an unresolvable place gets a clarifying answer, not a guess —
+ * the turn still settles here so no lane downstream can invent
+ * a time from snippets or memory.
+ */
+async function executeTimeTool(
+  userId: string,
+  place: string | null,
+  headers?: Headers,
+  now?: Date,
+): Promise<ToolExecutionResult> {
+  const metadata: ToolMetadata = {
+    tool: "time",
+    provider: "server_clock",
+    realtime: true,
+    location: place,
+  };
+
+  const ctx = await getUserContext(userId, {
+    capabilities: ["time.current"],
+    headers,
+  });
+
+  const perm = checkPermission(ctx, "time.current");
+  if (!perm.allowed) {
+    return { executed: true, toolId: "time", text: perm.message, metadata };
+  }
+
+  let timeZone: string | null = null;
+  let placeLabel: string | null = null;
+
+  if (place) {
+    timeZone = await resolveTimeZoneForPlace(place);
+    placeLabel = place;
+  } else if (ctx.timezone && isValidTimeZone(ctx.timezone)) {
+    // Placeless ask ("what time is it?") — the user's own saved zone.
+    timeZone = ctx.timezone;
+    placeLabel = `your timezone (${ctx.timezone})`;
+  } else if (ctx.location.city) {
+    timeZone = await resolveTimeZoneForPlace(ctx.location.city);
+    placeLabel = ctx.location.city;
+  }
+
+  if (!timeZone || !placeLabel) {
+    await recordToolCall(userId, {
+      capabilityId: "time.current",
+      provider: "server_clock",
+      action: "time.current",
+      success: false,
+      inputSummary: { place },
+      outputSummary: { error: "timezone_unresolved" },
+    });
+    return {
+      executed: true,
+      toolId: "time",
+      text: place
+        ? `I couldn't match "${place}" to a timezone, so I won't guess the time there. Name a city — "London", "Tokyo", "New York" — and I'll compute it exactly.`
+        : "Sure — which city should I use? I compute the time from the server clock, so I need a place to pin it to.",
+      metadata,
+    };
+  }
+
+  const instant = now ?? new Date();
+  const text = formatTimeAnswer({ placeLabel, timeZone, now: instant });
+
+  await recordToolCall(userId, {
+    capabilityId: "time.current",
+    provider: "server_clock",
+    action: "time.current",
+    success: true,
+    inputSummary: { place },
+    outputSummary: { timeZone, utc: instant.toISOString() },
+  });
+
+  return { executed: true, toolId: "time", text, metadata };
 }
 
 /**

@@ -42,11 +42,13 @@ describe("formatSearchResults", () => {
     expect(text).not.toContain("</strong>");
     expect(text).not.toContain("&amp;");
     expect(text).not.toContain("&quot;");
-    // Sources follow, with URLs.
-    expect(text).toContain("Sources:");
-    expect(text).toContain("https://www.michigan.gov/dnr/places/state-parks/grand-haven");
-    expect(text).toContain("https://example.com/ghsp-guide");
-    expect(text).toContain("Grand Haven State Park < Campground > Guide");
+    // Larry 2026-12-11: clean linked sources render in the sources
+    // channel under the answer; prose carries detail + provenance, no
+    // raw URL dump.
+    expect(text).not.toContain("Sources:");
+    expect(text).not.toContain("https://www.michigan.gov");
+    expect(text).toContain("Reserve campsites");
+    expect(text).toContain("Live web search");
   });
 
   it("keeps the honest empty message unchanged", () => {
@@ -60,8 +62,8 @@ describe("formatSearchResults", () => {
       fetchedAt: 0,
       results: [{ title: "Bare Title", url: "https://example.com", description: "" }],
     });
-    expect(text.startsWith("Sources:")).toBe(true);
     expect(text).toContain("Bare Title");
+    expect(text).toContain("Live web search");
   });
 });
 

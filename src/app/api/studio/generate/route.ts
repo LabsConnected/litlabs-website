@@ -50,8 +50,12 @@ async function handler(request: NextRequest) {
         .reduce((acc, char) => acc + char.charCodeAt(0), 0);
       const baseSeed = promptHash % 1000000;
 
+      // nologo=true suppresses the pollinations watermark — consistent with
+      // the site-enrich resolver and the generation image-service, which
+      // already request it. Without it the returned image carries a visible
+      // "pollinations" watermark (FR-007).
       const images = Array.from({ length: Math.min(batchSize, 4) }, (_, i) => ({
-        url: `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${width}&height=${height}&n=${batchSize}${batchSize > 1 ? `&index=${i}` : ""}&seed=${baseSeed + i}&noCache=true`,
+        url: `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${width}&height=${height}&n=${batchSize}${batchSize > 1 ? `&index=${i}` : ""}&seed=${baseSeed + i}&noCache=true&nologo=true`,
         prompt,
         provider: "pollinations",
         timestamp: Date.now(),
@@ -172,7 +176,7 @@ async function handler(request: NextRequest) {
     return NextResponse.json({
       images: [
         {
-          url: `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${width}&height=${height}&seed=${stableSeed}`,
+          url: `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${width}&height=${height}&seed=${stableSeed}&nologo=true`,
           prompt,
           provider: "pollinations",
           timestamp: Date.now(),
@@ -211,3 +215,4 @@ async function getHandler() {
 
 export const POST = withRateLimit(handler, 10, 60);
 export const GET = withRateLimit(getHandler, 30, 60);
+

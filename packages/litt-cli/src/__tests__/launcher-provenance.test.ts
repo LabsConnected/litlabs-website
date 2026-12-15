@@ -58,6 +58,48 @@ describe("launcher provenance", () => {
     expect(report.conflicts).toContain(`running entry differs: ${staleEntry}`);
   });
 
+  it("reports a dev build running directly as 'dev', not 'conflict'", () => {
+    const installedEntry = "C:\\LiTT\\Install\\litt\\packages\\litt-cli\\dist\\index.js";
+    const report = assessLauncherProvenance({
+      packageDir,
+      runningEntry: expectedEntry,
+      devBuild: true,
+      candidates: [
+        { path: "C:\\nvm4w\\nodejs\\litt.cmd", target: installedEntry },
+        { path: "C:\\nvm4w\\nodejs\\litt", target: installedEntry },
+      ],
+    });
+
+    expect(report.status).toBe("dev");
+    expect(report.conflicts).toEqual([]);
+    expect(report.notes).toContain(`launcher targets another entry: ${installedEntry}`);
+  });
+
+  it("still reports a conflict in a dev build when the running entry is wrong", () => {
+    const otherEntry = "C:\\elsewhere\\litt-cli\\dist\\index.js";
+    const report = assessLauncherProvenance({
+      packageDir,
+      runningEntry: otherEntry,
+      devBuild: true,
+      candidates: [{ path: "C:\\nvm4w\\nodejs\\litt.cmd", target: expectedEntry }],
+    });
+
+    expect(report.status).toBe("conflict");
+    expect(report.conflicts).toContain(`running entry differs: ${otherEntry}`);
+  });
+
+  it("stays canonical in a dev build when every launcher already matches", () => {
+    const report = assessLauncherProvenance({
+      packageDir,
+      runningEntry: expectedEntry,
+      devBuild: true,
+      candidates: [{ path: "C:\\nvm4w\\nodejs\\litt.cmd", target: expectedEntry }],
+    });
+
+    expect(report.status).toBe("canonical");
+    expect(report.notes).toEqual([]);
+  });
+
   it("fails when any file-backed launcher targets another CLI checkout", () => {
     const retiredEntry = "C:\\LiTT\\Retired\\packages\\litt-cli\\dist\\index.js";
     const report = assessLauncherProvenance({

@@ -13,6 +13,7 @@
 
 import "server-only";
 import type { AgentMode } from "../litt-intelligence/agent-identity";
+import type { BrainBridgeSnapshot } from "./brain-bridge-capability";
 
 // ─── Types ────────────────────────────────────────────────────────
 
@@ -48,6 +49,11 @@ export interface RuntimeContextSnapshot {
   // Voice (optional)
   voiceConfigured?: boolean;
   voiceTransportConnected?: boolean;
+  /**
+   * Local brain bridge capability (optional). Only set from a fresh heartbeat;
+   * absent means the caller has no evidence and the context says nothing.
+   */
+  brainBridge?: BrainBridgeSnapshot;
 }
 
 export interface HealthCheckResult {
@@ -474,6 +480,19 @@ export function buildRuntimeContextBlock(ctx: RuntimeContextSnapshot): string {
     `  Mode: ${ctx.activeAgentMode}`,
     `  Slug: ${ctx.activeAgentSlug}`,
     "",
+    ...(ctx.brainBridge
+      ? [
+          "",
+          "Brain Gateway (local Ollama bridge):",
+          `  Status: ${ctx.brainBridge.status}`,
+          `  Model: ${ctx.brainBridge.model}`,
+          `  Concurrency: ${ctx.brainBridge.concurrency}`,
+          `  Enabled lanes: ${ctx.brainBridge.lanes.filter((lane) => lane.enabled).map((lane) => lane.lane).join(", ") || "none"}`,
+          `  Gated lanes: ${ctx.brainBridge.lanes.filter((lane) => !lane.enabled).map((lane) => lane.lane).join(", ") || "none"}`,
+          `  Detail: ${ctx.brainBridge.detail}`,
+          "  Authority: inference only — no execution, deploy or spend authority.",
+        ]
+      : []),
     "Mobile Application:",
     "  Path: packages/litt-companion",
     "  Framework: Expo React Native (SDK 57, RN 0.86)",
@@ -500,6 +519,11 @@ export function buildRuntimeContextBlock(ctx: RuntimeContextSnapshot): string {
   lines.push("- If terminal is disconnected, say 'terminal is disconnected' — do not say 'terminal may not be available'.");
   lines.push("- If repository is connected, state the exact repository name and branch.");
   lines.push("- If write access requires approval, say 'write operations require approval'.");
+  if (ctx.brainBridge) {
+    lines.push(
+      "- Report the Brain Gateway exactly as listed above; never claim it is available when unconfigured, offline or degraded.",
+    );
+  }
 
   return lines.join("\n");
 }

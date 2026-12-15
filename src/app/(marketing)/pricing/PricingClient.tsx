@@ -35,6 +35,8 @@ type CardPlan = {
   credits: string;
   /** "one-time" for Starter, "monthly" for paid plans */
   creditLabel: string;
+  /** Plain-words statement of whether this plan publishes a site live. */
+  publishNote: string;
   projectLimit: number;
   featured?: boolean;
   accent: Accent;
@@ -53,6 +55,7 @@ const CARD_PLANS: CardPlan[] = [
     description: PLANS.starter.description,
     credits: PLANS.starter.monthlyCredits.toLocaleString(),
     creditLabel: "LiTTBits (one-time)",
+    publishNote: "Previews only — this plan does not publish a site live.",
     projectLimit: PLANS.starter.activeProjectLimit,
     accent: "neutral",
     cta: "Start free",
@@ -68,6 +71,7 @@ const CARD_PLANS: CardPlan[] = [
     description: PLANS.creator_lite.description,
     credits: PLANS.creator_lite.monthlyCredits.toLocaleString(),
     creditLabel: "LiTTBits monthly",
+    publishNote: "Publishes your site live on litlabs.net.",
     projectLimit: PLANS.creator_lite.activeProjectLimit,
     accent: "neutral",
     cta: "Choose Creator Lite",
@@ -83,10 +87,11 @@ const CARD_PLANS: CardPlan[] = [
     description: PLANS.creator_beta.description,
     credits: PLANS.creator_beta.monthlyCredits.toLocaleString(),
     creditLabel: "LiTTBits monthly",
+    publishNote: "Publishes your site live on litlabs.net.",
     projectLimit: PLANS.creator_beta.activeProjectLimit,
     featured: true,
     accent: "cyan",
-    cta: "Choose Creator",
+    cta: "Choose Creator Beta",
     free: false,
   },
   {
@@ -99,9 +104,10 @@ const CARD_PLANS: CardPlan[] = [
     description: PLANS.pro_builder_beta.description,
     credits: PLANS.pro_builder_beta.monthlyCredits.toLocaleString(),
     creditLabel: "LiTTBits monthly",
+    publishNote: "Publishes your site live on litlabs.net.",
     projectLimit: PLANS.pro_builder_beta.activeProjectLimit,
     accent: "purple",
-    cta: "Choose Pro",
+    cta: "Choose Pro Builder",
     free: false,
   },
 ];
@@ -117,7 +123,7 @@ const usageRules = [
   },
   {
     title: "Fair usage tracking",
-    copy: "Expensive actions show an estimate before they run. You never get charged twice for the same thing.",
+    copy: "LiTT asks for your approval before publishing or deploying. You never get charged twice for the same thing.",
   },
 ];
 
@@ -130,7 +136,7 @@ const faq = [
   {
     question: "How does video generation work?",
     answer:
-      "Video is metered usage. Create a 5-second clip starting at $0.79 in LiTTBits. Choose Draft, Quality, or Video with Audio. The exact cost is shown before you generate. Cinema and 4K are coming soon.",
+      "Video is metered usage. Create a 5-second clip starting at about 79 LiTTBits. Choose Draft, Quality, or Video with Audio. Cinema and 4K are coming soon.",
   },
   {
     question: "Do I keep my existing Beta LiTTBits?",
@@ -145,7 +151,7 @@ const faq = [
   {
     question: "Is this unlimited AI?",
     answer:
-      "No. Billable AI and runtime actions have a LiTTBits cost. Free navigation, project organization, and local editing do not. Expensive actions show an estimate before they run.",
+      "No. Billable AI and runtime actions have a LiTTBits cost. Free navigation, project organization, and local editing do not. LiTT asks for your approval before publishing or deploying.",
   },
 ];
 
@@ -212,6 +218,7 @@ function PlanCard({
 
       <p className={styles.futurePrice}>{plan.futurePrice}</p>
       <p className={styles.planDescription}>{plan.description}</p>
+      <p className={styles.publishNote}>{plan.publishNote}</p>
 
       <div className={styles.allowanceGrid}>
         <div className={styles.allowance}>
@@ -310,7 +317,7 @@ export default function PricingClient() {
   );
 
   // Resume a checkout that was interrupted by sign-in: the visitor clicked
-  // "Choose Creator"/"Choose Pro" while signed out, signed in, and landed
+  // "Choose Creator Beta"/"Choose Pro Builder" while signed out, signed in, and landed
   // back here. Take them straight to checkout for the plan they picked
   // instead of making them find and click the button a second time.
   useEffect(() => {
@@ -346,8 +353,8 @@ export default function PricingClient() {
         </div>
 
         <h1>
-          Your AI creative studio.
-          <span> Build apps, media, and projects with LiTT.</span>
+          Describe it. LiTT builds it.
+          <span> Build a live website from a plain-language description. Apps and more in beta.</span>
         </h1>
 
         <p className={styles.heroCopy}>
@@ -371,7 +378,7 @@ export default function PricingClient() {
             <h2>Simple plans. Real limits. No billing tricks.</h2>
           </div>
           <p>
-            Beta pricing stays lower during the beta period. Cancel anytime — your work and LiTTBits are always yours.
+            Beta pricing stays lower during the beta period. Cancel anytime — your work and LiTTBits are always yours. Every plan gives you a live preview link. Creator Lite and up publish your site to a real address on litlabs.net. Custom domains are coming soon.
           </p>
         </div>
 
@@ -389,6 +396,59 @@ export default function PricingClient() {
         {error ? <div className={styles.errorBanner}>{error}</div> : null}
       </section>
 
+      <section id="business-services" className={styles.trustSection} aria-label="Business Services pricing">
+        <div className={styles.sectionHeading}>
+          <div>
+            <p className={styles.eyebrow}>Business Services</p>
+            <h2>Prefer we build it for you?</h2>
+          </div>
+          <p>
+            Separate from the platform plans above: these are flat-price packages where our team builds your
+            site for you. No mandatory subscriptions and no hidden fees. Full refund any time before you
+            approve your preview.
+          </p>
+        </div>
+        <div className={styles.trustGrid}>
+          {[
+            {
+              name: "Starter — $50 one-time",
+              copy: "One-page site that says who you are, what you do, and how to reach you. Copy included.",
+              cta: "Get the Starter",
+              href: "https://buy.stripe.com/6oU14obQqgDg4S31zLcIE01",
+            },
+            {
+              name: "Website — $150",
+              copy: "Full small-business site with an estimate/contact form. $75 to start, $75 at launch — you see a live preview before the second half is due.",
+              cta: "Get the Website",
+              href: "https://buy.stripe.com/7sY14o5s21Imacn2DPcIE02",
+            },
+            {
+              name: "Website Care — $20/month, optional",
+              copy: "Edits, updates, and hosting handled. Email us what to change at support@litlabs.net. Cancel anytime.",
+              cta: "Add Website Care",
+              href: "https://buy.stripe.com/bJe00kcUu4Uybgr1zLcIE03",
+            },
+            {
+              name: "Done-For-You — $400 one-time",
+              copy: "The full build, hands-off, launched for you — design, copy, build, and launch, live in 3 days.",
+              cta: "Book my build",
+              href: "https://buy.stripe.com/4gM14o3jUev8acn0vHcIE04",
+            },
+          ].map((item) => (
+            <article key={item.name} className={styles.trustCard}>
+              <h3>{item.name}</h3>
+              <p>{item.copy}</p>
+              <a className={styles.serviceCta} href={item.href} target="_blank" rel="noreferrer">
+                {item.cta} →
+              </a>
+              <p className={styles.serviceTerms}>
+                By paying, you agree to <Link href="/agreement">these terms</Link>.
+              </p>
+            </article>
+          ))}
+        </div>
+      </section>
+
       <section className={styles.trustSection} aria-label="Trust signals">
         <div className={styles.sectionHeading}>
           <div>
@@ -400,7 +460,7 @@ export default function PricingClient() {
         <div className={styles.trustGrid}>
           {[
             { title: "Cancel anytime", copy: "Cancellation stops future renewals. Access continues through the paid period." },
-            { title: "No surprise charges", copy: "Expensive actions show an estimate before they run. LiTTBits are used predictably." },
+            { title: "No surprise charges", copy: "LiTT asks for your approval before publishing or deploying. LiTTBits are used predictably." },
             { title: "Your assets stay yours", copy: "Downgrades and cancellations never delete projects, media, or data." },
             { title: "Support channel", copy: "Need help? Email support@litlabs.net — we read every one." },
           ].map((item) => (
@@ -416,9 +476,9 @@ export default function PricingClient() {
         <div className={styles.sectionHeading}>
           <div>
             <p className={styles.eyebrow}>Billing integrity</p>
-            <h2>The pricing system should explain itself.</h2>
+            <h2>How LiTTBits work: what you get, what resets, and what’s always yours.</h2>
           </div>
-          <p>Show users what they receive, what resets, and what never disappears.</p>
+          <p>Clear allowances, clear resets, and a balance that stays yours.</p>
         </div>
 
         <div className={styles.rulesGrid}>
@@ -462,7 +522,7 @@ export default function PricingClient() {
         <div className={styles.sectionHeading}>
           <div>
             <p className={styles.eyebrow}>Pricing FAQ</p>
-            <h2>Answer the questions before users have to ask.</h2>
+            <h2>Pricing questions</h2>
           </div>
         </div>
 

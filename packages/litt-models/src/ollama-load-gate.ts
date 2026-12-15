@@ -34,7 +34,7 @@
 import { tmpdir } from "node:os";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { open, rm, stat, writeFile } from "node:fs/promises";
+import { open, readFile, rm, stat, writeFile } from "node:fs/promises";
 
 import type { EnvGetter } from "./ollama-endpoint.js";
 
@@ -54,8 +54,17 @@ export function defaultOllamaLoadLockPath(tmp: string = tmpdir()): string {
  */
 export const OLLAMA_LOAD_LOCK_STALE_MS = 15 * 60_000;
 
-/** How long to wait for the lock before proceeding WITHOUT it (see header). */
-export const OLLAMA_LOAD_LOCK_WAIT_MS = 10 * 60_000;
+/**
+ * How long to wait for the lock before proceeding WITHOUT it.
+ *
+ * Bounded on purpose: this wait happens before any model output, so it is
+ * indistinguishable from a hang to the person waiting. Ten minutes was a
+ * defacto unbounded wait — an orphaned lock measured ~92s of silence here
+ * before the run even started. The gate soft-fails ("lock-timeout-proceeded")
+ * so Ollama's own NUM_PARALLEL queue is still the server-side backstop;
+ * waiting longer than a minute buys nothing.
+ */
+export const OLLAMA_LOAD_LOCK_WAIT_MS = 60_000;
 
 /** Poll interval while waiting for the lock. */
 const LOCK_POLL_MS = 250;
@@ -152,6 +161,33 @@ export class OllamaLoadLockTimeout extends Error {
 }
 
 /**
+ * True only when the lockfile names THIS host and a pid that is
+ * provably gone.
+ *
+ * A different host is never judged — we cannot see its processes — and
+ * EPERM means the process exists but belongs to another user. Unreadable
+ * or partially-written lockfiles are left to the TTL, so a concurrent
+ * holder mid-write is never reclaimed out from under itself.
+ */
+async function lockHolderIsGone(path: string): Promise<boolean> {
+  let holder: LockHolderInfo;
+  try {
+    holder = JSON.parse(await readFile(path, "utf8")) as LockHolderInfo;
+  } catch {
+    return false;
+  }
+  if (!holder || holder.host !== hostname()) return false;
+  const pid = Number(holder.pid);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+/**
  * Acquire the cross-process model-load lock.
  *
  * Uses an atomic create-exclusive (`open(path, "wx")`) spin — the only
@@ -206,6 +242,16 @@ export async function acquireOllamaLoadLock(
       try {
         const st = await stat(path);
         if (now() - st.mtimeMs > staleMs) {
+          await rm(path, { force: true }).catch(() => {});
+          continue;
+        }
+        // A dead holder can never release its lock, and the TTL is 15
+        // minutes — long enough that every run in between waits or fails.
+        // Observed live: a SIGTERM'd `litt ask` left {"pid":N} behind; the
+        // next run stalled ~92s and reported "ollama stream stalled"
+        // instead of naming the lock. Reclaim it as soon as the holder is
+        // provably gone.
+        if (await lockHolderIsGone(path)) {
           await rm(path, { force: true }).catch(() => {});
           continue;
         }

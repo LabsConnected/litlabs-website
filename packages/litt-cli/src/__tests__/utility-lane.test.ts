@@ -69,6 +69,9 @@ describe("classifyUtilityIntent — does not hijack ordinary input", () => {
     "refactor the model provider",
     "rewrite 2 + 2 in Python",
     "the timeout is 5000",
+    "the timeout is over 5000 ms",
+    "how many times did the test fail",
+    "multiply the layout by two columns",
     "bump the version to 2.1.4",
     "49456",
     "what's the weather API we use called",
@@ -169,6 +172,36 @@ describe("classifyUtilityIntent — recognizes utility queries", () => {
     });
   });
 
+  it("natural-language arithmetic", () => {
+    // Physical Android regression: "25 multiplied by 16" returned 500
+    // because only the symbolic path existed and the query fell through
+    // to the model. Word operators now route to the same bounded parser.
+    expect(classifyUtilityIntent("25 multiplied by 16")).toEqual({
+      kind: "calculator",
+      expression: "25 * 16",
+    });
+    expect(classifyUtilityIntent("what is 25 times 16?")).toEqual({
+      kind: "calculator",
+      expression: "25 * 16",
+    });
+    expect(classifyUtilityIntent("100 divided by 4")).toEqual({
+      kind: "calculator",
+      expression: "100 / 4",
+    });
+    expect(classifyUtilityIntent("7 plus 3")).toEqual({
+      kind: "calculator",
+      expression: "7 + 3",
+    });
+    expect(classifyUtilityIntent("9 minus 4")).toEqual({
+      kind: "calculator",
+      expression: "9 - 4",
+    });
+    expect(classifyUtilityIntent("2 to the power of 10")).toEqual({
+      kind: "calculator",
+      expression: "2 ^ 10",
+    });
+  });
+
   it("current time", () => {
     const match = classifyUtilityIntent("what time is it");
     expect(match).toEqual({ kind: "time", timeZone: null, place: null });
@@ -262,6 +295,17 @@ describe("executeUtilityLookup — local answers use no tools", () => {
     const result = await executeUtilityLookup({ kind: "calculator", expression: "18 / 100 * 240" }, runner);
     expect(result.satisfied).toBe(true);
     expect(result.text).toBe("43.2");
+    expect(result.toolsUsed).toEqual([]);
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it("answers the observed device regression: 25 multiplied by 16 = 400", async () => {
+    const runner = forbiddenRunner();
+    const match = classifyUtilityIntent("25 multiplied by 16");
+    expect(match).not.toBeNull();
+    const result = await executeUtilityLookup(match!, runner);
+    expect(result.satisfied).toBe(true);
+    expect(result.text).toBe("400");
     expect(result.toolsUsed).toEqual([]);
     expect(runner).not.toHaveBeenCalled();
   });

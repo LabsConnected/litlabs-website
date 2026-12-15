@@ -28,6 +28,7 @@ import {
 import { OwnerTestModeIndicator } from "@/components/OwnerTestModeIndicator";
 import { useTheme, resolveEffectiveMode } from "@/context/ThemeContext";
 import { useWallet } from "@/context/WalletContext";
+import { getWalletDisplay } from "@/lib/wallet-display";
 import { useClerkAuth, useAppUser } from "@/hooks/useClerkAuth";
 import { useLittHealth } from "@/hooks/useLittHealth";
 import { planDisplayLabel } from "@/lib/plan-label";
@@ -112,6 +113,10 @@ function IdentityDock({ T: TProp }: { T?: ResolvedColors }) {
   const T = TProp ?? themeColors;
   const { isSignedIn, isLoaded, signOut } = useClerkAuth();
   const { user } = useAppUser();
+  // FR-061 round-2: the top-bar balance span is hidden below the sm
+  // breakpoint, so the account menu carries the figure at every width,
+  // rendered through the one shared wallet formatter (FR-054).
+  const walletDisplay = getWalletDisplay(useWallet());
   const [plan, setPlan] = useState("Free");
   const [open, setOpen] = useState(false);
   const dockRef = useRef<HTMLDivElement>(null);
@@ -177,6 +182,12 @@ function IdentityDock({ T: TProp }: { T?: ResolvedColors }) {
   const roleColor =
     role === "Owner" ? T.accentColor : role === "Free" ? T.textMuted : "#a78bfa";
   const avatarUrl = user.imageUrl;
+  const balanceText =
+    walletDisplay.kind === "loading"
+      ? "LiTTBits …"
+      : walletDisplay.kind === "error"
+        ? "LiTTBits unavailable"
+        : `${walletDisplay.text} LiTTBits`;
 
   // Settings lives HERE, in the account menu (Studio Finish Spec,
   // Larry 2026-11-14 — supersedes the same-day board-only cleanup that
@@ -221,7 +232,7 @@ function IdentityDock({ T: TProp }: { T?: ResolvedColors }) {
           className="absolute right-0 top-full z-50 mt-2 w-60 rounded-xl border p-1.5 shadow-2xl"
           style={{ borderColor: `${T.borderColor}30`, background: `${T.bgColor}f8`, backdropFilter: "blur(16px)" }}
         >
-          <IdentityMenuHeader name={displayName} email={email} role={role} roleColor={roleColor} T={T} />
+          <IdentityMenuHeader name={displayName} email={email} role={role} roleColor={roleColor} balanceText={balanceText} T={T} />
           <IdentityMenuItems items={menuItems} T={T} onClick={() => setOpen(false)} />
           <IdentityMenuDivider T={T} />
           <IdentityMenuItems items={secondaryItems} T={T} onClick={() => setOpen(false)} />
@@ -234,9 +245,10 @@ function IdentityDock({ T: TProp }: { T?: ResolvedColors }) {
 }
 
 function IdentityMenuHeader({
-  name, email, role, roleColor, T,
+  name, email, role, roleColor, balanceText, T,
 }: {
   name: string; email: string; role: string; roleColor: string;
+  balanceText?: string;
   T: ReturnType<typeof useTheme>["resolvedColors"];
 }) {
   return (
@@ -248,6 +260,11 @@ function IdentityMenuHeader({
       <div className="mt-1 text-[9px] font-black uppercase tracking-wider" style={{ color: roleColor }}>
         {role}
       </div>
+      {balanceText && (
+        <div className="mt-0.5 text-[10px] font-bold" style={{ color: T.textMuted }}>
+          {balanceText}
+        </div>
+      )}
     </div>
   );
 }
@@ -388,7 +405,7 @@ function TopBar() {
   const searchParams = useSearchParams();
   const { resolvedColors, theme } = useTheme();
   const { isSignedIn } = useClerkAuth();
-  const { balance, displayBalance, isLoading: walletLoading, isError: walletError } = useWallet();
+  const walletDisplay = getWalletDisplay(useWallet());
   const littHealth = useLittHealth();
   const systemPrefersDark = useSystemPrefersDark();
 
@@ -438,7 +455,6 @@ function TopBar() {
           size={isStudio ? 34 : 30}
           showText={false}
           variant="full"
-          className="rounded-lg bg-white px-1.5 py-1 shadow-sm ring-1 ring-black/15"
         />
 
         {/* Desktop nav — canonical main items, all visible (the More
@@ -489,16 +505,16 @@ function TopBar() {
             style={{ color: T.textMuted }}
             title="Your LiTTBits balance"
           >
-            {walletLoading ? (
+            {walletDisplay.kind === "loading" ? (
               <span
                 className="inline-block h-3 w-14 animate-pulse rounded align-middle"
                 style={{ background: isStudio ? "rgba(14,60,26,0.08)" : "rgba(255,255,255,0.08)" }}
                 aria-hidden="true"
               />
-            ) : walletError ? (
+            ) : walletDisplay.kind === "error" ? (
               <>-- <span style={{ color: T.accentColor }}>LiTTBits</span></>
             ) : (
-              <>{displayBalance ?? balance.toLocaleString()} <span style={{ color: T.accentColor }}>LiTTBits</span></>
+              <>{walletDisplay.text} <span style={{ color: T.accentColor }}>LiTTBits</span></>
             )}
           </span>
         )}

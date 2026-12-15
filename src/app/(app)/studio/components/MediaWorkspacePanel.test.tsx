@@ -154,3 +154,92 @@ describe("MediaWorkspacePanel (classic layout) — real assets scope", () => {
     expect(screen.getByTestId("classic-media-asset-user_media:vid-1")).toBeInTheDocument();
   });
 });
+
+describe("MediaWorkspacePanel — Add to chat (FR-056 follow-on)", () => {
+  function stubServerWithAttach(attach: { ok: boolean; error?: string }) {
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      calls.push({ url, method, body: typeof init?.body === "string" ? init.body : undefined });
+      if (url.startsWith("/api/assets") && method === "GET") {
+        return { ok: true, json: async () => ({ assets: baseAssets, count: baseAssets.length }) };
+      }
+      if (url.includes("/media-attach") && method === "POST") {
+        return {
+          ok: attach.ok,
+          json: async () =>
+            attach.ok
+              ? { message: { id: "msg-1", content: "![hero.png](https://x/hero.png)" }, duplicate: false }
+              : { error: attach.error ?? "Failed" },
+        };
+      }
+      throw new Error(`unexpected fetch ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return { fetchMock, calls };
+  }
+
+  it("offers Add to chat on an image's detail — and not on a video's", async () => {
+    stubServerWithAttach({ ok: true });
+    render(
+      <MediaWorkspacePanel projectId="project-1" onOpenCreate={() => undefined} conversationId="conv-1" />,
+    );
+
+    fireEvent.click(await screen.findByTestId("classic-media-asset-generation_job:img-1"));
+    expect(screen.getByTestId("classic-media-action-add-to-chat")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("classic-media-asset-user_media:vid-1"));
+    expect(screen.queryByTestId("classic-media-action-add-to-chat")).not.toBeInTheDocument();
+  });
+
+  it("with no open conversation, guides the user plainly and posts nothing", async () => {
+    const server = stubServerWithAttach({ ok: true });
+    render(<MediaWorkspacePanel projectId="project-1" onOpenCreate={() => undefined} />);
+
+    fireEvent.click(await screen.findByTestId("classic-media-asset-generation_job:img-1"));
+    fireEvent.click(screen.getByTestId("classic-media-action-add-to-chat"));
+
+    expect(
+      await screen.findByText(/no open chat conversation yet/i),
+    ).toBeInTheDocument();
+    expect(server.calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("attaches through the media-attach route, confirms, and asks the chat to reload", async () => {
+    const server = stubServerWithAttach({ ok: true });
+    const onAttachedToChat = vi.fn();
+    render(
+      <MediaWorkspacePanel
+        projectId="project-1"
+        onOpenCreate={() => undefined}
+        conversationId="conv-1"
+        onAttachedToChat={onAttachedToChat}
+      />,
+    );
+
+    fireEvent.click(await screen.findByTestId("classic-media-asset-generation_job:img-1"));
+    fireEvent.click(screen.getByTestId("classic-media-action-add-to-chat"));
+
+    expect(await screen.findByText("Added “hero.png” to your chat.")).toBeInTheDocument();
+    const post = server.calls.find((c) => c.method === "POST");
+    expect(post?.url).toBe("/api/studio/conversations/conv-1/media-attach");
+    expect(JSON.parse(post?.body ?? "{}")).toMatchObject({ assetId: "generation_job:img-1" });
+    expect(JSON.parse(post?.body ?? "{}").clientRequestId).toMatch(/^media-attach-/);
+    expect(onAttachedToChat).toHaveBeenCalledWith("conv-1");
+  });
+
+  it("shows the server's plain refusal instead of pretending the attach worked", async () => {
+    stubServerWithAttach({ ok: false, error: "That item isn't in this project's Media library." });
+    render(
+      <MediaWorkspacePanel projectId="project-1" onOpenCreate={() => undefined} conversationId="conv-1" />,
+    );
+
+    fireEvent.click(await screen.findByTestId("classic-media-asset-generation_job:img-1"));
+    fireEvent.click(screen.getByTestId("classic-media-action-add-to-chat"));
+
+    expect(
+      await screen.findByText("That item isn't in this project's Media library."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Added .* to your chat/)).not.toBeInTheDocument();
+  });
+});

@@ -286,11 +286,44 @@ export async function GET(
       workspaceMissing = false;
     }
     if (!workspaceMissing) {
-      return NextResponse.json(
-        { error: "File not found", detail: detail.slice(0, 200) },
-        { status: 404 },
-      );
-    }
+      // Index-missing heal (2026-12-13 dog proof): the workspace is
+      // alive but index.html is absent (compose landed in a workspace
+      // that was later re-seeded, or the entry file was lost) and the
+      // preview 404'd forever despite a published deployment holding
+      // the real document. Restore the latest deployment snapshot
+      // into the workspace and retry the read once. No deployment =
+      // genuinely not built yet; the 404 stands with a plain code.
+      if (filePath === "index.html") {
+        const outcome = await restoreWorkspaceFromLatestDeployment({
+          projectId,
+          userId,
+          workspaceId: activeWorkspaceId,
+        }).catch(() => null);
+        if (outcome?.kind === "restored") {
+          const reread = await readFromWorkspace(activeWorkspaceId, activeToken).catch(
+            () => null,
+          );
+          if (reread?.ok) {
+            resp = reread;
+          } else {
+            return NextResponse.json(
+              { error: "File not found", code: "index-not-built", detail: detail.slice(0, 200) },
+              { status: 404 },
+            );
+          }
+        } else {
+          return NextResponse.json(
+            { error: "File not found", code: "index-not-built", detail: detail.slice(0, 200) },
+            { status: 404 },
+          );
+        }
+      } else {
+        return NextResponse.json(
+          { error: "File not found", detail: detail.slice(0, 200) },
+          { status: 404 },
+        );
+      }
+    } else {
     let recoveredResp: Response | null = null;
     try {
       const recovered = await ensureWorkspaceAlive(projectId, userId, project.workspaceId);
@@ -317,6 +350,7 @@ export async function GET(
         { error: "File not found", detail: detail.slice(0, 200) },
         { status: 404 },
       );
+    }
     }
   }
 

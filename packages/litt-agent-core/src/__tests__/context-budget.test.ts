@@ -57,6 +57,16 @@ describe("buildDefaultSystemPrompt", () => {
     assert.ok(prompt.includes("Be concise and evidence-driven."), "compact prompt should ask for conciseness");
   });
 
+  it("carries the LiTT identity and answer-honesty rules at both sizes", () => {
+    for (const compact of [true, false]) {
+      const prompt = buildDefaultSystemPrompt(sampleTools, null, "linux", compact);
+      assert.ok(prompt.includes("AI development operating system"), `identity missing (compact=${compact})`);
+      assert.ok(prompt.includes("not a browser"), `browser disavowal missing (compact=${compact})`);
+      assert.ok(prompt.includes("Chromium"), `Chromium disavowal missing (compact=${compact})`);
+      assert.ok(prompt.includes("generated — not run"), `generated-vs-executed rule missing (compact=${compact})`);
+    }
+  });
+
   it("keeps the full verbose prompt when compact is false", () => {
     const prompt = buildDefaultSystemPrompt(sampleTools, null, "linux", false);
     assert.ok(prompt.includes("Parameters:"), "non-compact prompt should contain Parameters section");

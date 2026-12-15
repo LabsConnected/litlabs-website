@@ -90,8 +90,14 @@ export function collectPathIntegrity(cwdFlag?: string): PathIntegrityReport {
   const startingCwd = resolveProjectCwd(cwdFlag);
   const project = detectProject(startingCwd);
   const build = collectBuildIdentity();
+  // A linked worktree build is a dev build: the global launcher is supposed
+  // to keep pointing at the stable install. Treating that as a conflict made
+  // `litt doctor --paths` report a failure for a correctly configured
+  // machine, so the divergence is reported as "dev" instead.
   const launcher = build.packageDir
-    ? collectLauncherProvenance(build.packageDir, build.entrypoint)
+    ? collectLauncherProvenance(build.packageDir, build.entrypoint, {
+        devBuild: build.worktree?.linked === true,
+      })
     : null;
   const stateHome = getLittHome();
   const configPath = getConfigPath();
@@ -104,6 +110,12 @@ export function collectPathIntegrity(cwdFlag?: string): PathIntegrityReport {
   // Launcher: does the global `litt` on PATH exist and point somewhere real?
   if (launcher?.status === "conflict") {
     checks.push({ name: "Launcher", status: "fail", message: launcher.conflicts.join("; ") });
+  } else if (launcher?.status === "dev") {
+    checks.push({
+      name: "Launcher",
+      status: "pass",
+      message: `dev build running directly; installed launcher targets ${launcher.candidates.map((c2) => c2.target ?? "(unresolved)").join(", ")}`,
+    });
   } else if (!build.check.launcherTarget) {
     checks.push({ name: "Launcher", status: "warn", message: "Global 'litt' launcher not found on PATH" });
   } else if (!existsSync(build.check.launcherTarget)) {

@@ -332,22 +332,48 @@ export function ModelCenter({
 
           {discoveryState !== "loading" && modelsByProvider.size > 0 && (
             <Box flexDirection="column">
-              {[...modelsByProvider.entries()].map(([provider, providerModels]) => {
-                const providerStatus = statuses.find((s) => s.providerId === provider);
-                const viaOpenRouter = providerStatus?.servedBy === "openrouter" && provider !== "openrouter";
-                return (
+              {(() => {
+                // Scroll window over the flattened model rows (provider
+                // headers don't count). The cursor row is
+                // selectableModels[modelIdx]; keep it inside the window
+                // so the highlight can never leave the screen.
+                const VISIBLE_ROWS = 12;
+                const flatAll: ModelDefinition[] = [];
+                for (const [, pms] of modelsByProvider) flatAll.push(...pms);
+                const cursorId = selectableModels[modelIdx]?.canonicalId;
+                const cursorRenderIdx = Math.max(0, flatAll.findIndex((m) => m.canonicalId === cursorId));
+                const maxStart = Math.max(0, flatAll.length - VISIBLE_ROWS);
+                const winStart = Math.min(Math.max(0, cursorRenderIdx - Math.floor(VISIBLE_ROWS / 2)), maxStart);
+                const winEnd = winStart + VISIBLE_ROWS;
+                let rowCursor = -1;
+                return [...modelsByProvider.entries()].map(([provider, providerModels]) => {
+                  const providerStatus = statuses.find((s) => s.providerId === provider);
+                  const viaOpenRouter = providerStatus?.servedBy === "openrouter" && provider !== "openrouter";
+                  const visibleModels = providerModels.filter(() => {
+                    rowCursor++;
+                    return rowCursor >= winStart && rowCursor < winEnd;
+                  });
+                  if (visibleModels.length === 0) return null;
+                  return (
                   <Box key={provider} flexDirection="column" marginBottom={0}>
                     <Text dimColor bold>
                       {provider.toUpperCase()}{viaOpenRouter ? " · via OpenRouter" : ""}
                     </Text>
-                    {providerModels.map((model) => {
+                    {visibleModels.map((model) => {
                       const isOnline = model.availability === "online";
                       const isOffline = model.availability === "offline";
                       const statusIcon = isOnline ? "✓" : isOffline ? "✗" : "?";
                       const statusLabel = isOnline ? "READY" : isOffline ? "OFFLINE" : "UNVERIFIED";
                       const statusColor = isOnline ? COLORS.success : isOffline ? COLORS.error : COLORS.warning;
                       const isSelected = model.canonicalId === selectedModelId;
-                      const isActive = activeModel && model.displayName === activeModel;
+                      // ACTIVE means "this is the model that served the last
+                      // request". It used to compare the display label to the
+                      // served id, which never matched ("LiTT Coder 8k" ≠
+                      // "litt-coder:8k"), so the one model actually in use was
+                      // never marked. Match the canonical id first, then the
+                      // label for providers that report human names.
+                      const isActive = !!activeModel
+                        && (model.canonicalId === activeModel || model.displayName === activeModel);
                       const isSelectable = isOnline || (!isOffline && modelRuntime.isRoutable(model.canonicalId));
                       // Cursor position in the flat selectable list
                       const flatIdx = selectableModels.findIndex((m) => m.canonicalId === model.canonicalId);
@@ -373,7 +399,8 @@ export function ModelCenter({
                     })}
                   </Box>
                 );
-              })}
+              })
+              })()}
             </Box>
           )}
         </Box>

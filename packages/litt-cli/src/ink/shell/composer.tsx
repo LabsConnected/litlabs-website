@@ -55,9 +55,13 @@ const INPUT_DEBUG = process.env.LITT_INPUT_DEBUG === "1";
 const INPUT_DEBUG_FILE = process.env.LITT_INPUT_DEBUG_FILE
   ?? (process.platform === "android" ? "/sdcard/litt-input-debug.log" : "./litt-input-debug.log");
 let inputDebugCount = 0;
+// Cap is env-tunable because a whole test file shares one process: the first
+// 50 events can all be consumed by earlier tests, hiding the keys under
+// investigation. Default stays 50.
+const INPUT_DEBUG_MAX = Number(process.env.LITT_INPUT_DEBUG_MAX ?? "") || 50;
 function debugInput(msg: string): void {
   if (!INPUT_DEBUG) return;
-  if (inputDebugCount >= 50) return; // cap at 50 events
+  if (inputDebugCount >= INPUT_DEBUG_MAX) return;
   inputDebugCount++;
   try {
     const line = `[${new Date().toISOString()}] #${inputDebugCount} ${msg}\n`;
@@ -103,11 +107,14 @@ export interface ComposerProps {
   focusEpoch?: number;
   /** Typing while scrolled returns the transcript to live + restores focus. */
   onReturnToLive?: () => void;
+  /** Messages accepted during the active run, waiting to be sent. */
+  queuedCount?: number;
 }
 
 export function Composer({
   value, onChange, onSubmit, onNavigateHistory,
   onOpenContext, onOpenFailureView, disabled, busy, runtimeState, failureState, scrolled, focusEpoch, onReturnToLive,
+  queuedCount = 0,
 }: ComposerProps): React.ReactElement {
   // The derived runtime state is the single copy authority. The raw
   // busy/disabled flags only apply when no runtime state was provided
@@ -115,7 +122,21 @@ export function Composer({
   const runtime: RuntimeState = runtimeState
     ?? (disabled ? "waiting_for_approval" : busy ? "running" : "idle");
   const copy = composerCopy(runtime);
-  const inputLocked = isBusyState(runtime) || disabled;
+  // Input stays available during inference and tool execution (owner
+  // requirement 2026-12-08): the operator types the next message while
+  // LiTT works and Enter queues it. Only a pending approval owns the
+  // keyboard — the approval panel answers a/d/Esc for that keypress.
+  const approvalOwnsKeys = runtime === "waiting_for_approval";
+  // Input acceptance is owned by `runtime` alone — NOT by the raw `disabled`
+  // flag. `disabled` stays true from the moment a turn starts until the idle
+  // timer fires (settle() schedules IDLE ~1.5s after the answer lands), while
+  // runtimeState is already "completed" in that window and isBusyState() is
+  // false for it. Consulting `disabled` here therefore dropped exactly the
+  // first keystroke an operator typed immediately after a response — measured
+  // on the cockpit suite: `input="o" disabled=true value=""` was discarded and
+  // the draft became "k thanks". Typing during a run is supported by design
+  // (Enter queues), and only a pending approval owns the keyboard.
+  const inputLocked = approvalOwnsKeys;
 
   const [caret, setCaret] = React.useState(() => {
     // Initialize caret in grapheme coordinates. A code-unit split would
@@ -139,8 +160,12 @@ export function Composer({
   // run settle, return-to-live) restart the caret via the epoch.
   const focus = deriveFocusState({
     overlayActive: false, // the composer only renders when no overlay is open
+    // Busy no longer locks the composer, so it is no longer a focus
+    // reason — the caret follows the operator's typing during a run and
+    // stays SOLID (blink below) so Android text selection survives the
+    // stream repaints.
     busy: inputLocked,
-    approvalActive: runtime === "waiting_for_approval",
+    approvalActive: approvalOwnsKeys,
     scrolled: !!scrolled,
   });
   // Android text selection is cancelled by periodic Ink repaints.
@@ -149,7 +174,7 @@ export function Composer({
   const cursor = useCursorBlink(
     550,
     700,
-    focus.blinkEnabled && !isReducedMotion(),
+    focus.blinkEnabled && !isReducedMotion() && !isBusyState(runtime),
     focusEpoch ?? null,
   );
 
@@ -206,8 +231,8 @@ export function Composer({
     // Debug: trace first key events for first-backspace investigation
     debugInput(`useInput input=${JSON.stringify(input)} key.backspace=${key.backspace} key.return=${key.return} key.escape=${key.escape} key.ctrl=${key.ctrl} key.meta=${key.meta} disabled=${disabledRef.current} value=${JSON.stringify(valueRef.current)} caret=${caretRef.current}`);
 
-    if (disabledRef.current) {
-      debugInput(`SKIPPED: disabled=true`);
+    if (inputLocked) {
+      debugInput(`SKIPPED: approval owns the keyboard`);
       return;
     }
 
@@ -245,7 +270,10 @@ export function Composer({
         return;
       }
       case "ESCAPE": {
-        if (valueRef.current) {
+        // Esc during a run is the app's STOP shortcut — it must never eat
+        // the draft the operator typed while waiting. The text survives
+        // the interruption, ready to send.
+        if (!isBusyState(runtime) && valueRef.current) {
           onChangeRef.current("");
           setCaret(0);
           valueRef.current = "";
@@ -265,19 +293,20 @@ export function Composer({
         }
         return;
       }
-      case "UP": {
-        const prev = onNavigateHistoryRef.current("up");
-        if (prev !== null) {
-          onChangeRef.current(prev);
-          setCaret(prev.length);
-          valueRef.current = prev;
-          caretRef.current = prev.length;
-          pokeRef.current();
-        }
-        return;
-      }
+      case "UP":
       case "DOWN": {
-        const prev = onNavigateHistoryRef.current("down");
+        // An open slash-command panel owns Up/Down — move the highlight
+        // (wrapping, same as Tab) instead of recalling input history.
+        // History recall only happens when no menu is open.
+        const commands = filterSlashCommands(valueRef.current);
+        if (commands.length > 0) {
+          const delta = evt.kind === "UP" ? -1 : 1;
+          const next = (slashSelectionRef.current + delta + commands.length) % commands.length;
+          slashSelectionRef.current = next;
+          setSlashSelection(next);
+          return;
+        }
+        const prev = onNavigateHistoryRef.current(evt.kind === "UP" ? "up" : "down");
         if (prev !== null) {
           onChangeRef.current(prev);
           setCaret(prev.length);
@@ -372,8 +401,19 @@ export function Composer({
   // and scrolled-history states never manufacture a fake caret.
   const cursorVisible = focus.showCaret && cursor.visible;
 
+  // Right-hand hint: while busy with a live draft the line advertises the
+  // queue action instead of silently promising only "Esc to stop".
+  const hint = isBusyState(runtime) && queuedCount > 0
+    ? `${queuedCount} queued · Esc to stop`
+    : value.length > 0 && isBusyState(runtime)
+      ? "Enter to queue · Esc to stop"
+      : (copy?.hint ?? null);
+
   const renderInput = () => {
-    if (copy) {
+    // Busy copy shares the line with a live draft. Replacing the draft
+    // with "LiTT is working…" hid every keystroke typed during inference
+    // (measured 2026-12-08) — the copy now only owns an empty line.
+    if (copy && value.length === 0) {
       // Busy copy comes from the ONE runtime state — identical wording to
       // the footer derivation, gold only for approvals.
       return copy.gold
@@ -406,11 +446,15 @@ export function Composer({
       <SlashCommandPanel commands={slashCommands} selectedIndex={slashSelection} />
       <Box flexDirection="row">
         <Box flexGrow={1}>
-          <Text bold color={copy?.gold ? COLORS.gold : value.startsWith("/") ? COLORS.info : value.startsWith("@") ? COLORS.secondaryBright : COLORS.brand}>› </Text>
+          {/* The prompt glyph is the lime brand accent: purple stays the
+              identity color (mark, wordmark, mode) while lime marks the one
+              place the operator is actually typing. Approval gold still
+              outranks both. */}
+          <Text bold color={copy?.gold ? COLORS.gold : value.startsWith("/") ? COLORS.info : value.startsWith("@") ? COLORS.secondaryBright : COLORS.lime}>› </Text>
           {renderInput()}
         </Box>
-        {copy?.hint && (
-          <Text dimColor>{copy.hint}</Text>
+        {hint && (
+          <Text dimColor>{hint}</Text>
         )}
       </Box>
       {/* Subtle mode hint — shows COMMAND or CONTEXT when input starts with / or @ */}

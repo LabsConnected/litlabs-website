@@ -44,7 +44,19 @@ import {
 
 export interface LaunchFlowOptions {
   userMessage: string;
+  /**
+   * Image attachments on the current turn (uploaded URLs). Forwarded
+   * to the agent loop as `userImages` so the model sees the images the
+   * user sent — including a photo-only send whose userMessage is "".
+   */
+  images?: string[];
   projectId: string;
+  /**
+   * Display name of the project this flow operates in, resolved
+   * server-side by the caller. Forwarded to the agent loop so approval
+   * reasons name the run's target project (see approval-target.ts).
+   */
+  projectName?: string;
   userId: string;
   transport: WorkspaceTransport;
   systemPrompt?: string;
@@ -144,6 +156,11 @@ export interface LaunchFlowOptions {
    * can include LITT_PAID routes (managed OpenAI) as last resort.
    */
   allowLittPaidProviders?: boolean;
+  /**
+   * Web browsing switch from the chat composer (Larry, 2026-12-11).
+   * False removes/refuses web tools in every loop pass of this flow.
+   */
+  webBrowsingEnabled?: boolean;
   /** Injected for tests. */
   runAgentLoop?: (
     userMessage: string,
@@ -758,6 +775,9 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
               ? { maxStepsWithoutFileWrite: 3 }
               : undefined,
           evalMetadata: options.evalMetadata,
+          // The current turn's image attachments ride on the user
+          // message the loop builds (vision routing included).
+          userImages: options.images,
           // A bounded reprompt continues the SAME conversation: pass the
           // previous loop's messages so a patch-recovery (validation error
           // + re-read file content) survives the second attempt instead of
@@ -776,6 +796,7 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
           maxOutputChars: 200_000,
           signal,
           userId: options.userId,
+          projectName: options.projectName,
           conversationId: actionContext?.conversationId ?? options.conversationId,
           actionContext,
           // Item 5a — persist this pass's loop events to the run's
@@ -789,6 +810,7 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
             : undefined,
           // P1: Server-derived paid-provider entitlement (never from client).
           allowLittPaidProviders: options.allowLittPaidProviders,
+          webBrowsingEnabled: options.webBrowsingEnabled,
         },
         progress,
       );
@@ -1155,12 +1177,14 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
           maxOutputChars: 200_000,
           signal,
           userId: options.userId,
+          projectName: options.projectName,
           conversationId: actionContext?.conversationId ?? options.conversationId,
           actionContext,
           // Item 5a — the repair pass is part of the same run's story.
           persistEvent: options.persistEvent,
           // P1: Server-derived paid-provider entitlement (never from client).
           allowLittPaidProviders: options.allowLittPaidProviders,
+          webBrowsingEnabled: options.webBrowsingEnabled,
         },
         progress,
       );
@@ -1256,15 +1280,29 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
       // reachable. A server-ready response is not a visual pass: the real
       // browser capture also runs the style probe and the visual judge.
       //
-      // The static lane has no browser-inspection path (requiredStagesFor
-      // drops inspect/critique there): verification is the served static
-      // preview plus read-back evidence, already recorded on the session.
+      // Design Intelligence Tranche 1: the static lane now attempts the
+      // same inspection — a preview URL was just recorded, and the
+      // multi-viewport capturer works on any served URL. The required
+      // stage set is unchanged (requiredStagesFor still drops
+      // inspect/critique for static workspaces); when the capture runs,
+      // its verdict and overflow evidence drive the same bounded
+      // repair loop as any other lane.
+      //
+      // Mandatory visual qualification (2026-12-05 follow-up): an
+      // ATTEMPT is not a pass. When the static lane's inspection could
+      // not run at all — capture unavailable or the judge errored, both
+      // of which settle as ran:false with the reason recorded — the
+      // build is reported VISUALLY UNVERIFIED by the gate below and is
+      // not qualified, exactly as an unverified non-static build is
+      // refused above. Only an inspection that actually ran can leave
+      // a static build qualified — and one that ran, failed, and still
+      // demands a redesign after the bounded repair loop is a quality
+      // failure on this lane too (the second gate below), matching the
+      // non-static refusal instead of falling through to preview_ready.
       const isStaticLane = qualitySession.state.isStaticWorkspace === true;
       const maxVisualRepairAttempts = 2;
       let visualRepairAttempts = 0;
-      let inspection: InspectionResult = isStaticLane
-        ? { ran: false, needsRedesign: false, fixes: [], reason: qualitySession.inspectionNote ?? "Static workspace: no visual-inspection path." }
-        : await runQualityInspection(qualitySession);
+      let inspection: InspectionResult = await runQualityInspection(qualitySession);
       while (inspection.needsRedesign && visualRepairAttempts < maxVisualRepairAttempts) {
         visualRepairAttempts++;
         progress.emit({
@@ -1307,6 +1345,52 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
       if (!isStaticLane && (!inspection.ran || inspection.needsRedesign)) {
         const verificationMessage = inspection.reason ||
           "Verification unavailable: the browser could not provide passing visual evidence.";
+        return baseResult({
+          status: "failed",
+          finalText: `${verificationMessage} The preview is not verified; no completion claim was made.`,
+          error: "VISUAL_VERIFICATION_INCOMPLETE",
+          repairAttempts: agentResult.buildFixResult?.repairAttempts ?? 0,
+          runtimeRepairAttempts,
+        });
+      }
+
+      if (isStaticLane && !inspection.ran) {
+        // Mandatory visual qualification: the static inspection was
+        // attempted but never ran (capture unavailable or judge error —
+        // runQualityInspection settles both as ran:false with the
+        // reason recorded, never a fabricated score). A static build
+        // with no visual inspection is VISUALLY UNVERIFIED: it must not
+        // be reported as a qualified, finished build and must not
+        // proceed to the deploy-approval phase as one.
+        const unverifiedReason = inspection.reason ||
+          "Verification unavailable: visual inspection could not run.";
+        return baseResult({
+          status: "failed",
+          finalText:
+            `Visually unverified: ${unverifiedReason} ` +
+            "The site was built and the preview started, but visual inspection did not run, " +
+            "so this build is not qualified as finished and no completion claim was made.",
+          error: "VISUALLY_UNVERIFIED",
+          repairAttempts: agentResult.buildFixResult?.repairAttempts ?? 0,
+          runtimeRepairAttempts,
+        });
+      }
+
+      if (isStaticLane && inspection.needsRedesign) {
+        // Mandatory visual qualification, exhaustion case: the static
+        // inspection RAN and still demands a redesign after the bounded
+        // repair loop above gave it every attempt — the same state the
+        // non-static lane refuses with VISUAL_VERIFICATION_INCOMPLETE.
+        // A static build that failed visual verification is a quality
+        // failure: it is not qualified, must not proceed to the
+        // deploy-approval phase as one, and is never reported
+        // preview_ready. The generated files and the already-started
+        // preview are left exactly as they are — this return discards
+        // nothing (no file is deleted, the preview is not stopped, and
+        // the result carries the quality-loop state), so the user can
+        // preview the build, edit it, and retry.
+        const verificationMessage = inspection.reason ||
+          "Verification failed: the preview still does not meet the visual quality bar after the bounded repair attempts.";
         return baseResult({
           status: "failed",
           finalText: `${verificationMessage} The preview is not verified; no completion claim was made.`,

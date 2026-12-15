@@ -11,7 +11,7 @@ import {
 import Link from "next/link";
 import { useTheme } from "@/context/ThemeContext";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
-import { Flame, Sparkles, Users, Loader2, Plus } from "lucide-react";
+import { Flame, Sparkles, Users, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { EmptyState, ErrorState } from "@/components/ui";
 import type { FeedTab, PostDTO } from "./types";
@@ -60,8 +60,17 @@ export const Feed = forwardRef<
     initialTab?: FeedTab;
     /** Notified after the active tab changes (tab bar or handle). */
     onTabChange?: (tab: FeedTab) => void;
+    /**
+     * Whether this Feed renders its own tab bar. Hosts that provide
+     * an external feed-tab nav driving the same state through the
+     * Feed handle (the signed-in Discover sidebar) pass false so the
+     * For You / Following / Trending nav exists exactly once
+     * (Remediation Batch A, 2026-12-05). Defaults to true for hosts
+     * with no external nav (the signed-out Discover layout).
+     */
+    showTabBar?: boolean;
   }
->(function Feed({ initialTab = "for-you", onTabChange }, ref) {
+>(function Feed({ initialTab = "for-you", onTabChange, showTabBar = true }, ref) {
   const { tokens } = useTheme();
   const { isSignedIn } = useClerkAuth();
   const [toast, showToast] = useToastState();
@@ -186,7 +195,10 @@ export const Feed = forwardRef<
 
   return (
     <div className="min-w-0 overflow-x-hidden">
-      {/* Sticky tab bar — 44px touch targets, active indicator */}
+      {/* Sticky tab bar — 44px touch targets, active indicator.
+          Suppressed when the host already provides the feed-tab nav
+          (showTabBar=false) so the tabs render exactly once. */}
+      {showTabBar && (
       <div
         className="sticky top-0 z-40"
         style={{ backgroundColor: tokens.background, borderBottom: `1px solid ${tokens.border}` }}
@@ -222,6 +234,7 @@ export const Feed = forwardRef<
           })}
         </div>
       </div>
+      )}
 
       <div className="mx-auto max-w-4xl min-w-0">
         {initialLoading ? (
@@ -249,15 +262,11 @@ export const Feed = forwardRef<
               title={empty.title}
               description={empty.description}
               action={
-                isSignedIn ? (
-                  <Link
-                    href="#composer"
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-5 text-sm font-bold"
-                    style={{ backgroundColor: tokens.primary, color: tokens.textInverse }}
-                  >
-                    <Plus size={16} /> Create a post
-                  </Link>
-                ) : (
+                isSignedIn ? // Signed-in: no action here — the Composer above the feed is
+                // the ONE primary create action on this page (Remediation
+                // Batch A, 2026-12-05); this empty state used to carry a
+                // fourth duplicate "Create a post" button.
+                undefined : (
                   <Link
                     href="/sign-in"
                     className="inline-flex min-h-[44px] items-center rounded-xl px-6 text-sm font-bold"

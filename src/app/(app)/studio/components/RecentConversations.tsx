@@ -25,19 +25,32 @@ export default function RecentConversations({
   const messagesByConversationId = useConversationStore((s) => s.messagesByConversationId);
 
   const recent = useMemo(() => {
+    const seenGeneric = new Set<string>();
     return conversations
+      .filter((conv) => {
+        const title = (conv.title ?? "").trim().toLowerCase();
+        const generic = !title || title === "new conversation" || title === "untitled conversation" || /^untitled/.test(title);
+        if (!generic) return true;
+        if (conv.id === selectedConversationId) return true;
+        if (seenGeneric.has("generic")) return false;
+        seenGeneric.add("generic");
+        return true;
+      })
       .slice(0, maxItems)
       .map((conv) => {
         const msgs = messagesByConversationId[conv.id] ?? [];
         const lastMsg = msgs[msgs.length - 1];
+        const firstUser = msgs.find((m) => m.role === "user")?.content?.trim().replace(/\s+/g, " ").slice(0, 60);
+        const genericTitle = !conv.title?.trim() || /^(new conversation|untitled)/i.test(conv.title.trim());
         return {
           ...conv,
+          title: genericTitle && firstUser ? firstUser : conv.title,
           lastMessagePreview: lastMsg?.content?.slice(0, 80) ?? "No messages yet",
           lastMessageRole: lastMsg?.role ?? null,
           messageCount: msgs.length,
         };
       });
-  }, [conversations, messagesByConversationId, maxItems]);
+  }, [conversations, messagesByConversationId, maxItems, selectedConversationId]);
 
   if (recent.length === 0) {
     return (

@@ -220,14 +220,10 @@ describe("LiTTPanel — F1 overlay mode (slice B)", () => {
     expect(screen.queryByTestId("studio-command-composer")).toBeNull();
   });
 
-  it("renders the canonical BrandLogo mark in the header (no invented L tile)", () => {
+  it("renders no logo next to Chat in the header (Larry, 2026-12-13)", () => {
     renderOverlay();
-    const brand = screen.getByTestId("litt-panel-brand");
-    const logo = brand.querySelector('img[alt="LiTTree LabStudios Logo"]');
-    expect(logo).not.toBeNull();
-    expect(logo?.getAttribute("src")).toContain("litt-robot");
-    // The old gradient "L" tile is gone.
-    expect(brand.textContent).not.toMatch(/^L$/);
+    expect(screen.queryByTestId("litt-panel-brand")).toBeNull();
+    expect(document.querySelector('img[alt="LiTTree LabStudios Logo"]')).toBeNull();
   });
 
   it("docked mode is unchanged: collapse button, no close button, no overlay flag", () => {

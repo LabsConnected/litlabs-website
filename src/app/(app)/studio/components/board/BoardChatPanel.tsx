@@ -218,6 +218,7 @@ export default function BoardChatPanel({
           conversationId={conversationId}
           jobsBusy={jobsBusy}
           jobsRefreshKey={jobsRefreshKey}
+          siteTitle={projectName}
           onOpenChecks={onOpenChecks}
         />
       ) : (

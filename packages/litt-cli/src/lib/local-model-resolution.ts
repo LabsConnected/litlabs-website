@@ -382,9 +382,25 @@ export function resolveLocalModel(
  * Ordered candidates for casual-turn local serving. First installed
  * match wins; a bare name matches "name" or "name:<tag>" exactly like
  * resolveLocalModel's request matching.
+ *
+ * Order is benchmark-driven (scripts/bench-models.mjs, 2026-12-06, local
+ * Ollama, no downloads). Measured on this machine:
+ *
+ *   litt-opencode:8k   instr 100% @1.2s, correct tool 100%   <- best
+ *   litt-builder:8k    instr 100% @6.2s, correct tool 100%
+ *   litt-coder:16k     instr 100% @4.2s, correct tool   0%
+ *   litt-coder:8k      instr 100% @3.8s, correct tool   0%
+ *   litt-hermes-fast:4k instr  0% (empty content), tool  0%
+ *   litt-tools:4k      instr  0% (empty content), reason  0%
+ *
+ * The previous order led with litt-hermes-fast:4k, so casual turns were
+ * served by the one model that returned EMPTY content in every measured
+ * probe. A fast model that answers nothing is not fast, it is broken.
+ * The hermes/tools builds stay as last-resort fallbacks because they are
+ * installed on other machines and are harmless when nothing better exists.
  */
 export const FAST_LOCAL_MODEL_PREFERENCE = [
-  "litt-hermes-fast:4k",
+  "litt-opencode:8k",
   "litt-hermes-fast:8k",
   "litt-fast:2k",
   "litt-fast",
@@ -406,10 +422,10 @@ export function preferredFastLocalModel(lane: LocalLaneStatus): string | null {
         : undefined);
     if (hit) return hit;
   }
-  // Last resort: any installed litt fast/tools build the preference
+  // Last resort: any installed litt fast/tools/opencode build the preference
   // list did not name (future tags like litt-hermes-fast:32k).
   const generic = lane.models.find(
-    (m) => /^litt-(?:hermes-)?fast(?::|$)/.test(m) || /^litt-tools(?::|$)/.test(m),
+    (m) => /^litt-(?:hermes-)?fast(?::|$)/.test(m) || /^litt-tools(?::|$)/.test(m) || /^litt-opencode(?::|$)/.test(m),
   );
   return generic ?? null;
 }

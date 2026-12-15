@@ -128,6 +128,23 @@ describe("resolveAffirmationToolTarget (Defect A)", () => {
     );
   });
 
+  it("recovers the original question behind an affirmation after a 'find out' stall (FR-040)", () => {
+    // The find-out narration was not a detected stall before the
+    // prose-tool-intent extension, so this recovery returned null and
+    // "Yes, go ahead" reached the lanes as a bare affirmation — the
+    // model repeated its intent and the question was never answered.
+    const findOutStall: ConversationTurn[] = [
+      { role: "user", content: "What is the capital of France?" },
+      { role: "assistant", content: "I'll find out for you. May I proceed?" },
+    ];
+    expect(resolveAffirmationToolTarget("Yes, go ahead", findOutStall)).toBe(
+      "What is the capital of France?",
+    );
+    expect(resolveAffirmationToolTarget("yes", findOutStall)).toBe(
+      "What is the capital of France?",
+    );
+  });
+
   it("returns null when the stall announced a generic action, not a search", () => {
     // No search was promised, so there is no announced search for the
     // affirmation to approve — it belongs to the agent lanes.

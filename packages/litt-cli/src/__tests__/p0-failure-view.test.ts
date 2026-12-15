@@ -136,4 +136,21 @@ describe("P0: FailureView generic (non-mission) failures", () => {
     const report = buildGenericFailureReport(failure, log, "read the config");
     expect(report.failedStep).toBe("read_file");
   });
+
+  it("surfaces the loop's own reason from an agent.stopped FAIL entry", () => {
+    // Live P0 (2026-12-06): a chat-lane gate failure wrote only
+    // "LiTT did not complete · 16.3s" — the failure view showed no
+    // meaningful explanation. The controller now carries the loop's
+    // reason paragraph as fullText.
+    const log: ActivityEntry[] = [
+      {
+        id: "1", ts: 1, type: "agent.stopped", tag: "FAIL",
+        text: "LiTT did not complete · 16.3s",
+        fullText: "The answer reported an execution result that no tool produced — no execution evidence exists (no exit code was observed). The task was NOT completed and no success is being claimed.",
+      },
+    ];
+    const report = buildGenericFailureReport(failure, log, "What's up? What can you do?");
+    expect(report.reason).toContain("no execution evidence exists");
+    expect(report.task).toBe("What's up? What can you do?");
+  });
 });

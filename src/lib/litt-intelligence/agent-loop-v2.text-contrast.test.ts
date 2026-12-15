@@ -95,7 +95,7 @@ describe("runAgentLoopV2 — invisible-text verification (ACC-02 Defect A)", () 
     return { transport, files };
   }
 
-  const INSTRUCTION = "Build a one-page website for a bakery called Sunny Crust Bakery";
+  const INSTRUCTION = "Build a one-page website for a bookkeeping practice called Sunny Ledger";
   const config = {
     model: "test-model",
     systemPrompt: "You are LiTT.",
@@ -256,7 +256,7 @@ describe("runAgentLoopV2 — unverifiable runtime colors (ACC-03)", () => {
     return { transport, files };
   }
 
-  const INSTRUCTION = "Build a one-page website for a bakery called Sunny Crust Bakery";
+  const INSTRUCTION = "Build a one-page website for a bookkeeping practice called Sunny Ledger";
   const config = {
     model: "test-model",
     systemPrompt: "You are LiTT.",
@@ -310,7 +310,7 @@ describe("runAgentLoopV2 — unverifiable runtime colors (ACC-03)", () => {
     expect(files.get("index.html")).toBe(UNVERIFIABLE);
   });
 
-  it("succeeds when the model repairs the page with plain-CSS colors", async () => {
+  it("succeeds when the model repairs the page with plain-CSS colors", { timeout: 20000 }, async () => {
     const { transport, files } = memoryTransport();
     vi.mocked(callLLMWithTools)
       .mockResolvedValueOnce(

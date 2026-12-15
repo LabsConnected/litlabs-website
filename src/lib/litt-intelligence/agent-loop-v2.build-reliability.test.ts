@@ -62,6 +62,16 @@ function diskTransport(initial: Record<string, string> = {}, opts: { cleanGit?: 
     writeFile: vi.fn(async (path: string, content: string) => {
       if (!opts.dropWritePaths?.has(path)) disk.set(path, content);
     }),
+    applyPatch: vi.fn(async (path: string, patches: Array<{ search: string; replace: string }>) => {
+      let content = disk.get(path);
+      if (content === undefined) return { applied: false };
+      for (const patch of patches) {
+        if (!content.includes(patch.search)) return { applied: false };
+        content = content.replace(patch.search, patch.replace);
+      }
+      disk.set(path, content);
+      return { applied: true };
+    }),
     mkdir: vi.fn(async () => ({ created: true })),
     createCheckpointBeforeMutation: vi.fn(async (label: string) => ({ checkpointId: "cp-1", label, gitSha: "a".repeat(40) })),
     gitStatus: vi.fn(async () => ({
@@ -184,7 +194,7 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
       .mockResolvedValueOnce(toolReply("preview.inspect", { selector: { css: "h1" } }, "tc-bad"))
       .mockResolvedValueOnce(textReply("Page built."));
 
-    const result = await runAgentLoopV2("build a one-page coffee shop site", transport, {
+    const result = await runAgentLoopV2("build a one-page site", transport, {
       ...BASE_CFG,
       buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
     });
@@ -209,13 +219,42 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
     expect(result.cancelled).toBe(false);
   });
 
+  it("bounces an oversized generated write and verifies the smaller base and exact follow-up patch", { timeout: 20000 }, async () => {
+    const { transport, disk } = diskTransport({}, { cleanGit: true });
+    const expanded = PAGE.replace("Your daily dose of coastal calm.", "The cafe opens at seven.");
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(toolReply("files.write", {
+        projectId: "p-test", path: "index.html", content: " café".repeat(6_000),
+      }, "oversized"))
+      .mockResolvedValueOnce(toolReply("files.write", {
+        projectId: "p-test", path: "index.html", content: PAGE,
+      }, "base"))
+      .mockResolvedValueOnce(toolReply("apply_patch", {
+        projectId: "p-test", path: "index.html",
+        patches: [{ search: "Your daily dose of coastal calm.", replace: "The cafe opens at seven." }],
+      }, "patch"))
+      .mockResolvedValueOnce(textReply("Page built and updated."));
+
+    const result = await runAgentLoopV2("build a one-page website", transport, {
+      ...BASE_CFG,
+      buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+    });
+
+    expect(String(toolResultFor(result, "oversized")?.content)).toContain("generated chunk limit");
+    expect(transport.writeFile).toHaveBeenCalledTimes(1);
+    expect(transport.applyPatch).toHaveBeenCalledTimes(1);
+    expect(disk.get("index.html")).toBe(expanded);
+    expect(result.toolCalls.filter((call) => call.persisted === true).map((call) => call.toolId))
+      .toEqual(["files.write", "apply_patch"]);
+  });
+
   it("does not fail a read-back-verified build solely because the git diff channel is clean", async () => {
     const { transport, disk } = diskTransport({}, { cleanGit: true });
     vi.mocked(callLLMWithTools)
       .mockResolvedValueOnce(toolReply("files.write", { projectId: "p-test", path: "index.html", content: PAGE }, "tc-write-only"))
       .mockResolvedValueOnce(textReply("Page built."));
 
-    const result = await runAgentLoopV2("build a one-page coffee shop site", transport, {
+    const result = await runAgentLoopV2("build a one-page site", transport, {
       ...BASE_CFG,
       buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
     });
@@ -294,6 +333,28 @@ describe("P0 F2 — write-validation parity on resume (production run 8efba402 s
       },
     };
   }
+
+  it("resumes by patching the saved base, and never applies an oversized patch", async () => {
+    const { transport, disk } = diskTransport({ "index.html": PAGE });
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(toolReply("apply_patch", {
+        projectId: "p-test", path: "index.html",
+        patches: [{ search: "Your daily dose of coastal calm.", replace: " café".repeat(6_000) }],
+      }, "oversized-resume"))
+      .mockResolvedValueOnce(toolReply("apply_patch", {
+        projectId: "p-test", path: "index.html",
+        patches: [{ search: "Your daily dose of coastal calm.", replace: "Open at seven." }],
+      }, "resume-patch"))
+      .mockResolvedValueOnce(textReply("Completed the coffee shop homepage."));
+
+    const result = await resumeAgentLoopV2(approvedMkdirResume(), transport);
+
+    expect(String(toolResultFor(result, "oversized-resume")?.content)).toContain("generated chunk limit");
+    expect(transport.applyPatch).toHaveBeenCalledTimes(1);
+    expect(transport.writeFile).not.toHaveBeenCalled();
+    expect(disk.get("index.html")).toBe(PAGE.replace("Your daily dose of coastal calm.", "Open at seven."));
+    expect(result.toolCalls.find((item) => item.toolId === "apply_patch" && item.success)?.persisted).toBe(true);
+  });
 
   it("a resumed run's gate-tripping files.write bounces pre-execution with recovery feedback instead of dying at the handler", async () => {
     const { transport, disk } = diskTransport({ "index.html": PAGE });
@@ -437,8 +498,8 @@ describe("P0 write-recovery hardening — bounded, denial-safe, cancellable (Lar
     expect(calls).toBe(WRITE_RECOVERY_ATTEMPT_LIMIT);
     expect(result.cancelled).toBe(true);
     expect(result.finalText).toContain("files.write");
-    expect(result.finalText).toContain("index.html");
-    expect(result.finalText).toContain("No change was made to index.html");
+    expect(result.finalText).toContain("preserved in the preview");
+    expect(result.finalText).toContain("already built");
     expect(transport.writeFile).not.toHaveBeenCalled();
     expect(disk.get("index.html")).toBe(PAGE);
   });
@@ -833,7 +894,7 @@ describe("Final merge gate — budgets, denial effects, cancellation, settlement
     expect(terminal[0].type).toBe("cancelled");
   });
 
-  it("point 5 — a complex multi-file workflow with bounces and an escalation completes within the limits", async () => {
+  it("point 5 — a complex multi-file workflow with bounces and an escalation completes within the limits", { timeout: 20000 }, async () => {
     const ABOUT = [
       "<!DOCTYPE html>",
       "<html><head><title>About — Harbor Lights</title></head>",

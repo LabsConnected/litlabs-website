@@ -10,8 +10,31 @@ import {
 } from "react";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 
+export interface WalletBalances {
+  monthly: number;
+  purchased: number;
+  beta_promotional: number;
+  /** One-time Starter remainder inside the monthly bucket (ACC-01 F6). */
+  starter: number;
+}
+
+const EMPTY_BALANCES: WalletBalances = {
+  monthly: 0,
+  purchased: 0,
+  beta_promotional: 0,
+  starter: 0,
+};
+
 interface WalletContextType {
   balance: number;
+  /**
+   * Per-bucket breakdown from the same /api/wallet response as `balance`
+   * (FR-054: one feed for every surface — Settings renders its balance
+   * tiles from here, not from a second endpoint). All zeros until the
+   * first successful fetch; gate rendering on isLoading/isError, exactly
+   * like `balance`.
+   */
+  balances: WalletBalances;
   claimed: boolean;
   isLoading: boolean;
   isClaiming: boolean;
@@ -40,6 +63,7 @@ function isSameDay(a: string | null | undefined, b: Date): boolean {
 export function WalletProvider({ children }: { children: ReactNode }) {
   const { isLoaded, isSignedIn } = useClerkAuth();
   const [balance, setBalance] = useState(0);
+  const [balances, setBalances] = useState<WalletBalances>(EMPTY_BALANCES);
   const [claimed, setClaimed] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isClaiming, setIsClaiming] = useState(false);
@@ -53,6 +77,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       if (!res.ok) {
         if (res.status === 401) {
           setBalance(0);
+          setBalances(EMPTY_BALANCES);
           setClaimed(false);
           setIsError(false);
           setBillingExempt(false);
@@ -64,6 +89,13 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       }
       const data = await res.json();
       setBalance(typeof data.balance === "number" ? data.balance : 0);
+      setBalances({
+        monthly: typeof data.balances?.monthly === "number" ? data.balances.monthly : 0,
+        purchased: typeof data.balances?.purchased === "number" ? data.balances.purchased : 0,
+        beta_promotional:
+          typeof data.balances?.beta_promotional === "number" ? data.balances.beta_promotional : 0,
+        starter: typeof data.balances?.starter === "number" ? data.balances.starter : 0,
+      });
       setClaimed(isSameDay(data.last_claim_date, new Date()));
       setIsError(false);
       setBillingExempt(Boolean(data.billingExempt));
@@ -124,6 +156,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     if (!isSignedIn) {
       setIsLoading(false);
       setBalance(0);
+      setBalances(EMPTY_BALANCES);
       setClaimed(false);
       setIsError(false);
       setBillingExempt(false);
@@ -141,7 +174,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
   return (
     <WalletContext.Provider
-      value={{ balance, claimed, isLoading, isClaiming, isError, billingExempt, displayBalance, claim, refresh }}
+      value={{ balance, balances, claimed, isLoading, isClaiming, isError, billingExempt, displayBalance, claim, refresh }}
     >
       {children}
     </WalletContext.Provider>

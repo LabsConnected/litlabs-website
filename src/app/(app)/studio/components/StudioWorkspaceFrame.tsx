@@ -1,6 +1,7 @@
 "use client";
 
 import RunChangesPanel from "./RunChangesPanel";
+import RevisionHistoryPanel from "./RevisionHistoryPanel";
 import { useEffect, useState } from "react";
 import {
   PanelRightClose,
@@ -11,6 +12,7 @@ import {
   Eye,
   CircleCheck,
   ShieldCheck,
+  History,
   AlertTriangle,
 } from "lucide-react";
 import type { InspectorTab } from "../lib/studio-destinations";
@@ -215,6 +217,10 @@ function DeploymentStatusSection({ projectId }: { projectId: string | null }) {
         updatedAt: projectState.updatedAt,
         workspaceError: projectState.workspaceError,
         runtimeError: projectState.runtimeError,
+        // Same preview-URL truth /projects reads (Batch A, 2026-12-05):
+        // without it this inspector called a working static preview
+        // "Saved / not started" while the preview rendered beside it.
+        previewUrl: projectState.previewUrl,
       })
     : null;
   const previewTone = !preview
@@ -231,7 +237,7 @@ function DeploymentStatusSection({ projectId }: { projectId: string | null }) {
       {preview ? (
         <InspectorRow label="Preview" value={preview.label} tone={previewTone} />
       ) : null}
-      {projectState?.previewUrl && projectState.runtimeStatus === "ready" ? (
+      {projectState?.previewUrl && preview?.label === "Preview ready" ? (
         <div className="flex items-start justify-between gap-3 border-b py-2 last:border-0" style={{ borderColor: "var(--studio-border)" }}>
           <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>Preview URL</span>
           <a
@@ -309,6 +315,7 @@ function DeploymentStatusSection({ projectId }: { projectId: string | null }) {
 const INSPECTOR_TABS: { id: InspectorTab; label: string; icon: typeof ClipboardList }[] = [
   { id: "plan", label: "Plan", icon: ClipboardList },
   { id: "changes", label: "Changes", icon: GitPullRequest },
+  { id: "history", label: "History", icon: History },
   { id: "files", label: "Files", icon: Folder },
   { id: "preview", label: "Preview", icon: Eye },
   { id: "checks", label: "Checks", icon: CircleCheck },
@@ -413,6 +420,12 @@ function InspectorContent({ tab, data }: { tab: InspectorTab; data: StudioInspec
         refreshKey={data.workspaceRevision}
       />
     );
+  }
+
+  if (tab === "history") {
+    // Every saved checkpoint (not just the latest run), with a preview of what
+    // restoring would change, a confirm step, and one-click undo.
+    return <RevisionHistoryPanel projectId={capabilities.projectId} />;
   }
 
   if (tab === "approvals") {

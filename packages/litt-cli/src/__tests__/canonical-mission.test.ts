@@ -174,6 +174,45 @@ describe("LIVE ACCEPTANCE: Full mission lifecycle", () => {
     expect(stepStatuses.length).toBeGreaterThanOrEqual(6); // 3 passed + 3 working
   });
 
+  // ─── P0 regression: failed step must not pass on unrelated success ──
+
+  it("P0: unrelated tool success cannot pass a step with a failed action", async () => {
+    // Android owner acceptance 2026-12-06: a blocked project.write_file
+    // followed by a successful project.status marked "Create temporary
+    // file" as PASSED — a failed step laundered into success.
+    const store = new RuntimeStore({ projectRoot: tmpDir });
+    await store.createMission({ goal: "temp file task", mode: "act", projectRoot: tmpDir });
+    const s1 = await store.addMissionStep({ title: "Create temporary file" });
+    const s2 = await store.addMissionStep({ title: "Run it" });
+    await store.setCurrentStep(s1!.id);
+
+    // The step records a FAILED write attempt.
+    await store.recordStepToolCall(s1!.id, "project.write_file", {
+      description: "project.write_file: Blocked",
+      status: "failed",
+    });
+
+    // An unrelated success must NOT advance the step.
+    const blocked = await progressMissionStepAfterTool(store, {
+      success: true,
+      toolId: "project.status",
+    });
+    expect(blocked).toBeNull();
+    expect(store.getMission()!.steps.find((s) => s.id === s1!.id)!.status).toBe("working");
+
+    // A genuine retry of the failed tool succeeding DOES complete the step.
+    await store.recordStepToolCall(s1!.id, "project.write_file", {
+      description: "project.write_file: wrote .litt/scratch/x.js",
+      status: "success",
+    });
+    const advanced = await progressMissionStepAfterTool(store, {
+      success: true,
+      toolId: "project.write_file",
+    });
+    expect(advanced?.passedStepId).toBe(s1!.id);
+    expect(advanced?.openedStepId).toBe(s2!.id);
+  });
+
   // ─── P0C: Truthful tool/action history ──────────────────────────
 
   it("P0C: tool history records pending → success truthfully", async () => {

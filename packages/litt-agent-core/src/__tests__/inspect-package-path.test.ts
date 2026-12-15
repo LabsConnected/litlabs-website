@@ -47,7 +47,10 @@ describe("project.inspect_package — path argument", () => {
   it("defaults to the root package.json when path is omitted", async () => {
     const res = await createDefaultRegistry().execute("project.inspect_package", ctx, {});
     assert.equal(res.success, true);
-    assert.equal(res.message, "root-pkg@9.9.9");
+    // The message now carries the analysis counts, not just the id — a bare
+    // "name@version" was the whole "incomplete package inspection" answer.
+    assert.match(res.message, /^root-pkg@9\.9\.9/);
+    assert.match(res.message, /0 scripts/);
   });
 
   it("inspects a subdirectory package.json via path", async () => {
@@ -55,7 +58,7 @@ describe("project.inspect_package — path argument", () => {
       path: "packages/sub",
     });
     assert.equal(res.success, true);
-    assert.equal(res.message, "sub-pkg@0.1.1");
+    assert.match(res.message, /^sub-pkg@0\.1\.1/);
     assert.equal(res.data.version, "0.1.1");
   });
 

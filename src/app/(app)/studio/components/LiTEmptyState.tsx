@@ -64,17 +64,26 @@ const FACT_META: Record<
   not_started: { label: "Not checked", color: "var(--text-muted)", icon: CircleDashed },
 };
 
-function statusFor(key: FirstMissionLaunchpadState["key"]): {
+function statusFor(state: FirstMissionLaunchpadState): {
   tone: "busy" | "ready" | "attention";
   text: string;
 } {
+  const { key } = state;
   if (key === "checking" || key === "workspace_preparing" || key === "inspection_running") {
     return { tone: "busy", text: "Getting things ready…" };
   }
   if (key === "verified" || key === "inspection_proven") {
     return { tone: "ready", text: "You're all set" };
   }
-  return { tone: "attention", text: "Needs attention" };
+  // Actionable diagnostics (Larry, 2026-12-10): the pill names the
+  // actual state and next step (the launchpad eyebrow: "Let's get
+  // started", "Sign-in needed", "One more step"...) instead of an
+  // unexplained pink NEEDS ATTENTION badge. The no-project front-door
+  // state is normal, not an alarm, so it reads ready-toned.
+  if (key === "no_project") {
+    return { tone: "ready", text: state.eyebrow };
+  }
+  return { tone: "attention", text: state.eyebrow };
 }
 
 export default function LiTEmptyState({
@@ -88,21 +97,21 @@ export default function LiTEmptyState({
   const action = launchpadState.primaryAction;
   const isReady =
     launchpadState.key === "verified" || launchpadState.key === "inspection_proven";
-  const status = statusFor(launchpadState.key);
+  const status = statusFor(launchpadState);
 
   return (
     <div
-      className="relative flex w-full flex-col px-4 py-4"
+      className="relative flex w-full flex-col px-3 py-2"
       style={{ color: "var(--text-primary)" }}
       data-testid="empty-state"
       data-launchpad-state={launchpadState.key}
       aria-live="polite"
       aria-label="Conversation start"
     >
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
         {!isReady && (
           <section
-            className="w-full rounded-xl border px-4 py-3"
+            className="w-full rounded-lg border px-3 py-2"
             style={{
               borderColor: "var(--studio-border-strong)",
               backgroundColor: "var(--studio-surface)",
@@ -110,16 +119,16 @@ export default function LiTEmptyState({
             aria-label="Workspace status"
             data-testid="first-mission-notice"
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0 max-w-xl">
                 <div
-                  className="text-sm font-black tracking-tight"
+                  className="truncate text-[12px] font-black tracking-tight"
                   style={{ color: "var(--text-primary)" }}
                 >
                   {launchpadState.title}
                 </div>
                 <p
-                  className="mt-1 text-[13px] leading-relaxed"
+                  className="mt-0.5 line-clamp-2 text-[11px] leading-4"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   {launchpadState.description}
@@ -130,7 +139,7 @@ export default function LiTEmptyState({
                 onClick={() => setShowChecks((v) => !v)}
                 aria-expanded={showChecks}
                 data-testid="first-mission-status"
-                className="inline-flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-[10px] font-black uppercase tracking-[0.18em] transition hover:opacity-80"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-1 text-[9px] font-black uppercase tracking-[0.08em] transition hover:opacity-80"
                 style={{
                   borderColor:
                     status.tone === "ready"
@@ -168,18 +177,18 @@ export default function LiTEmptyState({
 
             {showChecks && (
               <section
-                className="mt-3 w-full"
+                className="mt-2 w-full"
                 aria-label="Setup checks"
                 data-testid="first-mission-facts"
               >
-                <div className="grid gap-2 sm:grid-cols-2">
+                <div className="grid gap-1.5 sm:grid-cols-2">
                   {launchpadState.facts.map((item) => {
                     const meta = FACT_META[item.status];
                     const Icon = meta.icon;
                     return (
                       <div
                         key={item.label}
-                        className="flex min-w-0 items-start gap-2.5 rounded-xl border px-3 py-3"
+                        className="flex min-w-0 items-start gap-2 rounded-lg border px-2.5 py-1.5"
                         style={{
                           borderColor: "var(--studio-border-strong)",
                           backgroundColor: "rgba(255,255,255,0.02)",
@@ -212,7 +221,7 @@ export default function LiTEmptyState({
                 onClick={() => onPrimaryAction(action.id)}
                 disabled={action.disabled}
                 aria-describedby={action.disabledReason ? "first-mission-action-reason" : undefined}
-                className="mt-3 inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-[12px] font-black transition-all hover:-translate-y-0.5 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
+                className="mt-2 inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11px] font-black transition-all active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
                 style={{
                   borderColor: "rgba(114,242,56,0.38)",
                   backgroundColor: "rgba(114,242,56,0.10)",
@@ -225,7 +234,7 @@ export default function LiTEmptyState({
               </button>
             ) : (
               <div
-                className="mt-3 w-full rounded-xl border px-4 py-3 text-[11px] font-medium"
+                className="mt-2 w-full truncate rounded-lg border px-2.5 py-1.5 text-[10px] font-medium leading-4"
                 style={{
                   borderColor: "rgba(227,179,65,0.22)",
                   backgroundColor: "rgba(227,179,65,0.06)",

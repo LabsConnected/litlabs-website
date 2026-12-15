@@ -87,6 +87,7 @@ describe("mapProgressEventToActionEvent", () => {
     });
     expect(build?.payload.kind).toBe("build_result");
     expect(build?.payload.label).toBe("Check failed: typecheck");
+    expect(build?.payload.diagnostics).toBeUndefined();
 
     const change = mapProgressEventToActionEvent({
       type: "workspace_change",
@@ -98,6 +99,25 @@ describe("mapProgressEventToActionEvent", () => {
     expect(change?.payload.kind).toBe("workspace_change");
     expect(change?.payload.label).toContain("2 files");
     expect(change?.payload.files).toEqual(["index.html", "styles.css"]);
+  });
+
+  it("FR-072: build_result diagnostics persist into the run record while the label stays plain", () => {
+    const rawDetail =
+      "the page uses 5 different corner radii (2px, 4px, 8px, 12px, 16px) — the contract allows at most 3";
+    const build = mapProgressEventToActionEvent({
+      type: "build_result",
+      check: "Design contract",
+      passed: false,
+      errorCount: 1,
+      diagnostics: [
+        { file: "index.html", severity: "error", message: rawDetail, source: "design-contract" },
+      ],
+    });
+    expect(build?.payload.kind).toBe("build_result");
+    expect(build?.payload.label).toBe("Check failed: Design contract");
+    expect(build?.payload.diagnostics).toEqual([
+      { file: "index.html", severity: "error", message: rawDetail, source: "design-contract" },
+    ]);
   });
 
   it("maps finished to agent.completed (or agent.failed) and cancelled to run.cancelled", () => {

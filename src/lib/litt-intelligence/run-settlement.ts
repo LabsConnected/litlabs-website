@@ -149,7 +149,13 @@ export function collectFailureContributors(
       detail: call.summary || `${call.toolId} failed`,
     });
   }
-  if (input.workspaceChange?.status === "unknown") {
+  // A verified deployment is itself the evidence for a publish run:
+  // deploy-only runs on static workspaces have no checkpoint and no
+  // file mutations to diff, so workspace evidence stays "unknown"
+  // even when publishing verifiably succeeded. That unknown must not
+  // fail a publish whose live URL was verified (2026-12-12 dog proof:
+  // "No pre-mutation checkpoint was recorded" failed the publish).
+  if (input.workspaceChange?.status === "unknown" && !input.deploymentVerified) {
     contributors.push({
       kind: "verification_unknown",
       detail:

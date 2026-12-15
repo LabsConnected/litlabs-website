@@ -212,12 +212,23 @@ describe("rendered-layout messages", () => {
     },
   ];
 
+  // FR-072 (supersedes the pin that required the declared CSS value
+  // in the customer message): the message pins the PLAIN-LANGUAGE
+  // contract — the collapse described as what a visitor would see,
+  // the write acknowledged as landed, and zero CSS internals (no
+  // declared values, no "can't confirm it landed", no "try again").
+  // The raw detail is pinned separately, in the diagnostics channel
+  // (judge-failure-copy.test.ts).
   it("the failure message names the collapse in plain language", () => {
     const message = renderedLayoutFailureMessage(violations);
     expect(message).toContain("narrow column");
     expect(message).toContain("index.html");
-    expect(message).toContain("24rem");
-    expect(message).toContain("can't confirm this build landed as intended");
+    expect(message).toContain("written with your change in it");
+    expect(message).toContain("stays in your project exactly as written");
+    expect(message).not.toContain("24rem");
+    expect(message).not.toContain("max-width");
+    expect(message).not.toContain("can't confirm");
+    expect(message).not.toContain("try again");
   });
 
   it("the repair prompt teaches the wide-container fix", () => {

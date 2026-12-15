@@ -35,6 +35,45 @@ describe("detectProseToolIntent (Defect A)", () => {
     expect(hit?.tool).toBe("web_search");
   });
 
+  it("catches 'find out' lookup announcements and approval asks (FR-040)", () => {
+    // The FR-040 staging narration: a find-out promise plus a bare
+    // proceed ask matched NO pattern before this extension, so the
+    // stall settled as a completed answer and the user's "Yes, go
+    // ahead" had no detected stall to resume from.
+    const hit = detectProseToolIntent("I'll find out for you. May I proceed?");
+    // The announcement pattern leads the reply, so it classifies as an
+    // announced lookup (same as the production incident reply) — the
+    // guard treats both kinds identically: execute the announced
+    // search for real.
+    expect(hit?.kind).toBe("announced_lookup");
+    expect(hit?.tool).toBe("web_search");
+    expect(detectProseToolIntent("Let me find out what the capital of France is.")?.kind).toBe(
+      "announced_lookup",
+    );
+    expect(detectProseToolIntent("I'll find out and let you know.")?.tool).toBe("web_search");
+    expect(detectProseToolIntent("I'm going to find out for you.")?.kind).toBe(
+      "announced_lookup",
+    );
+    expect(detectProseToolIntent("May I find out for you?")?.kind).toBe("approval_ask");
+    expect(detectProseToolIntent("Want me to find out?")?.tool).toBe("web_search");
+    // Bare proceed ask whose only lookup context is a find-out promise.
+    expect(
+      detectProseToolIntent("I can find that out for you. May I proceed?")?.kind,
+    ).toBe("approval_ask");
+  });
+
+  it("returns null for a substantive answer that merely mentions finding out", () => {
+    // "Find out" as ordinary prose inside a real answer is not an
+    // announcement: no first-person promise, no approval ask.
+    expect(
+      detectProseToolIntent(
+        "The Paris–Lyon TGV takes about two hours. You can find out train " +
+          "times on the operator's website, and tickets are usually cheapest " +
+          "when booked a few weeks ahead.",
+      ),
+    ).toBeNull();
+  });
+
   it("catches a bare action announcement with no deliverable", () => {
     const hit = detectProseToolIntent("I'll create the file for you now.");
     expect(hit?.kind).toBe("announced_action");

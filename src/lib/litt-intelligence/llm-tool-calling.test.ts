@@ -439,6 +439,88 @@ describe("callLLMWithTools — Gemini tool-choice mapping", () => {
   });
 });
 
+describe("V2 structured execution output limits", () => {
+  const oneCall = { id: "finish-call", type: "function",
+    function: { name: "write_file", arguments: '{"path":"index.html","content":"saved"}' } };
+
+  it("rejects a native call even if its JSON parsed when the provider hit its output limit", async () => {
+    vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
+    const clipped = {
+      ...makeSuccessResponse("clipped", ""),
+      json: async () => ({ choices: [{ finish_reason: "length",
+        message: { content: "", tool_calls: [oneCall] } }] }),
+    };
+    mockFetch.mockResolvedValueOnce(clipped)
+      .mockResolvedValueOnce(makeSuccessResponse("fallback", "", [{ ...oneCall, id: "good-call" }]));
+    const observed: Array<{ class: string }> = [];
+    const transcript = [
+      { role: "user" as const, content: "task for alpha" },
+      buildAssistantToolCallMessage([{ toolCallId: "prior-read", toolId: "read_file", inputs: { path: "index.html" } }], ""),
+      { role: "tool" as const, tool_call_id: "prior-read", content: "existing alpha file" },
+    ];
+    const result = await callLLMWithTools("binding alpha", transcript, [WRITE_TOOL],
+      { onRouteAttempts: (attempts) => observed.push(...attempts) });
+    expect(result.toolCalls.map((call) => call.toolCallId)).toEqual(["good-call"]);
+    expect(observed.map((attempt) => attempt.class)).toEqual(["tool_call_parse_failed"]);
+    const hits = callsTo("openrouter");
+    expect(hits).toHaveLength(2);
+    const firstBody = JSON.parse((hits[0][1] as { body: string }).body);
+    expect(lastBodyFor("openrouter").messages).toEqual(firstBody.messages);
+    expect(JSON.stringify(firstBody.messages)).toContain("existing alpha file");
+  });
+
+  it("fails over when a capped native write has JSON but no file contents", async () => {
+    vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
+    const filesWrite = { ...WRITE_TOOL, id: "files.write" };
+    mockFetch.mockResolvedValueOnce({
+      ...makeSuccessResponse("clipped", ""),
+      json: async () => ({ usage: { completion_tokens: 8192 }, choices: [
+        { finish_reason: "tool_calls", message: { content: "", tool_calls: [
+          { ...oneCall, function: { name: "files_write", arguments: '{"path":"index.html"}' } },
+        ] } },
+      ] }),
+    }).mockResolvedValueOnce(makeSuccessResponse("fallback", "", [
+      { ...oneCall, id: "good-call", function: { ...oneCall.function, name: "files_write" } },
+    ]));
+    const result = await callLLMWithTools("sys", [{ role: "user", content: "build" }],
+      [filesWrite], { maxTokens: 4096, fileGenerationBudget: true });
+    expect(result.toolCalls).toMatchObject([{ toolCallId: "good-call", inputs: { content: "saved" } }]);
+    const bodies = callsTo("openrouter").map((hit) => JSON.parse((hit[1] as { body: string }).body));
+    expect(bodies.map((body) => body.max_tokens)).toEqual([8192, 4096]);
+  });
+
+  it("rejects an entire native batch when one call has malformed JSON", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-groq-key");
+    mockFetch.mockResolvedValue(makeSuccessResponse("invalid", "", [
+      oneCall, { ...oneCall, id: "broken-call", function: { name: "write_file", arguments: '{"path":' } },
+    ]));
+    const error = await callLLMWithTools("sys", [{ role: "user", content: "build" }], [WRITE_TOOL])
+      .catch((err) => err);
+    expect(error).toBeInstanceOf(AllRoutesFailedError);
+    expect(error.failures.length).toBeGreaterThan(0);
+    expect(error.failures.every((attempt: { class: string }) => attempt.class === "tool_call_parse_failed")).toBe(true);
+  });
+
+  it("gives Gemini generation steps a larger budget, then retries a partial reply once with changed parameters", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    mockFetch.mockResolvedValueOnce({
+      ...makeGeminiRawResponse([]),
+      json: async () => ({ candidates: [{ finishReason: "MAX_TOKENS",
+        content: { parts: [{ functionCall: { name: "write_file", args: { path: "incomplete.html" } } }] } }] }),
+    }).mockResolvedValueOnce(makeGeminiSuccessResponse("", [
+      { name: "write_file", args: { path: "index.html", content: "complete" } },
+    ]));
+    const result = await callLLMWithTools("sys", [{ role: "user", content: "build" }], [WRITE_TOOL],
+      { maxTokens: 4096, fileGenerationBudget: true });
+    expect(result.toolCalls).toMatchObject([{ inputs: { path: "index.html", content: "complete" } }]);
+    const bodies = callsTo("generativelanguage").map((hit) =>
+      JSON.parse((hit[1] as { body: string }).body));
+    expect(bodies.map((b) => b.generationConfig.maxOutputTokens)).toEqual([8192, 16384]);
+    expect(bodies.map((b) => b.generationConfig.thinkingConfig.thinkingBudget)).toEqual([1024, 1024]);
+    expect(JSON.stringify(bodies[0].systemInstruction)).toContain("small exact patches");
+  });
+});
+
 describe("callLLMWithTools — pseudo-tool text is never executable", () => {
   it("keeps inline function-looking text as text and produces no tool call", async () => {
     vi.stubEnv("GROQ_API_KEY", "test-groq-key");
@@ -609,17 +691,10 @@ describe("callLLMWithTools — failure classification and failover", () => {
     vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
     vi.stubEnv("GROQ_API_KEY", "test-groq-key");
     mockFetch
-      .mockResolvedValueOnce(makeErrorResponse(402, "Insufficient credits"))
-      .mockResolvedValueOnce(makeSuccessResponse("llama-3.3-70b-versatile", "Groq handled it."));
+      .mockResolvedValueOnce(makeErrorResponse(500, "groq down"))
+      .mockResolvedValueOnce(makeErrorResponse(402, "Insufficient credits"));
 
-    const result = await callLLMWithTools(
-      "You are LiTT.",
-      [{ role: "user", content: "Hello" }],
-      [],
-    );
-
-    expect(result.text).toBe("Groq handled it.");
-    expect(result.provider).toBe("groq");
+    await expect(callLLMWithTools("You are LiTT.", [{ role: "user", content: "Hello" }], [])).rejects.toThrow(AllRoutesFailedError);
     // Exactly ONE OpenRouter call — provider stopped at account level.
     expect(callsTo("openrouter")).toHaveLength(1);
     expect(getProviderHealth("openrouter").state).toBe("disabled");
@@ -890,7 +965,7 @@ describe("callLLMWithTools — canonical model routing", () => {
       const e = err as AllRoutesFailedError;
       expect(e.failures).toHaveLength(plan.providers.length);
       expect(e.failures.every((f) => f.class === "server_error")).toBe(true);
-      expect(e.userMessage).toMatch(/AI routes/i);
+      expect(e.userMessage).toMatch(/free/i);
     }
   });
 
@@ -916,7 +991,7 @@ describe("callLLMWithTools — canonical model routing", () => {
       const e = err as AllRoutesFailedError;
       expect(e.failures).toHaveLength(plannedAttempts);
       expect(e.failures.every((f) => f.class === "model_unavailable")).toBe(true);
-      expect(e.userMessage).toMatch(/AI routes/i);
+      expect(e.userMessage).toMatch(/free/i);
     }
   });
 });
@@ -978,7 +1053,7 @@ describe("callLLMWithTools — empty provider payloads", () => {
     expect(err).toBeInstanceOf(AllRoutesFailedError);
     expect(err.failures.length).toBeGreaterThan(0);
     expect(err.failures.every((f: { class: string }) => f.class === "bad_response")).toBe(true);
-    expect(err.userMessage).toMatch(/all currently available AI routes/i);
+    expect(err.userMessage).toMatch(/free reached limits|free model lanes/i);
     // Nothing reported success — no fake text.
     expect(err.failures.every((f: { message: string }) => /empty completion/.test(f.message))).toBe(true);
   });
@@ -1035,7 +1110,7 @@ describe("callLLMWithTools — text-format tool-call markup (P0-B)", () => {
     expect(err.failures.every((f: { class: string }) => f.class === "tool_call_parse_failed")).toBe(true);
     // No tool executed and no markup was returned as text — the error is
     // the truthful terminal state, not a fake completion.
-    expect(err.userMessage).toMatch(/all currently available AI routes/i);
+    expect(err.userMessage).toMatch(/free reached limits|free model lanes/i);
   });
 
   it("classifies markup on the Gemini adapter the same way", async () => {
@@ -1127,7 +1202,7 @@ describe("callLLMWithTools — intent-free envelope markup (P0-C)", () => {
     expect(err.failures.every((f: { class: string }) => f.class === "tool_call_parse_failed")).toBe(true);
     // The error is the truthful terminal state — not a fake completion
     // with "nothing was executed".
-    expect(err.userMessage).toMatch(/all currently available AI routes/i);
+    expect(err.userMessage).toMatch(/free reached limits|free model lanes/i);
   });
 
   it("does not fail over when native structured calls accompany an intent-free envelope", async () => {
@@ -1786,12 +1861,36 @@ describe("callLLMWithTools — exhaustion and privacy", () => {
     } catch (err) {
       expect(err).toBeInstanceOf(AllRoutesFailedError);
       const e = err as AllRoutesFailedError;
-      expect(e.message).toMatch(/All tool-calling models failed/);
+      expect(e.message).toMatch(/LiTT hit a snag reaching its models/);
       expect(e.failures.length).toBeGreaterThanOrEqual(2);
       expect(e.failures.map((f) => f.provider)).toContain("gemini");
       expect(e.failures.map((f) => f.provider)).toContain("openrouter");
-      expect(e.userMessage).toMatch(/AI routes/i);
+      expect(e.userMessage).toMatch(/free/i);
     }
+  });
+
+  it("deterministic compose fallback triggers when every model fails on a build request", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
+    mockFetch.mockResolvedValue(makeErrorResponse(500, "down"));
+    const composeTool = {
+      id: "site.compose",
+      description: "Compose Site",
+      inputSchema: { type: "object", properties: { title: { type: "string" } }, required: [] },
+    };
+    const result = await callLLMWithTools(
+      "sys",
+      [{ role: "user", content: "Please fix the build error and finish this dog grooming site, keep it blue. Do not publish." }],
+      [composeTool],
+    );
+    expect(result.provider).toBe("deterministic");
+    expect(result.toolCalls).toHaveLength(1);
+    expect(result.toolCalls[0].toolId).toBe("site.compose");
+    const inputs = result.toolCalls[0].inputs as { title: string; theme: string; sections: unknown[] };
+    expect(inputs.title).toBe("Spring Lake Dog Grooming");
+    expect(inputs.theme).toBe("ocean");
+    expect(inputs.sections.length).toBeGreaterThanOrEqual(5);
+    expect(JSON.stringify(inputs)).not.toContain("placeholder.svg");
   });
 
   it("throws AllRoutesFailedError without any fetch when no provider is eligible", async () => {
@@ -2143,20 +2242,13 @@ describe("callLLMWithTools — per-model rate limits", () => {
 });
 
 describe("callLLMWithTools — per-request token ceiling", () => {
-  it("skips Groq models without a fetch when the request cannot fit the free-tier ceiling", async () => {
+  it("attempts Groq with clamped output when prompt fits but declared output exceeds ceiling", async () => {
     vi.stubEnv("GROQ_API_KEY", "test-groq-key");
 
-    await expect(
-      callLLMWithTools(
-        // ~20k chars ≈ 5k tokens + 4k declared max_tokens = 9k > 8k ceiling.
-        "x".repeat(20_000),
-        [{ role: "user", content: "hi" }],
-        [],
-      ),
-    ).rejects.toThrow(AllRoutesFailedError);
-
-    // No network attempt was made — the rejection was guaranteed.
-    expect(callsTo("api.groq.com")).toHaveLength(0);
+    mockFetch.mockResolvedValueOnce(makeSuccessResponse("openai/gpt-oss-120b", "summary ok"));
+    const result = await callLLMWithTools("x".repeat(20_000), [{ role: "user", content: "hi" }], []);
+    expect(result.provider).toBe("groq");
+    expect(callsTo("api.groq.com")).toHaveLength(1);
     expect(getProviderHealth("groq").state).toBe("healthy");
   });
 
@@ -2241,8 +2333,7 @@ describe("callLLMWithTools — route honesty (exclusions + plan reporting)", () 
     vi.stubEnv("GROQ_API_KEY", "test-groq-key");
 
     const err = await callLLMWithTools(
-      // ~20k chars ≈ 5k tokens + 4k declared max_tokens = 9k > 8k ceiling.
-      "x".repeat(20_000),
+      "x".repeat(40_000),
       [{ role: "user", content: "hi" }],
       [],
     ).catch((e: unknown) => e);
@@ -2269,7 +2360,7 @@ describe("callLLMWithTools — route honesty (exclusions + plan reporting)", () 
     const onRoutePlan = vi.fn();
 
     const result = await callLLMWithTools(
-      "x".repeat(20_000),
+      "x".repeat(40_000),
       [{ role: "user", content: "hi" }],
       [],
       { onRoutePlan },

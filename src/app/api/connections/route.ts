@@ -179,6 +179,31 @@ export async function GET(req: NextRequest) {
     connectUrl: "/settings/connections",
   });
 
+  // Plugin start set (Larry, 2026-12-13): honest status only. No fake
+  // connect — providers without a wired integration report disconnected
+  // and route to Settings → Connections.
+  const pluginEnv: Array<[string, string, string, string[]]> = [
+    ["google-drive", "Google Drive", "Files", ["GOOGLE_DRIVE_ACCESS_TOKEN", "GOOGLE_WORKSPACE_ACCESS_TOKEN"]],
+    ["gmail", "Gmail", "Email", ["GMAIL_ACCESS_TOKEN", "GOOGLE_WORKSPACE_ACCESS_TOKEN"]],
+    ["google-calendar", "Calendar", "Scheduling", ["GOOGLE_CALENDAR_ACCESS_TOKEN", "GOOGLE_WORKSPACE_ACCESS_TOKEN"]],
+    ["railway", "Railway", "Deployment", ["RAILWAY_TOKEN", "RAILWAY_API_TOKEN"]],
+    ["n8n", "n8n", "Automation", ["N8N_API_KEY", "N8N_WEBHOOK_URL"]],
+  ];
+  for (const [provider, label, category, envNames] of pluginEnv) {
+    const configured = envNames.some((name) => Boolean(process.env[name]));
+    overview.push({
+      provider,
+      label,
+      category,
+      status: configured ? "connected" : "disconnected",
+      externalAccountName: configured ? "Configured" : null,
+      lastSyncedAt: null,
+      lastErrorMessage: configured ? null : "Not connected yet",
+      isConnected: configured,
+      connectUrl: "/settings/connections",
+    });
+  }
+
   return NextResponse.json({ overview });
 }
 

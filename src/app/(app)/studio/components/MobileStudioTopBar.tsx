@@ -54,7 +54,14 @@ export default function MobileStudioTopBar({
 }: MobileStudioTopBarProps) {
   return (
     <header
-      className="flex h-[var(--studio-header-h)] shrink-0 items-center gap-1 border-b px-2"
+      // One-header architecture (Larry, 2026-12-10): this bar renders
+      // only while a tool surface is open. While chat is open the
+      // LiTTMobileSheet owns the single phone header (project picker,
+      // Back to Studio, New Chat, one menu). The former FR-062
+      // z-[10022] overlay stacked this bar over the sheet, producing
+      // duplicated New Chat/menu buttons and clipping the chat card
+      // heading behind the project selector — removed at the root.
+      className="relative flex h-[var(--studio-header-h)] shrink-0 items-center gap-1 border-b px-2"
       style={BAR_STYLE}
       data-testid="mobile-studio-topbar"
     >

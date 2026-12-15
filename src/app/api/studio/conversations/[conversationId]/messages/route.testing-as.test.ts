@@ -182,6 +182,9 @@ vi.mock("@/lib/litt-intelligence/tool-executor", () => ({
   // the stub reports "not executed" so an announced lookup cannot
   // succeed inside these tests — the pre-Defect-A semantics.
   executeAnnouncedWebSearch: vi.fn(async () => ({ executed: false })),
+  detectExplicitWebSearchIntent: vi.fn(() => false),
+  detectWebSearchIntent: vi.fn(() => false),
+  detectWebFetchIntent: vi.fn(() => null),
 }));
 
 vi.mock("@/lib/llm", () => ({

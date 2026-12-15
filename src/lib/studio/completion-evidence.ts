@@ -733,6 +733,7 @@ export function workLogLabel(verdict: CompletionVerdict): string | null {
  */
 const DEPLOY_TOOL_IDS = new Set([
   "project.deploy",
+  "deploy.preview",
   "deploy",
   "deploy.run",
   "deployment.create",
@@ -749,7 +750,7 @@ const DEPLOY_TOOL_IDS = new Set([
  * separate verification call is required. Every other deploy tool still
  * needs an explicit check afterwards.
  */
-const SELF_VERIFYING_DEPLOY_TOOLS = new Set(["project.deploy"]);
+const SELF_VERIFYING_DEPLOY_TOOLS = new Set(["project.deploy", "deploy.preview"]);
 
 /** Tool ids that can verify a live URL actually serves. */
 const URL_VERIFY_TOOL_IDS = new Set([

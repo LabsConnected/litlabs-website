@@ -213,16 +213,24 @@ export const REQUIRED_STAGES_BY_SCOPE: Record<QualityTaskScope, readonly Quality
  * capabilities. Task scope sets the intent; capability narrows it to the
  * stages that can produce evidence there.
  *
- * A static (gitless) workspace has no host execution and no browser
- * screenshot/judge path, so INSPECT and CRITIQUE can never produce their
- * required machine evidence. They are not applicable stages in the static
- * lane — requiring them made every successful static build report failure
- * (the run wrote a verified site and still ended "Quality gate failed:
+ * A static (gitless) workspace has no host execution, and browser
+ * screenshot capture cannot be GUARANTEED there (the preview may be
+ * token-gated or the browser service unavailable), so INSPECT and
+ * CRITIQUE cannot be required stages in the static lane — requiring
+ * them made every successful static build report failure (the run
+ * wrote a verified site and still ended "Quality gate failed:
  * N required stage(s) lack evidence"). RUN and TEST stay required: the
  * served static preview reaching ready is the RUN evidence, and a
  * verified read-back is the TEST check. Everything else is unchanged —
  * a static run cannot skip understand/plan/design/build, and a failed
  * stage still blocks.
+ *
+ * Tranche 1 (2026-11-29) note: the static lane now ATTEMPTS the
+ * visual inspection whenever a preview URL exists (multi-viewport
+ * capture + judge, see runQualityInspection) and a scored critique
+ * can drive the bounded redesign bounce — the stages stay
+ * non-required here because the attempt's availability is not
+ * guaranteed, not because the loop is blind for static builds.
  *
  * Non-static workspaces keep the strict set: once host execution and
  * browser inspection exist, verification stays mandatory.

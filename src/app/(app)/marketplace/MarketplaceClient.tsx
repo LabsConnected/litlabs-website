@@ -86,6 +86,13 @@ const TYPE_ICONS: Record<MarketplaceItemType, typeof Code2> = {
   agent: Sparkles,
 };
 
+const SECTION_TYPES: Record<"templates" | "apps" | "skills", MarketplaceItemType[]> = {
+  templates: ["template", "creative_pack"],
+  apps: ["agent", "tool", "integration"],
+  skills: ["skill", "workflow"],
+};
+const SECTION_LABELS = { all: "All", templates: "Templates", apps: "Apps", skills: "Skills" } as const;
+
 const CONNECTION_LABELS: Record<string, string> = {
   github: "GitHub",
   terminal: "Terminal access",
@@ -128,6 +135,7 @@ export default function Marketplace({ initialItems, initialError = false, header
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
   const [view, setView] = useState<"all" | "installed">("all");
+  const [section, setSection] = useState<"all" | "templates" | "apps" | "skills">("all");
 
   const showToast = (msg: string, type: "success" | "error" | "info" = "success") => {
     setToast({ msg, type });
@@ -237,14 +245,15 @@ export default function Marketplace({ initialItems, initialError = false, header
     return items.filter((item) => {
       if (view === "installed" && !installations.has(item.id)) return false;
       if (category !== "all" && item.category !== category) return false;
-      if (q && !`${item.name} ${item.description}`.toLowerCase().includes(q)) return false;
+      if (section !== "all" && !SECTION_TYPES[section].includes(item.item_type)) return false;
+      if (q && !`${item.name} ${item.description} ${item.category} ${TYPE_LABELS[item.item_type]}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [items, query, category, view, installations]);
+  }, [items, query, category, view, installations, section]);
 
   // Featured is a discovery affordance: only when the user isn't actively
   // filtering or searching.
-  const showFeatured = view === "all" && category === "all" && query.trim() === "";
+  const showFeatured = view === "all" && category === "all" && section === "all" && query.trim() === "";
   const featured = useMemo(
     () => (showFeatured ? items.filter((i) => i.is_featured) : []),
     [items, showFeatured],
@@ -316,6 +325,15 @@ export default function Marketplace({ initialItems, initialError = false, header
           </div>
 
           {/* Category filters + Installed view */}
+                    <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Marketplace sections">
+            {(Object.keys(SECTION_LABELS) as Array<keyof typeof SECTION_LABELS>).map((s) => (
+              <button key={s} onClick={() => setSection(s)} aria-pressed={section === s}
+                className="min-h-11 rounded-full px-4 text-sm font-black transition"
+                style={section === s ? { backgroundColor: T.accentColor, color: "#000" } : { backgroundColor: "rgba(255,255,255,0.05)", color: T.textMuted }}>
+                {SECTION_LABELS[s]}
+              </button>
+            ))}
+          </div>
           <div className="mt-4 flex flex-wrap items-center gap-2">
             {categories.map((c) => (
               <button
@@ -367,6 +385,15 @@ export default function Marketplace({ initialItems, initialError = false, header
               aria-label="Search capabilities"
               className="w-full rounded-xl border border-white/10 bg-white/[0.04] py-2.5 pl-10 pr-4 text-sm text-white placeholder:text-white/30 focus:border-white/25 focus:outline-none"
             />
+          </div>
+                    <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Marketplace sections">
+            {(Object.keys(SECTION_LABELS) as Array<keyof typeof SECTION_LABELS>).map((s) => (
+              <button key={s} onClick={() => setSection(s)} aria-pressed={section === s}
+                className="min-h-11 rounded-full px-4 text-sm font-black transition"
+                style={section === s ? { backgroundColor: T.accentColor, color: "#000" } : { backgroundColor: "rgba(255,255,255,0.05)", color: T.textMuted }}>
+                {SECTION_LABELS[s]}
+              </button>
+            ))}
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-2">
             {categories.map((c) => (
@@ -462,12 +489,20 @@ export default function Marketplace({ initialItems, initialError = false, header
               </section>
             )}
 
-            <section aria-label="Explore capabilities">
+            {(section === "all" && view === "all" && query.trim() === "" && category === "all"
+              ? (["templates", "apps", "skills"] as const).map((s) => ({
+                  key: s,
+                  label: SECTION_LABELS[s],
+                  list: explore.filter((i) => SECTION_TYPES[s].includes(i.item_type)),
+                })).filter((g) => g.list.length > 0)
+              : [{ key: "explore" as const, label: section === "all" ? "Explore" : SECTION_LABELS[section], list: explore }]
+            ).map((group) => (
+            <section key={group.key} aria-label={`${group.label} capabilities`} className="mb-8">
               <h2 className="mb-3 text-xs font-black uppercase tracking-widest text-white/40">
-                Explore
+                {group.label}
               </h2>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {explore.map((item) => (
+                {group.list.map((item) => (
                   <CapabilityCard
                     key={item.id}
                     item={item}
@@ -483,6 +518,7 @@ export default function Marketplace({ initialItems, initialError = false, header
                 ))}
               </div>
             </section>
+            ))}
           </>
         )}
       </ProductFrame>
@@ -589,6 +625,10 @@ const CapabilityCard = memo(function CapabilityCard({
       className="group flex cursor-pointer flex-col rounded-2xl border p-5 transition-all hover:-translate-y-1"
       style={{ borderColor: borderColor + "40", backgroundColor: boxBg }}
     >
+      <div aria-hidden="true" className="mb-4 flex h-24 items-center justify-center rounded-xl"
+        style={{ background: `linear-gradient(135deg, ${categoryColor}26, transparent)`, border: `1px solid ${categoryColor}30` }}>
+        <span className="text-4xl">{item.icon || <TypeIcon size={36} style={{ color: categoryColor }} />}</span>
+      </div>
       {/* 1. icon + capability name */}
       <div className="flex items-center gap-3">
         <div

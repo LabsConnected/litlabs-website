@@ -35,6 +35,7 @@ import { useUser, useClerk, SignInButton } from "@clerk/nextjs";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { useProfile } from "@/context/ProfileContext";
 import { useWallet } from "@/context/WalletContext";
+import { getWalletDisplay } from "@/lib/wallet-display";
 import { LogIn, ChevronDown, User, Settings, CreditCard, BarChart3, LayoutGrid, LogOut, Coins } from "lucide-react";
 
 type NavAuthProps = {
@@ -114,7 +115,13 @@ function UpgradeButton() {
 /*  AI Credits / Usage badge                                           */
 /* ------------------------------------------------------------------ */
 function UsageBadge({ accentColor }: { accentColor: string }) {
-  const { balance, isLoading } = useWallet();
+  // FR-054 / FR-061 round-2: render through the ONE shared formatter —
+  // the raw-balance read showed the billing-exempt owner a bucket total
+  // (every other surface shows "DEV ∞") and a confident number even on
+  // a failed fetch. The badge itself stays desktop-only (hidden below
+  // the md breakpoint); on narrow screens the balance is reachable in
+  // the NavAuth account menu (see AuthInner's dropdown balance row).
+  const walletDisplay = getWalletDisplay(useWallet());
   return (
     <span
       className="hidden md:flex shrink-0 items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold"
@@ -126,7 +133,12 @@ function UsageBadge({ accentColor }: { accentColor: string }) {
       }}
       title="Your AI credits balance"
     >
-      <Coins size={11} /> {isLoading ? "—" : balance.toLocaleString()}
+      <Coins size={11} />{" "}
+      {walletDisplay.kind === "loading"
+        ? "—"
+        : walletDisplay.kind === "error"
+          ? "--"
+          : walletDisplay.text}
     </span>
   );
 }
@@ -139,6 +151,7 @@ function AuthInner({ linkColor }: NavAuthProps) {
   const { user } = useUser();
   const { signOut } = useClerk();
   const { profile } = useProfile();
+  const walletDisplay = getWalletDisplay(useWallet());
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -274,6 +287,25 @@ function AuthInner({ linkColor }: NavAuthProps) {
           <div className="mb-1.5 rounded-lg px-3 py-2" style={{ background: "rgba(168,85,247,0.06)" }}>
             <p className="truncate text-xs font-black" style={{ color: "#eef4ff" }}>{firstName}</p>
             <p className="truncate text-[10px]" style={{ color: "rgba(238,244,255,0.4)" }}>@{username}</p>
+          </div>
+
+          {/* LiTTBits balance — the header UsageBadge is hidden below
+              the md breakpoint, so the account menu carries the figure
+              at every width (FR-061 round-2, staging 2026-12-05),
+              rendered through the shared wallet formatter. */}
+          <div
+            className="mb-1.5 flex items-center gap-2 rounded-lg px-3 py-2"
+            style={{ background: "rgba(182,255,74,0.07)" }}
+            data-testid="nav-auth-balance"
+          >
+            <Coins size={13} style={{ color: "#B6FF4A" }} />
+            <span className="text-xs font-bold" style={{ color: "#eef4ff" }}>
+              {walletDisplay.kind === "loading"
+                ? "LiTTBits —"
+                : walletDisplay.kind === "error"
+                  ? "LiTTBits unavailable"
+                  : `${walletDisplay.text} LiTTBits`}
+            </span>
           </div>
 
           <DropdownItem href="/profile" icon={<User size={14} />} label="Account" />

@@ -38,6 +38,7 @@ import type {
   ToolDefinition,
 } from "@litt/agent-core";
 import { getProvider, ensureOllamaModelResident, resolveOllamaRouteCandidates, type ProviderId } from "@litt/models";
+import { readOllamaOptions } from "./config.js";
 import { resolveLocalLaneEndpoint } from "./local-lane.js";
 import type { RoutedModel } from "./model-runtime.js";
 import {
@@ -278,6 +279,67 @@ function resolveOllamaReasoningEffort(): string | undefined {
 function resolveOllamaKeepAlive(): string | undefined {
   const v = process.env.OLLAMA_KEEP_ALIVE?.trim();
   return v || undefined;
+}
+
+/**
+ * Per-request Ollama runtime options (num_gpu, num_ctx, num_thread, ...).
+ *
+ * Measured 2026-12-08 on the target PC (i5-9300H / 32 GB / GTX 1050 3 GB):
+ * litt-builder:8k decodes 11.5 tok/s when the daemon is left to place the
+ * 2.73 GB model itself and 17.2 tok/s with num_gpu 32 (~50 % offload), which is
+ * also 29 % less wall time for the same 96 tokens. Full offload (num_gpu 99)
+ * spills and lands back at 11 tok/s.
+ *
+ * The split is machine-specific — on a GPU-less device it would be wrong — so
+ * it is never hardcoded: the operator sets LITT_OLLAMA_OPTIONS (JSON) and the
+ * value is passed through only when it parses to a flat numeric/string map.
+ * Unset or invalid means the request body is byte-identical to before.
+ */
+const OLLAMA_OPTION_KEYS = new Set([
+  "num_ctx",
+  "num_batch",
+  "num_gpu",
+  "num_thread",
+  "num_predict",
+  "num_keep",
+  "temperature",
+  "top_k",
+  "top_p",
+  "repeat_penalty",
+  "seed",
+]);
+
+function resolveOllamaOptions(): Record<string, number | string> | undefined {
+  const fromEnv = resolveOllamaOptionsFromEnv();
+  if (fromEnv) return fromEnv;
+  // Per-machine persistence: ~/.litt/config.json { "ollamaOptions": {...} },
+  // written from measured benchmarks on this device.
+  const fromConfig = readOllamaOptions();
+  if (!fromConfig) return undefined;
+  const filtered: Record<string, number | string> = {};
+  for (const [key, value] of Object.entries(fromConfig)) {
+    if (OLLAMA_OPTION_KEYS.has(key)) filtered[key] = value;
+  }
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
+function resolveOllamaOptionsFromEnv(): Record<string, number | string> | undefined {
+  const raw = process.env.LITT_OLLAMA_OPTIONS?.trim();
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const out: Record<string, number | string> = {};
+  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!OLLAMA_OPTION_KEYS.has(key)) continue;
+    if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+    else if (typeof value === "string") out[key] = value;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 // ─── Max tokens policy ──────────────────────────────────────────────
@@ -815,7 +877,7 @@ export class OpenRouterModelProvider implements ModelProvider {
         model: resolvedModel,
         actualServedModel,
         provider: "openrouter",
-        usage: { total_tokens: totalTokens || Math.ceil(content.length / 4) },
+        usage: { total_tokens: totalTokens },
         timing: { ttftMs: 0, generationMs: 0, totalMs: 0 },
         profile: this._profile,
       };
@@ -1109,6 +1171,14 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
           model: this._model,
           messages: messages.map((m) => ({ role: m.role, content: m.content })),
           stream: true,
+          // Streaming token counts are opt-in on the OpenAI wire format.
+          // Ollama (0.5+) and OpenAI both honour include_usage and emit a
+          // final chunk with prompt/completion totals; without it the run
+          // had no real usage to report. Providers that reject the field
+          // are left untouched.
+          ...(this.providerId === "ollama" || this.providerId === "openai"
+            ? { stream_options: { include_usage: true } }
+            : {}),
           // Provider-boundary parameter translation: OpenAI's newer model
           // families (gpt-5.x, o1, o3, etc.) reject the legacy `max_tokens`
           // parameter and require `max_completion_tokens`. Other
@@ -1138,6 +1208,11 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
           ...(this.providerId === "ollama" && resolveOllamaKeepAlive()
             ? { keep_alive: resolveOllamaKeepAlive() }
             : {}),
+          // Measured runtime knobs (see resolveOllamaOptions). Omitted when no
+          // validated value is configured, so the body is unchanged by default.
+          ...(this.providerId === "ollama" && resolveOllamaOptions()
+            ? { options: resolveOllamaOptions() }
+            : {}),
         }),
         signal: abort.signal,
       });
@@ -1151,6 +1226,14 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
       }
 
       let content = "";
+      // Hidden reasoning channel. Verified on this daemon (2026-12-08):
+      // litt-tools:4k is a thinking model whose OpenAI-bridge stream puts
+      // the whole answer in delta.reasoning and leaves delta.content empty
+      // until reasoning finishes — a 96-token cap therefore produced ZERO
+      // visible content. LiTT sends reasoning_effort:"none" by default,
+      // which restores content; this buffer is the fallback for daemons and
+      // models that ignore that field.
+      let reasoning = "";
       let totalTokens = 0;
       const isPinned = this._routingMode === "fixed";
       let resolvedModel = this._model;
@@ -1202,6 +1285,12 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
               content += delta.content;
               emit({ type: "delta", text: delta.content });
             }
+            const reasoningDelta = typeof delta?.reasoning === "string"
+              ? delta.reasoning
+              : typeof delta?.reasoning_content === "string"
+                ? delta.reasoning_content
+                : "";
+            if (reasoningDelta) reasoning += reasoningDelta;
             accumulateToolCalls(delta?.tool_calls);
             accumulateToolCalls(parsed.choices?.[0]?.message?.tool_calls);
             if (parsed.model) {
@@ -1221,6 +1310,14 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
             // Skip malformed/unparseable chunks
           }
         }
+      }
+
+      // Reasoning-only completion: the model produced an answer, just not on
+      // the visible channel. Reporting empty content would look like a failure
+      // and, for a tool-capable model, hide the only output it gave.
+      if (!content.trim() && reasoning.trim()) {
+        content = reasoning;
+        emit({ type: "delta", text: reasoning });
       }
 
       // Native tool_calls → internal fence format (same as OpenRouter).
@@ -1246,12 +1343,19 @@ export class OpenAICompatibleModelProvider implements ModelProvider {
 
       this._activeModel = resolvedModel;
 
+      // Report the provider's own count when it sent one; otherwise report
+      // nothing rather than inventing an estimate (total_tokens 0 means
+      // "not reported").
+      if (totalTokens > 0) {
+        emit({ type: "done", model: resolvedModel, usage: { total_tokens: totalTokens }, timing: { ttftMs: 0, generationMs: 0, totalMs: 0 } });
+      }
+
       return {
         content,
         model: resolvedModel,
         actualServedModel,
         provider: this.providerId,
-        usage: { total_tokens: totalTokens || Math.ceil(content.length / 4) },
+        usage: { total_tokens: totalTokens },
         timing: { ttftMs: 0, generationMs: 0, totalMs: 0 },
         profile: this._profile,
       };

@@ -932,7 +932,7 @@ export const TerminalPanel = forwardRef<
               )}
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => setRetryCount((c) => c + 1)}
+                  onClick={() => { clearTerminalTokenCache(); setRetryCount((c) => c + 1); }}
                   className="rounded bg-red-500/20 px-2 py-1 text-[9px] font-bold text-red-300 hover:bg-red-500/30"
                   aria-label="Retry PTY connection"
                 >
@@ -979,7 +979,7 @@ export const TerminalPanel = forwardRef<
               )}
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => setRetryCount((c) => c + 1)}
+                  onClick={() => { clearTerminalTokenCache(); setRetryCount((c) => c + 1); }}
                   className="rounded bg-amber-500/20 px-2 py-1 text-[9px] font-bold text-amber-300 hover:bg-amber-500/30"
                   aria-label="Retry PTY connection"
                 >

@@ -25,6 +25,18 @@ describe("text-lane guard — V1 no-tools directive", () => {
     expect(V1_NO_TOOLS_DIRECTIVE).toMatch(/plain words/);
   });
 
+  it("carries the FR-040 conversational contract: answer directly, never permission-gate a lookup", () => {
+    // The prose form of the tool-less failure: the runtime-context
+    // block's "MUST call the tool before answering" priming made the
+    // model announce a lookup and ask "May I proceed?" for ordinary
+    // factual questions — a permission ask this lane can never act on.
+    expect(V1_NO_TOOLS_DIRECTIVE).toMatch(/answer the user's question directly/i);
+    expect(V1_NO_TOOLS_DIRECTIVE).toMatch(/never ask permission to proceed/i);
+    expect(V1_NO_TOOLS_DIRECTIVE).toMatch(/May I proceed\?/);
+    expect(V1_NO_TOOLS_DIRECTIVE).toMatch(/no approval step/i);
+    expect(V1_NO_TOOLS_DIRECTIVE).toMatch(/never announce a lookup/i);
+  });
+
   it("appends the directive to the prompt", () => {
     const prompt = "You are LiTT. Answer the user.";
     const guarded = withV1NoToolsDirective(prompt);

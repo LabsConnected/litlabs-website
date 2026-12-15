@@ -82,6 +82,37 @@ describe("StudioActivityPanel — persisted run events as the Activity truth", (
     expect(screen.getByText("3 run events")).toBeInTheDocument();
   });
 
+  it("FR-076: the persisted all-routes label renders as history (past tense), never as current availability", async () => {
+    mockFetchFor([
+      actionEvent({
+        id: "e9",
+        type: "agent.status",
+        payload: { kind: "model_failed", model: "all-routes", category: "provider", label: "All AI routes unavailable" },
+      }),
+    ]);
+
+    render(<StudioActivityPanel runId="run-1" {...baseProps} />);
+
+    // The stored label is a present-tense availability claim from when
+    // the run recorded it; the panel frames it as that run's record.
+    expect(await screen.findByText("All AI routes were unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("All AI routes unavailable")).not.toBeInTheDocument();
+  });
+
+  it("FR-076: a named model's persisted failure label renders verbatim", async () => {
+    mockFetchFor([
+      actionEvent({
+        id: "e10",
+        type: "agent.status",
+        payload: { kind: "model_failed", model: "litt-builder:8k", category: "timeout", label: "Model failed: litt-builder:8k" },
+      }),
+    ]);
+
+    render(<StudioActivityPanel runId="run-1" {...baseProps} />);
+
+    expect(await screen.findByText("Model failed: litt-builder:8k")).toBeInTheDocument();
+  });
+
   it("renders the run-events empty state when the run produced no events", async () => {
     mockFetchFor([]);
 

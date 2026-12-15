@@ -20,7 +20,7 @@ import { OwnerTestModeIndicator } from "./OwnerTestModeIndicator";
 const OPTIONS = [
   { value: "owner", label: "OWNER", description: "Full owner access — all features, unlimited projects" },
   { value: "starter", label: "Starter", description: "1 project, 1,500 LiTTBits (one-time), no premium models" },
-  { value: "creator_beta", label: "Creator", description: "5 projects, 7.5K LiTTBits/mo, voice + GitHub" },
+  { value: "creator_beta", label: "Creator Beta", description: "5 projects, 7.5K LiTTBits/mo, voice + GitHub" },
   { value: "pro_builder_beta", label: "Pro Builder", description: "25 projects, 18K LiTTBits/mo, terminal + premium models" },
   { value: "zero_bits", label: "Zero-LiTTBits Test", description: "Owner access but balance treated as 0" },
 ] as const;

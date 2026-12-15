@@ -45,7 +45,7 @@ export default async function AgentDetailPage({
     agent.minimumPlan === "creator_lite"
       ? "Creator Lite"
       : agent.minimumPlan === "creator_beta"
-        ? "Creator"
+        ? "Creator Beta"
         : agent.minimumPlan === "pro_builder_beta"
           ? "Pro Builder"
           : "Free";

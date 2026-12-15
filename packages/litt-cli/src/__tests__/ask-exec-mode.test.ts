@@ -121,6 +121,63 @@ describe("ask execution-mode classification", () => {
     expect(resolveAskExecMode("Explain the build error")).toBe("agent");
     expect(resolveAskExecMode("How do I fix the failing test?")).toBe("agent");
   });
+
+  it("treats an explicit file action as execution even when the payload looks like code", () => {
+    // The literal content is not a code-generation signal. Zero-tool lanes
+    // cannot perform the action and used to report a false COMPLETE.
+    expect(
+      resolveAskExecMode(
+        "Create a file named w.txt containing exactly one line: installed-cli-ok. Then read w.txt back and confirm its contents.",
+      ),
+    ).toBe("agent");
+    expect(resolveAskExecMode("write notes.md with 'pnpm install the cli'")).toBe("agent");
+  });
+
+  it("routes explicit execution to the agent lane", () => {
+    // Live failure: this request was classified CHAT (zero tools), the model
+    // answered with a fabricated version, and the run reported complete.
+    expect(resolveAskExecMode("Run `node --version` and report the output.")).toBe("agent");
+    expect(resolveAskExecMode("Run node --version in the project and report the exact version string.")).toBe("agent");
+    expect(resolveAskExecMode("Execute `pnpm test` in this repo")).toBe("agent");
+    // Advisory phrasing never triggers the execution route (covered in
+    // @litt/agent-core's detectExecRequest tests).
+    expect(resolveAskExecMode("Hello, how are you?")).toBe("chat");
+  });
+
+  it("keeps a question-shaped workspace request on the agent lane", () => {
+    // Live false refusal (2026-12-09): "List the actual directory contents."
+    // reads like a question, so it was classified chat, stripped of every
+    // tool, given the "no filesystem" system prompt, and answered with
+    // "I cannot list ... I do not have access to the file system" — while
+    // the same request in the cockpit listed 125 real entries.
+    expect(resolveAskExecMode("List the actual directory contents.")).toBe("agent");
+    expect(resolveAskExecMode("What files are in this directory?")).toBe("agent");
+    expect(resolveAskExecMode("Can you read README.md and summarize it?")).toBe("agent");
+    // Pure conversation keeps the zero-tool lane.
+    expect(resolveAskExecMode("What is a monad?")).toBe("chat");
+    expect(resolveAskExecMode("Explain closures in JavaScript")).toBe("chat");
+  });
+
+  it("routes a conversational question with a prohibition clause to chat", () => {
+    // Release-blocking defect (2026-12-05): "Explain what a REST API is in
+    // three sentences. Do not modify any files or execute commands." was
+    // classified AGENT because "execute commands" matched detectExecRequest
+    // and the prohibition clause tripped the conversational evidence screen.
+    // The run entered project execution, attempted project.run twice without
+    // a command argument, and never answered.
+    expect(
+      resolveAskExecMode(
+        "Explain what a REST API is in three sentences. Do not modify any files or execute commands.",
+      ),
+    ).toBe("chat");
+    expect(
+      resolveAskExecMode("What is a REST API? Do not run any commands or modify files."),
+    ).toBe("chat");
+    // A prohibition that distributes over a list negates every member:
+    // "run the tests" is still execution when NOT coordinated under a
+    // negation.
+    expect(resolveAskExecMode("Explain X, but run the tests.")).toBe("agent");
+  });
 });
 
 describe("parseAskArgs", () => {

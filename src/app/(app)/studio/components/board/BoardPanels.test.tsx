@@ -173,18 +173,13 @@ describe("BoardChatPanel (Command Center)", () => {
   it("Jobs shows honest empty states when no run, project or conversation is in scope", () => {
     wrap(<BoardChatPanel {...chatProps} />);
     fireEvent.click(screen.getByTestId("board-chat-tab-jobs"));
-    expect(screen.getByTestId("board-chat-jobs-plan")).toHaveTextContent("No plan yet");
-    expect(screen.getByTestId("board-chat-jobs-worklog")).toHaveTextContent("No work logged yet");
-    expect(screen.getByTestId("board-chat-jobs-checks")).toHaveTextContent(
-      "No checks have run for this conversation yet.",
-    );
-    expect(screen.getByTestId("board-chat-jobs-live-steps-empty")).toBeInTheDocument();
-    expect(screen.getByTestId("board-chat-jobs-approvals")).toHaveTextContent(
-      "Approvals appear here once a project is open.",
-    );
-    expect(screen.getByTestId("board-chat-jobs-changes")).toHaveTextContent(
-      "Changes appear here once a project is open.",
-    );
+    expect(screen.getByTestId("board-chat-jobs-status")).toBeInTheDocument();
+    expect(screen.queryByTestId("board-chat-jobs-plan")).toBeNull();
+    expect(screen.queryByTestId("board-chat-jobs-worklog")).toBeNull();
+    expect(screen.queryByTestId("board-chat-jobs-checks")).toBeNull();
+    expect(screen.queryByTestId("board-chat-jobs-live-steps-empty")).toBeNull();
+    expect(screen.queryByTestId("board-chat-jobs-approvals")).toBeNull();
+    expect(screen.queryByTestId("board-chat-jobs-changes")).toBeNull();
     // No feed panel is mounted against a null project/conversation.
     expect(screen.queryByTestId("jobs-approvals-stub")).toBeNull();
     expect(screen.queryByTestId("jobs-changes-stub")).toBeNull();

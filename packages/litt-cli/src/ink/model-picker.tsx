@@ -318,26 +318,46 @@ export function ModelPicker({
             </Box>
           )}
 
-          {groups.local.length > 0 && (
-            <Box flexDirection="column">
-              <Text dimColor bold>LOCAL{query ? "" : " — installed"}</Text>
-              {groups.local.map((row) => renderRow(row, selectedIdx))}
-            </Box>
-          )}
+          {/* Scroll window — the cursor (selectedIdx indexes
+              selectableModels = local++cloud, which is also the render
+              order of the first two groups) is kept visible. */}
+          {(() => {
+            const VISIBLE_ROWS = 10;
+            const allRows = [...groups.local, ...groups.cloud, ...groups.unavailable];
+            const cursorRenderIdx = Math.min(selectedIdx, Math.max(0, allRows.length - 1));
+            const maxStart = Math.max(0, allRows.length - VISIBLE_ROWS);
+            const winStart = Math.min(Math.max(0, cursorRenderIdx - Math.floor(VISIBLE_ROWS / 2)), maxStart);
+            const winEnd = winStart + VISIBLE_ROWS;
+            const cloudStart = groups.local.length;
+            const unavailStart = groups.local.length + groups.cloud.length;
+            const inWindow = (i: number) => i >= winStart && i < winEnd;
+            const groupHasVisible = (start: number, len: number) =>
+              len > 0 && start + len > winStart && start < winEnd;
+            return (
+              <>
+                {groupHasVisible(0, groups.local.length) && (
+                  <Box flexDirection="column">
+                    <Text dimColor bold>LOCAL{query ? "" : " — installed"}</Text>
+                    {groups.local.map((row, i) => inWindow(i) ? renderRow(row, selectedIdx) : null)}
+                  </Box>
+                )}
 
-          {groups.cloud.length > 0 && (
-            <Box flexDirection="column" marginTop={groups.local.length > 0 ? 1 : 0}>
-              <Text dimColor bold>CLOUD</Text>
-              {groups.cloud.map((row) => renderRow(row, selectedIdx))}
-            </Box>
-          )}
+                {groupHasVisible(cloudStart, groups.cloud.length) && (
+                  <Box flexDirection="column" marginTop={groups.local.length > 0 ? 1 : 0}>
+                    <Text dimColor bold>CLOUD</Text>
+                    {groups.cloud.map((row, i) => inWindow(cloudStart + i) ? renderRow(row, selectedIdx) : null)}
+                  </Box>
+                )}
 
-          {groups.unavailable.length > 0 && (
-            <Box flexDirection="column" marginTop={1}>
-              <Text dimColor bold>UNAVAILABLE</Text>
-              {groups.unavailable.map((row) => renderRow(row, selectedIdx))}
-            </Box>
-          )}
+                {groupHasVisible(unavailStart, groups.unavailable.length) && (
+                  <Box flexDirection="column" marginTop={1}>
+                    <Text dimColor bold>UNAVAILABLE</Text>
+                    {groups.unavailable.map((row, i) => inWindow(unavailStart + i) ? renderRow(row, selectedIdx) : null)}
+                  </Box>
+                )}
+              </>
+            );
+          })()}
 
           {filtered.length === 0 && !loading && (
             <Text dimColor>No models match “{query}”.</Text>

@@ -11,7 +11,7 @@ import type { PlanId } from "@/config/plans";
 const PLAN_DISPLAY_LABELS: Record<PlanId, string> = {
   starter: "Starter",
   creator_lite: "Creator Lite",
-  creator_beta: "Creator",
+  creator_beta: "Creator Beta",
   pro_builder_beta: "Pro Builder",
   founder: "Founding Member",
   owner: "Owner",

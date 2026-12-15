@@ -221,8 +221,44 @@ export const OLLAMA_ROUTE_ENV_VARS = {
   tailscale: "OLLAMA_TAILSCALE_URL",
 } as const;
 
-/** Default probe order — local machine first, then LAN, then Tailscale. */
-const DEFAULT_TIER_ORDER: OllamaRouteTier[] = ["local", "lan", "tailscale"];
+/** Every tier, in the desktop default order — also the validation list. */
+const ALL_TIERS: OllamaRouteTier[] = ["local", "lan", "tailscale"];
+
+/** Termux's fixed install prefix; Android also exports ANDROID_ROOT. */
+const TERMUX_PREFIX_RE = /^\/data\/data\/com\.termux(?:\/|$)/;
+
+/**
+ * Is this process running on Android/Termux?
+ *
+ * Reads the injected env rather than process.platform (Termux reports
+ * "linux"), so callers keep the pure getEnv contract.
+ */
+function isAndroidHost(getEnv: EnvGetter): boolean {
+  if (TERMUX_PREFIX_RE.test(getEnv("PREFIX") ?? "")) return true;
+  return Boolean(getEnv("ANDROID_ROOT") || getEnv("ANDROID_DATA"));
+}
+
+/**
+ * Default probe order for this host.
+ *
+ * Desktop: this machine's Ollama first — it is the fastest route and the
+ * model is already local.
+ *
+ * Android/Termux: the PC over Tailscale first. The phone's own Ollama is
+ * a small (1–2B) model that competes with the OS for RAM and heats the
+ * device; the PC's daemon is the intended inference host for the CLI.
+ * Phone-local inference stays a candidate — an optional fallback when the
+ * PC is unreachable — it is simply no longer preferred. That keeps the
+ * thermal/memory guards (pocket-ai-guard, litt-heavy, the Ollama load
+ * gate) meaningful instead of triggering on every request.
+ *
+ * OLLAMA_ROUTE_ORDER always overrides this.
+ */
+function defaultTierOrder(getEnv: EnvGetter): OllamaRouteTier[] {
+  return isAndroidHost(getEnv)
+    ? ["tailscale", "lan", "local"]
+    : ["local", "lan", "tailscale"];
+}
 
 /**
  * Tier order requested via OLLAMA_ROUTE_ORDER — a comma-separated list of
@@ -235,17 +271,18 @@ const DEFAULT_TIER_ORDER: OllamaRouteTier[] = ["local", "lan", "tailscale"];
 function resolveTierOrder(getEnv: EnvGetter): OllamaRouteTier[] {
   const raw = getEnv(OLLAMA_ROUTE_ENV_VARS.order)?.trim();
   const strict = getEnv("OLLAMA_ROUTE_STRICT") === "1";
-  if (!raw) return strict ? [] : DEFAULT_TIER_ORDER;
+  const fallback = defaultTierOrder(getEnv);
+  if (!raw) return strict ? [] : fallback;
   const wanted = raw
     .split(",")
     .map((token) => token.trim().toLowerCase())
     .filter((token): token is OllamaRouteTier =>
-      DEFAULT_TIER_ORDER.includes(token as OllamaRouteTier),
+      ALL_TIERS.includes(token as OllamaRouteTier),
     );
-  if (wanted.length === 0) return strict ? [] : DEFAULT_TIER_ORDER;
+  if (wanted.length === 0) return strict ? [] : fallback;
   const unique = [...new Set(wanted)];
   if (strict) return unique;
-  return [...unique, ...DEFAULT_TIER_ORDER.filter((tier) => !unique.includes(tier))];
+  return [...unique, ...fallback.filter((tier) => !unique.includes(tier))];
 }
 
 /**
@@ -281,11 +318,38 @@ function isStrictRemoteEndpoint(
   return false;
 }
 
+/**
+ * Which network tier an endpoint address belongs to.
+ *
+ * A pinned override used to be labelled "local" unconditionally, so a
+ * phone pinned to its PC reported "LOCAL OLLAMA http://100.x" — the route
+ * that was actually serving requests was mislabelled on every surface
+ * that prints the lane (cockpit header, `litt services`, receipts). The
+ * address is the truth, so classify from it.
+ */
+export function ollamaEndpointTier(endpoint: string): OllamaRouteTier {
+  let host: string;
+  try {
+    host = new URL(endpoint).hostname.replace(/^\[|\]$/g, "");
+  } catch {
+    return "local";
+  }
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1") return "local";
+  const octets = host.split(".").map(Number);
+  if (octets.length === 4 && octets.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+    const [a, b] = octets;
+    // Tailscale hands out 100.64.0.0/10 (CGNAT) addresses.
+    if (a === 100 && b >= 64 && b <= 127) return "tailscale";
+  }
+  return "lan";
+}
+
 export function resolveOllamaRouteCandidates(getEnv: EnvGetter): OllamaRouteCandidate[] {
   const override = normalizeOllamaEndpoint(getEnv(OLLAMA_ROUTE_ENV_VARS.override));
   const strict = getEnv("OLLAMA_ROUTE_STRICT") === "1";
   if (override && !strict) {
-    return [{ tier: "local", label: OLLAMA_ROUTE_LABELS.local, endpoint: override }];
+    const tier = ollamaEndpointTier(override);
+    return [{ tier, label: OLLAMA_ROUTE_LABELS[tier], endpoint: override }];
   }
 
   const seen = new Set<string>();

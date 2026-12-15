@@ -538,6 +538,83 @@ describe("Token Exchange", () => {
     }
   });
 
+  it("network failure during refresh → token_refresh_unavailable, NOT token_refresh", async () => {
+    // Transient failures must never be classified as credential death —
+    // token_refresh maps to auth_expired, which clears the stored login.
+    fetchSpy.mockRejectedValueOnce(new Error("fetch failed"));
+
+    try {
+      await refreshAccessToken({
+        issuer: "https://clerk.test.com",
+        clientId: "test-client-id",
+        refreshToken: "valid",
+      });
+      expect.fail("Should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(AuthError);
+      expect((error as AuthError).code).toBe("token_refresh_unavailable");
+    }
+  });
+
+  it("HTTP 500 during refresh → token_refresh_unavailable", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      new Response("upstream error", { status: 500 }),
+    );
+
+    try {
+      await refreshAccessToken({
+        issuer: "https://clerk.test.com",
+        clientId: "test-client-id",
+        refreshToken: "valid",
+      });
+      expect.fail("Should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(AuthError);
+      expect((error as AuthError).code).toBe("token_refresh_unavailable");
+    }
+  });
+
+  it("HTTP 429 rate limit during refresh → token_refresh_unavailable", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "slow_down" }), { status: 429, headers: { "Content-Type": "application/json" } }),
+    );
+
+    try {
+      await refreshAccessToken({
+        issuer: "https://clerk.test.com",
+        clientId: "test-client-id",
+        refreshToken: "valid",
+      });
+      expect.fail("Should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(AuthError);
+      expect((error as AuthError).code).toBe("token_refresh_unavailable");
+    }
+  });
+
+  it("HTTP 400 with non-invalid_grant error → token_refresh_unavailable", async () => {
+    // e.g. invalid_client means OUR client config is wrong — the user's
+    // stored credential is not proven dead and must not be cleared.
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        error: "invalid_client",
+        error_description: "Client authentication failed",
+      }), { status: 400, headers: { "Content-Type": "application/json" } }),
+    );
+
+    try {
+      await refreshAccessToken({
+        issuer: "https://clerk.test.com",
+        clientId: "test-client-id",
+        refreshToken: "valid",
+      });
+      expect.fail("Should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(AuthError);
+      expect((error as AuthError).code).toBe("token_refresh_unavailable");
+    }
+  });
+
   it("fetches user info", async () => {
     fetchSpy.mockResolvedValueOnce(
       new Response(JSON.stringify({

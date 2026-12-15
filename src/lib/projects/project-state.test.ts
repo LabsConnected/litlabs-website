@@ -46,6 +46,33 @@ describe("describeProjectState — reference derivation (used by /projects)", ()
     expect(s.label).toBe("Saved");
   });
 
+  it("workspace ready with a served preview URL reads as Preview ready even when the runtime never started (static preview)", () => {
+    const s = describeProjectState(
+      {
+        workspaceStatus: "ready",
+        runtimeStatus: "stopped",
+        updatedAt: iso(1000),
+        previewUrl: "https://example.com/sites/project/abc",
+      },
+      NOW,
+    );
+    expect(s.label).toBe("Preview ready");
+    expect(s.detail).toBeNull();
+  });
+
+  it("workspace ready with a null preview URL still reads as Saved", () => {
+    const s = describeProjectState(
+      {
+        workspaceStatus: "ready",
+        runtimeStatus: "stopped",
+        updatedAt: iso(1000),
+        previewUrl: null,
+      },
+      NOW,
+    );
+    expect(s.label).toBe("Saved");
+  });
+
   it("failed workspace carrying HOST_EXECUTION_DISABLED reads as unavailable with NO retry", () => {
     const s = describeProjectState(
       {

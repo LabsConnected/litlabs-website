@@ -97,18 +97,23 @@ export function resolveDispatch(rawArgs: string[]): DispatchResult {
   const targetOverride: "local" | "remote" | undefined =
     useRemote ? "remote" : localIdx !== -1 ? "local" : undefined;
 
-  // Extract --mode flag
+  // Extract --mode flag. modeIdx is an index into argsWithoutLocal, so every
+  // read and slice below must stay on that SAME array — reading or slicing
+  // argsWithoutRemote instead (an array --local may have already been
+  // removed from, shifting positions by one) picked up "--mode" itself as
+  // the mode value and left "--local" or the mode word unstripped,
+  // depending on flag order.
   const modeIdx = argsWithoutLocal.indexOf("--mode");
   let mode: "plan" | "act" | "auto" = "act";
   let argsWithoutMode = argsWithoutLocal;
-  if (modeIdx !== -1 && modeIdx + 1 < argsWithoutRemote.length) {
-    const modeVal = argsWithoutRemote[modeIdx + 1];
+  if (modeIdx !== -1 && modeIdx + 1 < argsWithoutLocal.length) {
+    const modeVal = argsWithoutLocal[modeIdx + 1];
     if (modeVal === "plan" || modeVal === "act" || modeVal === "auto") {
       mode = modeVal;
     }
     argsWithoutMode = [
-      ...argsWithoutRemote.slice(0, modeIdx),
-      ...argsWithoutRemote.slice(modeIdx + 2),
+      ...argsWithoutLocal.slice(0, modeIdx),
+      ...argsWithoutLocal.slice(modeIdx + 2),
     ];
   }
 

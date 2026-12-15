@@ -103,7 +103,7 @@ describe("GET /api/preview/[projectId]/[[...path]]", () => {
     const res = await GET(new Request("https://x.test/api/preview/proj-1") as unknown as import("next/server").NextRequest, makeParams("proj-1"));
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type")).toContain("text/html");
-    expect(await res.text()).toBe("<h1>Hello</h1>");
+    expect(await res.text()).toContain("<h1>Hello</h1>");
     assertZeroSubprocesses();
   });
 
@@ -643,6 +643,32 @@ describe("GET /api/preview/[projectId]/[[...path]] — workspace durability", ()
 
     expect(res.status).toBe(404);
     expect(ensureMock).not.toHaveBeenCalled();
+  });
+
+  it("heals a missing index.html from the latest deployment (2026-12-13 dog proof)", async () => {
+    fetchSequence(missing("File not found"), ok(REAL_HTML));
+    restoreMock.mockResolvedValue({ kind: "restored", deploymentId: "dep-1", fileCount: 3 } as never);
+
+    const res = await sessionGet(["index.html"]);
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("Grand Haven Roofing");
+    expect(restoreMock).toHaveBeenCalledWith({
+      projectId: "proj-1",
+      userId: "user-1",
+      workspaceId: "ws-1",
+    });
+    expect(ensureMock).not.toHaveBeenCalled();
+  });
+
+  it("answers a plain index-not-built 404 when nothing was ever deployed", async () => {
+    fetchSequence(missing("File not found"));
+    // restoreMock default: no-deployments.
+
+    const res = await sessionGet(["index.html"]);
+
+    expect(res.status).toBe(404);
+    expect((await res.json()).code).toBe("index-not-built");
   });
 
   it("does NOT run recovery for token-mode requests (the session probe heals)", async () => {

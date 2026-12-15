@@ -191,6 +191,11 @@ export interface BoardPanelBindingsProps {
   onDeployRequest: (target: DeployTargetChoice) => void;
   /** The BoardChatPanel element (Command Center), built by CommandStudio. */
   chatContent: ReactNode;
+  /** Media panel "Add to chat": the current conversation of the
+   *  current project + the chat's message reload, threaded to
+   *  BoardMediaPanel (same contract as the classic Media panel). */
+  conversationId?: string | null;
+  onAttachedToChat?: (conversationId: string) => void;
   /** The Canvas & Design stage element, built by CommandStudio.
    *  Threaded into CodeWorkspace (Canvas / Design lives in Code now). */
   canvasContent: ReactNode;
@@ -262,7 +267,11 @@ export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
     case "media":
       return (
         <div className="h-full min-h-0" data-testid="board-binding-media">
-          <BoardMediaPanel projectId={projectId} />
+          <BoardMediaPanel
+            projectId={projectId}
+            conversationId={props.conversationId}
+            onAttachedToChat={props.onAttachedToChat}
+          />
         </div>
       );
     case "browser":

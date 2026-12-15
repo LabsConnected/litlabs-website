@@ -88,7 +88,12 @@ export async function pullAccountModelDefault(
   let accessToken: string | null;
   try {
     accessToken = await resolveAccessToken(options.accessToken);
-  } catch {
+  } catch (error) {
+    // auth_unavailable = transient token-endpoint failure — the session
+    // may still be valid, so report it as offline, not credential death.
+    if (error instanceof RemoteUnavailableError && error.reason === "auth_unavailable") {
+      return { ok: false, reason: "offline" };
+    }
     return { ok: false, reason: "auth_expired" };
   }
   if (!accessToken) {
@@ -150,7 +155,12 @@ export async function pushAccountModelDefault(
   let accessToken: string | null;
   try {
     accessToken = await resolveAccessToken(options.accessToken);
-  } catch {
+  } catch (error) {
+    // auth_unavailable = transient token-endpoint failure — the session
+    // may still be valid, so report it as offline, not credential death.
+    if (error instanceof RemoteUnavailableError && error.reason === "auth_unavailable") {
+      return { ok: false, reason: "offline" };
+    }
     return { ok: false, reason: "auth_expired" };
   }
   if (!accessToken) {

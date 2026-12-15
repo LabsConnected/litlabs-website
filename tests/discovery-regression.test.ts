@@ -524,7 +524,10 @@ describe("Discovery regression — trailer sources", () => {
   it("keeps the trailer and the old tour off the homepage", () => {
     expect(homeSrc).not.toContain("litt-trailer");
     expect(homeSrc).not.toContain("StudioTour");
-    expect(homeSrc).toContain("After Midnight");
+    // The simulated After Midnight mission panel that used to anchor the
+    // hero was removed entirely by the seven-section homepage restructure
+    // (owner order, 2026-12-05) — the ban now covers the demo panel too.
+    expect(homeSrc).not.toContain("After Midnight");
   });
 
   it("ships both trailer assets in public/demos", () => {

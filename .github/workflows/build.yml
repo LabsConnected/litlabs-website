@@ -115,8 +115,57 @@ jobs:
       - name: Install Playwright Chromium for Vitest browser tests
         run: pnpm exec playwright install --with-deps chromium
 
-      - name: Test
-        run: pnpm test
+      # 8 shards: a single Vitest worker accumulates jsdom/module memory
+      # across files and dies with JS heap OOM at ~4GB on 239-file shards
+      # (all tests pass, worker exit fails the step). ~120 files per
+      # shard keeps the worker heap well under the limit.
+      - name: Test shard 1/8
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node scripts/ci-vitest-shard.mjs 1/8
+
+      - name: Test shard 2/8
+        if: always()
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node scripts/ci-vitest-shard.mjs 2/8
+
+      - name: Test shard 3/8
+        if: always()
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node scripts/ci-vitest-shard.mjs 3/8
+
+      - name: Test shard 4/8
+        if: always()
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node scripts/ci-vitest-shard.mjs 4/8
+
+      - name: Test shard 5/8
+        if: always()
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node scripts/ci-vitest-shard.mjs 5/8
+
+      - name: Test shard 6/8
+        if: always()
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node scripts/ci-vitest-shard.mjs 6/8
+
+      - name: Test shard 7/8
+        if: always()
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node scripts/ci-vitest-shard.mjs 7/8
+
+      - name: Test shard 8/8
+        if: always()
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node scripts/ci-vitest-shard.mjs 8/8
+
 
       - name: Production build
         run: pnpm build

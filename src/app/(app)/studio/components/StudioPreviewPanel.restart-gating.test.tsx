@@ -101,7 +101,7 @@ describe("StudioPreviewPanel — restart gating once the refusal is known", () =
 
     // The panel settles unreachable — the state #901's state-scoped gate
     // did not cover, where the pane CTA still offered a prepare attempt.
-    await screen.findAllByText("Preview runtime unreachable");
+    await screen.findAllByText(/Preview service is not answering/);
     expect(screen.queryByTestId("preview-restart")).toBeNull();
     expect(screen.queryByTestId("preview-prepare")).toBeNull();
     expect(screen.queryByRole("button", { name: /restart static view/i })).toBeNull();
@@ -119,7 +119,7 @@ describe("StudioPreviewPanel — restart gating once the refusal is known", () =
     });
     renderPanel(null);
 
-    await screen.findAllByText("Preview runtime unreachable");
+    await screen.findAllByText(/Preview service is not answering/);
     expect(screen.queryByTestId("preview-restart")).toBeNull();
     expect(screen.queryByTestId("preview-prepare")).toBeNull();
     expect(screen.queryByRole("button", { name: /restart static view/i })).toBeNull();

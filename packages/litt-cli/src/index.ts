@@ -153,6 +153,20 @@ function applyOllamaRoutingFile(dir: string): void {
   if (process.env.LITT_OLLAMA_URL === undefined) process.env.LITT_OLLAMA_URL = selected;
   if (process.env.OLLAMA_HOST === undefined) process.env.OLLAMA_HOST = selected;
   if (process.env.OLLAMA_ROUTE_ORDER === undefined) process.env.OLLAMA_ROUTE_ORDER = routeOrder;
+  // The model pin lives in the same script, one per mode branch. Without
+  // it a non-shell run (ssh, bridge, cron) silently fell back to the
+  // built-in default while an interactive shell used the operator's pin —
+  // observed: the same phone asked the PC for litt-builder:8k over ssh
+  // (wrong arithmetic) and litt-coder:8k from a shell (right). Apply the
+  // pin for the branch that this mode actually selects.
+  if (process.env.LITT_MODEL === undefined) {
+    const elseAt = src.search(/^\s*else\s*$/m);
+    const branch = elseAt > 0
+      ? (mode === "standalone" ? src.slice(0, elseAt) : src.slice(elseAt))
+      : src;
+    const modelPin = branch.match(/export\s+LITT_MODEL=["']?([^"'\s]+)["']?/)?.[1];
+    if (modelPin) process.env.LITT_MODEL = modelPin;
+  }
 }
 
 /**
@@ -223,6 +237,7 @@ const COMMANDS: Record<string, CommandHandler> = {
   workspace: lazy(() => import("./commands/workspace.js"), "workspaceCommand"),
   "workspace-hygiene": lazy(() => import("./commands/workspace-hygiene.js"), "workspaceHygieneCommand"),
   services: lazy(() => import("./commands/services.js"), "servicesCommand"),
+  mcp: lazy(() => import("./commands/mcp.js"), "mcpCommand"),
   // Production operator commands
   "production-doctor": lazy(() => import("./commands/production-doctor.js"), "productionDoctorCommand"),
   "production-finish": lazy(() => import("./commands/production-finish.js"), "productionFinishCommand"),
@@ -302,7 +317,7 @@ const LAZY_COMMANDS = new Set(["cockpit", "shell", "tui"]);
  * features remain auth-gated at the provider level (resolveModelProvider
  * and awaitRemoteReady enforce this at call time, not at the gate).
  */
-const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "workspace-hygiene", "services", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "mission"]);
+const LOGGED_OUT_ALLOWED = new Set(["login", "logout", "whoami", "workspace", "workspace-hygiene", "services", "mcp", "doctor", "version", "help", "runs", "repair", "production-doctor", "production-finish", "stripe-doctor", "stripe-repair", "stripe-sandbox", "deploy-verify", "studio-acceptance", "production", "stripe", "deploy", "studio", "pc", "pc-status", "pc-perf", "pc-tasks", "mission"]);
 
 /**
  * LITT_LOCAL_ONLY=1 or LITT_LOCAL_MODE=1 lets the cockpit launch
@@ -601,12 +616,14 @@ async function main(): Promise<number> {
   // ASK can operate completely credential-free when a real local model lane
   // exists. Probe only when needed; cockpit and remote commands do not pay
   // for this localhost request.
+  perfMark("main:before-local-probe");
   let localProviderAvailable =
     command === "ask" &&
     localTarget &&
     !byokKeyPresent
       ? (await (await import("./lib/local-lane.js")).probeLocalLane()).available
       : false;
+  perfMark("main:after-local-probe");
 
   // Local lane down on a machine that HAS the dependency: give the shared
   // service manager one silent, deduplicated chance to start it, then
@@ -773,20 +790,41 @@ async function main(): Promise<number> {
     const startCwd = resolveProjectCwd(dispatch.cwd);
     // detectProject shells out to git (branch/sha/remote/status) — calling
     // it three times here tripled that cost on every session command.
+    //
+    // Measured (LITT_PERF=1 bisection, 2026-12-08): this call costs
+    // ~150-160ms on Windows (four git subprocess spawns) and this call
+    // site only reads rootDir/hasPackageJson/isSelfInstall below — the
+    // git fields are unused HERE. A skipGit variant was tried and
+    // reverted: ask.ts's own later detectProject() call on the same dir
+    // genuinely needs the full git info, and detectProjectCache (TTL
+    // below) already serves it that result for free from THIS call.
+    // Splitting the two calls onto separate cache keys just moved the
+    // same unavoidable ~150ms cost onto ask.ts instead of removing it —
+    // confirmed by a real before/after measurement showing no net change.
+    perfMark("main:before-detect");
     const detected = detectProject(startCwd);
+    perfMark("main:after-detect");
     let projectRoot = detected.rootDir;
     if (!structuredAsk && (!detected.hasPackageJson || detected.isSelfInstall)) {
-      const resolved = await resolveActiveProject({ cwd: startCwd });
+      // A picker cannot be answered without a TTY (--json/--jsonl, --yes
+      // over ssh, bridge/cron callers). Running it anyway printed a wall of
+      // unrelated "available projects" and then failed the command; those
+      // runs resolve non-interactively instead.
+      const canPrompt = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+      const resolved = await resolveActiveProject({ cwd: startCwd, nonInteractive: !canPrompt });
       if (resolved) {
         projectRoot = resolved.project.rootDir;
       }
     }
+    perfMark("main:before-create-session");
     const { createRuntimeSession } = await import("./lib/runtime-session.js");
     session = createRuntimeSession({ cwd: projectRoot, mode });
+    perfMark("main:after-create-session");
     // Install Ctrl+C handler for all session commands
     if (command !== "ask") session.installSigintHandler();
   }
 
+  perfMark("main:before-handler");
   try {
     return await handler(rest, session, { mode });
   } catch (error) {

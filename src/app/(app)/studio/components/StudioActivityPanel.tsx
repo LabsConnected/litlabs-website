@@ -113,7 +113,19 @@ function describeRunEvent(event: ActionEvent): DescribedEvent {
           tone: p.status === "changed" ? "ok" : "muted",
         };
       }
-      if (kind === "model_failed") return { title: payloadLabel(p, "Model failed"), icon: AlertTriangle, tone: "warn" };
+      if (kind === "model_failed") {
+        // FR-076: the persisted all-routes label is written in the
+        // present tense ("All AI routes unavailable") because it was
+        // live when the run recorded it. Rendered back from the run
+        // record it is history, not a current availability statement —
+        // frame it in the past tense; the row's own timestamp (right)
+        // dates it. Only this one label is reframed: it is the sole
+        // persisted label that asserts something about the present.
+        if (p.model === "all-routes") {
+          return { title: "All AI routes were unavailable", icon: AlertTriangle, tone: "warn" };
+        }
+        return { title: payloadLabel(p, "Model failed"), icon: AlertTriangle, tone: "warn" };
+      }
       if (kind === "quality_verdict") {
         const passed = p.passed === true;
         return { title: payloadLabel(p, passed ? "Quality gate passed" : "Quality gate failed"), icon: ShieldCheck, tone: passed ? "ok" : "warn" };

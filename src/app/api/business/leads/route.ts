@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { withRateLimit } from "@/lib/rate-limiter";
-import { listLeads, type BusinessResult, type BusinessLead } from "@/lib/business-operations";
+import { listLeadsInbox, type BusinessResult, type BusinessLead } from "@/lib/business-operations";
 
 export const runtime = "nodejs";
 
@@ -9,7 +9,9 @@ export const runtime = "nodejs";
  * GET /api/business/leads?status=new&limit=50&offset=0
  * In-Studio lead inbox: the site owner reads form submissions from
  * their published sites. Owner-authenticated — a visitor can never
- * read another site's leads.
+ * read another site's leads. Items are the stored lead rows plus the
+ * inbox display fields derived server-side in listLeadsInbox
+ * (serviceRequested, siteName, sitePage, formName).
  */
 async function getHandler(req: NextRequest) {
   const { userId } = await auth(req);
@@ -23,7 +25,7 @@ async function getHandler(req: NextRequest) {
   const validStatuses: BusinessLead["status"][] = ["new", "qualified", "contacted", "converted", "lost"];
 
   return toResponse(
-    await listLeads(userId, {
+    await listLeadsInbox(userId, {
       status: status && validStatuses.includes(status) ? status : undefined,
       limit: Number.isFinite(limit) ? limit : 50,
       offset: Number.isFinite(offset) ? offset : 0,

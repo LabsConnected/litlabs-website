@@ -84,13 +84,14 @@ describe("AssistantMessage — streaming visibility", () => {
     m.unmount();
 
     expect(frame).toContain("◈"); // the LiTT turn marker
-    // The body placeholder glyph must render while content is empty —
-    // pre-fix the frame is exactly "◈ Litt Fast:2k" (marker + routing
-    // footer only, no body at all), so this specifically checks the BODY,
-    // not just "anything after the label" (the footer always renders
+    // The body placeholder must render while content is empty — pre-fix
+    // the frame is exactly "◈ Litt Fast:2k" (marker + routing footer
+    // only, no body at all), so this specifically checks the BODY, not
+    // just "anything after the label" (the footer always renders
     // regardless of content emptiness and would make a weaker check pass
-    // for the wrong reason).
-    expect(frame, `expected a body placeholder; got: ${JSON.stringify(frame)}`).toContain("…");
+    // for the wrong reason). The polished Thinking indicator (spinner +
+    // label + elapsed clock) replaced the bare dim "…" glyph.
+    expect(frame, `expected a Thinking indicator; got: ${JSON.stringify(frame)}`).toContain("Thinking");
   });
 
   it("renders real streamed text once the first token has arrived, with no leftover placeholder", async () => {

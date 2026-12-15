@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import { formatRunTimestamp } from "../lib/last-run-outcome";
 
 /**
  * Execution lane — the per-run execution block in the Studio transcript.
@@ -25,6 +26,18 @@ export interface ExecutionDetailRecord {
   summary: string;
   /** Dot color describing the record's outcome tone. */
   dotColor: string;
+}
+
+/**
+ * Plain-words verdict for chat (Larry, 2026-12-13): old persisted runs
+ * carry raw provider attempt/exclusion chains in their label. Those stay
+ * in server records \u2014 chat shows one compact plain row, details on tap.
+ */
+export function plainVerdictLabel(label: string): string {
+  if (/All tool-calling|Attempts:|Excluded:|credential_missing|health_cooldown|user_funded|not_allowed_for_basic|no_reliable_file_writer|timeout,\s*\d+ms|http_\d{3}/i.test(label)) {
+    return "Failed \u2014 models were unreachable. Project preserved.";
+  }
+  return label;
 }
 
 /** Outcome tone for a tool-activity record: green/red/amber, no new colors. */
@@ -99,18 +112,35 @@ export function ExecutionDetailsExpander({
 export function ExecutionBlock({
   verdict,
   details,
+  costLabel,
+  settledAt,
 }: {
   /** Evidence-derived verdict ({ label, color }), or null when no run happened. */
   verdict: { label: string; color: string } | null;
   /** Raw low-level records shown only behind the Details expander. */
   details: ExecutionDetailRecord[];
+  /**
+   * FR-079: the run's settled cost line ("This run used N LiTTBits"),
+   * derived by the caller from the settlement record. Absent/null when
+   * no confirmed figure exists — the block then shows no cost line.
+   */
+  costLabel?: string | null;
+  /**
+   * FR-076 — when the run finished (ms epoch), passed for FAILED runs.
+   * The verdict of a past failed run is that run's record: dating it
+   * keeps a reloaded transcript from presenting a stale failure as
+   * the current state. Absent for live/completed runs, whose lines
+   * stay exactly as before.
+   */
+  settledAt?: number | null;
 }) {
   if (!verdict) return null;
+  const plainLabel = plainVerdictLabel(verdict.label);
   return (
     <section
       data-testid="studio-execution-block"
       aria-label="Execution details"
-      className="pointer-events-none mt-1.5 w-full min-w-0 rounded-xl border px-3 py-2"
+      className="pointer-events-none mt-1 w-full min-w-0 rounded-lg border px-2.5 py-1.5"
       style={{
         borderColor: "var(--studio-border, rgba(255,255,255,0.08))",
         backgroundColor: "rgba(255,255,255,0.02)",
@@ -125,7 +155,7 @@ export function ExecutionBlock({
         </span>
         <div
           data-testid="studio-work-log"
-          className="flex min-w-0 items-center gap-1.5 text-[10px] font-bold"
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-[10px] font-bold"
           style={{ color: "var(--text-secondary)" }}
         >
           <span
@@ -133,12 +163,27 @@ export function ExecutionBlock({
             style={{ backgroundColor: verdict.color }}
             aria-hidden
           />
-          {/* No truncate: the verdict is the run's one-line truth (for a
-              failed run it can carry the rollback warning) — clipping it
-              in the collapsed view hides exactly what the user needs. */}
-          <span className="min-w-0 break-words">Work log · {verdict.label}</span>
+          <span className="min-w-0 flex-1 truncate" title={plainLabel}>Work log · {plainLabel}</span>
+          {settledAt ? (
+            <span
+              className="shrink-0 font-normal"
+              style={{ color: "var(--text-muted)" }}
+              data-testid="studio-work-log-time"
+            >
+              · {formatRunTimestamp(settledAt)}
+            </span>
+          ) : null}
         </div>
       </div>
+      {costLabel && (
+        <div
+          data-testid="studio-run-cost"
+          className="mt-1 text-[10px] font-bold"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          {costLabel}
+        </div>
+      )}
       <ExecutionDetailsExpander details={details} />
     </section>
   );

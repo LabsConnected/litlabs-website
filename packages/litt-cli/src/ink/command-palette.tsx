@@ -115,7 +115,8 @@ export function CommandPalette({ actions, onSelect, onCancel, onSpace, initialQu
     } else if (isDownArrow(key)) {
       setSelectedIdx((prev) => Math.min(filtered.length - 1, prev + 1));
     } else if (isEnter(key, input)) {
-      if (filtered[selectedIdx]) onSelect(filtered[selectedIdx]);
+      const idx = filtered.length === 0 ? -1 : Math.min(selectedIdx, filtered.length - 1);
+      if (idx >= 0 && filtered[idx]) onSelect(filtered[idx]);
     } else if (isEscape(key, input)) {
       onCancel();
     } else if (isBackspace(key, input)) {
@@ -139,11 +140,25 @@ export function CommandPalette({ actions, onSelect, onCancel, onSpace, initialQu
   }, [filtered, selectedIdx, onSelect, onCancel, query.length, onSpace]));
 
   // Render grouped; selectedIdx is a flat index across all groups.
-  // Max visible rows to avoid overwhelming the shell.
+  // Scroll window: the highlight is kept visible — rows above/below the
+  // window are not rendered (previously the first MAX_ROWS were pinned
+  // and the cursor could move off-screen with no way back).
   const MAX_ROWS = 8;
+  const clampedIdx = filtered.length === 0 ? 0 : Math.min(selectedIdx, filtered.length - 1);
+  const maxStart = Math.max(0, filtered.length - MAX_ROWS);
+  const windowStart = Math.min(Math.max(0, clampedIdx - Math.floor(MAX_ROWS / 2)), maxStart);
+  const windowEnd = windowStart + MAX_ROWS;
   const groups = [...new Set(filtered.map((a) => a.group))];
-  let flatIdx = 0;
-  let rowsShown = 0;
+  // Flat index where each group's first row sits, so group headers only
+  // render when at least one of their rows is inside the window.
+  const groupStart = new Map<string, number>();
+  {
+    let acc = 0;
+    for (const g of groups) {
+      groupStart.set(g, acc);
+      acc += filtered.reduce((n, a) => n + (a.group === g ? 1 : 0), 0);
+    }
+  }
   const dividerWidth = Math.max(20, Math.min(width - 8, 48));
 
   return (
@@ -162,18 +177,21 @@ export function CommandPalette({ actions, onSelect, onCancel, onSpace, initialQu
         <SectionDivider width={dividerWidth} />
       </Box>
 
-      {/* Command list — grouped, max MAX_ROWS visible */}
+      {/* Command list — grouped, scroll window keeps selection visible */}
       {groups.map((group) => {
         const items = filtered.filter((a) => a.group === group);
         if (items.length === 0) return null;
+        const gStart = groupStart.get(group) ?? 0;
+        const gEnd = gStart + items.length;
+        if (gEnd <= windowStart || gStart >= windowEnd) return null;
+        let flatIdx = gStart;
         return (
           <Box key={group} flexDirection="column" marginBottom={0}>
             <Text dimColor>{group}</Text>
             {items.map((action) => {
               const idx = flatIdx++;
-              const isSelected = idx === selectedIdx;
-              rowsShown++;
-              if (rowsShown > MAX_ROWS) return null;
+              if (idx < windowStart || idx >= windowEnd) return null;
+              const isSelected = idx === clampedIdx;
               return (
                 <Box key={action.id}>
                   <Text color={isSelected ? COLORS.brand : COLORS.secondaryDim}>
@@ -196,10 +214,9 @@ export function CommandPalette({ actions, onSelect, onCancel, onSpace, initialQu
         <Text dimColor>No matches — type a command name or Esc to close</Text>
       )}
 
-      {/* Truncation indicator */}
-      {rowsShown > MAX_ROWS && filtered.length > MAX_ROWS && (
-        <Text dimColor>  +{filtered.length - MAX_ROWS} more — type to filter</Text>
-      )}
+      {/* Scroll position indicators */}
+      {windowStart > 0 && <Text dimColor>  ↑ {windowStart} more above</Text>}
+      {windowEnd < filtered.length && <Text dimColor>  ↓ {filtered.length - windowEnd} more below</Text>}
 
       {/* Footer — keyboard hints, dim */}
       <Box marginTop={1}>

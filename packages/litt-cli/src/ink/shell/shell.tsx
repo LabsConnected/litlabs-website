@@ -26,6 +26,7 @@ import React, { useEffect, useMemo } from "react";
 import { Box, useStdout } from "ink";
 import { Welcome } from "./welcome.js";
 import { TranscriptArea, layoutTranscript, computeViewport, SCROLL_INDICATOR_ROWS, estimateExtraContentHeight } from "./transcript.js";
+import { clipTextToRows, clipTextToRowsHead } from "../scroll-model.js";
 import { Composer } from "./composer.js";
 import { StatusBar } from "../status-bar.js";
 import { CONTENT_MEASURE } from "../chat-transcript.js";
@@ -38,15 +39,11 @@ import type { ExecutionTarget } from "../../lib/execution-target.js";
 import { WorkstreamDock, estimateWorkstreamDockRows } from "../workstream-dock.js";
 import { ActivityStream, fitActivityFeed } from "../activity-stream.js";
 import { SectionDivider } from "../ui-primitives.js";
+import { COLORS } from "../colors.js";
+import { surfaceBackground } from "../terminal-capability.js";
 import { useTerminalSize } from "../use-terminal-size.js";
-
-/** Rows consumed by fixed chrome below the content region:
- *  margin(1) + divider(1) + composer(1) + mode/hint(1), plus one slack
- *  row for the conditional COMMAND/CONTEXT hint under the composer. */
-const CHROME_ROWS = 5;
-/** Rows consumed by the identity bar above the content region:
- *  mark + lane(1) + project/branch(1) + divider(1). */
-const HEADER_ROWS = 3;
+import { headerRowsForColumns } from "../header.js";
+import { computeFrameBudget } from "./frame-budget.js";
 /** Activity groups the WorkstreamDock shows — the estimator and the
  *  renderer MUST use the same cap or the height budget drifts. */
 const DOCK_MAX_ACTIVITY_ROWS = 7;
@@ -98,6 +95,8 @@ export interface LiTTShellProps {
   composerFocusEpoch: number;
   /** Typing while scrolled returns to live + restores focus. */
   onComposerReturnToLive: () => void;
+  /** Messages queued during the active run (shown in the composer hint). */
+  composerQueuedCount?: number;
 
   // Transcript scroll wiring
   /** null = live (auto-follow); else index of the top visible message. */
@@ -132,6 +131,20 @@ export interface LiTTShellProps {
   /** Approval-wait clock (see cockpit-store pause/resumeBusyForApproval). */
   approvalSince: number | null;
   approvalAccumMs: number;
+  /** Esc/Ctrl+C while an approval owns the keyboard — deny AND cancel
+   *  the active mission. Matches app.tsx's own ApprovalUX instance;
+   *  both must carry the same wiring since OverlayKeyboardProvider's
+   *  registration map keys on the "approval" id, so whichever of the
+   *  two mounted instances registers last decides which handler is
+   *  actually live — they must behave identically either way. */
+  onApprovalCancelMission?: () => void;
+  /** Ctrl+O while an approval owns the keyboard — expand/collapse the
+   *  content/diff preview. Same rationale as onApprovalCancelMission. */
+  onApprovalToggleDetails?: () => void;
+  /** Signed-in identity, when known — passed through to Welcome for its
+   *  personalized greeting only; the Header is the single source of
+   *  truth for project/branch/account display elsewhere in the shell. */
+  authEmail?: string | null;
 }
 
 export function LiTTShell(props: LiTTShellProps): React.ReactElement {
@@ -140,12 +153,13 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     gitModified, gitUntracked, toolProgress, toolDetails = false,
     expandedActivityIds,
     executionTarget, canonicalMission, workstream,
-    composerValue, onComposerChange, onSubmit, onNavigateHistory,
+    composerValue, onComposerChange, onSubmit, onNavigateHistory, composerQueuedCount = 0,
     onOpenPalette, onClosePalette, onOpenContext, onOpenFailureView, composerDisabled,
     composerScrolled, composerFocusEpoch, onComposerReturnToLive,
     transcriptAnchor, onTranscriptPageChange, onTranscriptAnchorChange, onLiveViewportStart,
     project, branch, localRuntime, remoteRuntime = "offline", brain, activeModel, activeProvider, mode,
     approvalPrompt, onApprovalDecision, approvalSince, approvalAccumMs,
+    onApprovalCancelMission, onApprovalToggleDetails, authEmail,
   } = props;
 
   const { stdout } = useStdout();
@@ -214,8 +228,18 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   }, [lastFailure]);
 
   // Content measure: readable width on wide terminals, natural on narrow.
-  const contentWidth = Math.max(32, Math.min(CONTENT_MEASURE, columns - 4));
-  const contentRows = Math.max(8, rows - HEADER_ROWS - CHROME_ROWS);
+  // The floor is 20 (not 32) so a 40-column phone terminal cannot be
+  // forced into a column wider than the screen — that overflow is what
+  // wrapped every panel edge and shifted the composer.
+  const narrow = columns < 60;
+  const gutter = narrow ? 2 : 4;
+  const contentWidth = Math.max(20, Math.min(CONTENT_MEASURE, columns - gutter));
+  const headerRows = headerRowsForColumns(columns);
+  // Keyboard-driven resize: the keyboard takes rows away from the terminal,
+  // so the content region must shrink instead of pushing the frame past the
+  // bottom of the screen (which makes Ink scroll → jumping/duplicate rows).
+  const frame = computeFrameBudget(rows, headerRows);
+  const contentRows = frame.contentRows;
 
   // ── Workstream region budget: dock rows + live activity feed must fit
   //    the fixed content region or Ink collides lines. The feed takes
@@ -277,13 +301,35 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
   }, [toolProgress, missionState, activityLog, toolDetails,
       holoState, isProcessing, canonicalMission, executionTarget, columns, workstream, hasWorkstream]);
 
+  // At very short viewports the observability blocks (activity feed +
+  // FAILED/COMPLETE proof) could claim almost the whole region, leaving the
+  // answer itself one clipped row. Cap their claim so the conversation keeps
+  // a readable window; the unconsumed blocks are cropped at the region edge
+  // (the footer + `v View` overlay still carry the same evidence).
+  const MIN_CONTENT_ROWS = 6;
+  const extraBudget = Math.min(
+    extraHeight,
+    Math.max(0, contentRows - MIN_CONTENT_ROWS),
+  );
+
+  // Rows the scroll-position indicator claims in LIVE mode. It is shown
+  // whenever older messages exist, so its height must be part of the
+  // viewport budget BEFORE the viewport is computed — otherwise every long
+  // conversation painted 2 rows past the fixed region and Ink scrolled the
+  // frame, which is what clipped the first transcript line and shifted the
+  // header. Scrolled mode already reserves SCROLL_INDICATOR_ROWS.
+  const liveIndicatorRows = layout.total > Math.max(4, contentRows - extraBudget)
+    ? SCROLL_INDICATOR_ROWS
+    : 0;
+
   const viewport = useMemo(() => {
     if (messages.length === 0) {
       return { start: 0, end: 0, atBottom: true, hasAbove: false, belowCount: 0, fits: extraHeight < contentRows };
     }
-    // Reserve rows for extra content (tool progress + result block + feed).
-    // In scrolled mode, extra content is not rendered, so reserve = 0.
-    const reserve = anchor === null ? extraHeight : 0;
+    // Reserve rows for extra content (tool progress + result block + feed)
+    // and, in live mode, the position indicator. In scrolled mode, extra
+    // content is not rendered, so reserve = 0.
+    const reserve = anchor === null ? extraBudget + liveIndicatorRows : 0;
     // If the extra content (observability + workstream dock) alone exceeds
     // the region, fall back to natural flow (terminal scrollback) instead
     // of overflowing the fixed Box — never invent a scroll anchor jump.
@@ -298,17 +344,59 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
       anchor,
       anchor === null ? 0 : SCROLL_INDICATOR_ROWS,
     );
-  }, [messages, layout, contentRows, anchor, extraHeight]);
+  }, [messages, layout, contentRows, anchor, extraBudget, liveIndicatorRows]);
+
+  // A single message taller than the region used to switch the shell to
+  // natural flow. That assumption breaks the pinned-composer contract: the
+  // frame grows past the terminal, Ink/terminal scrolls it, and the input
+  // line (and the first transcript rows) leave the screen — the reported
+  // "systeminfo pushed my composer away" on Windows and "input vanished"
+  // on the phone. Keep the frame ours on EVERY width:
+  //   live      → tail of the message (newest output) + "earlier clipped"
+  //   scrolled  → head of the same message + "later clipped"
+  // so the whole logical message stays reachable via PgUp/PgDn while the
+  // composer and header never move. The activity feed keeps the full tool
+  // text for Ctrl+O.
+  const rendered = useMemo(() => {
+    if (viewport.fits) return { messages, viewport };
+    const slice = messages.slice(viewport.start, viewport.end);
+    if (slice.length === 0) return { messages, viewport };
+    const last = slice[slice.length - 1];
+    // Live mode also paints the activity feed / result blocks BELOW the
+    // messages inside the same fixed region, so the clip must leave their
+    // rows alone — clipping to the full region cut the newest lines of the
+    // answer, which is the opposite of following the output.
+    const maxRows = Math.max(1, contentRows - (anchor === null ? extraBudget : 0) - 2);
+    const clipped = {
+      ...last,
+      content: anchor === null
+        ? clipTextToRows(last.content, maxRows, contentWidth)
+        : clipTextToRowsHead(last.content, maxRows, contentWidth),
+    };
+    const next = [...slice.slice(0, -1), clipped];
+    return {
+      messages: next,
+      viewport: { ...viewport, start: 0, end: next.length },
+    };
+  }, [messages, viewport, contentRows, contentWidth, anchor, extraBudget]);
 
   // Page size for PgUp/PgDn = the number of messages the LIVE viewport
   // shows. Synced on every render.
   useEffect(() => {
     if (messages.length === 0) return;
-    const live = computeViewport(messages, layout, contentRows, null, 0);
+    // Same budget the live viewport actually renders with, so a page-up
+    // moves exactly one screenful of messages.
+    const live = computeViewport(
+      messages,
+      layout,
+      Math.max(4, contentRows - extraBudget - liveIndicatorRows),
+      null,
+      0,
+    );
     onPageChange(Math.max(1, live.end - live.start));
     onLiveStart(live.start);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages, layout, contentRows]);
+  }, [messages, layout, contentRows, extraBudget, liveIndicatorRows]);
 
   // Auto-return to live: when the anchored viewport naturally reaches
   // the newest content, drop the anchor (auto-follow resumes). This
@@ -327,7 +415,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
     // Compute atBottom using the live-mode budget (with extraHeight).
     // If the live-mode viewport from this anchor would be at the bottom,
     // auto-return is safe — the user won't see a visual jump.
-    const liveReserve = liveExtraHeight;
+    const liveReserve = Math.min(liveExtraHeight, Math.max(0, contentRows - MIN_CONTENT_ROWS)) + liveIndicatorRows;
     if (liveReserve >= contentRows) return; // natural flow — no auto-return
     const liveViewport = computeViewport(
       messages,
@@ -344,11 +432,27 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
 
   // ── Workstream dock is the primary center when active (declared above).
   return (
-    <Box flexDirection="column" paddingX={2}>
+    <Box flexDirection="column" paddingX={narrow ? 1 : 2} backgroundColor={surfaceBackground(COLORS)}>
       {/* The swap-in-place region: Welcome until the first message, then transcript.
           When workstream is active, the dock + live activity feed take the
           primary slot; the fixed height follows whichever content is shown. */}
-      <Box flexDirection="column" height={(hasWorkstream ? workstreamContentRows <= contentRows : viewport.fits) ? contentRows : undefined}>
+      <Box
+        flexDirection="column"
+        height={
+          hasWorkstream
+            ? (workstreamContentRows <= contentRows ? contentRows : undefined)
+            // The fixed region is the contract on every width once a
+            // conversation exists; oversized messages are clipped by
+            // `rendered` above, never allowed to grow the frame and push
+            // the composer off-screen. The idle Welcome state has nothing
+            // to protect scroll position for, so it is excluded here —
+            // fixing the excessive blank-space defect without reintroducing
+            // the natural-flow/block-jumping behavior the fixed region
+            // exists to eliminate.
+            : (hasConversation ? contentRows : undefined)
+        }
+        overflowY={!hasWorkstream ? "hidden" : undefined}
+      >
         {hasWorkstream ? (
           <Box flexDirection="column">
             <WorkstreamDock
@@ -373,9 +477,9 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           </Box>
         ) : hasConversation ? (
           <TranscriptArea
-            messages={messages}
+            messages={rendered.messages}
             events={activityLog}
-            viewport={viewport}
+            viewport={rendered.viewport}
             contentWidth={contentWidth}
             mission={missionState}
             gitModified={gitModified}
@@ -390,13 +494,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
             workstream={workstream}
           />
         ) : (
-          <Welcome
-            project={project}
-            branch={branch}
-            gitModified={gitModified}
-            gitUntracked={gitUntracked}
-            executionTarget={executionTarget}
-          />
+          <Welcome authEmail={authEmail} />
         )}
       </Box>
 
@@ -408,6 +506,9 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
         <ApprovalUX
           prompt={approvalPrompt}
           onDecision={onApprovalDecision}
+          onCancelMission={onApprovalCancelMission}
+          expanded={toolDetails}
+          onToggleDetails={onApprovalToggleDetails}
         />
       )}
 
@@ -431,9 +532,12 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           scrolled={composerScrolled}
           focusEpoch={composerFocusEpoch}
           onReturnToLive={onComposerReturnToLive}
+          queuedCount={composerQueuedCount}
         />
-        {/* The single-line bottom bar — mode·permission + runtime/hints */}
-        <StatusBar
+        {/* The single-line bottom bar — mode·permission + runtime/hints.
+            Dropped on a short viewport (keyboard open) so the composer line
+            always stays on screen. */}
+        {frame.showStatusBar && <StatusBar
           project={project}
           branch={branch}
           localRuntime={localRuntime}
@@ -452,7 +556,7 @@ export function LiTTShell(props: LiTTShellProps): React.ReactElement {
           failureState={failureRuntime}
           gitModified={gitModified}
           gitUntracked={gitUntracked}
-        />
+        />}
       </Box>
     </Box>
   );

@@ -1,7 +1,8 @@
 /**
  * publish-gates — the single choke point for the publish pipeline.
  *
- * Every pre-publish check (fabrication honesty, later: mobile layout,
+ * Every pre-publish check (fabrication honesty, the build quality
+ * verdict — see build-quality-gate.ts; later: mobile layout,
  * accessibility, SEO basics) registers here. The deploy path calls
  * `runPublishGates(...)` once; a failed gate fails the deploy with a
  * clear, non-technical, user-facing message naming the section to fix.
@@ -10,7 +11,12 @@
  * `registerPublishGate({ name, run })` — no changes to the deploy path.
  */
 
-import { validateNoFabricatedContent } from "./fabrication-guard";
+import {
+  providedFactsText,
+  validateNoFabricatedContent,
+} from "./fabrication-guard";
+import { BUILD_QUALITY_GATE_NAME, runBuildQualityGate } from "./build-quality-gate";
+import { validateFormDelivery } from "./form-delivery-guard";
 
 /** What the publish pipeline hands to every gate. */
 export interface PublishGateInput {
@@ -104,14 +110,61 @@ export async function runPublishGates(input: PublishGateInput): Promise<PublishG
 
 registerPublishGate({
   name: "no-fabricated-content",
-  run: (input) => {
-    const check = validateNoFabricatedContent({ files: input.files });
+  run: async (input) => {
+    // FR-074: the claim classes (ratings / years / testimonials)
+    // trace against the facts the user actually provided — their
+    // business profile — so a rating the user gave LiTT is not
+    // blocked as an invention. Best-effort: any load failure degrades
+    // to no facts (the strict behaviour), never to a silent pass.
+    let providedFacts: string | undefined;
+    try {
+      const { getBusinessProfile } = await import(
+        "@/lib/business-profile-server"
+      );
+      const profile = await getBusinessProfile({
+        userId: input.userId,
+        projectId: input.projectId,
+      }).catch(() => null);
+      providedFacts = providedFactsText(profile);
+    } catch {
+      providedFacts = undefined;
+    }
+    const check = validateNoFabricatedContent({
+      files: input.files,
+      providedFacts,
+      flagUnresolvedPlaceholders: true,
+    });
     if (check.ok) {
       return { ok: true, failedGates: [], message: "" };
     }
     return {
       ok: false,
       failedGates: ["no-fabricated-content"],
+      message: check.violations.map((v) => v.message).join("\n\n"),
+    };
+  },
+});
+
+// The build's mandatory quality verdict, enforced on the artifact
+// itself: the same read-back judges the build settles on (header/nav,
+// design contract, image topics) re-run over the exact files being
+// published, so a build that failed its quality checks cannot be
+// published through any door as a success (FR-060 / FR-007).
+registerPublishGate({
+  name: BUILD_QUALITY_GATE_NAME,
+  run: (input) => runBuildQualityGate(input),
+});
+
+registerPublishGate({
+  name: "form-delivery",
+  run: (input) => {
+    const check = validateFormDelivery({ files: input.files });
+    if (check.ok) {
+      return { ok: true, failedGates: [], message: "" };
+    }
+    return {
+      ok: false,
+      failedGates: ["form-delivery"],
       message: check.violations.map((v) => v.message).join("\n\n"),
     };
   },

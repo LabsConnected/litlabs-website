@@ -11,6 +11,18 @@
  * regardless of caller.
  */
 
+/**
+ * The provenance line every live web-search answer ends with: when
+ * THIS server fetched the results, and the standing warning that a
+ * snippet is page text as published — its clocks and readings are
+ * frozen at crawl time and must never be presented as live data
+ * (2026-12-05: a Time.is snippet's stale clock answered as "now").
+ */
+export function searchProvenanceLine(fetchedAt: number): string {
+  const stamp = new Date(fetchedAt).toISOString().slice(0, 16).replace("T", " ");
+  return `Live web search · fetched ${stamp} UTC — snippets show each page as published and can be older than this fetch.`;
+}
+
 const NAMED_ENTITIES: Record<string, string> = {
   amp: "&",
   lt: "<",

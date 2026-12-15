@@ -56,3 +56,124 @@ describe("scoreRelevance — the image relevance gate", () => {
     expect(verdict.accept).toBe(false);
   });
 });
+
+describe("scoreRelevance — FR-093 head noun + person negative", () => {
+  it("rejects a portrait for a cake topic even when a modifier matches", () => {
+    const verdict = scoreRelevance("wild berry vanilla cake", {
+      title: "Wild portrait of a woman",
+      tags: ["wild", "portrait", "woman"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
+
+  it("rejects modifier-only matches without the head noun", () => {
+    const verdict = scoreRelevance("wild berry vanilla cake", {
+      title: "Wild berry vanilla smoothie",
+      tags: ["wild", "berry", "vanilla"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
+
+  it("accepts a genuine cake candidate", () => {
+    const verdict = scoreRelevance("wild berry vanilla cake", {
+      title: "Berry vanilla cake slice",
+      tags: ["cake", "berry", "vanilla"],
+    });
+    expect(verdict.accept).toBe(true);
+  });
+
+  it("meets verb/actor forms: grooming title for a groomer slot (2026-12-12 dog proof)", () => {
+    const verdict = scoreRelevance("groomer brushing fluffy dog", {
+      title: "Happy Hounds Dog Grooming on Long Lane",
+      tags: ["dog", "grooming"],
+    });
+    expect(verdict.accept).toBe(true);
+  });
+
+  it("rejects a stained-glass window for a cat slot (2026-12-12 archetype proof)", () => {
+    const verdict = scoreRelevance("cat resting in sunny window", {
+      title: "Stained glass window in stone church wall",
+      tags: ["window", "sunny", "stained", "glass"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
+
+  it("accepts a vet-check photo for a veterinarian slot (2026-12-13 dog proof)", () => {
+    const verdict = scoreRelevance("veterinarian examining puppy", {
+      title: "Vet checking a dog at the clinic",
+      tags: ["vet", "dog", "checkup"],
+    });
+    expect(verdict.accept).toBe(true);
+  });
+
+  it("accepts a groomed dog for a grooming-portrait slot — portrait is framing, not subject", () => {
+    const verdict = scoreRelevance("dog after grooming portrait", {
+      title: "Freshly groomed dog smiling",
+      tags: ["dog", "grooming"],
+    });
+    expect(verdict.accept).toBe(true);
+  });
+
+  it("still rejects snow groomers for a dog grooming slot", () => {
+    const verdict = scoreRelevance("groomer brushing fluffy dog", {
+      title: "Snow groomer Weissfluhjoch",
+      tags: ["snow", "groomer"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
+  it("rejects a storefront sign with a phone number for a grooming gallery (2026-12-13 polish)", () => {
+    const verdict = scoreRelevance("dog grooming gallery", {
+      title: "Happy Hounds dog grooming storefront sign 01632 960123",
+      tags: ["dog", "grooming", "storefront", "sign"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
+
+  it("rejects a vet exam photo for a grooming gallery (2026-12-13 polish)", () => {
+    const verdict = scoreRelevance("dog grooming gallery", {
+      title: "Vet examination of a dog at the clinic",
+      tags: ["dog", "vet", "exam", "clinic"],
+    });
+    expect(verdict.accept).toBe(false);
+  });
+
+  it("still accepts a real grooming photo for a grooming gallery", () => {
+    const verdict = scoreRelevance("dog grooming gallery", {
+      title: "Dog being groomed and brushed",
+      tags: ["dog", "grooming", "brush"],
+    });
+    expect(verdict.accept).toBe(true);
+  });
+});
+
+describe("grooming gallery relevance (Larry 2026-12-13)", () => {
+  it("rejects storefront signage with a phone number", () => {
+    expect(scoreRelevance("dog grooming gallery", { title: "Dog Grooming by Heidi storefront sign 01234 567890", tags: ["dog", "grooming", "sign"] }).accept).toBe(false);
+  });
+  it("rejects a vet exam for a grooming topic", () => {
+    expect(scoreRelevance("dog grooming bath", { title: "Veterinarian examination of a dog at clinic", tags: ["dog", "vet", "exam"] }).accept).toBe(false);
+  });
+  it("accepts a real grooming photo", () => {
+    expect(scoreRelevance("dog grooming bath", { title: "Dog grooming bath with bubbles", tags: ["dog", "grooming", "bath"] }).accept).toBe(true);
+  });
+});
+
+describe("beach rejection", () => {
+  it("rejects a beach dog for a grooming topic", () => {
+    expect(scoreRelevance("dog grooming bath", { title: "Dog running on beach by ocean", tags: ["dog", "beach", "ocean"] }).accept).toBe(false);
+  });
+});
+
+describe("grooming context relevance (2026-12-13 clean flow)", () => {
+  it("rejects pool, office and grass dogs for grooming", () => {
+    for (const title of ["dog lounging by teal pool","puppies with woman in cluttered office","puppy in grass field"]) {
+      expect(scoreRelevance("dog grooming gallery", { title, tags:["dog"] }).accept).toBe(false);
+    }
+  });
+  it("rejects dog-only with no grooming activity", () => {
+    expect(scoreRelevance("dog grooming gallery", { title:"happy dog", tags:["dog","pet"] }).accept).toBe(false);
+  });
+  it("accepts groomer brushing a dog", () => {
+    expect(scoreRelevance("dog grooming gallery", { title:"woman groomer brushing dog in salon", tags:["dog","grooming","brush"] }).accept).toBe(true);
+  });
+});

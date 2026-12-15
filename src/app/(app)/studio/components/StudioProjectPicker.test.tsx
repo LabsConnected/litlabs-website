@@ -403,3 +403,36 @@ describe("StudioProjectPicker refetch on open", () => {
     expect(within(menu).queryByText("Alpha")).toBeNull();
   });
 });
+
+describe("StudioProjectPicker stacking above the mobile chat sheet (FR-062)", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    cleanup();
+  });
+
+  it("renders the menu and its dismiss layer above the LiTT chat sheet (z-[10021])", async () => {
+    mockListFetch();
+    await openPicker();
+
+    // The chat sheet on mobile is a fixed full-viewport dialog at
+    // z-[10021]. At z-[200] the portaled menu rendered underneath it —
+    // the listbox was in the DOM (and keyboard-openable) but invisible
+    // and untappable on phones. The menu must out-stack the sheet.
+    const menu = screen.getByTestId("project-picker-menu");
+    expect(menu.classList.contains("z-[10030]")).toBe(true);
+
+    // Same for the outside-click dismiss layer: below the sheet it
+    // could never receive the tap that closes the menu.
+    const dismiss = screen.getByLabelText("Close project list");
+    expect(dismiss.classList.contains("z-[10025]")).toBe(true);
+  });
+
+  it("still selects a project from the open menu", async () => {
+    mockListFetch();
+    const { onSelect } = await openPicker();
+
+    fireEvent.click(screen.getByText("Beta"));
+    expect(onSelect).toHaveBeenCalledWith("p2");
+    expect(screen.queryByTestId("project-picker-menu")).toBeNull();
+  });
+});

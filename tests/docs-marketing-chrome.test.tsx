@@ -7,7 +7,8 @@
  * shared MarketingHeader/MarketingFooter every other public marketing page
  * uses (src/app/(app)/docs/layout.tsx), not a bespoke or missing chrome.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }), usePathname: () => "/docs", useSearchParams: () => new URLSearchParams() }));
 import { render, screen, within } from "@testing-library/react";
 import { ThemeProvider } from "@/context/ThemeContext";
 import DocsLayout from "@/app/(app)/docs/layout";

@@ -225,3 +225,68 @@ describe("BoardMediaPanel generation set (Amendment 7)", () => {
     expect(screen.getByTestId("board-media-viewer")).toBeInTheDocument();
   });
 });
+
+describe("BoardMediaPanel — Add to chat (FR-056 follow-on)", () => {
+  function stubServerWithAttach() {
+    const calls: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      calls.push({ url, method, body });
+      if (url.startsWith("/api/assets") && method === "GET") {
+        return { ok: true, json: async () => ({ assets: baseAssets, count: baseAssets.length }) };
+      }
+      if (url.includes("/media-attach") && method === "POST") {
+        return {
+          ok: true,
+          json: async () => ({
+            message: { id: "msg-1", content: "![hero.png](https://x/hero.png)" },
+            duplicate: false,
+          }),
+        };
+      }
+      throw new Error(`unexpected fetch ${method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return { fetchMock, calls };
+  }
+
+  it("attaches the selected image to the current conversation and confirms", async () => {
+    const server = stubServerWithAttach();
+    const onAttachedToChat = vi.fn();
+    wrap(
+      <BoardMediaPanel projectId="project-1" conversationId="conv-1" onAttachedToChat={onAttachedToChat} />,
+    );
+    fireEvent.click(await screen.findByTestId("board-media-asset-generation_job:img-1"));
+    fireEvent.click(screen.getByTestId("board-media-action-add-to-chat"));
+
+    expect(await screen.findByTestId("board-media-action-note")).toHaveTextContent(
+      "Added “hero.png” to your chat.",
+    );
+    const post = server.calls.find((c) => c.method === "POST");
+    expect(post?.url).toBe("/api/studio/conversations/conv-1/media-attach");
+    expect(post?.body).toMatchObject({ assetId: "generation_job:img-1" });
+    expect(onAttachedToChat).toHaveBeenCalledWith("conv-1");
+  });
+
+  it("with no open conversation, guides the user plainly and posts nothing", async () => {
+    const server = stubServerWithAttach();
+    wrap(<BoardMediaPanel projectId="project-1" />);
+    fireEvent.click(await screen.findByTestId("board-media-asset-generation_job:img-1"));
+    fireEvent.click(screen.getByTestId("board-media-action-add-to-chat"));
+
+    expect(await screen.findByTestId("board-media-action-note")).toHaveTextContent(
+      /no open chat conversation yet/i,
+    );
+    expect(server.calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("video items do not offer Add to chat", async () => {
+    stubServerWithAttach();
+    wrap(<BoardMediaPanel projectId="project-1" conversationId="conv-1" />);
+    await screen.findByTestId("board-media-asset-generation_job:img-1");
+    fireEvent.click(screen.getByTestId("board-media-tab-video"));
+    fireEvent.click(await screen.findByTestId("board-media-asset-user_media:vid-1"));
+    expect(screen.queryByTestId("board-media-action-add-to-chat")).toBeNull();
+  });
+});

@@ -36,7 +36,7 @@ import { DEFAULT_TERMINAL_URL } from "../lib/auth/auth-config.js";
 import { getAuthSession, resetAuthSession } from "../lib/auth/auth-session.js";
 import { createCredentialStore } from "../lib/auth/credential-store.js";
 import type { RemoteUnavailableError } from "../lib/remote-unavailable.js";
-import { isRemoteUnavailable } from "../lib/remote-unavailable.js";
+import { isRemoteUnavailable, CREDENTIAL_CLEARING_REASONS } from "../lib/remote-unavailable.js";
 
 // ─── Mock fetch ───────────────────────────────────────────────────
 
@@ -984,7 +984,7 @@ describe("token exchange — auth vs authorization classification", () => {
     expect(rue.message).not.toMatch(/litt login/i);
   });
 
-  it("expired stored session (refresh fails) → auth_expired via the strict accessor", async () => {
+  it("expired stored session (refresh definitively rejected) → auth_expired via the strict accessor", async () => {
     // Seed the in-memory credential store with an expired token set whose
     // refresh token is dead: the strict accessor must throw auth_expired
     // instead of collapsing to not_authenticated (which would leave the
@@ -1000,8 +1000,14 @@ describe("token exchange — auth vs authorization classification", () => {
     const strictSpy = vi.spyOn(session, "getAccessTokenStrict");
     const lenientSpy = vi.spyOn(session, "getAccessToken");
 
-    // The Clerk refresh call fails — the refresh token is revoked.
-    fetchSpy.mockRejectedValueOnce(new Error("connect ECONNREFUSED clerk.example"));
+    // The Clerk refresh call is definitively rejected — invalid_grant
+    // means the refresh token itself is dead. A real Response is required
+    // here: the shared mockFetchResponse lacks headers, which would make
+    // the token endpoint's JSON body unparseable.
+    fetchSpy.mockResolvedValueOnce(new Response(
+      JSON.stringify({ error: "invalid_grant", error_description: "The refresh token is invalid or expired" }),
+      { status: 400, headers: { "Content-Type": "application/json" } },
+    ));
 
     // No explicit clerkToken — the dispatch must consult the auth session.
     let error: unknown;
@@ -1018,6 +1024,42 @@ describe("token exchange — auth vs authorization classification", () => {
     // Prove the strict accessor is the one consulted on the remote path.
     expect(strictSpy).toHaveBeenCalled();
     expect(lenientSpy).not.toHaveBeenCalled();
+    // The dead credential is still present for the caller to clear.
+    expect(await store.get("tokens")).not.toBeNull();
+  });
+
+  it("transient refresh failure → auth_unavailable, credential retained", async () => {
+    // Regression: a network failure while refreshing must NOT be reported
+    // as auth_expired — auth_expired is a credential-clearing reason and
+    // wiping a still-valid login on a transient outage was a real P0
+    // (credentials disappeared during ordinary use).
+    const store = createCredentialStore("memory");
+    resetAuthSession();
+    const session = getAuthSession({ storage: store });
+    await store.set("tokens", JSON.stringify({
+      accessToken: "expired-access-token",
+      refreshToken: "still-valid-refresh-token",
+      expiresAt: Date.now() - 60_000,
+    }));
+
+    // The Clerk token endpoint is unreachable — transient, not a rejection.
+    fetchSpy.mockRejectedValueOnce(new Error("connect ECONNREFUSED clerk.example"));
+
+    let error: unknown;
+    try {
+      await dispatchRemote("doctor", [], { terminalUrl: EXCHANGE_URL });
+      expect.fail("Should have thrown");
+    } catch (err) {
+      error = err;
+    }
+    const rue = error as InstanceType<typeof RemoteUnavailableError>;
+    expect(isRemoteUnavailable(error)).toBe(true);
+    expect(rue.reason).toBe("auth_unavailable");
+    expect(rue.reason).not.toBe("auth_expired");
+    // auth_unavailable must never clear credentials.
+    expect(CREDENTIAL_CLEARING_REASONS.has("auth_unavailable")).toBe(false);
+    // The stored credential survives untouched.
+    expect(await store.get("tokens")).not.toBeNull();
   });
 
   it("a bare 403 from /api/command → forbidden, never auth_revoked", async () => {

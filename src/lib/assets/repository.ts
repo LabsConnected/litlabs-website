@@ -354,9 +354,32 @@ export async function listStudioAssets(
   }
 
   // Apply kind filter if requested.
-  const filtered = opts.kind
+  const kindFiltered = opts.kind
     ? results.filter((a) => a.kind === opts.kind)
     : results;
+
+  // Cross-source dedupe — the same underlying file can legitimately
+  // exist in more than one source table: a chat upload is a user_media
+  // row, and when a build places that same file into a project it also
+  // gains a project_assets row; a generation_jobs row can carry the
+  // same durableUrl too. Each adapter mints a DIFFERENT canonical id
+  // per source, so without this pass the Media grid showed the same
+  // file twice (staging 2026-12-05: test-upload.png listed twice).
+  // Identity for display is the durable URL the surfaces render;
+  // first occurrence wins, and sources are pushed in authority order
+  // (project_assets, then generation_jobs / user_media, then
+  // music_tracks) so the most-bound record survives.
+  const seenIds = new Set<string>();
+  const seenUrls = new Set<string>();
+  const filtered = kindFiltered.filter((a) => {
+    if (seenIds.has(a.id)) return false;
+    seenIds.add(a.id);
+    if (a.url) {
+      if (seenUrls.has(a.url)) return false;
+      seenUrls.add(a.url);
+    }
+    return true;
+  });
 
   // Sort newest-first by createdAt. Null-safe: an adapter that produced
   // a missing timestamp must not crash the whole listing (the generation

@@ -10,8 +10,10 @@ if [ "$_LITT_OLLAMA_MODE" = "standalone" ]; then
   export OLLAMA_HOST="$LITT_PHONE_OLLAMA"
   export LITT_OLLAMA_URL="$LITT_PHONE_OLLAMA"
   export OLLAMA_ROUTE_ORDER="local"
-  export LITT_MODEL="ollama:litt-oc-phone:1.7b-4k"
-  export LITT_SELECTED_MODEL="litt-oc-phone:1.7b-4k"
+  # Defaults only: an explicit LITT_MODEL (shell, profile, or a coding-model
+  # override file) always wins, so a deliberate pin is never clobbered.
+  : "${LITT_MODEL:=ollama:litt-oc-phone:1.7b-4k}"
+  : "${LITT_SELECTED_MODEL:=litt-oc-phone:1.7b-4k}"
 else
   # PC-first with local fallback DISABLED (2026-11-25): LITT_OLLAMA_URL is
   # a single-candidate override — pin it to the PC unconditionally so a PC
@@ -25,7 +27,9 @@ else
   export OLLAMA_HOST="$LITT_PC_OLLAMA"
   export LITT_OLLAMA_URL="$LITT_PC_OLLAMA"
   export OLLAMA_ROUTE_ORDER="tailscale,lan"
-  export LITT_MODEL="ollama:litt-coder:8k"
-  export LITT_SELECTED_MODEL="litt-coder:8k"
+  # Qualified default for PC-mode execution is the builder lane; the
+  # experimental coder models are opt-in via an explicit LITT_MODEL.
+  : "${LITT_MODEL:=ollama:litt-builder:8k}"
+  : "${LITT_SELECTED_MODEL:=litt-builder:8k}"
 fi
 unset _LITT_OLLAMA_MODE

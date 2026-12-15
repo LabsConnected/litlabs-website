@@ -33,12 +33,14 @@
  *     bodies are bounded by the agent loop's max_tokens.
  */
 
-import React, { useMemo } from "react";
+import React, { useMemo, useState, useEffect } from "react";
 import { Box, Text } from "ink";
 import { COLORS } from "./colors.js";
-import { wrapText, shortModelName, singleLine, CONTENT_MEASURE } from "./text-wrap.js";
+import { wrapText, shortModelName, singleLine, normalizeMessageBody, CONTENT_MEASURE } from "./text-wrap.js";
 import { markdownLine, type MarkdownSegment } from "../lib/markdown.js";
 import type { ChatMessage } from "./cockpit-store.js";
+import { Spinner } from "./spinner.js";
+import { clockIntervalMs } from "./motion.js";
 
 export { CONTENT_MEASURE };
 
@@ -67,11 +69,14 @@ export function routingFooter(msg: ChatMessage): string | null {
 export function estimateMessageHeight(msg: ChatMessage, width: number): number {
   // Marker-led layout: the ◈/› marker shares the first body line, so no
   // separate label row exists. Body wraps at width-2 (marker + space).
+  // Normalization MUST match the renderer: a height estimate that counts
+  // blank rows the renderer collapses makes the fixed region overflow.
   const bodyWidth = Math.max(8, width - 2);
   if (msg.role === "user") {
     return Math.max(1, wrapText(singleLine(msg.content), bodyWidth).length);
   }
-  const bodyLines = msg.content.length === 0 ? 1 : wrapText(msg.content, bodyWidth).length;
+  const body = normalizeMessageBody(msg.content);
+  const bodyLines = body.length === 0 ? 1 : wrapText(body, bodyWidth).length;
   const footer = routingFooter(msg) ? 1 : 0;
   return bodyLines + footer;
 }
@@ -83,14 +88,51 @@ export function estimateMessageHeight(msg: ChatMessage, width: number): number {
  * The marker sits inline before the first body line; wrapped lines
  * align under the text, not the marker.
  */
+/** One-row fence boundary: a labeled rule on open, a bare rule on close.
+ *  Reuses the SAME row the raw ``` line already occupied in the wrapped
+ *  line count, so no blank row appears and no height estimate changes. */
+function fenceRuleText(width: number, lang?: string): string {
+  const w = Math.max(8, width);
+  if (!lang) return "─".repeat(w);
+  const tag = ` ${lang} `;
+  const left = 2;
+  const right = Math.max(2, w - left - tag.length);
+  return "─".repeat(left) + tag + "─".repeat(right);
+}
+
+/**
+ * Thinking — the ONE polished live indicator shown before the first
+ * token arrives: an animated spinner, a plain-words label, and a
+ * ticking elapsed clock. Once real content streams in, this is
+ * replaced naturally by the streamed text itself (AssistantMessage
+ * stops rendering it the instant lines.length > 0) — never a second,
+ * competing indicator once generation is visibly underway.
+ */
+function ThinkingIndicator({ startedAt }: { startedAt: number }): React.ReactElement {
+  const [elapsedMs, setElapsedMs] = useState(() => Math.max(0, Date.now() - startedAt));
+  useEffect(() => {
+    const timer = setInterval(() => setElapsedMs(Math.max(0, Date.now() - startedAt)), clockIntervalMs(200));
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  return (
+    <Text color={COLORS.brand}>
+      <Spinner type="dots" color={COLORS.brand} />
+      {" Thinking · "}
+      {(elapsedMs / 1000).toFixed(1)}s
+    </Text>
+  );
+}
+
 function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): React.ReactElement {
   const isStreaming = msg.status === "streaming";
   const isError = msg.status === "error";
   const bodyColor = isError ? COLORS.error : COLORS.text;
   const bodyWidth = Math.max(8, width - 2);
-  const lines = msg.content.length === 0
+  // Collapse excess blank rows and expand tabs before wrapping/measuring.
+  const body = normalizeMessageBody(msg.content);
+  const lines = body.length === 0
     ? []
-    : wrapText(msg.content, bodyWidth);
+    : wrapText(body, bodyWidth);
   const footer = routingFooter(msg);
 
   // Render the body as styled markdown segments per line (code-fence
@@ -99,16 +141,39 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
   const rendered = useMemo(() => {
     if (isError) return null;
     let inCode = false;
+    let lang: string | undefined;
     return lines.map((line, i) => {
-      const res = markdownLine(line, inCode);
+      const res = markdownLine(line, inCode, lang);
       inCode = res.inCode;
+      lang = res.lang;
+      if (res.isFence) {
+        // The fence delimiter becomes the code block's top/bottom edge —
+        // a distinct, readable container boundary with the language
+        // named on open — never a blank interruption between paragraphs.
+        return (
+          <Text key={i} color={COLORS.deep}>
+            {fenceRuleText(bodyWidth, res.lang)}
+          </Text>
+        );
+      }
+      // An empty source line must still occupy ONE row. Ink gives an empty
+      // <Text> zero height, so the blank rows the estimator counted never
+      // painted: paragraph breaks disappeared and the region under-showed.
+      if (line.length === 0) {
+        return <Text key={i} color={bodyColor}>{" "}</Text>;
+      }
+      // The body already sits in its own column (after "◈ "), so wrapped
+      // continuation rows must NOT be re-indented: the old "  " prefix
+      // pushed a full-width row two columns past the box, Ink wrapped it
+      // again, and the extra frame rows were what clipped the top of the
+      // transcript and split leading characters away from their line.
+      const caret = isStreaming && i === lines.length - 1 && line.length < bodyWidth ? "▋" : "";
       return (
         <Text key={i} color={bodyColor}>
-          {i === 0 ? null : "  "}
           {res.segments.map((seg, j) => (
             <StyledSegment key={j} seg={seg} />
           ))}
-          {isStreaming && i === lines.length - 1 ? "▋" : ""}
+          {caret}
         </Text>
       );
     });
@@ -122,12 +187,14 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
         <Text bold color={COLORS.brand}>◈ </Text>
         <Box flexDirection="column" flexGrow={1}>
           {lines.length === 0 ? (
-            <Text color={bodyColor} dimColor={!isError}>…{isStreaming ? "▋" : ""}</Text>
+            isStreaming
+              ? <ThinkingIndicator startedAt={msg.ts} />
+              : <Text color={bodyColor} dimColor={!isError}>…</Text>
           ) : plainBody ? (
             lines.map((line, i) => (
               <Text key={i} color={bodyColor}>
-                {line}
-                {isStreaming && i === lines.length - 1 ? "▋" : ""}
+                {line.length === 0 ? " " : line}
+                {isStreaming && i === lines.length - 1 && line.length < bodyWidth ? "▋" : ""}
               </Text>
             ))
           ) : (
@@ -143,6 +210,12 @@ function AssistantMessage({ msg, width }: { msg: ChatMessage; width: number }): 
 }
 
 function StyledSegment({ seg }: { seg: MarkdownSegment }): React.ReactElement {
+  if (seg.codeToken === "keyword") {
+    return <Text bold color={COLORS.brand}>{seg.text}</Text>;
+  }
+  if (seg.codeToken === "string") {
+    return <Text color={COLORS.lime}>{seg.text}</Text>;
+  }
   if (seg.bold) {
     return <Text bold>{seg.text}</Text>;
   }

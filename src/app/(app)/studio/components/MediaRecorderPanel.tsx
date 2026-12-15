@@ -70,6 +70,34 @@ export default function MediaRecorderPanel({ mode, onClose, onComplete }: MediaR
     try {
       let stream: MediaStream;
 
+      if (mode === "screen" && typeof navigator.mediaDevices?.getDisplayMedia !== "function") {
+        // Screen capture requires getDisplayMedia, which mobile
+        // browsers and in-app WebViews do not provide. Fail in words
+        // the user can act on — the unguarded call used to surface
+        // the raw TypeError "navigator.mediaDevices.getDisplayMedia
+        // is not a function" as the panel error (live evidence
+        // 2026-12-05). Where the API exists (desktop browsers) the
+        // flow below runs unchanged. Mirrors ShareMenu's guard.
+        setState({
+          mode,
+          recording: false,
+          seconds: 0,
+          error:
+            "Screen capture isn't available in this browser or app — it needs a desktop browser with screen sharing. You can record audio or video here instead, or upload an existing recording from the attach menu.",
+        });
+        return;
+      }
+      if (mode !== "screen" && typeof navigator.mediaDevices?.getUserMedia !== "function") {
+        setState({
+          mode,
+          recording: false,
+          seconds: 0,
+          error:
+            "Camera and microphone access isn't available in this browser or app. You can upload an existing file from the attach menu instead.",
+        });
+        return;
+      }
+
       if (mode === "audio") {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       } else if (mode === "video") {

@@ -15,6 +15,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("streamText — OpenRouter tool-less vision fallback", () => {
+  it("uses the existing free vision model's image_url format without honoring a paid override", async () => {
+    vi.stubEnv("GEMINI_DISABLED", "true");
+    vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
+    vi.stubEnv("LITT_LOCAL_ONLY", "");
+    vi.resetModules();
+    try {
+      const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+        new Response('data: {"choices":[{"delta":{"content":"A red cup."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+      vi.stubGlobal("fetch", fetchMock);
+      const { streamText: underTest } = await import("./llm");
+      const chunks: string[] = [];
+      const result = await underTest("Describe it", (chunk) => chunks.push(chunk), {
+        task: "vision", images: ["https://example.com/photo.png"],
+        provider: "openai", allowLittPaidProviders: true,
+        modelOverride: { "openrouter-vision": "paid-override" },
+      });
+      expect(result.provider).toBe("openrouter-vision");
+      expect(chunks).toEqual(["A red cup."]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(String(url)).toContain("openrouter.ai");
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        model: "google/gemma-4-31b-it:free",
+        messages: [{ role: "user", content: [
+          { type: "text", text: "Describe it" },
+          { type: "image_url", image_url: { url: "https://example.com/photo.png" } },
+        ] }],
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe("streamText — provider abort propagation", () => {
   it("does not start any provider request when the signal is already aborted", async () => {
     const fetchMock = vi.fn();

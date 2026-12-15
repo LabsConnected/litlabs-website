@@ -742,7 +742,11 @@ export const VISUAL_PACKS: VisualPack[] = [
 // Signature rendered dark — the "my theme is not right" complaint.
 // Other presets remain selectable in Settings → Appearance.
 const defaultTheme: Theme = {
-  mode: "light",
+  // Larry, 2026-12-10: restore the original LiTT dark theme (charcoal
+  // Signature skin, green/lime accent voice) as the factory default.
+  // The 2026-11-13 all-light default is superseded; Light remains a
+  // selectable mode in Settings -> Appearance.
+  mode: "dark",
   skin: "signature",
   accent: "signature-green",
   backgroundMode: "minimal",
@@ -760,6 +764,19 @@ const defaultTheme: Theme = {
  */
 function isLegacyFactoryDefault(t: Theme): boolean {
   if (t.customColors) return false;
+  // The 2026-11-13..2026-12-10 factory default (light Signature) was
+  // persisted on mount for every user who never picked a theme, so an
+  // exact copy in storage is the old default, not a choice — it
+  // resolves to the restored dark default (Larry, 2026-12-10).
+  if (
+    t.mode === "light" &&
+    t.skin === "signature" &&
+    t.accent === "signature-green" &&
+    t.backgroundMode === "minimal" &&
+    t.layoutStyle === "classic"
+  ) {
+    return true;
+  }
   if (t.mode !== "dark" || t.skin !== "volcanic") return false;
   return (
     (t.accent === "sunset-orange" && t.backgroundMode === "constellation") ||

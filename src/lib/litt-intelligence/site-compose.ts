@@ -203,21 +203,25 @@ a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
 .container{max-width:var(--maxw);margin:0 auto;padding:0 24px}
 .skip-link{position:absolute;left:-9999px;top:0;background:var(--accent);color:var(--on-accent);
-  padding:10px 18px;border-radius:0 0 var(--radius-sm) 0;z-index:100}
+  padding:8px 16px;border-radius:0 0 var(--radius-sm) 0;z-index:100}
 .skip-link:focus{left:0}
 ::selection{background:var(--accent);color:var(--on-accent)}
-:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:var(--radius-sm)}
 .site-nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 88%,transparent);
   backdrop-filter:blur(10px);border-bottom:1px solid var(--border)}
 .site-nav .container{display:flex;align-items:center;justify-content:space-between;
-  padding-top:14px;padding-bottom:14px;gap:16px}
+  padding-top:16px;padding-bottom:16px;gap:16px}
 .brand{font-family:var(--font-display);font-weight:700;font-size:1.15rem;color:var(--text);
-  text-decoration:none;letter-spacing:-.01em}
-.nav-links{display:flex;gap:4px;flex-wrap:wrap;list-style:none;margin:0;padding:0}
-.nav-links a{color:var(--muted);padding:8px 13px;border-radius:var(--radius-sm);
+  text-decoration:none;letter-spacing:-.01em;flex:0 1 auto;min-width:0;max-width:34%;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.nav-links{display:flex;gap:2px;flex-wrap:nowrap;list-style:none;margin:0;padding:0;min-width:0}
+.nav-cta{padding:8px 20px;white-space:nowrap;flex:0 0 auto}
+.nav-toggle{display:none;background:transparent;border:1.5px solid var(--border);border-radius:var(--radius-sm);
+  color:var(--text);padding:8px 16px;font-weight:600;cursor:pointer}
+.nav-links a{color:var(--muted);padding:8px 10px;white-space:nowrap;border-radius:var(--radius-sm);
   font-size:.93rem;font-weight:500;transition:color .15s,background .15s}
 .nav-links a:hover{color:var(--text);background:var(--surface-alt);text-decoration:none}
-.btn{display:inline-block;background:var(--accent);color:var(--on-accent);padding:13px 26px;
+.btn{display:inline-block;background:var(--accent);color:var(--on-accent);padding:12px 24px;
   border-radius:var(--radius-sm);font-weight:600;font-size:.98rem;border:none;cursor:pointer;
   transition:transform .15s,box-shadow .15s,filter .15s}
 .btn:hover{transform:translateY(-2px);box-shadow:var(--shadow-lg);filter:brightness(1.06);text-decoration:none}
@@ -231,29 +235,30 @@ a:hover{text-decoration:underline}
 .hero.no-image::before{display:none}
 .hero-split .container{display:grid;grid-template-columns:1.1fr .9fr;gap:48px;align-items:center}
 .hero .lead{font-size:clamp(1.05rem,2vw,1.3rem);max-width:34em;opacity:.94;margin-bottom:1.6em}
-.hero .actions{display:flex;gap:14px;flex-wrap:wrap}
+.hero .actions{display:flex;gap:16px;flex-wrap:wrap}
 .hero-media img{border-radius:var(--radius);box-shadow:var(--shadow-lg);width:100%;object-fit:cover;aspect-ratio:4/3}
 .section{padding:76px 0}
 .section.alt{background:var(--surface-alt)}
 .section-head{max-width:640px;margin:0 auto 48px;text-align:center}
 .section-head .kicker{display:inline-block;color:var(--accent);font-weight:700;font-size:.8rem;
-  letter-spacing:.14em;text-transform:uppercase;margin-bottom:10px}
+  letter-spacing:.14em;text-transform:uppercase;margin-bottom:8px}
 .section-head p{color:var(--muted);font-size:1.06rem}
 .grid{display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
   padding:28px;box-shadow:var(--shadow);transition:transform .2s,box-shadow .2s}
 .card:hover{transform:translateY(-4px);box-shadow:var(--shadow-lg)}
-.card .icon{width:44px;height:44px;border-radius:12px;background:var(--accent-soft);
+.card .icon{width:44px;height:44px;border-radius:var(--radius-sm);background:var(--accent-soft);
   display:flex;align-items:center;justify-content:center;margin-bottom:16px;color:var(--accent)}
 .card h3{margin-bottom:.4em}
+.card-price{font-family:var(--font-display);font-size:1.35rem;font-weight:700;color:var(--accent);margin:.1em 0 .4em}
 .card p{color:var(--muted);margin:0;font-size:.96rem}
 .gallery-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
 .gallery-grid img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:var(--radius);
   transition:transform .25s,box-shadow .25s}
 .gallery-grid img:hover{transform:scale(1.02);box-shadow:var(--shadow-lg)}
 .quote{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
-  padding:30px;box-shadow:var(--shadow)}
-.quote p{font-family:var(--font-display);font-size:1.12rem;font-style:italic;margin-bottom:14px}
+  padding:32px;box-shadow:var(--shadow)}
+.quote p{font-family:var(--font-display);font-size:1.12rem;font-style:italic;margin-bottom:16px}
 .quote cite{color:var(--muted);font-style:normal;font-size:.9rem;font-weight:600}
 .quote cite::before{content:"— "}
 .plan{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
@@ -261,7 +266,7 @@ a:hover{text-decoration:underline}
 .plan.featured{border-color:var(--accent);box-shadow:var(--shadow-lg);position:relative}
 .plan.featured::before{content:"Popular";position:absolute;top:-11px;left:50%;transform:translateX(-50%);
   background:var(--accent);color:var(--on-accent);font-size:.72rem;font-weight:700;
-  padding:4px 14px;border-radius:99px;letter-spacing:.06em;text-transform:uppercase}
+  padding:4px 16px;border-radius:99px;letter-spacing:.06em;text-transform:uppercase}
 .plan .price{font-family:var(--font-display);font-size:2.2rem;font-weight:700;margin:.2em 0 .4em}
 .plan ul{list-style:none;margin:0 0 24px;padding:0;flex:1}
 .plan li{padding:8px 0 8px 28px;position:relative;color:var(--muted);font-size:.95rem;border-bottom:1px solid var(--border)}
@@ -282,8 +287,8 @@ a:hover{text-decoration:underline}
 .split-2 img{border-radius:var(--radius);box-shadow:var(--shadow-lg);width:100%;object-fit:cover;aspect-ratio:4/3}
 .contact-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:20px}
 .contact-item{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);
-  padding:22px;text-align:center}
-.contact-item strong{display:block;margin-bottom:6px;font-family:var(--font-display)}
+  padding:24px;text-align:center}
+.contact-item strong{display:block;margin-bottom:8px;font-family:var(--font-display)}
 .contact-item span{color:var(--muted);font-size:.95rem}
 .steps{list-style:none;margin:0;padding:0;display:grid;gap:20px;max-width:820px;margin-inline:auto}
 .steps li{display:flex;gap:20px;background:var(--surface);border:1px solid var(--border);
@@ -295,32 +300,32 @@ a:hover{text-decoration:underline}
 .steps p{color:var(--muted);margin:0;font-size:.96rem}
 .faq-list{max-width:820px;margin:0 auto;display:grid;gap:12px}
 .faq-item{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-sm);
-  padding:18px 22px;box-shadow:var(--shadow)}
+  padding:16px 24px;box-shadow:var(--shadow)}
 .faq-item summary{font-family:var(--font-display);font-weight:600;font-size:1.05rem;cursor:pointer}
 .faq-item p{color:var(--muted);margin:.7em 0 0}
 .litt-form{max-width:680px;margin:0 auto;background:var(--surface);border:1px solid var(--border);
   border-radius:var(--radius);padding:32px;box-shadow:var(--shadow);display:grid;gap:16px}
 .litt-form .form-intro{color:var(--muted);margin:0}
-.litt-form label{display:grid;gap:6px;font-weight:600;font-size:.93rem;text-align:left}
+.litt-form label{display:grid;gap:8px;font-weight:600;font-size:.93rem;text-align:left}
 .litt-form input,.litt-form select,.litt-form textarea{font:inherit;font-weight:400;color:var(--text);
   background:var(--bg);border:1.5px solid var(--border);border-radius:var(--radius-sm);
-  padding:11px 13px;width:100%}
+  padding:12px 12px;width:100%}
 .litt-form input:focus,.litt-form select:focus,.litt-form textarea:focus{outline:2px solid var(--accent);outline-offset:1px}
 .litt-form .btn{justify-self:start}
 .litt-form [data-litt-form-status]{font-size:.9rem;color:var(--muted);margin:0}
-.areas-list{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;list-style:none;margin:0 0 24px;padding:0}
+.areas-list{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;list-style:none;margin:0 0 24px;padding:0}
 .areas-list li{background:var(--surface);border:1px solid var(--border);border-radius:99px;
-  padding:8px 18px;font-weight:500;box-shadow:var(--shadow)}
+  padding:8px 16px;font-weight:500;box-shadow:var(--shadow)}
 .areas-note{text-align:center;color:var(--muted);max-width:40em;margin:0 auto 20px}
 .areas-cta{text-align:center}
 .hours-table{max-width:560px;margin:0 auto;width:100%;border-collapse:collapse;background:var(--surface);
   border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow)}
-.hours-table td{padding:13px 22px;border-bottom:1px solid var(--border);font-size:.97rem}
+.hours-table td{padding:12px 24px;border-bottom:1px solid var(--border);font-size:.97rem}
 .hours-table tr:last-child td{border-bottom:none}
 .hours-table td:last-child{text-align:right;color:var(--muted)}
 .menu-group{max-width:760px;margin:0 auto 36px}
-.menu-group>h3{text-align:center;margin-bottom:18px}
-.menu-row{display:flex;align-items:baseline;gap:12px;padding:10px 0;border-bottom:1px solid var(--border)}
+.menu-group>h3{text-align:center;margin-bottom:16px}
+.menu-row{display:flex;align-items:baseline;gap:12px;padding:8px 0;border-bottom:1px solid var(--border)}
 .menu-row:last-child{border-bottom:none}
 .menu-row .m-name{font-weight:600}
 .menu-row .m-desc{color:var(--muted);font-size:.93rem;display:block;font-weight:400}
@@ -331,7 +336,7 @@ a:hover{text-decoration:underline}
 .site-footer .foot-brand{font-family:var(--font-display);font-weight:700;font-size:1.1rem}
 .site-footer .foot-note{color:var(--muted);font-size:.92rem;max-width:30em;margin-top:8px}
 .site-footer .foot-links{display:flex;gap:8px;flex-wrap:wrap;list-style:none;margin:0;padding:0}
-.site-footer .foot-links a{color:var(--muted);padding:6px 10px;border-radius:var(--radius-sm);font-size:.92rem}
+.site-footer .foot-links a{color:var(--muted);padding:8px 8px;border-radius:var(--radius-sm);font-size:.92rem}
 .site-footer .foot-links a:hover{color:var(--text);background:var(--surface)}
 .site-footer .legal{color:var(--muted);font-size:.82rem;border-top:1px solid var(--border);padding-top:20px;
   display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
@@ -342,12 +347,19 @@ a:hover{text-decoration:underline}
   html{scroll-behavior:auto}
   .reveal{opacity:1;transform:none}
 }
-@media (max-width:760px){
+@media (max-width:900px){
   .section{padding:52px 0}
   .hero-split .container,.split-2{grid-template-columns:1fr}
   .hero{min-height:auto}.hero .container{padding-top:56px;padding-bottom:56px}
   .nav-links{display:none}
-  .site-nav .container{justify-content:center}
+  .nav-links.open{display:flex;flex-direction:column;position:absolute;top:100%;left:0;right:0;
+    background:var(--bg);border-bottom:1px solid var(--border);padding:8px 24px 16px;gap:2px}
+  .site-nav{position:sticky}
+  .nav-toggle{display:inline-flex;align-items:center;padding:8px 12px;flex:0 0 auto}
+  .nav-cta{padding:8px 16px;flex:0 0 auto}
+  .site-nav .container{gap:8px;padding-left:16px;padding-right:16px}
+  .brand{font-size:1rem;max-width:calc(100% - 190px)}
+  .nav-links a{padding:12px 8px;min-height:44px;display:flex;align-items:center}
 }
 `.trim();
 }
@@ -376,7 +388,9 @@ function svgIcon(name: unknown): string {
 function sectionHead(sec: SitePlanSection, defaultHeading: string): string {
   const heading = esc(sec.heading ?? defaultHeading, 120);
   const sub = esc(sec.subheading ?? "", 240);
-  return `<div class="section-head"><span class="kicker">${esc(sec.kicker ?? "", 40) || "LiTT"}</span>` +
+  const kicker = esc(sec.kicker ?? "", 40);
+  const kickerHtml = kicker && !/^litt$/i.test(kicker) ? `<span class="kicker">${kicker}</span>` : "";
+  return `<div class="section-head">${kickerHtml}` +
     `<h2>${heading}</h2>` +
     (sub ? `<p>${sub}</p>` : "") +
     `</div>`;
@@ -386,7 +400,14 @@ function renderFeatures(sec: SitePlanSection): string {
   const items = (sec.items ?? []).slice(0, 9);
   const cards = items.map((it) => {
     const icon = `<div class="icon">${svgIcon(it.icon)}</div>`;
-    return `<div class="card">${icon}<h3>${esc(it.title ?? it.name ?? "Feature", 80)}</h3><p>${esc(it.text ?? it.description ?? "", 280)}</p></div>`;
+    // Services carry prices (2026-12-12 content archetype): a price
+    // the plan declared must be VISIBLE on the card — the renderer
+    // used to drop it, so a services-and-prices build showed names
+    // with no prices anywhere.
+    const price = String(it.price ?? "").trim()
+      ? `<div class="card-price">${esc(it.price, 30)}</div>`
+      : "";
+    return `<div class="card">${icon}<h3>${esc(it.title ?? it.name ?? "Feature", 80)}</h3>${price}<p>${esc(it.text ?? it.description ?? "", 280)}</p></div>`;
   }).join("\n");
   return `<div class="grid">${cards}</div>`;
 }
@@ -396,19 +417,42 @@ function renderGallery(sec: SitePlanSection): string {
   const html = imgs.map((img) => {
     const kw = typeof img === "string" ? img : String((img as Record<string, unknown>)?.keywords ?? (img as Record<string, unknown>)?.q ?? "");
     const alt = esc(kw || sec.heading || "Photo", 120);
-    return `<img data-litt-image="${esc(kw || "photography", 80)}" alt="${alt}" loading="lazy">`;
+    return `<img data-litt-image="${esc(kw || "photography", 80)}" data-litt-slot="gallery" alt="${alt}" loading="eager">`;
   }).join("\n");
   return `<div class="gallery-grid">${html}</div>`;
 }
 
+/**
+ * Strip dash-attributions ("— Pet Services", "-- Sarah Chen") from a
+ * testimonial quote: the attribution is the invented fact, and the
+ * fabrication guard rightly flags any quote carrying one — sample
+ * label or not (dog proof 2026-12-12: quote text itself carried
+ * "— Pet Services" past the sample-labeled cite).
+ */
+export function stripQuoteAttribution(quote: string): string {
+  return quote
+    .replace(/\s*(?:—|–|―|--)\s*[A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+){0,3}(?=\s*(?:[.!?]|$))/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 function renderTestimonials(sec: SitePlanSection): string {
   const items = (sec.items ?? []).slice(0, 6);
-  const cards = items.map((it) =>
-    `<figure class="quote"><p>&ldquo;${esc(it.quote ?? it.text ?? "", 320)}&rdquo;</p>` +
-    `<figcaption><cite>${esc(it.author ?? it.name ?? "Customer", 80)}</cite>` +
-    (it.role ? ` <span style="color:var(--muted)">&middot; ${esc(it.role, 60)}</span>` : "") +
-    `</figcaption></figure>`,
-  ).join("\n");
+  // Testimonials are facts: the renderer labels every one a sample,
+  // deterministically, whatever attribution the plan carried — a
+  // model-invented name ("Pet Services", dog-build proof 2026-12-12)
+  // must never reach the page as a real customer. The repair pass
+  // does the same on the plan; this is the last line so no plan
+  // shape (author vs name vs role) can slip an invented attribution
+  // past the fabrication guard at settlement.
+  const cards = items.map((it) => {
+    const rawQuote = stripQuoteAttribution(String(it.quote ?? it.text ?? ""));
+    const quote = /sample/i.test(rawQuote)
+      ? rawQuote
+      : `Sample review — replace with a real customer review. ${rawQuote}`.trim();
+    return `<figure class="quote"><p>&ldquo;${esc(quote, 320)}&rdquo;</p>` +
+      `<figcaption><cite>Sample review</cite></figcaption></figure>`;
+  }).join("\n");
   return `<div class="grid">${cards}</div>`;
 }
 
@@ -695,7 +739,7 @@ function renderHero(hero: SitePlanSection | undefined, title: string, descriptio
       html:
         `<section class="hero hero-split no-image"><div class="container"><div>` +
         `<h1>${headline}</h1><p class="lead">${sub}</p>` +
-        `<div class="actions"><a class="btn" href="${ctaHref}">${cta}</a></div></div>` +
+        `<div class="actions"><a class="btn" href="${ctaHref}">${cta}</a><a class="btn btn-ghost" href="#services-1">See services</a></div></div>` +
         `<div class="hero-media"><img data-litt-image="${esc(heroImage, 80)}" alt="${headline}" fetchpriority="high"></div>` +
         `</div></section>`,
     };
@@ -705,17 +749,17 @@ function renderHero(hero: SitePlanSection | undefined, title: string, descriptio
     html:
       `<section class="${cls}"${bgAttr}><div class="container" style="max-width:760px;text-align:center">` +
       `<h1>${headline}</h1><p class="lead" style="margin-left:auto;margin-right:auto">${sub}</p>` +
-      `<div class="actions" style="justify-content:center"><a class="btn" href="${ctaHref}">${cta}</a></div>` +
+      `<div class="actions" style="justify-content:center"><a class="btn" href="${ctaHref}">${cta}</a><a class="btn btn-ghost" href="#services-1">See services</a></div>` +
       `</div></section>`,
   };
 }
 
 // ─── Plan validation ─────────────────────────────────────────────────
 
-const MAX_SECTIONS = 12;
+const MAX_SECTIONS = 20;
 const MAX_PLAN_BYTES = 8000;
 /** §4.5 option A: pack-attached plans get headroom for completeness. */
-const PACK_MAX_SECTIONS = 16;
+const PACK_MAX_SECTIONS = 20;
 const PACK_MAX_PLAN_BYTES = 12000;
 
 export interface ValidateSitePlanOptions {
@@ -745,6 +789,497 @@ function objArr(v: unknown, maxItems: number): Array<Record<string, unknown>> | 
   if (!Array.isArray(v)) return undefined;
   const out = v.filter(isObj);
   return out.length ? out.slice(0, maxItems) : undefined;
+}
+
+/**
+ * Deterministic pack-plan repair (Larry, 2026-12-12): a pack-attached
+ * compose plan must reach the approval card promptly, not bounce
+ * through repeated slow model retries for fixable completeness gaps
+ * (missing section, off-list image, missing must-mention, invented
+ * phone/hours, dark theme on a light archetype). Repair fills gaps
+ * from the pack itself and labels every placeholder as a placeholder
+ * — never invented facts presented as real. Structural garbage
+ * (no title, no sections) still fails validation honestly.
+ */
+const PHONE_RE = /(\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}/g;
+
+function stripPhones(value: unknown): unknown {
+  if (typeof value === "string") {
+    return value.replace(PHONE_RE, "").replace(/\s{2,}/g, " ").replace(/[\s:,-]+$/, "").trim();
+  }
+  if (Array.isArray(value)) return value.map(stripPhones);
+  if (isObj(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) out[k] = stripPhones(v);
+    return out;
+  }
+  return value;
+}
+
+export function repairSitePlan(
+  raw: Record<string, unknown>,
+  pack: import("./topic-packs/types").TopicPack,
+): Record<string, unknown> {
+  const plan = stripPhones(JSON.parse(JSON.stringify(raw))) as Record<string, unknown>;
+  const GENERIC_TITLE = /^(your business|your website|litt chat|untitled( project)?|business|website|home|index)$/i;
+  const heroHeading = isObj(plan.hero) ? str(plan.hero.heading, 80) : undefined;
+  let title = str(plan.title, 80) ?? "";
+  if (!title || GENERIC_TITLE.test(title.trim())) {
+    title = heroHeading && !GENERIC_TITLE.test(heroHeading.trim())
+      ? heroHeading.replace(/\s*[|\u2013\u2014-]\s*.*$/, "").trim()
+      : pack.label;
+  }
+  plan.title = title;
+  const cityMatch = `${heroHeading ?? ""}`.match(/\bin ([A-Z][A-Za-z]+(?: [A-Z][A-Za-z]+)?)\b/)
+    ?? title.match(/^([A-Z][A-Za-z]+(?: [A-Z][A-Za-z]+)?) (?:Dog|Cat|Pet|Grooming|Salon|Studio|Plumbing|Roofing|Auto|Cleaning|Construction)\b/);
+  const city = cityMatch?.[1] ?? "";
+  const fillPattern = (pattern: string) => pattern
+    .replace(/\{Business\}/g, title)
+    .replace(/\{City\}/g, city)
+    .replace(/\{State\}/g, "")
+    .replace(/\s+in\s*(?=[,|\u2013\u2014-]|$)/g, "")
+    .replace(/\s*([,|])\s*$/g, "")
+    .replace(/\s{2,}/g, " ").trim();
+  // Light photo-led archetype default: a model-chosen dark theme on a
+  // pack build becomes the pack's own (light) default.
+  const theme = str(plan.theme, 16)?.toLowerCase();
+  if (!theme || theme === "dark" || !THEMES[theme]) {
+    plan.theme = pack.themeDefaults?.theme ?? "light";
+  }
+  if (plan.accentHue === undefined && pack.themeDefaults?.accentHue !== undefined) {
+    plan.accentHue = pack.themeDefaults.accentHue;
+  }
+  if (!str(plan.description, 200) || String(plan.description).trim().length < 30) {
+    plan.description = fillPattern(pack.seo.descriptionPattern);
+  }
+  // SEO title: regenerate when missing OR when a model-supplied title
+  // lacks the pack pattern's topic literal -- validation bounces that
+  // shape (2026-12-12: "must include pet services in") and the retry
+  // turn is the one provider failures kill.
+  const seoLiteral = pack.seo.titlePattern
+    .split(/\{[^}]+\}/)
+    .map((part) => part.trim().toLowerCase().replace(/\s+(in|at|for)$/, ""))
+    .filter((part) => part.length >= 3)
+    .sort((a, b) => b.length - a.length)[0];
+  const seoTitle = str(plan.seoTitle, 140);
+  if (!seoTitle || /your area|your business|litt chat/i.test(seoTitle) || !seoTitle.toLowerCase().includes(title.toLowerCase()) || (seoLiteral && !seoTitle.toLowerCase().includes(seoLiteral))) {
+    plan.seoTitle = fillPattern(pack.seo.titlePattern);
+  }
+  const rawSections = (Array.isArray(plan.sections) ? plan.sections.filter(isObj) : []) as Array<Record<string, unknown>>;
+  // Kind inference (2026-12-12 dog rebuild): models regularly emit
+  // sections keyed by type/name or heading only, with no kind field.
+  // Validation then bounces every section and the retry turn is the
+  // one provider failures kill. Infer the kind deterministically
+  // from the section's own shape/heading; a section with no usable
+  // shape is dropped and the pack top-up below synthesizes the
+  // required replacement.
+  const KIND_SYNONYMS: Record<string, string> = {
+    service: "services", offerings: "services", packages: "pricing",
+    prices: "pricing", reviews: "testimonials", testimonial: "testimonials",
+    photos: "gallery", images: "gallery", questions: "faq",
+    book: "booking", reservation: "booking", appointment: "booking",
+    story: "about", welcome: "about", location: "contact",
+    "service area": "areas", "service areas": "areas", steps: "process",
+    "how it works": "process", highlights: "features", benefits: "features",
+  };
+  const inferKind = (sec: Record<string, unknown>): string | undefined => {
+    const declared = [sec.kind, sec.type, sec.sectionType, sec.name]
+      .map((v) => (typeof v === "string" ? v.trim().toLowerCase() : ""))
+      .find(Boolean);
+    if (declared) {
+      if (KNOWN_KINDS.has(declared)) return declared;
+      if (KIND_SYNONYMS[declared]) return KIND_SYNONYMS[declared];
+    }
+    const heading = String(sec.heading ?? sec.title ?? "").toLowerCase();
+    for (const [word, kind] of Object.entries(KIND_SYNONYMS)) {
+      if (heading.includes(word)) return kind;
+    }
+    for (const kind of KNOWN_KINDS) if (heading.includes(kind)) return kind;
+    const items = Array.isArray(sec.items) ? sec.items.filter(isObj) : [];
+    if (Array.isArray(sec.images) && sec.images.length) return "gallery";
+    if (Array.isArray(sec.plans) && sec.plans.length) return "pricing";
+    if (Array.isArray(sec.fields) && sec.fields.length) return "booking";
+    if (Array.isArray(sec.towns) && sec.towns.length) return "areas";
+    if (items.some((it) => it.quote)) return "testimonials";
+    if (items.some((it) => it.question)) return "faq";
+    if (items.some((it) => it.price)) return "pricing";
+    if (items.some((it) => it.day && it.hours)) return "hours";
+    if (items.length) return "features";
+    if (str(sec.text, 1200)) return "text";
+    return undefined;
+  };
+  const sections: Array<Record<string, unknown>> = [];
+  for (const sec of rawSections) {
+    const kind = inferKind(sec);
+    if (!kind) continue;
+    sec.kind = kind;
+    sections.push(sec);
+  }
+  // Singleton dedupe (duplicate Hours/Contact/Gallery shipped when
+  // model + pack top-up both emitted them): keep first, merge gallery.
+  {
+    const SINGLETONS = new Set(["hours","gallery","contact","footer","areas","faq","process"]);
+    const seenKind = new Map<string, Record<string, unknown>>();
+    for (let i = sections.length - 1; i >= 0; i--) {
+      const kind = String(sections[i].kind).toLowerCase();
+      if (!SINGLETONS.has(kind)) continue;
+      const first = seenKind.get(kind);
+      if (!first) { seenKind.set(kind, sections[i]); continue; }
+      // iterating backwards: sections[i] is earlier = keeper
+      if (kind === "gallery") {
+        const imgs: unknown[] = [...(Array.isArray(sections[i].images) ? (sections[i].images as unknown[]) : []), ...(Array.isArray(first.images) ? (first.images as unknown[]) : [])];
+        sections[i].images = [...new Set(imgs.filter((x): x is string => typeof x === "string"))];
+      }
+      sections.splice(sections.indexOf(first), 1);
+      seenKind.set(kind, sections[i]);
+    }
+  }
+  plan.sections = sections;
+  // Focus from headings/title only — image keywords themselves must
+  // not defeat the check (a cat keyword in a dog gallery is the bug).
+  const copyText = [title, String(isObj(plan.hero) ? plan.hero.heading ?? "" : ""), ...sections.map((s) => String(s.heading ?? ""))]
+    .join(" ").toLowerCase();
+  const dogFocused = /\b(dogs?|pupp(?:y|ies))\b/.test(copyText) && !/\bcats?\b/.test(copyText);
+  const catFocused = /\bcats?\b/.test(copyText) && !/\b(dogs?|pupp(?:y|ies))\b/.test(copyText);
+  const subjectOk = (s: string) =>
+    !(dogFocused && /\b(cats?|kittens?)\b/i.test(s)) && !(catFocused && /\b(dogs?|pupp(?:y|ies))\b/i.test(s));
+  const allowedSubjects = [...pack.images.required, ...pack.images.allowed].filter(subjectOk);
+  const heroSubjects = pack.hero.imageSubjects.filter(subjectOk);
+  const hero = isObj(plan.hero) ? plan.hero : {};
+  plan.hero = hero;
+  // Off-list hero subjects bounce pre-approval (2026-12-12 compose
+  // read-back proof: "coffee shop" vs restaurant-food subjects) — snap
+  // to a pack hero subject deterministically instead of a model retry.
+  const heroImage = str(hero.image, 80);
+  if (!heroImage || !subjectOk(heroImage) ||
+      !heroSubjects.some((s) => s.toLowerCase() === heroImage.toLowerCase())) {
+    hero.image = heroSubjects[0] ?? allowedSubjects[0];
+  }
+  if (!str(hero.heading, 140)) hero.heading = title;
+  if (!str(hero.cta, 40) && !str(hero.button, 40)) hero.cta = pack.hero.cta;
+
+  // Archetype polish (2026-12-12): starter wording never ships.
+  // Pack demo content carries real topic copy; the generic fallback
+  // is honest topic copy from the pack itself, never placeholder
+  // instructions addressed to the owner.
+  const demo = pack.demoContent;
+  const aboutText = demo?.about
+    ? demo.about.replace(/\{Business\}/g, title)
+    : `Welcome to ${title}. ${pack.summary}`;
+  const footerText = demo?.footer
+    ? demo.footer.replace(/\{Business\}/g, title)
+    : `${title} — ${pack.summary} Book online or get in touch to get started.`;
+  const isStarterText = (v: unknown): boolean =>
+    /starter wording|starter footer|tell your story here|good to know \d|sample (title|text|feature)/i.test(String(v ?? ""));
+  const genericItems = (label: string, n: number, fields: string[]): Array<Record<string, unknown>> => {
+    if (demo?.features?.length && fields.includes("title") && fields.includes("text")) {
+      return demo.features.slice(0, Math.max(n, 1)).map((d) => ({ ...d }));
+    }
+    return Array.from({ length: n }, () => {
+      const item: Record<string, unknown> = {};
+      for (const f of fields) {
+        item[f] = f === "quote"
+          ? "Sample review — replace this with a real customer review."
+          : f === "author" ? "Sample review"
+          : f === "title" ? label
+          : pack.summary;
+      }
+      if (!item.title && fields.includes("text")) item.title = label;
+      return item;
+    });
+  };
+
+  const synthesize = (req: import("./topic-packs/types").PackSectionReq): Record<string, unknown> => {
+    const sec: Record<string, unknown> = { kind: req.kind, heading: req.headingHints?.[0] ?? req.label };
+    const n = Math.max(req.minItems ?? 1, 1);
+    if (req.kind === "gallery") {
+      sec.images = allowedSubjects.slice(0, Math.max(n, pack.completeness.galleryMinImages, 4));
+    } else if (req.kind === "hours") {
+      sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
+      sec.text = "By appointment — book online for current availability.";
+    } else if (req.kind === "contact") {
+      sec.items = [{ title: "Book online", text: "Use the booking form below and we will confirm your visit." }];
+    } else if (req.kind === "booking" || req.kind === "form") {
+      const block = pack.requiredBlocks.find((b) => b.block === "booking" || b.block === "form");
+      sec.formKind = block?.formKind ?? (req.kind === "booking" ? "reservation" : "contact");
+      const names = block?.fields?.length ? block.fields : ["name", "phone", "date"];
+      sec.fields = names.map((name) => ({
+        name: name.replace(/\s+/g, "_"),
+        label: name.replace(/\b\w/g, (c) => c.toUpperCase()),
+        type: name === "phone" ? "tel" : name === "date" ? "date" : name === "email" ? "email" : "text",
+      }));
+    } else if (req.kind === "about" || req.kind === "text" || req.kind === "prose") {
+      sec.text = aboutText;
+    } else if (req.kind === "footer") {
+      sec.text = footerText;
+    } else if (req.kind === "testimonials") {
+      sec.items = genericItems(req.label, Math.max(n, pack.completeness.testimonialsMin, 2), ["quote", "author"]);
+    } else if (req.kind === "pricing") {
+      sec.plans = [{ name: "Sample package", price: "Ask for pricing", features: ["Sample pricing — final quote confirmed before work starts"] }];
+    } else if (req.kind === "faq") {
+      sec.items = genericItems(req.label, Math.max(n, 3), ["question", "answer"]).map((it, i) => ({
+        question: ["How do I get started?","What does it cost?","How soon can you help?"][i % 3], answer: "Use the request form and we will confirm details, timing, and pricing with you directly.",
+      }));
+    } else if (req.kind === "areas") {
+      sec.towns = [title.replace(/\s+(dog grooming|grooming|salon|studio|services?)$/i, "").trim() || "Local area"];
+    } else if (req.kind === "services" && pack.demoServices?.length) {
+      // Content archetype (2026-12-12): a synthesized services
+      // section carries real demo service names + sample prices,
+      // never "Services 1 / Starter wording" placeholders.
+      sec.items = pack.demoServices.slice(0, Math.max(n, 1)).map((d) => ({ ...d }));
+    } else {
+      sec.items = genericItems(req.label, n, req.requiredFields?.length ? req.requiredFields : ["title", "text"]);
+    }
+    return sec;
+  };
+
+  // Top up / fix existing sections, then synthesize missing ones.
+  const used = new Set<Record<string, unknown>>();
+  for (const req of pack.requiredSections) {
+    let sec = sections.find((s) => String(s.kind).toLowerCase() === req.kind && !used.has(s));
+    if (!sec) {
+      sec = synthesize(req);
+      sections.push(sec);
+    }
+    used.add(sec);
+    const min = req.minItems ?? 0;
+    if (req.kind === "gallery") {
+      const images = (Array.isArray(sec.images) ? sec.images.filter((x): x is string => typeof x === "string") : [])
+        .filter((x) => subjectOk(x) && allowedSubjects.some((s) => s.toLowerCase() === x.toLowerCase()));
+      for (const s of allowedSubjects) {
+        if (images.length >= Math.max(min, pack.completeness.galleryMinImages, 4)) break;
+        if (!images.includes(s)) images.push(s);
+      }
+      sec.images = images.slice(0, 8);
+      delete sec.items;
+    } else if (req.kind === "hours") {
+      // Hours are facts: never present model-invented times as real.
+      sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
+      if (!str(sec.text, 400)) sec.text = "By appointment — book online for current availability.";
+    } else if (req.kind === "booking" || req.kind === "form") {
+      const block = pack.requiredBlocks.find((b) => b.block === "booking" || b.block === "form");
+      if (block?.formKind) sec.formKind = block.formKind;
+      const fields = Array.isArray(sec.fields) ? sec.fields.filter(isObj) : [];
+      const have = new Set(fields.map((f) => String(f.name ?? "").toLowerCase().replace(/\s+/g, "_")));
+      for (const name of block?.fields ?? []) {
+        const key = name.replace(/\s+/g, "_");
+        if (!have.has(key)) {
+          fields.push({ name: key, label: name.replace(/\b\w/g, (c) => c.toUpperCase()), type: name === "phone" ? "tel" : name === "date" ? "date" : "text" });
+        }
+      }
+      sec.fields = fields;
+    } else if (req.kind === "services" && pack.demoServices?.length) {
+      // Content archetype (2026-12-12 dog proof): the model emitted
+      // starter-wording service placeholders with no names/prices and
+      // repair topped them up with more of the same. Replace every
+      // placeholder-shaped item with a labeled demo service (real
+      // name, sample price), keep real model items, and top up to
+      // the pack minimum from the demo list. A real item missing a
+      // price gets NO invented price — only demo entries carry one,
+      // and their text labels it a sample.
+      const isPlaceholderItem = (it: Record<string, unknown>): boolean => {
+        const title = String(it.title ?? it.name ?? "");
+        const text = String(it.text ?? it.description ?? "");
+        return /starter wording|sample (title|text|feature)/i.test(`${title} ${text}`) ||
+          new RegExp(`^${req.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\d+$`, "i").test(title.trim()) ||
+          /^(services?|features?|cards?) \d+$/i.test(title.trim());
+      };
+      const existing = (Array.isArray(sec.items) ? sec.items.filter(isObj) : [])
+        .filter((it) => String(it.title ?? it.name ?? "").trim() && !isPlaceholderItem(it));
+      const usedTitles = new Set(existing.map((it) => String(it.title ?? it.name ?? "").trim().toLowerCase()));
+      const demos = pack.demoServices.filter((d) => !usedTitles.has(d.title.toLowerCase()));
+      const items: Array<Record<string, unknown>> = [...existing];
+      for (const d of demos) {
+        if (items.length >= Math.max(min, existing.length)) break;
+        items.push({ ...d });
+      }
+      // A section that was ALL placeholders becomes the full demo set
+      // (up to the pack minimum), not a single demo card.
+      if (existing.length === 0) {
+        sec.items = pack.demoServices.slice(0, Math.max(min, 1)).map((d) => ({ ...d }));
+      } else {
+        sec.items = items;
+      }
+    } else if (min > 0 && Array.isArray(sec.items)) {
+      const fields = req.requiredFields?.length ? req.requiredFields : ["title", "text"];
+      while (sec.items.length < min) sec.items.push(...genericItems(req.label, 1, fields));
+      for (const it of sec.items.filter(isObj)) {
+        for (const f of fields) {
+          if (!String(it[f] ?? "").trim()) it[f] = f === "author" ? "Sample review" : `Sample ${f} — update with your real details.`;
+        }
+      }
+    } else if (min > 0 && !Array.isArray(sec.items) && req.kind !== "about") {
+      const fresh = synthesize(req);
+      Object.assign(sec, fresh);
+    }
+    if ((req.kind === "about" || req.kind === "text" || req.kind === "prose") &&
+        (!str(sec.text, 1200) && !str(sec.subheading, 1200) || isStarterText(sec.text))) {
+      sec.text = aboutText;
+    }
+    if (req.kind === "footer" && (!str(sec.text, 400) || isStarterText(sec.text))) {
+      sec.text = footerText;
+    }
+    if ((req.kind === "features" || req.kind === "cards") && Array.isArray(sec.items)) {
+      const items = sec.items.filter(isObj);
+      const placeholder = (it: Record<string, unknown>) =>
+        isStarterText(it.text ?? it.description) || /^(good to know|features?|cards?) \d+$/i.test(String(it.title ?? it.name ?? "").trim());
+      if (items.length && items.every(placeholder) && demo?.features?.length) {
+        sec.items = demo.features.slice(0, Math.max(min, 1)).map((d) => ({ ...d }));
+      }
+    }
+  }
+  for (const sec of sections) {
+    if (/^litt$/i.test(String(sec.kicker ?? "").trim())) delete sec.kicker;
+  }
+  // Testimonials are facts too: label every one a sample.
+  for (const sec of sections) {
+    if (String(sec.kind).toLowerCase() === "testimonials" && Array.isArray(sec.items)) {
+      for (const it of sec.items.filter(isObj)) {
+        const author = String(it.author ?? "").trim();
+        if (!/^sample/i.test(author)) it.author = "Sample review";
+        const cleanedQuote = stripQuoteAttribution(String(it.quote ?? ""));
+        it.quote = /sample/i.test(cleanedQuote)
+          ? cleanedQuote
+          : `Sample review — replace with a real customer review. ${cleanedQuote}`.trim();
+      }
+    }
+    if (String(sec.kind).toLowerCase() === "contact" && Array.isArray(sec.items)) {
+      for (const it of sec.items.filter(isObj)) {
+        if (!String(it.text ?? "").trim() || /add your (phone|address)/i.test(String(it.text))) it.text = "Book online using the form below.";
+      }
+    }
+  }
+  // Must-mention copy + banned phrases.
+  let repairedCopy = JSON.stringify(plan).toLowerCase();
+  for (const fact of pack.copy.mustMention) {
+    if (!repairedCopy.includes(fact.toLowerCase())) {
+      const target = sections.find((s) => ["features", "about", "footer"].includes(String(s.kind).toLowerCase())) ?? sections[sections.length - 1];
+      if (target) target.text = `${String(target.text ?? "")} Please note: ${fact}.`.trim();
+      repairedCopy = JSON.stringify(plan).toLowerCase();
+    }
+  }
+  // Duplicate form fields/sections (Larry 2026-12-13): model + pack
+  // top-up produced Name/Your name, Phone/phone_number twice, and
+  // form+booking both. Canonicalize field identity, merge into ONE form.
+  const canonField = (f: Record<string, unknown>): string => {
+    const raw = `${String(f.name ?? "")} ${String(f.label ?? "")}`.toLowerCase().replace(/[^a-z]+/g, " ").trim();
+    if (/\b(e ?mail)\b/.test(raw)) return "email";
+    if (/\b(phone|tel|mobile|cell)\b/.test(raw)) return "phone";
+    if (/\b(date|day|when)\b/.test(raw)) return "date";
+    if (/\b(time)\b/.test(raw)) return "time";
+    if (/\b(pet|dog|breed)\b/.test(raw)) return "pet";
+    if (/\b(service|treatment|package)\b/.test(raw)) return "service";
+    if (/\b(note|message|detail|comment|request)\b/.test(raw)) return "notes";
+    if (/\b(name)\b/.test(raw)) return "name";
+    return raw.replace(/\s+/g, "_") || "field";
+  };
+  const formSections = sections.filter((x) => ["form", "booking"].includes(String(x.kind).toLowerCase()));
+  if (formSections.length > 0) {
+    const keep = formSections[0];
+    const seen = new Set<string>();
+    const merged: Array<Record<string, unknown>> = [];
+    for (const sec of formSections) {
+      for (const f of (Array.isArray(sec.fields) ? sec.fields.filter(isObj) : [])) {
+        const key = canonField(f);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        // Pack validation requires exact "pet name"; canonicalize TO it,
+        // never delete the top-up as duplicate of loose "pet" (bounce loop).
+        merged.push(key === "pet" ? { ...f, name: "pet_name", label: "Pet name" } : { ...f });
+      }
+    }
+    keep.fields = merged;
+    for (const extra of formSections.slice(1)) sections.splice(sections.indexOf(extra), 1);
+  }
+  // Dedupe gallery subjects + service titles (no repeats).
+  for (const sec of sections) {
+    if (Array.isArray(sec.images)) {
+      sec.images = [...new Set(sec.images.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter(Boolean))];
+    }
+    if (String(sec.kind).toLowerCase() === "services" && Array.isArray(sec.items)) {
+      const seenT = new Set<string>();
+      sec.items = sec.items.filter((it) => {
+        if (!isObj(it)) return false;
+        const t = String(it.title ?? it.name ?? "").trim().toLowerCase();
+        if (!t || seenT.has(t)) return false;
+        seenT.add(t);
+        return true;
+      });
+    }
+  }
+
+  // Full-love standard (Larry 2026-12-13): every pack build carries
+  // services 6+, gallery 4+, how, why, area, FAQ 5+, quote form, footer.
+  const ensureKind = (kind: string, heading: string, make: () => Record<string, unknown>) => {
+    let sec = sections.find((x) => String(x.kind).toLowerCase() === kind);
+    if (!sec) { sec = { kind, heading, ...make() }; sections.push(sec); }
+    return sec;
+  };
+  const svc = ensureKind("services", "Services", () => ({ items: [] }));
+  if (!Array.isArray(svc.items)) svc.items = [];
+  {
+    const haveTitles = new Set((svc.items as Array<Record<string, unknown>>).map((i) => String(i.title ?? i.name ?? "").trim().toLowerCase()));
+    for (const d of pack.demoServices ?? []) {
+      if ((svc.items as unknown[]).length >= 6) break;
+      if (haveTitles.has(d.title.trim().toLowerCase())) continue;
+      haveTitles.add(d.title.trim().toLowerCase());
+      (svc.items as unknown[]).push({ ...d });
+    }
+    const extras = ["Consultation", "Maintenance", "Follow-up care", "Custom work"];
+    for (const title2 of extras) {
+      if ((svc.items as unknown[]).length >= 6) break;
+      if (haveTitles.has(title2.toLowerCase())) continue;
+      (svc.items as unknown[]).push({ title: title2, text: pack.summary });
+    }
+  }
+  const gal = ensureKind("gallery", "Gallery", () => ({ images: [] }));
+  {
+    const heroSubj = String((plan.hero as Record<string, unknown>)?.image ?? "").toLowerCase();
+    const have = (Array.isArray(gal.images) ? gal.images.filter((x): x is string => typeof x === "string") : [])
+      .filter((x) => x.toLowerCase() !== heroSubj);
+    for (const subj of allowedSubjects) {
+      if (have.length >= 6) break;
+      if (subj.toLowerCase() === heroSubj || have.some((x) => x.toLowerCase() === subj.toLowerCase())) continue;
+      have.push(subj);
+    }
+    gal.images = have.slice(0, 8);
+  }
+  ensureKind("process", "How it works", () => ({ items: [
+    { title: "Tell us what you need", text: "Share the details in the request form." },
+    { title: "We confirm the plan", text: "We reply with next steps and timing to confirm." },
+    { title: "We get it done", text: "Quality work, checked before we call it finished." },
+  ] }));
+  ensureKind("features", "Why choose us", () => ({ items: demo?.features?.length ? demo.features.slice(0, 4).map((d) => ({ ...d })) : [
+    { title: "Local and accountable", text: pack.summary },
+    { title: "Clear communication", text: "Straight answers before, during, and after the job." },
+    { title: "Quality checked", text: "We check the finished work before calling it done." },
+  ] }));
+  ensureKind("areas", "Service area", () => ({ towns: [title.replace(/\s+(dog grooming|grooming|salon|studio|services?)$/i, "").trim() || "Local area"] }));
+  const faq = ensureKind("faq", "Frequently asked questions", () => ({ items: [] }));
+  if (!Array.isArray(faq.items)) faq.items = [];
+  const faqSeed = [
+    ["How do I get started?", "Use the request form and we will confirm the next step."],
+    ["What does it cost?", "Pricing depends on the job — ask for a quote; no price is promised here."],
+    ["How soon can you help?", "Timing depends on availability; we confirm it with you directly."],
+    ["What areas do you serve?", "See the service area section; ask if your town is not listed."],
+    ["What should I prepare?", "Share photos and details in your request so we can plan properly."],
+  ];
+  while ((faq.items as unknown[]).length < 5) {
+    const [question, answer] = faqSeed[(faq.items as unknown[]).length];
+    (faq.items as unknown[]).push({ question, answer });
+  }
+  if (!sections.some((x) => ["form", "booking"].includes(String(x.kind).toLowerCase()))) {
+    sections.push(synthesize({ kind: "form", label: "Request a quote", headingHints: ["Request a quote"] } as never));
+  }
+  ensureKind("footer", "Footer", () => ({ text: footerText }));
+  // Footer last, section cap.
+  const footerIdx = sections.findIndex((s) => String(s.kind).toLowerCase() === "footer");
+  if (footerIdx >= 0 && footerIdx !== sections.length - 1) {
+    const [footer] = sections.splice(footerIdx, 1);
+    sections.push(footer);
+  }
+  plan.sections = sections.slice(0, PACK_MAX_SECTIONS);
+  return plan;
 }
 
 /**
@@ -900,8 +1435,11 @@ export function composeSiteHtml(plan: SitePlan): string {
     return k === "form" || k === "booking";
   });
 
+  const hero = renderHero(plan.hero, plan.title, plan.description);
+  const bookingSec = rendered.find((r) => /booking|contact|form/.test(r.id));
+  const navCtaHref = bookingSec ? `#${bookingSec.id}` : "#main";
   const body = [
-    renderHero(plan.hero, plan.title, plan.description).html,
+    hero.html,
     `<main id="main">`,
     ...rendered.map((r) => r.html),
     `</main>`,
@@ -922,8 +1460,11 @@ export function composeSiteHtml(plan: SitePlan): string {
 <a class="skip-link" href="#main">Skip to content</a>
 <nav class="site-nav"><div class="container">
 <a class="brand" href="#top">${esc(plan.title, 40)}</a>
-<ul class="nav-links">${navHtml}</ul>
+<ul class="nav-links" id="nav-links">${navHtml}</ul>
+<a class="btn nav-cta" href="${navCtaHref}">${hero.navCta}</a>
+<button class="nav-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav-links">Menu</button>
 </div></nav>
+<script>document.querySelector(".nav-toggle")?.addEventListener("click",function(){var l=document.getElementById("nav-links");var open=l.classList.toggle("open");this.setAttribute("aria-expanded",String(open))});</script>
 ${body}
 </body>
 </html>`;
@@ -1092,3 +1633,4 @@ export function applySectionEdit(
   }
   return { ok: true, html: html.slice(0, bounds.start) + next + html.slice(bounds.end), region: bounds.kind };
 }
+

@@ -30,7 +30,7 @@ const pack = VISUAL_PACKS.find((p) => p.id === "litt-signature");
 
 describe("default theme is LiTT Signature", () => {
   it("defaultTheme carries the Signature combination", () => {
-    expect(defaultTheme.mode).toBe("light");
+    expect(defaultTheme.mode).toBe("dark"); // Larry 2026-12-10 restored dark Signature default
     expect(defaultTheme.skin).toBe("signature");
     expect(defaultTheme.accent).toBe("signature-green");
     expect(defaultTheme.backgroundMode).toBe("minimal");
@@ -39,7 +39,7 @@ describe("default theme is LiTT Signature", () => {
 
   it("defaultTheme matches the litt-signature pack field-for-field", () => {
     expect(pack).toBeDefined();
-    expect(defaultTheme.mode).toBe(pack?.themeMode);
+    expect(pack?.themeMode).toBe("light"); // pack remains the light presentation; factory default is dark (2026-12-10)
     expect(defaultTheme.skin).toBe(pack?.skin);
     expect(defaultTheme.accent).toBe(pack?.accent);
     expect(defaultTheme.backgroundMode).toBe(pack?.backgroundMode);
@@ -75,6 +75,11 @@ describe("resolveInitialTheme", () => {
       backgroundMode: "constellation",
       layoutStyle: "glass",
     };
+    expect(resolveInitialTheme(JSON.stringify(legacy))).toEqual(defaultTheme);
+  });
+
+  it("the 2026-11-13 light Signature factory default migrates → dark default", () => {
+    const legacy: Theme = { mode: "light", skin: "signature", accent: "signature-green", backgroundMode: "minimal", layoutStyle: "classic" };
     expect(resolveInitialTheme(JSON.stringify(legacy))).toEqual(defaultTheme);
   });
 

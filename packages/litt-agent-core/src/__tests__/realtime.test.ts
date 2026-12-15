@@ -636,6 +636,35 @@ describe("realtime — webSearch", () => {
     assert.match(res.results[0].snippet ?? "", /616-847-1309/);
   });
 
+  it("falls back to Bing when DuckDuckGo lite is bot-checked", async () => {
+    // Larry, 2026-12-11: DDG lite returns HTTP 202 from his PC and no
+    // Brave key is configured locally, so chat search returned nothing.
+    const dest = Buffer.from("https://www.yelp.com/search?cflt=groomer&find_loc=Spring+Lake", "utf8")
+      .toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const bingHtml = `<html><body><ol><li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;u=a1${dest}&amp;ntb=1">Best Pet Groomers near Spring Lake - Yelp</a></h2><div class="b_caption"><p>Grooming services and prices near Spring Lake, MI.</p></div></li></ol></body></html>`;
+    mockFetch((url) => {
+      if (url.includes("lite.duckduckgo.com")) {
+        return Promise.resolve(new Response("<div class=\"anomaly-modal\">challenge</div>", {
+          status: 202, headers: { "content-type": "text/html" },
+        }));
+      }
+      if (url.includes("bing.com/search")) {
+        return Promise.resolve(new Response(bingHtml, {
+          status: 200, headers: { "content-type": "text/html" },
+        }));
+      }
+      return Promise.resolve(makeJsonResponse({
+        AbstractText: "", AbstractSource: "", AbstractURL: "", Answer: "", RelatedTopics: [],
+      }));
+    });
+    const res = await webSearch("dog grooming prices Spring Lake Michigan", { dnsResolver: publicResolver() });
+    assert.equal(res.empty, false);
+    assert.equal(res.via, "bing");
+    assert.equal(res.results.length, 1);
+    assert.match(res.results[0].url ?? "", /yelp\.com/);
+    assert.match(res.results[0].snippet ?? "", /Spring Lake/);
+  });
+
   it("does not call the lite endpoint when an instant answer exists", async () => {
     const fn = mockFetch((url) => {
       assert.ok(!url.includes("lite.duckduckgo.com"), "lite endpoint must not be fetched");

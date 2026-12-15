@@ -262,7 +262,36 @@ export interface ScreenshotEvidence {
   consoleClean: boolean;
   consoleErrors?: string[];
   styleProbe?: { tailwindDetected: boolean; styled: boolean };
+  /** Which viewport this capture was taken at (multi-viewport path). */
+  viewport?: ViewportName;
+  /** True when the page is wider than the viewport (horizontal scroll). */
+  horizontalOverflow?: boolean;
 }
+
+// ─── Multi-viewport capture (Design Intelligence Tranche 1) ─────────
+
+/**
+ * The three viewports every build is judged at: desktop, tablet and
+ * phone. Until now the judge saw a single desktop screenshot, so
+ * phone-width breakage (the width most visitors actually use) was
+ * invisible to the visual loop.
+ */
+export type ViewportName = "desktop" | "tablet" | "mobile";
+
+export const JUDGE_VIEWPORTS: ReadonlyArray<{ name: ViewportName; width: number; height: number }> = [
+  { name: "desktop", width: 1440, height: 900 },
+  { name: "tablet", width: 768, height: 1024 },
+  { name: "mobile", width: 390, height: 844 },
+];
+
+export interface ViewportCapture {
+  viewport: ViewportName;
+  width: number;
+  evidence: ScreenshotEvidence;
+}
+
+/** Captures the same URL at every judge viewport, or null on failure. */
+export type ViewportScreenshotCapturer = (url: string) => Promise<ViewportCapture[] | null>;
 
 /** Returns a screenshot plus machine evidence, or null when capture fails. */
 export type ScreenshotCapturer = (url: string) => Promise<string | ScreenshotEvidence | null>;
@@ -328,6 +357,99 @@ export async function defaultScreenshotCapturer(url: string): Promise<string | S
   }
 }
 
+/**
+ * Default multi-viewport capturer: ONE headless browser session,
+ * navigated once, then resized through the judge viewports with a
+ * screenshot + style probe + horizontal-overflow probe at each.
+ * Any failure yields null so the loop records "visual evidence
+ * unavailable" honestly instead of fabricating a score.
+ */
+export async function defaultViewportScreenshotCapturer(url: string): Promise<ViewportCapture[] | null> {
+  try {
+    const { startSession, getStagehand, closeSession } = await import(
+      "./browser-session-manager"
+    );
+    const session = await startSession({
+      userId: "quality-loop",
+      task: "Visual quality inspection screenshots (desktop, tablet, mobile)",
+    });
+    try {
+      const stagehand = getStagehand(session.id);
+      if (!stagehand) return null;
+      const page = stagehand.context.pages()[0];
+      if (!page) return null;
+      const consoleErrors: string[] = [];
+      page.on("console", (message: { type?: () => string; text?: () => string }) => {
+        if (message.type?.() === "error" && consoleErrors.length < 50) {
+          consoleErrors.push(message.text?.().slice(0, 500) ?? "Browser console error");
+        }
+      });
+      await page.goto(url, { waitUntil: "domcontentloaded", timeoutMs: 30_000 });
+
+      const captures: ViewportCapture[] = [];
+      for (const viewport of JUDGE_VIEWPORTS) {
+        const setSize = (page as { setViewportSize?: unknown }).setViewportSize;
+        if (typeof setSize === "function") {
+          await (setSize as (size: { width: number; height: number }) => Promise<void>).call(page, {
+            width: viewport.width,
+            height: viewport.height,
+          });
+          // Let layout settle at the new width before measuring.
+          await page.evaluate(
+            () => new Promise<void>((resolve) => setTimeout(resolve, 250)),
+          );
+        }
+        const probe = await page.evaluate(() => {
+          const tailwindDetected = Boolean(
+            document.querySelector('script[src*="tailwindcss"]') ||
+            document.querySelector('style[type="text/tailwindcss"]'),
+          );
+          let styled = true;
+          if (tailwindDetected) {
+            const el = document.createElement("div");
+            el.className = "hidden";
+            el.setAttribute("aria-hidden", "true");
+            el.style.cssText = "position:absolute;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;";
+            (document.body || document.documentElement).appendChild(el);
+            styled = window.getComputedStyle(el).display === "none";
+            el.remove();
+          }
+          const docWidth = Math.max(
+            document.documentElement.scrollWidth,
+            document.body ? document.body.scrollWidth : 0,
+          );
+          return {
+            tailwindDetected,
+            styled,
+            horizontalOverflow: docWidth > window.innerWidth + 1,
+          };
+        });
+        const shot = await page.screenshot({ type: "png" });
+        const buf = Buffer.isBuffer(shot) ? shot : Buffer.from(shot as Uint8Array);
+        captures.push({
+          viewport: viewport.name,
+          width: viewport.width,
+          evidence: {
+            imageDataUrl: `data:image/png;base64,${buf.toString("base64")}`,
+            browserInspected: true,
+            styleHealthy: probe.styled,
+            consoleClean: consoleErrors.length === 0,
+            consoleErrors: [...consoleErrors],
+            styleProbe: { tailwindDetected: probe.tailwindDetected, styled: probe.styled },
+            viewport: viewport.name,
+            horizontalOverflow: probe.horizontalOverflow,
+          },
+        });
+      }
+      return captures.length > 0 ? captures : null;
+    } finally {
+      await closeSession(session.id, "quality-loop").catch(() => undefined);
+    }
+  } catch {
+    return null;
+  }
+}
+
 // ─── The judge ────────────────────────────────────────────────────
 
 export interface JudgeContext {
@@ -339,12 +461,26 @@ export interface JudgeContext {
   designIntent?: string;
   /** The URL that was screenshotted. */
   previewUrl: string;
+  /**
+   * Viewport labels in the order the screenshots are attached
+   * (e.g. ["desktop 1440px", "tablet 768px", "mobile 390px"]) — set
+   * by the multi-viewport capture path so the judge scores
+   * responsiveness from the phone/tablet shots, not by guessing.
+   */
+  viewports?: string[];
 }
 
 export interface JudgeOptions {
   screenshot: string | null;
   context: JudgeContext;
   capture?: ScreenshotCapturer;
+  /**
+   * Multi-viewport capturer (Tranche 1): when the single-shot path
+   * produced nothing, capture desktop + tablet + mobile. The desktop
+   * capture is the primary evidence; every capture is attached to the
+   * judge call and per-viewport overflow is reported on the outcome.
+   */
+  captureViewports?: ViewportScreenshotCapturer;
   /** Injectable for tests. Defaults to the real LLM call. */
   judgeCall?: (prompt: string, imageDataUrl: string) => Promise<{ text: string; model: string }>;
   maxTextChars?: number;
@@ -373,6 +509,10 @@ export interface JudgeOutcome {
   consoleClean?: boolean;
   consoleErrors?: string[];
   styleProbe?: { tailwindDetected: boolean; styled: boolean };
+  /** Per-viewport machine facts, present on the multi-viewport path. */
+  viewports?: Array<{ viewport: ViewportName; width: number; horizontalOverflow?: boolean }>;
+  /** Viewports where the page overflowed horizontally, if any. */
+  viewportOverflow?: ViewportName[];
   /** Set when status is "unavailable" — why no scorecard exists. */
   reason?: string;
 }
@@ -391,6 +531,10 @@ function buildJudgePrompt(context: JudgeContext): string {
     "",
     context.brief ? `PRODUCT BRIEF:\n${context.brief.slice(0, 2000)}\n` : "",
     context.designIntent ? `STATED DESIGN INTENT:\n${context.designIntent.slice(0, 2000)}\n` : "",
+    context.viewports && context.viewports.length > 1
+      ? `SCREENSHOTS: ${context.viewports.length} images are attached, in this order: ${context.viewports.join(", ")}. ` +
+        "Score RESPONSIVENESS from the tablet and phone screenshots specifically — a page that only works at desktop width is not responsive.\n"
+      : "",
     "RUBRIC (score each 0-10):",
     rubric,
     "",
@@ -412,6 +556,43 @@ export async function runVisualJudge(options: JudgeOptions): Promise<JudgeOutcom
   let screenshot = options.screenshot;
   let captureEvidence: ScreenshotEvidence | null = null;
   let captureTimedOut = false;
+  // Multi-viewport path (Tranche 1) runs FIRST when provided: it is
+  // the richer evidence (desktop + tablet + mobile, overflow probes).
+  // The single-shot capturer below stays as the fallback when the
+  // viewport path produced nothing.
+  let viewportCaptures: ViewportCapture[] | null = null;
+  let extraImages: string[] = [];
+  if (!screenshot && options.captureViewports) {
+    const captureTimeoutMs = options.captureTimeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const captured = await Promise.race([
+        options.captureViewports(options.context.previewUrl),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            captureTimedOut = true;
+            reject(new Error(`Viewport screenshot capture timed out after ${captureTimeoutMs}ms`));
+          }, captureTimeoutMs);
+        }),
+      ]);
+      if (captured && captured.length > 0) {
+        viewportCaptures = captured;
+        const primary = captured.find((c) => c.viewport === "desktop") ?? captured[0];
+        captureEvidence = primary.evidence;
+        screenshot = primary.evidence.imageDataUrl;
+        extraImages = captured
+          .filter((c) => c !== primary)
+          .map((c) => c.evidence.imageDataUrl);
+        options.context.viewports = captured.map(
+          (c) => `${c.viewport} ${c.width}px`,
+        );
+      }
+    } catch {
+      // Fall through to the single-shot capturer / honest unavailable.
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
   if (!screenshot && options.capture) {
     const captureTimeoutMs = options.captureTimeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -441,6 +622,15 @@ export async function runVisualJudge(options: JudgeOptions): Promise<JudgeOutcom
     }
   }
 
+  const viewportSummary = viewportCaptures?.map((c) => ({
+    viewport: c.viewport,
+    width: c.width,
+    horizontalOverflow: c.evidence.horizontalOverflow,
+  }));
+  const viewportOverflow = viewportCaptures
+    ?.filter((c) => c.evidence.horizontalOverflow === true)
+    .map((c) => c.viewport);
+
   if (!screenshot) {
     return {
       status: "unavailable",
@@ -464,6 +654,8 @@ export async function runVisualJudge(options: JudgeOptions): Promise<JudgeOutcom
       consoleClean: captureEvidence.consoleClean,
       consoleErrors: captureEvidence.consoleErrors,
       styleProbe: captureEvidence.styleProbe,
+      viewports: viewportSummary,
+      viewportOverflow,
       reason:
         `${captureEvidence.styleHealthy === false ? "Preview styling failed to apply." : "Preview runtime errors blocked verification."} ` +
         `Browser inspection reached the page, but visual verification is blocked until the root cause is repaired.${consoleReason}`,
@@ -482,7 +674,7 @@ export async function runVisualJudge(options: JudgeOptions): Promise<JudgeOutcom
     } else {
       const response = await callLLMWithTools(
         "You are a senior product designer and design critic. Respond with strict JSON only.",
-        [{ role: "user", content: prompt, images: [screenshot] }],
+        [{ role: "user", content: prompt, images: [screenshot, ...extraImages] }],
         [],
         { requireVision: true, maxTokens: 2000, temperature: 0.3 },
       );
@@ -546,5 +738,7 @@ export async function runVisualJudge(options: JudgeOptions): Promise<JudgeOutcom
     consoleClean: captureEvidence?.consoleClean ?? true,
     consoleErrors: captureEvidence?.consoleErrors,
     styleProbe: captureEvidence?.styleProbe,
+    viewports: viewportSummary,
+    viewportOverflow,
   };
 }

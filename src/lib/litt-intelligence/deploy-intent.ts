@@ -158,6 +158,19 @@ const CONTENT_CHANGE_PATTERNS = [
  * Only the machine-appended segments are removed — the user's own
  * words, including their own content verbs, are judged whole.
  */
+/**
+ * Negated deploy wording is NOT a deploy request (Larry 2026-12-13:
+ * a detailed rebuild brief ending "do not publish" routed to deploy,
+ * then stalled because compose-complete requires no deploy request).
+ * Strip "do not publish/deploy", "don't publish", "no publishing",
+ * "without deploying", "not publish yet" before classifying.
+ */
+export function stripNegatedDeploy(text: string): string {
+  return text
+    .replace(/\b(?:do not|don't|dont|never|no|not|without)\s+(?:please\s+)?(?:deploy|publish|ship|go live|put[^.]{0,20}live|make[^.]{0,20}live)(?:ing|ed|es)?\b[^.]*/gi, " ")
+    .replace(/\b(?:deploy|publish)(?:ing)?\s+(?:is\s+)?(?:off|disabled|not allowed)\b/gi, " ");
+}
+
 export function stripResolverContext(instruction: string): string {
   let text = (instruction ?? "").trim();
   text = text.replace(/^\[Context:[^\]]*\]\s*/i, "");
@@ -170,7 +183,7 @@ export function stripResolverContext(instruction: string): string {
  * as it stands — no content creation or modification requested.
  */
 export function isDeployOnlyInstruction(instruction: string): boolean {
-  const text = stripResolverContext(instruction ?? "");
+  const text = stripNegatedDeploy(stripResolverContext(instruction ?? ""));
   if (!text) return false;
   if (!DEPLOY_PATTERNS.some((p) => p.test(text))) return false;
   if (CONTENT_CHANGE_PATTERNS.some((p) => p.test(text))) return false;
@@ -203,6 +216,10 @@ export function isDeployOnlyInstruction(instruction: string): boolean {
 export const DEPLOY_TOOL_IDS: ReadonlySet<string> = new Set([
   "project.deploy",
   "deploy.execute",
+  // Station alias delegating to project.deploy — the dog-grooming build
+  // (2026-12-11) chained THIS id unprompted after a build because the
+  // guard only knew the canonical ids. An alias inherits the guard.
+  "deploy.preview",
 ]);
 
 /** True when the tool is a deploy tool (by registry id). */
@@ -216,7 +233,7 @@ export function isDeployTool(tool: { id: string }): boolean {
  * such runs; every other run must not deploy.
  */
 export function instructionRequestsDeploy(instruction: string): boolean {
-  const text = stripResolverContext(instruction ?? "");
+  const text = stripNegatedDeploy(stripResolverContext(instruction ?? ""));
   if (!text) return false;
   return DEPLOY_PATTERNS.some((p) => p.test(text));
 }
@@ -235,7 +252,7 @@ export function noDeployRefusalError(toolId: string): string {
  *  asked for a deploy. */
 export const NO_DEPLOY_PROMPT_NOTE =
   "NO DEPLOY IN THIS REQUEST: the user did not ask to deploy or publish anything. " +
-  "Do NOT call project.deploy or deploy.execute in this run — they are disabled. " +
+  "Do NOT call project.deploy, deploy.preview, or deploy.execute in this run — they are disabled. " +
   "Finish the work the user asked for and report it as built, not published.";
 
 /** The tool-result error fed back when a deploy-only run's model

@@ -8,11 +8,11 @@ import "server-only";
  *   1. Pexels stock search   (PEXELS_API_KEY — free tier, professional photography)
  *   2. Openverse             (no key — CC-licensed real photography, commercial-safe)
  *   3. LoremFlickr           (no key — real CC-licensed Flickr photos by keyword)
- *   4. Pollinations          (no key — free FLUX generation, best for custom art)
  *
- * Real-photography sources are deliberately probed before the AI
- * generator: acceptance counts real photos, and generated art is the
- * last-resort on-topic backstop, never the first pick.
+ * REAL PHOTOGRAPHY ONLY (Larry ruling 2026-12-12): AI-generated imagery
+ * is out of site builds entirely — no generator lane, not even as a
+ * last resort. When no real photo resolves, the slot returns null and
+ * the caller ships its honest labeled placeholder, never a fake.
  *
  * RELEVANCE GATE (2026-11-28): candidates from the metadata-carrying
  * providers (Pexels alt text, Openverse title/tags) are scored against
@@ -49,7 +49,6 @@ const PROBE_TIMEOUT_MS = 12_000;
 const PEXELS_API_URL = "https://api.pexels.com/v1/search";
 const OPENVERSE_API_URL = "https://api.openverse.org/v1/images/";
 const LOREMFLICKR_BASE = "https://loremflickr.com";
-const POLLINATIONS_BASE = "https://image.pollinations.ai/prompt";
 
 function sanitizeKeywords(raw: string): string {
   return raw
@@ -63,10 +62,55 @@ function sanitizeKeywords(raw: string): string {
     .join(",");
 }
 
+/** Stock-vocabulary substitutions: providers label photos "vet",
+ *  "checkup", "dog" — slot subjects say "veterinarian examining
+ *  puppy" (2026-12-13 dog proof, consistent provider misses). */
+const QUERY_SYNONYMS: Record<string, string> = {
+  veterinarian: "vet",
+  examining: "checkup",
+  examination: "checkup",
+  puppy: "dog",
+  kitten: "cat",
+  portrait: "",
+  after: "",
+  before: "",
+  freshly: "",
+  happy: "",
+  fluffy: "",
+};
+
+/**
+ * Query variants for one slot, strictest first: the full subject, its
+ * stock-vocabulary substitution, head/tail reductions, and the bare
+ * subject token. Every variant's candidates are still relevance-scored
+ * against the ORIGINAL slot topic, so variants widen recall only —
+ * never admit off-topic photos. Distinct gallery slots need distinct
+ * photos: broader variants give each slot its own candidate pool
+ * instead of every slot collapsing onto the one photo that matched.
+ */
+export function queryVariants(keywords: string): string[] {
+  const tokens = keywords.replace(/,/g, " ").toLowerCase().split(/\s+/).filter(Boolean);
+  const substituted = tokens.map((t) => QUERY_SYNONYMS[t] ?? t).filter(Boolean).join(" ");
+  const subject = tokens.find((t) =>
+    ["dog", "puppy", "cat", "kitten", "pet", "horse", "bird", "fish"].includes(t),
+  );
+  const subjectToken = subject === "puppy" ? "dog" : subject === "kitten" ? "cat" : subject;
+  const variants = [
+    tokens.join(" "),
+    substituted,
+    tokens.slice(0, 3).join(" "),
+    tokens.slice(-2).join(" "),
+    subjectToken && substituted ? `${substituted.split(" ")[0]} ${subjectToken}` : "",
+    subjectToken ?? "",
+    tokens[tokens.length - 1] ?? "",
+  ];
+  return variants.filter((v, i, arr) => v && arr.indexOf(v) === i).slice(0, 6);
+}
+
 /** Retryable upstream condition — worth one more attempt before
  *  disqualifying the provider. Definitive answers (4xx other than
  *  402/408/429, non-image payloads) are permanent, never retried.
- *  402 is transient here on purpose: pollinations intermittently answers
+ *  402 is transient here on purpose: free hosts intermittently answer
  *  402 for identical requests (observed 2026-11-10), so one paid-gate
  *  blip must not kill the lane for the whole slot. */
 type ProbeOutcome = "ok" | "transient" | "permanent";
@@ -131,6 +175,7 @@ async function probe(url: string, overall?: AbortSignal): Promise<boolean> {
 
 async function tryPexels(
   keywords: string,
+  seed: number,
   overall?: AbortSignal,
   attempts?: ProviderAttempt[],
   avoidUrls?: ReadonlySet<string>,
@@ -141,10 +186,12 @@ async function tryPexels(
     return null;
   }
   if (overall?.aborted) return null;
-  try {
+  for (const query of queryVariants(keywords).slice(0, 3)) {
+   if (overall?.aborted) return null;
+   try {
     const url = new URL(PEXELS_API_URL);
-    url.searchParams.set("query", keywords.replace(/,/g, " "));
-    url.searchParams.set("per_page", "6");
+    url.searchParams.set("query", query);
+    url.searchParams.set("per_page", "15");
     url.searchParams.set("orientation", "landscape");
     let resp: Response | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -159,10 +206,7 @@ async function tryPexels(
       }
       if (resp !== null && !isTransientStatus(resp.status)) break;
     }
-    if (!resp?.ok) {
-      attempts?.push({ provider: "pexels", status: "failed" });
-      return null;
-    }
+    if (!resp?.ok) continue;
     const data = (await resp.json()) as {
       photos?: Array<{
         src?: { large?: string; large2x?: string; original?: string };
@@ -177,7 +221,7 @@ async function tryPexels(
     // passes, the provider counts as failed for this slot and the chain
     // falls through instead of shipping an off-topic photo.
     const photos = data.photos ?? [];
-    let best: { url: string; photographer?: string; score: number } | null = null;
+    const accepted: Array<{ url: string; photographer?: string; score: number }> = [];
     for (const p of photos) {
       const u = p.src?.large2x ?? p.src?.large ?? p.src?.original;
       if (!u || avoidUrls?.has(u)) continue;
@@ -185,24 +229,26 @@ async function tryPexels(
         altText: p.alt,
         url: u,
       });
-      if (verdict.accept && (!best || verdict.score > best.score)) {
-        best = { url: u, photographer: p.photographer, score: verdict.score };
-      }
+      if (verdict.accept) accepted.push({ url: u, photographer: p.photographer, score: verdict.score });
     }
-    if (!best) {
-      attempts?.push({ provider: "pexels", status: "failed" });
-      return null;
-    }
+    if (accepted.length === 0) continue;
+    // Seed-rotate among near-best candidates so distinct slots with
+    // similar subjects land on distinct photos, not the same winner.
+    accepted.sort((a, b) => b.score - a.score);
+    const pool = accepted.filter((c) => c.score >= accepted[0].score - 0.01);
+    const best = pool[Math.abs(seed) % pool.length];
     attempts?.push({ provider: "pexels", status: "resolved" });
     return {
       url: best.url,
       provider: "pexels",
       attribution: best.photographer ? `Photo by ${best.photographer} on Pexels` : "Pexels",
     };
-  } catch {
-    attempts?.push({ provider: "pexels", status: "failed" });
-    return null;
+   } catch {
+    continue;
+   }
   }
+  attempts?.push({ provider: "pexels", status: "failed" });
+  return null;
 }
 
 interface OpenverseResult {
@@ -238,14 +284,9 @@ async function tryOpenverse(
   // 2026-12-01). Each variant's candidates are still relevance-scored
   // against THAT variant's tokens, so a reduced query can only widen
   // recall for the dominant subject, never admit off-topic images.
-  const tokens = keywords.replace(/,/g, " ").split(/\s+/).filter(Boolean);
-  const variants = [
-    keywords.replace(/,/g, " ").trim(),
-    tokens.slice(0, 3).join(" "),
-    tokens[0] ?? "",
-  ].filter((v, i, arr) => v && arr.indexOf(v) === i);
-  for (const query of variants.slice(0, 3)) {
-    const picked = await tryOpenverseQuery(query, seed, overall, avoidUrls);
+  const variants = queryVariants(keywords);
+  for (const query of variants) {
+    const picked = await tryOpenverseQuery(query, keywords, seed, overall, avoidUrls);
     if (overall?.aborted) return null;
     if (picked) {
       attempts?.push({ provider: "openverse", status: "resolved" });
@@ -258,6 +299,7 @@ async function tryOpenverse(
 
 async function tryOpenverseQuery(
   query: string,
+  topicKeywords: string,
   seed: number,
   overall?: AbortSignal,
   avoidUrls?: ReadonlySet<string>,
@@ -267,7 +309,7 @@ async function tryOpenverseQuery(
     url.searchParams.set("q", query);
     url.searchParams.set("license_type", "commercial");
     url.searchParams.set("size", "large");
-    url.searchParams.set("page_size", "10");
+    url.searchParams.set("page_size", "20");
     let resp: Response | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (overall?.aborted) return null;
@@ -296,7 +338,9 @@ async function tryOpenverseQuery(
       const tags = (candidate.tags ?? [])
         .map((t) => (typeof t === "string" ? t : (t.name ?? "")))
         .filter(Boolean);
-      const verdict = await metadataRelevanceScorer.score(query, {
+      // FR-093: score against the ORIGINAL slot topic, not the degraded
+      // query variant — variants widen recall only.
+      const verdict = await metadataRelevanceScorer.score(topicKeywords, {
         title: candidate.title,
         tags,
         url: candidate.url,
@@ -325,11 +369,6 @@ function loremFlickrUrl(keywords: string, seed: number): string {
   return `${LOREMFLICKR_BASE}/1600/900/${encodeURIComponent(kw)}?lock=${seed}`;
 }
 
-function pollinationsUrl(keywords: string, seed: number): string {
-  const kw = (keywords || "professional photography").replace(/,/g, " ");
-  const prompt = `professional photograph of ${kw}, high quality, natural lighting`;
-  return `${POLLINATIONS_BASE}/${encodeURIComponent(prompt)}?width=1600&height=900&seed=${seed}&nologo=true`;
-}
 
 /**
  * Resolve one image slot to a fetchable URL. `seed` dedupes identical
@@ -355,7 +394,7 @@ export async function resolveSlotImage(
   if (overall?.aborted) return null;
 
   if (!exclude?.has("pexels")) {
-    const pexels = await tryPexels(kw, overall, attempts, avoidUrls);
+    const pexels = await tryPexels(kw, seed, overall, attempts, avoidUrls);
     if (pexels) return pexels;
     if (overall?.aborted) return null;
   }
@@ -366,35 +405,24 @@ export async function resolveSlotImage(
     if (overall?.aborted) return null;
   }
 
-  // Free fallbacks — probe each before committing so a flaky host can't
-  // write a broken reference into the site. Both construct their URL from
-  // the slot keywords, so they are on-topic by construction; the AI
-  // generator is the final backstop. Picsum is NOT here anymore: it is
-  // keyword-agnostic by design and the relevance gate rejects it by
-  // policy — recorded as failed so the run evidence shows the floor was
-  // removed on purpose, not lost to an outage.
-  const candidates: Array<{ url: string; provider: string }> = [
-    { url: loremFlickrUrl(kw, seed), provider: "loremflickr" },
-    { url: pollinationsUrl(kw, seed), provider: "pollinations" },
-  ];
+  // Final real-photo fallback — probe before committing so a flaky host
+  // can't write a broken reference into the site. LoremFlickr constructs
+  // its URL from the slot keywords, so it is on-topic by construction.
+  // There is NO AI-generator backstop (Larry ruling 2026-12-12): when
+  // every real-photo source fails, the slot resolves null and the
+  // caller ships its honest labeled placeholder. Picsum is NOT here
+  // anymore either: it is keyword-agnostic by design and the relevance
+  // gate rejects it by policy — recorded as failed so the run evidence
+  // shows the floor was removed on purpose, not lost to an outage.
+  // Reduced variants too: LoremFlickr AND-matches its keyword list, so
+  // a four-token subject often 500s where "dog,grooming" resolves.
+  const candidates: Array<{ url: string; provider: string }> = queryVariants(kw)
+    .slice(0, 4)
+    .map((variant, i) => ({ url: loremFlickrUrl(variant, seed + i * 101), provider: "loremflickr" }));
   for (const c of candidates) {
     if (overall?.aborted) return null;
     if (exclude?.has(c.provider)) continue;
     if (avoidUrls?.has(c.url)) continue;
-    if (c.provider === "pollinations") {
-      // Pollinations generates the image on ANY GET to the prompt URL and
-      // meters free-tier generations per IP (~1 per 45s). The ranged-GET
-      // probe IS a generation request, so probe→download is two billed
-      // hits back-to-back — the second reliably eats the rate limit.
-      // Skip the probe: the caller's insertAssetFromUrl download becomes
-      // the single request and already validates the payload before the
-      // bytes reach the workspace. A rate-limited download (HTTP 402)
-      // fails honestly, the provider is excluded for that slot's next
-      // round, and the floor's rotated retries get fresh seeds — the
-      // rounds themselves provide the spacing the rate limit demands.
-      attempts?.push({ provider: c.provider, status: "resolved" });
-      return { url: c.url, provider: c.provider, attribution: null };
-    }
     const ok = await probe(c.url, overall);
     attempts?.push({ provider: c.provider, status: ok ? "resolved" : "failed" });
     if (ok) {

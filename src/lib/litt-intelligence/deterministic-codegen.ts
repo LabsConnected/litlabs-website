@@ -33,6 +33,7 @@ import { findModelRecord } from "./model-registry";
 import { ollamaKeepAliveSetting, ollamaOutputTokenBudget, ollamaContextTokens } from "./ollama-shared";
 import { ProgressEmitter } from "./progress-events";
 import { emitUsageEvent, getMeteringContext } from "@/lib/metering";
+import { NO_INVENTED_FACTS_PROMPT } from "@/lib/publish/fabrication-guard";
 import { calculateLlmCost } from "@/lib/llm-cost-engine";
 import type { WorkspaceTransport, CheckpointInfo } from "./workspace-transport";
 import { computeWorkspaceChange } from "./workspace-change-producer";
@@ -115,6 +116,8 @@ export function buildCodegenSystemPrompt(): string {
     "- File content must contain REAL newlines, never literal \\n sequences.",
     "- No external URLs, no remote images, no frameworks — self-contained files only.",
     "- Do not output tool calls, schemas, or explanations. Only the JSON object.",
+    // FR-074: same no-invention instruction as the agent-loop lanes.
+    NO_INVENTED_FACTS_PROMPT,
   ].join("\n");
 }
 
@@ -162,6 +165,8 @@ export function buildEditSystemPrompt(): string {
     "- You may reference existing files (styles, scripts, other pages) — they remain on disk.",
     "- File content must contain REAL newlines, never literal \\n sequences.",
     "- No external URLs, no remote images — self-contained files only.",
+    // FR-074: an edit must not introduce invented facts either.
+    NO_INVENTED_FACTS_PROMPT,
   ].join("\n");
 }
 

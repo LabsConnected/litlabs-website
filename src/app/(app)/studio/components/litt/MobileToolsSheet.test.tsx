@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import MobileToolsSheet from "./MobileToolsSheet";
+import { usePopupAreaStore } from "../../stores/usePopupAreaStore";
 
 describe("MobileToolsSheet", () => {
   function renderSheet() {
@@ -130,6 +131,18 @@ describe("MobileToolsSheet", () => {
       expect(screen.getByTestId("mobile-execution-mode-plan")).toHaveAttribute("aria-pressed", "false");
       fireEvent.click(screen.getByTestId("mobile-execution-mode-plan"));
       expect(onExecutionModeChange).toHaveBeenCalledWith("plan");
+    });
+
+    // The pop-up area's own "Auto pop-ups" switch (repair 2026-12-05):
+    // on mobile its reachable homes are this sheet and the work peek.
+    it("carries the Auto pop-ups switch, wired to the popup-area store", () => {
+      usePopupAreaStore.setState({ areaVisible: true, autoPopups: true });
+      render(<MobileToolsSheet {...baseHandlers} />);
+      expect(screen.getByTestId("mobile-auto-popups-row")).toBeInTheDocument();
+      const toggle = screen.getByTestId("popup-area-auto-switch");
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+      fireEvent.click(toggle);
+      expect(usePopupAreaStore.getState().autoPopups).toBe(false);
     });
   });
 });

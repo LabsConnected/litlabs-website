@@ -50,7 +50,7 @@ import {
   type ProviderFailure,
   type RouteRequirements,
 } from "./provider-registry";
-import { recordModelAttemptOutcome } from "./model-registry";
+import { findModelRecord, recordModelAttemptOutcome } from "./model-registry";
 import { ollamaContextTokens, estimateOllamaPromptTokens, preferredLocalToolModel } from "./ollama-shared";
 
 // ─── Types ────────────────────────────────────────────────────────
@@ -130,9 +130,11 @@ export type LLMMessage = {
    */
   origin?: "internal";
   /**
-   * Optional image attachments (PNG data URLs) for vision-capable calls.
-   * Serialized as Gemini inlineData parts or OpenAI image_url content parts.
-   * Only honored when the call requests vision (requireVision).
+   * Optional image attachments for vision-capable calls: data URLs or
+   * remote https URLs (uploaded attachments). Serialized as Gemini
+   * inlineData (data URLs) or fileData (remote URLs) parts, or OpenAI
+   * image_url content parts. Only honored when the call requests
+   * vision (requireVision).
    */
   images?: string[];
   /** Gemini-specific raw model parts preserved for subsequent turns. */
@@ -304,6 +306,8 @@ export type GeminiPart = {
   text?: string;
   /** Image input for vision calls (Gemini inlineData part). */
   inlineData?: { mimeType: string; data: string };
+  /** Remote image input for vision calls (Gemini fileData part). */
+  fileData?: { mimeType: string; fileUri: string };
   functionCall?: { id?: string; name: string; args: Record<string, unknown> };
   functionResponse?: { name: string; response: unknown };
   thoughtSignature?: string;
@@ -607,11 +611,22 @@ function createGeminiModel(config: Record<string, unknown>): GeminiModelLike {
  * Convert LiTT tool definitions to Gemini FunctionDeclaration format.
  * Gemini expects parameters as a JSON schema with type, properties, required.
  */
-function toGeminiContent(m: LLMMessage): { role: "user" | "model"; parts: GeminiPart[] } {
+export function toGeminiContent(m: LLMMessage): { role: "user" | "model"; parts: GeminiPart[] } {
   const parts: GeminiPart[] = [...(m.parts ?? [{ text: m.content }])];
   for (const image of m.images ?? []) {
     const parsed = parseImageDataUrl(image);
-    if (parsed) parts.push({ inlineData: parsed });
+    if (parsed) {
+      parts.push({ inlineData: parsed });
+    } else if (/^https?:\/\//i.test(image.trim())) {
+      // Uploaded attachments are remote https URLs (Supabase storage),
+      // not data URLs. parseImageDataUrl returns null for them, and the
+      // image used to be dropped silently — the model answered as if
+      // no photo was sent (staging 2026-12-04 22:39 ET). Carry the URL
+      // as a Gemini fileData part instead.
+      parts.push({
+        fileData: { mimeType: imageMimeTypeFromUrl(image), fileUri: image },
+      });
+    }
   }
   return {
     role: m.role === "assistant" ? "model" : "user",
@@ -624,6 +639,25 @@ function parseImageDataUrl(dataUrl: string): { mimeType: string; data: string } 
   const match = /^data:([^;,]+);base64,(.+)$/.exec(dataUrl.trim());
   if (!match) return null;
   return { mimeType: match[1], data: match[2] };
+}
+
+/**
+ * Best-effort image MIME type for a remote image URL, derived from the
+ * file extension (mirrors the upload route's extension map in
+ * src/app/api/upload/route.ts). Gemini requires a mimeType on fileData
+ * parts; a URL without a recognizable image extension falls back to
+ * image/jpeg.
+ */
+function imageMimeTypeFromUrl(url: string): string {
+  const path = url.split(/[?#]/)[0].toLowerCase();
+  if (path.endsWith(".png")) return "image/png";
+  if (path.endsWith(".jpg") || path.endsWith(".jpeg")) return "image/jpeg";
+  if (path.endsWith(".webp")) return "image/webp";
+  if (path.endsWith(".gif")) return "image/gif";
+  if (path.endsWith(".heic")) return "image/heic";
+  if (path.endsWith(".heif")) return "image/heif";
+  if (path.endsWith(".avif")) return "image/avif";
+  return "image/jpeg";
 }
 
 /**
@@ -741,6 +775,7 @@ interface AttemptRequest {
   toolIdMap: Map<string, string>;
   temperature?: number;
   maxTokens?: number;
+  maxOutputTokensCeiling?: number;
   toolChoice?: "auto" | "required" | "none";
 }
 
@@ -767,6 +802,7 @@ function routeModelSkipReason(
   model: string,
   estimatedRequestTokens: number,
   contextAdjustedRequestTokens: number,
+  contextWindow = route.contextWindows?.[model],
 ): RouteModelSkipReason {
   if (isModelCoolingDown(route.provider, model)) return "model_cooldown";
   if (
@@ -775,11 +811,16 @@ function routeModelSkipReason(
   ) {
     return "request_exceeds_route_token_ceiling";
   }
-  const contextWindow = route.contextWindows?.[model];
   if (contextWindow !== undefined && contextAdjustedRequestTokens > contextWindow) {
     return "request_exceeds_model_context_window";
   }
   return null;
+}
+
+const OUTPUT_LIMIT_FINISH_REASONS = new Set(["LENGTH", "MAX_TOKENS", "MAX_OUTPUT_TOKENS"]);
+
+function hitOutputLimit(finishReason: unknown): boolean {
+  return typeof finishReason === "string" && OUTPUT_LIMIT_FINISH_REASONS.has(finishReason.toUpperCase());
 }
 
 function toGeminiResponse(
@@ -828,6 +869,82 @@ function toGeminiResponse(
   };
 }
 
+/**
+ * Gemini generation config for tool-calling attempts.
+ *
+ * Gemini 2.5 models think by default with a DYNAMIC thinking budget, and
+ * thought tokens are billed against maxOutputTokens. Unpartitioned, a
+ * hard-thinking step can spend the entire output budget on thought and
+ * return finishReason=MAX_TOKENS with zero visible parts — an "empty
+ * completion" that fails the step over (observed 2026-12-05 on the agent
+ * loop's approval-resume step: the pre-approval attempt succeeded, the
+ * resume attempt empty-completed at MAX_TOKENS after ~10.5s, the
+ * router's in-place bad_response retry repeated the identical
+ * configuration and failed identically in ~3.2s, and with Gemini the
+ * only vision route the run surfaced "all routes unavailable").
+ * Partition the budget: cap thinking at a quarter of the output budget
+ * (1024 at the agent loop's 4096), so the visible reply — the tool call
+ * itself — always has room. 1024 sits inside every ladder model's
+ * supported thinking range (2.5-flash 0–24576, 2.5-flash-lite
+ * 512–24576), and the quarter share keeps the partition proportional
+ * for smaller caller budgets.
+ */
+const MIN_VISIBLE_BUILD_OUTPUT_TOKENS = 256;
+
+function geminiMinimumThinkingTokens(model?: string): number {
+  // Flash-Lite rejects positive thinking budgets below 512.
+  return model?.toLowerCase().includes("flash-lite") ? 512 : 0;
+}
+
+export function geminiGenerationConfig(req: {
+  temperature?: number;
+  maxTokens?: number;
+  model?: string;
+}): {
+  temperature: number;
+  maxOutputTokens: number;
+  thinkingConfig: { thinkingBudget: number };
+} {
+  const maxOutputTokens = req.maxTokens ?? 4096;
+  return {
+    temperature: req.temperature ?? 0.15,
+    maxOutputTokens,
+    thinkingConfig: {
+      thinkingBudget: Math.max(geminiMinimumThinkingTokens(req.model), Math.min(1024, Math.floor(maxOutputTokens / 4))),
+    },
+  };
+}
+
+/** Ceiling for the escalated MAX_TOKENS retry in attemptGemini — one
+ *  doubling of any sane caller budget stays far under the 2.5 family's
+ *  65k output limit. */
+const GEMINI_MAX_OUTPUT_TOKENS_CAP = 32_768;
+
+/**
+ * The escalated retry body for an empty MAX_TOKENS completion: same
+ * request, double the output budget. The thinking partition is
+ * recomputed by geminiGenerationConfig, so the thinking cap holds and
+ * the entire escalation lands on visible output. Returns null when the
+ * current budget is already at the cap — nothing left to escalate.
+ */
+function escalateGeminiBody(
+  body: Record<string, unknown>,
+  req: AttemptRequest,
+  model: string,
+): Record<string, unknown> | null {
+  const current = geminiGenerationConfig(req).maxOutputTokens;
+  const escalated = Math.min(current * 2, req.maxOutputTokensCeiling ?? Infinity, GEMINI_MAX_OUTPUT_TOKENS_CAP);
+  if (escalated <= current) return null;
+  return {
+    ...body,
+    generationConfig: geminiGenerationConfig({
+      temperature: req.temperature,
+      maxTokens: escalated,
+      model,
+    }),
+  };
+}
+
 /** Single Gemini generateContent attempt — bounded by ctx.timeoutMs and the
  *  upstream signal. No internal retries: 429s and timeouts route around the
  *  provider via the circuit breaker instead of sleeping inside the request. */
@@ -836,6 +953,15 @@ async function attemptGemini(
   req: AttemptRequest,
   ctx: AttemptContext,
 ): Promise<LLMToolCallResponse> {
+  const minimumThinking = geminiMinimumThinkingTokens(model);
+  if (minimumThinking > 0 && req.maxTokens !== undefined &&
+    req.maxTokens < minimumThinking + MIN_VISIBLE_BUILD_OUTPUT_TOKENS) {
+    throw new ProviderAttemptError("gemini", model, {
+      class: "model_unavailable",
+      scope: "model",
+      message: "Gemini Flash-Lite output budget is too small for legal thinking and visible tool output",
+    });
+  }
   const key = getGeminiKey();
   if (!key && !_geminiModelFactoryOverride) {
     throw new ProviderAttemptError("gemini", model, {
@@ -851,10 +977,7 @@ async function attemptGemini(
   const body: Record<string, unknown> = {
     contents,
     systemInstruction: { role: "user", parts: [{ text: req.systemPrompt }] },
-    generationConfig: {
-      temperature: req.temperature ?? 0.15,
-      maxOutputTokens: req.maxTokens ?? 4096,
-    },
+    generationConfig: geminiGenerationConfig({ ...req, model }),
   };
   if (functionDeclarations.length > 0) {
     body.tools = [{ functionDeclarations }];
@@ -973,6 +1096,43 @@ async function attemptGemini(
         parsed = toGeminiResponse(result, model, req.toolIdMap);
       }
     }
+  }
+  if (hitOutputLimit(result.candidates?.[0]?.finishReason)) {
+    // MAX_TOKENS with zero visible parts: the model's thinking spent the
+    // output budget before any reply token was emitted. The thinking
+    // partition in geminiGenerationConfig bounds this, but a step whose
+    // visible reply alone exceeds the remaining budget lands here too —
+    // and the router's bad_response retry would repeat the identical
+    // configuration and fail identically (observed 2026-12-05: the
+    // repeated failure cooled the only vision-capable model and killed
+    // the run). Recover in place, once, with a doubled output budget —
+    // the MALFORMED_FUNCTION_CALL retry above is the precedent, and the
+    // escalation goes entirely to visible output because the thinking
+    // cap is recomputed, not scaled. A still-empty escalated reply maps
+    // to a non-retryable protocol failure for this model attempt.
+    const retryBody = escalateGeminiBody(body, req, model);
+    if (retryBody) {
+      result = await sendOnce(retryBody);
+      if (result.candidates?.length) {
+        parsed = toGeminiResponse(result, model, req.toolIdMap);
+      }
+    }
+    if (!result.candidates?.length || hitOutputLimit(result.candidates[0]?.finishReason)) {
+      throw new ProviderAttemptError("gemini", model, {
+        class: "tool_call_parse_failed",
+        scope: "model",
+        message: "Gemini completion hit its output limit after bounded recovery; no tool calls dispatched",
+      });
+    }
+  }
+  // Do not trust parseable content when Gemini classified the entire
+  // candidate as malformed, including after either adjusted retry.
+  if (result.candidates?.[0]?.finishReason === "MALFORMED_FUNCTION_CALL") {
+    throw new ProviderAttemptError("gemini", model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Gemini reported MALFORMED_FUNCTION_CALL; no tool calls dispatched",
+    });
   }
   // Candidates present but empty (no text, no function calls) — same
   // empty-payload failure class as the OpenAI-compatible parser; fail over
@@ -1298,11 +1458,27 @@ function parseOpenAiCompatibleResponse(
   const message = choice.message as Record<string, unknown> | undefined;
   const rawContent = message?.content;
   const text: string = typeof rawContent === "string" ? rawContent : "";
+  const finishReason: string = (choice.finish_reason as string) ?? "stop";
+  // A JSON object may already be syntactically valid when reasoning or
+  // generation is cut off. Never dispatch any calls from that response.
+  if (tools.length > 0 && hitOutputLimit(finishReason)) {
+    throw new ProviderAttemptError(route.provider, model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Structured completion hit its output limit; no tool calls dispatched",
+    });
+  }
+  if (message?.tool_calls != null && !Array.isArray(message.tool_calls)) {
+    throw new ProviderAttemptError(route.provider, model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Malformed tool calls envelope; no tool calls dispatched",
+    });
+  }
   const rawToolCalls = (message?.tool_calls as Array<{
     id?: string;
     function?: { name?: string; arguments?: string };
   }>) ?? [];
-  const finishReason: string = (choice.finish_reason as string) ?? "stop";
 
   const responseShape: ProviderResponseShape = {
     contentType: Array.isArray(rawContent) ? "array" : typeof rawContent,
@@ -1330,6 +1506,13 @@ function parseOpenAiCompatibleResponse(
     }),
   };
 
+  if (responseShape.toolCalls.some((call) => !call.name || !call.argumentsJsonValid)) {
+    throw new ProviderAttemptError(route.provider, model, {
+      class: "tool_call_parse_failed",
+      scope: "model",
+      message: "Malformed or incomplete tool call arguments; no tool calls dispatched",
+    });
+  }
   const toolCalls: ToolCallRequest[] = rawToolCalls.map((raw) => {
     const rawName = typeof raw?.function?.name === "string" ? raw.function.name : "";
     const rawArguments = typeof raw?.function?.arguments === "string" ? raw.function.arguments : "";
@@ -1922,10 +2105,7 @@ export interface ModelTransitionRecord {
  * secret-free message for the user.
  */
 export class AllRoutesFailedError extends Error {
-  readonly userMessage =
-    "LiTT couldn't complete this request because all currently available AI routes " +
-    "were unavailable or reached their limits. Your project and completed work are " +
-    "preserved — try again shortly, connect a local model, or use a personal provider key.";
+  readonly userMessage: string;
 
   constructor(
     public readonly failures: RouteAttemptFailure[],
@@ -1933,6 +2113,9 @@ export class AllRoutesFailedError extends Error {
   ) {
     super(buildAllFailedMessage(failures, excluded));
     this.name = "AllRoutesFailedError";
+    const laneNames: Record<string,string> = { gemini:"Gemini free", groq:"Groq free", openrouter:"OpenRouter free", mistral:"Mistral free", cloudflare:"Cloudflare free", ollama:"Ollama local" };
+    const lanes = [...new Set(failures.map(f=>laneNames[f.provider] ?? f.provider))];
+    this.userMessage = `LiTT couldn't finish that reply — ${lanes.length ? lanes.join(", ")+" reached limits or returned unusable replies" : "its free model lanes were unavailable"}. Your project and completed work are preserved — try again shortly.`;
   }
 }
 
@@ -1958,18 +2141,10 @@ function buildAllFailedMessage(
   failures: RouteAttemptFailure[],
   excluded: Array<{ provider: string; reason: string }>,
 ): string {
-  const attempted = failures
-    .map((f) => `${f.provider}/${f.model}(${f.class}${f.httpStatus ? ` http_${f.httpStatus}` : ""}, ${f.latencyMs}ms)`)
-    .join("; ");
-  const skipped = excluded.map((e) => `${e.provider}(${e.reason})`).join(", ");
-  if (failures.length === 0) {
-    return `All tool-calling models failed. No eligible provider routes were available` +
-      (skipped ? ` — excluded: ${skipped}` : "") + `.`;
-  }
-  return (
-    `All tool-calling models failed. Attempts: ${attempted}.` +
-    (skipped ? ` Excluded: ${skipped}.` : "")
-  );
+  void failures; void excluded;
+  // Plain words only (Larry, 2026-12-13): raw provider attempts and
+  // exclusion lists stay in server logs / structured records, never chat.
+  return "LiTT hit a snag reaching its models. Your project is preserved — try again in a moment.";
 }
 
 // ─── In-text tool-call markup hygiene ─────────────────────────────
@@ -2007,6 +2182,116 @@ function stripInTextToolCallMarkup(resp: LLMToolCallResponse): LLMToolCallRespon
  * carries every completed tool call and result, so the replacement provider
  * continues exactly where the failed one stopped — no tool is re-executed.
  */
+/**
+ * Deterministic site.compose plan from the user's own words (Larry,
+ * 2026-12-13). Used twice: precomputed instantly on BUILD step one so
+ * the approval card pops with no model wait, and as the fallback when
+ * every model route fails. Pack repair fills completeness, approval
+ * still gates the write, photos stay real-only. Returns null when the
+ * ask is not a site build or a compose already ran this turn.
+ */
+export function deterministicComposeResponse(
+  messages: LLMMessage[],
+  tools: ToolDefinition[],
+): LLMToolCallResponse | null {
+  const composeTool = tools.find((t) => t.id === "site.compose");
+  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  const alreadyComposed = messages.some((m) => m.role === "tool" && /site\.compose|Compose Site/i.test(m.content ?? ""));
+  // Detailed rebuild/redesign briefs are builds (Larry 2026-12-13):
+  // they must edit via compose, never route to deploy/generic template.
+  const isBuild = /\b(build|rebuild|make|create|fix|improve|redesign|website|site|page|homepage)\b/i.test(lastUser);
+  if (!composeTool || alreadyComposed || !isBuild) return null;
+  const dog = /dog|groom/i.test(lastUser);
+  const quoted = lastUser.match(/["“]([^"”]{3,60})["”]/)?.[1]?.trim();
+  const forMatch = lastUser.match(/\bfor\s+(?:a\s+|an\s+|the\s+)?([A-Z][A-Za-z0-9&' ]{2,50}?)(?:\s+in\s+|\s+with\b|[.,]|$)/)?.[1]?.trim();
+  const title = dog ? "Spring Lake Dog Grooming" : (quoted || forMatch || "Your Website");
+  const town = /spring lake/i.test(lastUser) ? "Spring Lake" : null;
+  const services = dog ? [
+    { title: "Bath & brush", text: "Sample price from $45 — warm bath, blow-dry, brush-out, ear check." },
+    { title: "Full groom", text: "Sample price from $75 — bath, haircut to breed or owner style, nails, ears." },
+    { title: "Puppy's first groom", text: "Sample price from $40 — gentle intro visit, short and positive." },
+    { title: "De-shedding treatment", text: "Sample price from $55 — undercoat removal, bath, blow-out." },
+    { title: "Nail trim & grind", text: "Sample price $20 — quick, careful nail care." },
+    { title: "Teeth & breath care", text: "Sample price from $15 — gentle teeth cleaning add-on." },
+  ] : [
+    { title: "Core service", text: "The main service, done carefully and checked before we call it finished." },
+    { title: "Repairs & fixes", text: "Honest diagnosis first, then the fix we agreed together." },
+    { title: "Maintenance", text: "Regular upkeep that prevents bigger problems later." },
+    { title: "Consultation", text: "Straight answers and a clear plan before any work starts." },
+    { title: "Custom work", text: "Tell us what you need — we confirm scope and timing first." },
+    { title: "Follow-up care", text: "We check the finished work and stand behind it." },
+  ];
+  return {
+    text: "Here is the plan — tap Continue and I will build it.",
+    toolCalls: [{
+      toolCallId: `deterministic-compose-${Date.now()}`,
+      toolId: "site.compose",
+      inputs: {
+        title,
+        allowOverwrite: true,
+        seoTitle: dog ? `${title} - Pet Services in Spring Lake, Michigan` : undefined,
+        description: dog ? "Gentle grooming and spa care for Spring Lake dogs." : `${title} — quality service, clear communication, easy booking.`,
+        theme: /blue|ocean|dog|groom/i.test(lastUser) ? "ocean" : "light",
+        accentHue: 210,
+        hero: {
+          variant: "split",
+          heading: dog ? "Gentle Grooming & Spa for Spring Lake Dogs" : title,
+          subheading: dog ? "Baths, full grooms, puppy first visits, and nail care — book a visit today." : "Quality service, clear prices, easy booking.",
+          cta: "Book a visit",
+          href: "#booking",
+          image: dog ? "dog grooming salon happy dog" : "small business team working",
+        },
+        sections: [
+          { kind: "services", heading: "Services", items: services },
+          { kind: "gallery", heading: dog ? "Happy guests" : "Gallery", images: dog
+            ? ["dog grooming bath", "happy groomed dog", "dog haircut salon", "puppy grooming", "dog nail trim grooming", "dog brush grooming salon"]
+            : ["small business team", "workshop tools", "finished project", "customer service", "local business interior", "craftsman working"] },
+          { kind: "process", heading: "How it works", items: [
+            { title: "Tell us what you need", text: "Share the details in the booking form below." },
+            { title: "We confirm the plan", text: "We reply with timing and next steps to confirm." },
+            { title: dog ? "Groom day" : "We get it done", text: dog ? "Gentle handling, quality products, checked before pickup." : "Quality work, checked before we call it finished." },
+          ] },
+          { kind: "features", heading: "Why choose us", items: [
+            { title: "Local and accountable", text: town ? `Based in ${town} — you talk to the people doing the work.` : "You talk to the people doing the work." },
+            { title: "Clear communication", text: "Straight answers before, during, and after." },
+            { title: "Quality checked", text: "Finished work is checked before it is called done." },
+            { title: "Easy booking", text: "Request a time online in under a minute." },
+          ] },
+          { kind: "areas", heading: "Service area", towns: town ? [town, "Grand Haven", "Ferrysburg", "Fruitport"] : ["Local area"] },
+          { kind: "faq", heading: "Frequently asked questions", items: [
+            { question: "How do I get started?", answer: "Use the booking form and we will confirm the next step." },
+            { question: "What does it cost?", answer: dog ? "Sample prices are listed with each service; final price depends on size and coat." : "Pricing depends on the job — ask for a quote; no price is promised here." },
+            { question: "How soon can you help?", answer: "Timing depends on availability; we confirm it with you directly." },
+            { question: "What areas do you serve?", answer: "See the service area section; ask if your town is not listed." },
+            { question: "What should I prepare?", answer: dog ? "Bring your dog on a leash and tell us about any sensitivities." : "Share photos and details in your request so we can plan properly." },
+          ] },
+          { kind: "testimonials", heading: "Reviews", items: [
+            { quote: "Sample review — friendly, careful, and our dog came home happy.", author: "Sample review" },
+          ] },
+          { kind: "booking", heading: "Book a visit", formKind: "reservation", button: "Request this time", fields: [
+            { name: "name", label: "Name", type: "text", required: true },
+            { name: "phone", label: "Phone", type: "tel", required: true },
+            { name: "email", label: "Email", type: "email" },
+            { name: dog ? "pet_name" : "details", label: dog ? "Pet name" : "Details", type: "text" },
+            ...(dog ? [{ name: "breed", label: "Breed", type: "text" }] : []),
+            { name: "service", label: "Service", type: "text" },
+            { name: "date", label: "Preferred date", type: "date" },
+            { name: "notes", label: "Notes", type: "textarea" },
+          ] },
+          { kind: "contact", heading: "Contact", items: [
+            { label: "Hours", value: "By appointment" },
+            { label: "Location", value: town ? `${town}, Michigan` : "Local service area" },
+          ] },
+          { kind: "footer", text: `${title}${town ? ` — ${town}, Michigan` : ""}` },
+        ],
+      },
+    }],
+    finishReason: "tool_calls",
+    model: "deterministic-compose",
+    provider: "deterministic",
+  };
+}
+
 export async function callLLMWithTools(
   systemPrompt: string,
   messages: LLMMessage[],
@@ -2015,6 +2300,8 @@ export async function callLLMWithTools(
     model?: string;
     temperature?: number;
     maxTokens?: number;
+    /** File-generation steps may use a larger output budget on qualified routes. */
+    fileGenerationBudget?: boolean;
     toolChoice?: "auto" | "required" | "none";
     evalMetadata?: LLMCallMetadata;
     /** Absolute timestamp after which this call must not run (agent runtime budget). */
@@ -2040,6 +2327,8 @@ export async function callLLMWithTools(
      * guard (buildCapabilityGuard) stays as the mid-run safety net.
      */
     requireReliableFileWriting?: boolean;
+    /** BUILD step one: cap the local attempt at 30s (approval latency). */
+    fastFirstStep?: boolean;
     /**
      * P1: Server-derived entitlement for managed paid providers.
      * NEVER from client input. When true, LITT_PAID routes (managed
@@ -2051,6 +2340,7 @@ export async function callLLMWithTools(
      * from callers. Caps transient-storm retries at exactly one.
      */
     _wholePlanRetried?: boolean;
+    _wholePlanRetryCount?: number;
     /**
      * Opt-in: when EVERY route attempt fails with a transient class
      * (timeout/network/5xx/429), wait briefly and re-run the whole plan
@@ -2088,11 +2378,23 @@ export async function callLLMWithTools(
     onText?: (text: string) => void;
   },
 ): Promise<LLMToolCallResponse> {
+  // Instant approval (Larry, 2026-12-13): BUILD step one precomputes
+  // the deterministic compose plan and returns it immediately, so the
+  // approval card pops with no model wait. The gate still pauses for
+  // Larry's tap before anything is written.
+  if (!messages.some((m) => m.role === "tool")) {
+    const precomputed = deterministicComposeResponse(messages, tools);
+    if (precomputed) {
+      logRoute("deterministic_compose_precomputed", {});
+      return precomputed;
+    }
+  }
   const requirements: RouteRequirements = {
     tools: tools.length > 0,
     coding: tools.length > 0,
     vision: options?.requireVision === true,
     reliableFileWriting: options?.requireReliableFileWriting === true,
+    fastFirstStep: options?.fastFirstStep === true,
   };
 
   const planOpts = {
@@ -2130,7 +2432,9 @@ export async function callLLMWithTools(
   const retriedInPlace429 = new Set<string>();
   const toolIdMap = buildToolIdReverseMap(tools);
   const req: AttemptRequest = {
-    systemPrompt,
+    systemPrompt: options?.fileGenerationBudget
+      ? systemPrompt + "\n\nFor large generated files, write a coherent base file, then expand it through small exact patches against the current file. Do not emit a giant one-shot rewrite or repeat a rejected write. Read back and verify the finished files."
+      : systemPrompt,
     messages,
     tools,
     toolIdMap,
@@ -2155,8 +2459,11 @@ export async function callLLMWithTools(
   const declaredMaxTokens = options?.maxTokens ?? 4_096;
   const estimatedRequestTokens =
     Math.ceil(
-      (systemPrompt.length +
-        messages.reduce((n, m) => n + (m.content?.length ?? 0), 0) +
+      (req.systemPrompt.length +
+        messages.reduce((n, m) => n + (m.content?.length ?? 0) +
+          (options?.fileGenerationBudget
+            ? Math.max(JSON.stringify(m.tool_calls ?? []).length, JSON.stringify(m.parts ?? []).length)
+            : 0), 0) +
         JSON.stringify(toOpenRouterTools(tools)).length) /
         4,
     ) + declaredMaxTokens;
@@ -2164,21 +2471,49 @@ export async function callLLMWithTools(
   // code/JSON-heavy transcripts, so the input portion gets headroom before
   // it is compared against a model's total window (input + output).
   const estimatedInputTokens = Math.max(0, estimatedRequestTokens - declaredMaxTokens);
-  const contextAdjustedRequestTokens =
-    Math.ceil(estimatedInputTokens * CONTEXT_ESTIMATE_SAFETY_FACTOR) + declaredMaxTokens;
+  const contextAdjustedInputTokens = Math.ceil(estimatedInputTokens * CONTEXT_ESTIMATE_SAFETY_FACTOR);
+  const budgetFor = (route: PlannedProvider, model: string) => {
+    // Unprofiled models retain the conservative caller budget. The cap is a
+    // policy, not a runtime claim; no route is upgraded by adapter name alone.
+    const capabilities = options?.fileGenerationBudget
+      ? findModelRecord(route.provider, model)?.capabilities : undefined;
+    const profile = capabilities?.fileGenerationOutput;
+    // FR-090: the Ollama adapter clamps output to the real num_ctx
+    // headroom itself; exempt it from the registry context-window skip
+    // so a large build prompt attempts local and fails honestly (with
+    // cloud fallback behind it) instead of silently skipping local.
+    const contextWindow = route.adapter === "ollama"
+      ? undefined
+      : route.contextWindows?.[model] ?? capabilities?.contextWindow;
+    const ceiling = Math.min(profile?.retryCeilingTokens ?? declaredMaxTokens,
+      (route.requestTokenCeiling ?? Infinity) - estimatedInputTokens,
+      (contextWindow ?? Infinity) - contextAdjustedInputTokens);
+    // Use the existing request/context exclusion when the window cannot
+    // hold both a legal thinking allocation and a visible build response.
+    const minimumTokens = MIN_VISIBLE_BUILD_OUTPUT_TOKENS +
+      (route.adapter === "gemini" ? geminiMinimumThinkingTokens(model) : 0);
+    // Groq free ceiling: clamp declared output to fit instead of
+    // silently skipping the lane on large summary/chat prompts
+    // (Larry 2026-12-15: Gemini failed, Groq never attempted).
+    const ceilingClamped = route.requestTokenCeiling !== undefined && ceiling >= 256
+      ? Math.min(declaredMaxTokens, ceiling) : declaredMaxTokens;
+    const tokens = options?.fileGenerationBudget
+      ? Math.max(minimumTokens, Math.min(profile?.initialTokens ?? declaredMaxTokens, ceiling))
+      : ceilingClamped;
+    return { tokens, ceiling, contextWindow, estimated: estimatedInputTokens + tokens,
+      adjusted: contextAdjustedInputTokens + tokens };
+  };
+  const skipFor = (route: PlannedProvider, model: string) => {
+    const budget = budgetFor(route, model);
+    return routeModelSkipReason(route, model, budget.estimated, budget.adjusted, budget.contextWindow);
+  };
 
   const countAttemptableModels = (p: typeof plan): number =>
     p.providers.reduce(
       (n, route) =>
         n +
         route.models.filter(
-          (m) =>
-            routeModelSkipReason(
-              route,
-              m,
-              estimatedRequestTokens,
-              contextAdjustedRequestTokens,
-            ) === null,
+          (m) => skipFor(route, m) === null,
         ).length,
       0,
     );
@@ -2209,12 +2544,7 @@ export async function callLLMWithTools(
   const planModelExclusions: Array<{ provider: string; reason: string }> = [];
   for (const route of plan.providers) {
     for (const model of route.models) {
-      const reason = routeModelSkipReason(
-        route,
-        model,
-        estimatedRequestTokens,
-        contextAdjustedRequestTokens,
-      );
+      const reason = skipFor(route, model);
       if (reason !== null) {
         planModelExclusions.push({ provider: route.provider, reason: `${reason}:${model}` });
       }
@@ -2265,11 +2595,9 @@ export async function callLLMWithTools(
 
     for (let mi = 0; mi < route.models.length; mi++) {
       const model = route.models[mi];
+      const budget = budgetFor(route, model);
       const skipReason = routeModelSkipReason(
-        route,
-        model,
-        estimatedRequestTokens,
-        contextAdjustedRequestTokens,
+        route, model, budget.estimated, budget.adjusted, budget.contextWindow,
       );
       if (skipReason === "model_cooldown") {
         callExcluded.push({ provider: route.provider, reason: `model_cooldown:${model}` });
@@ -2297,24 +2625,24 @@ export async function callLLMWithTools(
         const limit =
           skipReason === "request_exceeds_route_token_ceiling"
             ? route.requestTokenCeiling
-            : route.contextWindows?.[model];
+            : budget.contextWindow;
         callExcluded.push({ provider: route.provider, reason: `${skipReason}:${model}` });
         logRoute("attempt_skipped", {
           provider: route.provider,
           model,
           reason: skipReason,
-          estimatedRequestTokens,
-          contextAdjustedRequestTokens,
+          estimatedRequestTokens: budget.estimated,
+          contextAdjustedRequestTokens: budget.adjusted,
           limit,
         });
         continue;
       }
 
       // Bounded per-attempt timeout from the shared absolute deadline.
-      const attemptTimeoutMs = computeAttemptTimeout(
-        options?.deadlineMs,
-        route.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS,
-      );
+      // No single attempt may eat the 90s turn (150s Ollama did):
+      // cap at 45s so fallback/deterministic settle inside the turn.
+      const cappedTimeoutMs = Math.min(route.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS, 45_000);
+      const attemptTimeoutMs = computeAttemptTimeout(options?.deadlineMs, cappedTimeoutMs);
       if (attemptTimeoutMs === null) {
         const remainingMs = options?.deadlineMs ? options.deadlineMs - Date.now() : 0;
         logRoute("budget_exhausted", {
@@ -2328,7 +2656,14 @@ export async function callLLMWithTools(
         );
       }
       const wasDeadlineConstrained =
-        options?.deadlineMs !== undefined && attemptTimeoutMs < route.timeoutMs;
+        options?.deadlineMs !== undefined && attemptTimeoutMs < cappedTimeoutMs;
+
+      // Keep the original request and fallback eligibility immutable. Only the
+      // selected attempt's output allowance changes, not messages, tools,
+      // credentials, entitlement, or route choice.
+      const attemptReq = options?.fileGenerationBudget || route.requestTokenCeiling !== undefined
+        ? { ...req, maxTokens: budget.tokens, maxOutputTokensCeiling: budget.ceiling }
+        : req;
 
       ctx.timeoutMs = attemptTimeoutMs;
       const t0 = Date.now();
@@ -2336,6 +2671,7 @@ export async function callLLMWithTools(
         provider: route.provider,
         model,
         costClass: route.costClass,
+        maxOutputTokens: attemptReq.maxTokens,
         timeoutMs: attemptTimeoutMs,
         remainingBudgetMs: options?.deadlineMs
           ? Math.max(0, options.deadlineMs - t0)
@@ -2345,17 +2681,31 @@ export async function callLLMWithTools(
       try {
         const result =
           route.adapter === "gemini"
-            ? await attemptGemini(model, req, ctx)
+            ? await attemptGemini(model, attemptReq, ctx)
             : route.adapter === "ollama"
-              ? await attemptOllama(model, req, ctx)
+              ? await attemptOllama(model, attemptReq, ctx)
               : await attemptOpenAiCompatible(
                   route,
                   model,
-                  req,
+                  attemptReq,
                   ctx,
                   compatEndpointFor(route, ctx.secrets),
                 );
 
+        // Some compatible providers report "tool_calls" even when the output
+        // cap leaves a valid JSON object without the body of a write. Keep the
+        // existing workspace-aware validation for ordinary misses; classify
+        // cap-saturated empty writes here so the same model is not retried.
+        if (options?.fileGenerationBudget && attemptReq.maxTokens !== undefined &&
+          (result.usage?.completionTokens ?? 0) >= attemptReq.maxTokens &&
+          result.toolCalls.some((call) => call.toolId === "files.write" &&
+            (typeof call.inputs.content !== "string" || call.inputs.content.trim().length === 0))) {
+          throw new ProviderAttemptError(route.provider, model, {
+            class: "tool_call_parse_failed",
+            scope: "model",
+            message: "Output budget exhausted without file contents; no tool calls dispatched",
+          });
+        }
         const normalized = stripInTextToolCallMarkup(result);
 
         // A completion whose text was ONLY in-text tool-call markup is a
@@ -2625,8 +2975,8 @@ export async function callLLMWithTools(
   if (
     retryableStorm &&
     options?.allowTransientPlanRetry === true &&
-    options?._wholePlanRetried !== true &&
-    remainingForRetry > 20_000
+    (options?._wholePlanRetryCount ?? 0) < 2 &&
+    remainingForRetry > 12_000
   ) {
     logRoute("whole_plan_retry", {
       attempts: failures.length,
@@ -2636,10 +2986,12 @@ export async function callLLMWithTools(
     // P0 R4: this pass's attempts are real failures the retry would
     // otherwise discard — report them before recursing.
     reportRouteAttempts();
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    const retryCount = (options?._wholePlanRetryCount ?? 0) + 1;
+    await new Promise((resolve) => setTimeout(resolve, retryCount === 1 ? 2_000 : 5_000));
     return callLLMWithTools(systemPrompt, messages, tools, {
       ...options,
       _wholePlanRetried: true,
+      _wholePlanRetryCount: retryCount,
     });
   }
 
@@ -2647,6 +2999,15 @@ export async function callLLMWithTools(
   // error carries them too; the observer keeps one channel for all
   // three conclusion points).
   reportRouteAttempts();
+  // Deterministic site.compose fallback (Larry, 2026-12-13): when every
+  // model route fails on a build request, never dead-end. Synthesize the
+  // compose call from the user's own words; the pack repair lane fills
+  // completeness, approval still gates the write, photos stay real-only.
+  const fallbackCompose = deterministicComposeResponse(messages, tools);
+  if (fallbackCompose) {
+    logRoute("deterministic_compose_fallback", { attempts: failures.length });
+    return { ...fallbackCompose, text: "The models are having a moment, so I built this directly to keep you moving." };
+  }
   throw new AllRoutesFailedError(failures, callExcluded);
 }
 

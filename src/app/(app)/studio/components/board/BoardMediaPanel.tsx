@@ -18,7 +18,11 @@
  * DELETE /api/assets/[assetId], which removes the underlying Asset
  * Lake source row, so the item is gone on refetch; Edit (images)
  * opens a prompt inside this panel and submits through the existing
- * POST /api/media/edit-image path.
+ * POST /api/media/edit-image path. Add to chat (images, 2026-12-05)
+ * attaches the item to the current conversation through the
+ * server-verified media-attach route — the same action the classic
+ * MediaWorkspacePanel carries, via the shared useMediaAttachToChat
+ * hook.
  *
  * Generation returns a SET (Amendment 7, 2026-11-16): the asset
  * composer shows style presets up front (folded into the prompt) and
@@ -34,11 +38,12 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ImageIcon, LoaderCircle, Music, Pencil, Play, RefreshCw, Send, Trash2, X } from "lucide-react";
+import { ImageIcon, LoaderCircle, MessageSquare, Music, Pencil, Play, RefreshCw, Send, Trash2, X } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
 import type { StudioAsset } from "@/lib/assets/types";
 import { mediaThumbnailSrc } from "@/lib/assets/thumbnail";
 import { notifyAssetsChanged, useAssetsRefreshTrigger } from "../../hooks/useAssetsRefresh";
+import { useMediaAttachToChat } from "../../hooks/useMediaAttachToChat";
 import { BOARD_ACCENT_VIOLET } from "./board-types";
 
 type MediaTab = "images" | "video" | "music";
@@ -102,11 +107,21 @@ function waveformBars(assetId: string, count = 24): number[] {
 
 export interface BoardMediaPanelProps {
   projectId: string | null;
+  /**
+   * The current conversation of the current project, for the viewer
+   * actions' "Add to chat" (same contract as the classic
+   * MediaWorkspacePanel). Absent/optimistic = no server-known
+   * conversation to attach into; the action guides the user instead.
+   */
+  conversationId?: string | null;
+  /** Called after a successful attach so the chat reloads its messages. */
+  onAttachedToChat?: (conversationId: string) => void;
 }
 
-export default function BoardMediaPanel({ projectId }: BoardMediaPanelProps) {
+export default function BoardMediaPanel({ projectId, conversationId, onAttachedToChat }: BoardMediaPanelProps) {
   const { tokens } = useTheme();
   const refreshTrigger = useAssetsRefreshTrigger();
+  const { attaching, addToChat } = useMediaAttachToChat({ conversationId, onAttachedToChat });
   const [assets, setAssets] = useState<StudioAsset[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -493,6 +508,25 @@ export default function BoardMediaPanel({ projectId }: BoardMediaPanelProps) {
             className="mt-2 flex flex-wrap items-center gap-1.5"
             data-testid="board-media-actions"
           >
+            {selected.kind === "image" && (
+              <button
+                type="button"
+                data-testid="board-media-action-add-to-chat"
+                disabled={attaching}
+                className="flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold disabled:opacity-50"
+                style={{ borderColor: tokens.border, color: tokens.text }}
+                onClick={async () => {
+                  setActionNote(await addToChat(selected));
+                }}
+              >
+                {attaching ? (
+                  <LoaderCircle size={11} className="animate-spin" aria-hidden />
+                ) : (
+                  <MessageSquare size={11} aria-hidden />
+                )}{" "}
+                Add to chat
+              </button>
+            )}
             {selected.kind === "image" && (
               <button
                 type="button"

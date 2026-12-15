@@ -75,7 +75,10 @@ describe("GET /api/wallet — Zero-LiTTBits simulation alignment", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.balance).toBe(0);
-    expect(body.balances).toEqual({ monthly: 0, purchased: 0, beta_promotional: 0 });
+    // FR-054: the balances payload also carries the Starter remainder
+    // (additive field, 0 under the zero-bits simulation like every other
+    // bucket) so WalletContext can feed every display surface.
+    expect(body.balances).toEqual({ monthly: 0, purchased: 0, beta_promotional: 0, starter: 0 });
     expect(body.simulatedZeroBalance).toBe(true);
     // Billing is NOT exempt under zero_bits — the run must be chargable.
     expect(body.billingExempt).toBe(false);

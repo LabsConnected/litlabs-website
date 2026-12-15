@@ -13,10 +13,11 @@ import { describe, expect, it } from "vitest";
  */
 const read = (path: string) => readFileSync(resolve(path), "utf8");
 
-describe("public pages wear the light-locked design", () => {
-  it("pricing module is light-locked with no old dark palette values", () => {
+describe("public pages wear the ruled design (pricing flat black, legal light)", () => {
+  it("pricing module is flat black (Larry 2026-12-10) with no old palette values", () => {
     const css = read("src/app/(marketing)/pricing/pricing.module.css");
-    expect(css).toContain("color-scheme: light");
+    expect(css).toContain("color-scheme: dark");
+    expect(css).toContain("--bg: #0a0a0b");
     for (const stale of ["#07070b", "#30e7ff", "#9a63ff", "#ff7a1a", "#c5b8ff", "#7a4ee8"]) {
       expect(css.toLowerCase()).not.toContain(stale);
     }

@@ -35,6 +35,13 @@ export interface UseStudioAttachments {
   addFiles: (files: File[] | FileList) => void;
   addLink: (url: string) => boolean;
   addProjectFile: (name: string, path: string, mimeType: string, size: number) => void;
+  /**
+   * Add a file picked from the project's own workspace (ProjectFilePicker
+   * materializes the workspace bytes into a File). Runs the SAME upload
+   * pipeline as a device upload — durable URL, inline render, vision
+   * wiring — tagged with the "project-file" source.
+   */
+  addProjectFileUpload: (file: File) => void;
   addRecording: (file: File, source: "record-audio" | "record-video" | "screen") => void;
   addCameraPhoto: (file: File) => void;
   removeAttachment: (id: string) => void;
@@ -262,6 +269,14 @@ export function useStudioAttachments(): UseStudioAttachments {
     [],
   );
 
+  // ── Public: add a project file picked from the workspace ──────────
+  const addProjectFileUpload = useCallback(
+    (file: File) => {
+      createAndUpload(file, "project-file");
+    },
+    [createAndUpload],
+  );
+
   // ── Public: add a recording (audio/video/screen) ───────────────────
   const addRecording = useCallback(
     (file: File, source: "record-audio" | "record-video" | "screen") => {
@@ -359,6 +374,7 @@ export function useStudioAttachments(): UseStudioAttachments {
     addFiles,
     addLink,
     addProjectFile,
+    addProjectFileUpload,
     addRecording,
     addCameraPhoto,
     removeAttachment,

@@ -52,6 +52,8 @@ export interface ChatJobsViewProps {
   jobsRefreshKey?: unknown;
   /** Summon the layout's one Checks surface (board panel / Regular rail tab). */
   onOpenChecks?: () => void;
+  /** Built-site / project display name for the compact status card. */
+  siteTitle?: string | null;
 }
 
 /** One persisted check result, as the checks GET returns it inside
@@ -93,6 +95,7 @@ export default function ChatJobsView({
   jobsBusy,
   jobsRefreshKey,
   onOpenChecks,
+  siteTitle = null,
 }: ChatJobsViewProps) {
   const { tokens } = useTheme();
   const { getToken } = useClerkAuth();
@@ -173,7 +176,12 @@ export default function ChatJobsView({
         // Only a payload carrying a checkRun is a persisted run; the
         // placeholder set (no run saved yet) keeps the empty state.
         if (cancelled || !data?.checkRun || !Array.isArray(data.checks)) return;
-        const checks = data.checks.filter(isPersistedCheck);
+        // Larry 2026-12-13: a saved set of "not configured" rows is
+        // not results — it rendered as a wall of dead checks. Only
+        // checks that actually ran count as a persisted run here.
+        const checks = data.checks.filter(isPersistedCheck).filter(
+          (c) => c.status === "passed" || c.status === "failed" || c.status === "unavailable" || c.status === "running",
+        );
         if (checks.length === 0) return;
         setPersistedRun({
           checks,
@@ -201,15 +209,63 @@ export default function ChatJobsView({
     </p>
   );
 
+  const hasPlan = planSteps.length > 0;
+  const hasChecks = checkResults.length > 0 || persistedRun !== null;
+  const hasWorkLog = workLog.length > 0;
+  const passedChecks = checkResults.filter((r) => r.success !== false).length
+    + (persistedRun?.checks.filter((c) => c.status === "passed").length ?? 0);
+
   return (
     <div
       className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3"
       data-testid="board-chat-jobs"
     >
-      {/* Plan + live task steps for the current run */}
+      {/* Compact status first (Larry 2026-12-13, Manus-clean): one
+          card with real state, not six dead empty panels. Sections
+          below render only when they hold real run data. */}
+      <section
+        data-testid="board-chat-jobs-status"
+        className="rounded-2xl border p-3"
+        style={{ borderColor: tokens.border }}
+      >
+        <div className="flex items-center gap-2">
+          <span
+            className="h-2 w-2 shrink-0 rounded-full"
+            style={{ backgroundColor: isRunning ? "#e3b341" : "var(--litt-primary, #2FBF5A)" }}
+            aria-hidden
+          />
+          <p className="min-w-0 flex-1 truncate text-[12px] font-bold" style={{ color: tokens.text }}>
+            {siteTitle?.trim() || (projectId ? "Workspace ready" : "No project open")}
+          </p>
+          <span className="shrink-0 text-[10px] font-bold" style={{ color: tokens.textMuted }}>
+            {isRunning ? "Working" : "Ready"}
+          </span>
+        </div>
+        <p className="mt-1 text-[11px] leading-4" style={{ color: tokens.textMuted }}>
+          {pendingApproval
+            ? "Approval waiting in chat."
+            : isRunning
+              ? "LiTT is working — steps land below as they finish."
+              : hasPlan || hasWorkLog
+                ? `${planSteps.length} step${planSteps.length === 1 ? "" : "s"} in the last run${passedChecks ? ` · ${passedChecks} check${passedChecks === 1 ? "" : "s"} passed` : ""}.`
+                : "Ask LiTT to build or change something — plan, checks and changes show here when there is real work."}
+        </p>
+        {onOpenChecks && (
+          <button
+            type="button"
+            data-testid="board-chat-jobs-open-checks"
+            className="mt-2 rounded-full border px-3 py-1.5 text-[11px] font-semibold"
+            style={{ borderColor: tokens.border, color: tokens.text }}
+            onClick={onOpenChecks}
+          >
+            Open Checks panel
+          </button>
+        )}
+      </section>
+
+      {hasPlan && (
       <section data-testid="board-chat-jobs-plan">
         {sectionTitle("Plan")}
-        {planSteps.length > 0 ? (
           <ul className="flex flex-col gap-1">
             {planSteps.map((step, index) => {
               const isLast = index === planSteps.length - 1;
@@ -240,32 +296,16 @@ export default function ChatJobsView({
               );
             })}
           </ul>
-        ) : (
-          <p className="text-[11px] leading-4" style={{ color: tokens.textMuted }}>
-            No plan yet — when LiTT starts a run, its steps land here.
-          </p>
-        )}
       </section>
+      )}
 
-      {/* Live task steps (build, checks, deploy, preview) from the
-          action-run projection — the same real feed the status
-          panel reads. It renders nothing until a projection
-          exists, so no placeholder is invented here. */}
-      {conversationId ? (
+      {conversationId && (
         <div data-testid="board-chat-jobs-live-steps">
           <ActionRunStatusPanel conversationId={conversationId} busy={isRunning} />
         </div>
-      ) : (
-        <p
-          className="text-[11px] leading-4"
-          style={{ color: tokens.textMuted }}
-          data-testid="board-chat-jobs-live-steps-empty"
-        >
-          Live task steps appear here once a conversation run is in scope.
-        </p>
       )}
 
-      {/* Checks — summary + summon of the one Checks surface */}
+      {hasChecks && (
       <section data-testid="board-chat-jobs-checks">
         {sectionTitle("Checks")}
         {checkResults.length > 0 ? (
@@ -307,32 +347,15 @@ export default function ChatJobsView({
                   style={{ color: tokens.text }}
                 >
                   {check.status === "passed" ? (
-                    <CheckCircle2
-                      size={13}
-                      className="shrink-0"
-                      style={{ color: "var(--litt-primary, #2FBF5A)" }}
-                      aria-hidden
-                    />
+                    <CheckCircle2 size={13} className="shrink-0" style={{ color: "var(--litt-primary, #2FBF5A)" }} aria-hidden />
                   ) : check.status === "failed" ? (
                     <XCircle size={13} className="shrink-0" style={{ color: "#ef4444" }} aria-hidden />
-                  ) : check.status === "unavailable" ? (
-                    <AlertCircle size={13} className="shrink-0" style={{ color: "#e3b341" }} aria-hidden />
                   ) : (
-                    <AlertCircle size={13} className="shrink-0" style={{ color: tokens.textMuted }} aria-hidden />
+                    <AlertCircle size={13} className="shrink-0" style={{ color: check.status === "unavailable" ? "#e3b341" : tokens.textMuted }} aria-hidden />
                   )}
                   <span className="min-w-0 flex-1">
                     {check.label}
-                    {check.status === "passed"
-                      ? " — passed"
-                      : check.status === "failed"
-                        ? " — failed"
-                        : check.status === "unavailable"
-                          ? " — could not run"
-                          : check.status === "not_configured"
-                            ? " — not configured"
-                            : check.status === "running"
-                              ? " — running"
-                              : " — not run"}
+                    {check.status === "passed" ? " — passed" : check.status === "failed" ? " — failed" : check.status === "unavailable" ? " — could not run" : " — running"}
                   </span>
                 </li>
               ))}
@@ -341,108 +364,57 @@ export default function ChatJobsView({
               {persistedRun.conversationId && conversationId && persistedRun.conversationId === conversationId
                 ? "Saved results from this conversation's last completed build"
                 : "Latest saved results for this project"}
-              {persistedRun.createdAt
-                ? ` · ${new Date(persistedRun.createdAt).toLocaleString()}`
-                : ""}
+              {persistedRun.createdAt ? ` · ${new Date(persistedRun.createdAt).toLocaleString()}` : ""}
             </p>
           </>
-        ) : (
-          <p className="text-[11px] leading-4" style={{ color: tokens.textMuted }}>
-            No checks have run for this conversation yet.
-          </p>
-        )}
-        {onOpenChecks && (
-          <button
-            type="button"
-            data-testid="board-chat-jobs-open-checks"
-            className="mt-2 rounded-full border px-3 py-1.5 text-[11px] font-semibold"
-            style={{ borderColor: tokens.border, color: tokens.text }}
-            onClick={onOpenChecks}
-          >
-            Open Checks panel
-          </button>
-        )}
+        ) : null}
       </section>
+      )}
 
-      {/* Work log / execution details */}
+      {hasWorkLog && (
       <section data-testid="board-chat-jobs-worklog">
         {sectionTitle("Work log")}
-        {workLog.length > 0 ? (
           <ul className="flex flex-col gap-1">
             {workLog.map((event) => (
-              <li
-                key={event.id}
-                className="flex items-start gap-1.5 text-[11px] leading-4"
-                style={{ color: tokens.text }}
-              >
+              <li key={event.id} className="flex items-start gap-1.5 text-[11px] leading-4" style={{ color: tokens.text }}>
                 <span
                   className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{
-                    backgroundColor:
-                      event.success === false
-                        ? "#ef4444"
-                        : "var(--litt-primary, #2FBF5A)",
-                  }}
+                  style={{ backgroundColor: event.success === false ? "#ef4444" : "var(--litt-primary, #2FBF5A)" }}
                   aria-hidden
                 />
                 <span className="min-w-0 flex-1">{event.summary}</span>
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="text-[11px] leading-4" style={{ color: tokens.textMuted }}>
-            No work logged yet — when LiTT runs, every step lands here.
-          </p>
-        )}
       </section>
+      )}
 
-      {/* Approvals — the queue's chat-panel home now that the Inspector
-          window is retired. This is the one named approvals mount;
-          checks are NOT mounted here. */}
+      {/* Approvals/changes mount only with a project and hide
+          themselves when empty — no dead headings (Larry 2026-12-13). */}
+      {projectId && (
       <section data-testid="board-chat-jobs-approvals">
-        {sectionTitle("Approvals")}
         {pendingApproval && (
-          <p
-            className="mb-2 flex items-start gap-1.5 text-[11px] leading-4"
-            style={{ color: "#e3b341" }}
-            data-testid="board-chat-jobs-pending-approval"
-          >
+          <p className="mb-2 flex items-start gap-1.5 text-[11px] leading-4" style={{ color: "#e3b341" }} data-testid="board-chat-jobs-pending-approval">
             <ShieldCheck size={13} className="mt-0.5 shrink-0" aria-hidden />
-            <span>
-              Approval waiting in chat: {pendingApproval.toolId}
-              {pendingApproval.reason ? ` — ${pendingApproval.reason}` : ""}
-            </span>
+            <span>Approval waiting in chat: {pendingApproval.toolId}{pendingApproval.reason ? ` — ${pendingApproval.reason}` : ""}</span>
           </p>
         )}
-        {projectId ? (
           <StudioHealthPanel
             mode="approvals"
             projectId={projectId}
             conversationId={conversationId}
             refreshKey={typeof jobsRefreshKey === "number" ? jobsRefreshKey : 0}
+            hideWhenEmpty
           />
-        ) : (
-          <p className="text-[11px] leading-4" style={{ color: tokens.textMuted }}>
-            Approvals appear here once a project is open.
-          </p>
-        )}
       </section>
+      )}
 
-      {/* Changes — what the latest run changed, with diffs */}
+      {projectId && (
       <section data-testid="board-chat-jobs-changes">
-        {sectionTitle("Changes")}
-        {projectId ? (
-          <RunChangesPanel
-            projectId={projectId}
-            busy={changesBusy}
-            refreshKey={jobsRefreshKey}
-          />
-        ) : (
-          <p className="text-[11px] leading-4" style={{ color: tokens.textMuted }}>
-            Changes appear here once a project is open.
-          </p>
-        )}
+          <RunChangesPanel projectId={projectId} busy={changesBusy} refreshKey={jobsRefreshKey} hideWhenEmpty />
       </section>
+      )}
     </div>
   );
+
 }

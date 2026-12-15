@@ -26,6 +26,7 @@ export const ROOFING_PACK: TopicPack = {
     negativeKeywords: ["rooftop", "roof deck", "rooftop bar", "rooftop restaurant"],
   },
   themeDefaults: { theme: "light", accentHue: 215 },
+  design: { navPattern: "solid-sticky", visualDirection: "corporate-professional" },
   hero: {
     imageSubjects: [
       "roofers installing shingles",

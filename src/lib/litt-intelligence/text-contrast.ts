@@ -91,6 +91,7 @@
  */
 
 import { parse } from "parse5";
+import type { StructuredDiagnostic } from "./diagnostic-parser";
 
 // ─── Public shapes ───────────────────────────────────────────────────
 
@@ -2274,18 +2275,48 @@ export async function checkTextContrast(opts: {
   };
 }
 
-/** The honest user-facing sentence for a page that shipped invisible text. */
+/**
+ * The honest user-facing sentence for a page that shipped invisible
+ * text.
+ *
+ * FR-072: the write LANDED — this judge only runs over files already
+ * written — so the sentence says so, in plain words: the customer
+ * hears their own words and that they sit on almost the same colour,
+ * never the hex values or contrast ratios (those stay in the run
+ * record via `textContrastDiagnostics`). The wording is a past-tense
+ * record of this run, so a re-attached failure reason still reads as
+ * history on later loads, never as a current failure or a "try again".
+ */
 export function textContrastFailureMessage(violations: ContrastViolation[]): string {
   const first = violations[0];
-  if (!first) return "I wrote the page, but some of its text would be invisible, so I can't confirm it landed as intended. Please try again.";
-  const more = violations.length > 1 ? ` (and ${violations.length - 1} more like it)` : "";
+  if (!first) {
+    return (
+      "The page was written with your change in it, but some of its text would be invisible. " +
+      "The page stays in your project exactly as written — ask me to fix the colours and I'll put it right."
+    );
+  }
+  const more = violations.length > 1 ? ` There are ${violations.length} spots like this.` : "";
   return (
-    `I wrote the page, but some of its text would be invisible — "${first.text}" in ${first.path} ` +
-    `is ${first.color} text on a ${first.background} background (contrast ${first.ratio}:1; ` +
-    `readable text needs at least ${first.requiredRatio}:1)${more}. ` +
-    `Words a visitor cannot read are not a finished page, so I can't confirm this build landed as intended. ` +
-    `Please try again.`
+    `The page was written with your change in it, but some of its text would be invisible — ` +
+    `in ${first.path}, the words "${first.text}" are written in almost the same colour as the ` +
+    `background behind them, so a visitor couldn't read them.${more} ` +
+    `The page stays in your project exactly as written — ask me to fix the colours and I'll put it right.`
   );
+}
+
+/** The judge's raw output for the run record (FR-072) — see
+ *  `designContractDiagnostics` for the channel this rides. */
+export function textContrastDiagnostics(
+  violations: ContrastViolation[],
+): StructuredDiagnostic[] {
+  return violations.map((v) => ({
+    file: v.path,
+    severity: "error",
+    message:
+      `<${v.element}> "${v.text}" — text color ${v.color} on background ${v.background} ` +
+      `(contrast ${v.ratio}:1, needs at least ${v.requiredRatio}:1)`,
+    source: "text-contrast",
+  }));
 }
 
 /** The mid-loop feedback fed back for the ONE automatic repair attempt. */

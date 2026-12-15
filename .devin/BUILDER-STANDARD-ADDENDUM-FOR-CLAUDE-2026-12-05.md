@@ -1,0 +1,10 @@
+# ADDENDUM to STUDIO-BUILD-REPAIR-S1-S5 — BUILDER STANDARD (Larry's order, 2026-12-05 ~14:21 ET)
+
+Larry approved a hand-built preview (Sterling Maintenance: photo hero with a real worker photo, 11 real topic-matched photos, image-topped service cards, white header with full phone number, services/process/why-us/service-area/FAQ/quote form, scroll verified at phone size) and ordered: **"now make LiTT be able to do the same"** — LiTT the product must build to this standard BY DEFAULT. Folded into MASTER-COMPLETION as QG-11…QG-14. What it means for your lane, after S1–S5 (do not let it delay the write-path repair):
+
+1. **Image-led gate at build time (QG-11):** a build may not be reported done if it is thin or text-only — photographic hero, real topic-matched images registered in Media and placed per section, the topic pack's full section set, a working form. Enforcement belongs in the settlement/verification layer, not in prompt wording. Reconcile with the existing judges and PR #1218's image read-back judge rather than building a parallel checker.
+2. **Loud failure, plain words (QG-12, extends S5):** any build that cannot complete the full page ends with a plain-words receipt naming the cause. A sparse page is never silently delivered or called done.
+3. **Self-verification (QG-13):** before "done," the build checks its own rendered output — desktop and phone-width screenshots, scroll check, header fit at phone width, form present. These are the checks the hand-built Sterling passed manually; the product runs them itself. Reconcile with PR #1217's visual gate (VISUALLY_UNVERIFIED) — extend it, don't duplicate it.
+4. **Acceptance (QG-14):** after the above and the staging SHA reconciliation, a fresh first-pass build in "Benchmark Roofing Test Dec 5" must reach the Grand Haven / Sterling level — photographic, fully detailed, scrollable — or the gate stays red. The coordinator runs that acceptance; your deliverable is the machinery that makes it pass honestly.
+
+Rules unchanged: PRs per slice for Larry's merge taps, nothing auto-merges or deploys, no weakened tests, CI on exact HEAD.

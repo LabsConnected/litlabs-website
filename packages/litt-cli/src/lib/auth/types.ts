@@ -89,6 +89,13 @@ export type AuthErrorCode =
   | "timeout"
   | "token_exchange"
   | "token_refresh"
+  /**
+   * Refresh could not be attempted/completed for a TRANSIENT reason
+   * (network failure, timeout, HTTP 5xx/429, malformed response). The
+   * stored credential may still be valid — this must never be treated
+   * as credential death.
+   */
+  | "token_refresh_unavailable"
   | "userinfo"
   | "revoke"
   | "browser_open";
@@ -96,9 +103,15 @@ export type AuthErrorCode =
 /** Typed auth error with a code for branching. */
 export class AuthError extends Error {
   code: AuthErrorCode;
-  constructor(code: AuthErrorCode, message: string) {
+  /** HTTP status when the failure came from a token-endpoint response. */
+  readonly status?: number;
+  /** OAuth `error` code from the token endpoint (e.g. "invalid_grant"). */
+  readonly oauthError?: string;
+  constructor(code: AuthErrorCode, message: string, details?: { status?: number; oauthError?: string }) {
     super(message);
     this.name = "AuthError";
     this.code = code;
+    this.status = details?.status;
+    this.oauthError = details?.oauthError;
   }
 }

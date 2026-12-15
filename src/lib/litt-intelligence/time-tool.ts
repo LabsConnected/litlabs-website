@@ -1,0 +1,377 @@
+/**
+ * LiTT Current-Time Tool — deterministic time/date answers.
+ *
+ * Why this exists (production evidence, 2026-12-05): "What time is it
+ * in London right now?" matched no deterministic tool intent, so it
+ * fell through to the model lanes, which answered from web-search
+ * SNIPPETS — a Time.is page fragment frozen at crawl time. The answer
+ * was ~22 minutes stale, its own snippets disagreed with each other,
+ * and another conversation the same day answered ~48 minutes off
+ * while stating it had no browsing at all. Snippet text is page
+ * content as published; it is never live data.
+ *
+ * This tool removes the guesswork entirely: the current time for a
+ * place is COMPUTED from the server clock (UTC) converted with the
+ * place's IANA timezone via Intl — the same mechanism every OS clock
+ * uses. No search result, snippet, or model memory is involved, so
+ * the answer is live by construction and identical in every lane.
+ *
+ * Place → timezone resolution order:
+ *   1. The place IS a timezone ("UTC", "Europe/London", "eastern time")
+ *   2. A curated table of common cities / single-zone countries
+ *   3. Open-Meteo geocoding (the weather provider's existing lookup),
+ *      whose result carries the place's IANA timezone
+ * An unresolvable place returns null — the caller asks the user to
+ * name a city rather than guessing a zone.
+ */
+
+import "server-only";
+import { geocodeCity } from "./weather-provider";
+
+/* ── Place → IANA timezone table ────────────────────────────────── */
+
+const PLACE_TIMEZONES: Record<string, string> = {
+  // Timezone names and common aliases
+  "utc": "UTC",
+  "gmt": "UTC",
+  "coordinated universal time": "UTC",
+  "eastern time": "America/New_York",
+  "eastern": "America/New_York",
+  "central time": "America/Chicago",
+  "mountain time": "America/Denver",
+  "pacific time": "America/Los_Angeles",
+  "british time": "Europe/London",
+  "central european time": "Europe/Paris",
+  "india time": "Asia/Kolkata",
+
+  // North America
+  "new york": "America/New_York",
+  "new york city": "America/New_York",
+  "nyc": "America/New_York",
+  "boston": "America/New_York",
+  "washington": "America/New_York",
+  "washington dc": "America/New_York",
+  "miami": "America/New_York",
+  "atlanta": "America/New_York",
+  "detroit": "America/Detroit",
+  "grand haven": "America/Detroit",
+  "muskegon": "America/Detroit",
+  "chicago": "America/Chicago",
+  "houston": "America/Chicago",
+  "dallas": "America/Chicago",
+  "austin": "America/Chicago",
+  "new orleans": "America/Chicago",
+  "denver": "America/Denver",
+  "phoenix": "America/Phoenix",
+  "las vegas": "America/Los_Angeles",
+  "los angeles": "America/Los_Angeles",
+  "san francisco": "America/Los_Angeles",
+  "seattle": "America/Los_Angeles",
+  "portland": "America/Los_Angeles",
+  "san diego": "America/Los_Angeles",
+  "honolulu": "Pacific/Honolulu",
+  "anchorage": "America/Anchorage",
+  "toronto": "America/Toronto",
+  "montreal": "America/Toronto",
+  "vancouver": "America/Vancouver",
+  "mexico city": "America/Mexico_City",
+  "sao paulo": "America/Sao_Paulo",
+
+  // Europe
+  "london": "Europe/London",
+  "uk": "Europe/London",
+  "united kingdom": "Europe/London",
+  "britain": "Europe/London",
+  "england": "Europe/London",
+  "dublin": "Europe/Dublin",
+  "ireland": "Europe/Dublin",
+  "paris": "Europe/Paris",
+  "france": "Europe/Paris",
+  "berlin": "Europe/Berlin",
+  "germany": "Europe/Berlin",
+  "madrid": "Europe/Madrid",
+  "spain": "Europe/Madrid",
+  "rome": "Europe/Rome",
+  "italy": "Europe/Rome",
+  "amsterdam": "Europe/Amsterdam",
+  "netherlands": "Europe/Amsterdam",
+  "lisbon": "Europe/Lisbon",
+  "portugal": "Europe/Lisbon",
+  "zurich": "Europe/Zurich",
+  "vienna": "Europe/Vienna",
+  "stockholm": "Europe/Stockholm",
+  "oslo": "Europe/Oslo",
+  "copenhagen": "Europe/Copenhagen",
+  "helsinki": "Europe/Helsinki",
+  "athens": "Europe/Athens",
+  "greece": "Europe/Athens",
+  "warsaw": "Europe/Warsaw",
+  "prague": "Europe/Prague",
+  "budapest": "Europe/Budapest",
+  "moscow": "Europe/Moscow",
+  "istanbul": "Europe/Istanbul",
+  "turkey": "Europe/Istanbul",
+
+  // Asia / Middle East / Africa / Oceania
+  "dubai": "Asia/Dubai",
+  "uae": "Asia/Dubai",
+  "jerusalem": "Asia/Jerusalem",
+  "israel": "Asia/Jerusalem",
+  "cairo": "Africa/Cairo",
+  "egypt": "Africa/Cairo",
+  "johannesburg": "Africa/Johannesburg",
+  "south africa": "Africa/Johannesburg",
+  "lagos": "Africa/Lagos",
+  "nigeria": "Africa/Lagos",
+  "nairobi": "Africa/Nairobi",
+  "kenya": "Africa/Nairobi",
+  "karachi": "Asia/Karachi",
+  "pakistan": "Asia/Karachi",
+  "mumbai": "Asia/Kolkata",
+  "delhi": "Asia/Kolkata",
+  "new delhi": "Asia/Kolkata",
+  "india": "Asia/Kolkata",
+  "dhaka": "Asia/Dhaka",
+  "bangladesh": "Asia/Dhaka",
+  "bangkok": "Asia/Bangkok",
+  "thailand": "Asia/Bangkok",
+  "jakarta": "Asia/Jakarta",
+  "indonesia": "Asia/Jakarta",
+  "kuala lumpur": "Asia/Kuala_Lumpur",
+  "malaysia": "Asia/Kuala_Lumpur",
+  "singapore": "Asia/Singapore",
+  "manila": "Asia/Manila",
+  "philippines": "Asia/Manila",
+  "ho chi minh city": "Asia/Ho_Chi_Minh",
+  "vietnam": "Asia/Ho_Chi_Minh",
+  "hong kong": "Asia/Hong_Kong",
+  "beijing": "Asia/Shanghai",
+  "shanghai": "Asia/Shanghai",
+  "china": "Asia/Shanghai",
+  "taipei": "Asia/Taipei",
+  "seoul": "Asia/Seoul",
+  "tokyo": "Asia/Tokyo",
+  "japan": "Asia/Tokyo",
+  "sydney": "Australia/Sydney",
+  "melbourne": "Australia/Melbourne",
+  "brisbane": "Australia/Brisbane",
+  "perth": "Australia/Perth",
+  "auckland": "Pacific/Auckland",
+  "new zealand": "Pacific/Auckland",
+};
+
+/* ── Intent detection ───────────────────────────────────────────── */
+
+/**
+ * Shapes that look time-adjacent but are NOT "what is the current
+ * time" asks — schedules, openings, durations. Detection must never
+ * steal them from the lanes that own them.
+ */
+const TIME_QUESTION_EXCLUSIONS =
+  /\bwhat time (?:does|do|did|will|would|should|can|is the|is there|are|was)\b|\bhow (?:much|long) time\b|\btime (?:zone|frame|period|limit|management)\b/i;
+
+const PLACE_PATTERNS: RegExp[] = [
+  /\bwhat(?:'s| is) the (?:current |local )?(?:time|date|day)(?: and date)?\s+(?:in|for)\s+(.+)/i,
+  /\bwhat time is it\s+(?:in|for)\s+(.+)/i,
+  /\bwhat day is it\s+(?:in|for)\s+(.+)/i,
+  /\bcurrent (?:time|date)(?: and date)?\s+in\s+(.+)/i,
+  /\blocal time\s+in\s+(.+)/i,
+  /\btime\s+(?:in|for)\s+(.+?)\s*(?:right now|now)\s*[?.!]*\s*$/i,
+];
+
+const NO_PLACE_PATTERNS: RegExp[] = [
+  /\bwhat(?:'s| is) the (?:current |local )?(?:time|date|day)\b/i,
+  /\bwhat time is it\b/i,
+  /\bwhat day is it\b/i,
+  /\bcurrent time\b/i,
+];
+
+/** Clean a captured place phrase: drop trailing punctuation and time filler. */
+function cleanPlace(raw: string): string {
+  return raw
+    .replace(/[?.!,;:]+\s*$/, "")
+    .replace(/\s+(?:right now|now|today|please)\s*$/i, "")
+    .replace(/[?.!,;:]+\s*$/, "")
+    .trim();
+}
+
+/**
+ * Detects a "what is the current time/date (in PLACE)?" question.
+ * Returns the named place (original casing, cleaned), `{ place: null }`
+ * for a placeless ask ("what time is it?"), or null when the message
+ * is not a current-time question.
+ */
+export function detectTimeIntent(
+  message: string,
+): { place: string | null } | null {
+  if (TIME_QUESTION_EXCLUSIONS.test(message)) return null;
+
+  for (const pattern of PLACE_PATTERNS) {
+    const match = message.match(pattern);
+    if (match?.[1]) {
+      const place = cleanPlace(match[1]);
+      if (place.length >= 2) return { place };
+    }
+  }
+
+  if (NO_PLACE_PATTERNS.some((re) => re.test(message))) {
+    return { place: null };
+  }
+
+  return null;
+}
+
+/* ── Place → timezone resolution ────────────────────────────────── */
+
+/** True when `tz` is a timezone Intl can actually compute with. */
+export function isValidTimeZone(tz: string): boolean {
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Lookup keys for a place phrase, most specific first: the full
+ * phrase, the phrase without a comma suffix ("Grand Haven, Michigan"
+ * → "Grand Haven"), and the comma-joined form ("grand haven michigan").
+ */
+function placeLookupKeys(place: string): string[] {
+  const normalized = place.toLowerCase().replace(/\s+/g, " ").trim();
+  const keys = [normalized];
+  if (normalized.includes(",")) {
+    keys.push(normalized.split(",")[0].trim());
+    keys.push(normalized.replace(/,/g, "").replace(/\s+/g, " ").trim());
+  }
+  return [...new Set(keys.filter(Boolean))];
+}
+
+type Geocoder = (
+  city: string,
+  count?: number,
+) => Promise<Array<{ timezone: string | null }>>;
+
+/**
+ * Resolve a named place to its IANA timezone: curated table first
+ * (deterministic, offline), then the existing Open-Meteo geocoder
+ * whose result carries the zone. Returns null when neither can —
+ * the caller must ask, never guess.
+ */
+export async function resolveTimeZoneForPlace(
+  place: string,
+  geocode: Geocoder = geocodeCity,
+): Promise<string | null> {
+  const keys = placeLookupKeys(place);
+
+  // The place may BE a timezone: "UTC", "Europe/London", "GMT".
+  // Canonicalize through Intl so the returned zone is the proper
+  // IANA spelling regardless of the casing the user typed.
+  for (const key of keys) {
+    if (isValidTimeZone(key)) {
+      return new Intl.DateTimeFormat("en-US", { timeZone: key })
+        .resolvedOptions().timeZone;
+    }
+    const tableHit = PLACE_TIMEZONES[key];
+    if (tableHit) return tableHit;
+  }
+
+  try {
+    const results = await geocode(place, 1);
+    const tz = results[0]?.timezone ?? null;
+    if (tz && isValidTimeZone(tz)) return tz;
+  } catch {
+    // Geocoder unreachable — resolution fails honestly below.
+  }
+
+  return null;
+}
+
+/* ── Deterministic computation + formatting ─────────────────────── */
+
+export interface ZonedDateTime {
+  /** "11:01 PM" */
+  timeLabel: string;
+  /** "GMT" / "EST" / "CET" — the zone's own abbreviation at that instant */
+  zoneAbbrev: string;
+  /** "Friday, December 5, 2026" */
+  dateLabel: string;
+  /** "23:01 UTC" — the same instant on the server clock */
+  utcLabel: string;
+}
+
+/**
+ * Compute the wall-clock time of instant `now` in `timeZone`.
+ * Pure function of (now, timeZone) — the fixed-clock tests pin exact
+ * outputs across DST transitions in both hemispheres.
+ */
+export function computeZonedDateTime(
+  now: Date,
+  timeZone: string,
+): ZonedDateTime {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+    timeZoneName: "short",
+  }).formatToParts(now);
+
+  const part = (type: string) =>
+    parts.find((p) => p.type === type)?.value ?? "";
+
+  // ICU's en-US short names cover US zones (EST/EDT) and GMT, but
+  // render much of the world as raw offsets ("GMT+1" for Paris in
+  // winter). When the en-US form is an offset, prefer en-GB's named
+  // form when it has one (CET, BST); zones with no named form in
+  // either locale (Sydney, Tokyo) keep the accurate offset form.
+  let zoneAbbrev = part("timeZoneName");
+  if (/^GMT[+-]/.test(zoneAbbrev)) {
+    const gbAbbrev =
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone,
+        timeZoneName: "short",
+      })
+        .formatToParts(now)
+        .find((p) => p.type === "timeZoneName")?.value ?? "";
+    if (gbAbbrev && !/^GMT[+-]/.test(gbAbbrev)) zoneAbbrev = gbAbbrev;
+  }
+
+  const utcParts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const utcPart = (type: string) =>
+    utcParts.find((p) => p.type === type)?.value ?? "";
+
+  return {
+    timeLabel: `${part("hour")}:${part("minute")} ${part("dayPeriod")}`,
+    zoneAbbrev,
+    dateLabel: `${part("weekday")}, ${part("month")} ${part("day")}, ${part("year")}`,
+    utcLabel: `${utcPart("hour")}:${utcPart("minute")} UTC`,
+  };
+}
+
+/**
+ * The user-facing answer. Leads with the computed time; the second
+ * line is the provenance — server clock + IANA zone — so the answer
+ * carries its source and instant with it, unlike a snippet.
+ */
+export function formatTimeAnswer(args: {
+  placeLabel: string;
+  timeZone: string;
+  now: Date;
+}): string {
+  const z = computeZonedDateTime(args.now, args.timeZone);
+  return (
+    `The current time in ${args.placeLabel} is ${z.timeLabel} ${z.zoneAbbrev} — ${z.dateLabel}.\n\n` +
+    `Source: computed from the server clock (${z.utcLabel}) in the ${args.timeZone} timezone — live by construction, not read from a web page.`
+  );
+}

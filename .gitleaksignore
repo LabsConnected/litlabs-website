@@ -59,3 +59,17 @@ f7c7b18344fa1550bd3aee97a09743f0f638e3de:src/app/(app)/studio/components/Approva
 # "e2b_test_key_must_never_leak" value the test uses to prove platform
 # secrets never reach the sandbox env (terminal-server sandbox tests).
 1bcb7a6320327fbd515b8f9abb9534db4e2be58f:terminal-server/__tests__/sandbox-e2b-provider.test.ts:generic-api-key:34
+# Synthetic curl-auth-header test fixture — not a real credential.
+# nexus-classify.test.ts asserts maskSecrets() redacts a made-up
+# Authorization header placeholder. Surfaced under `--all` on the restored
+# secret-scan workflow because checkout fetches the open PR #1262 branch
+# commit 26cab1d8; that commit is not on main. Adjudicated synthetic
+# (test-only) 2026-12-15; ignore is commit/path/rule/line-specific.
+26cab1d833917fbbaa11982ba75a46373a05510a:packages/litt-cli/src/__tests__/nexus-classify.test.ts:curl-auth-header:388
+# Synthetic provider-credential vault test fixtures — not real credentials.
+# The closed PR #1266 branch (feat/byok-credential-vault-20261215) remains in
+# remote refs and is fetched by --all. These commit-specific test-only key
+# fixtures in provider-credentials.test.ts were surfaced by the manual
+# repository-wide scan; ignore only these exact commit/path/rule/line entries.
+098c42cfe521fd1083bcd3dbcc661a5856b55e8e:src/lib/litt-intelligence/provider-credentials.test.ts:generic-api-key:24
+464eb7de681d71d22427c025c25ab78bffdca61c:src/lib/litt-intelligence/provider-credentials.test.ts:generic-api-key:234

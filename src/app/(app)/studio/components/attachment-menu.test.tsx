@@ -52,8 +52,8 @@ describe("AttachmentMenu", () => {
   it("renders menu items when open", () => {
     render(<AttachmentMenu {...defaultProps} />);
     expect(screen.getByTestId("attachment-menu")).toBeTruthy();
-    expect(screen.getByText("Upload files")).toBeTruthy();
-    expect(screen.getByText("Take photo")).toBeTruthy();
+    expect(screen.getByText("File")).toBeTruthy();
+    expect(screen.getByText("Camera")).toBeTruthy();
     expect(screen.getByText("Paste link")).toBeTruthy();
   });
 
@@ -115,7 +115,7 @@ describe("AttachmentMenu", () => {
     const onCamera = vi.fn();
     render(<AttachmentMenu {...defaultProps} onClose={onClose} onCamera={onCamera} />);
 
-    fireEvent.click(screen.getByText("Take photo"));
+    fireEvent.click(screen.getByText("Camera"));
     expect(onCamera).toHaveBeenCalled();
     expect(onClose).toHaveBeenCalled();
   });
@@ -175,7 +175,7 @@ describe("AttachmentMenu file-picker lifetime", () => {
     const props = makeProps();
     render(<AttachmentMenu {...props} />);
 
-    const button = screen.getByText("Upload images").closest("button");
+    const button = screen.getByText("Picture").closest("button");
     if (!button) throw new Error("Upload images button not found");
     fireEvent.click(button);
 
@@ -189,7 +189,7 @@ describe("AttachmentMenu file-picker lifetime", () => {
     const props = makeProps();
     const { container, rerender } = render(<AttachmentMenu {...props} />);
 
-    const button = screen.getByText("Upload images").closest("button");
+    const button = screen.getByText("Picture").closest("button");
     if (!button) throw new Error("Upload images button not found");
     fireEvent.click(button);
 
@@ -241,5 +241,51 @@ describe("attachment-types HEIC classification", () => {
 
     const heif = new File(["x"], "IMG_0003.heif", { type: "image/heif" });
     expect(classifyFile(heif)).toBe("image");
+  });
+});
+
+describe("AttachmentMenu file inputs — Android WebView chooser (2026-12-05 live failure)", () => {
+  // Live evidence (staging candidate 52f96fc0, Android in-app
+  // browser): "Picture" tapped twice opened NO file picker and
+  // the menu just stayed open. The inputs were mounted (PR #1199) but
+  // styled display:none (Tailwind `hidden`): a programmatic .click()
+  // on a display:none file input opens the chooser in desktop Chrome
+  // but is silently ignored by Android WebView. The inputs are now
+  // `sr-only` — rendered (1px, clipped) but never display:none.
+  it("renders every picker input without display:none so WebView can open the chooser", () => {
+    const { container } = render(<AttachmentMenu {...makeProps()} />);
+    const inputs = container.querySelectorAll<HTMLInputElement>('input[type="file"]');
+    expect(inputs.length).toBe(4);
+    for (const input of inputs) {
+      expect(input.className).not.toContain("hidden");
+      expect(input.className).toContain("sr-only");
+    }
+  });
+
+  it("clicking 'Upload images' invokes the images input's click (the chooser trigger)", () => {
+    const { container } = render(<AttachmentMenu {...makeProps()} />);
+    const input = imagesInput(container);
+    const clickSpy = vi.spyOn(input, "click");
+
+    const button = screen.getByText("Picture").closest("button");
+    if (!button) throw new Error("Upload images button not found");
+    fireEvent.click(button);
+
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("clicking 'Upload files' invokes the files input's click", () => {
+    const { container } = render(<AttachmentMenu {...makeProps()} />);
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="file"][accept*=".pdf"]',
+    );
+    if (!input) throw new Error("files file input not found");
+    const clickSpy = vi.spyOn(input, "click");
+
+    const button = screen.getByText("File").closest("button");
+    if (!button) throw new Error("Upload files button not found");
+    fireEvent.click(button);
+
+    expect(clickSpy).toHaveBeenCalledTimes(1);
   });
 });

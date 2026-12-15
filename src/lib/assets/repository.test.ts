@@ -128,6 +128,11 @@ vi.mock("@/lib/visual-builds/repository", () => ({
   listProjectAssets: vi.fn(async () => []),
 }));
 
+import { listProjectAssets } from "@/lib/visual-builds/repository";
+import type { ProjectAsset } from "@/lib/visual-builds/types";
+
+const mockedListProjectAssets = vi.mocked(listProjectAssets);
+
 import { listStudioAssets } from "@/lib/assets/repository";
 
 beforeEach(() => {
@@ -230,5 +235,55 @@ describe("listStudioAssets — user_media under scope=project (chat uploads)", (
     const { assets } = await listStudioAssets({ clerkId: "clerk-1", scope: "user" });
     expect(assets.map((a) => a.id)).toContain("user_media:media-upload-1");
     expect(assets.map((a) => a.id)).not.toContain("user_media:media-other-user");
+  });
+});
+
+describe("listStudioAssets — cross-source dedupe (same file, two source tables)", () => {
+  // A chat upload persists as a user_media row. When a build places
+  // that same file into the project, the SAME durable URL also gains a
+  // project_assets row — each adapter mints a different canonical id,
+  // so the Media grid showed the file twice (staging 2026-12-05:
+  // test-upload.png listed twice, both blank). The read path must
+  // collapse same-URL records to one, keeping the project-bound
+  // record (project_assets are pushed first).
+  it("the same URL in user_media and project_assets appears exactly once, as the project asset", async () => {
+    mockedListProjectAssets.mockResolvedValue([
+      {
+        id: "pa-upload-1",
+        projectId: PROJECT_ID,
+        missionId: "m-1",
+        buildId: "b-1",
+        sourceType: "uploaded",
+        provider: "",
+        originalUrl: null,
+        storedUrl: "https://cdn.test/upload.png",
+        attribution: null,
+        license: null,
+        prompt: null,
+        query: null,
+        sectionKey: "test-upload.png",
+        width: null,
+        height: null,
+        bytes: 1234,
+        checksum: "abc",
+        contentType: "image/png",
+        inspection: {} as ProjectAsset["inspection"],
+        selected: true,
+        rejected: false,
+        rejectionReason: null,
+        createdAt: "2026-12-04T17:50:00.000Z",
+        updatedAt: "2026-12-04T17:50:00.000Z",
+      } satisfies ProjectAsset,
+    ]);
+
+    const { assets, error } = await listStudioAssets({
+      clerkId: "clerk-1",
+      projectId: PROJECT_ID,
+      scope: "project",
+    });
+    expect(error).toBeNull();
+    const sameUrl = assets.filter((a) => a.url === "https://cdn.test/upload.png");
+    expect(sameUrl).toHaveLength(1);
+    expect(sameUrl[0].id).toBe("project_asset:pa-upload-1");
   });
 });

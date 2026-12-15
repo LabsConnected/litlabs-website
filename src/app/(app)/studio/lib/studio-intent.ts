@@ -35,8 +35,8 @@ export interface IntentResult {
 // mutation. A request can mention both an edit and a preview (for example,
 // "change the hero text and refresh the preview"); that is still an agent
 // request, not a request to open the Preview panel.
-const MUTATION_VERB = /\b(modif(?:y|ication)|change|edit|update|rewrite|replace|remove|delete|add|create|build|deploy|publish)\b/i;
-const MUTATION_TARGET = /\b(file|content|text|paragraph|code|project|site|page|hero|section|button|component|approval|diff)\b/i;
+const MUTATION_VERB = /\b(modif(?:y|ication)|change|edit|update|rewrite|replace|remove|delete|add|create|build|deploy|publish|fix|tweak|adjust|make|set|turn|swap|move|resize|recolor|restyle|improve|polish)\b/i;
+const MUTATION_TARGET = /\b(file|content|text|paragraph|code|project|site|page|hero|section|button|component|approval|diff|color|blue|red|green|black|white|bigger|smaller|header|footer|title|price|prices|photo|image|gallery|form|menu|background|font|spacing|layout)\b/i;
 
 export function extractMediaPrompt(input: string, media: "image" | "video" | "music"): string {
   const text = input.trim();
@@ -227,6 +227,13 @@ export function detectIntent(input: string): IntentResult | null {
   const generateCode = INTENT_PATTERNS.find(({ intent }) => intent === "generate_code");
   if (generateCode?.patterns.some((pattern) => pattern.test(text))) {
     return buildIntentResult(generateCode.intent, generateCode.tool, text);
+  }
+
+  for (const mediaIntent of ["generate_video", "generate_image", "generate_music"] as const) {
+    const entry = INTENT_PATTERNS.find(({ intent }) => intent === mediaIntent);
+    if (entry?.patterns.some((pattern) => pattern.test(text))) {
+      return buildIntentResult(entry.intent, entry.tool, text);
+    }
   }
 
   if (isLikelyMutationRequest(text)) return null;

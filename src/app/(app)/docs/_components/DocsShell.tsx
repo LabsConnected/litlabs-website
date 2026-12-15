@@ -5,7 +5,8 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { ChevronDown, ArrowLeft, ArrowRight, BookOpen } from "lucide-react";
 import { useTheme } from "@/context/ThemeContext";
-import { DOCS_NAV, docsPrevNext } from "./docs-nav";
+import { DOCS_NAV, ALL_DOCS_PAGES, docsPrevNext } from "./docs-nav";
+import DocsSearch from "./DocsSearch";
 
 /**
  * DocsShell — shared layout for every /docs route.
@@ -30,6 +31,7 @@ export default function DocsShell({
 
   const isActive = (href: string) =>
     href === "/docs" ? pathname === "/docs" : pathname === href || pathname.startsWith(href + "/");
+  const currentPage = ALL_DOCS_PAGES.find((page) => isActive(page.href));
 
   const navList = (
     <nav aria-label="Documentation sections" className="w-full">
@@ -75,6 +77,11 @@ export default function DocsShell({
       style={{ backgroundColor: T.bgColor, color: T.textColor }}
     >
       <div className="mx-auto max-w-6xl">
+        {/* Docs search — prominent on every docs page */}
+        <div className="mb-6 lg:max-w-3xl lg:ml-[280px]">
+          <DocsSearch />
+        </div>
+
         {/* Mobile section nav — collapsed by default */}
         <div className="mb-6 lg:hidden">
           <button
@@ -93,6 +100,11 @@ export default function DocsShell({
             <span className="inline-flex items-center gap-2">
               <BookOpen size={16} style={{ color: T.accentColor }} />
               In this guide
+              {currentPage && (
+                <span className="font-normal opacity-60">
+                  · {currentPage.title}
+                </span>
+              )}
             </span>
             <ChevronDown
               size={16}

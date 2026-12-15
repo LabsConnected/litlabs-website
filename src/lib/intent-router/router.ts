@@ -371,6 +371,29 @@ function intentForPrompt(prompt: string, context: RouterInput["context"]): {
   };
 }
 
+/**
+ * The deterministic new-project signal for a single prompt, with no
+ * conversational context — the same classification the planner and the
+ * dashboard BuildConsole gate on (requestsNewProject plus a matched
+ * create/generate action). Exported for surfaces that must react to an
+ * explicit new-project request without running the full router — the
+ * Studio messages route's new-project guard. Fail-closed by
+ * construction: the underlying patterns veto discussion frames,
+ * questions, and work framed on an existing project.
+ */
+export function classifyNewProjectSignal(prompt: string): {
+  requestsNewProject: boolean;
+  action: ActionVerb;
+  actionMatched: boolean;
+} {
+  const classification = intentForPrompt(prompt, {});
+  return {
+    requestsNewProject: classification.requestsNewProject,
+    action: classification.action,
+    actionMatched: classification.actionMatched,
+  };
+}
+
 export async function routeIntent(input: RouterInput): Promise<RouterOutput> {
   const prompt = input.prompt.trim();
   if (!prompt) {

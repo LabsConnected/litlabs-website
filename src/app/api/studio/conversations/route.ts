@@ -40,7 +40,8 @@ async function postHandler(req: NextRequest) {
   const requestedProjectId = typeof body.projectId === "string" ? body.projectId.trim() : "";
   let projectId = requestedProjectId;
   if (projectId && !(await getProject(projectId, userId))) {
-    projectId = "";
+    // An explicit unavailable target is not permission to bind another project.
+    return NextResponse.json({ error: "Project unavailable" }, { status: 404 });
   }
   if (!projectId) {
     const existing = await listProjects(userId);

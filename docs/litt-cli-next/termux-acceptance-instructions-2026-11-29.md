@@ -19,6 +19,13 @@ three executable surfaces require re-qualification below.
 
 ## 0. Setup
 
+The build order is a dependency, not a preference: **`@litt/models` →
+`@litt/agent-core` → `@litlabs1/litt-cli`**. Building agent-core first on a
+fresh checkout fails on a missing `@litt/models/dist`. See
+[termux-qualification-contracts-2026-12-07.md](termux-qualification-contracts-2026-12-07.md)
+for the build order, the 12-group acceptance-counting rule, and the real
+`~/bin/litt` launcher chain with a safe swap/rollback.
+
 ```sh
 cd ~/litt-canonical   # or wherever your Termux checkout lives
 git fetch origin fix/cli-unification-20261129
@@ -120,6 +127,14 @@ LITT_LOCAL_MODE=1 LITT_ASK_TIMEOUT_MS=200 node dist/index.js ask "Say OK"
 # expect: clean timeout message, exit promptly
 ps aux | grep -i node   # before and after — confirm no orphaned node process
 ```
+
+For a headless background run, signal the **node process**, not the shell
+job's `$!`: a launcher wrapper or subshell can absorb SIGINT and make a
+correct CLI look unresponsive. `bash scripts/termux/qualify-cancel.sh`
+resolves the real node pid, interrupts it, and checks exit within 6 s, exit
+code 130, no surviving descendants, and an unchanged fixture. A run that
+survives 8 s is killed and reported as a FAIL, not patched with a longer
+timeout.
 
 Then start a real multi-tool-call `ask` (something that triggers
 `project.status` + `project.search`, e.g. "what's the project status

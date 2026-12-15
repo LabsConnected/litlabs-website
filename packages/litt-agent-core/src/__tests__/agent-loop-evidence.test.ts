@@ -409,10 +409,14 @@ describe("Agent loop max-rounds — truthful partial answer from tool evidence",
 
     // Model keeps calling tools — never gives a final answer.
     // This exhausts maxRounds with mixed success/failure tool evidence.
+    // The repeated-status round carries a distinct input so it is a
+    // genuinely new call: an exact repeat of a successful read-only call
+    // now stops the loop early (duplicate-evidence path) instead of
+    // reaching maxRounds, which this test is specifically about.
     const model = makeMockModel([
       '```tool_call\n{ "tool": "project.status", "inputs": {} }\n```',
       '```tool_call\n{ "tool": "project.check", "inputs": {} }\n```',
-      '```tool_call\n{ "tool": "project.status", "inputs": {} }\n```',
+      '```tool_call\n{ "tool": "project.status", "inputs": { "probe": 2 } }\n```',
       '```tool_call\n{ "tool": "project.check", "inputs": {} }\n```',
     ]);
 

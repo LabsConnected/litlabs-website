@@ -103,6 +103,7 @@ export class RuntimeSession {
   private _executor: CommandExecutor;
   private _router: CommandRouter;
   private _gateway: ExecutionGateway | null = null;
+  private _defaultTools: ToolRegistry | null = null;
   private _verificationGate: VerificationGate | null = null;
   private readonly _verificationEvidence = new VerificationEvidenceCache();
   private _cwd: string;
@@ -286,10 +287,34 @@ export class RuntimeSession {
    * this gateway, which enforces identity, grant, policy, approval, and
    * credential checks before dispatching.
    */
+  /**
+   * The default tool registry every canonical gateway in this session uses.
+   *
+   * Exposed so a caller can build a gateway whose approval callback differs
+   * (e.g. a lane that can decide provably read-only commands itself) without
+   * constructing a SECOND, drifting tool surface.
+   */
+  getDefaultTools(): ToolRegistry {
+    if (!this._defaultTools) {
+      this._defaultTools = new ToolRegistry(BROWSER_TOOL_ENTRIES);
+    }
+    return this._defaultTools;
+  }
+
+  /**
+   * The session's human-facing approval callback, or null when the session
+   * fails closed (no interactive surface). A caller that wants to decide a
+   * narrow class of approvals itself delegates everything else here — it
+   * never silently approves what this callback would have asked about.
+   */
+  getApprovalHandler(): ApprovalCallback | null {
+    return this._onApprovalRequired;
+  }
+
   getGateway(): ExecutionGateway {
     if (this._gateway) return this._gateway;
     this._gateway = new ExecutionGateway({
-      tools: new ToolRegistry(BROWSER_TOOL_ENTRIES),
+      tools: this.getDefaultTools(),
       shell: this._shell,
       executor: this._executor,
       store: this._store,

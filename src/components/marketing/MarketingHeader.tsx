@@ -2,38 +2,76 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ArrowRight, ChevronRight, Menu, X } from "lucide-react";
+import {
+  ArrowRight,
+  BookOpen,
+  Briefcase,
+  ChevronRight,
+  CircleDollarSign,
+  Menu,
+  MessageSquare,
+  Terminal,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { track, type FunnelEvent } from "@/lib/analytics";
 import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { BrandLogo } from "@/components/branding/BrandLogo";
+import { NavAuth, UsageBadge } from "@/components/ClerkAuth";
 
 type MarketingNavItem = {
   label: string;
   href: string;
+  icon: LucideIcon;
   /** Analytics event fired on click (with the render source), if any. */
   trackEvent?: FunnelEvent;
 };
 
-// Larry's site audit (2026-09-23 round 2): cut the nav to four items —
-// Studio · Capabilities · Pricing · Docs. Developers bounce from clutter.
+// Homepage nav: AI Chat · CLI · Business Services · Pricing · Docs.
+// Studio is deliberately NOT a nav item (Larry, 2026-12-11): the
+// header already carries the one Studio door — "Open Studio" when
+// signed in, "Start free" when signed out — so a Studio row in the
+// menu (and desktop nav) only repeated it. Labels and order are
+// pinned by MarketingHeader.test.tsx.
 const NAV_ITEMS: MarketingNavItem[] = [
-  { label: "Studio", href: "/studio" },
-  { label: "Capabilities", href: "/capabilities" },
-  { label: "Pricing", href: "/pricing", trackEvent: "pricing_link_click" },
-  { label: "Docs", href: "/docs" },
+  { label: "AI Chat", href: "/chat", icon: MessageSquare },
+  { label: "CLI", href: "/cli", icon: Terminal },
+  { label: "Business Services", href: "/#business-services", icon: Briefcase },
+  {
+    label: "Pricing",
+    href: "/pricing",
+    icon: CircleDollarSign,
+    trackEvent: "pricing_link_click",
+  },
+  { label: "Docs", href: "/docs", icon: BookOpen },
 ];
 
 export default function MarketingHeader() {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
   const { isLoaded, isSignedIn } = useClerkAuth();
-  // Swap auth CTAs only after hydration — Clerk state is client-only,
-  // so render the signed-out CTAs on first paint to avoid a mismatch.
-  const signedIn = mounted && isLoaded && isSignedIn;
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  // Auth display (Remediation Batch A, 2026-12-05): this header used
+  // to render the signed-out CTAs ("Sign in / Start free") until a
+  // post-hydration `mounted` flag flipped, so a signed-in user saw a
+  // signed-out header on every public page load — while Studio,
+  // reading the same Clerk session, already knew they were signed in.
+  // The header now reads the SAME session state Studio reads and,
+  // until Clerk reports it loaded, renders a neutral placeholder
+  // instead of asserting a signed-out state it does not know yet
+  // (the same pattern AppShell's IdentityDock uses).
+  //
+  // Signed-in identity (FR-061, staging acceptance 2026-12-05): the
+  // Batch A fix stopped the header from asserting a signed-out state,
+  // but its signed-in branch still rendered ONLY the "Open Studio"
+  // CTA — no avatar, no name, no balance — so a signed-in user on a
+  // public page saw nothing that identified them, while the in-app
+  // header showed avatar/name/balance for the same session. The
+  // signed-in branch now renders the SAME controls the in-app header
+  // uses — NavAuth (avatar + name + account menu) and UsageBadge
+  // (LiTTBits balance) from ClerkAuth.tsx — alongside the existing
+  // Open Studio CTA. Both marketing and (app) layouts already mount
+  // the Profile/Wallet providers those controls read. Signed-out and
+  // loading rendering are unchanged.
+  const signedIn = isLoaded && isSignedIn;
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -51,7 +89,7 @@ export default function MarketingHeader() {
           size={42}
           showText={false}
           variant="full"
-          className="max-w-[190px] rounded-lg bg-white px-2 py-1 shadow-sm ring-1 ring-black/10"
+          className="shrink-0 px-1 py-1"
         />
 
         <nav aria-label="Primary navigation" className="hidden items-center gap-7 text-[13px] font-bold text-white/55 lg:flex">
@@ -72,10 +110,21 @@ export default function MarketingHeader() {
         </nav>
 
         <div className="flex items-center gap-2">
-          {signedIn ? (
-            <Link href="/studio" className="litt-primary-button !min-h-10 !px-4 !py-2 text-sm" onClick={() => track("hero_cta_click", { source: "header" })}>
-              Open Studio <ArrowRight size={14} />
-            </Link>
+          {!isLoaded ? (
+            <span
+              aria-hidden="true"
+              className="inline-block !min-h-10 !px-4 !py-2 text-sm opacity-0"
+            >
+              Start free
+            </span>
+          ) : signedIn ? (
+            <>
+              <UsageBadge accentColor="#B6FF4A" />
+              <NavAuth linkColor="#B6FF4A" />
+              <Link href="/studio" className="litt-primary-button !min-h-10 !px-4 !py-2 text-sm" onClick={() => track("hero_cta_click", { source: "header" })}>
+                Open Studio <ArrowRight size={14} />
+              </Link>
+            </>
           ) : (
             <>
               <Link href="/sign-in" className="hidden px-3 py-2 text-sm font-bold text-white/55 transition hover:text-white sm:block">
@@ -103,31 +152,36 @@ export default function MarketingHeader() {
         <nav
           id="mobile-navigation"
           aria-label="Mobile navigation"
-          className="border-t border-white/8 bg-[#05070d]/96 px-5 py-4 backdrop-blur-2xl lg:hidden"
+          className="border-t border-white/8 bg-[#0a0a0b]/98 px-4 py-3 backdrop-blur-2xl lg:hidden"
         >
-          <div className="mx-auto grid max-w-[1500px] gap-1">
+          <div className="mx-auto grid max-w-[1500px] gap-1.5">
             {NAV_ITEMS.map((item) => {
               const onClick = () => {
                 setMenuOpen(false);
                 if (item.trackEvent) track(item.trackEvent, { source: "mobile_nav" });
               };
+              const Icon = item.icon;
+              const rowClassName =
+                "flex min-h-14 items-center gap-3 rounded-2xl border border-white/8 bg-white/[0.03] px-3.5 py-2.5 text-[15px] font-semibold text-white transition hover:border-[#B6FF4A]/35 hover:bg-white/[0.06] active:bg-white/[0.08]";
+              const rowContent = (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#B6FF4A]/10 text-[#B6FF4A] ring-1 ring-[#B6FF4A]/20"
+                  >
+                    <Icon size={18} strokeWidth={2} />
+                  </span>
+                  <span className="flex-1 text-white">{item.label}</span>
+                  <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-white/35" />
+                </>
+              );
               return item.href.startsWith("#") ? (
-                <a
-                  key={item.href}
-                  href={item.href}
-                  onClick={onClick}
-                  className="flex items-center justify-between rounded-xl px-3 py-3 text-sm font-bold text-white/72 hover:bg-white/5 hover:text-white"
-                >
-                  {item.label} <ChevronRight size={15} />
+                <a key={item.href} href={item.href} onClick={onClick} className={rowClassName}>
+                  {rowContent}
                 </a>
               ) : (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  onClick={onClick}
-                  className="flex items-center justify-between rounded-xl px-3 py-3 text-sm font-bold text-white/72 hover:bg-white/5 hover:text-white"
-                >
-                  {item.label} <ChevronRight size={15} />
+                <Link key={item.href} href={item.href} onClick={onClick} className={rowClassName}>
+                  {rowContent}
                 </Link>
               );
             })}
