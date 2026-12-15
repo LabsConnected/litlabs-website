@@ -38,15 +38,19 @@ const mb = (bytes) => `${Math.round(bytes / 1048576)}MB`;
 function runShard(one) {
   return new Promise((resolve) => {
     const report = `vitest-report-${one.replace("/", "-")}.json`;
-    const args = ["exec", "vitest", "run", `--shard=${one}`,
+    // Spawn vitest directly with node: pnpm exec applies .npmrc
+    // node-options=--max-old-space-size=4096, which capped the worker heap
+    // at 4128MB and OOM-killed shard 25/32 despite NODE_OPTIONS=6144
+    // (annotation evidence 2026-12-15). Direct node + 8GB heap fixes that.
+    const args = ["--max-old-space-size=8192", "node_modules/vitest/vitest.mjs", "run", `--shard=${one}`,
       "--reporter=default", "--reporter=github-actions", "--reporter=json",
       `--outputFile.json=${report}`, ...extra];
     const started = Date.now();
     const memBefore = process.memoryUsage();
     console.log(`[ci-shard] ${one} start heapUsed=${mb(memBefore.heapUsed)} rss=${mb(memBefore.rss)}`);
-    const child = spawn("pnpm", args, {
+    const child = spawn(process.execPath, args, {
       shell: process.platform === "win32",
-      env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=6144" },
+      env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=8192", npm_config_node_options: "--max-old-space-size=8192" },
     });
     let stderrTail = "";
     child.stdout.on("data", (d) => process.stdout.write(d));
@@ -101,7 +105,7 @@ function runShard(one) {
 
 const plan = subShards(shard);
 if (process.env.CI_SHARD_DRY === "1") {
-  console.log(`shard ${shard} -> ${plan.join(", ")} heap=6144`);
+  console.log(`shard ${shard} -> ${plan.join(", ")} heap=8192`);
   process.exit(0);
 }
 let exitCode = 0;
