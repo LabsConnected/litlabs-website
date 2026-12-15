@@ -403,7 +403,7 @@ describe("agent continuity — state survives provider failover", () => {
     expect(result.modelFailed).toBeTruthy();
     expect(result.cancelled).toBe(false);
     // The user-facing text is the truthful all-routes message, not a raw error.
-    expect(result.finalText).toMatch(/all currently available AI routes/i);
+    expect(result.finalText).toMatch(/Gemini free|Groq free|free model lanes/i);
     // No secrets leak into any surfaced field.
     expect(result.finalText).not.toContain("sk-should-never-leak");
     expect(result.modelFailed).not.toContain("sk-should-never-leak");

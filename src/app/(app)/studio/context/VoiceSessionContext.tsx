@@ -362,7 +362,7 @@ export function VoiceSessionProvider({
           "Hey Larry, this is LiTT. This is how I will sound.",
         );
         if (voice) utterance.voice = voice;
-        utterance.lang = "en-US";
+        utterance.lang = voice?.lang ?? "en-US";
         utterance.rate = 0.98;
         utterance.pitch = voicePitchFor(voice, null);
         window.speechSynthesis.speak(utterance);
@@ -1432,7 +1432,7 @@ export function VoiceSessionProvider({
       chunks.forEach((chunk, index) => {
         const utterance = new SpeechSynthesisUtterance(chunk);
         if (voice) utterance.voice = voice;
-        utterance.lang = "en-US";
+        utterance.lang = voice?.lang ?? "en-US";
         utterance.rate = agentId === "spark" ? 1.0 : 0.98;
         utterance.pitch = voicePitchFor(voice, agentId);
         utterance.onend = () => {

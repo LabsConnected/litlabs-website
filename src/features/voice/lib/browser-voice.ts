@@ -239,10 +239,21 @@ export function voiceGender(name: string): "man" | "woman" | null {
 export function voicePitchFor(
   voice: SpeechSynthesisVoice | null,
   agentId?: string | null | undefined,
+  preferredGender?: "man" | "woman" | null,
 ): number {
-  // Natural pitch always (Larry, 2026-12-13: lowered pitch sounded robotic).
+  // Larry 2026-12-15: "all these voices are the same". Android locale
+  // voices share one engine/default gender, so Man/Woman must differ
+  // audibly even when the same underlying voice is returned. Mild
+  // separation only — deep lowering sounded robotic (2026-12-13).
+  const want = preferredGender ?? (typeof window !== "undefined" ? (window.localStorage.getItem(VOICE_GENDER_PREF_KEY) as "man"|"woman"|null) : null);
+  if (want === "man") return 0.88;
+  if (want === "woman") return 1.08;
   void voice;
-  return agentId === "spark" ? 1.02 : 1;
+  return agentId === "spark" ? 1.05 : 0.95;
+}
+export function voiceRateFor(preferredGender?: "man" | "woman" | null): number {
+  const want = preferredGender ?? (typeof window !== "undefined" ? (window.localStorage.getItem(VOICE_GENDER_PREF_KEY) as "man"|"woman"|null) : null);
+  return want === "man" ? 0.94 : want === "woman" ? 1.02 : 0.98;
 }
 
 function normalizedLang(lang: string): string {
@@ -279,7 +290,10 @@ export function listPickableVoices(
 ): SpeechSynthesisVoice[] {
   const ranked = rankBrowserVoices(voices);
   const english = ranked.filter((v) => normalizedLang(v.lang).startsWith("en"));
-  return (english.length > 0 ? english : ranked).slice(0, 8);
+  const pool = english.length > 0 ? english : ranked;
+  const seen = new Set<string>(); const distinct: SpeechSynthesisVoice[] = [];
+  for (const v of pool) { const k = normalizedLang(v.lang); if (!seen.has(k)) { seen.add(k); distinct.push(v); } }
+  return distinct.slice(0, 8);
 }
 
 export function pickBrowserVoice(

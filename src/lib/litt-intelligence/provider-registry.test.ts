@@ -156,7 +156,7 @@ describe("provider registry — Basic cost policy", () => {
     expect(or?.timeoutMs).toBeGreaterThanOrEqual(60_000);
   });
 
-  it("respects preference order: gemini → openrouter → groq → mistral → cloudflare → ollama", () => {
+  it("respects preference order: gemini → groq → openrouter → mistral → cloudflare → ollama", () => {
     for (const k of ["GEMINI_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "MISTRAL_API_KEY"]) {
       vi.stubEnv(k, "x");
     }
@@ -166,8 +166,8 @@ describe("provider registry — Basic cost policy", () => {
     const plan = planBasicRoutes(TOOL_REQ);
     expect(plan.providers.map((p) => p.provider)).toEqual([
       "gemini",
-      "openrouter",
       "groq",
+      "openrouter",
       "mistral",
       "cloudflare",
       "ollama",
@@ -842,5 +842,13 @@ describe("provider registry — per-model quota routing", () => {
     expect(isModelCoolingDown("gemini", "gemini-2.5-flash")).toBe(true);
     recordModelSuccess("gemini", "gemini-2.5-flash");
     expect(isModelCoolingDown("gemini", "gemini-2.5-flash")).toBe(false);
+  });
+});
+
+describe("provider registry — Groq next after Gemini (Larry 2026-12-15)", () => {
+  it("orders groq before openrouter so Gemini 429/bad_response continues to Groq free", () => {
+    vi.stubEnv("GEMINI_API_KEY","test"); vi.stubEnv("GROQ_API_KEY","test"); vi.stubEnv("OPENROUTER_API_KEY","test"); const names = planBasicRoutes(TOOL_REQ).providers.map((r) => r.provider);
+    expect(names.indexOf("gemini")).toBeLessThan(names.indexOf("groq"));
+    expect(names.indexOf("groq")).toBeLessThan(names.indexOf("openrouter"));
   });
 });
