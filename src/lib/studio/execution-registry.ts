@@ -1,4 +1,7 @@
 import "server-only";
+import { writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 /**
  * Studio Execution Registry — in-process tracking of active LiTT runs.
@@ -58,6 +61,37 @@ const globalRegistry = globalThis as unknown as {
 };
 
 const executions = (globalRegistry.__littStudioExecutions ??= new Map<string, ActiveExecution>());
+
+/**
+ * Build-survival marker (Larry, 2026-12-13): agent edits/restarts during
+ * an in-flight run killed executions silently. The registry mirrors the
+ * active-run count to a small marker file so the local launcher can
+ * REFUSE stop/restart while a run is live. No user ids, no content —
+ * count + timestamps only. Path overridable for tests/local stack.
+ */
+export function activeRunMarkerPath(): string {
+  return process.env.LITT_ACTIVE_RUN_MARKER || join(tmpdir(), "litt-active-run.json");
+}
+function syncActiveRunMarker(): void {
+  try {
+    const now = Date.now();
+    const live = [...executions.values()].filter((e) => now - e.startedAt <= STALE_EXECUTION_MS);
+    if (live.length === 0) {
+      rmSync(activeRunMarkerPath(), { force: true });
+      return;
+    }
+    writeFileSync(
+      activeRunMarkerPath(),
+      JSON.stringify({
+        count: live.length,
+        startedAt: Math.min(...live.map((e) => e.startedAt)),
+        updatedAt: now,
+      }),
+    );
+  } catch {
+    // Marker is a guard rail, never a run blocker.
+  }
+}
 const pendingCancels = (globalRegistry.__littStudioPendingCancels ??= new Map<string, PendingCancel[]>());
 
 function prunePendingCancels(conversationId: string): PendingCancel[] {
@@ -98,6 +132,7 @@ export function registerExecution(input: {
     startedAt: Date.now(),
   };
   executions.set(input.conversationId, entry);
+  syncActiveRunMarker();
 
   // Consume a pending cancel stamp that was recorded for this run just
   // before it registered. Matching is exact — userId AND clientRequestId —
@@ -131,6 +166,7 @@ export function unregisterExecution(conversationId: string, key: string): void {
   const entry = executions.get(conversationId);
   if (entry && entry.key === key) {
     executions.delete(conversationId);
+    syncActiveRunMarker();
   }
 }
 
@@ -155,6 +191,7 @@ export function getActiveExecution(conversationId: string): ActiveExecution | nu
 export function resetExecutionRegistryForTests(): void {
   executions.clear();
   pendingCancels.clear();
+  syncActiveRunMarker();
 }
 
 /**

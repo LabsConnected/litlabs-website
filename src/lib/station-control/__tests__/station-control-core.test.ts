@@ -76,6 +76,20 @@ describe("registry", () => {
     expect(() => registerStationAction(makeAction(id))).toThrow(/duplicate/i);
   });
 
+  it("re-registration replaces instead of throwing under dev HMR (2026-12-13 messages 500)", () => {
+    const id = uid("code");
+    registerStationAction(makeAction(id, { description: "first" }));
+    vi.stubEnv("NODE_ENV", "development");
+    try {
+      expect(() =>
+        registerStationAction(makeAction(id, { description: "second" })),
+      ).not.toThrow();
+      expect(getStationAction(id)?.description).toBe("second");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("rejects id/station mismatch", () => {
     const action = makeAction(uid("code"));
     action.id = "browser.totally-wrong-station";

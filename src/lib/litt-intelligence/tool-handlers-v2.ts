@@ -14,6 +14,8 @@
 
 import "server-only";
 
+import { createHash } from "crypto";
+
 import { destructiveRewriteViolation, existingPageOverwriteError, placeholderViolation, simulatePatchResult, tailwindViolation } from "./patch-validation";
 import { findAssetReferences, normalizeWorkspacePath } from "./destructive-action";
 import { normalizeWorkspaceRelativePath, workspacePathError } from "./workspace-path";
@@ -1459,7 +1461,7 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport) => {
   // Resolution is best-effort and only active behind the packs flag
   // (LITT_TOPIC_PACKS=1 — the single rollout switch, §4.6.1).
   let pack: import("./topic-packs/types").TopicPack | undefined;
-  const packsEnabled = process.env.LITT_TOPIC_PACKS === "1";
+  const packsEnabled = process.env.LITT_TOPIC_PACKS !== "0"; // default on; opt-out kill switch
   if (packsEnabled) {
     const { getPack } = await import("./topic-packs");
     pack = getPack(typeof inputs.pack === "string" ? inputs.pack : undefined);
@@ -1496,6 +1498,11 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport) => {
   if (!write.success) return write;
   return {
     ...write,
+    // Just-written bytes proof (2026-12-12 settlement read-back
+    // staleness): the loop records this hash so settlement judges
+    // can prove their read-back is the page this call wrote, not a
+    // stale copy judged as if current.
+    contentHash: createHash("sha256").update(html).digest("hex"),
     sections: validation.plan.sections.length,
     theme: validation.plan.theme ?? "light",
     composed: true,
@@ -1544,5 +1551,5 @@ export const handleSitePatch: ToolHandler = async (inputs, transport) => {
   // back to verbatim apply_patch for what is already a targeted edit.
   const write = await handleFilesWrite({ path, content: edit.html, allowOverwrite: true }, transport);
   if (!write.success) return write;
-  return { ...write, region: edit.region, patched: true };
+  return { ...write, region: edit.region, patched: true, contentHash: createHash("sha256").update(edit.html).digest("hex") };
 };

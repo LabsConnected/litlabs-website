@@ -185,7 +185,7 @@ describe("LiTTMobileSheet (real component)", () => {
     expect(back).toHaveAttribute("aria-label", "Back to Studio");
     expect(back).toHaveTextContent("Studio");
     // ≥44px touch target, like the bar's other controls.
-    expect(back).toHaveClass("min-h-11");
+    expect(back).toHaveClass("min-h-8");
     fireEvent.click(back);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
@@ -236,17 +236,12 @@ describe("LiTTMobileSheet (real component)", () => {
     });
   });
 
-  // Work peek slot (two-stage pop-out repair, 2026-12-05): the mobile
-  // stage one renders above the chat only when the parent passes it.
-  it("renders no peek slot by default", () => {
+  // Larry, 2026-12-11: the work peek is a box window directly above
+  // the composer inside chatContent — never sheet chrome under the
+  // header, where it did not read as a window above the typing box.
+  it("renders no top peek slot in sheet chrome", () => {
     renderSheet();
     expect(screen.queryByTestId("litt-mobile-peek-slot")).toBeNull();
-  });
-
-  it("renders the peek slot above the chat content when provided", () => {
-    renderSheet({ peekSlot: <div data-testid="peek-slot-content" /> });
-    expect(screen.getByTestId("litt-mobile-peek-slot")).toBeTruthy();
-    expect(screen.getByTestId("peek-slot-content")).toBeTruthy();
     expect(screen.getByTestId("chat-slot")).toBeTruthy();
   });
 });

@@ -132,6 +132,7 @@ registerPublishGate({
     const check = validateNoFabricatedContent({
       files: input.files,
       providedFacts,
+      flagUnresolvedPlaceholders: true,
     });
     if (check.ok) {
       return { ok: true, failedGates: [], message: "" };

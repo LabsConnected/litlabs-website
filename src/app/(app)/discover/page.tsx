@@ -10,6 +10,7 @@ import LiTTAppShell from "@/components/app-shell/LiTTAppShell";
 import DiscoverSidebar from "@/components/discover/DiscoverSidebar";
 import DiscoverHero from "@/components/discover/DiscoverHero";
 import TrendingRail from "@/components/discover/TrendingRail";
+import DiscoverShowcase from "@/components/discover/DiscoverShowcase";
 import { Composer, type ComposerType } from "@/components/feed/Composer";
 import { Feed, type FeedHandle } from "@/components/feed/Feed";
 import type { FeedTab, PostDTO } from "@/components/feed/types";
@@ -216,6 +217,7 @@ export default function DiscoverPage() {
         </header>
 
         <SignedOutCta />
+        <DiscoverShowcase />
 
         <Feed ref={feedRef} initialTab="for-you" />
       </div>
@@ -240,6 +242,7 @@ export default function DiscoverPage() {
       rightRailLabel="Trending"
     >
       <div className="pb-28">
+        <DiscoverShowcase />
         <div id="composer" ref={composerWrapRef} className="scroll-mt-4">
           <Composer onPosted={handlePosted} focusRequest={focusRequest} />
         </div>

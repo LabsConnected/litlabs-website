@@ -208,7 +208,7 @@ export const CREDIT_CONSUMPTION_ORDER: CreditCategory[] = [
  * Daily LiTTBit bonus — NOT approved for public production.
  * Disabled by default. The endpoint must reject claims while disabled.
  */
-export const DAILY_LITTBITS_ENABLED = process.env.ENABLE_DAILY_LITTBITS === "true";
+export const DAILY_LITTBITS_ENABLED = typeof process !== "undefined" && process.env.ENABLE_DAILY_LITTBITS === "true";
 
 /**
  * Credit packs — NOT approved. No catalog exists.
@@ -223,7 +223,7 @@ export const CREDIT_PACKS_ENABLED = false;
  * See docs/STRIPE_CATALOG_WIRING.md for the configuration checklist.
  */
 export const STRIPE_AUTOMATIC_TAX_ENABLED =
-  process.env.STRIPE_AUTOMATIC_TAX_ENABLED === "true";
+  typeof process !== "undefined" && process.env.STRIPE_AUTOMATIC_TAX_ENABLED === "true";
 
 // ---------------------------------------------------------------------------
 // Banned Obsolete Phrases (for automated auditing)

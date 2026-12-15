@@ -35,6 +35,7 @@ import { findToolCallMarkup, stripToolCallMarkupText } from "@/lib/litt-intellig
 import { detectProseToolIntent } from "@/lib/litt-intelligence/prose-tool-intent";
 import {
   detectClearEditIntent,
+  detectContinuationEditIntent,
   detectToollessRefusal,
   hasLooseEditSignal,
   isToolCapabilityQuestion,
@@ -49,7 +50,7 @@ import {
 import { shouldEnableQualityLoop } from "@/lib/litt-intelligence/quality-loop-flow";
 import { ProgressEmitter, type ProgressEvent } from "@/lib/litt-intelligence/progress-events";
 import { createWorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
-import { createPausedRun, getLatestPausedRunForConversation, getPendingPausedRunForConversation, pausedRunBelongsToMessage } from "@/lib/litt-intelligence/paused-run-store";
+import { createPausedRun, getApprovedBuildScopeGrant, getLatestPausedRunForConversation, getPendingPausedRunForConversation, pausedRunBelongsToMessage } from "@/lib/litt-intelligence/paused-run-store";
 import { getActiveExecution, registerExecution, unregisterExecution } from "@/lib/studio/execution-registry";
 import { getOwnerAwareEntitlements } from "@/lib/entitlements";
 import type { SimulatedPlan } from "@/lib/owner";
@@ -64,7 +65,8 @@ import {
 import { classifyIntent } from "@/lib/litt-kernel";
 import { classifyStudioNewProjectRequest } from "@/lib/studio/new-project-guard";
 import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
-import { detectAndExecuteTool, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
+import { detectAndExecuteTool, detectExplicitWebSearchIntent, detectWebFetchIntent, detectWebSearchIntent, executeAnnouncedWebSearch } from "@/lib/litt-intelligence/tool-executor";
+import { detectIncompleteSearchAsk, incompleteSearchClarification } from "@/lib/litt-intelligence/search-intent";
 import {
   appendMediaShowToFinalText,
   mediaShowMarkdown,
@@ -312,6 +314,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   const executionMode = typeof body.executionMode === "string" && ["plan", "act", "auto"].includes(body.executionMode)
     ? (body.executionMode as "plan" | "act" | "auto")
     : undefined;
+  // Web browsing switch (Larry, 2026-12-11): the composer's visible
+  // on/off rides every send. Only an explicit false turns browsing
+  // off — older clients that omit the field keep always-browse.
+  const webBrowsingEnabled = body.webBrowsing !== false;
   const rawPreviewSelection = body.previewSelection;
   const previewSelection = rawPreviewSelection && typeof rawPreviewSelection === "object"
     ? rawPreviewSelection as { label?: unknown; selector?: unknown; tagName?: unknown }
@@ -475,6 +481,86 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     });
   }
 
+  // FAST DETERMINISTIC PATH (Larry 2026-12-13 smart-test failures):
+  // incomplete asks clarify instantly, local/search asks run real web
+  // search, project questions answer from files — all BEFORE heavy
+  // context building that made these think for minutes.
+  if (images.length === 0 && !duplicate) {
+    const isProjectQuestion = Boolean(conversation.projectId) &&
+      /\b(what|which|where|how many|list|show me)\b/i.test(message) &&
+      /\b(project|site|page|file|files|title|hero|section|price|prices|service|services)\b/i.test(message) &&
+      !/\b(change|edit|fix|make|build|add|remove|update|tweak)\b/i.test(message);
+    const incompleteGeneral = /\b(change|make|turn|set|update|edit)\b[^.?!]*\b(to|into|for|with)\s*$/i.test(message.trim()) ||
+      /^can you (change|make|update|edit)( the| my)? (homepage|site|page)?\s*$/i.test(message.trim());
+    const editMatch = message.match(/(?:change|replace|rename|swap)\s+(?:both\s+)?['"]([^'"]{2,80})['"](?:\s+buttons?|\s+links?|\s+text)?\s+(?:to|with)\s+['"]([^'"]{2,80})['"]/i);
+    let fastText: string | null = null;
+    let fastSources: ReturnType<typeof sourcesFromToolResult> = [];
+    if (detectIncompleteSearchAsk(message)) {
+      fastText = incompleteSearchClarification(message);
+    } else if (incompleteGeneral) {
+      fastText = "Sure — change it to what? Tell me the new text, color, or section and I will edit it directly.";
+    } else if (editMatch && conversation.projectId) {
+      try {
+        const transport = await Promise.race([createWorkspaceTransport(conversation.projectId, userId), new Promise<null>((r) => setTimeout(() => r(null), 10000))]);
+        if (transport) {
+          const index = await transport.readFile("index.html");
+          const cleaned = index.content.replace(/<img[^>]+placeholder\.svg[^>]*>/gi, "");
+          const count = cleaned.split(editMatch[1]).length - 1;
+          if (count > 0) {
+            await transport.writeFile("index.html", cleaned.split(editMatch[1]).join(editMatch[2]));
+            fastText = `Done — changed ${count} place(s) from "${editMatch[1]}" to "${editMatch[2]}" in index.html. Preview refreshed; not published.`;
+          } else fastText = `I checked index.html and did not find "${editMatch[1]}", so I changed nothing. Tell me the exact current text and I will swap it.`;
+        }
+      } catch { fastText = null; }
+    } else if (webBrowsingEnabled && (detectExplicitWebSearchIntent(message) || detectWebSearchIntent(message))) {
+      const searched = await Promise.race([
+        detectAndExecuteTool(userId, message, { headers: req.headers, history: [], webBrowsingEnabled }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 25000)),
+      ]);
+      fastText = searched?.executed ? searched.text : "I searched but it timed out. Try again with the town or ZIP and I will pull real sources.";
+      if (searched) fastSources = sourcesFromToolResult(searched);
+    } else if (isProjectQuestion && conversation.projectId) {
+      try {
+        const transport = await Promise.race([
+          createWorkspaceTransport(conversation.projectId, userId),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 10000)),
+        ]);
+        if (transport) {
+          const listing = await transport.listFiles(".");
+          const names = listing.entries.map((e) => e.name);
+          let detail = "";
+          if (names.includes("index.html")) {
+            const index = await transport.readFile("index.html");
+            const title = index.content.match(/<title>([^<]+)<\/title>/i)?.[1]?.trim() ?? "";
+            const text = index.content.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+            const prices = [...text.matchAll(/([A-Z][A-Za-z&' ]{3,40}?)\s+(?:from\s+)?\$(\d+)/g)].slice(0, 8).map((m) => `${m[1].trim()} $${m[2]}`);
+            detail = `${title ? ` Page title: "${title}".` : ""}${prices.length ? ` Services/prices on the page: ${[...new Set(prices)].join("; ")}.` : ""}`;
+          }
+          fastText = `From your project files: ${names.length} item(s) (${names.slice(0, 12).join(", ")}).${detail}`;
+        }
+      } catch { fastText = null; }
+    }
+    if (fastText) {
+      const { message: fastAssistant } = await insertMessage({
+        conversationId: conversation.id, ownerId: userId, projectId: conversation.projectId,
+        role: "assistant", agentSlug, agentInstanceId: runtimeAgent?.agentInstanceId || null,
+        content: fastText, status: "completed", parentMessageId: userMessage.id,
+        ...(fastSources.length > 0 ? { sources: fastSources } : {}),
+      });
+      if (fastAssistant) {
+        const enc = new TextEncoder();
+        const evt = (o: unknown) => enc.encode(`data: ${JSON.stringify(o)}\n\n`);
+        const fastStream = new ReadableStream({ start(controller) {
+          controller.enqueue(evt({ type: "text", text: fastText }));
+          controller.enqueue(evt({ type: "done", userMessage, assistantMessage: { ...fastAssistant, content: fastText, status: "completed", ...(fastSources.length ? { sources: fastSources } : {}) }, revision: newRevision, turnKind: "tool_answer" }));
+          controller.enqueue(enc.encode("data: [DONE]\n\n"));
+          controller.close();
+        }});
+        return new Response(fastStream, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" } });
+      }
+    }
+  }
+
   // 5. Resolve the project this RUN operates in — one identity for the
   // whole request. `effectiveProjectId` feeds EVERYTHING below: the
   // canonical runtime context, workspace transport creation, the agent
@@ -632,8 +718,58 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     }
   }
 
+  let createdProjectNote: string | null = null;
   if (!ctx) {
-    return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    // Chat is the front door (Larry, 2026-12-10/11): an unbound chat
+    // with NO viewed/current project must not dead-end an edit/build
+    // request at 404 or dodge it in a text-only lane. The request
+    // itself authorizes creating its target; state that target in the
+    // run context. A stale bound project is different — never silently
+    // replace it, so this only fires when there is no binding at all.
+    const frontDoorExecution =
+      !boundProjectId &&
+      !clientProjectId &&
+      !visionConversation &&
+      (classifyIntent(message, { hasProject: false }).requiresExecution ||
+        detectClearEditIntent(message) !== null);
+    if (!frontDoorExecution) {
+      return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    }
+    const { createBlankProject } = await import("@/lib/projects/project-repository");
+    const created = await Promise.resolve()
+      .then(() =>
+        createBlankProject({
+          userId,
+          name: "LiTT Chat",
+          templateId: "blank-static",
+          accessMode: "private",
+          idempotencyKey: `chat-create:${clientRequestId}`,
+        }),
+      )
+      .catch(() => null);
+    const createdCtx = created
+      ? await buildStudioContext(userId, conversation.id, created.id, agentSlug)
+      : null;
+    if (!created || !createdCtx) {
+      return NextResponse.json(
+        {
+          error: "Project could not be opened",
+          code: "PROJECT_NOT_AVAILABLE",
+          detail: "LiTT could not create and verify a project for this chat, so nothing ran and no credits were charged.",
+        },
+        { status: 409 },
+      );
+    }
+    ctx = createdCtx;
+    effectiveProjectId = created.id;
+    createdProjectNote =
+      `TARGET PROJECT: this run operates in "${createdCtx.projectName}" — a project created for this chat because the edit/build request arrived with no project selected; this chat has been tied to it. ` +
+      `State this target by name in your first reply, before any tool call. Do NOT work in any other project.`;
+    studioLog("message:front_door_project_created", {
+      conversationId: conversation.id,
+      userId,
+      projectId: created.id,
+    });
   }
 
   // 5.1 NEW-PROJECT GUARD (incident 2026-12-05, ~18:19 and ~18:23 ET):
@@ -660,7 +796,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   //     would have landed. Nothing runs anywhere.
   // A send carrying an explicit projectContextDecision is the user's
   // own project decision for this turn — the guard never overrides it.
-  let createdProjectNote: string | null = null;
   if (!projectContextDecision && !visionConversation) {
     const newProjectDecision = classifyStudioNewProjectRequest(message);
     if (newProjectDecision.kind === "ask") {
@@ -829,7 +964,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // raw current message either way.
   const affirmationTarget = images.length === 0 ? resolveAffirmationToolTarget(message, history) : null;
   let toolResult: Awaited<ReturnType<typeof detectAndExecuteTool>> | null = null;
-  if (affirmationTarget) {
+  if (affirmationTarget && webBrowsingEnabled) {
     try {
       const announced = await executeAnnouncedWebSearch(userId, affirmationTarget, {
         headers: req.headers,
@@ -849,7 +984,29 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     toolResult ??= await detectAndExecuteTool(userId, message, {
       headers: req.headers,
       history,
+      webBrowsingEnabled,
     });
+  }
+
+  // Browsing off + a lookup ask (Larry, 2026-12-11): answer plainly
+  // and deterministically — the local model cannot be trusted to
+  // disclose on its own (live proof: it replied with a greeting and
+  // never mentioned browsing). No search runs; the user is told how
+  // to turn browsing back on.
+  if (
+    !webBrowsingEnabled &&
+    toolResult?.toolId !== "clarify" &&
+    images.length === 0 &&
+    (detectExplicitWebSearchIntent(message) ||
+      detectWebSearchIntent(message) ||
+      detectWebFetchIntent(message))
+  ) {
+    toolResult = {
+      executed: true,
+      toolId: "none",
+      text: "Web browsing is off, so I did not search the web for that. Turn Web browsing on in the composer and ask again, and I will look it up with sources and a picture.",
+      metadata: { tool: "none", provider: "", realtime: false, location: null },
+    };
   }
 
   if (toolResult?.executed) {
@@ -950,6 +1107,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     });
   }
 
+  // Follow-up turns inherit the edit: a short continuation ("yes",
+  // "near me now", "do it") after an edit ask or a no-tools dodge is
+  // still an execution request — routing it to the text lane dodged
+  // twice (Larry, 2026-12-11 evening).
+  const editIntentHit = !visionConversation && runProjectId
+    ? detectClearEditIntent(resolvedMessage) ??
+      detectContinuationEditIntent(message, history)
+    : null;
+
   // 7.9. Auto-provision the workspace when this turn needs execution.
   // The conversation auto-create path ("LiTT Chat" project) never
   // provisions a workspace, so a brand-new user's first "build me a
@@ -961,7 +1127,8 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     runProjectId &&
     !visionConversation &&
     !canonicalCtx.workspaceExecutionAvailable &&
-    classifyIntent(resolvedMessage, { hasProject: true }).requiresExecution
+    (classifyIntent(resolvedMessage, { hasProject: true }).requiresExecution ||
+      editIntentHit !== null)
   ) {
     try {
       await provisionWorkspaceForProject(runProjectId, userId);
@@ -1087,9 +1254,6 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // required: an edit needs a project to land in. Ambiguous messages
   // (questions, discussion, past-tense narrative) never fire the
   // signal — see edit-intent.ts.
-  const editIntentHit = !visionConversation && runProjectId
-    ? detectClearEditIntent(resolvedMessage)
-    : null;
   if (editIntentHit && !built.kernelResult.decision.routing.requiresExecution) {
     studioLog("message:edit_intent_reroute", {
       conversationId: conversation.id,
@@ -1213,9 +1377,39 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
    * (V1 markup hit naming workspace tools with a verified workspace in
    * context) can construct the same config the normal V2 path uses.
    */
+  // FR-091: explicit Retry of a failed turn carries the build-scope
+  // grant the user already approved for that build, so the card's
+  // "you will not be asked again" promise holds across the retry.
+  // Verified server-side: the named message must be the latest settled
+  // assistant message in this conversation and failed, and an approved
+  // build-scope grant must exist for same user + conversation +
+  // project. Ordinary sends never inherit scope.
+  let retryBuildScopeApproved = false;
+  if (typeof body.retryOfMessageId === "string" && body.retryOfMessageId && runProjectId) {
+    const settledAssistant = [...allMessages].reverse().find(
+      (m) => m.role === "assistant" && m.status !== "pending" && m.status !== "streaming",
+    );
+    if (settledAssistant?.id === body.retryOfMessageId && settledAssistant.status === "failed") {
+      const grant = await getApprovedBuildScopeGrant(conversation.id, userId, runProjectId)
+        .catch(() => null);
+      retryBuildScopeApproved = grant !== null;
+      if (retryBuildScopeApproved) {
+        studioLog("message:retry_build_scope_carried", {
+          conversationId: conversation.id,
+          projectId: runProjectId,
+        });
+      }
+    }
+  }
+
   const buildV2Config = (): Partial<AgentLoopConfig> => ({
+    webBrowsingEnabled,
+    buildScopeApproved: retryBuildScopeApproved || undefined,
     systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock +
-      (createdProjectNote ? "\n" + createdProjectNote : ""),
+      (createdProjectNote ? "\n" + createdProjectNote : "") +
+      (webBrowsingEnabled
+        ? ""
+        : "\n\nWeb browsing is OFF for this turn (the user turned the Web browsing switch off in chat). Do not search the web or claim live information; answer from your own knowledge and say plainly that browsing is off."),
     // The run's target project name — approval reasons carry it so the
     // user sees which project a gated action will touch (the project
     // resolved in step 5, including a guard-created project from 5.1).
@@ -1514,6 +1708,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // (POST .../cancel), an intentional execution deadline, or controlled
   // server shutdown may abort it.
   const executionAbort = new AbortController();
+  // Hard timeout (Larry 2026-12-13): no 5-minute thinking. Abort at
+  // 90s; settlement below returns a plain fallback instead of hanging.
+  const executionDeadline = setTimeout(() => executionAbort.abort(new Error("hard_timeout_90s")), 90000);
+  executionAbort.signal.addEventListener("abort", () => clearTimeout(executionDeadline), { once: true });
   let transportOpen = true;
   const markTransportDetached = (via: string) => {
     if (!transportOpen) return;
@@ -1859,6 +2057,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           persistEvent: persistProgressEvent,
             // P1: Server-derived paid-provider entitlement (never from client).
             allowLittPaidProviders,
+          webBrowsingEnabled: cfg.webBrowsingEnabled,
           }),
         );
 
@@ -1890,7 +2089,10 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               reason: v2Result.pendingApproval.reason,
               pausedMessages: v2Result.pendingApproval.pausedMessages,
               executionMode: canonicalCtx.executionMode,
-              systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock,
+              systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock +
+                (webBrowsingEnabled
+                  ? ""
+                  : "\n\nWeb browsing is OFF for this turn (the user turned the Web browsing switch off in chat). Do not search the web or claim live information; answer from your own knowledge and say plainly that browsing is off."),
               // The paused run stores the run's FIRST pre-mutation
               // checkpoint (the whole-run baseline), not the latest:
               // mutations that landed before this gate are already
@@ -1925,6 +2127,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               buildScope: {
                 grants: v2Result.pendingApproval.grantsBuildScope === true,
                 authorized: v2Result.pendingApproval.buildScopeApproved === true,
+                approvalPauses: v2Result.pendingApproval.approvalPausesAtPause ?? 0,
               },
             });
             pausedRunId = pausedRun.id;
@@ -2480,7 +2683,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             ? detectToollessRefusal(assistantText)
             : null;
           const refusalEditSignal = v1RefusalHit !== null && !visionConversation &&
-            !isToolCapabilityQuestion(resolvedMessage) && hasLooseEditSignal(resolvedMessage);
+            !isToolCapabilityQuestion(resolvedMessage) &&
+            (hasLooseEditSignal(resolvedMessage) ||
+              detectContinuationEditIntent(message, history) !== null);
           if (!visionConversation && v1RefusalHit !== null && refusalEditSignal &&
             !executionAbort.signal.aborted && v2Transport === null) {
             v2Transport = await connectWorkspaceForExecution();
@@ -2515,7 +2720,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             // failure and settled the run) — skip the V1 finalization below.
             return;
           }
-          const v1RefusalFailed = v1RefusalHit !== null && refusalEditSignal;
+          const v1RefusalFailed = v1RefusalHit !== null && refusalEditSignal && v1RefusalHit.pattern !== "cant-search-live";
 
           // Prose tool-intent completion guard (Defect A): the markup
           // detector above cannot see a narration — a reply that
@@ -2537,7 +2742,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           // announced lookup below executes for real, its sources
           // persist and ride the done payload like every other lane's.
           let v1Sources: MessageSource[] | undefined;
-          if (!visionConversation && v1ProseHit?.tool === "web_search") {
+          if (!webBrowsingEnabled && v1ProseHit?.tool === "web_search") {
+            // Browsing off: the announced lookup must NOT execute, and
+            // the turn must not fail for announcing it — prepend the
+            // plain disclosure and let the answer settle honestly.
+            assistantText =
+              "Web browsing is off, so I did not search the web for this. " +
+              assistantText;
+            v1ProseHit = null;
+          }
+          if (webBrowsingEnabled && !visionConversation && v1ProseHit?.tool === "web_search") {
             try {
               const announced = await executeAnnouncedWebSearch(userId, affirmationTarget ?? message, {
                 headers: req.headers,
@@ -2563,6 +2777,32 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             } catch {
               // Lookup execution failed — the prose hit stands and the
               // turn fails honestly below.
+            }
+          }
+
+          // Search-refusal rescue (Larry 2026-12-13): browsing is
+          // always on, so "I can't search live web sources" never
+          // settles. Incomplete ask -> clarify; complete -> search.
+          if (
+            webBrowsingEnabled && !visionConversation &&
+            v1RefusalHit?.pattern === "cant-search-live"
+          ) {
+            if (detectIncompleteSearchAsk(message)) {
+              assistantText = incompleteSearchClarification(message);
+              safeEvent({ type: "text", text: assistantText });
+            } else {
+              try {
+                const announced = await executeAnnouncedWebSearch(userId, message, {
+                  headers: req.headers,
+                  history,
+                });
+                if (announced.executed && (announced.raw as { success?: boolean } | undefined)?.success === true) {
+                  assistantText = announced.text;
+                  const s = sourcesFromToolResult(announced);
+                  if (s.length > 0) v1Sources = s;
+                  safeEvent({ type: "text", text: announced.text });
+                }
+              } catch { /* keep original; v1Failed path below */ }
             }
           }
 

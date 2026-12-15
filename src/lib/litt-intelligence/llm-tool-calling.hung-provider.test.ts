@@ -88,7 +88,7 @@ describe("callLLMWithTools — hung provider times out within the bounded attemp
     // attempt. After both expire the call must have settled.
     await vi.advanceTimersByTimeAsync(35_000);
     expect(settled).toBe(true);
-    await expect(pending).rejects.toThrow(/timeout/i);
+    await expect(pending).rejects.toThrow(/snag/i);
     expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(1);
     expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(2);
   });

@@ -10,8 +10,13 @@ import { CodeWorkspace } from "./CodeWorkspace";
  * existing openFile path. Events for other projects are ignored.
  */
 
+const mockGetToken = vi.hoisted(() => vi.fn().mockResolvedValue("test-token"));
 vi.mock("@/hooks/useClerkAuth", () => ({
-  useClerkAuth: () => ({ getToken: vi.fn().mockResolvedValue("test-token") }),
+  // Stable getToken identity: a fresh vi.fn() per render changes
+  // authHeaders/requestJson/loadDirectory identities every render,
+  // retriggering load effects in an unbounded fetch/render loop
+  // that OOMs the CI worker (zero tests failed, heap exhausted).
+  useClerkAuth: () => ({ getToken: mockGetToken }),
 }));
 
 vi.mock("next/dynamic", async () => {
@@ -65,6 +70,16 @@ function mockFilesFetch() {
   });
 }
 
+function countReadCalls(fetchMock: ReturnType<typeof mockFilesFetch>, path = "index.html") {
+  return fetchMock.mock.calls.filter(
+    ([url, init]) =>
+      String(url).endsWith("/files") &&
+      typeof init?.body === "string" &&
+      init.body.includes('"action":"read"') &&
+      init.body.includes(path),
+  ).length;
+}
+
 describe("CodeWorkspace — studio:open-file linking (B3)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -83,26 +98,22 @@ describe("CodeWorkspace — studio:open-file linking (B3)", () => {
       />,
     );
 
-    // The tree loads and no tab is open yet.
+    // The tree loads and index.html auto-opens (never blank
+    // "No file open" when the project has files, Larry 2026-12-13).
     await screen.findByText("index.html");
-    expect(screen.getByText("No file open")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("No file open")).toBeNull());
+    const readsBefore = countReadCalls(fetchMock);
+    expect(readsBefore).toBeGreaterThanOrEqual(1);
 
     fireEvent(
       window,
       new CustomEvent(STUDIO_EVENT_OPEN_FILE, {
-        detail: { projectId: "project-1", path: "index.html", source: "files-panel" },
+        detail: { projectId: "project-1", path: "notes.txt", source: "files-panel" },
       }),
     );
 
-    await waitFor(() => expect(screen.queryByText("No file open")).toBeNull());
-    const readCalls = fetchMock.mock.calls.filter(
-      ([url, init]) =>
-        String(url).endsWith("/files") &&
-        typeof init?.body === "string" &&
-        init.body.includes('"action":"read"') &&
-        init.body.includes("index.html"),
-    );
-    expect(readCalls.length).toBeGreaterThanOrEqual(1);
+    // The Files-panel event issues a fresh read through openFile.
+    await waitFor(() => expect(countReadCalls(fetchMock, "notes.txt")).toBeGreaterThanOrEqual(1));
   });
 
   it("ignores open-file events for other projects", async () => {
@@ -117,7 +128,11 @@ describe("CodeWorkspace — studio:open-file linking (B3)", () => {
       />,
     );
 
+    // index.html auto-opens on load; settle before counting reads.
     await screen.findByText("index.html");
+    await waitFor(() => expect(screen.queryByText("No file open")).toBeNull());
+    const readsBefore = countReadCalls(fetchMock);
+
     fireEvent(
       window,
       new CustomEvent(STUDIO_EVENT_OPEN_FILE, {
@@ -125,12 +140,9 @@ describe("CodeWorkspace — studio:open-file linking (B3)", () => {
       }),
     );
 
-    // No read is issued and the empty-tab state stands.
+    // No new read is issued for another project's event.
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(screen.getByText("No file open")).toBeTruthy();
-    const readCalls = fetchMock.mock.calls.filter(
-      ([, init]) => typeof init?.body === "string" && init.body.includes('"action":"read"'),
-    );
-    expect(readCalls).toHaveLength(0);
+    expect(screen.queryByText("No file open")).toBeNull();
+    expect(countReadCalls(fetchMock)).toBe(readsBefore);
   });
 });

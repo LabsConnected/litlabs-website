@@ -31,11 +31,6 @@ export interface LiTTMobileSheetProps {
   filesContent?: ReactNode;
   /** Optional approval UI rendered full-width at the top of the sheet, above the tabs */
   approvalSlot?: ReactNode;
-  /** Optional work peek (two-stage pop-out, Larry 2026-11-25) rendered
-   *  full-width under the top bar, above the chat — the mobile stage
-   *  one of the pop-out system. The parent passes it only while a run
-   *  is active, Auto pop-ups are on, and the Chat tab is showing. */
-  peekSlot?: ReactNode;
   /** Project context for the slim second header row (mobile density redesign) */
   projectName?: string | null;
   branch?: string | null;
@@ -44,6 +39,12 @@ export interface LiTTMobileSheetProps {
   /** Starts a fresh conversation; rendered as a New Chat button in the
    *  slim top bar while the Chat tab is showing (mobile layout card). */
   onNewChat?: () => void;
+  /** Project selector rendered inside this sheet's ONE header row on
+   *  the Chat tab (Larry, 2026-12-10 duplicate-header fix): the sheet
+   *  owns the phone chat header outright — project picker, Back to
+   *  Studio, New Chat, one menu — so no second top bar renders over
+   *  the chat. Falls back to the plain project name when omitted. */
+  projectPicker?: ReactNode;
 }
 
 const MOBILE_BOTTOM_NAV_H = 0;
@@ -56,15 +57,25 @@ export default function LiTTMobileSheet({
   liveContent,
   filesContent,
   approvalSlot,
-  peekSlot,
   projectName,
   branch,
   onOpenTools,
   onNewChat,
+  projectPicker,
 }: LiTTMobileSheetProps) {
   const vv = useVisualViewport();
   const contentRef = useRef<HTMLDivElement>(null);
   const [safeBottom, setSafeBottom] = useState(0);
+  // Compact by default (Larry 2026-12-13: chat so huge): sheet takes
+  // ~58% height so Code/preview stays visible beside/above it; expand
+  // tap goes full height. Choice remembered.
+  const [expanded, setExpanded] = useState(() => {
+    try { return window.localStorage.getItem("litt-mobile-sheet-expanded") !== "0"; } catch { return true; }
+  });
+  const toggleExpanded = () => setExpanded((v) => {
+    try { window.localStorage.setItem("litt-mobile-sheet-expanded", v ? "0" : "1"); } catch {}
+    return !v;
+  });
 
   // Read the bottom safe-area once (env() cannot be read directly in JS).
   useEffect(() => {
@@ -103,7 +114,10 @@ export default function LiTTMobileSheet({
     Math.round(vv.height) + MOBILE_BOTTOM_NAV_H - (bottomInset > 0 ? 0 : safeBottom);
   // Never let the sheet render at (near-)0px — a bad viewport reading
   // should degrade to "small but usable", not "invisible/unusable".
-  const sheetHeight = Math.max(MIN_SHEET_HEIGHT, rawSheetHeight);
+  const fullSheetHeight = Math.max(MIN_SHEET_HEIGHT, rawSheetHeight);
+  const keyboardOpen = bottomInset > 0;
+  const sheetHeight = expanded || keyboardOpen ? fullSheetHeight : Math.round(fullSheetHeight * 0.58);
+  const sheetTop = topOffset + (fullSheetHeight - sheetHeight);
 
   const loggedDegenerateRef = useRef(false);
   useEffect(() => {
@@ -153,14 +167,14 @@ export default function LiTTMobileSheet({
         data-testid="litt-mobile-backdrop"
       />
       <div
-        className="fixed inset-x-0 z-[10021] flex min-h-0 min-w-0 flex-col overflow-hidden border-t"
+        className="fixed inset-x-0 z-[10021] flex min-h-0 min-w-0 flex-col overflow-hidden rounded-t-2xl border-t"
         style={{
-          top: `${topOffset}px`,
+          top: `${sheetTop}px`,
           height: `${sheetHeight}px`,
           backgroundColor: "var(--studio-surface)",
           borderColor: "var(--studio-border)",
         }}
-        data-testid="litt-mobile-sheet"
+        data-testid="litt-mobile-sheet" data-expanded={expanded || undefined}
         role="dialog"
         aria-label="LiTT assistant"
         aria-modal="true"
@@ -185,20 +199,26 @@ export default function LiTTMobileSheet({
           data-testid="litt-mobile-topbar"
         >
           {activeTab === "chat" ? (
-            <span
-              className="min-w-0 flex-1 truncate px-1 text-[12px] font-bold"
-              style={{ color: "var(--text-primary)" }}
-              data-testid="litt-mobile-project-name"
-            >
-              {projectName ?? "LiTT"}
-              {projectName && branch ? " · " : null}
-              {branch}
-            </span>
+            projectPicker ? (
+              <div className="min-w-0 flex-1" data-testid="litt-mobile-project-picker">
+                {projectPicker}
+              </div>
+            ) : (
+              <span
+                className="min-w-0 flex-1 truncate px-1 text-[12px] font-bold"
+                style={{ color: "var(--text-primary)" }}
+                data-testid="litt-mobile-project-name"
+              >
+                {projectName ?? "LiTT"}
+                {projectName && branch ? " · " : null}
+                {branch}
+              </span>
+            )
           ) : (
             <button
               type="button"
               onClick={() => onTabChange("chat")}
-              className="flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-bold transition active:scale-95"
+              className="flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-bold transition active:scale-95"
               style={{ color: "var(--litt-primary)" }}
               aria-label="Back to chat"
               data-testid="litt-mobile-back-to-chat"
@@ -207,7 +227,9 @@ export default function LiTTMobileSheet({
               <span className="pointer-events-none">Chat</span>
             </button>
           )}
-          <div className="flex-1" />
+          {/* Spacer only without the picker: with it, the picker owns
+              the flexible width so "Select project" never truncates. */}
+          {!projectPicker && <div className="flex-1" />}
           {/* ACC-06b (Larry, 2026-11-25): chat must carry a labeled way
               back to the main Studio. Before this, the sheet's only
               dismissals were the unlabeled backdrop strip and Escape —
@@ -217,19 +239,19 @@ export default function LiTTMobileSheet({
           <button
             type="button"
             onClick={onClose}
-            className="flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-bold transition active:scale-95"
+            className="flex min-h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-bold transition active:scale-95"
             style={{ color: "var(--text-secondary)" }}
             aria-label="Back to Studio"
             data-testid="litt-mobile-back-to-studio"
           >
             <ChevronLeft size={16} className="pointer-events-none" aria-hidden />
-            <span className="pointer-events-none">Studio</span>
+            <span className="pointer-events-none hidden min-[480px]:inline">Studio</span>
           </button>
           {activeTab === "chat" && onNewChat && (
             <button
               type="button"
               onClick={onNewChat}
-              className="flex min-h-11 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition active:scale-95"
+              className="flex min-h-8 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold transition active:scale-95"
               style={{
                 borderColor: "color-mix(in srgb, var(--litt-primary) 40%, transparent)",
                 color: "var(--litt-primary)",
@@ -242,11 +264,12 @@ export default function LiTTMobileSheet({
               <span className="pointer-events-none">New Chat</span>
             </button>
           )}
+          <button type="button" onClick={toggleExpanded} className="grid min-h-8 min-w-8 shrink-0 place-items-center rounded-lg text-[11px] font-bold transition active:scale-95" style={{ color: "var(--text-secondary)" }} aria-label={expanded ? "Minimize chat" : "Expand chat"} title={expanded ? "Minimize chat" : "Expand chat"} data-testid="litt-mobile-sheet-expand">{expanded ? "Minimize" : "Expand"}</button>
           {onOpenTools && (
             <button
               type="button"
               onClick={onOpenTools}
-              className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
+              className="grid min-h-8 min-w-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
               style={{ color: "var(--text-secondary)" }}
               aria-label="Menu"
               data-testid="litt-mobile-tools-button"
@@ -256,15 +279,10 @@ export default function LiTTMobileSheet({
           )}
         </div>
 
-        {peekSlot && (
-          <div
-            className="w-full shrink-0 border-b"
-            style={{ borderColor: "var(--studio-border)" }}
-            data-testid="litt-mobile-peek-slot"
-          >
-            {peekSlot}
-          </div>
-        )}
+        {/* The mobile work peek is NOT sheet chrome. Larry ruled
+            2026-12-11 that it must be a box window directly above
+            where he types, so CommandStudio renders it in the
+            composer stack inside chatContent. */}
 
         {/* Sub-surface tabs — only while a non-chat tab is open, so the
             chat home stays free of icon rows. */}
@@ -279,7 +297,7 @@ export default function LiTTMobileSheet({
             <button
               type="button"
               onClick={() => onTabChange("live")}
-              className="flex min-h-11 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
+              className="flex min-h-8 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
               style={{
                 color: activeTab === "live" ? "var(--color-accent)" : "var(--text-muted)",
                 backgroundColor: activeTab === "live" ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",
@@ -295,7 +313,7 @@ export default function LiTTMobileSheet({
                 <button
                   type="button"
                   onClick={() => onTabChange("files")}
-                  className="flex min-h-11 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
+                  className="flex min-h-8 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
                   style={{
                     color: activeTab === "files" ? "var(--color-accent)" : "var(--text-muted)",
                     backgroundColor: activeTab === "files" ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",
@@ -309,7 +327,7 @@ export default function LiTTMobileSheet({
                 <button
                   type="button"
                   onClick={() => onTabChange("components")}
-                  className="flex min-h-11 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
+                  className="flex min-h-8 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all"
                   style={{
                     color: activeTab === "components" ? "var(--color-accent)" : "var(--text-muted)",
                     backgroundColor: activeTab === "components" ? "color-mix(in srgb, var(--color-accent) 10%, transparent)" : "transparent",

@@ -21,8 +21,9 @@ import "server-only";
  *      Media panel sees build imagery and each image keeps its slot
  *      identity + placement record.
  *
- * Image sourcing is free-only (Pexels free tier → pollinations →
- * loremflickr → picsum). No paid API is ever called from here.
+ * Image sourcing is free-only REAL PHOTOGRAPHY (Pexels free tier →
+ * Openverse → loremflickr). AI-generated imagery is out entirely
+ * (Larry ruling 2026-12-12). No paid API is ever called from here.
  */
 
 import { createHash } from "crypto";
@@ -76,6 +77,14 @@ export interface EnrichReport {
    */
   assetsRegistered: number;
   registrationFailures: string[];
+  /**
+   * sha256 of the final bytes enrichment wrote per file (2026-12-12
+   * settlement read-back staleness): the agent loop records these as
+   * the just-written truth, so settlement judges can prove their
+   * read-back matches what was actually written instead of judging
+   * a stale copy.
+   */
+  finalContentHashes: Record<string, string>;
 }
 
 const MAX_IMAGES_PER_RUN = 8;
@@ -85,75 +94,16 @@ const MAX_IMAGES_PER_RUN = 8;
 const MIN_REAL_PHOTOS = 3;
 const MIN_REAL_PHOTO_BYTES = 8000;
 
-const POLLINATIONS_IMAGE_HOST = "image.pollinations.ai";
-// Pollinations meters free-tier generations per egress IP (~1 per 45s —
-// observed 2026-11-10 and again 2026-12-01). The floor buys owed photos
-// in concurrent batches, so unserialized resolves all hit the prompt URL
-// in the same instant and all but one eat HTTP 402 even with the
-// probe→download double-bill removed: the 2026-12-01T02-16-58 golden run
-// shipped 2/3 photos on exactly this collision. Serialize pollinations
-// downloads process-wide and space request starts past the observed
-// window; every other provider keeps its own lane inside the same
-// resolve call. The floor's own 200s budget still bounds the wait —
-// three spaced requests fit (~0s/50s/100s plus download time).
-const POLLINATIONS_MIN_INTERVAL_MS = 50_000;
-let pollinationsMinIntervalMs = POLLINATIONS_MIN_INTERVAL_MS;
-let pollinationsDownloadTail: Promise<void> = Promise.resolve();
-let lastPollinationsRequestAt = 0;
+// AI-generated image hosts (Larry ruling 2026-12-12): generated imagery
+// is out of site builds entirely. A model-authored reference to a
+// generation host is placeholder-class — phase 3 replaces it through
+// the real-photography chain or the honest labeled placeholder, and it
+// is never rehosted into the project.
+const GENERATED_IMAGE_HOST_RE = /(^|\.)pollinations\.ai$/i;
 
-/** Test hook: reset the process-wide pollinations download gate and
- *  override the spacing (0 in tests — mocked downloads must not wait
- *  out the real 45s+ provider window). */
-export function __resetPollinationsDownloadGateForTests(intervalMs = 0): void {
-  pollinationsDownloadTail = Promise.resolve();
-  lastPollinationsRequestAt = 0;
-  pollinationsMinIntervalMs = intervalMs;
-}
-
-function sleepUnlessAbortedLocal(ms: number, signal?: AbortSignal): Promise<void> {
-  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
-  if (signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-/** Run `fn` (the billed pollinations GET) only after every earlier
- *  pollinations download in this process finished AND the minimum
- *  spacing since the last request start has elapsed. Other providers
- *  never queue here. */
-async function withPollinationsDownloadSlot<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  const prior = pollinationsDownloadTail;
-  let release!: () => void;
-  pollinationsDownloadTail = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await prior;
+function isGeneratedImageUrl(url: string): boolean {
   try {
-    const waitMs = lastPollinationsRequestAt + pollinationsMinIntervalMs - Date.now();
-    if (waitMs > 0) await sleepUnlessAbortedLocal(waitMs, signal);
-    if (signal?.aborted) throw new Error("enrichment aborted while queued for pollinations");
-    lastPollinationsRequestAt = Date.now();
-    return await fn();
-  } finally {
-    release();
-  }
-}
-
-/** Test-only handle on the gate (see __resetPollinationsDownloadGateForTests). */
-export const __withPollinationsDownloadSlotForTests = withPollinationsDownloadSlot;
-
-function isPollinationsImageUrl(url: string): boolean {
-  try {
-    return new URL(url).hostname === POLLINATIONS_IMAGE_HOST;
+    return GENERATED_IMAGE_HOST_RE.test(new URL(url).hostname);
   } catch {
     return false;
   }
@@ -504,12 +454,15 @@ export function applyResponsiveFloor(html: string): { html: string; repairs: str
 
 const PLACEHOLDER_SVG_PATH = "assets/images/placeholder.svg";
 const PLACEHOLDER_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1a1a22"/><stop offset="1" stop-color="#2c2c38"/></linearGradient></defs><rect width="1600" height="900" fill="url(#g)"/><circle cx="800" cy="400" r="90" fill="none" stroke="#5a5a6e" stroke-width="3" opacity="0.6"/><rect x="770" y="470" width="60" height="8" rx="4" fill="#5a5a6e" opacity="0.6"/></svg>`;
-
-interface TransportLike {
-  listFiles(path: string): Promise<{ entries: Array<{ name: string; type: string }> }>;
-  readFile(path: string): Promise<{ content: string; size: number }>;
-  writeFile(path: string, content: string): Promise<{ saved: boolean }>;
-}
+/**
+ * Last-resort inline placeholder (2026-12-12 dog proof): when every
+ * provider fails AND the placeholder file cannot be written, slots
+ * were left src-less — a broken <img> showing alt text only, hero
+ * included. A data-URI always loads, so a slot NEVER ships src-less;
+ * the slot is still counted unresolved so the run cannot claim a
+ * visually complete build.
+ */
+export const PLACEHOLDER_DATA_URI = `data:image/svg+xml;utf8,${encodeURIComponent(PLACEHOLDER_SVG)}`;
 
 function slotKeywords(attr: string, fallback: string): string {
   const kw = attr.trim();
@@ -653,19 +606,6 @@ function stockKeywordsFromHtml(html: string, limit = 6): string {
   return picked.length >= 3 ? picked.join(" ") : "";
 }
 
-async function ensurePlaceholderSvg(transport: TransportLike): Promise<string | null> {
-  try {
-    const existing = await transport.listFiles("assets/images").catch(() => null);
-    if (existing?.entries?.some((e) => e.name === "placeholder.svg")) {
-      return PLACEHOLDER_SVG_PATH;
-    }
-    await transport.writeFile(PLACEHOLDER_SVG_PATH, PLACEHOLDER_SVG);
-    return PLACEHOLDER_SVG_PATH;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Enrich the static site in a workspace. Runs server-side; returns a
  * report describing exactly what was materialized — the caller surfaces
@@ -697,6 +637,7 @@ export async function enrichStaticSiteVisuals(
     unresolvedPlaceholders: [],
     assetsRegistered: 0,
     registrationFailures: [],
+    finalContentHashes: {},
   };
   // One registrar per run: the anchor mission/build resolves once and
   // every materialized image in the run registers against it.
@@ -726,8 +667,18 @@ export async function enrichStaticSiteVisuals(
   // bounds pathological providers (each probe keeps its own 12s timeout)
   // while giving the floor room to do its job. Override with
   // ENRICH_TOTAL_TIMEOUT_MS to tune.
-  const totalTimeoutMs = Number(process.env.ENRICH_TOTAL_TIMEOUT_MS) || 30_000;
-  const overallSignal = AbortSignal.timeout(totalTimeoutMs);
+  // 120s (2026-12-12 dog proof): pollinations' free lane is serialized
+  // at 50s spacing, so a 30s clock physically cannot materialize more
+  // than one generated slot — hero + gallery shipped placeholders while
+  // loremflickr was down (500) and Openverse relevance-rejected the
+  // topic. The run stall watchdog is 12 minutes; 120s stays well inside.
+  const totalTimeoutMs = Number(process.env.ENRICH_TOTAL_TIMEOUT_MS) || 120_000;
+  // The resolve deadline starts AFTER workspace collection + dedupe
+  // seeding (2026-12-12 dog proof): those transport round-trips ate
+  // the clock before the first slot resolve, so every slot aborted
+  // and shipped src-less. Assigned below, before any resolve closure
+  // can run.
+  let overallSignal: AbortSignal = AbortSignal.timeout(totalTimeoutMs);
   try {
     const fileSet = new Set<string>();
     // P0 R3 (audit D4): HTML pages are gathered during the same
@@ -781,11 +732,12 @@ export async function enrichStaticSiteVisuals(
     // Seed dedupe with images already in the workspace (e.g. materialized
     // by image.stock earlier in the same run): a slot/gallery resolve that
     // lands on identical bytes must retry for a different photo instead of
-    // shipping a second copy. Bounded — at most 60 image files hashed.
+    // shipping a second copy. Bounded — at most 16 image files hashed
+    // (each is a transport round-trip; 60 starved the resolve clock).
     const IMAGE_EXT = /\.(png|jpe?g|webp|gif|avif)$/i;
     let hashedExisting = 0;
     for (const p of fileSet) {
-      if (hashedExisting >= 60) break;
+      if (hashedExisting >= 16) break;
       if (!IMAGE_EXT.test(p)) continue;
       const h = await contentHash(p);
       if (h) {
@@ -793,6 +745,9 @@ export async function enrichStaticSiteVisuals(
         hashedExisting += 1;
       }
     }
+    // Resolve clock starts now — collection/seeding time is not
+    // provider time (see overallSignal declaration).
+    overallSignal = AbortSignal.timeout(totalTimeoutMs);
     // Source URLs already resolved this run — providers skip them so two
     // slots never embed the same photo.
     const usedImageUrls = new Set<string>();
@@ -810,8 +765,15 @@ export async function enrichStaticSiteVisuals(
       signal: AbortSignal = overallSignal,
     ): Promise<{ resolved: ResolvedImage; saved: InsertAssetResult; sitePath: string; hash: string | null } | null> => {
       const excluded = new Set<string>();
-      for (let round = 0; round < 4 && !signal.aborted; round++) {
-        const resolved = await resolveSlotImage(kw, seed + round, signal, providerAttempts, excluded, usedImageUrls);
+      // Real-photography only (Larry ruling 2026-12-12): with no
+      // generator lane behind them, a transient download failure must
+      // retry the SAME real-photo provider with a fresh seed/URL before
+      // the provider is excluded — otherwise one 503 dead-ends the slot.
+      const failedUrls = new Set<string>();
+      const providerFailures = new Map<string, number>();
+      for (let round = 0; round < 6 && !signal.aborted; round++) {
+        const avoid = new Set([...usedImageUrls, ...failedUrls]);
+        const resolved = await resolveSlotImage(kw, seed + round, signal, providerAttempts, excluded, avoid);
         if (!resolved) return null;
         if (usedImageUrls.has(resolved.url)) {
           seed += 1;
@@ -819,10 +781,7 @@ export async function enrichStaticSiteVisuals(
         }
         let saved: InsertAssetResult | null = null;
         try {
-          const download = () => insertAssetFromUrl(resolved.url, { nameHint, signal }, transport);
-          saved = isPollinationsImageUrl(resolved.url)
-            ? await withPollinationsDownloadSlot(download, signal)
-            : await download();
+          saved = await insertAssetFromUrl(resolved.url, { nameHint, signal }, transport);
         } catch {
           saved = null;
         }
@@ -830,13 +789,14 @@ export async function enrichStaticSiteVisuals(
           usedImageUrls.add(resolved.url);
           return { resolved, saved, sitePath: saved.sitePath, hash: await contentHash(saved.sitePath) };
         }
-        excluded.add(resolved.provider);
+        failedUrls.add(resolved.url);
+        const failures = (providerFailures.get(resolved.provider) ?? 0) + 1;
+        providerFailures.set(resolved.provider, failures);
+        if (failures >= 2) excluded.add(resolved.provider);
         // The resolve-stage attempt already recorded "resolved" (probe or
         // selection succeeded) — record the download-stage failure too so
         // providersFailed names the lane that actually failed, not just
-        // the lanes that never resolved (pollinations skips its probe:
-        // its download IS the billed request, so a 402 there is the only
-        // failure signal the lane ever emits).
+        // the lanes that never resolved.
         providerAttempts.push({ provider: resolved.provider, status: "failed" });
         seed += 1;
       }
@@ -848,15 +808,34 @@ export async function enrichStaticSiteVisuals(
       placement?: SlotPlacementInput,
     ): Promise<{ sitePath: string; url: string; assetId: string | null } | null> => {
       if (signal.aborted) return null;
-      if (report.imagesResolved + report.imagesFailed >= budget) return null;
+      // Failed resolves must not starve later slots (2026-12-12 dog
+      // proof: two gallery slots shipped placeholder after earlier
+      // provider misses consumed the budget).
+      if (report.imagesResolved >= budget) return null;
       // Dedupe: distinct keywords can still resolve to the same photo
       // (provider seed collisions shipped visibly duplicated gallery
       // images) — hash the saved bytes and retry once with a bumped seed
       // and varied keywords; a still-identical image counts as a failure
       // so the slot falls back to the honest placeholder.
       let attempt = await downloadViaProviders(keywords, keywords.slice(0, 30), signal);
+      if (!attempt) {
+        // Broader retry: long slot subjects ("groomer brushing fluffy
+        // dog in salon") relevance-reject everywhere; the head nouns
+        // usually resolve a real relevant photo.
+        const broad = keywords.split(/\s+/).filter((w) => w.length > 2).slice(0, 3).join(" ");
+        if (broad && broad !== keywords) {
+          seed += 3;
+          attempt = await downloadViaProviders(broad, broad.slice(0, 30), signal);
+        }
+      }
+      if (!attempt && topic && topic !== keywords) {
+        // Slot-specific keywords missed every real-photo provider;
+        // retry once with the site topic before honest placeholder.
+        seed += 7;
+        attempt = await downloadViaProviders(topic, topic.slice(0, 30), signal);
+      }
       let hash = attempt?.hash ?? null;
-      if (hash && usedHashes.has(hash)) {
+      for (let dupRound = 0; hash && usedHashes.has(hash) && dupRound < 3; dupRound++) {
         // Duplicate bytes — remove the just-written copy so the workspace
         // never carries two identical images, then retry for a different
         // photo with a bumped seed and varied keywords.
@@ -869,21 +848,22 @@ export async function enrichStaticSiteVisuals(
           }
         }
         seed += 1000;
-        const varied = `${keywords} scene`;
+        const varied = dupRound === 0 ? `${keywords} scene` : topic;
         attempt = await downloadViaProviders(varied, varied.slice(0, 30), signal);
         hash = attempt?.hash ?? null;
-        if (hash && usedHashes.has(hash)) {
-          seed += 1;
-          report.imagesFailed += 1;
-          if (attempt?.saved.path) {
-            try {
-              await transport.deleteFile(attempt.saved.path);
-            } catch {
-              // See above — unreferenced duplicate is acceptable.
-            }
+        if (!attempt) break;
+      }
+      if (hash && usedHashes.has(hash)) {
+        seed += 1;
+        report.imagesFailed += 1;
+        if (attempt?.saved.path) {
+          try {
+            await transport.deleteFile(attempt.saved.path);
+          } catch {
+            // See above — unreferenced duplicate is acceptable.
           }
-          return null;
         }
+        return null;
       }
       seed += 1;
       if (!attempt) {
@@ -973,12 +953,25 @@ export async function enrichStaticSiteVisuals(
           placementFromTag(slot.raw, file, "img", phase1Snapshot, slot.index),
         );
         const sitePath = placed?.sitePath ?? null;
-        const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport));
-        if (!finalSrc) continue;
+        // NO REPEATS (Larry ruling 2026-12-13): a resolved photo is
+        // never reused in a second slot — the groomer photo appearing
+        // twice in one gallery reads as fake. An exhausted GALLERY
+        // slot drops out entirely (fewer slots, quality over count);
+        // hero/about slots keep the honest labeled placeholder and
+        // stay named unresolved so the quality gate still sees them.
         if (!sitePath) {
+          // Never ship placeholder.svg (Larry full-love): unresolved
+          // hero/gallery/about slot drops, named unresolved so the
+          // quality gate fails honestly instead of rendering fake.
           report.placeholdersUsed += 1;
-          fileSet.add(PLACEHOLDER_SVG_PATH);
+          if (!report.unresolvedPlaceholders.includes(`image slot: ${slot.keywords ?? "photo"}`)) {
+            report.unresolvedPlaceholders.push(`image slot: ${slot.keywords ?? "photo"}`);
+          }
+          html = html.replace(slot.raw, "");
+          changed = true;
+          continue;
         }
+        const finalSrc = sitePath;
         // The slot label is REPLACED by the permanent asset identity
         // (data-litt-asset="<canonical id>") when registration produced
         // one — never left as a bare keyword slot, never silently
@@ -1007,7 +1000,14 @@ export async function enrichStaticSiteVisuals(
           placementFromTag(full, file, "bg", phase2Snapshot, m.index ?? 0),
         );
         const sitePath = placed?.sitePath ?? null;
-        if (!sitePath) continue;
+        if (!sitePath) {
+          // Hero/background failure must be named, not silent
+          // (Larry 2026-12-13: hero shipped with no photo).
+          report.placeholdersUsed += 1;
+          const label = `background slot: ${String(kw)}`;
+          if (!report.unresolvedPlaceholders.includes(label)) report.unresolvedPlaceholders.push(label);
+          continue;
+        }
         const styleM = (pre + post).match(STYLE_ATTR_RE);
         const bgDecl = `background-image:url('${sitePath}');background-size:cover;background-position:center;`;
         const inner = styleM
@@ -1030,7 +1030,9 @@ export async function enrichStaticSiteVisuals(
       for (const ref of refs) {
         const src = ref.src;
         const isExternal = /^https?:\/\//i.test(src);
-        const isPlaceholder = /via\.placeholder|placehold\.|dummyimage|fakeimg/i.test(src);
+        const isPlaceholder =
+          /via\.placeholder|placehold\.|dummyimage|fakeimg/i.test(src) ||
+          isGeneratedImageUrl(src);
         // A LOCAL placeholder reference (the model wrote the finished
         // page with <img src="assets/images/placeholder.svg"> slots
         // directly — the 2026-11-11 Food Court shape) is a slot to
@@ -1077,10 +1079,7 @@ export async function enrichStaticSiteVisuals(
           // Rehost the hotlink into the project — persists in deploys.
           const rehostDownload = () =>
             insertAssetFromUrl(src, { nameHint: "external-image" }, transport);
-          const saved = await (isPollinationsImageUrl(src)
-            ? withPollinationsDownloadSlot(rehostDownload, overallSignal)
-            : rehostDownload()
-          ).catch(() => null);
+          const saved = await rehostDownload().catch(() => null);
           if (saved?.success && saved.sitePath) {
             // Register the rehosted bytes as a project asset too — a
             // rehost is a materialization like any other, and the Media
@@ -1121,26 +1120,38 @@ export async function enrichStaticSiteVisuals(
             const alt = ref.raw.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
             const placed = await resolveImage(alt || topic, overallSignal, refPlacement);
             const sitePath = placed?.sitePath ?? null;
-            const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport));
-            if (!finalSrc) continue;
             if (!sitePath) {
               report.placeholdersUsed += 1;
-              fileSet.add(PLACEHOLDER_SVG_PATH);
+              if (!report.unresolvedPlaceholders.includes(src)) report.unresolvedPlaceholders.push(src);
+              html = html.replace(ref.raw, ref.kind === "img" ? "" : ref.raw.replace(src, ""));
+              changed = true;
+              continue;
             }
-            html = html.replace(ref.raw, rewritePlaced(finalSrc, placed?.assetId ?? null));
+            html = html.replace(ref.raw, rewritePlaced(sitePath, placed?.assetId ?? null));
             changed = true;
           }
         } else if (isPlaceholder || isLocalPlaceholder || relMissing) {
           const alt = ref.raw.match(/\balt\s*=\s*["']([^"']*)["']/i)?.[1] ?? "";
           const placed = await resolveImage(alt || topic, overallSignal, refPlacement);
           const sitePath = placed?.sitePath ?? null;
-          const finalSrc = sitePath ?? (await ensurePlaceholderSvg(transport));
-          if (!finalSrc) continue;
+          if (!sitePath && ref.kind === "img" && (isPlaceholder || isLocalPlaceholder)) {
+            // Unresolved placeholder slot drops out (quality over
+            // count) instead of shipping placeholder.svg and failing
+            // the test-evidence stage.
+            report.placeholdersUsed += 1;
+            if (!report.unresolvedPlaceholders.includes(src)) report.unresolvedPlaceholders.push(src);
+            html = html.replace(ref.raw, "");
+            changed = true;
+            continue;
+          }
           if (!sitePath) {
             report.placeholdersUsed += 1;
-            fileSet.add(PLACEHOLDER_SVG_PATH);
+            if (!report.unresolvedPlaceholders.includes(src)) report.unresolvedPlaceholders.push(src);
+            html = html.replace(ref.raw, ref.kind === "img" ? "" : ref.raw.replace(src, ""));
+            changed = true;
+            continue;
           }
-          html = html.replace(ref.raw, rewritePlaced(finalSrc, placed?.assetId ?? null));
+          html = html.replace(ref.raw, rewritePlaced(sitePath, placed?.assetId ?? null));
           changed = true;
         }
       }
@@ -1148,6 +1159,7 @@ export async function enrichStaticSiteVisuals(
       if (changed) {
         await transport.writeFile(file, html);
         report.filesChanged.push(file);
+        report.finalContentHashes[file] = createHash("sha256").update(html).digest("hex");
       }
     }
 
@@ -1211,7 +1223,7 @@ export async function enrichStaticSiteVisuals(
         const galleryImg = (sitePath: string, n: number, assetId?: string | null) => {
           const alt = `${title || h1 || "Site"} — photo ${n}`.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
           const assetAttr = assetId ? ` data-litt-asset="${assetId}"` : "";
-          return `<img src="${sitePath}"${assetAttr} alt="${alt}" style="width:100%;height:220px;object-fit:cover;border-radius:12px;display:block;" loading="lazy">`;
+          return `<img src="${sitePath}"${assetAttr} alt="${alt}" style="width:100%;height:220px;object-fit:cover;border-radius:12px;display:block;" loading="eager">`;
         };
 
         // Workspace top-up first. Images already persisted in the
@@ -1377,6 +1389,7 @@ export async function enrichStaticSiteVisuals(
               ? html.replace(/<\/body>/i, `${section}</body>`)
               : html + section;
           await transport.writeFile(entry, html);
+          report.finalContentHashes[entry] = createHash("sha256").update(html).digest("hex");
           if (!report.filesChanged.includes(entry)) report.filesChanged.push(entry);
         }
       }
@@ -1417,9 +1430,18 @@ export async function enrichStaticSiteVisuals(
     // named on the report: the artifact is honest (the placeholder
     // renders, never a broken <img>), but the run must not be able to
     // claim a visually complete build while they remain.
-    report.unresolvedPlaceholders = report.audit
-      ? [...new Set(report.audit.placeholderRefs)]
-      : [];
+    report.unresolvedPlaceholders = [
+      ...new Set([
+        ...report.unresolvedPlaceholders,
+        ...(report.audit ? report.audit.placeholderRefs : []),
+        // Any slot still carrying data-litt-image after every phase
+        // is unresolved by definition (2026-12-12 dog proof shipped
+        // five of them) — name it even if the audit missed it.
+        ...[...finalHtml.matchAll(/data-litt-image\s*=\s*["']([^"']*)["']/gi)].map(
+          (m) => `image slot: ${m[1]}`,
+        ),
+      ]),
+    ];
     return report;
   } catch (err) {
     console.warn("[enrich] enrichStaticSiteVisuals aborted:", err instanceof Error ? err.message : err);

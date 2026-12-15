@@ -324,3 +324,29 @@ describe("new section kinds (topic packs §4.4)", () => {
     expect(r.html).not.toContain('name="name"');
   });
 });
+
+describe("compose output passes the design contract gate", () => {
+  it("a composed page has no design-contract violations (2026-12-12 dog-build regression)", async () => {
+    const { findDesignContractViolations } = await import("./design-contract");
+    const plan = validateSitePlan(VALID_PLAN).plan as SitePlan;
+    expect(findDesignContractViolations(composeSiteHtml(plan))).toEqual([]);
+  });
+});
+
+describe("compose testimonials are sample-labeled by the renderer", () => {
+  it("an invented attribution never reaches the page (2026-12-12 dog-build regression)", async () => {
+    const { validateNoFabricatedContent } = await import("../publish/fabrication-guard");
+    const plan = validateSitePlan({
+      ...VALID_PLAN,
+      sections: [
+        { kind: "testimonials", items: [{ quote: "Great grooming, my dog loved it!", author: "Pet Services", role: "Happy Customer" }] },
+        { kind: "footer", text: "Spring Lake" },
+      ],
+    }).plan as SitePlan;
+    const html = composeSiteHtml(plan);
+    expect(html).not.toContain("Pet Services");
+    expect(html).toContain("Sample review");
+    const result = validateNoFabricatedContent({ files: [{ path: "index.html", content: html }] });
+    expect(result.violations.filter((v) => v.section === "Testimonials")).toEqual([]);
+  });
+});

@@ -261,7 +261,7 @@ export interface PausedRunRecord {
    * already held build scope when it paused. Absent on legacy rows
    * and before the migration is applied (treated as no scope).
    */
-  buildScope?: { grants: boolean; authorized: boolean };
+  buildScope?: { grants: boolean; authorized: boolean; approvalPauses?: number };
 }
 
 interface PausedRunRow {
@@ -364,7 +364,7 @@ export async function createPausedRun(input: {
   /** Pre-pause tool-call evidence — see PausedRunRecord.priorToolCalls. */
   priorToolCalls?: RunResult["toolCalls"];
   /** ACC-07 build-scope state — see PausedRunRecord.buildScope. */
-  buildScope?: { grants: boolean; authorized: boolean };
+  buildScope?: { grants: boolean; authorized: boolean; approvalPauses?: number };
   /** P0 R1 checkpoint creation failure — see PausedRunRecord.checkpointFailure. */
   checkpointFailure?: string | null;
   /** P0 R6 destructive-action card data — see PausedRunRecord.destructiveAction. */
@@ -730,6 +730,32 @@ export async function getLatestPausedRunForConversation(
   const record = await expireIfStale(rowToRecord(data as PausedRunRow));
   await settleRunForExpiredGate(record);
   return recoverStaleRun(record);
+}
+
+/** FR-091: newest APPROVED paused run carrying a build-scope grant for
+ *  this conversation + project. Used only to carry the grant into an
+ *  explicit Retry of the failed turn it belonged to. */
+export async function getApprovedBuildScopeGrant(
+  conversationId: string,
+  userId: string,
+  projectId: string,
+): Promise<PausedRunRecord | null> {
+  if (!supabaseAdmin) return null;
+  const { data, error } = await supabaseAdmin
+    .from(TABLE)
+    .select("*")
+    .eq("conversation_id", conversationId)
+    .eq("user_id", userId)
+    .eq("project_id", projectId)
+    .eq("status", "approved")
+    .order("created_at", { ascending: false })
+    .limit(5);
+  if (error || !data) return null;
+  for (const row of data as PausedRunRow[]) {
+    const record = rowToRecord(row);
+    if (record.buildScope?.grants || record.buildScope?.authorized) return record;
+  }
+  return null;
 }
 
 export async function resolvePausedRun(

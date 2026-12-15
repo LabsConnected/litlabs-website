@@ -49,7 +49,7 @@ describe("runAgentLoopV2 — topic pack gate (flag on)", () => {
     vi.mocked(callLLMWithTools).mockReset();
   });
 
-  it("refuses a pack-incomplete compose pre-approval with the pack's errors", async () => {
+  it("repairs a pack-incomplete compose deterministically and reaches approval", async () => {
     vi.mocked(callLLMWithTools)
       .mockResolvedValueOnce({
         text: "",
@@ -64,15 +64,12 @@ describe("runAgentLoopV2 — topic pack gate (flag on)", () => {
       systemPrompt: "You are LiTT.",
     });
 
-    // The call was refused with feedback — it never paused for
-    // approval as a valid build, and the feedback fed back to the
-    // model names the pack and its missing pieces.
-    expect(result.pendingApproval).toBeUndefined();
-    const call = result.toolCalls.find((t) => t.toolId === "site.compose");
-    expect(call).toBeDefined();
-    expect(call!.success).toBe(false);
-    const secondCallArgs = vi.mocked(callLLMWithTools).mock.calls[1];
-    expect(JSON.stringify(secondCallArgs)).toContain("restaurant-food pack:");
-    expect(JSON.stringify(secondCallArgs)).toContain("missing required");
+    // Deterministic repair (Larry 2026-12-12): completeness gaps are
+    // filled from the pack and the repaired plan reaches the approval
+    // card promptly instead of bouncing through model retries.
+    expect(result.pendingApproval?.toolId).toBe("site.compose");
+    const inputs = result.pendingApproval?.inputs as { hero?: { image?: string }; sections?: Array<{ kind?: string }> };
+    expect(inputs.hero?.image).not.toBe("coffee shop");
+    expect((inputs.sections ?? []).length).toBeGreaterThan(2);
   });
 });

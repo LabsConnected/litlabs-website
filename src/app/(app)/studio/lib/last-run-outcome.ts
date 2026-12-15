@@ -131,9 +131,38 @@ export interface ProjectRunTruth {
 
 const FAILURE_NOTE_MAX = 220;
 
+/**
+ * Raw internal/provider error text must never headline the preview
+ * strip (Larry's 2026-12-11 paste: "Starter template — the last build
+ * failed: User not found" — a dead provider key's 401 body, alarming
+ * and meaningless to him). Known raw shapes map to plain words; the
+ * transcript work log keeps the detailed record.
+ */
+const RAW_FAILURE_NOTES: ReadonlyArray<{ re: RegExp; note: string }> = [
+  {
+    re: /^user not found\.?$/i,
+    note: "an AI provider sign-in failed, so the build could not run.",
+  },
+  {
+    re: /\b(401|403|unauthorized|invalid api key|authentication failed)\b/i,
+    note: "an AI provider sign-in failed, so the build could not run.",
+  },
+  {
+    re: /\b(429|rate limit|quota|insufficient credits?)\b/i,
+    note: "the AI providers were at their limits, so the build could not run.",
+  },
+  {
+    re: /\b(500|502|503|504|internal server error|bad gateway|service unavailable)\b/i,
+    note: "a provider error stopped the build before it finished.",
+  },
+];
+
 function toFailureNote(content: string): string | null {
   const collapsed = content.replace(/\s+/g, " ").trim();
   if (!collapsed) return null;
+  for (const { re, note } of RAW_FAILURE_NOTES) {
+    if (re.test(collapsed)) return note;
+  }
   return collapsed.length > FAILURE_NOTE_MAX
     ? `${collapsed.slice(0, FAILURE_NOTE_MAX)}…`
     : collapsed;

@@ -39,10 +39,14 @@ import {
 } from "./time-tool";
 import { checkPermission, recordToolCall } from "./permission-gate";
 import type { ConversationTurn } from "./turn-resolver";
+import {
+  detectIncompleteSearchAsk,
+  incompleteSearchClarification,
+} from "./search-intent";
 
 /* ── Types ──────────────────────────────────────────────────────── */
 
-export type ToolId = "weather" | "time" | "web_search" | "web_fetch" | "browser_screenshot" | "none";
+export type ToolId = "weather" | "time" | "web_search" | "web_fetch" | "browser_screenshot" | "clarify" | "none";
 
 /* ── Explicit location extraction ──────────────────────────────── */
 
@@ -142,6 +146,9 @@ const WEATHER_KEYWORDS = [
 
 const WEB_SEARCH_KEYWORDS = [
   "search for",
+  "search up",
+  "nearest",
+  "closest",
   "google",
   "look up",
   "find online",
@@ -226,6 +233,18 @@ const EXPLICIT_SEARCH_PATTERNS = [
   /\bweb\s+search\b/i,
   /\bgoogle\s+(?:it|this|that)\b/i,
   /\blook\s+it\s+up\s+online\b/i,
+  // Larry 2026-12-13: plain spoken search asks are explicit too.
+  // "can you search up the nearest dog groomer" must run the search
+  // tool, never reach a model that refuses live search.
+  /\b(?:can|could)\s+you\s+(?:search|google|look\s+up|find)\b/i,
+  /\bsearch\s+up\b/i,
+  /\b(?:nearest|closest)\b/i,
+  // Local places (Larry 2026-12-13: never invent locations): any
+  // near-me / where-is / places-in ask forces real web search.
+  /\bnear\s+(?:me|by)\b/i,
+  /\bwhere\s+(?:is|are|can i find)\b.*\b(?:in|near|around)\b/i,
+  /\b(?:places?|locations?|shops?|stores?|restaurants?|businesses)\s+(?:in|near|around)\b/i,
+  /\b(?:open now|hours for|address of|phone number for)\b/i,
 ];
 
 /**
@@ -266,7 +285,7 @@ export function detectWebSearchIntent(message: string): boolean {
 export function extractSearchQuery(message: string): string {
   const patterns = [
     /(?:search\s+(?:the\s+)?(?:web|internet|online)\s+for)\s+(.+)/i,
-    /(?:search for|google|look up|find online)\s+(.+)/i,
+    /(?:search up|search for|google|look up|find online)\s+(.+)/i,
     /(?:what's the latest|what is the latest|what's happening|what is happening)\s+(?:on|with|in|about)?\s*(.+)/i,
     /(?:what's the|what is the|current)\s+(?:price of|cost of)?\s*(.+)/i,
     /(?:who won|who is winning|what's the score)\s+(.+)/i,
@@ -375,6 +394,27 @@ export function buildSearchQuery(
 ): string {
   const current = stripResolverAnnotations(message);
 
+  // What-about place swap: rebuild the prior search with the new place
+  // ("dog grooming prices in Spring Lake Michigan" + "Grand Haven" ->
+  // "dog grooming prices in Grand Haven Michigan").
+  if (history && history.length > 0 && isWhatAboutFollowUp(current)) {
+    const place = current
+      .replace(/^(what about|how about|and in|what about in|how about in)\s+/i, "")
+      .replace(/\?+\s*$/, "")
+      .trim();
+    const prior = [...history].reverse().find(
+      (t) => t.role === "user" && detectWebSearchIntent(t.content),
+    );
+    if (place && prior) {
+      const priorQuery = extractSearchQuery(stripResolverAnnotations(prior.content)).replace(/\?+\s*$/, "").trim();
+      const swapped = priorQuery.replace(
+        /\b(?:in|at|near)\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*/,
+        `in ${place}`,
+      );
+      return swapped !== priorQuery ? swapped : `${priorQuery} ${place}`;
+    }
+  }
+
   if (history && history.length > 0 && hasDanglingReference(current)) {
     const referent = extractSearchReferent(history);
     if (referent) {
@@ -398,6 +438,12 @@ export function buildSearchQuery(
  * is a pronoun pointing at an earlier turn ("What is its phone
  * number?" after asking about a park).
  */
+/** "What about in Grand Haven?" / "How about Holland?" — short place swap. */
+export function isWhatAboutFollowUp(message: string): boolean {
+  const trimmed = message.trim();
+  return trimmed.length <= 60 && /^(what about|how about|and in|what about in|how about in)\b/i.test(trimmed);
+}
+
 function isReferentialSearchFollowUp(message: string): boolean {
   if (!hasDanglingReference(message)) return false;
   const trimmed = message.trim();
@@ -512,6 +558,18 @@ export function detectToolIntent(
     }
   }
 
+  // "What about in Grand Haven?" after a lookup (Larry, 2026-12-11):
+  // the follow-up names a new place for the SAME search. Without this
+  // it fell through to the model, which invented prices with no
+  // sources. Only fires when a recent user turn actually searched.
+  if (history && history.length > 0 && isWhatAboutFollowUp(message)) {
+    const recent = history.slice(-6);
+    const searchedBefore = recent.some(
+      (t) => t.role === "user" && detectWebSearchIntent(t.content),
+    );
+    if (searchedBefore) return { tool: "web_search" };
+  }
+
   // Search follow-up: a short referential question ("What is its phone
   // number?") whose subject was named in a recent turn. Runs last so
   // self-contained intents and the weather follow-up keep priority.
@@ -539,8 +597,31 @@ export function detectToolIntent(
 export async function detectAndExecuteTool(
   userId: string,
   message: string,
-  options?: { clientIp?: string; headers?: Headers; history?: ConversationTurn[]; now?: Date },
+  options?: {
+    clientIp?: string;
+    headers?: Headers;
+    history?: ConversationTurn[];
+    now?: Date;
+    /**
+     * Web browsing switch from the chat composer (Larry, 2026-12-11).
+     * False = web_search / web_fetch / browser_screenshot never run;
+     * the turn falls through to the model, which is told browsing is
+     * off. Weather/time are local realtime answers, not browsing,
+     * and are unaffected. Undefined = browsing allowed.
+     */
+    webBrowsingEnabled?: boolean;
+  },
 ): Promise<ToolExecutionResult> {
+  // Incomplete search ask (Larry 2026-12-13): clarify, never deny,
+  // never run a garbage search. Settles here deterministically.
+  if (detectIncompleteSearchAsk(message)) {
+    return {
+      executed: true,
+      toolId: "clarify",
+      text: incompleteSearchClarification(message),
+      metadata: { tool: "clarify", provider: "", realtime: false, location: null },
+    };
+  }
   const intent = detectToolIntent(message, options?.history);
   if (!intent) {
     return {
@@ -557,6 +638,20 @@ export async function detectAndExecuteTool(
 
   if (intent.tool === "time") {
     return executeTimeTool(userId, intent.timePlace ?? null, options?.headers, options?.now);
+  }
+
+  if (
+    options?.webBrowsingEnabled === false &&
+    (intent.tool === "web_search" ||
+      intent.tool === "web_fetch" ||
+      intent.tool === "browser_screenshot")
+  ) {
+    return {
+      executed: false,
+      toolId: "none",
+      text: "",
+      metadata: { tool: "none", provider: "", realtime: false, location: null },
+    };
   }
 
   if (intent.tool === "web_fetch") {

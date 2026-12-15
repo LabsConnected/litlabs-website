@@ -34,6 +34,7 @@ import {
   type StudioSelectionPayload,
 } from "../context/StudioContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
+import { getWebBrowsingEnabled } from "../lib/web-browsing-preference";
 import { notifyAssetsChanged } from "./useAssetsRefresh";
 import {
   isOptimisticConversationId,
@@ -1033,6 +1034,7 @@ export function useCanonicalConversation({
       value: string,
       attachments?: string[],
       projectResume?: { decision: "switch" | "rebind"; clientRequestId: string; confirmedProjectId: string },
+      sendOpts?: { retryOfMessageId?: string },
     ): Promise<SendResult> => {
       const text = value.trim();
       if ((!text && !attachments?.length) || busy) return { accepted: false, persisted: false };
@@ -1527,6 +1529,12 @@ export function useCanonicalConversation({
               images: attachments,
               runtimeContext,
               previewSelection: previewSelectionRef.current ?? undefined,
+              // FR-091: explicit Retry names the failed turn so the
+              // server can carry the already-approved build scope.
+              retryOfMessageId: sendOpts?.retryOfMessageId,
+              // Web browsing switch (Larry, 2026-12-11): read at send
+              // time so the composer's current choice governs.
+              webBrowsing: getWebBrowsingEnabled(),
             }),
             signal: controller.signal,
           });
@@ -2174,7 +2182,7 @@ export function useCanonicalConversation({
     // re-run (see findRetryResendText).
     const resendText = target ? findRetryResendText(target, allMessages) : null;
     if (resendText) {
-      noteResendRejected(await send(resendText));
+      noteResendRejected(await send(resendText, undefined, undefined, { retryOfMessageId: targetRef.id }));
       return;
     }
 
@@ -2196,7 +2204,7 @@ export function useCanonicalConversation({
       if (canonicalTarget?.status === "failed") {
         const canonicalResendText = findRetryResendText(canonicalTarget, freshMessages);
         if (canonicalResendText) {
-          noteResendRejected(await send(canonicalResendText));
+          noteResendRejected(await send(canonicalResendText, undefined, undefined, { retryOfMessageId: canonicalTarget.id }));
           return;
         }
         // Canonically failed and no parent exists anywhere to re-send:

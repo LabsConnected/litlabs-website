@@ -93,6 +93,32 @@ function stateColor(state: ActionRunProjectionResponse["displayState"]): string 
   return "var(--litt-primary)";
 }
 
+/** Raw tool ids are not user copy: "files.list completed" -> "Files checked". */
+export function humanizeActivity(activity: string | null | undefined): string | null {
+  const raw = (activity ?? "").trim();
+  if (!raw) return null;
+  const known: Record<string, string> = {
+    "files.list completed": "Files checked",
+    "files.read completed": "File read",
+    "files.write completed": "File saved",
+    "site.compose completed": "Page built",
+    "site.compose running": "Building the page",
+  };
+  if (known[raw.toLowerCase()]) return known[raw.toLowerCase()];
+  if (/^[a-z]+\.[a-z_]+\s+(completed|running|failed)$/i.test(raw)) {
+    const [tool, verb] = raw.split(/\s+/);
+    const name = tool.split(".").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+    return `${name} ${verb.toLowerCase() === "completed" ? "done" : verb.toLowerCase()}`;
+  }
+  return raw;
+}
+
+/** An "active" run with no update for 3+ minutes is stalled, not Working. */
+export function isStaleActiveRun(updatedAt: string, nowMs: number): boolean {
+  const t = Date.parse(updatedAt);
+  return Number.isFinite(t) && nowMs - t > 3 * 60_000;
+}
+
 const POLL_INTERVAL_MS = 2000;
 const MAX_POLL_DELAY_MS = 30_000;
 
@@ -211,8 +237,11 @@ export function ActionRunStatusPanel({
   }
 
   const deployment = projection.capabilities.deployment;
-  const stateLabel = STATE_LABELS[projection.displayState] ?? projection.displayState;
-  const headline = projection.currentActivity ?? `${stateLabel} · ${projection.run.status}`;
+  const stale = !busy && ["queued","starting","running","stopping"].includes(projection.displayState) && isStaleActiveRun(projection.run.updatedAt, Date.now());
+  const stateLabel = stale ? "Stalled" : (STATE_LABELS[projection.displayState] ?? projection.displayState);
+  const headline = stale
+    ? `No update since ${new Date(projection.run.updatedAt).toLocaleTimeString()} — send a message to restart it.`
+    : humanizeActivity(projection.currentActivity) ?? stateLabel;
 
   return (
     <section
@@ -243,7 +272,7 @@ export function ActionRunStatusPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
-          {STAGES.map((stage) => {
+          {STAGES.filter((stage) => (projection.capabilities[stage.key]?.status ?? "not_started") !== "not_started").map((stage) => {
             const capability = projection.capabilities[stage.key];
             const status = capability?.status ?? "not_started";
             return (

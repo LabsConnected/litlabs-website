@@ -391,7 +391,7 @@ export default function MobileToolsSheet(props: MobileToolsSheetProps) {
       {props.tasks && props.tasks.length > 0 && (
         <>
           <SectionHeader>Tasks</SectionHeader>
-          {props.tasks.map((task) => (
+          {props.tasks.filter((task, i, all) => { const generic = /^(new conversation|untitled|new task)/i.test(task.title.trim()); if (!generic || props.activeTaskId === task.id) return true; const firstGeneric = all.findIndex((x) => /^(new conversation|untitled|new task)/i.test(x.title.trim()) && props.activeTaskId !== x.id && x.status !== "failed"); return i === (firstGeneric >= 0 ? firstGeneric : all.findIndex((x) => /^(new conversation|untitled|new task)/i.test(x.title.trim()))); }).map((task) => (
             <div
               key={task.id}
               className="flex min-h-12 w-full items-center gap-1 rounded-xl border px-1"

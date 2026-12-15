@@ -16,10 +16,10 @@ export function BrandLogo({
   className = "",
   variant = "mark",
 }: BrandLogoProps) {
-  const iconSrc =
-    variant === "full"
-      ? "/branding/littree-labstudios-logo.png"
-      : "/brand/litt-robot-96.png";
+  // Larry 2026-12-13: old colorful oval logo out everywhere. Both
+  // variants wear the current LiTT robot mark; "full" adds the wordmark.
+  const iconSrc = "/brand/litt-robot-96.png";
+  const showWordmark = showText || variant === "full";
 
   return (
     <Link
@@ -29,16 +29,16 @@ export function BrandLogo({
     >
       <Image
         src={iconSrc}
-        alt="LiTTree LabStudios Logo"
-        width={variant === "full" ? size * 3 : size}
+        alt="LiTT"
+        width={size}
         height={size}
         priority
-        sizes={variant === "full" ? `${size * 3}px` : `${size}px`}
-        className="shrink-0 rounded-lg object-contain drop-shadow-[0_0_10px_rgba(139,92,246,0.55)]"
+        sizes={`${size}px`}
+        className="shrink-0 rounded-lg object-contain"
       />
 
-      {showText && (
-        <span className="truncate text-sm font-black tracking-[-0.02em] text-white">
+      {showWordmark && (
+        <span className="whitespace-nowrap text-sm font-black tracking-[-0.02em] text-white">
           <span>LiTTree</span>
           <span className="ml-1 text-zinc-300">LabStudios</span>
         </span>

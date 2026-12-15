@@ -54,18 +54,14 @@ export default function MobileStudioTopBar({
 }: MobileStudioTopBarProps) {
   return (
     <header
-      // Stacking (FR-062): the LiTT chat sheet is a fixed full-viewport
-      // dialog at z-[10021] with a z-[10020] backdrop, and this bar is
-      // in-flow — so while the sheet was open it painted over the bar,
-      // and the project switcher (rendered here precisely when chatOpen)
-      // was permanently covered on mobile: present in the DOM and
-      // keyboard-activatable, but no pointer could ever reach it. The
-      // bar therefore stacks above the sheet, following the
-      // MobileBottomSheet precedent (z-[10022]+ for surfaces that must
-      // stay reachable over the chat sheet). The sheet's own slim top
-      // bar sits at the viewport top, above this bar's strip, so no
-      // sheet control is covered in return; geometry is unchanged.
-      className="relative z-[10022] flex h-[var(--studio-header-h)] shrink-0 items-center gap-1 border-b px-2"
+      // One-header architecture (Larry, 2026-12-10): this bar renders
+      // only while a tool surface is open. While chat is open the
+      // LiTTMobileSheet owns the single phone header (project picker,
+      // Back to Studio, New Chat, one menu). The former FR-062
+      // z-[10022] overlay stacked this bar over the sheet, producing
+      // duplicated New Chat/menu buttons and clipping the chat card
+      // heading behind the project selector — removed at the root.
+      className="relative flex h-[var(--studio-header-h)] shrink-0 items-center gap-1 border-b px-2"
       style={BAR_STYLE}
       data-testid="mobile-studio-topbar"
     >

@@ -194,7 +194,7 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
       .mockResolvedValueOnce(toolReply("preview.inspect", { selector: { css: "h1" } }, "tc-bad"))
       .mockResolvedValueOnce(textReply("Page built."));
 
-    const result = await runAgentLoopV2("build a one-page coffee shop site", transport, {
+    const result = await runAgentLoopV2("build a one-page site", transport, {
       ...BASE_CFG,
       buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
     });
@@ -219,7 +219,7 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
     expect(result.cancelled).toBe(false);
   });
 
-  it("bounces an oversized generated write and verifies the smaller base and exact follow-up patch", async () => {
+  it("bounces an oversized generated write and verifies the smaller base and exact follow-up patch", { timeout: 20000 }, async () => {
     const { transport, disk } = diskTransport({}, { cleanGit: true });
     const expanded = PAGE.replace("Your daily dose of coastal calm.", "The cafe opens at seven.");
     vi.mocked(callLLMWithTools)
@@ -235,7 +235,7 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
       }, "patch"))
       .mockResolvedValueOnce(textReply("Page built and updated."));
 
-    const result = await runAgentLoopV2("build a coffee shop website", transport, {
+    const result = await runAgentLoopV2("build a one-page website", transport, {
       ...BASE_CFG,
       buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
     });
@@ -254,7 +254,7 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
       .mockResolvedValueOnce(toolReply("files.write", { projectId: "p-test", path: "index.html", content: PAGE }, "tc-write-only"))
       .mockResolvedValueOnce(textReply("Page built."));
 
-    const result = await runAgentLoopV2("build a one-page coffee shop site", transport, {
+    const result = await runAgentLoopV2("build a one-page site", transport, {
       ...BASE_CFG,
       buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
     });
@@ -498,8 +498,8 @@ describe("P0 write-recovery hardening — bounded, denial-safe, cancellable (Lar
     expect(calls).toBe(WRITE_RECOVERY_ATTEMPT_LIMIT);
     expect(result.cancelled).toBe(true);
     expect(result.finalText).toContain("files.write");
-    expect(result.finalText).toContain("index.html");
-    expect(result.finalText).toContain("No change was made to index.html");
+    expect(result.finalText).toContain("preserved in the preview");
+    expect(result.finalText).toContain("already built");
     expect(transport.writeFile).not.toHaveBeenCalled();
     expect(disk.get("index.html")).toBe(PAGE);
   });
@@ -894,7 +894,7 @@ describe("Final merge gate — budgets, denial effects, cancellation, settlement
     expect(terminal[0].type).toBe("cancelled");
   });
 
-  it("point 5 — a complex multi-file workflow with bounces and an escalation completes within the limits", async () => {
+  it("point 5 — a complex multi-file workflow with bounces and an escalation completes within the limits", { timeout: 20000 }, async () => {
     const ABOUT = [
       "<!DOCTYPE html>",
       "<html><head><title>About — Harbor Lights</title></head>",

@@ -23,6 +23,7 @@ import { useClerkAuth } from "@/hooks/useClerkAuth";
 import { STUDIO_EVENT_OPEN_CODE_VIEW, STUDIO_EVENT_OPEN_FILE } from "@/lib/canvas/panel-actions";
 import type { ConnectionCapabilities } from "../../hooks/useConnectionSummary";
 import { StudioFilePreview } from "../StudioFilePreview";
+import { attemptWorkspacePrepare } from "@/lib/studio/host-exec-session";
 
 const StudioPlanSurface = dynamic(() => import("../StudioPlanSurface"), { ssr: false });
 
@@ -333,6 +334,24 @@ export function CodeWorkspace({
   const [mutating, setMutating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>("split");
+  // Files panel hideable one tap, remembered (Larry 2026-12-13).
+  const [filesHidden, setFilesHidden] = useState(() => {
+    try { return window.localStorage.getItem("litt-code-files-hidden") !== "0"; } catch { return true; }
+  });
+  const toggleFiles = () => setFilesHidden((v) => {
+    try { window.localStorage.setItem("litt-code-files-hidden", v ? "0" : "1"); } catch {}
+    return !v;
+  });
+  const [copiedAll, setCopiedAll] = useState(false);
+  const [splitPct, setSplitPct] = useState(() => { try { const v = Number(window.localStorage.getItem("litt-code-split-pct")); return v >= 25 && v <= 75 ? v : 45; } catch { return 45; } });
+  const splitRowRef = useRef<HTMLDivElement | null>(null);
+  const onDividerPointer = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const row = splitRowRef.current; if (!row) return;
+    const move = (ev: PointerEvent) => { const r = row.getBoundingClientRect(); const pct = Math.min(75, Math.max(25, ((ev.clientX - r.left) / r.width) * 100)); setSplitPct(pct); try { window.localStorage.setItem("litt-code-split-pct", String(Math.round(pct))); } catch {} };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  };
   const [codeBoxView, setCodeBoxView] = useState<CodeBoxView>("code");
   // Rail consolidation: the run section's active tab (Plan first).
   const [runSection, setRunSection] = useState<CodeRunSection>("plan");
@@ -346,6 +365,7 @@ export function CodeWorkspace({
   // yank the scroll position.
   const pendingRevealRef = useRef<{ path: string; line: number } | null>(null);
   const activeTabRef = useRef<string | null>(null);
+  const openFileRef = useRef<((path: string) => Promise<void>) | null>(null);
   useEffect(() => {
     activeTabRef.current = activeTab;
   }, [activeTab]);
@@ -422,6 +442,33 @@ export function CodeWorkspace({
     }
   }, [projectId, requestJson]);
 
+  // Retry that actually recovers: ask the server to prepare the
+  // workspace again (the same guarded helper the board banner uses),
+  // then reload the directory. If preparation cannot succeed here,
+  // the plain reason replaces the banner instead of a futile loop.
+  const [reconnecting, setReconnecting] = useState(false);
+  const retryWorkspace = useCallback(async () => {
+    if (!projectId || reconnecting) return;
+    setReconnecting(true);
+    try {
+      const outcome = await attemptWorkspacePrepare(projectId, async () =>
+        fetch(`/api/studio-projects/${encodeURIComponent(projectId)}/workspace/prepare`, {
+          method: "POST",
+          credentials: "include",
+          headers: await authHeaders(true),
+          signal: AbortSignal.timeout(120000),
+        }),
+      );
+      if (outcome.kind === "failed") {
+        setError("Your project workspace still isn't connected. Chat still works — tap Retry to try reconnecting again.");
+        return;
+      }
+      await loadDirectory(".");
+    } finally {
+      setReconnecting(false);
+    }
+  }, [projectId, reconnecting, authHeaders, loadDirectory]);
+
   // Reset state ONLY when the actual project identity changes.
   // Uses a ref to compare — callback identity changes, preparation status
   // changes, or directory refreshes must NOT trigger a reset.
@@ -436,7 +483,14 @@ export function CodeWorkspace({
       setConflictPaths(new Set());
       setError(null);
     }
-    if (projectId) void loadDirectory(".");
+    if (projectId) {
+      void loadDirectory(".");
+      // Restore last open file (Larry 2026-12-13: open file lost on return).
+      try {
+        const last = window.localStorage.getItem(`litt-code-open-file:${projectId}`);
+        if (last) void openFileRef.current?.(last);
+      } catch {}
+    }
   }, [projectId, loadDirectory]);
 
   // Find a file entry by path to get metadata (size, etc.)
@@ -484,6 +538,33 @@ export function CodeWorkspace({
       setFileLoading(false);
     }
   }, [projectId, requestJson, openTabs, findFileEntry]);
+
+  useEffect(() => { openFileRef.current = openFile; }, [openFile]);
+  // Auto-open main file (Larry 2026-12-13: never blank "No file open"
+  // when the project has files): index.html first, else first text file.
+  const autoOpenAttemptRef = useRef<{ projectId: string; at: number } | null>(null);
+  useEffect(() => {
+    if (!projectId || activeTab || openTabs.length > 0) return;
+    const root = entries["."];
+    if (!root || root.length === 0) {
+      const timer = window.setTimeout(() => { void loadDirectory(".", true); }, 3000);
+      return () => window.clearTimeout(timer);
+    }
+    const main = root.find((e) => e.type === "file" && e.name === "index.html")
+      ?? root.find((e) => e.type === "file" && isTextFile(e.path));
+    if (!main) return;
+    const last = autoOpenAttemptRef.current;
+    if (last?.projectId === projectId && Date.now() - last.at < 5000) {
+      const timer = window.setTimeout(() => { autoOpenAttemptRef.current = null; void openFile(main.path); }, 5000);
+      return () => window.clearTimeout(timer);
+    }
+    autoOpenAttemptRef.current = { projectId, at: Date.now() };
+    void openFile(main.path);
+  }, [projectId, entries, activeTab, openTabs.length, openFile, loadDirectory]);
+  useEffect(() => {
+    if (!projectId || !activeTab) return;
+    try { window.localStorage.setItem(`litt-code-open-file:${projectId}`, activeTab); } catch {}
+  }, [projectId, activeTab]);
 
   // Save file
   const saveFile = useCallback(async (path: string) => {
@@ -956,6 +1037,7 @@ export function CodeWorkspace({
           })}
         </div>
         )}
+        <button type="button" onClick={toggleFiles} className="shrink-0 rounded px-2 py-0.5 text-[10px] font-bold transition" style={{ color: "var(--text-muted)" }} aria-label={filesHidden ? "Show files" : "Hide files"} title={filesHidden ? "Show files" : "Hide files"} data-testid="code-files-toggle">{filesHidden ? "Show files" : "Hide files"}</button>
         <div className="flex-1" />
         {/* Editor-region toggle — only meaningful in the Code view */}
         {effectiveCodeBoxView === "code" && (
@@ -985,10 +1067,17 @@ export function CodeWorkspace({
       </div>
 
       {/* Error banner */}
-      {error && (
-        <div className="shrink-0 border-b px-3 py-1.5 text-[11px]" style={{ borderColor: "rgba(239,68,68,0.2)", backgroundColor: "rgba(239,68,68,0.06)", color: "#dc2626" }}>
-          {error}
-          <button type="button" onClick={() => setError(null)} className="ml-2 text-[10px] underline">dismiss</button>
+      {error && projectId && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-[11px]" style={{ borderColor: "rgba(227,179,65,0.25)", backgroundColor: "rgba(227,179,65,0.07)", color: "var(--text-secondary)" }} role="status" data-testid="code-workspace-notice">
+          <span className="min-w-0 flex-1">
+            {/workspace not ready|workspace.*(failed|unavailable|not connected)/i.test(error)
+              ? "Your project workspace isn't connected yet — chat still works. Reconnect to load your files."
+              : error}
+          </span>
+          <button type="button" onClick={() => void retryWorkspace()} disabled={reconnecting} className="rounded px-2 py-0.5 text-[10px] font-bold underline disabled:opacity-40">
+            {reconnecting ? "Reconnecting…" : "Retry"}
+          </button>
+          <button type="button" onClick={() => setError(null)} className="text-[10px] underline">dismiss</button>
         </div>
       )}
 
@@ -1012,8 +1101,8 @@ export function CodeWorkspace({
       <div className="flex min-h-0 flex-1" data-testid="code-box-code-view">
         {/* Left: File Explorer */}
         <div
-          className="shrink-0 overflow-y-auto glass-panel"
-          style={{ width: 220, borderRight: "1px solid var(--glass-border)", borderRadius: 0 }}
+          className="w-[220px] shrink-0 overflow-y-auto glass-panel max-[640px]:w-[132px]"
+          style={{ display: filesHidden ? "none" : undefined, borderRight: "1px solid var(--glass-border)", borderRadius: 0 }}
         >
           <div className="sticky top-0 z-10 flex items-center justify-between px-2.5 py-2" style={{ backgroundColor: "var(--studio-surface)", borderBottom: "1px solid var(--studio-border)" }}>
             <span className="text-[10px] font-black uppercase tracking-[0.1em]" style={{ color: "var(--text-muted)" }}>Files</span>
@@ -1077,14 +1166,15 @@ export function CodeWorkspace({
             </div>
           )}
           {(workspaceStatus === "failed" || workspaceStatus === "error") && (
-            <div className="flex items-center gap-1.5 border-b px-2.5 py-1.5 text-[10px]" style={{ borderColor: "rgba(239,68,68,0.2)", color: "#dc2626" }}>
-              <span>Workspace recovery failed</span>
+            <div className="flex flex-wrap items-center gap-1.5 border-b px-2.5 py-1.5 text-[10px]" style={{ borderColor: "rgba(227,179,65,0.25)", color: "var(--text-secondary)" }} role="status">
+              <span>Workspace is not connected yet.</span>
               <button
                 type="button"
-                onClick={() => projectId && void loadDirectory(".")}
-                className="ml-1 rounded px-1.5 py-0.5 text-[9px] font-bold underline hover:bg-white/8"
+                onClick={() => void retryWorkspace()}
+                disabled={reconnecting}
+                className="ml-1 rounded px-1.5 py-0.5 text-[9px] font-bold underline hover:bg-white/8 disabled:opacity-40"
               >
-                Retry
+                {reconnecting ? "Reconnecting…" : "Retry"}
               </button>
             </div>
           )}
@@ -1109,10 +1199,10 @@ export function CodeWorkspace({
         </div>
 
         {/* Center: Editor + Preview */}
-        <div className="flex min-w-0 flex-1">
+        <div ref={splitRowRef} className="flex min-w-0 flex-1 flex-row">
           {/* Editor — shown in code and split modes */}
           {(viewMode === "code" || viewMode === "split") && (
-            <div className="flex min-w-0 flex-1 flex-col" style={viewMode === "split" ? { borderRight: "1px solid var(--studio-border)" } : {}}>
+            <div className="flex min-w-[180px] flex-1 flex-col" style={viewMode === "split" ? { borderRight: "1px solid var(--studio-border)", flexBasis: `${splitPct}%`, flexGrow: 0, flexShrink: 1 } : {}} data-testid="code-editor-region">
               {/* Tabs */}
               <div className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b px-1" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)", minHeight: 32 }}>
                 {openTabs.length === 0 && (
@@ -1135,7 +1225,7 @@ export function CodeWorkspace({
                       }}
                       title={conflicted ? "Changed by LiTT — reload to see the latest before saving" : undefined}
                     >
-                      <span className="truncate max-w-[120px]">{name}</span>
+                      <span className="max-w-[140px] break-all text-left leading-tight" title={tab.path}>{name}</span>
                       {conflicted && <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#ef4444" }} aria-label="External change conflict" />}
                       {!conflicted && dirty && <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "#e3b341" }} />}
                       <button
@@ -1150,6 +1240,9 @@ export function CodeWorkspace({
                   );
                 })}
                 <div className="flex-1" />
+                {activeTabData && (
+                  <button type="button" data-testid="code-copy-all" onClick={() => { void navigator.clipboard?.writeText(activeTabData.content ?? "").then(() => { setCopiedAll(true); window.setTimeout(() => setCopiedAll(false), 1600); }).catch(() => {}); }} className="flex shrink-0 items-center gap-1 rounded px-2 py-1 text-[10px] font-bold transition hover:bg-white/8" style={{ color: "var(--text-muted)" }} title="Copy all code in this file">{copiedAll ? "Copied" : "Copy all"}</button>
+                )}
                 {activeTab && isDirty && writeAccess && (
                   <button
                     type="button"
@@ -1235,13 +1328,12 @@ export function CodeWorkspace({
                       { label: "Explain", prompt: `Explain what ${activeTabData.path} does` },
                       { label: "Fix", prompt: `Find and fix bugs in ${activeTabData.path}` },
                       { label: "Refactor", prompt: `Refactor ${activeTabData.path} for clarity` },
-                      { label: "Ask LiTT", prompt: `Review ${activeTabData.path}` },
                     ].map((action) => (
                       <button
                         key={action.label}
                         type="button"
                         onClick={() => window.dispatchEvent(new CustomEvent("studio:quick-action", { detail: { prompt: action.prompt } }))}
-                        className="rounded px-1.5 py-0.5 text-[9px] font-bold transition hover:bg-white/8"
+                        className="min-h-8 rounded px-2 py-1 text-[10px] font-bold transition hover:bg-white/8 active:scale-95"
                         style={{ color: "var(--text-muted)" }}
                         title={action.prompt}
                       >
@@ -1296,7 +1388,7 @@ export function CodeWorkspace({
 
           {/* File Preview — shown in split and file-preview modes */}
           {(viewMode === "split" || viewMode === "file-preview") && (
-            <div className="flex min-w-0 flex-1 flex-col">
+            <div className="flex min-w-0 flex-1 flex-col max-[640px]:hidden" data-testid="code-file-preview-region">
               <StudioFilePreview
                 projectId={projectId}
                 selection={{
@@ -1319,6 +1411,10 @@ export function CodeWorkspace({
               the preview's current home. CodeWorkspace never mounts
               its own StudioPreviewPanel. Device toggles and preview
               logs travel with StudioPreviewPanel itself. */}
+          {viewMode === "split" && (
+            <div role="separator" aria-label="Drag to resize editor and preview" data-testid="code-split-divider" onPointerDown={onDividerPointer} className="w-2 shrink-0 cursor-col-resize touch-none" style={{ background: "var(--studio-border)" }} />
+          )}
+          {viewMode !== "code" && (
           <div
             className="flex min-w-0 flex-1 flex-col"
             data-testid="code-preview-region"
@@ -1332,7 +1428,7 @@ export function CodeWorkspace({
             // in Split mode, 2/3 in Code mode) while the editor and
             // file preview keep their full shares relative to each
             // other.
-            style={{ borderLeft: "1px solid var(--studio-border)", flexGrow: 2 }}
+            style={{ borderLeft: "1px solid var(--studio-border)", flexGrow: 1, minWidth: 120 }}
           >
             {previewContent ?? previewPlaceholder ?? (
               <div
@@ -1346,6 +1442,7 @@ export function CodeWorkspace({
               </div>
             )}
           </div>
+          )}
         </div>
         </div>
       )}
@@ -1519,7 +1616,7 @@ function FileTree({
               >
                 {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                 <Folder size={12} style={{ color: "var(--text-muted)" }} />
-                <span className="truncate text-[11px] font-medium">{name}</span>
+                <span className="min-w-0 break-all text-left text-[11px] font-medium leading-tight" title={item.path}>{name}</span>
                 {item.gitStatus && <GitBadge status={item.gitStatus} />}
               </button>
               <div className="flex shrink-0 items-center opacity-0 transition group-hover:opacity-100">
@@ -1543,7 +1640,7 @@ function FileTree({
             style={{ color: isActive ? "#9b4dff" : "var(--text-secondary)" }}
           >
             <FileText size={11} style={{ color: isActive ? "#9b4dff" : "var(--text-muted)" }} />
-            <span className="truncate text-[11px]" style={{ fontWeight: isActive ? 700 : 400 }}>{name}</span>
+            <span className="min-w-0 break-all text-left text-[11px] leading-tight" style={{ fontWeight: isActive ? 700 : 400 }} title={item.path}>{name}</span>
             {item.gitStatus && <GitBadge status={item.gitStatus} />}
           </button>
           <div className="flex shrink-0 items-center opacity-0 transition group-hover:opacity-100">

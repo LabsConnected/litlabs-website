@@ -99,10 +99,11 @@ describe("StudioPreviewPanel inspector bridge", () => {
     const onSelectionChange = vi.fn();
     const { iframe } = await renderCrossOriginPreview(onSelectionChange);
 
-    inspectorMessage(iframe, { source: "litt-inspector", type: "ready" });
+    inspectorMessage(iframe, { source: "litt-inspector", type: "ready", token: "preview-token-123" });
     inspectorMessage(iframe, {
       source: "litt-inspector",
       type: "select",
+      token: "preview-token-123",
       payload: { label: "Checkout button", selector: "main > button:nth-of-type(2)", tagName: "button" },
     });
 
@@ -122,7 +123,7 @@ describe("StudioPreviewPanel inspector bridge", () => {
 
     inspectorMessage(
       iframe,
-      { source: "litt-inspector", type: "select", payload: { label: "x", selector: "x", tagName: "div" } },
+      { source: "litt-inspector", type: "select", token: "preview-token-123", payload: { label: "x", selector: "x", tagName: "div" } },
       "https://evil.example.com",
     );
 
@@ -136,7 +137,7 @@ describe("StudioPreviewPanel inspector bridge", () => {
 
     inspectorMessage(
       iframe,
-      { source: "litt-inspector", type: "select", payload: { label: "x", selector: "x", tagName: "div" } },
+      { source: "litt-inspector", type: "select", token: "preview-token-123", payload: { label: "x", selector: "x", tagName: "div" } },
       PREVIEW_ORIGIN,
       window, // a message from the parent window itself must not count
     );
@@ -149,7 +150,7 @@ describe("StudioPreviewPanel inspector bridge", () => {
     const { iframe } = await renderCrossOriginPreview(onSelectionChange);
 
     inspectorMessage(iframe, { type: "select", payload: { label: "x", selector: "x", tagName: "div" } });
-    inspectorMessage(iframe, { source: "litt-inspector", type: "select", payload: { label: "x" } });
+    inspectorMessage(iframe, { source: "litt-inspector", type: "select", token: "preview-token-123", payload: { label: "x" } });
     inspectorMessage(iframe, "litt-inspector");
 
     expect(onSelectionChange).not.toHaveBeenCalled();
@@ -169,7 +170,7 @@ describe("StudioPreviewPanel inspector bridge", () => {
 
   it("does not report unavailability once the bridge has answered", async () => {
     const { iframe } = await renderCrossOriginPreview();
-    inspectorMessage(iframe, { source: "litt-inspector", type: "ready" });
+    inspectorMessage(iframe, { source: "litt-inspector", type: "ready", token: "preview-token-123" });
     await new Promise((resolve) => setTimeout(resolve, 2700));
     expect(screen.queryByText("Element selection is unavailable for this preview.")).toBeNull();
   });
@@ -178,10 +179,11 @@ describe("StudioPreviewPanel inspector bridge", () => {
     const onSelectionChange = vi.fn();
     const { iframe, postMessageSpy } = await renderCrossOriginPreview(onSelectionChange);
 
-    inspectorMessage(iframe, { source: "litt-inspector", type: "ready" });
+    inspectorMessage(iframe, { source: "litt-inspector", type: "ready", token: "preview-token-123" });
     inspectorMessage(iframe, {
       source: "litt-inspector",
       type: "select",
+      token: "preview-token-123",
       payload: { label: "Nav", selector: "nav", tagName: "nav" },
     });
     await screen.findByTestId("preview-selection");

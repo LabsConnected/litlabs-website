@@ -50,18 +50,16 @@
   text-shadow: 0 0 28px rgba(184, 255, 46, 0.55);
 }
 
+/* Flat black backdrop (Larry's ruling, 2026-12-10): the purple/green
+   aurora + grid treatment read as a checkerboard on his phone. The
+   hero and closing CTA now sit on the same flat black as the rest of
+   the page; green accents unchanged. */
 .litt-home-mockup .hm-grid-bg {
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
-  background-size: 44px 44px;
+  background-image: none;
 }
 
 .litt-home-mockup .hm-noise {
-  background-image:
-    radial-gradient(circle at 18% 18%, rgba(168, 85, 247, 0.22), transparent 28%),
-    radial-gradient(circle at 82% 22%, rgba(184, 255, 46, 0.16), transparent 30%),
-    radial-gradient(circle at 50% 90%, rgba(124, 58, 237, 0.22), transparent 34%);
+  background-image: none;
 }
 
 .litt-home-mockup .hm-card-hover {

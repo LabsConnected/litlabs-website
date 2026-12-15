@@ -179,3 +179,29 @@ describe("settleRunOutcome â€” user-facing honesty (2026-11-19 incident)", () =>
     expect(s.completedWithWarning).toBeUndefined();
   });
 });
+
+describe("settleRunOutcome — publish-only run, no checkpoint (2026-12-12 dog proof)", () => {
+  const publishInput: RunSettlementInput = {
+    cancelled: false,
+    toolCalls: [
+      { toolId: "project.deploy", success: true, summary: "Published preview", mutating: true },
+    ],
+    qualityVerdictOk: true,
+    workspaceChange: {
+      status: "unknown",
+      unknownReason: "No pre-mutation checkpoint was recorded to compare against.",
+    },
+    deploymentRequired: true,
+    deploymentVerified: true,
+  };
+  it("verified deployment settles completed despite unknown workspace evidence", () => {
+    const s = settleRunOutcome(publishInput);
+    expect(s.outcome).toBe("completed");
+    expect(s.failureContributors.map((c) => c.kind)).not.toContain("verification_unknown");
+  });
+  it("unverified deployment still fails", () => {
+    const s = settleRunOutcome({ ...publishInput, deploymentVerified: false });
+    expect(s.outcome).toBe("failed");
+    expect(s.failureContributors.map((c) => c.kind)).toContain("deployment_missing");
+  });
+});

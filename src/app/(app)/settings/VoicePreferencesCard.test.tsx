@@ -94,3 +94,4 @@ describe("VoicePreferencesCard — persistence wiring", () => {
     expect(toggleFor("Spoken replies")).toHaveAttribute("aria-checked", "false");
   });
 });
+

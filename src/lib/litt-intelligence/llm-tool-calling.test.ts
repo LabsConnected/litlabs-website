@@ -1868,12 +1868,36 @@ describe("callLLMWithTools — exhaustion and privacy", () => {
     } catch (err) {
       expect(err).toBeInstanceOf(AllRoutesFailedError);
       const e = err as AllRoutesFailedError;
-      expect(e.message).toMatch(/All tool-calling models failed/);
+      expect(e.message).toMatch(/LiTT hit a snag reaching its models/);
       expect(e.failures.length).toBeGreaterThanOrEqual(2);
       expect(e.failures.map((f) => f.provider)).toContain("gemini");
       expect(e.failures.map((f) => f.provider)).toContain("openrouter");
       expect(e.userMessage).toMatch(/AI routes/i);
     }
+  });
+
+  it("deterministic compose fallback triggers when every model fails on a build request", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
+    mockFetch.mockResolvedValue(makeErrorResponse(500, "down"));
+    const composeTool = {
+      id: "site.compose",
+      description: "Compose Site",
+      inputSchema: { type: "object", properties: { title: { type: "string" } }, required: [] },
+    };
+    const result = await callLLMWithTools(
+      "sys",
+      [{ role: "user", content: "Please fix the build error and finish this dog grooming site, keep it blue. Do not publish." }],
+      [composeTool],
+    );
+    expect(result.provider).toBe("deterministic");
+    expect(result.toolCalls).toHaveLength(1);
+    expect(result.toolCalls[0].toolId).toBe("site.compose");
+    const inputs = result.toolCalls[0].inputs as { title: string; theme: string; sections: unknown[] };
+    expect(inputs.title).toBe("Spring Lake Dog Grooming");
+    expect(inputs.theme).toBe("ocean");
+    expect(inputs.sections.length).toBeGreaterThanOrEqual(5);
+    expect(JSON.stringify(inputs)).not.toContain("placeholder.svg");
   });
 
   it("throws AllRoutesFailedError without any fetch when no provider is eligible", async () => {

@@ -102,8 +102,8 @@ describe("CommandComposer — voice failure surfaces on the mic button", () => {
     voice.voiceAvailable = false;
     renderComposer();
 
-    const mic = screen.getByRole("button", { name: "Start voice" });
-    expect(mic.getAttribute("title") ?? "").toMatch(/voice unavailable/i);
+    const mic = screen.getByRole("button", { name: "Start voice conversation" });
+    expect(mic.getAttribute("title") ?? "").toMatch(/unavailable|isn't supported/i);
   });
 
   it("idle with a healthy voice service: plain Start voice, no failure labelling", () => {
@@ -111,7 +111,7 @@ describe("CommandComposer — voice failure surfaces on the mic button", () => {
     voice.voiceAvailable = true;
     renderComposer();
 
-    const mic = screen.getByRole("button", { name: "Start voice" });
+    const mic = screen.getByRole("button", { name: "Start voice conversation" });
     expect(mic.getAttribute("title") ?? "").not.toMatch(/unavailable/i);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -127,6 +127,6 @@ describe("CommandComposer — voice failure surfaces on the mic button", () => {
     renderComposer();
 
     expect(screen.getByRole("alert")).toHaveTextContent(/didn't hear anything/i);
-    expect(screen.getByRole("button", { name: "Start voice" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start voice conversation" })).toBeInTheDocument();
   });
 });

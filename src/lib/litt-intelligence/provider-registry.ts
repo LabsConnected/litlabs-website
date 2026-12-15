@@ -133,6 +133,14 @@ export interface RouteRequirements {
    * as the safety net for mid-run degradation of the proven models.
    */
   reliableFileWriting?: boolean;
+  /**
+   * First step of a BUILD run (approval latency, Larry 2026-12-13):
+   * the local route gets a short attempt cap so a slow local model
+   * cannot stack 150s ahead of the cloud fallback before the user
+   * even sees an approval card. Local still goes first; it just has
+   * 30s to prove it on step one.
+   */
+  fastFirstStep?: boolean;
 }
 
 export interface RoutePlanOptions {
@@ -467,9 +475,28 @@ function providerDefs(requirements?: RouteRequirements): ProviderDef[] {
       // load (multi-GB GGUF) plus a real single-page generation measured
       // ~117s on this dev host (CPU-heavy inference). Per-route cap only;
       // the agent deadline still bounds the attempt.
-      timeoutMs: Number(process.env.OLLAMA_TIMEOUT_MS) || 300_000,
+      // Local-first cap 150s: measured first steps sat silent 215-618s
+      // (Larry, 2026-12-13) because a 300s Ollama attempt stacked ahead
+      // of cloud fallbacks. 150s still covers the ~117s cold generation.
+      timeoutMs:
+        Number(process.env.OLLAMA_TIMEOUT_MS) ||
+        (requirements?.fastFirstStep
+          ? 30_000
+          : process.env.LITT_LOCAL_FIRST === "1"
+            ? 150_000
+            : 300_000),
       credentialState: () => "not_required",
-      models: () => [process.env.OLLAMA_MODEL || "auto"],
+      // FR-090: on BUILD runs the reliable-file-writer filter below drops
+      // the "auto" sentinel (no registry record), which silently emptied
+      // the local route so it was never attempted. Offer the
+      // registry-proven local writers instead; a not-installed tag fails
+      // model-scoped and the next candidate is tried.
+      models: () =>
+        process.env.OLLAMA_MODEL
+          ? [process.env.OLLAMA_MODEL]
+          : requirements?.reliableFileWriting
+            ? ["litt-hermes:64k", "litt-coder:32k", "litt-coder:16k"]
+            : ["auto"],
     },
     {
       provider: "byok",
@@ -1022,8 +1049,23 @@ export function planBasicRoutes(
       // serve a build step. Non-build runs never reach this filter —
       // their routing is unchanged.
       models = models.filter(
-        (m) => findModelRecord(def.provider, m)?.capabilities.reliableFileWriting === true,
+        // BYOK serves OpenAI models on the user's key: its registry
+        // record lives under "openai", not "byok" (2026-12-12: the
+        // filter silently emptied the BYOK route on build runs).
+        (m) => findModelRecord(def.provider === "byok" ? "openai" : def.provider, m)?.capabilities.reliableFileWriting === true,
       );
+    }
+
+    if (models.length === 0) {
+      // FR-090: never push an empty route — it produces misleading
+      // "fallback to=X" logs while X is never attempted.
+      excluded.push({
+        provider: def.provider,
+        reason: requirements.reliableFileWriting === true
+          ? "no_reliable_file_writer_models"
+          : "no_models",
+      });
+      continue;
     }
 
     providers.push({
@@ -1056,7 +1098,19 @@ export function planBasicRoutes(
   // Preferred route first: the provider carrying the honoured model hint
   // moves to the front, then healthy before degraded, preserving base order.
   const hintedProvider = hint?.kind === "route" ? hint.provider : undefined;
+  // FR-090 local-first: when LITT_LOCAL_FIRST=1 (set only in the local
+  // stack's .env.local, never in production), the LOCAL route is the
+  // working route and cloud free routes are the fallback. An explicit
+  // A non-local model hint does NOT outrank local-first (the Studio
+  // default picker value is a cloud hint; honouring it first silently
+  // defeated local-first in the 2026-12-11 golden re-proof).
+  const localFirst = process.env.LITT_LOCAL_FIRST === "1";
   providers.sort((a, b) => {
+    if (localFirst) {
+      const aLocal = a.costClass === "LOCAL" ? 0 : 1;
+      const bLocal = b.costClass === "LOCAL" ? 0 : 1;
+      if (aLocal !== bLocal) return aLocal - bLocal;
+    }
     const aHint = a.provider === hintedProvider ? 0 : 1;
     const bHint = b.provider === hintedProvider ? 0 : 1;
     if (aHint !== bHint) return aHint - bHint;

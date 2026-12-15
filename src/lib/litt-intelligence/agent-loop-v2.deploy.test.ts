@@ -38,6 +38,18 @@ vi.mock("./tool-registry", () => ({
         approvalPolicy: { required: true, autoApproveReadOnly: false, requireExplicitForMutations: true, neverAllow: false },
       },
       {
+        id: "deploy.preview",
+        name: "Publish Preview",
+        description: "Publish the user's project (station alias of project.deploy)",
+        inputSchema: { type: "object", properties: {}, required: [] },
+        readOnly: false,
+        enabled: true,
+        risk: "high",
+        requiredPermissions: ["deploy:create"],
+        permissionLevel: "workspace-write",
+        approvalPolicy: { required: true, autoApproveReadOnly: false, requireExplicitForMutations: true, neverAllow: false },
+      },
+      {
         id: "files.write",
         name: "Write File",
         description: "Write a file",
@@ -303,6 +315,30 @@ describe("ACC-10 Defect 2 — a run whose instruction never asked to deploy cann
     // The build itself stands, reported as built — not published.
     expect(result.toolCalls.map((c) => c.toolId)).toContain("files.write");
     expect(result.finalText).toBe("Built the page.");
+  });
+
+  it("refuses a deploy.preview alias call chained onto a build ask — no approval card (2026-12-11)", async () => {
+    execute.mockResolvedValue({ ok: true, result: { success: true, path: "index.html" } });
+    callLLMWithTools
+      .mockResolvedValueOnce({
+        text: "Writing the page.",
+        toolCalls: [{ toolCallId: "c1", toolId: "files.write", inputs: { path: "index.html", content: "<h1>hi</h1>" } }],
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({
+        text: "Now I will publish it.",
+        toolCalls: [{ toolCallId: "c2", toolId: "deploy.preview", inputs: {} }],
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({ text: "Built the page.", toolCalls: [], model: "test-model" });
+
+    const result = await runAgentLoopV2("build a dog grooming website", transport(), config);
+
+    expect(result.pendingApproval).toBeUndefined();
+    const refusal = result.toolCalls.find((t) => t.toolId === "deploy.preview");
+    expect(refusal?.success).toBe(false);
+    expect(refusal?.summary).toMatch(/did not ask to deploy/i);
+    expect(execute.mock.calls.some((c) => c[0] === "deploy.preview")).toBe(false);
   });
 
   it("still deploys when the instruction asks for it alongside content work", async () => {

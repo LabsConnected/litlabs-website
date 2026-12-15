@@ -29,14 +29,17 @@ vi.mock("./BrandMark", () => ({
 
 import MarketingHeader from "./MarketingHeader";
 
-// Larry's site audit (2026-09-23 round 2): nav cut to four items —
-// Studio · AI Chat · CLI · Business Services · Pricing · Docs (hybrid nav, 2026-12-05). Labels and hrefs must match.
-const EXPECTED_ORDER = ["Studio", "AI Chat", "CLI", "Business Services", "Pricing", "Docs"];
+// Nav order: AI Chat · CLI · Business Services · Pricing · Docs.
+// Studio was removed from the nav (Larry, 2026-12-11) because the
+// header's "Open Studio" / "Start free" button is already the one
+// Studio door — a Studio nav row only repeated it. Labels and hrefs
+// must match.
+const EXPECTED_ORDER = ["AI Chat", "CLI", "Business Services", "Pricing", "Docs"];
 
-const EXPECTED_HREFS = ["/studio", "/chat", "/cli", "/#business-services", "/pricing", "/docs"];
+const EXPECTED_HREFS = ["/chat", "/cli", "/#business-services", "/pricing", "/docs"];
 
-describe("MarketingHeader nav order (audit round 2)", () => {
-  it("renders the desktop nav with exactly the four required items", () => {
+describe("MarketingHeader nav order", () => {
+  it("renders the desktop nav with exactly the required items", () => {
     render(<MarketingHeader />);
     const nav = screen.getByLabelText("Primary navigation");
     const links = within(nav).getAllByRole("link");
@@ -55,8 +58,9 @@ describe("MarketingHeader nav order (audit round 2)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
     const mobileNav = await screen.findByLabelText("Mobile navigation");
     const links = within(mobileNav).getAllByRole("link");
-    // Mobile rows render "Label <chevron>", so strip the icon's text.
-    expect(links.map((l) => l.textContent?.replace(/\s*$/, "") ?? "")).toEqual(
+    // Mobile rows render an icon chip, the label, and a chevron;
+    // only the label carries text.
+    expect(links.map((l) => l.textContent?.trim() ?? "")).toEqual(
       EXPECTED_ORDER,
     );
     expect(

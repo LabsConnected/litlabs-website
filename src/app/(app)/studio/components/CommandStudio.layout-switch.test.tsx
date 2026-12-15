@@ -659,7 +659,9 @@ describe("CommandStudio — regular layout's smarter right side (Amendment 8)", 
     // CodeWorkspace is lazy-loaded; wait for its preview region.
     await waitFor(() => expect(previewPanels()).toHaveLength(1));
     expect(previewPanels()[0].getAttribute("data-refresh-key")).toBe("0");
-    await user.click(screen.getByTestId("workspace-tab-preview"));
+    await user.click(screen.getByTestId("workspace-tab-plan"));
+    await settle();
+    await user.click(screen.getByTestId("workspace-tab-code"));
     await settle();
     expect(previewPanels()).toHaveLength(1);
     expect(previewPanels()[0].getAttribute("data-refresh-key")).toBe("0");
@@ -693,3 +695,4 @@ describe("CommandStudio — regular layout's smarter right side (Amendment 8)", 
     expect(screen.queryByTestId("classic-live-run")).toBeNull();
   });
 });
+

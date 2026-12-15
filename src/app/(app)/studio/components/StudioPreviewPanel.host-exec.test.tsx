@@ -67,7 +67,7 @@ describe("StudioPreviewPanel — host-execution truth (wave-4)", () => {
     const notice = await screen.findByTestId("preview-host-exec-notice");
     expect(notice).toHaveTextContent(HOST_EXECUTION_UNAVAILABLE_MESSAGE);
     expect(screen.getByText(HOST_EXECUTION_UNAVAILABLE_LABEL)).toBeInTheDocument();
-    expect(screen.queryByText("Static View failed to start")).toBeNull();
+    expect(screen.queryByText("Preview failed to start")).toBeNull();
     expect(screen.queryByText("Workspace preparation failed")).toBeNull();
 
     // No false affordances: neither the body action nor the toolbar icon.
@@ -94,7 +94,7 @@ describe("StudioPreviewPanel — host-execution truth (wave-4)", () => {
     renderPanel();
 
     await waitFor(() => {
-      expect(screen.getByText("Static View failed to start")).toBeInTheDocument();
+      expect(screen.getByText("Preview failed to start")).toBeInTheDocument();
     });
     expect(screen.queryByTestId("preview-host-exec-notice")).toBeNull();
     const action = screen.getByTestId("preview-prepare");
@@ -208,7 +208,7 @@ describe("StudioPreviewPanel — host-execution truth on the prepare path (POST 
     const notice = await screen.findByTestId("preview-host-exec-notice");
     expect(notice).toHaveTextContent(HOST_EXECUTION_UNAVAILABLE_MESSAGE);
     expect(screen.getByText(HOST_EXECUTION_UNAVAILABLE_LABEL)).toBeInTheDocument();
-    expect(screen.queryByText("Static View failed to start")).toBeNull();
+    expect(screen.queryByText("Preview failed to start")).toBeNull();
     // The raw serialized server error must never render verbatim.
     expect(document.body.textContent).not.toContain("Workspace prepare failed (503)");
     expect(document.body.textContent).not.toContain('"code"');
@@ -232,7 +232,7 @@ describe("StudioPreviewPanel — host-execution truth on the prepare path (POST 
 
     const notice = await screen.findByTestId("preview-host-exec-notice");
     expect(notice).toHaveTextContent(HOST_EXECUTION_UNAVAILABLE_MESSAGE);
-    expect(screen.queryByText("Static View failed to start")).toBeNull();
+    expect(screen.queryByText("Preview failed to start")).toBeNull();
     expect(document.body.textContent).not.toContain("Workspace prepare failed (503)");
     expect(screen.queryByTestId("preview-prepare")).toBeNull();
     expect(screen.queryByTestId("preview-restart")).toBeNull();
@@ -252,7 +252,7 @@ describe("StudioPreviewPanel — host-execution truth on the prepare path (POST 
     renderPanel();
 
     await waitFor(() => {
-      expect(screen.getByText("Static View failed to start")).toBeInTheDocument();
+      expect(screen.getByText("Preview failed to start")).toBeInTheDocument();
     });
     expect(screen.getByText("Workspace preparation failed")).toBeInTheDocument();
     expect(screen.queryByTestId("preview-host-exec-notice")).toBeNull();
@@ -273,7 +273,7 @@ describe("StudioPreviewPanel — host-execution truth on the prepare path (POST 
     renderPanel();
 
     await waitFor(() => {
-      expect(screen.getByText("Static View failed to start")).toBeInTheDocument();
+      expect(screen.getByText("Preview failed to start")).toBeInTheDocument();
     });
     // Raw machine payload is mapped to the human fallback sentence…
     expect(screen.getByText("The preview failed to start. Try restarting it.")).toBeInTheDocument();

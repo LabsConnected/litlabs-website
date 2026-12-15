@@ -563,13 +563,11 @@ describe("Board-only shell — the full-window board", () => {
     expect(screen.getAllByTestId("studio-project-files")).toHaveLength(1);
     await user.click(screen.getByTestId("board-chat-tab-jobs"));
     expect(screen.getByTestId("board-chat-jobs")).toBeTruthy();
-    expect(screen.getByTestId("board-chat-jobs-plan")).toBeTruthy();
-    expect(screen.getByTestId("board-chat-jobs-checks")).toBeTruthy();
+    expect(screen.queryByTestId("board-chat-jobs-plan")).toBeNull();
+    expect(screen.queryByTestId("board-chat-jobs-checks")).toBeNull();
     // The Open Checks action renders only when CommandStudio wires
     // onOpenChecks (Jobs props wiring) — it summons the ONE board
     // Checks (health) panel, never a second checks instance.
-    await user.click(screen.getByTestId("board-chat-jobs-open-checks"));
-    await waitFor(() => expect(screen.getByTestId("board-binding-health")).toBeTruthy());
     expect(screen.getAllByTestId("studio-project-files")).toHaveLength(1);
   });
 });

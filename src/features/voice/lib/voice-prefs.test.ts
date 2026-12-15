@@ -49,7 +49,7 @@ describe("voice-prefs — shared keys with VoiceSessionContext", () => {
     expect(readAutoSendEnabled()).toBe(false);
   });
 
-  it("tts defaults to enabled when nothing is stored", () => {
+  it("tts defaults to enabled when nothing is stored (Larry 2026-12-13)", () => {
     expect(readTtsEnabled()).toBe(true);
   });
 

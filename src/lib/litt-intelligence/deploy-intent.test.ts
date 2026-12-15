@@ -204,9 +204,12 @@ describe("instructionRequestsDeploy (ACC-10 Defect 2)", () => {
     ).toBe(false);
   });
 
-  it("isDeployTool covers exactly the two deploy tools", () => {
+  it("isDeployTool covers the deploy tools and the deploy.preview station alias", () => {
     expect(isDeployTool({ id: "project.deploy" })).toBe(true);
     expect(isDeployTool({ id: "deploy.execute" })).toBe(true);
+    // Regression 2026-12-11: a build run chained deploy.preview
+    // unprompted because the alias was missing from the guard set.
+    expect(isDeployTool({ id: "deploy.preview" })).toBe(true);
     expect(isDeployTool({ id: "files.write" })).toBe(false);
     expect(isDeployTool({ id: "site.compose" })).toBe(false);
   });

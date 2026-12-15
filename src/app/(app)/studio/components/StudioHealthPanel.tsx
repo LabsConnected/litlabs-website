@@ -151,6 +151,7 @@ export default function StudioHealthPanel({
   conversationId = null,
   refreshKey = 0,
   runTrigger = 0,
+  hideWhenEmpty = false,
 }: {
   mode: "checks" | "approvals";
   projectId: string | null;
@@ -161,6 +162,8 @@ export default function StudioHealthPanel({
   refreshKey?: number;
   /** Incremented externally to trigger run-all checks */
   runTrigger?: number;
+  /** Approvals mode: render nothing when the queue is empty (Jobs). */
+  hideWhenEmpty?: boolean;
 }) {
   const { getToken } = useClerkAuth();
   const { state: runtime } = useProjectRuntime();
@@ -382,6 +385,7 @@ export default function StudioHealthPanel({
   if (mode === "approvals") {
     const legacyApprovals = payload.pendingApprovals;
     const approvalsEmpty = legacyApprovals.length === 0 && runApprovals.length === 0;
+    if (hideWhenEmpty && approvalsEmpty && !error) return null;
     return (
       <div className="space-y-3" data-testid="studio-approvals-panel">
         <div className="flex items-center justify-between"><div><div className="text-[10px] font-black uppercase tracking-[0.16em]" style={{ color: "var(--text-secondary)" }}>Pending approvals</div><div className="mt-1 text-[9px]" style={{ color: "var(--text-muted)" }}>Server-enforced actions for this project.</div></div><button type="button" onClick={() => { void load(); void loadRunApprovals(); }} disabled={loading} className="grid h-10 w-10 place-items-center rounded-lg hover:bg-white/8 disabled:opacity-40" aria-label="Refresh approvals"><RefreshCw size={13} className={loading ? "animate-spin" : ""} /></button></div>

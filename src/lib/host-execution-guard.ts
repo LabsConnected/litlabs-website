@@ -112,11 +112,40 @@ function hostnameOf(hostHeader: string): string {
  * Funnel still receives requests from untrusted parties, so those are refused.
  * Local execution is for the developer's own browser on the same machine only.
  */
-export function isUntrustedLocalRequest(headers: { get(name: string): string | null }): boolean {
-  if (PROXY_HEADERS.some((h) => headers.get(h) !== null)) return true;
+export const TAILNET_TERMINAL_HOSTS_VAR = "LITT_TAILNET_TERMINAL_HOSTS";
+
+export function tailnetTerminalHosts(env: Env = process.env): Set<string> {
+  return new Set((env[TAILNET_TERMINAL_HOSTS_VAR] ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+}
+export function isTailnetTerminalHost(hostname: string, env: Env = process.env): boolean {
+  const h = hostname.trim().toLowerCase();
+  return tailnetTerminalHosts(env).has(h) || h.endsWith(".ts.net");
+}
+
+function isTailnetIp(ip: string): boolean {
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip.trim());
+  if (!m) return ip.trim() === "::1";
+  const a = Number(m[1]); const b = Number(m[2]);
+  return a === 127 || (a === 100 && b >= 64 && b <= 127);
+}
+
+export function isUntrustedLocalRequest(
+  headers: { get(name: string): string | null },
+  env: Env = process.env,
+): boolean {
   const host = headers.get("host");
   if (!host) return true;
-  return !LOOPBACK_HOSTS.has(hostnameOf(host));
+  const hostname = hostnameOf(host);
+  if (LOOPBACK_HOSTS.has(hostname)) {
+    return PROXY_HEADERS.some((h) => headers.get(h) !== null);
+  }
+  if (!isTailnetTerminalHost(hostname, env)) return true;
+  if (["cf-connecting-ip", "cf-ray", "true-client-ip", "via"].some((h) => headers.get(h) !== null)) return true;
+  const forwardedFor = headers.get("x-forwarded-for") ?? headers.get("x-real-ip");
+  if (forwardedFor && !forwardedFor.split(",").every((ip) => isTailnetIp(ip))) return true;
+  const forwardedHost = headers.get("x-forwarded-host");
+  if (forwardedHost && hostnameOf(forwardedHost) !== hostname) return true;
+  return false;
 }
 
 export const HOST_EXECUTION_DISABLED_CODE = "HOST_EXECUTION_DISABLED" as const;

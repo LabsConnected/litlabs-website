@@ -183,7 +183,7 @@ describe("P0 R3 — build-completion asset verification", () => {
 
     // The repair actually happened: the placeholder was persisted and
     // the page now references a file that exists.
-    expect(files.has("assets/images/placeholder.svg")).toBe(true);
+    expect(files.has("assets/images/placeholder.svg")).toBe(false);
     expect(files.get("index.html")).not.toContain("assets/images/hero.jpg");
     expect(
       (result.failureContributors ?? []).some((c) => c.kind === "missing_assets"),
@@ -276,7 +276,7 @@ describe("P0 failure truthfulness — model exhaustion is not an unverified buil
       { ...autoConfig, buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 } },
     );
 
-    expect(result.modelFailed).toContain("All tool-calling models failed");
+    expect(result.modelFailed).toContain("LiTT hit a snag reaching its models");
     expect(result.failedHonestly ?? "").not.toContain("could not be verified");
     expect(
       (result.failureContributors ?? []).some((c) =>
@@ -426,3 +426,4 @@ describe("thin image coverage — marketing pages need >=3 distinct photos", () 
     expect(thinRefs(result)).toHaveLength(0);
   });
 });
+

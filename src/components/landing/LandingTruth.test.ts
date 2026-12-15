@@ -16,12 +16,12 @@ describe("public landing demo truth", () => {
     // 2026-12-05) removed that simulated panel entirely: the only build
     // proof on the homepage is now the real, live Grand Haven Roofing
     // site, linked at its real address and labeled an example build.
-    expect(homePage).toContain(
-      "Example build: a roofing site LiTT designed, wrote and published from one brief. Open it, it’s live.",
-    );
-    expect(homePage).toContain(
-      "https://www.litlabs.net/sites/e15fb697-03a1-43c5-a4d4-71f163ef2d79/",
-    );
+    // Larry 2026-12-10 scratched the Grand Haven Roofing card; showcase is
+    // one-of-each category preview builds, accurately labeled.
+    expect(homePage).not.toContain("e15fb697-03a1-43c5-a4d4-71f163ef2d79");
+    expect(homePage).toContain("AAA Roofing LLC");
+    expect(homePage).toContain('label: "Preview build"');
+    expect(homePage).toContain("https://litt-preview-aaa-roofing.netlify.app/");
     expect(homePage).not.toContain("Example workspace panel");
     expect(homePage).not.toContain("Recorded preview");
     expect(homePage).not.toContain("After Midnight");

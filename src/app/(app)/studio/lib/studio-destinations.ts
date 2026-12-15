@@ -117,7 +117,7 @@ export const DIRECTIVE_STAGES: readonly DirectiveStage[] = [
 ];
 
 export const DIRECTIVE_STAGE_LABELS: Record<DirectiveStage, string> = {
-  plan: "Plan",
+  plan: "Dashboard",
   "canvas-design": "Canvas & Design",
   code: "Code",
   // The standalone preview surface is named "Static View" (Larry,

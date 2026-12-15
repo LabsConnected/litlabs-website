@@ -16,6 +16,7 @@
 import type { SitePlan, SitePlanSection } from "../site-compose";
 import type { BlockReq, PackSectionReq, TopicPack } from "./types";
 import { normText } from "./pack-validation";
+import { FULL_LOVE_PROMPT } from "../full-love";
 
 // ─── Skeleton (§4.3.2) ───────────────────────────────────────────────
 
@@ -153,6 +154,7 @@ export function buildPackBrief(pack: TopicPack): string {
   const lines: string[] = [];
   lines.push(`## Topic pack: ${pack.label} (${pack.id})`);
   lines.push(pack.summary);
+  lines.push(FULL_LOVE_PROMPT);
   lines.push(
     `Build this site with ONE site.compose call whose plan satisfies the ${pack.id} pack, and pass "pack": "${pack.id}" in the call. ` +
       `Theme default: ${pack.themeDefaults.theme}, accentHue ${pack.themeDefaults.accentHue} (override only if the user asked).`,
@@ -197,6 +199,11 @@ export function buildPackBrief(pack: TopicPack): string {
     `Completeness floor: at least ${pack.completeness.minSections} sections, gallery at least ${pack.completeness.galleryMinImages} images` +
       (pack.completeness.testimonialsMin ? `, at least ${pack.completeness.testimonialsMin} testimonials` : "") +
       `. A plan that misses a requirement is rejected with the exact missing pieces — fix and re-emit.`,
+  );
+  lines.push(
+    "No-invention override (FR-093): required sections/fields never override the no-invention rule. " +
+      "Prices the user did not provide are [Your price]; hours are [Your opening hours]; " +
+      "omit testimonials and must-mention claims the user did not provide rather than inventing them.",
   );
   lines.push(`Start from this skeleton and fill every shell with real copy for the user's business:`);
   lines.push("```json");

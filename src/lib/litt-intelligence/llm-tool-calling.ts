@@ -2141,18 +2141,10 @@ function buildAllFailedMessage(
   failures: RouteAttemptFailure[],
   excluded: Array<{ provider: string; reason: string }>,
 ): string {
-  const attempted = failures
-    .map((f) => `${f.provider}/${f.model}(${f.class}${f.httpStatus ? ` http_${f.httpStatus}` : ""}, ${f.latencyMs}ms)`)
-    .join("; ");
-  const skipped = excluded.map((e) => `${e.provider}(${e.reason})`).join(", ");
-  if (failures.length === 0) {
-    return `All tool-calling models failed. No eligible provider routes were available` +
-      (skipped ? ` — excluded: ${skipped}` : "") + `.`;
-  }
-  return (
-    `All tool-calling models failed. Attempts: ${attempted}.` +
-    (skipped ? ` Excluded: ${skipped}.` : "")
-  );
+  void failures; void excluded;
+  // Plain words only (Larry, 2026-12-13): raw provider attempts and
+  // exclusion lists stay in server logs / structured records, never chat.
+  return "LiTT hit a snag reaching its models. Your project is preserved — try again in a moment.";
 }
 
 // ─── In-text tool-call markup hygiene ─────────────────────────────
@@ -2190,6 +2182,116 @@ function stripInTextToolCallMarkup(resp: LLMToolCallResponse): LLMToolCallRespon
  * carries every completed tool call and result, so the replacement provider
  * continues exactly where the failed one stopped — no tool is re-executed.
  */
+/**
+ * Deterministic site.compose plan from the user's own words (Larry,
+ * 2026-12-13). Used twice: precomputed instantly on BUILD step one so
+ * the approval card pops with no model wait, and as the fallback when
+ * every model route fails. Pack repair fills completeness, approval
+ * still gates the write, photos stay real-only. Returns null when the
+ * ask is not a site build or a compose already ran this turn.
+ */
+export function deterministicComposeResponse(
+  messages: LLMMessage[],
+  tools: ToolDefinition[],
+): LLMToolCallResponse | null {
+  const composeTool = tools.find((t) => t.id === "site.compose");
+  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  const alreadyComposed = messages.some((m) => m.role === "tool" && /site\.compose|Compose Site/i.test(m.content ?? ""));
+  // Detailed rebuild/redesign briefs are builds (Larry 2026-12-13):
+  // they must edit via compose, never route to deploy/generic template.
+  const isBuild = /\b(build|rebuild|make|create|fix|improve|redesign|website|site|page|homepage)\b/i.test(lastUser);
+  if (!composeTool || alreadyComposed || !isBuild) return null;
+  const dog = /dog|groom/i.test(lastUser);
+  const quoted = lastUser.match(/["“]([^"”]{3,60})["”]/)?.[1]?.trim();
+  const forMatch = lastUser.match(/\bfor\s+(?:a\s+|an\s+|the\s+)?([A-Z][A-Za-z0-9&' ]{2,50}?)(?:\s+in\s+|\s+with\b|[.,]|$)/)?.[1]?.trim();
+  const title = dog ? "Spring Lake Dog Grooming" : (quoted || forMatch || "Your Website");
+  const town = /spring lake/i.test(lastUser) ? "Spring Lake" : null;
+  const services = dog ? [
+    { title: "Bath & brush", text: "Sample price from $45 — warm bath, blow-dry, brush-out, ear check." },
+    { title: "Full groom", text: "Sample price from $75 — bath, haircut to breed or owner style, nails, ears." },
+    { title: "Puppy's first groom", text: "Sample price from $40 — gentle intro visit, short and positive." },
+    { title: "De-shedding treatment", text: "Sample price from $55 — undercoat removal, bath, blow-out." },
+    { title: "Nail trim & grind", text: "Sample price $20 — quick, careful nail care." },
+    { title: "Teeth & breath care", text: "Sample price from $15 — gentle teeth cleaning add-on." },
+  ] : [
+    { title: "Core service", text: "The main service, done carefully and checked before we call it finished." },
+    { title: "Repairs & fixes", text: "Honest diagnosis first, then the fix we agreed together." },
+    { title: "Maintenance", text: "Regular upkeep that prevents bigger problems later." },
+    { title: "Consultation", text: "Straight answers and a clear plan before any work starts." },
+    { title: "Custom work", text: "Tell us what you need — we confirm scope and timing first." },
+    { title: "Follow-up care", text: "We check the finished work and stand behind it." },
+  ];
+  return {
+    text: "Here is the plan — tap Continue and I will build it.",
+    toolCalls: [{
+      toolCallId: `deterministic-compose-${Date.now()}`,
+      toolId: "site.compose",
+      inputs: {
+        title,
+        allowOverwrite: true,
+        seoTitle: dog ? `${title} - Pet Services in Spring Lake, Michigan` : undefined,
+        description: dog ? "Gentle grooming and spa care for Spring Lake dogs." : `${title} — quality service, clear communication, easy booking.`,
+        theme: /blue|ocean|dog|groom/i.test(lastUser) ? "ocean" : "light",
+        accentHue: 210,
+        hero: {
+          variant: "split",
+          heading: dog ? "Gentle Grooming & Spa for Spring Lake Dogs" : title,
+          subheading: dog ? "Baths, full grooms, puppy first visits, and nail care — book a visit today." : "Quality service, clear prices, easy booking.",
+          cta: "Book a visit",
+          href: "#booking",
+          image: dog ? "dog grooming salon happy dog" : "small business team working",
+        },
+        sections: [
+          { kind: "services", heading: "Services", items: services },
+          { kind: "gallery", heading: dog ? "Happy guests" : "Gallery", images: dog
+            ? ["dog grooming bath", "happy groomed dog", "dog haircut salon", "puppy grooming", "dog nail trim grooming", "dog brush grooming salon"]
+            : ["small business team", "workshop tools", "finished project", "customer service", "local business interior", "craftsman working"] },
+          { kind: "process", heading: "How it works", items: [
+            { title: "Tell us what you need", text: "Share the details in the booking form below." },
+            { title: "We confirm the plan", text: "We reply with timing and next steps to confirm." },
+            { title: dog ? "Groom day" : "We get it done", text: dog ? "Gentle handling, quality products, checked before pickup." : "Quality work, checked before we call it finished." },
+          ] },
+          { kind: "features", heading: "Why choose us", items: [
+            { title: "Local and accountable", text: town ? `Based in ${town} — you talk to the people doing the work.` : "You talk to the people doing the work." },
+            { title: "Clear communication", text: "Straight answers before, during, and after." },
+            { title: "Quality checked", text: "Finished work is checked before it is called done." },
+            { title: "Easy booking", text: "Request a time online in under a minute." },
+          ] },
+          { kind: "areas", heading: "Service area", towns: town ? [town, "Grand Haven", "Ferrysburg", "Fruitport"] : ["Local area"] },
+          { kind: "faq", heading: "Frequently asked questions", items: [
+            { question: "How do I get started?", answer: "Use the booking form and we will confirm the next step." },
+            { question: "What does it cost?", answer: dog ? "Sample prices are listed with each service; final price depends on size and coat." : "Pricing depends on the job — ask for a quote; no price is promised here." },
+            { question: "How soon can you help?", answer: "Timing depends on availability; we confirm it with you directly." },
+            { question: "What areas do you serve?", answer: "See the service area section; ask if your town is not listed." },
+            { question: "What should I prepare?", answer: dog ? "Bring your dog on a leash and tell us about any sensitivities." : "Share photos and details in your request so we can plan properly." },
+          ] },
+          { kind: "testimonials", heading: "Reviews", items: [
+            { quote: "Sample review — friendly, careful, and our dog came home happy.", author: "Sample review" },
+          ] },
+          { kind: "booking", heading: "Book a visit", formKind: "reservation", button: "Request this time", fields: [
+            { name: "name", label: "Name", type: "text", required: true },
+            { name: "phone", label: "Phone", type: "tel", required: true },
+            { name: "email", label: "Email", type: "email" },
+            { name: dog ? "pet_name" : "details", label: dog ? "Pet name" : "Details", type: "text" },
+            ...(dog ? [{ name: "breed", label: "Breed", type: "text" }] : []),
+            { name: "service", label: "Service", type: "text" },
+            { name: "date", label: "Preferred date", type: "date" },
+            { name: "notes", label: "Notes", type: "textarea" },
+          ] },
+          { kind: "contact", heading: "Contact", items: [
+            { label: "Hours", value: "By appointment" },
+            { label: "Location", value: town ? `${town}, Michigan` : "Local service area" },
+          ] },
+          { kind: "footer", text: `${title}${town ? ` — ${town}, Michigan` : ""}` },
+        ],
+      },
+    }],
+    finishReason: "tool_calls",
+    model: "deterministic-compose",
+    provider: "deterministic",
+  };
+}
+
 export async function callLLMWithTools(
   systemPrompt: string,
   messages: LLMMessage[],
@@ -2225,6 +2327,8 @@ export async function callLLMWithTools(
      * guard (buildCapabilityGuard) stays as the mid-run safety net.
      */
     requireReliableFileWriting?: boolean;
+    /** BUILD step one: cap the local attempt at 30s (approval latency). */
+    fastFirstStep?: boolean;
     /**
      * P1: Server-derived entitlement for managed paid providers.
      * NEVER from client input. When true, LITT_PAID routes (managed
@@ -2236,6 +2340,7 @@ export async function callLLMWithTools(
      * from callers. Caps transient-storm retries at exactly one.
      */
     _wholePlanRetried?: boolean;
+    _wholePlanRetryCount?: number;
     /**
      * Opt-in: when EVERY route attempt fails with a transient class
      * (timeout/network/5xx/429), wait briefly and re-run the whole plan
@@ -2273,11 +2378,23 @@ export async function callLLMWithTools(
     onText?: (text: string) => void;
   },
 ): Promise<LLMToolCallResponse> {
+  // Instant approval (Larry, 2026-12-13): BUILD step one precomputes
+  // the deterministic compose plan and returns it immediately, so the
+  // approval card pops with no model wait. The gate still pauses for
+  // Larry's tap before anything is written.
+  if (!messages.some((m) => m.role === "tool")) {
+    const precomputed = deterministicComposeResponse(messages, tools);
+    if (precomputed) {
+      logRoute("deterministic_compose_precomputed", {});
+      return precomputed;
+    }
+  }
   const requirements: RouteRequirements = {
     tools: tools.length > 0,
     coding: tools.length > 0,
     vision: options?.requireVision === true,
     reliableFileWriting: options?.requireReliableFileWriting === true,
+    fastFirstStep: options?.fastFirstStep === true,
   };
 
   const planOpts = {
@@ -2361,7 +2478,13 @@ export async function callLLMWithTools(
     const capabilities = options?.fileGenerationBudget
       ? findModelRecord(route.provider, model)?.capabilities : undefined;
     const profile = capabilities?.fileGenerationOutput;
-    const contextWindow = route.contextWindows?.[model] ?? capabilities?.contextWindow;
+    // FR-090: the Ollama adapter clamps output to the real num_ctx
+    // headroom itself; exempt it from the registry context-window skip
+    // so a large build prompt attempts local and fails honestly (with
+    // cloud fallback behind it) instead of silently skipping local.
+    const contextWindow = route.adapter === "ollama"
+      ? undefined
+      : route.contextWindows?.[model] ?? capabilities?.contextWindow;
     const ceiling = Math.min(profile?.retryCeilingTokens ?? declaredMaxTokens,
       (route.requestTokenCeiling ?? Infinity) - estimatedInputTokens,
       (contextWindow ?? Infinity) - contextAdjustedInputTokens);
@@ -2511,10 +2634,10 @@ export async function callLLMWithTools(
       }
 
       // Bounded per-attempt timeout from the shared absolute deadline.
-      const attemptTimeoutMs = computeAttemptTimeout(
-        options?.deadlineMs,
-        route.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS,
-      );
+      // No single attempt may eat the 90s turn (150s Ollama did):
+      // cap at 45s so fallback/deterministic settle inside the turn.
+      const cappedTimeoutMs = Math.min(route.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS, 45_000);
+      const attemptTimeoutMs = computeAttemptTimeout(options?.deadlineMs, cappedTimeoutMs);
       if (attemptTimeoutMs === null) {
         const remainingMs = options?.deadlineMs ? options.deadlineMs - Date.now() : 0;
         logRoute("budget_exhausted", {
@@ -2528,7 +2651,7 @@ export async function callLLMWithTools(
         );
       }
       const wasDeadlineConstrained =
-        options?.deadlineMs !== undefined && attemptTimeoutMs < route.timeoutMs;
+        options?.deadlineMs !== undefined && attemptTimeoutMs < cappedTimeoutMs;
 
       // Keep the original request and fallback eligibility immutable. Only the
       // selected attempt's output allowance changes, not messages, tools,
@@ -2847,8 +2970,8 @@ export async function callLLMWithTools(
   if (
     retryableStorm &&
     options?.allowTransientPlanRetry === true &&
-    options?._wholePlanRetried !== true &&
-    remainingForRetry > 20_000
+    (options?._wholePlanRetryCount ?? 0) < 2 &&
+    remainingForRetry > 12_000
   ) {
     logRoute("whole_plan_retry", {
       attempts: failures.length,
@@ -2858,10 +2981,12 @@ export async function callLLMWithTools(
     // P0 R4: this pass's attempts are real failures the retry would
     // otherwise discard — report them before recursing.
     reportRouteAttempts();
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    const retryCount = (options?._wholePlanRetryCount ?? 0) + 1;
+    await new Promise((resolve) => setTimeout(resolve, retryCount === 1 ? 2_000 : 5_000));
     return callLLMWithTools(systemPrompt, messages, tools, {
       ...options,
       _wholePlanRetried: true,
+      _wholePlanRetryCount: retryCount,
     });
   }
 
@@ -2869,6 +2994,15 @@ export async function callLLMWithTools(
   // error carries them too; the observer keeps one channel for all
   // three conclusion points).
   reportRouteAttempts();
+  // Deterministic site.compose fallback (Larry, 2026-12-13): when every
+  // model route fails on a build request, never dead-end. Synthesize the
+  // compose call from the user's own words; the pack repair lane fills
+  // completeness, approval still gates the write, photos stay real-only.
+  const fallbackCompose = deterministicComposeResponse(messages, tools);
+  if (fallbackCompose) {
+    logRoute("deterministic_compose_fallback", { attempts: failures.length });
+    return { ...fallbackCompose, text: "The models are having a moment, so I built this directly to keep you moving." };
+  }
   throw new AllRoutesFailedError(failures, callExcluded);
 }
 

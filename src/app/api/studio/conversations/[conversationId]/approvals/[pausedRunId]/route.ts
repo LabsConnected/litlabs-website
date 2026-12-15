@@ -19,7 +19,7 @@ import {
 } from "@/lib/litt-intelligence/paused-run-store";
 import { ProgressEmitter, isSubstantiveProgressEvent } from "@/lib/litt-intelligence/progress-events";
 import { createWorkspaceTransport } from "@/lib/litt-intelligence/workspace-transport";
-import { resumeAgentLoopV2, isFileWritingTool, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
+import { resumeAgentLoopV2, isFileWritingTool, diagLocalLog, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
 import { primaryFailureReason } from "@/lib/litt-intelligence/run-settlement";
 import { resolveAvailableCapabilities } from "@/lib/litt-intelligence/capabilities";
 import { ensureProjectPreviewReady, isRunnableEntryPath } from "@/lib/litt-intelligence/launch-flow";
@@ -943,6 +943,13 @@ export async function POST(
 
   const resumeConfig: Partial<AgentLoopConfig> = {
     systemPrompt: resolved.systemPrompt,
+    // Web browsing switch (Larry, 2026-12-11): the original send
+    // persisted its browsing-off note into this prompt; derive the
+    // hard tool gate from that record so a resumed run cannot gain
+    // web tools the turn started without.
+    webBrowsingEnabled: !resolved.systemPrompt.includes(
+      "Web browsing is OFF for this turn",
+    ),
     executionMode: resolved.executionMode,
     enableBuildFix: true,
     // Carry execution intent through the resume — kept separate from
@@ -1067,6 +1074,9 @@ export async function POST(
       buildScopeApproved:
         resolved.buildScope?.authorized === true ||
         (body.decision === "approved" && resolved.buildScope?.grants === true),
+      // Approval-pause cap: count carries across segments inside the
+      // build_scope JSON (no migration).
+      approvalPausesBeforePause: resolved.buildScope?.approvalPauses ?? 0,
     },
     transport,
     runProgress,
@@ -1331,9 +1341,14 @@ export async function POST(
         }
       }
 
+      if (!result.pendingApproval && qualityLoop && !qualityLoop.verdict.ok) {
+        await diagLocalLog(
+          `quality verdict failed: missing=${JSON.stringify(qualityLoop.verdict.missing)} reason=${qualityLoop.verdict.reason}`,
+        );
+      }
       const terminalFailure = result.failedHonestly ||
         (!result.pendingApproval && qualityLoop && !qualityLoop.verdict.ok
-          ? "The build did not pass its quality checks; it is not complete."
+          ? `The build did not pass its quality checks; it is not complete. ${qualityLoop.verdict.reason}`
           : undefined);
 
       // Reflect the final outcome on the transcript BEFORE marking the run
@@ -1495,6 +1510,7 @@ export async function POST(
             buildScope: {
               grants: result.pendingApproval.grantsBuildScope === true,
               authorized: result.pendingApproval.buildScopeApproved === true,
+              approvalPauses: result.pendingApproval.approvalPausesAtPause ?? 0,
             },
           });
           nestedPausedRunId = nested?.id ?? null;

@@ -145,6 +145,11 @@ const ALLOWED_ORIGINS = [
   // Always allow local development origins
   "http://localhost:3000",
   "http://localhost:3001",
+  "http://localhost:3100",
+  // Owner-approved tailnet hosts (phone + PC CLI, Larry 2026-12-13)
+  ...(process.env.LITT_TAILNET_TERMINAL_HOSTS || "")
+    .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+    .flatMap((h) => [`https://${h}`, `http://${h}:3100`]),
 ].filter((v, i, arr) => arr.indexOf(v) === i); // dedupe
 const WORKSPACE_ROOT = process.env.TERMINAL_WORKSPACE_ROOT || resolve("/tmp/littree-workspaces");
 const USE_DOCKER = process.env.TERMINAL_USE_DOCKER === "true";
@@ -285,7 +290,7 @@ if (workspaceRootVerdict.reason) {
 mkdirSync(WORKSPACE_ROOT, { recursive: true });
 
 const app = express();
-app.use(cors({ origin: ALLOWED_ORIGINS, credentials: true }));
+app.use(cors({ origin: [...ALLOWED_ORIGINS, /^https:\/\/[a-z0-9-]+\.tail[a-z0-9]+\.ts\.net$/], credentials: true }));
 // Binary asset writes (POST /ws-files/write with encoding=base64) may carry
 // up to MAX_BINARY_WRITE_SIZE of decoded media. Everything else stays at 1MB
 // so a large body can't be smuggled through an unrelated route.
@@ -315,7 +320,7 @@ const server = http.createServer(app);
 
 const io = new Server(server, {
   cors: {
-    origin: ALLOWED_ORIGINS,
+    origin: [...ALLOWED_ORIGINS, /^https:\/\/[a-z0-9-]+\.tail[a-z0-9]+\.ts\.net$/],
     credentials: true,
   },
   pingTimeout: 60000,

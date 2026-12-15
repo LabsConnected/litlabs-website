@@ -113,9 +113,10 @@ async function handler(req: NextRequest) {
     // shows the truthful state: the server exists but no PTY session is
     // established. The client-side TerminalPanel manages the "connecting"
     // state when it actively opens a WebSocket.
+    const executionEnabled = health?.terminal?.execution === "enabled" || isSandboxExecutionEnabled(health);
     return NextResponse.json({
       ...baseCapability,
-      status: "unavailable",
+      status: executionEnabled ? "available" : "unavailable",
       terminalStatus: "disconnected",
       serverReachable: true,
       lastVerifiedAt: new Date().toISOString(),

@@ -107,7 +107,15 @@ test.describe("Terminal — live diagnostic @public", () => {
     expect(projectTokenResp.status()).toBe(401);
   });
 
+  // Live external diagnostic, manual only: the Railway terminal service
+  // is intentionally slept (Larry cost decision 2026-12-14, only site +
+  // n8n running), so PR CI must not block on its reachability. Run with
+  // PLAYWRIGHT_LIVE_TERMINAL=1 when the service is awake.
   test("Terminal server (Railway) is reachable via Socket.io polling", async ({ request }) => {
+    test.skip(
+      process.env.PLAYWRIGHT_LIVE_TERMINAL !== "1",
+      "live Railway terminal diagnostic is manual-only (service slept)",
+    );
     // The terminal server URL is hardcoded in TerminalPanel.tsx as fallback
     const terminalServerUrl =
       "https://litlabs-terminal-server-production-0be1.up.railway.app/socket.io/?EIO=4&transport=polling";

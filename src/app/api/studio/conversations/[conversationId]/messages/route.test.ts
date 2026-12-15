@@ -161,6 +161,7 @@ vi.mock("@/lib/litt-intelligence/paused-run-store", async (importOriginal) => {
     createPausedRun: vi.fn(),
     getPendingPausedRunForConversation: vi.fn(),
     getLatestPausedRunForConversation: vi.fn(),
+    getApprovedBuildScopeGrant: vi.fn(async () => null),
     // Use the real recency rule — these reconciliation tests must exercise
     // the production gate logic, not bypass it.
     pausedRunBelongsToMessage: actual.pausedRunBelongsToMessage,
@@ -175,6 +176,10 @@ vi.mock("@/lib/litt-intelligence/turn-resolver", () => ({
   resolveAffirmationToolTarget: vi.fn(() => null),
 }));
 
+vi.mock("@/lib/studio/workspace-recovery", () => ({
+  provisionWorkspaceForProject: vi.fn(async () => ({ ok: true })),
+}));
+
 vi.mock("@/lib/litt-intelligence/canonical-runtime-context", () => ({
   buildCanonicalRuntimeContext: vi.fn(),
   buildRuntimeContextBlock: vi.fn(() => ""),
@@ -186,6 +191,9 @@ vi.mock("@/lib/litt-intelligence/tool-executor", () => ({
   // the stub reports "not executed" so an announced lookup cannot
   // succeed inside these lifecycle tests — the pre-Defect-A semantics.
   executeAnnouncedWebSearch: vi.fn(async () => ({ executed: false })),
+  detectExplicitWebSearchIntent: vi.fn(() => false),
+  detectWebSearchIntent: vi.fn(() => false),
+  detectWebFetchIntent: vi.fn(() => null),
 }));
 
 // Media-show: the resolver is the only DB-touching piece (Asset Lake);
@@ -235,6 +243,8 @@ import { parseAgentSelection } from "@/lib/agent-selection";
 import { reserveCredits, settleRun, estimateCredits } from "@/lib/agent-billing";
 import { buildPrompt } from "@/lib/litt-runtime";
 import { resolveMediaShowRequest } from "@/lib/litt-intelligence/media-show";
+import { resolveTurn } from "@/lib/litt-intelligence/turn-resolver";
+import { provisionWorkspaceForProject } from "@/lib/studio/workspace-recovery";
 
 // ── Helpers ──
 
@@ -2375,7 +2385,7 @@ describe("POST /api/studio/conversations/[conversationId]/messages — run proje
   // transport/V2/launch plumbing kept reading the conversation's raw stored
   // projectId — null — so no workspace transport was ever created.
   const routeParams = { params: Promise.resolve({ conversationId: "conv-123" }) };
-  const OWNED = new Set(["proj-active", "proj-viewed"]);
+  const OWNED = new Set(["proj-active", "proj-viewed", "proj-created"]);
   let bindUpdates: Array<Record<string, unknown>>;
 
   beforeEach(() => {
@@ -2544,15 +2554,62 @@ describe("POST /api/studio/conversations/[conversationId]/messages — run proje
     expect(runLaunchFlow).not.toHaveBeenCalled();
   });
 
-  it("no project anywhere: unbound chat, no client project, no current project — honest 404, no transport", async () => {
+  it("no project anywhere: front-door build creates and targets a project instead of dead-ending", async () => {
     vi.mocked(resolveCurrentProject).mockResolvedValue(null as any);
+    vi.mocked(createBlankProject).mockResolvedValue({
+      id: "proj-created",
+      name: "LiTT Chat",
+    } as any);
 
-    const req = makeRequest({});
+    const req = makeRequest({ message: "build a landing page" });
     const res = await POST(req, routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
 
-    expect(res.status).toBe(404);
-    expect(createWorkspaceTransport).not.toHaveBeenCalled();
-    expect(runLaunchFlow).not.toHaveBeenCalled();
+    expect(createBlankProject).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: "user_123",
+        name: "LiTT Chat",
+        templateId: "blank-static",
+        accessMode: "private",
+        idempotencyKey: expect.stringContaining("chat-create:"),
+      }),
+    );
+    expect(createWorkspaceTransport).toHaveBeenCalledWith("proj-created", "user_123");
+    expect(bindUpdates).toContainEqual({ project_id: "proj-created" });
+    const launchOptions = vi.mocked(runLaunchFlow).mock.calls[0][0] as any;
+    expect(launchOptions.projectId).toBe("proj-created");
+  });
+
+  it("Larry's exact color edit provisions an unavailable workspace before execution", async () => {
+    vi.mocked(resolveCurrentProject).mockResolvedValue({ projectId: "proj-active" } as any);
+    vi.mocked(resolveTurn).mockReturnValueOnce({
+      resolved: "Yes please change the website's colors to blue now, in the project files.",
+    } as any);
+    vi.mocked(buildCanonicalRuntimeContext)
+      .mockResolvedValueOnce({
+        workspaceExecutionAvailable: false,
+        workspaceId: null,
+        executionMode: "auto",
+      } as any)
+      .mockResolvedValue({
+        workspaceExecutionAvailable: true,
+        workspaceId: "ws-123",
+        executionMode: "auto",
+      } as any);
+
+    const req = makeRequest({
+      message: "Yes please change the website's colors to blue now, in the project files.",
+      projectContextDecision: "rebind",
+      confirmedProjectId: "proj-active",
+    });
+    const res = await POST(req, routeParams);
+    expect(res.status).toBe(200);
+    await readSSE(res);
+
+    expect(provisionWorkspaceForProject).toHaveBeenCalledWith("proj-active", "user_123");
+    expect(createWorkspaceTransport).toHaveBeenCalledWith("proj-active", "user_123");
+    expect(runLaunchFlow).toHaveBeenCalled();
   });
 });
 
