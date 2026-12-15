@@ -8,8 +8,8 @@
 // OOM (all reported tests passed, exit 1, no failed suite in JSON). 16
 // sub-shards + 6GB heap (284ac55d) still left sub-shards 3/16, 13/16, 14/16
 // dying with failed=0. The workflow file cannot be edited through the GitHub
-// App (no workflows permission), so each 1/8 call here runs as four fresh
-// sequential 1/32 processes (~24 files each) with a 6GB heap (ubuntu-latest
+// App (no workflows permission), so each 1/8 call here runs as sixteen fresh
+// sequential 1/128 processes (~7 files each) with a 6GB heap (ubuntu-latest
 // has 16GB, single worker). A fresh process per sub-shard resets
 // jsdom/module accumulation. Stderr tail, signal, duration and memory are
 // captured into the failure annotation so a still-dying sub-shard names its
@@ -27,7 +27,7 @@ function subShards(s) {
   const index = Number(m[1]);
   const total = Number(m[2]);
   if (total !== 8) return [s];
-  return [index, index + 8, index + 16, index + 24].map((i) => `${i}/32`);
+  return Array.from({ length: 16 }, (_, k) => `${index + 8 * k}/128`);
 }
 
 const clean = (s, n = 500) => String(s).replace(/\s+/g, " ")
@@ -39,10 +39,11 @@ function runShard(one) {
   return new Promise((resolve) => {
     const report = `vitest-report-${one.replace("/", "-")}.json`;
     // Spawn vitest directly with node: pnpm exec applies .npmrc
-    // node-options=--max-old-space-size=4096, which capped the worker heap
-    // at 4128MB and OOM-killed shard 25/32 despite NODE_OPTIONS=6144
-    // (annotation evidence 2026-12-15). Direct node + 8GB heap fixes that.
-    const args = ["--max-old-space-size=8192", "node_modules/vitest/vitest.mjs", "run", `--shard=${one}`,
+    // node-options=--max-old-space-size=4096, capping worker heap at 4128MB.
+    // Direct node + 6GB heap proved the leak is real: shard 25/32 filled
+    // 8GB in 1363s (2efd2b2b). 128 sub-shards isolate the leaking suite(s)
+    // to ~7-file sets and fail fast instead of GC-thrashing.
+    const args = ["--max-old-space-size=6144", "node_modules/vitest/vitest.mjs", "run", `--shard=${one}`,
       "--reporter=default", "--reporter=github-actions", "--reporter=json",
       `--outputFile.json=${report}`, ...extra];
     const started = Date.now();
@@ -50,13 +51,13 @@ function runShard(one) {
     console.log(`[ci-shard] ${one} start heapUsed=${mb(memBefore.heapUsed)} rss=${mb(memBefore.rss)}`);
     const child = spawn(process.execPath, args, {
       shell: process.platform === "win32",
-      env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=8192", npm_config_node_options: "--max-old-space-size=8192" },
+      env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=6144", npm_config_node_options: "--max-old-space-size=6144" },
     });
     let stderrTail = "";
     child.stdout.on("data", (d) => process.stdout.write(d));
     child.stderr.on("data", (d) => {
       process.stderr.write(d);
-      stderrTail = (stderrTail + d.toString()).slice(-8192);
+      stderrTail = (stderrTail + d.toString()).slice(-6144);
     });
     child.on("error", (e) => {
       console.log(`::error title=vitest shard ${one}::spawn error ${clean(e.message)}`);
@@ -105,7 +106,7 @@ function runShard(one) {
 
 const plan = subShards(shard);
 if (process.env.CI_SHARD_DRY === "1") {
-  console.log(`shard ${shard} -> ${plan.join(", ")} heap=8192`);
+  console.log(`shard ${shard} -> ${plan.join(", ")} heap=6144`);
   process.exit(0);
 }
 let exitCode = 0;
