@@ -51,6 +51,7 @@ function fakeStore(): CredentialStore & {
   };
 }
 
+// Stage 1 gate: vault isolation, redaction, owner free-only, mocked vs live.
 describe("provider credential vault (BYOK PR B)", () => {
   it("encrypts at rest and decrypts only for the bound account+provider", () => {
     const encrypted = encryptCredential(CUSTOMER, "claude", FAKE_KEY, KEY_MATERIAL);
