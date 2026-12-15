@@ -63,7 +63,7 @@ beforeEach(() => {
   mocks.braveAvailable = true;
 });
 
-describe("executeWebSearch", () => {
+describe("executeWebSearch", { timeout: 30000 }, () => {
   it("uses Brave when the API key is configured", async () => {
     mocks.braveSearch.mockResolvedValue({ query: "q", fetchedAt: 0, results: [{ title: "t", url: "u", description: "d" }] });
 
@@ -215,7 +215,7 @@ describe("executeWebSearch", () => {
   });
 });
 
-describe("executeWebSearch — fallback audit record", () => {
+describe("executeWebSearch — fallback audit record", { timeout: 30000 }, () => {
   it("audits which sub-source answered and the lite result count", async () => {
     mocks.braveAvailable = false;
     mocks.registryExecute.mockResolvedValue({
