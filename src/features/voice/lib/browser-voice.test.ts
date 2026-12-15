@@ -200,12 +200,10 @@ describe("voice selection — chosen, never arbitrary default", () => {
     expect(voiceGender("English United States")).toBeNull();
   });
 
-  it("pitch lowers woman/unnamed voices toward a male register", () => {
-    expect(voicePitchFor(voice("Microsoft David", "en-US"), "litt")).toBe(1);
-    expect(voicePitchFor(voice("Google US English", "en-US"), "litt")).toBe(1);
-    expect(voicePitchFor(voice("English United States", "en_US"), "litt")).toBe(1);
-    expect(voicePitchFor(voice("Microsoft Zira", "en-US"), "spark")).toBe(1.02);
-    expect(voicePitchFor(null, "litt")).toBe(1);
+  it("man and woman sound distinct on the same Android locale voice", () => {
+    const v = voice("English Nigeria", "en_NG");
+    expect(voicePitchFor(v, "litt", "man")).toBeLessThan(voicePitchFor(v, "litt", "woman"));
+    expect(pickBrowserVoice([voice("English United States","en_US"), v], "litt", "English Nigeria")?.lang).toBe("en_NG");
   });
 
   it("persisted pick wins over ranking", () => {

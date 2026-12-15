@@ -21,7 +21,7 @@ import {
   type VoiceState,
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
-import { voiceGender, loadBrowserVoices, pickBrowserVoice, listPickableVoices } from "@/features/voice/lib/browser-voice";
+import { voiceGender, loadBrowserVoices, pickBrowserVoice, listPickableVoices, voicePitchFor, voiceRateFor } from "@/features/voice/lib/browser-voice";
 import {
   setWebBrowsingEnabled,
 } from "../lib/web-browsing-preference";
@@ -883,14 +883,14 @@ export default function CommandComposer({
               Voice
               <span className="flex items-center gap-1.5">
                 {(["man", "woman"] as const).map((g) => (
-                  <button key={g} type="button" onClick={() => { setVoiceGenderPref(g); try { window.localStorage.setItem("litt:voice:gender", g); window.localStorage.removeItem("litt:voice:voiceName"); } catch {} }} className="rounded-full border px-3 py-1 text-[11px] font-black capitalize" style={{ borderColor: voiceGenderPref === g ? "#177a36" : "var(--studio-border-strong)", color: voiceGenderPref === g ? "#177a36" : "var(--text-muted)", backgroundColor: voiceGenderPref === g ? "rgba(23,122,54,0.08)" : "transparent" }}>{g}</button>
+                  <button key={g} type="button" onClick={async () => { setVoiceGenderPref(g); setChosenVoiceName(null); try { window.localStorage.setItem("litt:voice:gender", g); window.localStorage.removeItem("litt:voice:voiceName"); } catch {} const voices = await loadBrowserVoices(); setVoiceOptions(listPickableVoices(voices)); const voice = pickBrowserVoice(voices, null, null); const u = new SpeechSynthesisUtterance(g === "woman" ? "Hi Larry, this is LiTT, woman voice." : "Hi Larry, this is LiTT, man voice."); if (voice) { u.voice = voice; u.lang = voice.lang; } u.rate = voiceRateFor(g); u.pitch = voicePitchFor(voice, null, g); window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); }} className="rounded-full border px-3 py-1 text-[11px] font-black capitalize" style={{ borderColor: voiceGenderPref === g ? "#177a36" : "var(--studio-border-strong)", color: voiceGenderPref === g ? "#177a36" : "var(--text-muted)", backgroundColor: voiceGenderPref === g ? "rgba(23,122,54,0.08)" : "transparent" }}>{g}</button>
                 ))}
                 <button type="button" onClick={async () => {
                   const voices = await loadBrowserVoices();
                   setVoiceOptions(listPickableVoices(voices)); const voice = pickBrowserVoice(voices, null, chosenVoiceName);
                   const u = new SpeechSynthesisUtterance("Hi Larry, this is LiTT. How does this voice sound?");
-                  if (voice) u.voice = voice;
-                  u.rate = 1; u.pitch = 1;
+                  if (voice) { u.voice = voice; u.lang = voice.lang; }
+                  u.rate = voiceRateFor(voiceGenderPref); u.pitch = voicePitchFor(voice, null, voiceGenderPref);
                   window.speechSynthesis.cancel();
                   window.speechSynthesis.speak(u);
                 }} className="rounded-full border px-3 py-1 text-[11px] font-black" style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}>Test</button>
@@ -901,7 +901,7 @@ export default function CommandComposer({
         {showSettings && voiceOptions.length > 0 && (
           <div className="order-first flex w-full flex-wrap gap-1 px-1 pb-1" data-testid="voice-picker-list">
             {voiceOptions.map((v) => (
-              <button key={v.name} type="button" onClick={() => { setChosenVoiceName(v.name); try { window.localStorage.setItem("litt:voice:voiceName", v.name); } catch {} const u = new SpeechSynthesisUtterance("Hi Larry, this is LiTT."); u.voice = v; u.rate = 1; u.pitch = 1; window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); }} className="max-w-full truncate rounded-full border px-2 py-1 text-[10px] font-bold" style={{ borderColor: chosenVoiceName === v.name ? "#177a36" : "var(--studio-border-strong)", color: chosenVoiceName === v.name ? "#177a36" : "var(--text-muted)" }}>{v.name}</button>
+              <button key={v.name} type="button" onClick={() => { setChosenVoiceName(v.name); try { window.localStorage.setItem("litt:voice:voiceName", v.name); } catch {} const u = new SpeechSynthesisUtterance("Hi Larry, this is LiTT."); u.voice = v; u.lang = v.lang; u.rate = voiceRateFor(voiceGenderPref); u.pitch = voicePitchFor(v, null, voiceGenderPref); window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); }} className="max-w-full truncate rounded-full border px-2 py-1 text-[10px] font-bold" style={{ borderColor: chosenVoiceName === v.name ? "#177a36" : "var(--studio-border-strong)", color: chosenVoiceName === v.name ? "#177a36" : "var(--text-muted)" }}>{v.name}</button>
             ))}
           </div>
         )}

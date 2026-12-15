@@ -2105,10 +2105,7 @@ export interface ModelTransitionRecord {
  * secret-free message for the user.
  */
 export class AllRoutesFailedError extends Error {
-  readonly userMessage =
-    "LiTT couldn't complete this request because all currently available AI routes " +
-    "were unavailable or reached their limits. Your project and completed work are " +
-    "preserved — try again shortly, connect a local model, or use a personal provider key.";
+  readonly userMessage: string;
 
   constructor(
     public readonly failures: RouteAttemptFailure[],
@@ -2116,6 +2113,9 @@ export class AllRoutesFailedError extends Error {
   ) {
     super(buildAllFailedMessage(failures, excluded));
     this.name = "AllRoutesFailedError";
+    const laneNames: Record<string,string> = { gemini:"Gemini free", groq:"Groq free", openrouter:"OpenRouter free", mistral:"Mistral free", cloudflare:"Cloudflare free", ollama:"Ollama local" };
+    const lanes = [...new Set(failures.map(f=>laneNames[f.provider] ?? f.provider))];
+    this.userMessage = `LiTT couldn't finish that reply — ${lanes.length ? lanes.join(", ")+" reached limits or returned unusable replies" : "its free model lanes were unavailable"}. Your project and completed work are preserved — try again shortly.`;
   }
 }
 
@@ -2492,9 +2492,14 @@ export async function callLLMWithTools(
     // hold both a legal thinking allocation and a visible build response.
     const minimumTokens = MIN_VISIBLE_BUILD_OUTPUT_TOKENS +
       (route.adapter === "gemini" ? geminiMinimumThinkingTokens(model) : 0);
+    // Groq free ceiling: clamp declared output to fit instead of
+    // silently skipping the lane on large summary/chat prompts
+    // (Larry 2026-12-15: Gemini failed, Groq never attempted).
+    const ceilingClamped = route.requestTokenCeiling !== undefined && ceiling >= 256
+      ? Math.min(declaredMaxTokens, ceiling) : declaredMaxTokens;
     const tokens = options?.fileGenerationBudget
       ? Math.max(minimumTokens, Math.min(profile?.initialTokens ?? declaredMaxTokens, ceiling))
-      : declaredMaxTokens;
+      : ceilingClamped;
     return { tokens, ceiling, contextWindow, estimated: estimatedInputTokens + tokens,
       adjusted: contextAdjustedInputTokens + tokens };
   };
@@ -2656,7 +2661,7 @@ export async function callLLMWithTools(
       // Keep the original request and fallback eligibility immutable. Only the
       // selected attempt's output allowance changes, not messages, tools,
       // credentials, entitlement, or route choice.
-      const attemptReq = options?.fileGenerationBudget
+      const attemptReq = options?.fileGenerationBudget || route.requestTokenCeiling !== undefined
         ? { ...req, maxTokens: budget.tokens, maxOutputTokensCeiling: budget.ceiling }
         : req;
 

@@ -844,3 +844,11 @@ describe("provider registry — per-model quota routing", () => {
     expect(isModelCoolingDown("gemini", "gemini-2.5-flash")).toBe(false);
   });
 });
+
+describe("provider registry — Groq next after Gemini (Larry 2026-12-15)", () => {
+  it("orders groq before openrouter so Gemini 429/bad_response continues to Groq free", () => {
+    vi.stubEnv("GEMINI_API_KEY","test"); vi.stubEnv("GROQ_API_KEY","test"); vi.stubEnv("OPENROUTER_API_KEY","test"); const names = planBasicRoutes(TOOL_REQ).providers.map((r) => r.provider);
+    expect(names.indexOf("gemini")).toBeLessThan(names.indexOf("groq"));
+    expect(names.indexOf("groq")).toBeLessThan(names.indexOf("openrouter"));
+  });
+});
