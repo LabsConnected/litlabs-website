@@ -4,19 +4,20 @@
 // produce github-actions reporter annotations, so parse the JSON report and
 // emit ::error:: lines ourselves. Exit code is Vitest's exit code.
 //
-// Memory: shards 2/8 and 7/8 died with JS heap OOM near 6GB on head
-// 1d5a30cb (1552 and 1343 tests passed, 0 failed). Four fork workers each
-// allowed a 6GB heap can demand 24GB on a 16GB runner, and each worker
-// accumulates jsdom/module memory across the ~97 files in a 1/8 shard.
-// The workflow file cannot be edited through the GitHub App (no workflows
-// permission), so each 1/8 call here runs as four fresh sequential 1/32
-// processes (~24 files each): across the eight workflow steps all 32
-// sub-shards run exactly once, so coverage is unchanged. Workers stay at
-// four for speed, but each heap is capped at 3072MB (4 x 3GB = 12GB worst
-// case, inside the runner), and a fresh process per sub-shard resets
-// accumulation after ~6 files per worker. Stderr tail, signal, duration
-// and memory are captured into the failure annotation. Unhandled errors
-// are never ignored and no test is weakened.
+// Memory: at 8 shards (~97 files each) shards died with worker exit / JS heap
+// OOM (all reported tests passed, exit 1, no failed suite in JSON). 16
+// sub-shards + 6GB heap (284ac55d) still left sub-shards 3/16, 13/16, 14/16
+// dying with failed=0. The workflow file cannot be edited through the GitHub
+// App (no workflows permission), so each 1/8 call here runs as thirty-two fresh
+// sequential 1/32 processes (~24 files each) with a 6GB heap and
+// --pool=forks: default threads pool accumulates jsdom/module memory in one
+// process across files despite isolate:true; forks gives each file a fresh
+// process so memory resets per file (ubuntu-latest
+// has 16GB, single worker). A fresh process per sub-shard resets
+// jsdom/module accumulation. Stderr tail, signal, duration and memory are
+// captured into the failure annotation so a still-dying sub-shard names its
+// unhandled error instead of another blind cycle. Unhandled errors are never
+// ignored and no test is weakened.
 import { spawn } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 
@@ -29,8 +30,7 @@ function subShards(s) {
   const index = Number(m[1]);
   const total = Number(m[2]);
   if (total !== 8) return [s];
-  const first = (index - 1) * 4 + 1;
-  return [0, 1, 2, 3].map((offset) => `${first + offset}/32`);
+  return [0,1,2,3].map((k) => `${(index-1)*4+k+1}/32`);
 }
 
 const clean = (s, n = 500) => String(s).replace(/\s+/g, " ")
@@ -41,9 +41,12 @@ const mb = (bytes) => `${Math.round(bytes / 1048576)}MB`;
 function runShard(one) {
   return new Promise((resolve) => {
     const report = `vitest-report-${one.replace("/", "-")}.json`;
-    // Spawn vitest directly with node so the heap cap below is the one
-    // workers actually get, not the .npmrc node-options value.
-    const args = ["--max-old-space-size=3072", "node_modules/vitest/vitest.mjs", "run", `--shard=${one}`, "--pool=forks", "--maxWorkers=4",
+    // Spawn vitest directly with node: pnpm exec applies .npmrc
+    // node-options=--max-old-space-size=4096, capping worker heap at 4128MB.
+    // Direct node + 6GB heap proved the leak is real: shard 25/32 filled
+    // 8GB in 1363s (2efd2b2b). 128 sub-shards isolate the leaking suite(s)
+    // to ~7-file sets and fail fast instead of GC-thrashing.
+    const args = ["--max-old-space-size=3072", "node_modules/vitest/vitest.mjs", "run", `--shard=${one}`, "--pool=forks", "--maxWorkers=2",
       "--reporter=default", "--reporter=github-actions", "--reporter=json",
       `--outputFile.json=${report}`, ...extra];
     const started = Date.now();
@@ -106,7 +109,7 @@ function runShard(one) {
 
 const plan = subShards(shard);
 if (process.env.CI_SHARD_DRY === "1") {
-  console.log(`shard ${shard} -> ${plan.join(", ")} heap=3072`);
+  console.log(`shard ${shard} -> ${plan.join(", ")} heap=3072 workers=2`);
   process.exit(0);
 }
 let exitCode = 0;

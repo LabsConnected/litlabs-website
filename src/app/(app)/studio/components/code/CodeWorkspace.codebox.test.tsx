@@ -11,8 +11,13 @@ import { CodeWorkspace } from "./CodeWorkspace";
  * and hosts Plan and Canvas / Design as internal views.
  */
 
+const mockGetToken = vi.hoisted(() => vi.fn().mockResolvedValue("test-token"));
 vi.mock("@/hooks/useClerkAuth", () => ({
-  useClerkAuth: () => ({ getToken: vi.fn().mockResolvedValue("test-token") }),
+  // Stable getToken identity: a fresh vi.fn() per render changes
+  // authHeaders/requestJson/loadDirectory identities every render,
+  // retriggering load effects in an unbounded fetch/render loop
+  // that OOMs the CI worker (zero tests failed, heap exhausted).
+  useClerkAuth: () => ({ getToken: mockGetToken }),
 }));
 
 vi.mock("next/dynamic", async () => {
