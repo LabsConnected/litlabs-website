@@ -9,7 +9,10 @@
 // sub-shards + 6GB heap (284ac55d) still left sub-shards 3/16, 13/16, 14/16
 // dying with failed=0. The workflow file cannot be edited through the GitHub
 // App (no workflows permission), so each 1/8 call here runs as thirty-two fresh
-// sequential 1/256 processes (~3 files each) with a 6GB heap (ubuntu-latest
+// sequential 1/32 processes (~24 files each) with a 6GB heap and
+// --pool=forks: default threads pool accumulates jsdom/module memory in one
+// process across files despite isolate:true; forks gives each file a fresh
+// process so memory resets per file (ubuntu-latest
 // has 16GB, single worker). A fresh process per sub-shard resets
 // jsdom/module accumulation. Stderr tail, signal, duration and memory are
 // captured into the failure annotation so a still-dying sub-shard names its
@@ -27,7 +30,7 @@ function subShards(s) {
   const index = Number(m[1]);
   const total = Number(m[2]);
   if (total !== 8) return [s];
-  return Array.from({ length: 32 }, (_, k) => `${index + 8 * k}/256`);
+  return Array.from({ length: 4 }, (_, k) => `${index + 8 * k}/32`);
 }
 
 const clean = (s, n = 500) => String(s).replace(/\s+/g, " ")
@@ -43,7 +46,7 @@ function runShard(one) {
     // Direct node + 6GB heap proved the leak is real: shard 25/32 filled
     // 8GB in 1363s (2efd2b2b). 128 sub-shards isolate the leaking suite(s)
     // to ~7-file sets and fail fast instead of GC-thrashing.
-    const args = ["--max-old-space-size=6144", "node_modules/vitest/vitest.mjs", "run", `--shard=${one}`,
+    const args = ["--max-old-space-size=6144", "node_modules/vitest/vitest.mjs", "run", `--shard=${one}`, "--pool=forks",
       "--reporter=default", "--reporter=github-actions", "--reporter=json",
       `--outputFile.json=${report}`, ...extra];
     const started = Date.now();
