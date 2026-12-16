@@ -150,6 +150,36 @@ describe("release guard: no retired Clerk auth domains in production code", () =
     expect(railway).toContain("MUST NOT be set");
   });
 
+  it("server middleware carries registered apex proxyUrl with custom proxy", () => {
+    const proxy = fs.readFileSync(path.resolve("src/proxy.ts"), "utf8");
+    // Custom /__clerk handler disables Clerk derivation; without an
+    // explicit server proxyUrl the handshake bounced Studio to sign-in.
+    expect(proxy).toContain("frontendApiProxy: { enabled: false }");
+    expect(proxy).toContain("resolveServerClerkProxyUrl(");
+    expect(proxy).toContain("proxyUrl: clerkServerProxyUrl");
+    expect(proxy).toContain("resolveAuthorizedParties(");
+    const helper = fs.readFileSync(
+      path.resolve("src/lib/clerk-proxy.ts"),
+      "utf8",
+    );
+    expect(helper).toContain(
+      'CLERK_REGISTERED_PROXY_URL = "https://litlabs.net/__clerk"',
+    );
+    expect(helper).toContain('"https://www.litlabs.net"');
+    expect(helper).toContain('"https://litlabs.net"');
+  });
+
+  it("bearer verification aligns issuer and parties via shared helpers", () => {
+    const auth = fs.readFileSync(path.resolve("src/lib/auth.ts"), "utf8");
+    expect(auth).toContain("resolveClerkIssuer(");
+    expect(auth).toContain("resolveAuthorizedParties(");
+    expect(auth).toContain("issuer");
+    expect(auth).toContain("extractTokenDiagnosticClaims(");
+    // Diagnostics must not log raw user/session identifiers.
+    expect(auth).not.toContain("userId: result.userId");
+    expect(auth).not.toContain("sessionId: result.sessionId");
+  });
+
   it("proxy handler asserts the registered apex identity upstream", () => {
     const content = fs.readFileSync(path.resolve("src/proxy.ts"), "utf8");
     expect(content).toContain('const CLERK_PROXY_CANONICAL_HOST = "litlabs.net"');
