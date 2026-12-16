@@ -51,6 +51,10 @@ import { loadProjectDesignSpec } from "../litt-intelligence/design-spec-flow";
 import { assessFullLoveHtml } from "../litt-intelligence/full-love";
 import { getPack } from "../litt-intelligence/topic-packs";
 import type { PublishGateInput, PublishGateResult } from "./publish-gates";
+import {
+  validateHtmlImageBlueprint,
+  validateStampedRenderedChecks,
+} from "../studio/image-blueprint";
 
 export const BUILD_QUALITY_GATE_NAME = "build-quality-checks";
 
@@ -147,6 +151,33 @@ export async function runBuildQualityGate(
         section(
           "An image on the page does not belong to this business's topic:",
           topicCheck.violations,
+        ),
+      );
+    }
+  }
+
+  // Image blueprint (2026-12-16): the exact artifact being
+  // published is re-judged — duplicate/foreign slots, a partial
+  // blueprint, or stamped rendered evidence that does not satisfy
+  // the screenshot contract block the publish. A page with no
+  // blueprint and no stamped evidence renders no opinion here
+  // (legacy pages); builder/placement output always stamps.
+  {
+    const gaps: JudgedViolation[] = [];
+    for (const path of htmlPaths) {
+      const content = byPath.get(path.replace(/\\/g, "/").replace(/^\/+/, "")) ?? "";
+      for (const e of validateHtmlImageBlueprint(input.projectId, content)) {
+        gaps.push({ path, detail: `image blueprint: ${e}` });
+      }
+      for (const e of validateStampedRenderedChecks(input.projectId, content)) {
+        gaps.push({ path, detail: `rendered screenshot check: ${e}` });
+      }
+    }
+    if (gaps.length) {
+      sections.push(
+        section(
+          "An image on the page does not carry a valid project image blueprint (page, section, purpose, aspect, focal point, source) or its rendered screenshot check does not pass:",
+          gaps,
         ),
       );
     }

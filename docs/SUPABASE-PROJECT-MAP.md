@@ -26,3 +26,11 @@ Larry's projects Free/Vercel-managed (0 projects, grace ended 2026-12-01, no Sup
 - Every explicit new build mints a fresh project; untouched blanks are never reused.
 - Project media excludes unbound account Library uploads; model choice is user+project scoped.
 - Every image slot requires a project-scoped blueprint before placement.
+- Blueprint enforcement is wired, not just declared: site-compose stamps
+  page/section/purpose/aspect/focal/query/source on every emitted slot and
+  rejects declared duplicate/foreign blueprints; site-enrich refuses to
+  materialize a duplicate/foreign page (named in `blueprintErrors`); the
+  visual judge fails its verdict without desktop+mobile rendered screenshot
+  checks per slot; the publish gate re-validates the artifact. Contract:
+  `src/lib/studio/image-blueprint.ts`; integration proof:
+  `src/lib/site-enrich/image-blueprint.integration.test.ts`.

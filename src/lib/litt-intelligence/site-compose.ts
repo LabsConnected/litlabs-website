@@ -1,6 +1,12 @@
 import "server-only";
 
 import { validatePlanAgainstPack } from "./topic-packs/pack-validation";
+import {
+  parseImageBlueprintSlots,
+  stampImageBlueprint,
+  validateImageBlueprint,
+  type ImageBlueprintSlot,
+} from "../studio/image-blueprint";
 
 /**
  * Deterministic site composer — the JSON-first generation path for the
@@ -60,6 +66,12 @@ export interface SitePlan {
   nav?: Array<{ label: string; target?: string }>;
   hero?: SitePlanSection;
   sections: SitePlanSection[];
+  /**
+   * Declared image blueprint for this build. When present it is
+   * validated at generation time — duplicate or foreign-project
+   * slots fail the plan before anything is composed or placed.
+   */
+  imageBlueprint?: ImageBlueprintSlot[];
 }
 
 export interface SitePlanValidation {
@@ -769,6 +781,9 @@ export interface ValidateSitePlanOptions {
    * run on top of structural validation; caps rise per §4.5A.
    */
   pack?: import("./topic-packs/types").TopicPack;
+  /** Owning project — a declared blueprint naming any other project
+   *  is foreign and fails validation. */
+  projectId?: string;
 }
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -1394,6 +1409,28 @@ export function validateSitePlan(raw: unknown, opts?: ValidateSitePlanOptions): 
     hero,
     sections: sections.slice(0, maxSections) as unknown as SitePlanSection[],
   };
+  // Image blueprint (2026-12-16): a declared blueprint is judged
+  // before composition — duplicate/foreign slots never reach
+  // placement. Without a declared blueprint the composer derives
+  // and stamps one from the actual slots it emits.
+  if (raw.imageBlueprint !== undefined) {
+    if (!Array.isArray(raw.imageBlueprint)) {
+      return { ok: false, errors: ["imageBlueprint must be an array of slots"] };
+    }
+    const slots = raw.imageBlueprint.filter(isObj) as unknown as ImageBlueprintSlot[];
+    if (slots.length !== raw.imageBlueprint.length) {
+      return { ok: false, errors: ["imageBlueprint slots must be objects"] };
+    }
+    plan.imageBlueprint = slots;
+    const owner = opts?.projectId ?? slots[0]?.projectId ?? "";
+    const blueprintErrors = validateImageBlueprint(owner, slots);
+    if (blueprintErrors.length) {
+      return {
+        ok: false,
+        errors: blueprintErrors.map((e) => `image blueprint: ${e}`),
+      };
+    }
+  }
   // Topic packs (§4.3.3): pack completeness runs on the normalized plan
   // and reports in the same actionable format — the model repairs from
   // these strings exactly like structural errors.
@@ -1406,7 +1443,10 @@ export function validateSitePlan(raw: unknown, opts?: ValidateSitePlanOptions): 
 
 // ─── Assembly ────────────────────────────────────────────────────────
 
-export function composeSiteHtml(plan: SitePlan): string {
+export function composeSiteHtml(
+  plan: SitePlan,
+  opts: { projectId?: string; page?: string } = {},
+): string {
   const theme = THEMES[plan.theme ?? "light"] ?? THEMES.light;
   const accentHue = plan.accentHue ?? theme.accentHue;
   const css = designSystemCss(theme, accentHue);
@@ -1447,7 +1487,7 @@ export function composeSiteHtml(plan: SitePlan): string {
     ...(hasForm ? [FORM_UPGRADE_SCRIPT] : []),
   ].join("\n");
 
-  return `<!doctype html>
+  const composed = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -1468,6 +1508,27 @@ export function composeSiteHtml(plan: SitePlan): string {
 ${body}
 </body>
 </html>`;
+  // Builder enforcement: every emitted image slot carries its
+  // project-scoped blueprint into placement. A page that cannot be
+  // blueprinted cleanly (duplicate/foreign/placeholder) is not
+  // emitted at all.
+  if (opts.projectId) {
+    if (plan.imageBlueprint) {
+      const declared = validateImageBlueprint(opts.projectId, plan.imageBlueprint);
+      if (declared.length) {
+        throw new Error(`image blueprint: ${declared.join("; ")}`);
+      }
+    }
+    const stamped = stampImageBlueprint(composed, {
+      projectId: opts.projectId,
+      page: opts.page ?? "index.html",
+    });
+    if (stamped.errors.length) {
+      throw new Error(`image blueprint: ${stamped.errors.join("; ")}`);
+    }
+    return stamped.html;
+  }
+  return composed;
 }
 
 // ─── Section-level patching ──────────────────────────────────────────
@@ -1555,6 +1616,35 @@ export function applySectionEdit(
   html: string,
   section: string,
   fields: Record<string, unknown>,
+  opts: { projectId?: string; page?: string } = {},
+): SectionEditResult {
+  const result = applySectionEditInner(html, section, fields);
+  if (!result.ok || !result.html) return result;
+  // Placement after an edit: re-rendered regions lose their
+  // blueprint attributes, so re-stamp against the owning project
+  // (explicit, or the project the page already carries). Duplicate
+  // or foreign slots introduced by the edit fail the edit.
+  const projectId =
+    opts.projectId ?? parseImageBlueprintSlots(html)[0]?.projectId;
+  if (!projectId) return result;
+  const stamped = stampImageBlueprint(result.html, {
+    projectId,
+    page: opts.page ?? "index.html",
+  });
+  if (stamped.errors.length) {
+    return {
+      ok: false,
+      error: `image blueprint: ${stamped.errors.join("; ")}`,
+      region: result.region,
+    };
+  }
+  return { ...result, html: stamped.html };
+}
+
+function applySectionEditInner(
+  html: string,
+  section: string,
+  fields: Record<string, unknown>,
 ): SectionEditResult {
   const bounds = findRegion(html, section);
   if (!bounds) {
@@ -1616,7 +1706,9 @@ export function applySectionEdit(
   if (typeof image === "string" && image.trim()) {
     let r: string | null = null;
     if (/data-litt-(image|bg)="[^"]*"/i.test(next)) {
-      r = next.replace(/data-litt-(image|bg)="[^"]*"/i, `data-litt-image="${esc(image, 80)}"`);
+      r = next
+        .replace(/data-litt-(image|bg)="[^"]*"/i, `data-litt-image="${esc(image, 80)}"`)
+        .replace(/data-litt-blueprint-query="[^"]*"/i, `data-litt-blueprint-query="${esc(image, 80)}"`);
     } else if (/<img\b/i.test(next)) {
       r = next.replace(/<img\b/i, `<img data-litt-image="${esc(image, 80)}"`);
     }

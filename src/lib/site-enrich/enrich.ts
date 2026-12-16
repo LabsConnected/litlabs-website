@@ -36,6 +36,10 @@ import { createProjectImageRegistrar, type ProjectImageRegistrar } from "./regis
 import { resolveSlotImage, type ProviderAttempt, type ResolvedImage } from "./resolver";
 import { tokenize } from "./relevance";
 import {
+  stampImageBlueprint,
+  validateHtmlImageBlueprint,
+} from "@/lib/studio/image-blueprint";
+import {
   auditStaticSiteHtml,
   extractImageRefs,
   refExistsInFileSet,
@@ -85,6 +89,14 @@ export interface EnrichReport {
    * a stale copy.
    */
   finalContentHashes: Record<string, string>;
+  /**
+   * Image-blueprint enforcement (2026-12-16): duplicate, foreign or
+   * otherwise invalid blueprint slots found before placement. A file
+   * named here was NOT materialized — its images were not placed
+   * under a blueprint that failed — and each error is also named in
+   * unresolvedPlaceholders so the quality loop cannot clean-pass.
+   */
+  blueprintErrors: string[];
 }
 
 const MAX_IMAGES_PER_RUN = 8;
@@ -562,7 +574,11 @@ function placementFromTag(
     page,
     slotKind,
     sectionKey: sectionHintBefore(htmlSnapshot, index),
-    purpose: tagAttr(raw, "data-litt-slot"),
+    purpose:
+      tagAttr(raw, "data-litt-blueprint-purpose") ?? tagAttr(raw, "data-litt-slot"),
+    // Aspect stays authored-or-measured: the blueprint aspect is the
+    // plan the rendered check judges against, not a claim about the
+    // placed file's real ratio.
     aspectRatio: tagAttr(raw, "data-litt-aspect"),
     ...focalFromTag(raw),
   };
@@ -638,6 +654,7 @@ export async function enrichStaticSiteVisuals(
     assetsRegistered: 0,
     registrationFailures: [],
     finalContentHashes: {},
+    blueprintErrors: [],
   };
   // One registrar per run: the anchor mission/build resolves once and
   // every materialized image in the run registers against it.
@@ -937,6 +954,44 @@ export async function enrichStaticSiteVisuals(
         report.responsiveRepairs += floor.repairs.length;
       }
 
+      // Image blueprint gate (placement): stamp any slot the builder
+      // left unblueprinted, then judge the whole page. Duplicate or
+      // foreign slots fail BEFORE any image is materialized into
+      // them — the file is left exactly as authored and the failure
+      // is named, never silently re-owned or de-duplicated.
+      if (opts.projectId) {
+        const stamped = stampImageBlueprint(html, {
+          projectId: opts.projectId,
+          page: file,
+          fallbackQuery: topic,
+        });
+        const blueprintErrors =
+          stamped.errors.length > 0
+            ? stamped.errors
+            : validateHtmlImageBlueprint(opts.projectId, stamped.html, {
+                requireBlueprint: true,
+              }).filter(
+                // A page with no image elements has nothing to place.
+                (e) => !e.endsWith(": missing blueprint") || stamped.slots.length > 0,
+              );
+        if (blueprintErrors.length > 0) {
+          for (const e of blueprintErrors) {
+            const named = `${file}: image blueprint: ${e}`;
+            if (!report.blueprintErrors.includes(named)) {
+              report.blueprintErrors.push(named);
+            }
+            if (!report.unresolvedPlaceholders.includes(named)) {
+              report.unresolvedPlaceholders.push(named);
+            }
+          }
+          continue;
+        }
+        if (stamped.html !== html) {
+          html = stamped.html;
+          changed = true;
+        }
+      }
+
       // Tags this pass itself just fell back to the placeholder SVG for.
       // Phase 3 must not re-process them as model-authored placeholder
       // refs — the slot already spent its resolve attempt here, and a
@@ -1177,6 +1232,11 @@ export async function enrichStaticSiteVisuals(
       htmlFiles[0];
     {
       const { content: entryHtml } = await transport.readFile(entry);
+      // The floor is placement too: a page whose blueprint failed
+      // (foreign/duplicate) gets no floor photos resolved into it.
+      const entryBlueprintFailed =
+        !!opts.projectId &&
+        validateHtmlImageBlueprint(opts.projectId, entryHtml).length > 0;
       const countPhotos = (html: string) => {
         const seen = new Set<string>();
         for (const r of extractImageRefs(html)) {
@@ -1189,7 +1249,9 @@ export async function enrichStaticSiteVisuals(
         return seen.size;
       };
       let html = entryHtml;
-      const needed = MIN_REAL_PHOTOS - countPhotos(html);
+      const needed = entryBlueprintFailed
+        ? 0
+        : MIN_REAL_PHOTOS - countPhotos(html);
       if (needed > 0) {
         // The floor runs under its OWN fresh deadline, not whatever is
         // left of overallSignal: phases 1–3 share that clock, and on
@@ -1388,9 +1450,34 @@ export async function enrichStaticSiteVisuals(
             : /<\/body>/i.test(html)
               ? html.replace(/<\/body>/i, `${section}</body>`)
               : html + section;
-          await transport.writeFile(entry, html);
-          report.finalContentHashes[entry] = createHash("sha256").update(html).digest("hex");
-          if (!report.filesChanged.includes(entry)) report.filesChanged.push(entry);
+          // Floor photos are placements too: they enter the page
+          // under the same blueprint contract as builder slots.
+          if (opts.projectId) {
+            const stamped = stampImageBlueprint(html, {
+              projectId: opts.projectId,
+              page: entry,
+              fallbackQuery: topic,
+            });
+            if (stamped.errors.length > 0) {
+              for (const e of stamped.errors) {
+                const named = `${entry}: image blueprint: ${e}`;
+                if (!report.blueprintErrors.includes(named)) {
+                  report.blueprintErrors.push(named);
+                }
+                if (!report.unresolvedPlaceholders.includes(named)) {
+                  report.unresolvedPlaceholders.push(named);
+                }
+              }
+              html = entryHtml;
+            } else {
+              html = stamped.html;
+            }
+          }
+          if (html !== entryHtml) {
+            await transport.writeFile(entry, html);
+            report.finalContentHashes[entry] = createHash("sha256").update(html).digest("hex");
+            if (!report.filesChanged.includes(entry)) report.filesChanged.push(entry);
+          }
         }
       }
     }

@@ -1400,7 +1400,7 @@ export async function deniedEffectKey(
             k !== "path" && k !== "projectId" && k !== "section" && k !== "allowOverwrite",
         ),
       );
-      const probe = applySectionEdit(content, section, fields);
+      const probe = applySectionEdit(content, section, fields, { projectId: transport.projectId, page: target });
       return probe.ok && typeof probe.html === "string"
         ? `effect:${target}:${hashInputs({ content: probe.html })}`
         : null;
@@ -1417,9 +1417,9 @@ export async function deniedEffectKey(
                   k !== "path" && k !== "projectId" && k !== "allowOverwrite" && k !== "pack",
               ),
             );
-      const v = validateSitePlan(planInput);
+      const v = validateSitePlan(planInput, { projectId: transport.projectId });
       if (!v.ok || !v.plan) return null;
-      return `effect:${target}:${hashInputs({ content: composeSiteHtml(v.plan) })}`;
+      return `effect:${target}:${hashInputs({ content: composeSiteHtml(v.plan, { projectId: transport.projectId, page: target }) })}`;
     }
   } catch {
     return null;
@@ -3931,7 +3931,7 @@ async function runPreApprovalWriteValidation(
         const fields = Object.fromEntries(
           Object.entries(toolCall.inputs).filter(([k]) => k !== "path" && k !== "projectId" && k !== "section" && k !== "allowOverwrite"),
         );
-        const probe = applySectionEdit(content, section, fields);
+        const probe = applySectionEdit(content, section, fields, { projectId: transport.projectId, page: patchPath });
         if (!probe.ok) writeError = `site.patch failed: ${probe.error}`;
       } catch {
         writeError = `site.patch: cannot read ${patchPath} — files.read it first or check the path.`;
