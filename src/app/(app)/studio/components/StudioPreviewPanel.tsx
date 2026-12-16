@@ -1883,7 +1883,12 @@ export default function StudioPreviewPanel({
             {starterStripText}
           </div>
         )}
-        {isLive && displayUrl && !frameFailed ? (
+        {/* No-404 gate: the iframe mounts only after the probe above
+            proved the address answers OK. Mounting while frameCheck is
+            still "checking" rendered the raw 404 document inside the
+            PiP/panel until the probe failed; the loading pane below
+            covers the checking window instead. */}
+        {isLive && displayUrl && frameCheck === "ok" && !frameFailed ? (
           <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-lg border shadow-sm" style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "var(--studio-surface)" }}>
             <iframe
               key={frameKey}

@@ -543,13 +543,27 @@ export function CodeWorkspace({
   // Auto-open main file (Larry 2026-12-13: never blank "No file open"
   // when the project has files): index.html first, else first text file.
   const autoOpenAttemptRef = useRef<{ projectId: string; at: number } | null>(null);
+  // Bounded root-load retries: a settled EMPTY root (clean-start project,
+  // entries["."] === []) is a real state, not a reason to poll the files
+  // API every 3s forever, and a load error already surfaces its own
+  // Retry. Only a not-yet-loaded root (undefined, no error) retries, at
+  // most 3 times per project; files-changed/refresh reloads reset this
+  // by repopulating entries, which re-runs this effect with real rows.
+  const rootRetryRef = useRef<{ projectId: string; count: number } | null>(null);
   useEffect(() => {
     if (!projectId || activeTab || openTabs.length > 0) return;
     const root = entries["."];
-    if (!root || root.length === 0) {
-      const timer = window.setTimeout(() => { void loadDirectory(".", true); }, 3000);
+    if (!root) {
+      if (error) return;
+      const retries = rootRetryRef.current?.projectId === projectId ? rootRetryRef.current.count : 0;
+      if (retries >= 3) return;
+      const timer = window.setTimeout(() => {
+        rootRetryRef.current = { projectId, count: retries + 1 };
+        void loadDirectory(".", true);
+      }, 3000);
       return () => window.clearTimeout(timer);
     }
+    if (root.length === 0) return; // empty project: nothing to auto-open
     const main = root.find((e) => e.type === "file" && e.name === "index.html")
       ?? root.find((e) => e.type === "file" && isTextFile(e.path));
     if (!main) return;
@@ -560,7 +574,7 @@ export function CodeWorkspace({
     }
     autoOpenAttemptRef.current = { projectId, at: Date.now() };
     void openFile(main.path);
-  }, [projectId, entries, activeTab, openTabs.length, openFile, loadDirectory]);
+  }, [projectId, entries, activeTab, openTabs.length, openFile, loadDirectory, error]);
   useEffect(() => {
     if (!projectId || !activeTab) return;
     try { window.localStorage.setItem(`litt-code-open-file:${projectId}`, activeTab); } catch {}

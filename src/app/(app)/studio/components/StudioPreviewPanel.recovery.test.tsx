@@ -68,6 +68,20 @@ describe("StudioPreviewPanel recovery", () => {
     expect(screen.getByTestId("preview-prepare")).toBeEnabled();
   });
 
+  it("never mounts the iframe when the preview address probes 404 (no raw 404 in PiP/panel)", async () => {
+    mockFetch((url) => {
+      if (url.includes("/index.html")) return new Response("missing", { status: 404 });
+      if (isPreviewApi(url)) return json(readyFor("project-a"));
+      return undefined;
+    });
+    render(panel("project-a"));
+
+    await waitFor(() =>
+      expect(screen.getByText(/preview address returned 404/i)).toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId("preview-iframe")).toBeNull();
+  });
+
   it("a failed auto-start shows the real error and Retry recovers to a verified, ready preview", async () => {
     let attempt = 0;
     const spy = mockFetch((url, init) => {

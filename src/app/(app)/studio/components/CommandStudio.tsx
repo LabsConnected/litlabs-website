@@ -4159,7 +4159,21 @@ function CommandStudioContent() {
   // other home shows a pointer card. CommandStudio owns the
   // previewRefreshKey state passed into it; CodeWorkspace's save path
   // bumps it via onPreviewRefreshRequest.
-  const previewContent = (
+  // PiP ownership (2026-12-16): while the phone/chat PiP
+  // (LivePreviewWindow in littComposer) is shown it OWNS the one
+  // interactive preview instance; every stage/board/code home gets a
+  // pointer card instead of mounting a second StudioPreviewPanel
+  // (two panels = two iframes, two probes, split selection state).
+  // Closing/dismissing the PiP hands ownership back here.
+  const previewContent = previewShown ? (
+    <div
+      className="flex h-full min-h-0 items-center justify-center px-4 text-center text-[12px] font-medium"
+      style={{ color: "var(--text-muted)" }}
+      data-testid="preview-in-pip-pointer"
+    >
+      Preview is showing in the floating window above chat. Close it to bring the preview here.
+    </div>
+  ) : (
     <StudioPreviewPanel
       projectId={capabilities.projectId}
       projectName={displayProjectName}
