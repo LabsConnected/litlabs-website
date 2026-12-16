@@ -18,6 +18,15 @@ import { collectPreviewAssetManifest } from "@/lib/projects/preview-asset-manife
 import { createPreviewToken } from "@/lib/projects/preview-token";
 import { extractEmbeddedErrorCode, HOST_EXECUTION_DISABLED_CODE, isHostExecutionPermitted } from "@/lib/host-execution-guard";
 import { studioLog } from "@/lib/studio/logger";
+import { readGitHubProjectText } from "@/lib/projects/github-file-fallback";
+import type { CanonicalProject } from "@/lib/projects/types";
+import {
+  PREVIEW_SERVICE_SLEEPING_CODE,
+  PREVIEW_SERVICE_SLEEPING_MESSAGE,
+  isSleptServiceError,
+  isSleptServiceResponse,
+  isSleptServiceText,
+} from "@/lib/studio/slept-service-error";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,6 +34,107 @@ export const dynamic = "force-dynamic";
 // Same signal /workspace-state uses to detect seed content. Duplicated here
 // to avoid pulling the terminal-server module into an API route.
 const WELCOME_SCREEN_MARKER = "LITT-WELCOME-SCREEN";
+
+
+/**
+ * Static actual-file fallback for a GitHub-backed project. Used only
+ * when the terminal/preview service is asleep or unreachable (or a
+ * static GitHub project has no workspace yet): if the bound repository
+ * really contains index.html, mint the same manifest-scoped preview
+ * token the workspace path mints and serve that document/assets through
+ * the static preview route. No index.html means no fake preview.
+ */
+async function githubStaticPreviewResponse(
+  project: CanonicalProject,
+  userId: string,
+  projectId: string,
+): Promise<NextResponse | null> {
+  const entryHtml = await Promise.resolve(readGitHubProjectText(project, userId, "index.html")).catch(() => null);
+  if (typeof entryHtml !== "string") return null;
+  if (entryHtml.includes(WELCOME_SCREEN_MARKER)) {
+    return NextResponse.json({
+      runtimeStatus: "not_started",
+      previewUrl: null,
+      runtimeError: null,
+      starterContent: true,
+      framework: "static",
+      developmentCommand: null,
+      packageManager: null,
+      logs: [],
+    });
+  }
+
+  const manifest = await collectPreviewAssetManifest(
+    "index.html",
+    entryHtml,
+    async (path) => Promise.resolve(readGitHubProjectText(project, userId, path)).catch(() => null),
+  );
+  if (!manifest.complete) {
+    return NextResponse.json({
+      runtimeStatus: "failed",
+      previewUrl: null,
+      runtimeError: "Preview asset manifest could not be verified",
+      framework: "static",
+      developmentCommand: null,
+      packageManager: null,
+      logs: [],
+    });
+  }
+
+  const token = createPreviewToken(userId, {
+    projectId,
+    workspaceId: project.workspaceId ?? "github-fallback",
+    assets: manifest.assets,
+  });
+  return NextResponse.json({
+    runtimeStatus: "ready",
+    previewUrl: `/api/preview/${encodeURIComponent(projectId)}/t/${token.token}/index.html`,
+    previewToken: token.token,
+    previewTokenExpiresAt: token.expiresAt,
+    runtimeError: null,
+    runtimeErrorCode: null,
+    framework: "static",
+    developmentCommand: null,
+    packageManager: null,
+    source: "github-fallback",
+    logs: [],
+  });
+}
+
+async function sleptPreviewResponse(
+  project: CanonicalProject,
+  userId: string,
+  projectId: string,
+  httpStatus = 200,
+): Promise<NextResponse> {
+  const fallback = await githubStaticPreviewResponse(project, userId, projectId);
+  if (fallback) return fallback;
+  return NextResponse.json(
+    {
+      error: PREVIEW_SERVICE_SLEEPING_MESSAGE,
+      runtimeStatus: "unreachable",
+      previewUrl: null,
+      runtimeError: PREVIEW_SERVICE_SLEEPING_MESSAGE,
+      runtimeErrorCode: PREVIEW_SERVICE_SLEEPING_CODE,
+      framework: project.framework,
+      developmentCommand: project.developmentCommand,
+      packageManager: project.packageManager,
+      logs: [],
+    },
+    { status: httpStatus },
+  );
+}
+
+function plainPreviewError(error: unknown, fallback: string): string {
+  if (isSleptServiceError(error)) return PREVIEW_SERVICE_SLEEPING_MESSAGE;
+  const raw = error instanceof Error ? error.message : String(error || fallback);
+  if (isSleptServiceText(raw)) return PREVIEW_SERVICE_SLEEPING_MESSAGE;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{") || trimmed.includes('{"')) {
+    return "Preview service returned an unexpected error. Your files are safe. Tap Retry to check again.";
+  }
+  return raw || fallback;
+}
 
 /**
  * GET /api/studio-projects/[projectId]/preview
@@ -80,6 +190,10 @@ export async function GET(
       : null;
 
   if (!project.workspaceId) {
+    if (project.framework === "static") {
+      const fallback = await githubStaticPreviewResponse(project, userId, projectId);
+      if (fallback) return fallback;
+    }
     // No workspace was ever provisioned for this project. This is the
     // "not_started" state — distinct from "stopped" (workspace exists but
     // dev server isn't running) and "unreachable" (runtime check failed).
@@ -124,6 +238,10 @@ export async function GET(
         signal: AbortSignal.timeout(15000),
       });
       if (!checkResp.ok) {
+        const checkText = await checkResp.clone().text().catch(() => "");
+        if (isSleptServiceResponse(checkResp.status, checkText)) {
+          return sleptPreviewResponse(project, userId, projectId);
+        }
         if (checkResp.status === 404) {
           // The terminal authoritatively reports index.html missing —
           // the workspace is empty and the preview was never started.
@@ -138,9 +256,12 @@ export async function GET(
           });
         }
         // Any other error (5xx, auth, …) means the runtime CHECK failed —
-        // it says nothing about whether the preview was started. Report
-        // "unreachable", mirroring the dev-server branch below, so clients
-        // retry instead of concluding the preview doesn't exist.
+        // it says nothing about whether the preview was started. Actual
+        // repository files can still serve a static preview; otherwise
+        // report "unreachable", mirroring the dev-server branch below,
+        // so clients retry instead of concluding the preview doesn't exist.
+        const fallback = await githubStaticPreviewResponse(project, userId, projectId);
+        if (fallback) return fallback;
         return NextResponse.json({
           runtimeStatus: "unreachable",
           previewUrl: null,
@@ -169,6 +290,11 @@ export async function GET(
         }
       }
     } catch (err) {
+      if (isSleptServiceError(err)) {
+        return sleptPreviewResponse(project, userId, projectId);
+      }
+      const fallback = await githubStaticPreviewResponse(project, userId, projectId);
+      if (fallback) return fallback;
       // The terminal is unreachable or too slow (fetch threw or timed
       // out), or it isn't configured at all. That is a failed runtime
       // CHECK, not evidence the preview was never started — report
@@ -176,7 +302,7 @@ export async function GET(
       return NextResponse.json({
         runtimeStatus: "unreachable",
         previewUrl: null,
-        runtimeError: err instanceof Error ? err.message : "Preview runtime unreachable",
+        runtimeError: plainPreviewError(err, "Preview runtime unreachable"),
         runtimeErrorCode: workspaceFailureCode,
         framework: "static",
         developmentCommand: null,
@@ -191,15 +317,25 @@ export async function GET(
     // will request without a session cookie. Minting from a stub document
     // would sign an empty manifest and 403 every asset.
     const readWorkspaceText = async (path: string): Promise<string | null> => {
-      const asset = await fetch(`${terminalBase}/ws-files/read`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${terminalToken}`, "X-Workspace-Id": project.workspaceId! },
-        body: JSON.stringify({ path, encoding: "utf-8" }),
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!asset.ok) return null;
-      const payload = (await asset.json().catch(() => null)) as { content?: unknown } | null;
-      return typeof payload?.content === "string" ? payload.content : null;
+      try {
+        const asset = await fetch(`${terminalBase}/ws-files/read`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${terminalToken}`, "X-Workspace-Id": project.workspaceId! },
+          body: JSON.stringify({ path, encoding: "utf-8" }),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!asset.ok) {
+          const text = await asset.text().catch(() => "");
+          if (isSleptServiceResponse(asset.status, text)) {
+            return Promise.resolve(readGitHubProjectText(project, userId, path)).catch(() => null);
+          }
+          return null;
+        }
+        const payload = (await asset.json().catch(() => null)) as { content?: unknown } | null;
+        return typeof payload?.content === "string" ? payload.content : null;
+      } catch {
+        return Promise.resolve(readGitHubProjectText(project, userId, path)).catch(() => null);
+      }
     };
     const manifest = entryHtml !== null
       ? await collectPreviewAssetManifest("index.html", entryHtml, readWorkspaceText)
@@ -254,6 +390,13 @@ export async function GET(
       });
     }
 
+    if (
+      runtimeStatus.errorCode === PREVIEW_SERVICE_SLEEPING_CODE ||
+      isSleptServiceText(runtimeStatus.error)
+    ) {
+      return sleptPreviewResponse(project, userId, projectId);
+    }
+
     const dbSaidReady = project.runtimeStatus === "ready";
     const actuallyReady = runtimeStatus.status === "ready";
     if (dbSaidReady && !actuallyReady) {
@@ -280,13 +423,16 @@ export async function GET(
       logs: runtimeStatus.logs,
     });
   } catch (err) {
+    if (isSleptServiceError(err)) {
+      return sleptPreviewResponse(project, userId, projectId);
+    }
     // The runtime status check itself threw — the terminal server is
     // unreachable or returned an unexpected error. This is "unreachable",
     // NOT "stopped" (which means the dev server simply isn't running).
     return NextResponse.json({
       runtimeStatus: "unreachable",
       previewUrl: null,
-      runtimeError: err instanceof Error ? err.message : "Preview runtime unreachable",
+      runtimeError: plainPreviewError(err, "Preview runtime unreachable"),
       runtimeErrorCode: workspaceFailureCode,
       framework: project.framework,
       developmentCommand: project.developmentCommand,
@@ -351,6 +497,12 @@ export async function POST(
       workspaceId = recovered.workspaceId;
     }
   } catch (err) {
+    if (isSleptServiceError(err)) {
+      // Asleep is availability, not a failed build/preview. Do not
+      // persist a permanent-looking failure for a service Larry chose
+      // to sleep; serve actual static files when they exist.
+      return sleptPreviewResponse(project, userId, projectId, 503);
+    }
     const message = err instanceof Error ? err.message : "Workspace provisioning failed";
     await updateProjectRuntime(projectId, userId, {
       runtimeStatus: "failed",
@@ -414,6 +566,7 @@ export async function POST(
       try {
         result = await restartPreviewInternal(workspaceId, userId, { projectEnv });
       } catch (restartErr) {
+        if (isSleptServiceError(restartErr)) throw restartErr;
         studioLog("preview:force_restart_fallback_to_start", {
           projectId,
           userId,
@@ -465,6 +618,9 @@ export async function POST(
       port: result.port,
     });
   } catch (err) {
+    if (isSleptServiceError(err)) {
+      return sleptPreviewResponse(project, userId, projectId, 503);
+    }
     const message = err instanceof Error ? err.message : "Preview start failed";
     const errorCode = (err as { code?: string }).code ?? extractEmbeddedErrorCode(message);
     await updateProjectRuntime(projectId, userId, {

@@ -32,15 +32,26 @@ vi.mock("@/lib/terminal-config", () => ({
   requireTerminalBaseUrl: vi.fn(() => "https://terminal.test"),
   terminalNotConfiguredResponse: vi.fn(() => null),
 }));
+vi.mock("@/lib/projects/github-file-fallback", () => ({
+  listGitHubProjectFiles: vi.fn(),
+  readGitHubProjectFile: vi.fn(),
+}));
 
 import { auth } from "@/lib/auth";
-import { verifyProjectWorkspace } from "@/lib/projects/project-repository";
+import { getProject, verifyProjectWorkspace } from "@/lib/projects/project-repository";
+import {
+  listGitHubProjectFiles,
+  readGitHubProjectFile,
+} from "@/lib/projects/github-file-fallback";
 import { ensureWorkspaceAlive, reprepareWorkspace } from "@/lib/studio/workspace-recovery";
 
 const authMock = vi.mocked(auth);
 const verifyMock = vi.mocked(verifyProjectWorkspace);
 const recoverMock = vi.mocked(ensureWorkspaceAlive);
 const reprepareMock = vi.mocked(reprepareWorkspace);
+const getProjectMock = vi.mocked(getProject);
+const listFallbackMock = vi.mocked(listGitHubProjectFiles);
+const readFallbackMock = vi.mocked(readGitHubProjectFile);
 
 function makeParams(projectId: string) {
   return { params: Promise.resolve({ projectId }) };
@@ -257,5 +268,125 @@ describe("studio-projects files route — GET workspaceRecovery signal", () => {
     const body = await res.json();
     expect(body).toEqual({ files: [{ name: "index.html" }], path: "." });
     expect(recoverMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("studio-projects files route — slept service actual-file fallback", () => {
+  const slept = {
+    status: "error",
+    code: 404,
+    message: "Application not found",
+    request_id: "_Spweab6SFyFNH4q0_TJvA",
+  };
+  const githubProject = {
+    id: "p1",
+    userId: "user-1",
+    workspaceId: "ws-1",
+    sourceType: "github",
+    githubOwner: "LabsConnected",
+    githubRepo: "litlabs-website",
+    githubBranch: "main",
+    rootDirectory: ".",
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    authMock.mockResolvedValue({ userId: "user-1" } as never);
+    verifyMock.mockResolvedValue({ workspaceId: "ws-1" } as never);
+    getProjectMock.mockResolvedValue(githubProject as never);
+    listFallbackMock.mockResolvedValue(null);
+    readFallbackMock.mockResolvedValue(null);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("GET list serves actual GitHub files instead of raw Railway JSON or recovery", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => upstream(404, slept)));
+    listFallbackMock.mockResolvedValue({
+      entries: [{ name: "index.html", type: "file", path: "index.html", size: 12 }],
+      path: ".",
+      source: "github-fallback",
+      readOnly: true,
+    });
+
+    const res = await GET(
+      new NextRequest("https://x.test/api/studio-projects/p1/files?path=."),
+      makeParams("p1"),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.entries).toEqual([
+      { name: "index.html", type: "file", path: "index.html", size: 12 },
+    ]);
+    expect(body).toMatchObject({ source: "github-fallback", readOnly: true });
+    expect(recoverMock).not.toHaveBeenCalled();
+    expect(reprepareMock).not.toHaveBeenCalled();
+  });
+
+  it("POST read serves the actual GitHub file", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => upstream(404, slept)));
+    readFallbackMock.mockResolvedValue({
+      content: "<h1>Actual</h1>",
+      encoding: "utf-8",
+      path: "index.html",
+      size: 15,
+      sha: "abc",
+      source: "github-fallback",
+      readOnly: true,
+    });
+
+    const res = await POST(
+      new Request("https://x.test/api/studio-projects/p1/files", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "read", path: "index.html" }),
+      }) as unknown as import("next/server").NextRequest,
+      makeParams("p1"),
+    );
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({
+      content: "<h1>Actual</h1>",
+      source: "github-fallback",
+      readOnly: true,
+    });
+    expect(recoverMock).not.toHaveBeenCalled();
+  });
+
+  it("POST write returns plain sleeping 503 and never raw edge JSON", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => upstream(404, slept)));
+
+    const res = await POST(
+      new Request("https://x.test/api/studio-projects/p1/files", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "write", path: "index.html", content: "x" }),
+      }) as unknown as import("next/server").NextRequest,
+      makeParams("p1"),
+    );
+
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.code).toBe("TERMINAL_UNAVAILABLE");
+    expect(body.error).toContain("File service is asleep");
+    expect(JSON.stringify(body)).not.toContain("Application not found");
+    expect(JSON.stringify(body)).not.toContain("request_id");
+  });
+
+  it("GET with no GitHub fallback returns plain sleeping 503", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => upstream(404, slept)));
+
+    const res = await GET(
+      new NextRequest("https://x.test/api/studio-projects/p1/files?path=."),
+      makeParams("p1"),
+    );
+
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.error).toContain("File service is asleep");
+    expect(JSON.stringify(body)).not.toContain("Application not found");
   });
 });
