@@ -244,6 +244,14 @@ describe("LiTTMobileSheet (real component)", () => {
     expect(screen.queryByTestId("litt-mobile-peek-slot")).toBeNull();
     expect(screen.getByTestId("chat-slot")).toBeTruthy();
   });
+  it("shows current model with one-tap Change model (Larry 2026-12-15)", () => {
+    const onOpenSelector = vi.fn();
+    renderSheet({ modelLabel: "LiTT Auto (free)", onOpenSelector });
+    expect(screen.getByTestId("litt-mobile-model-label")).toHaveTextContent("LiTT Auto (free)");
+    fireEvent.click(screen.getByTestId("litt-mobile-change-model"));
+    expect(onOpenSelector).toHaveBeenCalledTimes(1);
+  });
+
 });
 
 describe("LiTTMobileSheet — dismiss (Phase 1 #3)", () => {
