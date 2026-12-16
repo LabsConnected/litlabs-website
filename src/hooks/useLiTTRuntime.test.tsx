@@ -241,6 +241,36 @@ describe("useLiTTRuntime relay backoff", () => {
     unmount();
   });
 
+  it("stops polling a slept service until manual retry", async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({ code: "TERMINAL_SERVICE_SLEEPING" }),
+    });
+    const { result, unmount } = renderHook(() =>
+      useLiTTRuntime({ pollIntervalMs: 50 }),
+    );
+    await advance(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.current.error).toMatch(/asleep right now/);
+    await advance(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ snapshot: freshSnapshot() }),
+    });
+    await act(async () => {
+      result.current.retry();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.current.connected).toBe(true);
+    await advance(50);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    unmount();
+  });
+
   it("skips poll ticks while the tab is hidden and resumes when visible", async () => {
     fetchMock.mockResolvedValue({
       ok: true,
