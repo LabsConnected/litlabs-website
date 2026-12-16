@@ -204,6 +204,8 @@ export interface VoiceSessionCtx {
   availableVoices?: SpeechSynthesisVoice[];
   /** Choose + persist a voice by name and speak a short preview. */
   selectVoice?: (name: string) => void;
+  /** Clear any raw browser-voice pick so the named preset is authoritative. */
+  clearVoiceSelection?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -352,6 +354,11 @@ export function VoiceSessionProvider({
         window.speechSynthesis.removeEventListener?.("voiceschanged", onChanged);
       }
     };
+  }, []);
+  const clearVoiceSelection = useCallback(() => {
+    setVoiceName(null);
+    voiceNameRef.current = null;
+    try { localStorage.removeItem(VOICE_CHOICE_PREF_KEY); } catch {}
   }, []);
   const selectVoice = useCallback((name: string) => {
     if (isBannedVoice(name)) return;
@@ -1810,6 +1817,7 @@ export function VoiceSessionProvider({
       voiceName,
       availableVoices,
       selectVoice,
+      clearVoiceSelection,
     }),
     [
       voiceState, voiceOutputState, voiceInputState, voiceTransportConnected,
@@ -1822,7 +1830,7 @@ export function VoiceSessionProvider({
       selectDevice, setOnTurn, toggleTts, toggleAutoSend,
       submitTranscript, cancelRecording, clearPendingTranscript, setPendingTranscript,
       setOnTranscriptComplete, recordingSeconds,
-      voiceName, availableVoices, selectVoice,
+      voiceName, availableVoices, selectVoice, clearVoiceSelection,
     ],
   );
 

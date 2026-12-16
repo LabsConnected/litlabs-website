@@ -8,6 +8,9 @@ const stopVoice = vi.fn();
 const interrupt = vi.fn();
 const toggleMute = vi.fn();
 const speakText = vi.fn();
+const clearVoiceSelection = vi.fn();
+const speakVoicePreset = vi.fn().mockResolvedValue(undefined);
+const stopEdgeVoice = vi.fn();
 const voiceMock = {
   state: "idle",
   ttsEnabled: false,
@@ -37,6 +40,7 @@ vi.mock("@/app/(app)/studio/context/VoiceSessionContext", () => ({
     recordingSeconds: 0,
     errorMessage: null,
     setOnTranscriptComplete: (cb: ((text: string) => void) | null) => { voiceMock.transcriptCallback = cb; },
+    clearVoiceSelection,
   }),
   VoiceSessionProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -51,6 +55,11 @@ vi.mock("@/context/ThemeContext", () => ({
 
 vi.mock("@/features/voice/store/useVoiceStore", () => ({
   useVoiceStore: () => ({ setActiveAgent: vi.fn() }),
+}));
+
+vi.mock("@/features/voice/lib/edge-voice-client", () => ({
+  speakVoicePreset: (...args: unknown[]) => speakVoicePreset(...args),
+  stopEdgeVoice: () => stopEdgeVoice(),
 }));
 
 import CommandComposer, { sendErrorMessage } from "./CommandComposer";
@@ -660,5 +669,78 @@ describe("CommandComposer — Larry phone voice correction (2026-12-11)", () => 
     expect(screen.getByRole("button", { name: /stop and send recording/i })).toHaveTextContent(
       "Stop & send",
     );
+  });
+});
+
+
+describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+    voiceMock.state = "idle";
+    voiceMock.ttsEnabled = true;
+    voiceMock.autoSendEnabled = true;
+    voiceMock.transcriptCallback = null;
+  });
+
+  it("gear opens the Reply Speech sheet, not the old clutter panel", () => {
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    fireEvent.click(screen.getByTestId("composer-settings-button"));
+    expect(screen.getByTestId("tts-popover")).toBeInTheDocument();
+    expect(screen.queryByTestId("composer-settings-sheet")).toBeNull();
+    expect(screen.queryByTestId("voice-picker-list")).toBeNull();
+    expect(screen.queryByText(/Google (US|UK) English/)).toBeNull();
+    expect(screen.getByRole("switch", { name: /Read replies aloud/ })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("switch", { name: /Auto-send voice/ })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("shows exactly the six named presets with Woman selected by default", () => {
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
+    const options = screen.getAllByTestId("voice-preset-option");
+    expect(options.map((o) => o.getAttribute("data-preset"))).toEqual([
+      "woman", "aria", "jenny", "guy", "sonia", "natasha",
+    ]);
+    for (const label of ["Woman", "Aria", "Jenny", "Guy", "Sonia", "Natasha"]) {
+      expect(screen.getByRole("button", { name: new RegExp(label) })).toBeInTheDocument();
+    }
+    expect(screen.getByRole("button", { name: /Woman/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("voice-preset-selected-label")).toHaveTextContent("Woman");
+    expect(screen.getByRole("button", { name: /Sonia/ })).toHaveTextContent("en-GB");
+    expect(screen.getByRole("button", { name: /Natasha/ })).toHaveTextContent("en-AU");
+  });
+
+  it("tapping Guy selects him, clears any raw voice pick, and previews by ear", () => {
+    window.localStorage.setItem("litt:voice:voiceName", "Google UK English Male");
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    fireEvent.click(screen.getByTestId("composer-settings-button"));
+    fireEvent.click(screen.getByRole("button", { name: /Guy/ }));
+    expect(screen.getByRole("button", { name: /Guy/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Woman/ })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("voice-preset-selected-label")).toHaveTextContent("Guy");
+    expect(clearVoiceSelection).toHaveBeenCalledTimes(1);
+    expect(window.localStorage.getItem("litt:voice:preset")).toBe("guy");
+    expect(window.localStorage.getItem("litt:voice:gender")).toBe("man");
+    expect(window.localStorage.getItem("litt:voice:voiceName")).toBeNull();
+    expect(stopEdgeVoice).toHaveBeenCalled();
+    expect(speakVoicePreset).toHaveBeenCalledWith("Hi Larry, this is LiTT, Guy voice.", "guy");
+  });
+
+  it("keeps the compact status and Live Site switch in the same sheet", () => {
+    const onOpenLiveSite = vi.fn();
+    render(
+      <CommandComposer
+        value=""
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        busy={false}
+        liveSiteOn={false}
+        onOpenLiveSite={onOpenLiveSite}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("composer-settings-button"));
+    expect(screen.getByTestId("settings-status-row")).toHaveTextContent("Live feed connected");
+    fireEvent.click(screen.getByTestId("settings-live-site-toggle"));
+    expect(onOpenLiveSite).toHaveBeenCalledTimes(1);
   });
 });
