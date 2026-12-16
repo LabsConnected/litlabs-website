@@ -2114,11 +2114,18 @@ export class AllRoutesFailedError extends Error {
     super(buildAllFailedMessage(failures, excluded));
     this.name = "AllRoutesFailedError";
     const laneNames: Record<string,string> = { gemini:"Gemini free", groq:"Groq free", openrouter:"OpenRouter free", mistral:"Mistral free", cloudflare:"Cloudflare free", ollama:"Ollama local", openai:"OpenAI" };
-    // Name EVERY lane with its failure class/status — discarding all
-    // but the last error hid which free lane actually died (2026-12-15).
-    const named = failures.map((f) =>
-      `${laneNames[f.provider] ?? f.provider}: ${f.class}${f.httpStatus ? ` ${f.httpStatus}` : ""}`);
-    this.userMessage = `LiTT couldn't finish that reply — ${named.length ? named.join("; ") : "its free model lanes were unavailable"}. Your project and completed work are preserved — try again shortly.`;
+    // One plain named failure, not a stacked list of every lane tried
+    // (Larry, 2026-12-16: "no redundant stacked provider messages").
+    // The 2026-12-15 fix this replaces named every lane in THIS message
+    // because discarding the full failure list entirely hid which lane
+    // died — that diagnostic need is still met: `this.failures` below
+    // carries every attempt for logs/evidence. Only the user-facing
+    // sentence is now the single final (most recent) attempt.
+    const last = failures[failures.length - 1];
+    const namedLast = last
+      ? `${laneNames[last.provider] ?? last.provider}: ${last.class}${last.httpStatus ? ` ${last.httpStatus}` : ""}`
+      : "its free model lanes were unavailable";
+    this.userMessage = `LiTT couldn't finish that reply — ${namedLast}. Your project and completed work are preserved — try again shortly.`;
   }
 }
 
