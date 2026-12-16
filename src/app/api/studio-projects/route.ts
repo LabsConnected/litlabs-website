@@ -119,7 +119,7 @@ export async function POST(request: NextRequest) {
   // reuse: when the user already has a provably untouched blank from
   // a previous entry, return it instead of minting a duplicate.
   // Explicit creates never set this flag and always create.
-  const reuseUntouchedBlank = body.reuseUntouchedBlank === true;
+  const reuseUntouchedBlank = false; // every explicit new build is a fresh project
 
   try {
     // "managed" is the domain name for LiTT-owned source; the stored

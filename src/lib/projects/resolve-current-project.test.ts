@@ -225,3 +225,10 @@ it("excludes a newer system project from latest and explicit normal resolution",
   expect((await resolveCurrentProject({ userId: "user-1" }))?.projectId).toBe("normal");
   expect(await resolveCurrentProject({ userId: "user-1", explicitProjectId: "system" })).toBeNull();
 });
+
+describe("clean-start", () => {
+  it("allowLatestFallback:false returns null instead of history", async () => {
+    mockSupabase.__setTableResult("studio_projects", [{ id: "old-1", user_id: "user-1", is_system: false, name: "Old", updated_at: new Date().toISOString() }]);
+    await expect(resolveCurrentProject({ userId: "user-1", allowLatestFallback: false })).resolves.toBeNull();
+  });
+});

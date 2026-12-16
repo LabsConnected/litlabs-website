@@ -39,19 +39,11 @@ export const RECOMMENDED_IDS = CHAT_MODELS.filter((m) => m.recommended).map((m) 
 
 const DEFAULT_MODEL = MODELS.find((m) => m.id === "litt-auto") ?? MODELS[0];
 
-function getInitialModel(): SelectedModel {
-  if (typeof window === "undefined") return DEFAULT_MODEL;
-  try {
-    const savedId = localStorage.getItem("litt-selected-model-v2");
-    if (savedId) {
-      const found = MODELS.find((m) => m.id === savedId);
-      if (found) return found;
-    }
-  } catch {
-    // ignore
-  }
-  return DEFAULT_MODEL;
+let modelScopeKey: string | null = null;
+export function studioModelStorageKey(userId?: string | null, projectId?: string | null) {
+  return userId && projectId ? `litt-selected-model-v3:${userId}:${projectId}` : null;
 }
+function getInitialModel(): SelectedModel { return DEFAULT_MODEL; }
 
 function toSelectedModel(m: StudioModel): SelectedModel {
   return {
@@ -76,6 +68,7 @@ interface StudioModelStore {
   providerHealth: Record<string, ProviderHealth>;
   fallbackNotice: string | null;
   selectModel: (model: SelectedModel | StudioModel) => void;
+  setScope: (userId?: string | null, projectId?: string | null) => void;
   setFallbackNotice: (notice: string | null) => void;
   setProviderHealth: (provider: string, health: ProviderHealth) => void;
 }
@@ -90,13 +83,22 @@ export const useStudioModelStore = create<StudioModelStore>((set) => ({
       ? model as SelectedModel
       : toSelectedModel(model as StudioModel);
     try {
-      localStorage.setItem("litt-selected-model-v2", selectedModel.id);
+      if (modelScopeKey) localStorage.setItem(modelScopeKey, selectedModel.id);
     } catch {
       // Storage may be unavailable in private or restricted browser contexts.
     }
     set({ selectedModel });
   },
 
+  setScope: (userId, projectId) => {
+    modelScopeKey = studioModelStorageKey(userId, projectId);
+    let selectedModel = DEFAULT_MODEL;
+    try {
+      const savedId = modelScopeKey ? localStorage.getItem(modelScopeKey) : null;
+      selectedModel = MODELS.find((m) => m.id === savedId) ?? DEFAULT_MODEL;
+    } catch {}
+    set({ selectedModel, fallbackNotice: null });
+  },
   setFallbackNotice: (fallbackNotice) => set({ fallbackNotice }),
   setProviderHealth: (provider, health) =>
     set((state) => ({

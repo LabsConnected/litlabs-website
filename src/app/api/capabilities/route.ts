@@ -45,7 +45,7 @@ async function handler(req: NextRequest) {
 
     // Resolve the URL-selected project first, then use the shared fallback order.
     const explicitProjectId = req.nextUrl.searchParams.get("projectId");
-    const project = await resolveCurrentProject({ userId, explicitProjectId });
+    const project = await resolveCurrentProject({ userId, explicitProjectId, allowLatestFallback: false });
 
     if (project) {
       // A blank Studio project is still a valid project even without GitHub

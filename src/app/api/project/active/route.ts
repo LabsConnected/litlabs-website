@@ -53,29 +53,7 @@ export async function GET() {
     }
   }
 
-  // 2. Fallback: resolve most recently updated project
-  const project = await resolveCurrentProject({ userId });
-  if (project) {
-    // Auto-populate the active project table
-    await admin
-      .from("user_active_project")
-      .upsert({
-        user_id: userId,
-        project_id: project.projectId,
-        updated_at: new Date().toISOString(),
-      });
-
-    return NextResponse.json({
-      projectId: project.projectId,
-      projectName: project.projectName,
-      repositoryFullName: project.repositoryFullName,
-      repositoryOwner: project.repositoryOwner,
-      repositoryName: project.repositoryName,
-      branch: project.activeBranch ?? project.defaultBranch,
-      source: project.source,
-    });
-  }
-
+  // Clean start: history is explicit selection only; never auto-open latest.
   return NextResponse.json({ projectId: null });
 }
 

@@ -21,6 +21,8 @@ Larry's projects Free/Vercel-managed (0 projects, grace ended 2026-12-01, no Sup
   `NEXT_PUBLIC_SUPABASE_URL` does not point at supabase-sky-candle.
 
 ## Studio clean default
-- Normal project list hides Global LiTT and duplicate generic shells (LiTT Chat / Untitled /
-  My First Project keep newest only). Rows are hidden, never deleted.
-- Default project resolution skips generic shells and opens newest real project, else clean start.
+- Owner history lists every owned project; no generic or real history auto-opens.
+- Studio entry without explicit project is empty clean start. Explicit history selection and reload of that selection restore only that project.
+- Every explicit new build mints a fresh project; untouched blanks are never reused.
+- Project media excludes unbound account Library uploads; model choice is user+project scoped.
+- Every image slot requires a project-scoped blueprint before placement.

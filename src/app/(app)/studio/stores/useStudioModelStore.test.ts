@@ -26,12 +26,15 @@ describe("useStudioModelStore", () => {
     expect(state.selectedModel.id).toBe("litt-auto");
   });
 
-  it("restores selected model from localStorage", async () => {
+  it("restores only same user+project model; new project defaults", async () => {
     localStorageMock.setItem("litt-selected-model-v2", "groq-llama-70b");
+    localStorageMock.setItem("litt-selected-model-v3:user-1:project-1", "groq-llama-70b");
     const { useStudioModelStore } = await import("./useStudioModelStore");
-    const state = useStudioModelStore.getState();
-    expect(state.selectedModel.id).toBe("groq-llama-70b");
-    expect(state.selectedModel.label).toBe("GPT-OSS 120B (Groq)");
+    expect(useStudioModelStore.getState().selectedModel.id).toBe("litt-auto");
+    useStudioModelStore.getState().setScope("user-1", "project-1");
+    expect(useStudioModelStore.getState().selectedModel.id).toBe("groq-llama-70b");
+    useStudioModelStore.getState().setScope("user-1", "project-2");
+    expect(useStudioModelStore.getState().selectedModel.id).toBe("litt-auto");
   });
 
   it("falls back to default when localStorage has invalid model ID", async () => {

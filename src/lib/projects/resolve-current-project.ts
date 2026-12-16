@@ -29,10 +29,10 @@ export interface CurrentProject {
 }
 
 interface ResolveOptions {
-  /** Explicit project ID from URL or canonical selection */
   explicitProjectId?: string | null;
-  /** Authenticated user ID */
   userId: string;
+  /** Clean-start surfaces pass false: no explicit selection means no project. */
+  allowLatestFallback?: boolean;
 }
 
 /**
@@ -43,12 +43,14 @@ interface ResolveOptions {
 export async function resolveCurrentProject({
   explicitProjectId,
   userId,
+  allowLatestFallback = true,
 }: ResolveOptions): Promise<CurrentProject | null> {
   // 1. An explicit project ID is authoritative. Never silently replace an
   // invalid/stale selection with an unrelated project from auto-resolution.
   if (explicitProjectId) {
     return resolveById(explicitProjectId, userId);
   }
+  if (!allowLatestFallback) return null;
 
   // 2. Most recently updated studio_projects row
   const studioProject = await resolveLatestStudioProject(userId);

@@ -19,7 +19,6 @@ import {
 } from "@/lib/terminal-internal-client";
 import type { StudioProjectRow, LegacyProjectRow } from "./types";
 import { normalizeProjectName } from "./project-name";
-import { hideDuplicateGenericProjects } from "./project-visibility";
 import { isWorkspaceSeedIdentical } from "./workspace-seed-check";
 import {
   rowToCanonical,
@@ -734,7 +733,7 @@ export async function listProjects(userId: string): Promise<ProjectListResult> {
   if (legacyResult.error) {
     throw new Error(`Failed to list legacy projects: ${legacyResult.error.message}`);
   }
-  const studioProjects = hideDuplicateGenericProjects((studioResult.data ?? []) as StudioProjectRow[]);
+  const studioProjects = (studioResult.data ?? []) as StudioProjectRow[]; // owner history: all rows accessible, none auto-opened
   const legacyProjects = (legacyResult.data ?? []) as LegacyProjectRow[];
 
   // Build a set of GitHub repo IDs that exist in studio_projects
