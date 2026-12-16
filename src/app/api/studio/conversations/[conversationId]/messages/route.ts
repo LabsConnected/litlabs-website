@@ -86,7 +86,7 @@ import {
   type ActionRun,
 } from "@/lib/action-runtime";
 import { failureReasonByMessageId } from "@/lib/studio/message-failure-reason";
-import { isSimpleChatMessage, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
+import { isSimpleChatEligible, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
 // Item 5a — deep import on purpose: the barrel is mocked in route tests,
 // and the persistence hook must stay the real one.
 import { makePersistProgressEvent } from "@/lib/action-runtime/progress-event-persistence";
@@ -254,19 +254,16 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     try {
       const entitlements = await getOwnerAwareEntitlements(clerkId);
       activeSimulation = entitlements.simulation;
-      // Under an active simulation the isOwner short-circuit must NOT
-      // apply: paid-provider access follows the SIMULATED tier's
-      // entitlements, so e.g. Testing-As Starter (premiumModels=false)
-      // actually loses premium models. Without a simulation, real owner
-      // sessions are unchanged (full access via isOwner).
+      // OWNER is free-only (Larry 2026-12-15 BYOK ruling): being the
+      // owner never authorizes LiTT-paid providers (OpenAI on LiTT's
+      // key). Paid access follows premiumModels for real customers;
+      // under an active simulation it follows the SIMULATED tier, so
+      // Testing-As a premium tier still proves that tier honestly.
       const simulationActive =
         entitlements.simulation !== null && entitlements.simulation !== "owner";
-      allowLittPaidProviders = entitlements.isOwner || entitlements.premiumModels;
-      if (simulationActive) {
-        // Simulation overrides the isOwner short-circuit above: access
-        // follows only the simulated tier's own entitlements.
-        allowLittPaidProviders = entitlements.premiumModels;
-      }
+      allowLittPaidProviders = simulationActive
+        ? entitlements.premiumModels
+        : !entitlements.isOwner && entitlements.premiumModels;
     } catch {
       // On entitlement lookup failure, default-deny (safe)
       allowLittPaidProviders = false;
@@ -502,12 +499,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     // no heavy context, no history, no tools, no paid lane even for the
     // OWNER. An explicit local/BYOK/provider/model pin is the user's
     // choice and keeps the normal path.
-    const simpleChatEligible =
-      isSimpleChatMessage(message) &&
-      body.category !== "local" &&
-      body.category !== "byok" &&
-      typeof body.provider !== "string" &&
-      typeof body.model !== "string";
+    const simpleChatEligible = isSimpleChatEligible(message, body);
     if (simpleChatEligible) {
       let collected = "";
       try {
@@ -516,9 +508,14 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           (chunk) => { collected += chunk; },
           {
             task: "chat",
-            category: "fast",
+            category: "free",
+            preferFree: true,
             maxTokens: 256,
             timeoutMs: 12_000,
+            // One backoff retry per free lane on 429/transient failure
+            // before failing over Groq → Gemini → OpenRouter free.
+            providerRetries: 1,
+            providerRetryDelayMs: 750,
             allowLittPaidProviders: false,
             metering: {
               clerkId: clerkId ?? undefined,
@@ -548,7 +545,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         studioLog("message:simple_chat_failed", {
           conversationId: conversation.id,
           userId,
-          errorClass: err instanceof Error ? err.message.slice(0, 300) : "unknown",
+          // Every lane named with its status — never just the last error.
+          errorClass: err instanceof Error ? err.message.slice(0, 600) : "unknown",
+          laneFailures: (err as { failures?: unknown })?.failures ?? null,
         });
       }
     } else if (detectIncompleteSearchAsk(message)) {

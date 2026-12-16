@@ -2113,9 +2113,12 @@ export class AllRoutesFailedError extends Error {
   ) {
     super(buildAllFailedMessage(failures, excluded));
     this.name = "AllRoutesFailedError";
-    const laneNames: Record<string,string> = { gemini:"Gemini free", groq:"Groq free", openrouter:"OpenRouter free", mistral:"Mistral free", cloudflare:"Cloudflare free", ollama:"Ollama local" };
-    const lanes = [...new Set(failures.map(f=>laneNames[f.provider] ?? f.provider))];
-    this.userMessage = `LiTT couldn't finish that reply — ${lanes.length ? lanes.join(", ")+" reached limits or returned unusable replies" : "its free model lanes were unavailable"}. Your project and completed work are preserved — try again shortly.`;
+    const laneNames: Record<string,string> = { gemini:"Gemini free", groq:"Groq free", openrouter:"OpenRouter free", mistral:"Mistral free", cloudflare:"Cloudflare free", ollama:"Ollama local", openai:"OpenAI" };
+    // Name EVERY lane with its failure class/status — discarding all
+    // but the last error hid which free lane actually died (2026-12-15).
+    const named = failures.map((f) =>
+      `${laneNames[f.provider] ?? f.provider}: ${f.class}${f.httpStatus ? ` ${f.httpStatus}` : ""}`);
+    this.userMessage = `LiTT couldn't finish that reply — ${named.length ? named.join("; ") : "its free model lanes were unavailable"}. Your project and completed work are preserved — try again shortly.`;
   }
 }
 
@@ -2141,10 +2144,12 @@ function buildAllFailedMessage(
   failures: RouteAttemptFailure[],
   excluded: Array<{ provider: string; reason: string }>,
 ): string {
-  void failures; void excluded;
-  // Plain words only (Larry, 2026-12-13): raw provider attempts and
-  // exclusion lists stay in server logs / structured records, never chat.
-  return "LiTT hit a snag reaching its models. Your project is preserved — try again in a moment.";
+  // Named per-lane summary (provider/model/class/status only — raw
+  // upstream messages stay in server logs, never chat).
+  const named = failures.map((f) =>
+    `${f.provider}/${f.model}: ${f.class}${f.httpStatus ? ` ${f.httpStatus}` : ""}`);
+  const excl = excluded.map((e) => `${e.provider} excluded (${e.reason})`);
+  return `All model routes failed. ${[...named, ...excl].join("; ") || "No eligible routes."}`;
 }
 
 // ─── In-text tool-call markup hygiene ─────────────────────────────
@@ -2899,21 +2904,24 @@ export async function callLLMWithTools(
           // per (provider, model) per call when the wait fits the remaining
           // budget — unchanged doctrine for long waits (route around).
           const retryKey = `${route.provider}:${model}`;
+          // No Retry-After header (OpenRouter free 429s often omit it)
+          // still gets one bounded backoff retry instead of none.
+          const wait429Ms = failure.retryAfterMs !== undefined && failure.retryAfterMs > 0
+            ? failure.retryAfterMs
+            : 1_000;
           if (
             failure.class === "rate_limited" &&
-            failure.retryAfterMs !== undefined &&
-            failure.retryAfterMs > 0 &&
-            failure.retryAfterMs <= MAX_IN_PLACE_429_WAIT_MS &&
+            wait429Ms <= MAX_IN_PLACE_429_WAIT_MS &&
             !retriedInPlace429.has(retryKey) &&
-            (!options?.deadlineMs || Date.now() + failure.retryAfterMs < options.deadlineMs - 5_000)
+            (!options?.deadlineMs || Date.now() + wait429Ms < options.deadlineMs - 5_000)
           ) {
             retriedInPlace429.add(retryKey);
             logRoute("rate_limit_in_place_retry", {
               provider: route.provider,
               model,
-              waitMs: failure.retryAfterMs,
+              waitMs: wait429Ms,
             });
-            await new Promise((resolve) => setTimeout(resolve, failure.retryAfterMs));
+            await new Promise((resolve) => setTimeout(resolve, wait429Ms));
             mi--; // re-attempt the same model once, at the provider's own pace
             continue;
           }
