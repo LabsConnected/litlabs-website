@@ -13,7 +13,8 @@ export default function MarketingFooter() {
       <div className="mx-auto grid max-w-[1500px] gap-8 md:grid-cols-[1.2fr_2fr] md:items-end">
         <div>
           <BrandLogo href="/" size={42} showText={false} variant="full" className="max-w-[190px] rounded-lg bg-white px-2 py-1 shadow-sm ring-1 ring-black/10" />
-          <p className="mt-4 max-w-sm text-sm leading-6 text-white/38">From idea to reality.</p>
+          <p className="mt-4 max-w-sm text-sm leading-6 text-white/38">From idea to reality. This site built with LiTT.</p>
+          <p className="mt-2 text-sm text-white/38">Built by Larry Bol in Spring Lake, Michigan.</p>
           <p className="mt-2 text-sm text-white/38">
             Spring Lake, Michigan ·{" "}
             <a href="mailto:support@litlabs.net" className="litt-footer-link">

@@ -360,7 +360,7 @@ export default function PricingClient() {
         <p className={styles.heroCopy}>
           One workspace with LiTT, your project operator and creative partner —
           sharing one runtime and one memory. Start free, then unlock research,
-          writing, and marketing skills with Creator — or add coding and
+          writing, and marketing skills with Creator Beta — or add coding and
           analytics skills with Pro Builder.
         </p>
 
@@ -411,9 +411,9 @@ export default function PricingClient() {
         <div className={styles.trustGrid}>
           {[
             {
-              name: "Starter — $50 one-time",
+              name: "Digital Starter — $50 one-time",
               copy: "One-page site that says who you are, what you do, and how to reach you. Copy included.",
-              cta: "Get the Starter",
+              cta: "Get the Digital Starter",
               href: "https://buy.stripe.com/6oU14obQqgDg4S31zLcIE01",
             },
             {
@@ -447,6 +447,9 @@ export default function PricingClient() {
             </article>
           ))}
         </div>
+        <p style={{ marginTop: 20, textAlign: "center", fontWeight: 900 }}>
+          Full refund any time before you approve your preview. If we can’t deliver what we promised, full refund — no fine print.
+        </p>
       </section>
 
       <section className={styles.trustSection} aria-label="Trust signals">

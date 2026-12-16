@@ -48,9 +48,9 @@ export default function AboutPage() {
               
               <div>
                 \1
-                <div className="mb-5 flex h-44 w-44 items-center justify-center rounded-2xl border-2 border-dashed border-[#cfdec4] bg-[#f2f7ea] p-4 text-center text-xs font-bold text-[#63745f]">
-                  Photo of Larry Bol — founder photo coming soon
-                </div>
+                <p className="mb-5 text-sm font-black uppercase tracking-[0.18em] text-accent">
+                  Built by Larry Bol in Spring Lake, Michigan
+                </p>
                 <p className="text-[#37463a] leading-relaxed">
                   LiTTree LabStudios is founded and run by <strong>Larry Bol</strong> — Founder,
                   LiTTree LabStudios — in Spring Lake, Michigan. He builds LiTT hands-on — the
