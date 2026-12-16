@@ -273,6 +273,9 @@ describe("New Chat (board chat panel) — restore-overwrite regression", () => {
     // Old conversation record/messages are preserved, not deleted.
     expect(useConversationStore.getState().messagesByConversationId["conv-old"]?.length).toBe(2);
 
+    // Let authHeaders settle so the deferred POST is registered.
+    await settle();
+    expect(resolvePost).not.toBeNull();
     await act(async () => {
       resolvePost?.(jsonResponse({ conversation: FRESH, projectId: "proj-1" }, 201));
       await pending;
