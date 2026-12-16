@@ -86,6 +86,7 @@ import {
   type ActionRun,
 } from "@/lib/action-runtime";
 import { failureReasonByMessageId } from "@/lib/studio/message-failure-reason";
+import { isSimpleChatMessage, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
 // Item 5a — deep import on purpose: the barrel is mocked in route tests,
 // and the persistence hook must stay the real one.
 import { makePersistProgressEvent } from "@/lib/action-runtime/progress-event-persistence";
@@ -494,8 +495,63 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       /^can you (change|make|update|edit)( the| my)? (homepage|site|page)?\s*$/i.test(message.trim());
     const editMatch = message.match(/(?:change|replace|rename|swap)\s+(?:both\s+)?['"]([^'"]{2,80})['"](?:\s+buttons?|\s+links?|\s+text)?\s+(?:to|with)\s+['"]([^'"]{2,80})['"]/i);
     let fastText: string | null = null;
+    let fastFailed = false;
     let fastSources: ReturnType<typeof sourcesFromToolResult> = [];
-    if (detectIncompleteSearchAsk(message)) {
+    // Simple chat fast lane (Larry 2026-12-15): a greeting / bare status
+    // check answers through the FREE fast chain on a compact prompt —
+    // no heavy context, no history, no tools, no paid lane even for the
+    // OWNER. An explicit local/BYOK/provider/model pin is the user's
+    // choice and keeps the normal path.
+    const simpleChatEligible =
+      isSimpleChatMessage(message) &&
+      body.category !== "local" &&
+      body.category !== "byok" &&
+      typeof body.provider !== "string" &&
+      typeof body.model !== "string";
+    if (simpleChatEligible) {
+      let collected = "";
+      try {
+        const r = await streamText(
+          simpleChatPrompt(message),
+          (chunk) => { collected += chunk; },
+          {
+            task: "chat",
+            category: "fast",
+            maxTokens: 256,
+            timeoutMs: 12_000,
+            allowLittPaidProviders: false,
+            metering: {
+              clerkId: clerkId ?? undefined,
+              projectId: conversation.projectId ?? undefined,
+              feature: "studio-simple-chat",
+            },
+            evalMetadata: {
+              agentSlug,
+              agentMode: "simple-chat",
+              conversationId: conversation.id,
+              userId,
+              projectId: conversation.projectId ?? undefined,
+            },
+          },
+        );
+        fastText = collected.trim() || null;
+        if (!fastText) throw new Error("Free chat lane returned an empty reply.");
+        studioLog("message:simple_chat", {
+          conversationId: conversation.id,
+          userId,
+          provider: r.provider,
+          latencyMs: r.latencyMs,
+        });
+      } catch (err) {
+        fastFailed = true;
+        fastText = namedFreeLaneFailure(err);
+        studioLog("message:simple_chat_failed", {
+          conversationId: conversation.id,
+          userId,
+          errorClass: err instanceof Error ? err.message.slice(0, 300) : "unknown",
+        });
+      }
+    } else if (detectIncompleteSearchAsk(message)) {
       fastText = incompleteSearchClarification(message);
     } else if (incompleteGeneral) {
       fastText = "Sure — change it to what? Tell me the new text, color, or section and I will edit it directly.";
@@ -544,7 +600,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       const { message: fastAssistant } = await insertMessage({
         conversationId: conversation.id, ownerId: userId, projectId: conversation.projectId,
         role: "assistant", agentSlug, agentInstanceId: runtimeAgent?.agentInstanceId || null,
-        content: fastText, status: "completed", parentMessageId: userMessage.id,
+        content: fastText, status: fastFailed ? "failed" : "completed", parentMessageId: userMessage.id,
         ...(fastSources.length > 0 ? { sources: fastSources } : {}),
       });
       if (fastAssistant) {
@@ -552,7 +608,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         const evt = (o: unknown) => enc.encode(`data: ${JSON.stringify(o)}\n\n`);
         const fastStream = new ReadableStream({ start(controller) {
           controller.enqueue(evt({ type: "text", text: fastText }));
-          controller.enqueue(evt({ type: "done", userMessage, assistantMessage: { ...fastAssistant, content: fastText, status: "completed", ...(fastSources.length ? { sources: fastSources } : {}) }, revision: newRevision, turnKind: "tool_answer" }));
+          controller.enqueue(evt({ type: "done", userMessage, assistantMessage: { ...fastAssistant, content: fastText, status: fastFailed ? "failed" : "completed", ...(fastSources.length ? { sources: fastSources } : {}) }, revision: newRevision, turnKind: "tool_answer" }));
           controller.enqueue(enc.encode("data: [DONE]\n\n"));
           controller.close();
         }});
