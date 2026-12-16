@@ -17,6 +17,10 @@ import {
   HOST_EXECUTION_UNAVAILABLE_MESSAGE,
   HOST_EXECUTION_UNAVAILABLE_SHORT,
 } from "./runtime-state";
+import {
+  isSleptServiceText,
+  PREVIEW_SERVICE_SLEEPING_MESSAGE,
+} from "@/lib/studio/slept-service-error";
 
 export const STALE_PROVISIONING_MS = 30 * 60 * 1000; // 30 minutes
 
@@ -63,6 +67,8 @@ export type ProjectStateDescription = {
   detail: string | null;
   /** Whether a "Retry setup" action is offered (POST workspace/prepare). */
   canRetry: boolean;
+  /** True when the stored failure is Railway's slept-service edge 404. */
+  previewAsleep?: boolean;
 };
 
 const RED = "#f87171";
@@ -80,12 +86,32 @@ function isStale(updatedAt: string, nowMs: number): boolean {
   return nowMs - ts > STALE_PROVISIONING_MS;
 }
 
+function userFacingErrorDetail(error: string): string | null {
+  const trimmed = error.trim();
+  // Stored provider payloads are diagnostics, not card copy. In
+  // particular, request ids must never reach the Projects page.
+  if (trimmed.startsWith("{") || /"request_id"\s*:/.test(trimmed)) return null;
+  return trimmed;
+}
+
 export function describeProjectState(
   project: ProjectStateInput,
   nowMs: number = Date.now(),
 ): ProjectStateDescription {
   const ws = project.workspaceStatus;
   const rt = project.runtimeStatus;
+
+  // A slept Railway service is an availability state, not a broken
+  // project. Never surface its raw edge JSON or request id on the card.
+  if (isSleptServiceText(project.runtimeError) || isSleptServiceText(project.workspaceError)) {
+    return {
+      label: "Preview asleep",
+      color: AMBER,
+      detail: PREVIEW_SERVICE_SLEEPING_MESSAGE,
+      canRetry: false,
+      previewAsleep: true,
+    };
+  }
 
   if (["failed", "error"].includes(ws)) {
     // A failure carrying HOST_EXECUTION_DISABLED is the fail-closed
@@ -119,9 +145,10 @@ export function describeProjectState(
     return {
       label: "Setup failed",
       color: RED,
-      detail: project.workspaceError
-        ? `Setup failed: ${project.workspaceError}`
-        : "Workspace setup failed before it finished. Your project is safe.",
+      detail:
+        project.workspaceError && userFacingErrorDetail(project.workspaceError)
+          ? `Setup failed: ${userFacingErrorDetail(project.workspaceError)}`
+          : "Workspace setup failed before it finished. Your project is safe.",
       canRetry: true,
     };
   }
@@ -130,9 +157,10 @@ export function describeProjectState(
     return {
       label: "Preview failed",
       color: RED,
-      detail: project.runtimeError
-        ? `Preview failed: ${project.runtimeError}`
-        : "The preview failed to start. Your files are safe — open the project to try again.",
+      detail:
+        project.runtimeError && userFacingErrorDetail(project.runtimeError)
+          ? `Preview failed: ${userFacingErrorDetail(project.runtimeError)}`
+          : "The preview failed to start. Your files are safe — open the project to try again.",
       canRetry: false,
     };
   }
