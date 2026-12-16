@@ -100,7 +100,7 @@ const GITHUB_BODY = {
 beforeEach(() => {
   vi.clearAllMocks();
   mockAuth.mockResolvedValue({ userId: USER, clerkId: "clerk_1" });
-  mockListProjects.mockResolvedValue({ projects: [], legacyOnly: [] });
+  mockListProjects.mockResolvedValue({ projects: [], systemProjects: [], legacyOnly: [] });
   mockCreateBlank.mockResolvedValue({ id: "p1", name: "My Site" } as never);
   mockFindReusable.mockResolvedValue(null);
   mockCreateGithub.mockResolvedValue({ id: "p2", name: "acme/site" } as never);
