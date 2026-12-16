@@ -14,7 +14,7 @@
  */
 
 import type { ComponentType, CSSProperties } from "react";
-import { Activity, Bot, Download, Film, FolderOpen, Gauge, Hammer, Image as ImageIcon, Inbox, Layout, MessageSquare, Mic, Music, Play, Plug, Settings as SettingsIcon, Terminal, Plus, X } from "lucide-react";
+import { Activity, Bot, Download, Film, FolderOpen, Gauge, Hammer, Image as ImageIcon, Inbox, Layout, MessageSquare, Mic, Play, Plug, Settings as SettingsIcon, Terminal, Plus, X, Globe, Presentation, AppWindow, Scissors, Gamepad2, Sheet, Search, Puzzle } from "lucide-react";
 import type { StudioTask } from "@/lib/studio/task-types";
 import { AutoPopupsSwitch } from "../PopupAreaControls";
 
@@ -56,6 +56,13 @@ export interface MobileToolsSheetProps {
    *  the owner's published sites. Optional so existing sheet usages
    *  without a Leads route stay valid. */
   onOpenLeads?: () => void;
+  /** Approved mockup direction (Larry, 2026-12-15): visible FREE ONLY,
+   *  current model, and plain provider choices. OWNER stays free-only;
+   *  Ollama Pair / Your API Connect are connect actions, never paid
+   *  fallback and never Larry's accounts for customers. */
+  modelLabel?: string;
+  onCreatePrompt?: (prompt: string) => void;
+  onOpenPlugins?: () => void;
   tasks?: StudioTask[];
   activeTaskId?: string | null;
   onSelectTask?: (task: StudioTask) => void;
@@ -76,34 +83,16 @@ type CreateTile = {
 };
 
 const CREATE_TILES: CreateTile[] = [
-  {
-    id: "image",
-    label: "Image",
-    description: "Generate images",
-    icon: ImageIcon,
-    onOpen: (p) => p.onOpenImage,
-  },
-  {
-    id: "video",
-    label: "Video",
-    description: "Generate video",
-    icon: Film,
-    onOpen: (p) => p.onOpenVideo,
-  },
-  {
-    id: "audio",
-    label: "Audio",
-    description: "Voiceover & speech",
-    icon: Mic,
-    onOpen: (p) => p.onOpenAudio,
-  },
-  {
-    id: "music",
-    label: "Music",
-    description: "Generate music",
-    icon: Music,
-    onOpen: (p) => p.onOpenMusic,
-  },
+  { id: "website", label: "Website", description: "Build a website", icon: Globe, onOpen: (p) => () => p.onCreatePrompt?.("Build a website for: ") },
+  { id: "slides", label: "Slides", description: "Make a presentation", icon: Presentation, onOpen: (p) => () => p.onCreatePrompt?.("Make slides about: ") },
+  { id: "apps", label: "Apps", description: "Build an app", icon: AppWindow, onOpen: (p) => () => p.onCreatePrompt?.("Build an app that: ") },
+  { id: "image", label: "Image", description: "Generate images", icon: ImageIcon, onOpen: (p) => p.onOpenImage },
+  { id: "video", label: "Video", description: "Generate video", icon: Film, onOpen: (p) => p.onOpenVideo },
+  { id: "edit", label: "Edit", description: "Edit media or code", icon: Scissors, onOpen: (p) => () => p.onCreatePrompt?.("Edit this: ") },
+  { id: "audio", label: "Audio", description: "Voiceover & speech", icon: Mic, onOpen: (p) => p.onOpenAudio },
+  { id: "games", label: "Games", description: "Build a game", icon: Gamepad2, onOpen: (p) => () => p.onCreatePrompt?.("Build a game: ") },
+  { id: "spreadsheet", label: "Spreadsheet", description: "Sheets and tables", icon: Sheet, onOpen: (p) => () => p.onCreatePrompt?.("Make a spreadsheet for: ") },
+  { id: "research", label: "Research", description: "Search and summarize", icon: Search, onOpen: (p) => () => p.onCreatePrompt?.("Research: ") },
 ];
 
 type ToolRow = {
@@ -299,9 +288,12 @@ export default function MobileToolsSheet(props: MobileToolsSheetProps) {
           )}
         </>
       )}
-      {(props.onOpenSelector || (props.executionMode && props.onExecutionModeChange)) && (
-        <>
+      <>
           <SectionHeader>Assistant</SectionHeader>
+          <div data-testid="mobile-free-only" style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderRadius: 12, border: `1px solid ${CARD_BORDER}`, backgroundColor: TOOLS_BG }}>
+            <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: ACCENT }}>FREE ONLY</span>
+            <span style={{ fontSize: 11, color: "var(--text-muted)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{props.modelLabel ?? "Auto Free"}</span>
+          </div>
           {props.onOpenSelector && (
             <ToolRowButton
               id="selector"
@@ -311,6 +303,17 @@ export default function MobileToolsSheet(props: MobileToolsSheetProps) {
               onClick={props.onOpenSelector}
             />
           )}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }} data-testid="mobile-provider-choices">
+            {[
+              { id: "auto-free", label: "Auto Free" },
+              { id: "groq", label: "Groq" },
+              { id: "gemini", label: "Gemini" },
+            ].map((choice) => (
+              <button key={choice.id} type="button" data-testid={`mobile-provider-${choice.id}`} onClick={props.onOpenSelector} style={{ minHeight: 44, borderRadius: 12, border: `1px solid ${CARD_BORDER}`, backgroundColor: TOOLS_BG, color: "var(--text-main)", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>{choice.label}</button>
+            ))}
+            <a href="/settings/connections" data-testid="mobile-provider-ollama-pair" style={{ display: "grid", placeItems: "center", minHeight: 44, borderRadius: 12, border: `1px solid ${CARD_BORDER}`, backgroundColor: TOOLS_BG, color: "var(--text-main)", fontSize: 12, fontWeight: 700, textDecoration: "none" }}>Ollama Pair</a>
+            <a href="/settings/connections" data-testid="mobile-provider-api-connect" style={{ display: "grid", placeItems: "center", minHeight: 44, borderRadius: 12, border: `1px solid ${CARD_BORDER}`, backgroundColor: TOOLS_BG, color: "var(--text-main)", fontSize: 12, fontWeight: 700, textDecoration: "none" }}>Your API Connect</a>
+          </div>
           {props.executionMode && props.onExecutionModeChange && (
             <div
               role="group"
@@ -362,8 +365,7 @@ export default function MobileToolsSheet(props: MobileToolsSheetProps) {
               })}
             </div>
           )}
-        </>
-      )}
+      </>
       {/* The pop-up area's own "Auto pop-ups" switch (Larry, 2026-11-25):
           on mobile there is no right-side area chrome, so the switch's
           reachable homes are this sheet and the work peek itself. Same
@@ -455,6 +457,15 @@ export default function MobileToolsSheet(props: MobileToolsSheetProps) {
           />
         ))}
       </div>
+      <SectionHeader>Plugins</SectionHeader>
+      {props.onOpenPlugins ? (
+        <ToolRowButton id="plugins" label="Plugins" description="Add tools to chat" icon={Puzzle} onClick={props.onOpenPlugins} />
+      ) : (
+        <a href="/studio?tool=plugins" data-testid="mobile-tool-plugins" style={{ display: "flex", alignItems: "center", gap: 12, minHeight: 56, padding: "10px 14px", borderRadius: 12, border: `1px solid ${CARD_BORDER}`, backgroundColor: TOOLS_BG, color: "var(--text-main)", textDecoration: "none" }}>
+          <Puzzle size={18} style={{ color: ACCENT }} />
+          <span style={{ display: "flex", flexDirection: "column", gap: 2 }}><span style={{ fontSize: 13, fontWeight: 700 }}>Plugins</span><span style={{ fontSize: 11, color: "var(--text-muted)" }}>Add tools to chat</span></span>
+        </a>
+      )}
       <SectionHeader>Build</SectionHeader>
       {props.onOpenBuildStatus && (
         <ToolRowButton

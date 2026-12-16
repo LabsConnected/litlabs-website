@@ -20,6 +20,7 @@ import {
 } from "@/lib/seo";
 import "./globals.css";
 import "./landing-upgrade.css";
+import { resolveClerkProxyUrl } from "@/lib/clerk-proxy";
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -151,8 +152,7 @@ export default function RootLayout({
 
   return (
     <html lang="en">
-      <head>{/* Clerk JS loads directly from clerk.litlabs.net (DNS-only in
-             Cloudflare, CNAME → Clerk FAPI). No same-origin proxy needed. */}</head>
+      <head>{/* Clerk JS: production via www proxy, DEV/staging direct to own instance. */}</head>
       <body
         className={`antialiased min-h-dvh ${fontUi.variable} ${fontDisplay.variable} ${fontCode.variable} ${fontRetro.variable}`}
         style={{ backgroundColor: "#03050b" }}
@@ -169,8 +169,13 @@ export default function RootLayout({
         </a>
         <ClerkProvider
           publishableKey={resolvedClerkKey}
-          // No same-origin proxy — the browser loads Clerk JS directly from
-          // clerk.litlabs.net (DNS-only in Cloudflare, CNAME → Clerk FAPI).
+          // CANONICAL AUTH (2026-12-15): production instance (pk_live)
+          // uses the www proxy so __client cookie + OAuth callback land
+          // on www; DEV/staging (pk_test) get NO proxyUrl and talk to
+          // their own Clerk instance directly — never production.
+          // Explicit in code — never NEXT_PUBLIC_CLERK_PROXY_URL env.
+          // src/proxy.ts gates the server proxy on the same key pair.
+          proxyUrl={resolveClerkProxyUrl(resolvedClerkKey)}
           // Hardcoded URLs because Dockerfile ENV sets NEXT_PUBLIC_* vars to
           // empty string when build args are not provided.
           signInUrl="/sign-in"

@@ -45,7 +45,11 @@ async function handler(req: NextRequest) {
 
     // Resolve the URL-selected project first, then use the shared fallback order.
     const explicitProjectId = req.nextUrl.searchParams.get("projectId");
-    const project = await resolveCurrentProject({ userId, explicitProjectId });
+    // Studio entry is clean-start (Larry 2026-12-15): without an
+    // explicit ?project= selection, resolve NO project instead of
+    // reopening the most-recent old one. The picker still lists
+    // every old project for explicit selection; none is deleted.
+    const project = await resolveCurrentProject({ userId, explicitProjectId, allowLatestFallback: false });
 
     if (project) {
       // A blank Studio project is still a valid project even without GitHub

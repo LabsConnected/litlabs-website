@@ -10,7 +10,6 @@ const browserVariables = [
   "NEXT_PUBLIC_CLERK_SIGN_UP_URL",
   "NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL",
   "NEXT_PUBLIC_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL",
-  "NEXT_PUBLIC_CLERK_PROXY_URL",
   "NEXT_PUBLIC_SUPABASE_URL",
   "NEXT_PUBLIC_SUPABASE_ANON_KEY",
   "NEXT_PUBLIC_TERMINAL_HTTP_URL",
@@ -27,5 +26,10 @@ describe("production Docker browser configuration", () => {
   it.each(browserVariables)("forwards %s into the Next.js build", (name) => {
     expect(dockerfile).toContain(`ARG ${name}`);
     expect(dockerfile).toContain(`ENV ${name}=$${name}`);
+  });
+
+  it("does not forward NEXT_PUBLIC_CLERK_PROXY_URL (proxy is code-selected per environment)", () => {
+    expect(dockerfile).not.toMatch(/^ARG NEXT_PUBLIC_CLERK_PROXY_URL/m);
+    expect(dockerfile).not.toMatch(/^ENV NEXT_PUBLIC_CLERK_PROXY_URL/m);
   });
 });
