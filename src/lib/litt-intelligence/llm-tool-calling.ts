@@ -2905,12 +2905,14 @@ export async function callLLMWithTools(
           // budget — unchanged doctrine for long waits (route around).
           const retryKey = `${route.provider}:${model}`;
           // No Retry-After header (OpenRouter free 429s often omit it)
-          // still gets one bounded backoff retry instead of none.
-          const wait429Ms = failure.retryAfterMs !== undefined && failure.retryAfterMs > 0
-            ? failure.retryAfterMs
-            : 1_000;
+          // still gets one bounded backoff retry — but only when no other
+          // provider remains; with a next route, route around without
+          // sleeping (deadline contract).
+          const hasRetryAfter = failure.retryAfterMs !== undefined && failure.retryAfterMs > 0;
+          const wait429Ms = hasRetryAfter ? failure.retryAfterMs! : 1_000;
           if (
             failure.class === "rate_limited" &&
+            (hasRetryAfter || !nextProvider) &&
             wait429Ms <= MAX_IN_PLACE_429_WAIT_MS &&
             !retriedInPlace429.has(retryKey) &&
             (!options?.deadlineMs || Date.now() + wait429Ms < options.deadlineMs - 5_000)

@@ -427,7 +427,7 @@ describe("streamText — local Ollama failover tail", () => {
     // output, zero tool calls) — the non-thinking hermes build wins.
     expect(result.model).toBe("litt-hermes:16k");
     // Cloud attempts are recorded in failover order; the tail stayed LAST.
-    expect(result.failover).toEqual(["gemini", "groq", "openrouter-free"]);
+    expect(result.failover).toEqual(["groq", "gemini", "openrouter-free"]);
     const urls = fetchMock.mock.calls.map((c) => String(c[0]));
     expect(urls.some((u) => u.includes("/api/tags"))).toBe(true);
     expect(urls.some((u) => u.includes("/v1/chat/completions"))).toBe(true);
@@ -580,8 +580,9 @@ describe("streamText — free-only order, 429 retry, named lane failures", () =>
       task: "chat", category: "free", preferFree: true, allowLittPaidProviders: false,
     }).catch((e) => e);
     expect(err.name).toBe("AllProvidersFailedError");
+    // Ollama local tail is attempted last and named too — never hidden.
     expect(err.failures.map((f: { provider: string }) => f.provider)).toEqual([
-      "groq", "gemini", "openrouter-free",
+      "groq", "gemini", "openrouter-free", "ollama",
     ]);
     expect(err.message).toContain("groq 429");
     expect(err.message).toContain("gemini 503");

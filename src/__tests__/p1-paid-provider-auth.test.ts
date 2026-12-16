@@ -11,7 +11,7 @@
  * 4. GEMINI_DISABLED=true → Gemini never appears
  * 5. Authorized route order → OpenAI before OpenRouter
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 

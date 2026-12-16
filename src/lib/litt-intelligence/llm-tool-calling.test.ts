@@ -701,17 +701,19 @@ describe("callLLMWithTools — failure classification and failover", () => {
   });
 
   it("401 marks the credential invalid and moves to another provider", async () => {
-    vi.stubEnv("GEMINI_API_KEY", "bad-gemini-key");
-    vi.stubEnv("GROQ_API_KEY", "test-groq-key");
+    // Groq is the first free lane now: its 401 disables Groq and the
+    // chain moves on to Gemini.
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    vi.stubEnv("GROQ_API_KEY", "bad-groq-key");
     mockFetch
-      .mockResolvedValueOnce(makeGeminiErrorResponse(401, "Invalid API key"))
-      .mockResolvedValueOnce(makeSuccessResponse("llama-3.3-70b-versatile", "Groq took over."));
+      .mockResolvedValueOnce(makeErrorResponse(401, "Invalid API key"))
+      .mockResolvedValueOnce(makeGeminiSuccessResponse("Gemini took over."));
 
     const result = await callLLMWithTools("sys", [{ role: "user", content: "hi" }], []);
 
-    expect(result.provider).toBe("groq");
-    expect(callsTo("generativelanguage")).toHaveLength(1);
-    expect(getProviderHealth("gemini").state).toBe("disabled");
+    expect(result.provider).toBe("gemini");
+    expect(callsTo("api.groq.com")).toHaveLength(1);
+    expect(getProviderHealth("groq").state).toBe("disabled");
   });
 
   it("provider-level 403 disables the provider; model-level 403 tries the next model", async () => {
@@ -2236,7 +2238,9 @@ describe("callLLMWithTools — per-model rate limits", () => {
       callLLMWithTools("You are LiTT.", [{ role: "user", content: "Hello" }], []),
     ).rejects.toThrow(AllRoutesFailedError);
 
-    expect(callsTo("generativelanguage")).toHaveLength(3);
+    // 3 model rungs + one bounded in-place 429 retry on the last model
+    // (no Retry-After header still gets a backoff retry), then cooldown.
+    expect(callsTo("generativelanguage")).toHaveLength(4);
     expect(getProviderHealth("gemini").state).toBe("cooldown");
   });
 });

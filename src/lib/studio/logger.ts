@@ -41,6 +41,8 @@ export interface LogContext {
   eventSource?: "settle" | "action_events" | "progress" | "messages_route";
   hasPausedRunId?: boolean;
   hasToolId?: boolean;
+  /** Per-lane provider failures (provider/status/message), named — never just the last error. */
+  laneFailures?: unknown;
 }
 
 export function studioLog(message: string, ctx: LogContext = {}): void {

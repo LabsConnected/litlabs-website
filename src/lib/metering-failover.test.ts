@@ -70,18 +70,24 @@ beforeEach(() => {
       status: 500,
     }),
   );
-  // Fallback (OpenRouter via fetch) succeeds.
+  // Groq is the first free lane now: its fetch fails, Gemini SDK fails,
+  // fallback (OpenRouter via fetch) succeeds.
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        choices: [{ message: { content: "fallback answer" } }],
-        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
-        model: "openrouter/fallback",
-      }),
-    })),
+    vi.fn(async (url: unknown) => {
+      if (String(url).includes("api.groq.com")) {
+        return { ok: false, status: 500, json: async () => ({}), text: async () => "groq down" };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: "fallback answer" } }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+          model: "openrouter/fallback",
+        }),
+      };
+    }),
   );
 });
 
@@ -89,7 +95,7 @@ describe("P0: failover metering invariant", () => {
   it("emits N cost_events (one per attempt) but exactly ONE billable usage_event", async () => {
     const res = await generateText("hello", {
       task: "chat",
-      // Force a two-provider chain: gemini first, openrouter fallback.
+      // Free chain: groq first, gemini next, openrouter fallback.
       // defaultChain honors explicit provider ordering via category "auto".
       category: "auto",
       metering: { userId: USER_UUID, feature: "chat-unified" },

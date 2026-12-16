@@ -90,7 +90,6 @@ import { isSimpleChatEligible, namedFreeLaneFailure, simpleChatPrompt } from "@/
 // Item 5a — deep import on purpose: the barrel is mocked in route tests,
 // and the persistence hook must stay the real one.
 import { makePersistProgressEvent } from "@/lib/action-runtime/progress-event-persistence";
-import type { ConversationTurn } from "@/lib/litt-intelligence/turn-resolver";
 import { attachActionRunToConversationTask, settleConversationTask } from "@/lib/studio/task-service";
 
 export const runtime = "nodejs";
