@@ -214,7 +214,7 @@ export const VOICE_PRESET_PREF_KEY = "litt:voice:preset";
  */
 const MALE_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
   /\bmale\b/i,
-  /\b(guy|christopher|eric|davis|david|mark|ryan|brian|matthew|james|daniel|alex|fred|tom|george|aaron|arthur|gordon)\b/i,
+  /\b(guy|christopher|eric|davis|mark|ryan|brian|matthew|james|daniel|alex|fred|tom|george|aaron|arthur|gordon)\b/i,
 ];
 
 const FEMALE_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
@@ -232,22 +232,66 @@ export function voiceGender(name: string): "man" | "woman" | null {
 }
 
 export type VoicePresetId = "woman" | "aria" | "jenny" | "guy" | "sonia" | "natasha";
-export interface VoicePreset { id: VoicePresetId; label: string; match: RegExp; locale: string; pitch: number; rate: number; }
+export interface VoicePreset {
+  id: VoicePresetId;
+  label: string;
+  match: RegExp;
+  locale: string;
+  pitch: number;
+  rate: number;
+  /** Real Microsoft Edge neural voice used by the free server route. */
+  edgeVoice: string | null;
+  gender: "man" | "woman";
+}
 /**
- * Larry, 2026-12-16: keep the Woman voice that actually changed
- * (Google US English), remove the generic Man duplicates, and offer
- * real named voices. When a named voice is not installed, the best
- * browser voice speaks with that preset's distinct pitch/rate, so
- * every choice still sounds different at $0 (browser fallback).
+ * Larry, 2026-12-16: Woman stays Google US English. Every other preset
+ * is a real named neural voice. Guy must NEVER fall back to a woman's
+ * voice with a pitch tweak (that is exactly what he heard): when no
+ * exact quality male voice is installed, the free Edge neural route
+ * speaks en-US-GuyNeural server-side. Microsoft David is banned from
+ * the picker entirely, and robotic legacy duplicates are not offered.
  */
 export const VOICE_PRESETS: ReadonlyArray<VoicePreset> = [
-  { id: "woman", label: "Woman", match: /google us english/i, locale: "en-US", pitch: 1.08, rate: 1.02 },
-  { id: "aria", label: "Aria", match: /\baria\b/i, locale: "en-US", pitch: 1.12, rate: 1.0 },
-  { id: "jenny", label: "Jenny", match: /\bjenny\b/i, locale: "en-US", pitch: 1.04, rate: 1.06 },
-  { id: "guy", label: "Guy", match: /\bguy\b/i, locale: "en-US", pitch: 0.92, rate: 0.96 },
-  { id: "sonia", label: "Sonia", match: /\bsonia\b/i, locale: "en-GB", pitch: 1.0, rate: 0.94 },
-  { id: "natasha", label: "Natasha", match: /\bnatasha\b/i, locale: "en-AU", pitch: 1.16, rate: 1.08 },
+  { id: "woman", locale: "en-US", label: "Woman", match: /google us english/i, pitch: 1.08, rate: 1.02, edgeVoice: null, gender: "woman" },
+  { id: "aria", locale: "en-US", label: "Aria", match: /\baria\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-AriaNeural", gender: "woman" },
+  { id: "jenny", locale: "en-US", label: "Jenny", match: /\bjenny\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-JennyNeural", gender: "woman" },
+  { id: "guy", locale: "en-US", label: "Guy", match: /\bguy\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-GuyNeural", gender: "man" },
+  { id: "sonia", locale: "en-GB", label: "Sonia", match: /\bsonia\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-GB-SoniaNeural", gender: "woman" },
+  { id: "natasha", locale: "en-AU", label: "Natasha", match: /\bnatasha\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-AU-NatashaNeural", gender: "woman" },
 ];
+
+/** Larry hates this voice; it is never offered or selected. */
+export function isBannedVoice(name: string): boolean {
+  return /microsoft\s+david|\bdavid\b.*english/i.test(name);
+}
+
+const QUALITY_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
+  /google us english/i,
+  /google uk english (female|male)/i,
+  /natural|neural/i,
+  /\b(aria|jenny|guy|sonia|natasha|christopher|eric|ryan|brian|matthew|michelle|emma|ava|andrew)\b/i,
+];
+const ROBOTIC_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
+  /microsoft\s+(david|zira|mark|hazel|susan|george|heera|ravi)\b/i,
+  /desktop/i,
+];
+
+/** Decent distinct voices only: neural/natural or Google network voices. */
+export function isQualityVoice(voice: SpeechSynthesisVoice): boolean {
+  if (isBannedVoice(voice.name)) return false;
+  if (ROBOTIC_VOICE_PATTERNS.some((re) => re.test(voice.name))) return false;
+  if (!normalizedLang(voice.lang).startsWith("en")) return false;
+  return QUALITY_VOICE_PATTERNS.some((re) => re.test(voice.name));
+}
+
+function qualityVoiceKey(voice: SpeechSynthesisVoice): string {
+  const base = voice.name
+    .toLowerCase()
+    .replace(/microsoft|google|online|natural|neural|desktop|english|united states|united kingdom/g, " ")
+    .replace(/[^a-z]+/g, " ")
+    .trim();
+  return `${base}|${normalizedLang(voice.lang).toLowerCase()}`;
+}
 export function voicePresetById(id?: string | null): VoicePreset {
   return VOICE_PRESETS.find((p) => p.id === id) ?? VOICE_PRESETS[0];
 }
@@ -260,27 +304,31 @@ export function storedVoicePreset(): VoicePreset {
 /** Dedupe by voiceURI (real identity); same-language distinct voices stay. */
 export function dedupeBrowserVoices(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice[] {
   const seen = new Set<string>(); const out: SpeechSynthesisVoice[] = [];
-  for (const v of voices) {
-    const key = (v.voiceURI || `${v.name}|${v.lang}`).toLowerCase();
+  // Neural first so a robotic duplicate of the same person never wins.
+  const ordered = [...voices].sort((a, b) =>
+    Number(/natural|neural/i.test(b.name)) - Number(/natural|neural/i.test(a.name)));
+  for (const v of ordered) {
+    if (!isQualityVoice(v)) continue;
+    const key = qualityVoiceKey(v);
     if (!seen.has(key)) { seen.add(key); out.push(v); }
   }
   return out;
 }
-export function resolveVoicePreset(voices: SpeechSynthesisVoice[], id?: string | null): { preset: VoicePreset; voice: SpeechSynthesisVoice | null; exact: boolean } {
+export function resolveVoicePreset(
+  voices: SpeechSynthesisVoice[],
+  id?: string | null,
+): { preset: VoicePreset; voice: SpeechSynthesisVoice | null; exact: boolean; source: "browser" | "edge" | null } {
   const preset = voicePresetById(id);
   const distinct = dedupeBrowserVoices(voices);
   const exactVoice = distinct.find((v) => preset.match.test(v.name));
-  if (exactVoice) return { preset, voice: exactVoice, exact: true };
-  // Locale is part of the preset identity: Sonia is en-GB and Natasha
-  // is en-AU. A missing named voice must fall back inside its own
-  // locale first — never Sonia speaking through English Australia.
-  const sameLocale = distinct.filter((v) => normalizedLang(v.lang) === preset.locale);
-  const fallback =
-    rankBrowserVoices(sameLocale, preset.id === "guy" ? "man" : "woman")[0] ??
-    distinct.find((v) => /google us english/i.test(v.name)) ??
-    rankBrowserVoices(distinct, "woman")[0] ??
-    null;
-  return { preset, voice: fallback, exact: false };
+  if (exactVoice) return { preset, voice: exactVoice, exact: true, source: "browser" };
+  if (preset.id === "guy") {
+    // Another real quality male voice is fine; a woman's voice is not.
+    const male = distinct.find((v) => voiceGender(v.name) === "man");
+    if (male) return { preset, voice: male, exact: false, source: "browser" };
+  }
+  if (preset.edgeVoice) return { preset, voice: null, exact: false, source: "edge" };
+  return { preset, voice: null, exact: false, source: null };
 }
 
 /**
@@ -319,7 +367,7 @@ export function rankBrowserVoices(
   voices: SpeechSynthesisVoice[],
   preferredGender?: "man" | "woman" | null,
 ): SpeechSynthesisVoice[] {
-  const want = preferredGender === "man" ? "woman" : (preferredGender ?? "woman");
+  const want = preferredGender ?? "woman";
   const score = (v: SpeechSynthesisVoice): number => {
     let s = 0;
     const lang = normalizedLang(v.lang);
@@ -341,10 +389,7 @@ export function rankBrowserVoices(
 export function listPickableVoices(
   voices: SpeechSynthesisVoice[],
 ): SpeechSynthesisVoice[] {
-  const ranked = rankBrowserVoices(voices);
-  const english = ranked.filter((v) => normalizedLang(v.lang).startsWith("en"));
-  const pool = english.length > 0 ? english : ranked;
-  return dedupeBrowserVoices(pool).slice(0, 12);
+  return rankBrowserVoices(voices).slice(0, 12);
 }
 
 export function pickBrowserVoice(
@@ -353,12 +398,15 @@ export function pickBrowserVoice(
   chosenVoiceName?: string | null,
 ): SpeechSynthesisVoice | null {
   if (voices.length === 0) return null;
-  if (chosenVoiceName) {
-    const chosen = voices.find((v) => v.name === chosenVoiceName);
+  if (chosenVoiceName && !isBannedVoice(chosenVoiceName)) {
+    const chosen = dedupeBrowserVoices(voices).find((v) => v.name === chosenVoiceName);
     if (chosen) return chosen;
   }
   const presetVoice = resolveVoicePreset(voices, storedVoicePreset().id).voice;
   if (presetVoice && agentId !== "spark") return presetVoice;
+  // A non-Woman preset with no exact browser voice speaks through the
+  // Edge neural route, never through a wrong-gender browser fallback.
+  if (agentId !== "spark" && storedVoicePreset().id !== "woman") return null;
   const ranked = rankBrowserVoices(voices);
   // Spark keeps a feminine-leaning pick among the natural tier when
   // one exists; everyone else takes the top-ranked natural voice.

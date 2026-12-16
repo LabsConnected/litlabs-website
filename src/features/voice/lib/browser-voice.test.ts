@@ -166,40 +166,64 @@ describe("voice selection — chosen, never arbitrary default", () => {
     expect(resolveVoicePreset(voices, "natasha").voice?.name).toContain("Natasha");
   });
 
-  it("missing named voice falls back to Google US with distinct preset pitch/rate", () => {
-    const voices = [voice("Google US English", "en-US")];
+  it("Guy never falls back to a woman's voice; Edge neural speaks instead", () => {
+    const voices = [voice("Google US English", "en-US"), voice("Microsoft David - English (United States)", "en-US")];
+    const guy = resolveVoicePreset(voices, "guy");
+    expect(guy.voice).toBeNull();
+    expect(guy.source).toBe("edge");
+    expect(guy.preset.edgeVoice).toBe("en-US-GuyNeural");
     const aria = resolveVoicePreset(voices, "aria");
-    expect(aria.exact).toBe(false); expect(aria.voice?.name).toBe("Google US English");
-    const pairs = VOICE_PRESETS.map((p) => `${p.pitch}/${p.rate}`);
-    expect(new Set(pairs).size).toBe(VOICE_PRESETS.length);
+    expect(aria.voice).toBeNull(); expect(aria.source).toBe("edge");
     expect(VOICE_PRESETS.map((p) => p.label)).toEqual(["Woman", "Aria", "Jenny", "Guy", "Sonia", "Natasha"]);
+    expect(VOICE_PRESETS[0].edgeVoice).toBeNull();
   });
 
-  it("Sonia falls back to en-GB, never English Australia; Natasha to en-AU", () => {
+  it("Microsoft David is deleted from picker and selection entirely", () => {
+    const voices = [
+      voice("Microsoft David - English (United States)", "en-US"),
+      voice("Microsoft Zira - English (United States)", "en-US"),
+      voice("Google US English", "en-US"),
+      voice("Microsoft Guy Online (Natural)", "en-US"),
+      voice("Microsoft Guy - English (United States)", "en-US"),
+    ];
+    expect(listPickableVoices(voices).map((v) => v.name)).toEqual([
+      "Google US English",
+      "Microsoft Guy Online (Natural)",
+    ]);
+    expect(pickBrowserVoice(voices, "litt", "Microsoft David - English (United States)")?.name)
+      .toBe("Google US English");
+  });
+
+  it("Sonia is en-GB and Natasha en-AU; missing named voice uses its own-locale Edge voice, never English Australia generic", () => {
     const voices = [
       voice("English United States", "en_US", true),
       voice("English Australia", "en_AU"),
       voice("English United Kingdom", "en_GB"),
     ];
-    expect(resolveVoicePreset(voices, "sonia").voice?.name).toBe("English United Kingdom");
-    expect(resolveVoicePreset(voices, "natasha").voice?.name).toBe("English Australia");
+    const sonia = resolveVoicePreset(voices, "sonia");
+    expect(sonia.voice).toBeNull();
+    expect(sonia.source).toBe("edge");
+    expect(sonia.preset.edgeVoice).toBe("en-GB-SoniaNeural");
+    const natasha = resolveVoicePreset(voices, "natasha");
+    expect(natasha.voice).toBeNull();
+    expect(natasha.source).toBe("edge");
+    expect(natasha.preset.edgeVoice).toBe("en-AU-NatashaNeural");
     expect(VOICE_PRESETS.find((x) => x.id === "sonia")?.locale).toBe("en-GB");
     expect(VOICE_PRESETS.find((x) => x.id === "natasha")?.locale).toBe("en-AU");
   });
 
-  it("Android locale voices (en_US) rank US first", () => {
+  it("generic Android locale duplicates are not offered as quality voices", () => {
     const voices = [
       voice("English United Kingdom", "en_GB"),
       voice("English United States", "en_US", true),
       voice("English Australia", "en_AU"),
     ];
-    expect(pickBrowserVoice(voices, "litt")?.name).toBe("English United States");
-    expect(listPickableVoices(voices)[0].name).toBe("English United States");
+    expect(listPickableVoices(voices)).toEqual([]);
   });
 
   it("voiceGender labels man/woman/unknown plainly", () => {
     expect(voiceGender("Google UK English Male")).toBe("man");
-    expect(voiceGender("Microsoft David")).toBe("man");
+    expect(voiceGender("Microsoft Guy Online (Natural)")).toBe("man");
     expect(voiceGender("Google UK English Female")).toBe("woman");
     expect(voiceGender("Google US English")).toBe("woman");
     expect(voiceGender("Microsoft Zira")).toBe("woman");
@@ -209,7 +233,7 @@ describe("voice selection — chosen, never arbitrary default", () => {
   it("man and woman sound distinct on the same Android locale voice", () => {
     const v = voice("English Nigeria", "en_NG");
     expect(voicePitchFor(v, "litt", "man")).toBeLessThan(voicePitchFor(v, "litt", "woman"));
-    expect(pickBrowserVoice([voice("English United States","en_US"), v], "litt", "English Nigeria")?.lang).toBe("en_NG");
+    expect(pickBrowserVoice([voice("English United States","en_US"), v], "litt", "English Nigeria")).toBeNull();
   });
 
   it("persisted pick wins over ranking", () => {
