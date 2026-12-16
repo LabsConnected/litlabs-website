@@ -201,9 +201,9 @@ describe("CodeWorkspace — actual-file auto-open preference", () => {
       expect(countReadCalls(fetchMock, "src/app/page.tsx")).toBeGreaterThanOrEqual(1),
     );
     expect(countReadCalls(fetchMock, ".env.example")).toBe(0);
-    expect(await screen.findByTestId("code-readonly-fallback-notice")).toHaveTextContent(
-      "showing your actual project files read-only",
-    );
+    expect(
+      (await screen.findByTestId("code-readonly-fallback-notice")).textContent,
+    ).toContain("showing your actual project files read-only");
     await waitFor(() => expect(screen.queryByText("No file open")).toBeNull());
   });
 });

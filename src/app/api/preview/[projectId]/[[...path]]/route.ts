@@ -274,11 +274,13 @@ export async function GET(
   let activeToken = token;
 
   const githubFallbackResponse = async (): Promise<Response | null> => {
-    const file = await readGitHubProjectFile(
-      project,
-      userId,
-      filePath,
-      isBinary ? "base64" : "utf-8",
+    const file = await Promise.resolve(
+      readGitHubProjectFile(
+        project,
+        userId,
+        filePath,
+        isBinary ? "base64" : "utf-8",
+      ),
     ).catch(() => null);
     if (!file) return null;
     return new Response(JSON.stringify({ content: file.content }), {
@@ -405,6 +407,12 @@ export async function GET(
     } else {
     let recoveredResp: Response | null = null;
     try {
+      if (!project.workspaceId) {
+        return NextResponse.json(
+          { error: PREVIEW_SERVICE_SLEEPING_MESSAGE, code: PREVIEW_SERVICE_SLEEPING_CODE },
+          { status: 503 },
+        );
+      }
       const recovered = await ensureWorkspaceAlive(projectId, userId, project.workspaceId);
       if (recovered.reprepared) {
         const freshProject = await getProject(projectId, userId);
@@ -476,7 +484,7 @@ export async function GET(
   // above; the terminal token below carries the same binding server-side.
   const readWorkspaceText = async (path: string): Promise<string | null> => {
     if (!terminalBase || !project.workspaceId) {
-      return readGitHubProjectText(project, userId, path).catch(() => null);
+      return Promise.resolve(readGitHubProjectText(project, userId, path)).catch(() => null);
     }
     try {
       const asset = await fetch(`${terminalBase}/ws-files/read`, {
@@ -488,14 +496,14 @@ export async function GET(
       if (!asset.ok) {
         const text = await asset.text().catch(() => "");
         if (isSleptServiceResponse(asset.status, text)) {
-          return readGitHubProjectText(project, userId, path).catch(() => null);
+          return Promise.resolve(readGitHubProjectText(project, userId, path)).catch(() => null);
         }
         return null;
       }
       const payload = await asset.json() as { content?: unknown };
       return typeof payload.content === "string" ? payload.content : null;
     } catch {
-      return readGitHubProjectText(project, userId, path).catch(() => null);
+      return Promise.resolve(readGitHubProjectText(project, userId, path)).catch(() => null);
     }
   };
 

@@ -60,8 +60,8 @@ describe("GitHub actual-file fallback", () => {
     expect(listing).toEqual({
       entries: [
         { name: "src", type: "folder", path: "src", size: 0 },
-        { name: "README.md", type: "file", path: "README.md", size: 20 },
         { name: "index.html", type: "file", path: "index.html", size: 12 },
+        { name: "README.md", type: "file", path: "README.md", size: 20 },
       ],
       path: ".",
       source: "github-fallback",

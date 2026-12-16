@@ -111,7 +111,7 @@ function terminalUnavailableResponse(
 async function githubListFallback(projectId: string, userId: string, path: string) {
   const project = await getProject(projectId, userId).catch(() => null);
   if (!project) return null;
-  return listGitHubProjectFiles(project, userId, path).catch(() => null);
+  return Promise.resolve(listGitHubProjectFiles(project, userId, path)).catch(() => null);
 }
 
 async function githubReadFallback(
@@ -122,11 +122,13 @@ async function githubReadFallback(
 ) {
   const project = await getProject(projectId, userId).catch(() => null);
   if (!project) return null;
-  return readGitHubProjectFile(
-    project,
-    userId,
-    path,
-    encoding === "base64" ? "base64" : "utf-8",
+  return Promise.resolve(
+    readGitHubProjectFile(
+      project,
+      userId,
+      path,
+      encoding === "base64" ? "base64" : "utf-8",
+    ),
   ).catch(() => null);
 }
 
@@ -452,7 +454,7 @@ export async function POST(
         });
       }
     } else {
-      await logFileOperation({
+      await Promise.resolve(logFileOperation({
         userId,
         projectId,
         workspaceId: "unknown",
@@ -462,7 +464,7 @@ export async function POST(
         source: "user",
         ok: false,
         error: FILE_SERVICE_SLEEPING_MESSAGE,
-      }).catch(() => {});
+      })).catch(() => {});
     }
     return sleepingFileResponse(correlationId);
   }
@@ -494,7 +496,7 @@ export async function POST(
               });
             }
           } else {
-            await logFileOperation({
+            await Promise.resolve(logFileOperation({
               userId,
               projectId,
               workspaceId,
@@ -504,7 +506,7 @@ export async function POST(
               source: "user",
               ok: false,
               error: FILE_SERVICE_SLEEPING_MESSAGE,
-            }).catch(() => {});
+            })).catch(() => {});
           }
           return sleepingFileResponse(correlationId);
         }
@@ -549,7 +551,7 @@ export async function POST(
       }
       if (isSleptServiceError(upstreamErr)) {
         if (action !== "read") {
-          await logFileOperation({
+          await Promise.resolve(logFileOperation({
             userId,
             projectId,
             workspaceId,
@@ -559,7 +561,7 @@ export async function POST(
             source: "user",
             ok: false,
             error: FILE_SERVICE_SLEEPING_MESSAGE,
-          }).catch(() => {});
+          })).catch(() => {});
         }
         return sleepingFileResponse(correlationId);
       }
@@ -575,7 +577,7 @@ export async function POST(
           });
         }
       } else {
-        await logFileOperation({
+        await Promise.resolve(logFileOperation({
           userId,
           projectId,
           workspaceId,
@@ -585,7 +587,7 @@ export async function POST(
           source: "user",
           ok: false,
           error: FILE_SERVICE_SLEEPING_MESSAGE,
-        }).catch(() => {});
+        })).catch(() => {});
       }
       return sleepingFileResponse(correlationId);
     }
@@ -633,7 +635,7 @@ export async function POST(
               });
             }
           } else {
-            await logFileOperation({
+            await Promise.resolve(logFileOperation({
               userId,
               projectId,
               workspaceId,
@@ -643,7 +645,7 @@ export async function POST(
               source: "user",
               ok: false,
               error: FILE_SERVICE_SLEEPING_MESSAGE,
-            }).catch(() => {});
+            })).catch(() => {});
           }
           return sleepingFileResponse(correlationId);
         }
@@ -664,7 +666,7 @@ export async function POST(
 
     // Audit log mutating operations (reads are non-mutating, skip)
     if (action === "write" || action === "delete" || action === "mkdir" || action === "rename") {
-      await logFileOperation({
+      await Promise.resolve(logFileOperation({
         userId,
         projectId,
         workspaceId,
@@ -674,7 +676,7 @@ export async function POST(
         source: "user",
         ok,
         error: ok ? undefined : `HTTP ${resp.status}`,
-      });
+      }));
     }
 
     if (!ok) {
@@ -719,7 +721,7 @@ export async function POST(
 
     // Audit log failed operations
     if (action === "write" || action === "delete" || action === "mkdir" || action === "rename") {
-      await logFileOperation({
+      await Promise.resolve(logFileOperation({
         userId,
         projectId,
         workspaceId: workspaceId === "unknown" ? "unknown" : workspaceId,
@@ -729,7 +731,7 @@ export async function POST(
         source: "user",
         ok: false,
         error: msg,
-      }).catch(() => {});
+      })).catch(() => {});
     }
 
     const slept = isSleptServiceError(err);

@@ -49,8 +49,8 @@ async function githubStaticPreviewResponse(
   userId: string,
   projectId: string,
 ): Promise<NextResponse | null> {
-  const entryHtml = await readGitHubProjectText(project, userId, "index.html").catch(() => null);
-  if (entryHtml === null) return null;
+  const entryHtml = await Promise.resolve(readGitHubProjectText(project, userId, "index.html")).catch(() => null);
+  if (typeof entryHtml !== "string") return null;
   if (entryHtml.includes(WELCOME_SCREEN_MARKER)) {
     return NextResponse.json({
       runtimeStatus: "not_started",
@@ -67,7 +67,7 @@ async function githubStaticPreviewResponse(
   const manifest = await collectPreviewAssetManifest(
     "index.html",
     entryHtml,
-    async (path) => readGitHubProjectText(project, userId, path).catch(() => null),
+    async (path) => Promise.resolve(readGitHubProjectText(project, userId, path)).catch(() => null),
   );
   if (!manifest.complete) {
     return NextResponse.json({
@@ -327,14 +327,14 @@ export async function GET(
         if (!asset.ok) {
           const text = await asset.text().catch(() => "");
           if (isSleptServiceResponse(asset.status, text)) {
-            return readGitHubProjectText(project, userId, path).catch(() => null);
+            return Promise.resolve(readGitHubProjectText(project, userId, path)).catch(() => null);
           }
           return null;
         }
         const payload = (await asset.json().catch(() => null)) as { content?: unknown } | null;
         return typeof payload?.content === "string" ? payload.content : null;
       } catch {
-        return readGitHubProjectText(project, userId, path).catch(() => null);
+        return Promise.resolve(readGitHubProjectText(project, userId, path)).catch(() => null);
       }
     };
     const manifest = entryHtml !== null
