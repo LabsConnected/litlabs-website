@@ -33,14 +33,28 @@ vi.mock("@/lib/studio/workspace-rehydration", () => ({
   restoreWorkspaceFromLatestDeployment: vi.fn(async () => ({ kind: "no-deployments" })),
 }));
 
+vi.mock("@/lib/projects/github-file-fallback", () => ({
+  hasGitHubFileFallback: vi.fn(() => false),
+  readGitHubProjectFile: vi.fn(),
+  readGitHubProjectText: vi.fn(),
+}));
+
 import { auth } from "@/lib/auth";
 import { getProject } from "@/lib/projects/project-repository";
 import { createPreviewToken, verifyPreviewToken } from "@/lib/projects/preview-token";
 import { ensureWorkspaceAlive } from "@/lib/studio/workspace-recovery";
 import { restoreWorkspaceFromLatestDeployment } from "@/lib/studio/workspace-rehydration";
+import {
+  hasGitHubFileFallback,
+  readGitHubProjectFile,
+  readGitHubProjectText,
+} from "@/lib/projects/github-file-fallback";
 
 const authMock = vi.mocked(auth);
 const getProjectMock = vi.mocked(getProject);
+const hasFallbackMock = vi.mocked(hasGitHubFileFallback);
+const readFallbackMock = vi.mocked(readGitHubProjectFile);
+const readFallbackTextMock = vi.mocked(readGitHubProjectText);
 
 const childProcessSpies: Array<{ mockRestore(): void; mockClear(): void }> = [];
 
@@ -733,5 +747,78 @@ describe("GET /api/preview/[projectId]/[[...path]] — workspace durability", ()
     expect(await res.text()).toContain("New Project");
     expect(res.headers.get("x-litt-workspace-content-loss")).toBe("true");
     expect(res.headers.get("x-litt-surviving-deployment-id")).toBe("dep-9");
+  });
+});
+
+describe("GET /api/preview/[projectId]/[[...path]] — slept service fallback", () => {
+  const sleptBody = JSON.stringify({
+    status: "error",
+    code: 404,
+    message: "Application not found",
+    request_id: "_Spweab6SFyFNH4q0_TJvA",
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv("TERMINAL_AUTH_SECRET", "x".repeat(32));
+    authMock.mockResolvedValue({ userId: "user-1" } as never);
+    getProjectMock.mockResolvedValue({
+      id: "proj-1",
+      userId: "user-1",
+      workspaceId: "ws-1",
+      sourceType: "github",
+      githubOwner: "LabsConnected",
+      githubRepo: "litlabs-website",
+      githubBranch: "main",
+      rootDirectory: ".",
+    } as never);
+    hasFallbackMock.mockReturnValue(true);
+    readFallbackMock.mockResolvedValue(null);
+    readFallbackTextMock.mockResolvedValue(null);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(sleptBody, { status: 404 })),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("serves the actual GitHub index.html when the terminal service slept", async () => {
+    readFallbackMock.mockResolvedValue({
+      content: "<h1>Actual repo site</h1>",
+      encoding: "utf-8",
+      path: "index.html",
+      size: 25,
+      sha: "abc",
+      source: "github-fallback",
+      readOnly: true,
+    });
+
+    const res = await GET(
+      new Request("https://x.test/api/preview/proj-1/index.html") as unknown as import("next/server").NextRequest,
+      makeParams("proj-1", ["index.html"]),
+    );
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("Actual repo site");
+    expect(ensureWorkspaceAlive).not.toHaveBeenCalled();
+  });
+
+  it("returns plain sleeping 503 with no raw Railway JSON when no actual file exists", async () => {
+    const res = await GET(
+      new Request("https://x.test/api/preview/proj-1/index.html") as unknown as import("next/server").NextRequest,
+      makeParams("proj-1", ["index.html"]),
+    );
+
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.code).toBe("PREVIEW_SERVICE_SLEEPING");
+    expect(body.error).toContain("Preview service is asleep");
+    expect(JSON.stringify(body)).not.toContain("Application not found");
+    expect(JSON.stringify(body)).not.toContain("request_id");
   });
 });

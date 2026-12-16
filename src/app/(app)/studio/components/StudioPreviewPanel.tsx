@@ -17,6 +17,11 @@ import {
 import { StudioSecretsPanel } from "./StudioSecretsPanel";
 import { STUDIO_EVENT_REQUEST_DEPLOY } from "@/lib/canvas/panel-actions";
 import { downloadProjectExport } from "../lib/export-project";
+import {
+  PREVIEW_SERVICE_SLEEPING_CODE,
+  PREVIEW_SERVICE_SLEEPING_MESSAGE,
+  isSleptServiceText,
+} from "@/lib/studio/slept-service-error";
 
 /**
  * Preview states — the five canonical states the UI explicitly supports.
@@ -242,6 +247,17 @@ function statusFromPayload(payload: PreviewPayload, workspaceStatus: string | nu
   // failure arriving on a code-less payload poses as a generic crash.
   const errorCode = typeof payload.runtimeErrorCode === "string" && payload.runtimeErrorCode ? payload.runtimeErrorCode : extractEmbeddedErrorCode(error);
   if (runtimeStatus === "ready" && url) return { state: "ready", url, error: null, errorCode: null };
+  // A slept preview service is availability, not a failed start. Older
+  // stored payloads may carry Railway's raw edge JSON with no code;
+  // classify it here so the pane shows plain copy and a Retry re-check.
+  if (errorCode === PREVIEW_SERVICE_SLEEPING_CODE || isSleptServiceText(error)) {
+    return {
+      state: "unreachable",
+      url: null,
+      error: PREVIEW_SERVICE_SLEEPING_MESSAGE,
+      errorCode: PREVIEW_SERVICE_SLEEPING_CODE,
+    };
+  }
   if (runtimeStatus === "starting") return { state: "starting", url, error, errorCode };
   if (runtimeStatus === "restarting") return { state: "restarting", url, error, errorCode };
   if (runtimeStatus === "failed") return { state: "failed", url, error: error ?? "The preview failed to start", errorCode };
@@ -271,9 +287,12 @@ function statusFromPayload(payload: PreviewPayload, workspaceStatus: string | nu
  */
 function humanizePreviewError(error: string | null): string | null {
   if (!error) return null;
+  if (isSleptServiceText(error) || error.includes(PREVIEW_SERVICE_SLEEPING_CODE)) {
+    return PREVIEW_SERVICE_SLEEPING_MESSAGE;
+  }
   const trimmed = error.trim();
   const looksSerialized =
-    /\{\s*"(error|code)"\s*:/.test(trimmed) ||
+    /\{\s*"(error|code|status|message|request_id)"\s*:/.test(trimmed) ||
     (trimmed.startsWith("{") && trimmed.endsWith("}"));
   return looksSerialized ? null : error;
 }
@@ -711,7 +730,14 @@ export default function StudioPreviewPanel({
     } catch (loadError) {
       if (seq !== statusSeqRef.current) return;
       setState("unreachable");
-      setError(loadError instanceof Error ? loadError.message : "Preview runtime is unreachable");
+      const message = loadError instanceof Error ? loadError.message : "Preview runtime is unreachable";
+      if (isSleptServiceText(message) || message.includes(PREVIEW_SERVICE_SLEEPING_CODE)) {
+        setError(PREVIEW_SERVICE_SLEEPING_MESSAGE);
+        setErrorCode(PREVIEW_SERVICE_SLEEPING_CODE);
+      } else {
+        setError(humanizePreviewError(message) ?? "Preview runtime is unreachable");
+        setErrorCode(extractEmbeddedErrorCode(message));
+      }
     } finally {
       if (seq === statusSeqRef.current) statusInFlightRef.current = false;
     }
@@ -1046,7 +1072,12 @@ export default function StudioPreviewPanel({
         if (preflight.ok && preflightPayload) {
           if (preflightPayload.framework === "static") isStatic = true;
           const adopted = statusFromPayload(preflightPayload, workspaceStatus);
-          if (adopted.state === "starting" || adopted.state === "restarting" || adopted.state === "ready") {
+          if (
+            adopted.state === "starting" ||
+            adopted.state === "restarting" ||
+            adopted.state === "ready" ||
+            adopted.errorCode === PREVIEW_SERVICE_SLEEPING_CODE
+          ) {
             setState(adopted.state);
             setPreviewUrl(adopted.url);
             setError(adopted.error);
@@ -1126,7 +1157,7 @@ export default function StudioPreviewPanel({
         const shaped = payload !== null && (typeof payload.runtimeStatus === "string" || typeof payload.runtimeError === "string" || typeof payload.runtimeErrorCode === "string");
         if (!shaped) throw new Error(typeof payload?.runtimeError === "string" ? payload.runtimeError : `Preview preparation failed (${response.status})`);
         const failedNext = statusFromPayload(payload, workspaceStatus);
-        setState("failed");
+        setState(failedNext.errorCode === PREVIEW_SERVICE_SLEEPING_CODE ? "unreachable" : "failed");
         setPreviewUrl(null);
         setError(failedNext.error ?? "The preview did not start. Retry, or check that the project has an index.html.");
         setErrorCode(failedNext.errorCode);
@@ -1244,6 +1275,7 @@ export default function StudioPreviewPanel({
     // #901's guard read only the first; a payload-only refusal still
     // auto-started into the wall.
     if (workspaceRefusalCode === HOST_EXECUTION_DISABLED_CODE || errorCode === HOST_EXECUTION_DISABLED_CODE) return;
+    if (errorCode === PREVIEW_SERVICE_SLEEPING_CODE) return;
     if (autoStartedForRef.current === projectId) return;
     if (startInFlightRef.current) return;
     autoStartedForRef.current = projectId;
@@ -1327,6 +1359,7 @@ export default function StudioPreviewPanel({
   // where the refusal is already known before any start is attempted).
   // Both feed this one derivation; there is no second detection path.
   const hostExecKnown = errorCode === HOST_EXECUTION_DISABLED_CODE || workspaceRefusalCode === HOST_EXECUTION_DISABLED_CODE;
+  const previewSleeping = errorCode === PREVIEW_SERVICE_SLEEPING_CODE;
   // hostExecBlocked is the state-scoped presentation derivation (label,
   // detail, notice card, source line): the honest notice replaces the
   // generic failure copy only in the settled states #901 covered.
@@ -1364,8 +1397,8 @@ export default function StudioPreviewPanel({
   // detail/body strings below keep "preview" for the dev-server
   // session and its content, which is the machinery sense, and the
   // Code panel's own preview concept is untouched.
-  const label = !projectId ? "Select a project" : state === "loading" ? "Checking preview…" : state === "starting" ? "Preparing preview…" : state === "restarting" ? "Restarting dev server…" : state === "ready" ? (frameFailed ? "Preview failed to load" : stylingFailed ? "Preview styling failed to apply" : frameCheck === "ok" ? "Preview ready" : "Loading preview…") : state === "stale" ? "Preview may be stale" : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : awaitingFirstContent ? "No preview yet" : "Preview not started") : state === "unreachable" ? "Preview service is not answering" : state === "failed" ? (isAuthConfigError ? "Authentication configuration error" : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : "Preview failed to start") : "Preview service is not answering";
-  const detail = !projectId ? "Choose an existing project or start a blank project to launch a preview." : state === "ready" && frameFailed ? (frameError ?? "The preview address did not load. Retry to check it again.") : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : awaitingFirstContent ? "Build something in this project and the preview will start automatically. Already have files? Start it manually." : "Preparing your preview automatically…") : state === "unreachable" ? "The preview service is not answering right now — your site and files are safe. Tap Retry to reconnect it." : state === "starting" ? (serveMode === "production-build" ? "Provisioning the workspace, installing dependencies, and running the production build…" : "Provisioning the workspace and starting the dev server…") : state === "restarting" ? "Restarting the dev server…" : state === "stale" ? "A file changed — reloading the preview…" : state === "failed" ? (isAuthConfigError ? (humanError ?? "The Clerk secret key or publishable key is invalid, stale, or mismatched. This is NOT a generic preview failure — add both keys to this project's Studio secrets or the workspace .env.local, then restart the preview.") : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : humanError ?? "The preview failed to start. Try restarting it.") : humanError ?? "The preview surface reports only real project runtime state.";
+  const label = !projectId ? "Select a project" : state === "loading" ? "Checking preview…" : state === "starting" ? "Preparing preview…" : state === "restarting" ? "Restarting dev server…" : state === "ready" ? (frameFailed ? "Preview failed to load" : stylingFailed ? "Preview styling failed to apply" : frameCheck === "ok" ? "Preview ready" : "Loading preview…") : state === "stale" ? "Preview may be stale" : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : awaitingFirstContent ? "No preview yet" : "Preview not started") : state === "unreachable" ? (previewSleeping ? "Preview service is asleep" : "Preview service is not answering") : state === "failed" ? (isAuthConfigError ? "Authentication configuration error" : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_LABEL : "Preview failed to start") : "Preview service is not answering";
+  const detail = !projectId ? "Choose an existing project or start a blank project to launch a preview." : state === "ready" && frameFailed ? (frameError ?? "The preview address did not load. Retry to check it again.") : state === "not_started" ? (hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : awaitingFirstContent ? "Build something in this project and the preview will start automatically. Already have files? Start it manually." : "Preparing your preview automatically…") : state === "unreachable" ? (previewSleeping ? PREVIEW_SERVICE_SLEEPING_MESSAGE : "The preview service is not answering right now — your site and files are safe. Tap Retry to reconnect it.") : state === "starting" ? (serveMode === "production-build" ? "Provisioning the workspace, installing dependencies, and running the production build…" : "Provisioning the workspace and starting the dev server…") : state === "restarting" ? "Restarting the dev server…" : state === "stale" ? "A file changed — reloading the preview…" : state === "failed" ? (isAuthConfigError ? (humanError ?? "The Clerk secret key or publishable key is invalid, stale, or mismatched. This is NOT a generic preview failure — add both keys to this project's Studio secrets or the workspace .env.local, then restart the preview.") : hostExecBlocked ? HOST_EXECUTION_UNAVAILABLE_MESSAGE : humanError ?? "The preview failed to start. Try restarting it.") : humanError ?? "The preview surface reports only real project runtime state.";
   const dotColor = stylingFailed ? STATUS_DOT_COLOR.stale : STATUS_DOT_COLOR[state];
   const isLive = state === "ready" || state === "stale";
 
@@ -1462,10 +1495,10 @@ export default function StudioPreviewPanel({
                 : state === "failed"
                   ? { tone: "error", label: "Preview failed to start" }
                   : state === "unreachable"
-                    ? { tone: "error", label: "Preview service is not answering" }
+                    ? { tone: "error", label: previewSleeping ? "Preview service is asleep" : "Preview service is not answering" }
                     : { tone: "idle", label: "Preview not started" };
     setPanelStatus("preview", status);
-  }, [state, startPhase, frameFailed, stylingFailed, setPanelStatus]);
+  }, [state, startPhase, frameFailed, stylingFailed, previewSleeping, setPanelStatus]);
   useEffect(() => () => setPanelStatus("preview", null), [setPanelStatus]);
 
   // Verify the preview address answers before calling it ready. Iframes do
@@ -1531,13 +1564,20 @@ export default function StudioPreviewPanel({
     setFrameError(null);
     setIframeFailed(false);
     setFrameKey((value) => value + 1);
+    if (previewSleeping) {
+      // Retry means "check whether it woke / actual static files are
+      // ready now" — never fire a prepare POST into a service Larry
+      // intentionally slept.
+      void loadStatus(true);
+      return;
+    }
     autoStartedForRef.current = projectId;
     // Round 13: in the failed state this button IS "Restart Static View"
     // — an explicit user restart takes the force path, not a plain
     // start that can adopt the wedged runtime. Other states keep
     // the plain start.
     void preparePreview(state === "failed" ? { forceRestart: true } : undefined);
-  }, [preparePreview, projectId, state]);
+  }, [loadStatus, preparePreview, previewSleeping, projectId, state]);
 
   // Export the project's publishable source as a ZIP download. Server-side
   // build — the button only reports what the endpoint actually returned.

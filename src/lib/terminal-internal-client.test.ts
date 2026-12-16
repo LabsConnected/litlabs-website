@@ -330,3 +330,87 @@ describe("error-code threading (wave-4 truth-in-UI)", () => {
     expect((err as Error & { code?: string }).code).toBe("HOST_EXECUTION_DISABLED");
   });
 });
+
+describe("slept terminal service classification", () => {
+  let origEnv: NodeJS.ProcessEnv;
+  const origFetch = globalThis.fetch;
+  const sleptBody = JSON.stringify({
+    status: "error",
+    code: 404,
+    message: "Application not found",
+    request_id: "_Spweab6SFyFNH4q0_TJvA",
+  });
+
+  beforeEach(() => {
+    origEnv = { ...process.env };
+    process.env.TERMINAL_INTERNAL_SERVICE_KEY = SERVICE_KEY;
+    process.env.TERMINAL_SERVER_URL = "https://terminal.test";
+    globalThis.fetch = vi.fn() as unknown as typeof fetch;
+  });
+
+  afterEach(() => {
+    process.env = origEnv;
+    globalThis.fetch = origFetch;
+    vi.restoreAllMocks();
+  });
+
+  function sleptResponse(): Promise<Response> {
+    return Promise.resolve(
+      new Response(sleptBody, {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+  }
+
+  it("getPreviewStatusInternal throws plain sleeping instead of returning stopped/null", async () => {
+    vi.mocked(fetch).mockImplementation(sleptResponse);
+
+    const err = await getPreviewStatusInternal("ws1", "u").catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain("Preview service is asleep");
+    expect((err as Error).message).not.toContain("Application not found");
+    expect((err as Error & { code?: string }).code).toBe("PREVIEW_SERVICE_SLEEPING");
+  });
+
+  it("getWorkspaceInternal throws plain sleeping instead of reporting a lost workspace", async () => {
+    vi.mocked(fetch).mockImplementation(sleptResponse);
+
+    const err = await getWorkspaceInternal("ws1", "u").catch((e: unknown) => e);
+
+    expect((err as Error & { code?: string }).code).toBe("PREVIEW_SERVICE_SLEEPING");
+  });
+
+  it("genuine terminal 404s still return null for workspace/status", async () => {
+    vi.mocked(fetch).mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: "Workspace not found" }), { status: 404 }),
+      ),
+    );
+
+    await expect(getWorkspaceInternal("ws1", "u")).resolves.toBeNull();
+    await expect(getPreviewStatusInternal("ws1", "u")).resolves.toBeNull();
+  });
+
+  it("start/restart/prepare surface plain sleeping with the structured code", async () => {
+    vi.mocked(fetch).mockImplementation(sleptResponse);
+
+    for (const invoke of [
+      () => startPreviewInternal("ws1", "u"),
+      () => restartPreviewInternal("ws1", "u"),
+      () =>
+        prepareWorkspaceInternal({
+          sourceType: "managed",
+          userId: "u",
+          projectId: "p",
+          templateId: "blank-static",
+        }),
+    ]) {
+      const err = await invoke().catch((e: unknown) => e);
+      expect((err as Error).message).toContain("Preview service is asleep");
+      expect((err as Error).message).not.toContain("request_id");
+      expect((err as Error & { code?: string }).code).toBe("PREVIEW_SERVICE_SLEEPING");
+    }
+  });
+});

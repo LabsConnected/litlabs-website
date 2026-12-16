@@ -14,6 +14,17 @@ import { prepareStaticPreviewDocument } from "@/lib/projects/static-preview-docu
 import { collectPreviewAssetManifest } from "@/lib/projects/preview-asset-manifest";
 import { createPreviewToken, verifyPreviewToken } from "@/lib/projects/preview-token";
 import { PREVIEW_CONTENT_SECURITY_POLICY } from "@/lib/projects/preview-csp";
+import {
+  hasGitHubFileFallback,
+  readGitHubProjectFile,
+  readGitHubProjectText,
+} from "@/lib/projects/github-file-fallback";
+import {
+  PREVIEW_SERVICE_SLEEPING_CODE,
+  PREVIEW_SERVICE_SLEEPING_MESSAGE,
+  isSleptServiceResponse,
+  isSleptServiceText,
+} from "@/lib/studio/slept-service-error";
 
 /**
  * Static preview: serves HTML/CSS/JS/image files from a project's workspace
@@ -189,10 +200,15 @@ export async function GET(
   if (!project) {
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
-  if (!project.workspaceId) {
+  const githubFallbackAvailable = hasGitHubFileFallback(project);
+  if (!project.workspaceId && !githubFallbackAvailable) {
     return NextResponse.json({ error: "Workspace not provisioned" }, { status: 409 });
   }
-  if (tokenWorkspaceId !== null && tokenWorkspaceId !== project.workspaceId) {
+  if (
+    tokenWorkspaceId !== null &&
+    tokenWorkspaceId !== project.workspaceId &&
+    !(tokenWorkspaceId === "github-fallback" && githubFallbackAvailable)
+  ) {
     return NextResponse.json({ error: "Preview token is not scoped to this workspace" }, { status: 403 });
   }
 
@@ -226,17 +242,24 @@ export async function GET(
     );
   }
 
-  let terminalBase: string;
+  let terminalBase: string | null = null;
   try {
     terminalBase = requireTerminalBaseUrl();
   } catch {
-    return NextResponse.json({ error: "Preview service unavailable" }, { status: 503 });
+    if (!githubFallbackAvailable) {
+      return NextResponse.json(
+        { error: PREVIEW_SERVICE_SLEEPING_MESSAGE, code: PREVIEW_SERVICE_SLEEPING_CODE },
+        { status: 503 },
+      );
+    }
   }
 
-  const { token } = createTerminalToken(userId, {
-    workspaceId: project.workspaceId,
-    projectId,
-  });
+  const token = project.workspaceId
+    ? createTerminalToken(userId, {
+        workspaceId: project.workspaceId,
+        projectId,
+      }).token
+    : "";
 
   // Binary files (images, fonts) need base64 encoding to avoid corruption.
   // Text files use utf-8.
@@ -247,8 +270,22 @@ export async function GET(
 
   // The workspace the reads below actually target. Recovery can swap
   // this if the terminal lost the project's original workspace.
-  let activeWorkspaceId = project.workspaceId;
+  let activeWorkspaceId = project.workspaceId ?? "github-fallback";
   let activeToken = token;
+
+  const githubFallbackResponse = async (): Promise<Response | null> => {
+    const file = await readGitHubProjectFile(
+      project,
+      userId,
+      filePath,
+      isBinary ? "base64" : "utf-8",
+    ).catch(() => null);
+    if (!file) return null;
+    return new Response(JSON.stringify({ content: file.content }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
 
   const readFromWorkspace = (workspaceId: string, bearer: string): Promise<Response> =>
     fetch(`${terminalBase}/ws-files/read`, {
@@ -263,10 +300,48 @@ export async function GET(
     });
 
   let resp: Response;
-  try {
-    resp = await readFromWorkspace(activeWorkspaceId, activeToken);
-  } catch {
-    return NextResponse.json({ error: "Preview service unavailable" }, { status: 503 });
+  if (!terminalBase || !project.workspaceId) {
+    const fallback = await githubFallbackResponse();
+    if (!fallback) {
+      return NextResponse.json(
+        { error: PREVIEW_SERVICE_SLEEPING_MESSAGE, code: PREVIEW_SERVICE_SLEEPING_CODE },
+        { status: 503 },
+      );
+    }
+    resp = fallback;
+  } else {
+    try {
+      resp = await readFromWorkspace(activeWorkspaceId, activeToken);
+    } catch {
+      const fallback = await githubFallbackResponse();
+      if (fallback) {
+        resp = fallback;
+      } else {
+        return NextResponse.json(
+          { error: PREVIEW_SERVICE_SLEEPING_MESSAGE, code: PREVIEW_SERVICE_SLEEPING_CODE },
+          { status: 503 },
+        );
+      }
+    }
+  }
+
+  // Railway's slept-service edge 404 is availability, not a missing
+  // file/workspace. Serve the bound repository's actual file when it
+  // exists (session and manifest-scoped token requests alike); otherwise
+  // answer plainly with Retry-able sleeping state, never raw edge JSON.
+  if (!resp.ok && resp.status === 404) {
+    const sleptText = await resp.clone().text().catch(() => "");
+    if (isSleptServiceResponse(resp.status, sleptText)) {
+      const fallback = await githubFallbackResponse();
+      if (fallback) {
+        resp = fallback;
+      } else {
+        return NextResponse.json(
+          { error: PREVIEW_SERVICE_SLEEPING_MESSAGE, code: PREVIEW_SERVICE_SLEEPING_CODE },
+          { status: 503 },
+        );
+      }
+    }
   }
 
   // Recovery parity with the files routes: when the terminal reports
@@ -278,6 +353,10 @@ export async function GET(
   // panel's session probe is the surface that heals the workspace.
   if (!resp.ok && resp.status === 404 && presentedToken === null) {
     const detail = await resp.text().catch(() => "");
+    const safeDetail =
+      isSleptServiceText(detail) || detail.trim().startsWith("{")
+        ? ""
+        : detail.slice(0, 200);
     let workspaceMissing = false;
     try {
       workspaceMissing =
@@ -307,19 +386,19 @@ export async function GET(
             resp = reread;
           } else {
             return NextResponse.json(
-              { error: "File not found", code: "index-not-built", detail: detail.slice(0, 200) },
+              { error: "File not found", code: "index-not-built", ...(safeDetail ? { detail: safeDetail } : {}) },
               { status: 404 },
             );
           }
         } else {
           return NextResponse.json(
-            { error: "File not found", code: "index-not-built", detail: detail.slice(0, 200) },
+            { error: "File not found", code: "index-not-built", ...(safeDetail ? { detail: safeDetail } : {}) },
             { status: 404 },
           );
         }
       } else {
         return NextResponse.json(
-          { error: "File not found", detail: detail.slice(0, 200) },
+          { error: "File not found", ...(safeDetail ? { detail: safeDetail } : {}) },
           { status: 404 },
         );
       }
@@ -347,7 +426,7 @@ export async function GET(
       resp = recoveredResp;
     } else {
       return NextResponse.json(
-        { error: "File not found", detail: detail.slice(0, 200) },
+        { error: "File not found", ...(safeDetail ? { detail: safeDetail } : {}) },
         { status: 404 },
       );
     }
@@ -355,12 +434,31 @@ export async function GET(
   }
 
   if (!resp.ok) {
-    const status = resp.status === 404 ? 404 : 502;
     const detail = await resp.text().catch(() => "");
-    return NextResponse.json(
-      { error: status === 404 ? "File not found" : "Preview service error", detail: detail.slice(0, 200) },
-      { status },
-    );
+    if (isSleptServiceResponse(resp.status, detail)) {
+      const fallback = await githubFallbackResponse();
+      if (fallback) {
+        resp = fallback;
+      } else {
+        return NextResponse.json(
+          { error: PREVIEW_SERVICE_SLEEPING_MESSAGE, code: PREVIEW_SERVICE_SLEEPING_CODE },
+          { status: 503 },
+        );
+      }
+    } else {
+      const status = resp.status === 404 ? 404 : 502;
+      const safeDetail =
+        isSleptServiceText(detail) || detail.trim().startsWith("{")
+          ? ""
+          : detail.slice(0, 200);
+      return NextResponse.json(
+        {
+          error: status === 404 ? "File not found" : "Preview service error",
+          ...(safeDetail ? { detail: safeDetail } : {}),
+        },
+        { status },
+      );
+    }
   }
 
   const data = (await resp.json().catch(() => null)) as { content?: string } | null;
@@ -377,15 +475,28 @@ export async function GET(
   // manifest closure at mint time). Session/token identity was resolved
   // above; the terminal token below carries the same binding server-side.
   const readWorkspaceText = async (path: string): Promise<string | null> => {
-    const asset = await fetch(`${terminalBase}/ws-files/read`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${activeToken}`, "X-Workspace-Id": activeWorkspaceId },
-      body: JSON.stringify({ path, encoding: "utf-8" }),
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!asset.ok) return null;
-    const payload = await asset.json() as { content?: unknown };
-    return typeof payload.content === "string" ? payload.content : null;
+    if (!terminalBase || !project.workspaceId) {
+      return readGitHubProjectText(project, userId, path).catch(() => null);
+    }
+    try {
+      const asset = await fetch(`${terminalBase}/ws-files/read`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${activeToken}`, "X-Workspace-Id": activeWorkspaceId },
+        body: JSON.stringify({ path, encoding: "utf-8" }),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!asset.ok) {
+        const text = await asset.text().catch(() => "");
+        if (isSleptServiceResponse(asset.status, text)) {
+          return readGitHubProjectText(project, userId, path).catch(() => null);
+        }
+        return null;
+      }
+      const payload = await asset.json() as { content?: unknown };
+      return typeof payload.content === "string" ? payload.content : null;
+    } catch {
+      return readGitHubProjectText(project, userId, path).catch(() => null);
+    }
   };
 
   // Set when the served document is the seeded welcome screen of a
@@ -405,6 +516,7 @@ export async function GET(
     // session probe and the preview-status poll are the heal points).
     if (
       presentedToken === null &&
+      project.workspaceId &&
       filePath === "index.html" &&
       body.includes(WELCOME_SCREEN_MARKER)
     ) {
