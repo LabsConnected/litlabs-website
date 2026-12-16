@@ -2,16 +2,23 @@
 
 import { useEffect, useRef } from "react";
 import { useExecutionStore } from "../stores/useExecutionStore";
+import { useStudioAgentStore } from "../stores/useStudioAgentStore";
+import { useStudioModelStore } from "../stores/useStudioModelStore";
 import { useTerminalStore } from "@/stores/useTerminalStore";
 
 /**
- * Phase 4 — project isolation.
+ * Phase 4 — project isolation, extended to user+project scope.
  *
- * On project switch (A→B), ALL project-scoped runtime state must reset so
- * nothing from project A is visible while working in project B:
+ * On scope switch (project A→B, another user, or back to clean
+ * start), ALL project-scoped runtime state must reset so nothing
+ * from the previous scope is visible or actionable in the next:
  * - execution store: events, phases, run state, pending approvals,
  *   checkpoints, preview-preparing flag, per-task mirrors
  * - terminal store: sessionId, cwd, connection status, heartbeat, errors
+ * - agent store: agent selection reset; execution (approval) mode
+ *   restored only from the new user+project scope, default "act"
+ * - model store: model restored only from the new scope; provider
+ *   health and fallback notice cleared (per-user BYOK truth)
  *
  * Deliberately NOT reset:
  * - user-global preferences (theme, settings — useSettingsStore)
@@ -25,12 +32,18 @@ import { useTerminalStore } from "@/stores/useTerminalStore";
  * for the new project asynchronously (session:ready), strictly after
  * this synchronous reset, so the reset can never wipe the new session.
  */
-export function useProjectIsolation(projectId: string | null | undefined) {
-  const prevProjectIdRef = useRef<string | null | undefined>(undefined);
+export function useProjectIsolation(
+  projectId: string | null | undefined,
+  userId?: string | null,
+) {
+  const prevScopeRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (prevProjectIdRef.current === projectId) return;
-    prevProjectIdRef.current = projectId;
+    const scope = `${userId ?? ""}:${projectId ?? ""}`;
+    if (prevScopeRef.current === scope) return;
+    prevScopeRef.current = scope;
     useExecutionStore.getState().reset();
     useTerminalStore.getState().reset();
-  }, [projectId]);
+    useStudioAgentStore.getState().setScope(userId, projectId);
+    useStudioModelStore.getState().setScope(userId, projectId);
+  }, [projectId, userId]);
 }

@@ -26,6 +26,12 @@ export interface CanonicalProject {
   id: string;
   userId: string;
   name: string;
+  /**
+   * System workspace (e.g. Global LiTT). Listed in owner history in
+   * its own bucket; never a normal/selectable Studio project and
+   * never counted against normal project limits.
+   */
+  isSystem?: boolean;
   slug: string;
   sourceType: ProjectSourceType;
   accessMode: ProjectAccessMode;
@@ -90,6 +96,8 @@ export interface StudioProjectRow {
   id: string;
   user_id: string;
   name: string;
+  /** System workspace flag; optional on pre-migration rows. */
+  is_system?: boolean | null;
   slug: string;
   source_type: ProjectSourceType;
   access_mode: ProjectAccessMode;
@@ -160,6 +168,7 @@ export function rowToCanonical(row: StudioProjectRow): CanonicalProject {
     id: row.id,
     userId: row.user_id,
     name: row.name,
+    isSystem: row.is_system === true,
     slug: row.slug,
     sourceType: row.source_type,
     accessMode: row.access_mode,
@@ -202,6 +211,7 @@ export function legacyRowToCanonical(row: LegacyProjectRow): CanonicalProject {
     id: row.id,
     userId: row.user_id,
     name: row.repository_full_name || row.repository,
+    isSystem: false,
     slug: row.repository,
     sourceType: "github",
     accessMode: "private",
@@ -279,7 +289,14 @@ export interface ProjectResult {
 }
 
 export interface ProjectListResult {
+  /** Normal, selectable studio_projects (system rows excluded). */
   projects: CanonicalProject[];
+  /**
+   * Owner's system workspaces (e.g. Global LiTT), listed for history
+   * completeness only: not selectable as normal projects, not
+   * auto-opened, and not counted as normal projects.
+   */
+  systemProjects: CanonicalProject[];
   /** Projects from the legacy table that don't exist in studio_projects yet. */
   legacyOnly: CanonicalProject[];
 }

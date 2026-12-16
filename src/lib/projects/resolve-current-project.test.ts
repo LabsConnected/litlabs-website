@@ -233,3 +233,31 @@ describe("clean-start", () => {
     await expect(resolveCurrentProject({ userId: "user-1", allowLatestFallback: false })).resolves.toBeNull();
   });
 });
+
+describe("explicit latest fallback visibility", () => {
+  it("skips newer generic shells to the newest real project", async () => {
+    mockSupabase.__setTableResult("studio_projects", [
+      { id: "chat", user_id: "user-1", is_system: false, name: "LiTT Chat", updated_at: "2026-10-05" },
+      { id: "real", user_id: "user-1", is_system: false, name: "Roofing", updated_at: "2026-10-01" },
+    ]);
+    mockSupabase.__setTableResult("projects", []);
+    expect(
+      (await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true }))?.projectId,
+    ).toBe("real");
+    // Same history, clean start: nothing auto-opens.
+    expect(await resolveCurrentProject({ userId: "user-1" })).toBeNull();
+  });
+
+  it("generic-only studio history falls through to legacy only on explicit fallback", async () => {
+    mockSupabase.__setTableResult("studio_projects", [
+      { id: "chat", user_id: "user-1", is_system: false, name: "LiTT Chat", updated_at: "2026-10-05" },
+    ]);
+    mockSupabase.__setTableResult("projects", [
+      { id: "legacy-1", user_id: "user-1", repository: "repo", repository_full_name: "owner/repo", owner: "owner", default_branch: "main", working_branch: "main", connection_status: "connected", status: "active", updated_at: "2026-10-01" },
+    ]);
+    expect(
+      (await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true }))?.projectId,
+    ).toBe("legacy-1");
+    expect(await resolveCurrentProject({ userId: "user-1" })).toBeNull();
+  });
+});

@@ -18,6 +18,11 @@ interface ProjectOption {
    * hidden for legacy entries rather than offering a button that 404s.
    */
   legacy?: boolean;
+  /**
+   * System workspace (e.g. Global LiTT): shown for complete owner
+   * history, never selectable as a normal Studio project.
+   */
+  system?: boolean;
 }
 
 export default function StudioProjectPicker({
@@ -111,11 +116,14 @@ export default function StudioProjectPicker({
           // A hung project list must not wedge the picker in "Loading" forever.
           signal: AbortSignal.timeout(15000),
         });
-        const payload = await response.json().catch(() => null) as { projects?: ProjectOption[]; legacyOnly?: ProjectOption[]; error?: string } | null;
+        const payload = await response.json().catch(() => null) as { projects?: ProjectOption[]; systemProjects?: ProjectOption[]; legacyOnly?: ProjectOption[]; error?: string } | null;
         if (!response.ok) throw new Error(payload?.error ?? `Failed to load projects (${response.status})`);
         if (!cancelled) setProjects([
           ...(payload?.projects ?? []).map((p) => ({ ...p, legacy: false })),
           ...(payload?.legacyOnly ?? []).map((p) => ({ ...p, legacy: true })),
+          // Complete history: system rows listed last, labeled and
+          // non-selectable — never auto-opened, never hidden.
+          ...(payload?.systemProjects ?? []).map((p) => ({ ...p, legacy: false, system: true })),
         ]);
       } catch (loadError) {
         if (!cancelled) setError(loadError instanceof Error ? loadError.message : "Failed to load projects");
@@ -421,7 +429,21 @@ function ProjectPickerMenu({
         </div>
       ) : (
         visibleProjects.map((project) => (
-          confirmDeleteId === project.id ? (
+          project.system ? (
+            <div
+              key={project.id}
+              role="option"
+              aria-selected={false}
+              aria-disabled="true"
+              title="System workspace — not a Studio project"
+              className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-2.5 opacity-60"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <Folder size={13} className="shrink-0" />
+              <span className="min-w-0 flex-1 truncate text-[12px] font-bold">{project.name}</span>
+              <span className="shrink-0 text-[11px]">System</span>
+            </div>
+          ) : confirmDeleteId === project.id ? (
             <div
               key={project.id}
               className="rounded-lg border p-2.5"

@@ -51,6 +51,29 @@ describe("useStudioModelStore", () => {
     expect(useStudioModelStore.getState().selectedModel.id).toBe("gemini-2.5-flash");
   });
 
+  it("scope change clears provider health and fallback notice; same scope keeps them", async () => {
+    const { useStudioModelStore } = await import("./useStudioModelStore");
+    const store = useStudioModelStore.getState();
+    store.setScope("user-1", "project-1");
+    store.setProviderHealth("openai", "locked");
+    store.setFallbackNotice("fell back");
+    // Same scope re-entry (effect re-run) keeps provider truth.
+    useStudioModelStore.getState().setScope("user-1", "project-1");
+    expect(useStudioModelStore.getState().providerHealth["openai"]).toBe("locked");
+    // Other project, other user, and clean start inherit nothing.
+    useStudioModelStore.getState().setScope("user-1", "project-2");
+    expect(useStudioModelStore.getState().providerHealth).toEqual({});
+    expect(useStudioModelStore.getState().fallbackNotice).toBeNull();
+    useStudioModelStore.getState().setProviderHealth("groq", "available");
+    useStudioModelStore.getState().setScope("user-2", "project-2");
+    expect(useStudioModelStore.getState().providerHealth).toEqual({});
+    useStudioModelStore.getState().setProviderHealth("groq", "available");
+    useStudioModelStore.getState().setScope("user-2", null);
+    expect(useStudioModelStore.getState().providerHealth).toEqual({});
+    expect(useStudioModelStore.getState().selectedModel.id).toBe("litt-auto");
+    expect(useStudioModelStore.getState().scopeKey).toBeNull();
+  });
+
   it("setProviderHealth updates provider health status", async () => {
     const { useStudioModelStore } = await import("./useStudioModelStore");
     useStudioModelStore.getState().setProviderHealth("openai", "locked");

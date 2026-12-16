@@ -298,6 +298,7 @@ function CommandStudioContent() {
   );
   const selectedModel = useStudioModelStore((s) => s.selectedModel);
   const setModelScope = useStudioModelStore((s) => s.setScope);
+  const setAgentScope = useStudioAgentStore((s) => s.setScope);
   const selectModel = useStudioModelStore((s) => s.selectModel);
   const providerHealth = useStudioModelStore((s) => s.providerHealth);
   const executionMode = useStudioAgentStore((s) => s.executionMode);
@@ -309,7 +310,7 @@ function CommandStudioContent() {
   // provider picks to that provider's own health.
   const modelHealth = resolveSelectedModelHealth(selectedModel, providerHealth);
   const modelLabel = selectedModel.label;
-  useEffect(() => { setModelScope(userId, activeProjectId ?? capabilities.projectId); }, [userId, activeProjectId, capabilities.projectId, setModelScope]);
+  useEffect(() => { const scopeProjectId = activeProjectId ?? capabilities.projectId; setModelScope?.(userId, scopeProjectId); setAgentScope?.(userId, scopeProjectId); }, [userId, activeProjectId, capabilities.projectId, setModelScope, setAgentScope]);
   // Resolve initial destination from legacy ?tool= query.
   // There is no user-facing mode choice: the router always behaves as
   // auto, so ?mode= (if present) is ignored.
@@ -1989,7 +1990,7 @@ function CommandStudioContent() {
   // authoritative the instant it's present (capabilities.projectId can
   // lag a refresh behind), so project-scoped runtime state resets the
   // moment the switch lands, not after the capabilities round-trip.
-  useProjectIsolation(activeProjectId ?? capabilities.projectId);
+  useProjectIsolation(activeProjectId ?? capabilities.projectId, userId);
 
 
   useEffect(() => {

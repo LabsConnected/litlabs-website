@@ -3,9 +3,11 @@
  *
  * Resolution order:
  * 1. Explicit project ID (from URL selection or canonical store)
- * 2. Most recently updated studio_projects row
- * 3. Most recently updated legacy projects row
- * 4. null
+ * 2. Only when the caller explicitly allows a latest fallback:
+ *    newest normal, non-generic studio_projects row, then newest
+ *    legacy projects row. Clean-start surfaces never allow it, so
+ *    history (generic, system, legacy, or real) never auto-opens.
+ * 3. null
  *
  * This is the single source of truth for project identity across
  * /api/capabilities, useConnectionSummary, and useCanonicalConversation.
@@ -13,7 +15,7 @@
 
 import { supabaseAdmin } from "@/lib/supabase";
 import type { StudioProjectRow, LegacyProjectRow } from "./types";
-import { pickCleanDefaultProject } from "./project-visibility";
+import { pickLatestFallbackProject } from "./project-visibility";
 
 export interface CurrentProject {
   projectId: string;
@@ -31,7 +33,11 @@ export interface CurrentProject {
 interface ResolveOptions {
   explicitProjectId?: string | null;
   userId: string;
-  /** Clean-start surfaces pass false: no explicit selection means no project. */
+  /**
+   * Defaults to false (clean start): no explicit selection means no
+   * project. Only a caller that deliberately wants history to open
+   * passes true; generic shells and system rows are still skipped.
+   */
   allowLatestFallback?: boolean;
 }
 
@@ -122,7 +128,7 @@ async function resolveLatestStudioProject(
     .eq("user_id", userId)
     .eq("is_system", false)
     .order("updated_at", { ascending: false })
-    .limit(20);
+    .limit(100);
 
   if (error) {
     console.error("[resolveCurrentProject] studio_projects latest error:", {
@@ -134,8 +140,10 @@ async function resolveLatestStudioProject(
     return null;
   }
 
-  const clean = pickCleanDefaultProject((data ?? []) as StudioProjectRow[]);
-  if (clean) return normalizeStudioRow(clean);
+  const picked = pickLatestFallbackProject(
+    (data ?? []) as StudioProjectRow[],
+  );
+  if (picked) return normalizeStudioRow(picked);
 
   return null;
 }

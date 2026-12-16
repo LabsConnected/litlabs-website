@@ -696,7 +696,7 @@ async function reconcileListedProjects(
  * string breaks type inference (GenericStringError).
  */
 const STUDIO_LIST_COLUMNS =
-  "id, user_id, name, slug, source_type, access_mode, template_id, github_installation_id, github_repository_id, github_owner, github_repo, github_full_name, github_default_branch, github_branch, latest_commit_sha, workspace_id, workspace_branch, workspace_status, workspace_root, workspace_error, workspace_prepared_at, runtime_status, preview_url, runtime_error, framework, package_manager, root_directory, development_command, build_command, test_command, install_command, workspace_type, created_at, updated_at";
+  "id, user_id, name, is_system, slug, source_type, access_mode, template_id, github_installation_id, github_repository_id, github_owner, github_repo, github_full_name, github_default_branch, github_branch, latest_commit_sha, workspace_id, workspace_branch, workspace_status, workspace_root, workspace_error, workspace_prepared_at, runtime_status, preview_url, runtime_error, framework, package_manager, root_directory, development_command, build_command, test_command, install_command, workspace_type, created_at, updated_at";
 
 // legacyRowToCanonical only reads these columns; the rest of the legacy
 // row (vercel_project_id, status, connection_*, repository_html_url,
@@ -706,19 +706,21 @@ const LEGACY_LIST_COLUMNS =
   "id, user_id, repository_full_name, repository, github_installation_id, repository_id, owner, default_branch, working_branch, workspace_id, created_at, updated_at";
 
 /**
- * List all projects for a user.
- * Returns canonical projects from studio_projects plus any legacy-only
- * projects that don't have a studio_projects counterpart.
+ * List all projects for a user — complete owner history.
+ *
+ * Normal studio_projects land in `projects`, system workspaces
+ * (e.g. Global LiTT) in `systemProjects` (listed, never selectable
+ * as normal projects, never auto-opened, never counted as normal),
+ * and legacy-table rows without a studio counterpart in
+ * `legacyOnly`. No owned row is hidden; partitioning is what keeps
+ * system rows out of normal surfaces and limits.
  */
 export async function listProjects(userId: string): Promise<ProjectListResult> {
-  // Fetch from both tables in parallel.
-  // Exclude system projects (e.g. Global LiTT) from normal lists.
   const [studioResult, legacyResult] = await Promise.all([
     supabaseAdmin
       .from(TABLE)
       .select(STUDIO_LIST_COLUMNS)
       .eq("user_id", userId)
-      .eq("is_system", false)
       .order("updated_at", { ascending: false }),
     supabaseAdmin
       .from(LEGACY_TABLE)
@@ -733,25 +735,41 @@ export async function listProjects(userId: string): Promise<ProjectListResult> {
   if (legacyResult.error) {
     throw new Error(`Failed to list legacy projects: ${legacyResult.error.message}`);
   }
-  const studioProjects = (studioResult.data ?? []) as StudioProjectRow[]; // owner history: all rows accessible, none auto-opened
+  const studioProjects = (studioResult.data ?? []) as StudioProjectRow[];
   const legacyProjects = (legacyResult.data ?? []) as LegacyProjectRow[];
 
-  // Build a set of GitHub repo IDs that exist in studio_projects
-  // so we can identify legacy-only projects
+  // A legacy row is represented in studio_projects when either its
+  // id was carried over by migration or its GitHub repo id matches a
+  // studio row (normal or system). Checking both keeps history
+  // complete exactly once: id-only matches used to duplicate, and
+  // repo matches against excluded system rows used to vanish.
+  const studioIds = new Set(studioProjects.map((p) => p.id));
   const studioGithubRepoIds = new Set(
     studioProjects
       .filter((p) => p.github_repository_id !== null)
       .map((p) => p.github_repository_id),
   );
 
+  const normalRows = studioProjects.filter((p) => p.is_system !== true);
+  const systemRows = studioProjects.filter((p) => p.is_system === true);
   const canonical = (
-    await reconcileListedProjects(studioProjects.map(rowToCanonical), userId)
+    await reconcileListedProjects(normalRows.map(rowToCanonical), userId)
   ).map(refreshStoredPreviewUrl);
+  // System rows are listed as-is: read-reconciliation must not
+  // mutate a system workspace from a normal list read.
+  const systemProjects = systemRows
+    .map(rowToCanonical)
+    .map(refreshStoredPreviewUrl);
   const legacyOnly = legacyProjects
-    .filter((p) => !studioGithubRepoIds.has(p.repository_id))
+    .filter(
+      (p) =>
+        !studioIds.has(p.id) &&
+        (p.repository_id === null ||
+          !studioGithubRepoIds.has(p.repository_id)),
+    )
     .map(legacyRowToCanonical);
 
-  return { projects: canonical, legacyOnly };
+  return { projects: canonical, systemProjects, legacyOnly };
 }
 
 /**

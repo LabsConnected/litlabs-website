@@ -7,62 +7,50 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * GET /api/project/active
+ * GET /api/project/active?projectId=<id>
  *
- * Returns the user's active project. Resolution order:
- * 1. user_active_project table (explicitly set by the user)
- * 2. resolveCurrentProject fallback (most recently updated project)
- *
- * This is the SINGLE source of truth for active project identity,
- * shared by Dashboard (Mission Control) and Studio.
+ * Resolves ONLY a project the caller explicitly names. A stored
+ * user_active_project row is a record of a past explicit selection
+ * (kept for voice/tool surfaces); it is never resurrected here, so
+ * a latent caller of this endpoint cannot auto-open history and
+ * break clean start. No projectId means clean start: projectId null.
  */
-export async function GET() {
+export async function GET(req: NextRequest) {
   const { userId } = await auth();
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const admin = getSupabaseAdmin();
-  if (!admin) {
-    return NextResponse.json({ error: "Database unavailable" }, { status: 503 });
+  const explicitProjectId = req.nextUrl.searchParams.get("projectId");
+  if (!explicitProjectId) {
+    return NextResponse.json({ projectId: null });
   }
 
-  // 1. Check user_active_project table
-  const { data: activeRecord } = await admin
-    .from("user_active_project")
-    .select("project_id, updated_at")
-    .eq("user_id", userId)
-    .maybeSingle();
-
-  if (activeRecord?.project_id) {
-    // Resolve the full project details
-    const project = await resolveCurrentProject({
-      explicitProjectId: activeRecord.project_id,
-      userId,
-    });
-    if (project) {
-      return NextResponse.json({
-        projectId: project.projectId,
-        projectName: project.projectName,
-        repositoryFullName: project.repositoryFullName,
-        repositoryOwner: project.repositoryOwner,
-        repositoryName: project.repositoryName,
-        branch: project.activeBranch ?? project.defaultBranch,
-        source: project.source,
-      });
-    }
+  const project = await resolveCurrentProject({
+    explicitProjectId,
+    userId,
+  });
+  if (!project) {
+    return NextResponse.json({ projectId: null });
   }
 
-  // Clean start: history is explicit selection only; never auto-open latest.
-  return NextResponse.json({ projectId: null });
+  return NextResponse.json({
+    projectId: project.projectId,
+    projectName: project.projectName,
+    repositoryFullName: project.repositoryFullName,
+    repositoryOwner: project.repositoryOwner,
+    repositoryName: project.repositoryName,
+    branch: project.activeBranch ?? project.defaultBranch,
+    source: project.source,
+  });
 }
 
 /**
  * POST /api/project/active
  *
- * Sets the user's active project. Both Dashboard and Studio call this
- * when the user selects a project, ensuring the active project is
- * synchronized across all surfaces.
+ * Records an explicit project selection. This never makes GET
+ * auto-open the project later; clean start stays clean until a
+ * surface explicitly names a project again.
  */
 export async function POST(req: NextRequest) {
   const { userId } = await auth();

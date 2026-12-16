@@ -21,10 +21,18 @@ Larry's projects Free/Vercel-managed (0 projects, grace ended 2026-12-01, no Sup
   `NEXT_PUBLIC_SUPABASE_URL` does not point at supabase-sky-candle.
 
 ## Studio clean default
-- Owner history lists every owned project; no generic or real history auto-opens.
+- Owner history is complete and partitioned: normal projects and legacy-only
+  projects are selectable; system workspaces (Global LiTT) list separately,
+  labeled and non-selectable, and never count as normal projects. Generic,
+  system, legacy, and real history never auto-opens.
 - Studio entry without explicit project is empty clean start. Explicit history selection and reload of that selection restore only that project.
+- `GET /api/project/active` resolves only a caller-named project; a stored
+  active-project row never resurrects history into a clean start.
 - Every explicit new build mints a fresh project; untouched blanks are never reused.
-- Project media excludes unbound account Library uploads; model choice is user+project scoped.
+- Project media excludes unbound account Library uploads. Model choice,
+  provider health, agent selection, and execution (approval) mode are
+  user+project scoped; scope change and clean start inherit none of them.
+  Execution state resets on user or project scope change.
 - Every image slot requires a project-scoped blueprint before placement.
 - Blueprint enforcement is wired, not just declared: site-compose stamps
   page/section/purpose/aspect/focal/query/source on every emitted slot and

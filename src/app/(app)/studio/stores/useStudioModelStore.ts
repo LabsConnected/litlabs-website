@@ -65,7 +65,10 @@ function toSelectedModel(m: StudioModel): SelectedModel {
 
 interface StudioModelStore {
   selectedModel: SelectedModel;
+  /** Provider health is user-scoped (BYOK); cleared on scope change. */
   providerHealth: Record<string, ProviderHealth>;
+  /** Current user+project scope key, or null on clean start. */
+  scopeKey: string | null;
   fallbackNotice: string | null;
   selectModel: (model: SelectedModel | StudioModel) => void;
   setScope: (userId?: string | null, projectId?: string | null) => void;
@@ -76,6 +79,7 @@ interface StudioModelStore {
 export const useStudioModelStore = create<StudioModelStore>((set) => ({
   selectedModel: getInitialModel(),
   providerHealth: {},
+  scopeKey: null,
   fallbackNotice: null,
 
   selectModel: (model) => {
@@ -91,13 +95,24 @@ export const useStudioModelStore = create<StudioModelStore>((set) => ({
   },
 
   setScope: (userId, projectId) => {
-    modelScopeKey = studioModelStorageKey(userId, projectId);
+    const nextScopeKey = studioModelStorageKey(userId, projectId);
+    // Same scope: keep selection and provider health. A scope change
+    // (other user, other project, or clean start) must not inherit
+    // the previous scope's model, provider health, or fallback
+    // notice — provider availability is per-user (BYOK) truth.
+    if (nextScopeKey === modelScopeKey) return;
+    modelScopeKey = nextScopeKey;
     let selectedModel = DEFAULT_MODEL;
     try {
       const savedId = modelScopeKey ? localStorage.getItem(modelScopeKey) : null;
       selectedModel = MODELS.find((m) => m.id === savedId) ?? DEFAULT_MODEL;
     } catch {}
-    set({ selectedModel, fallbackNotice: null });
+    set({
+      selectedModel,
+      providerHealth: {},
+      scopeKey: modelScopeKey,
+      fallbackNotice: null,
+    });
   },
   setFallbackNotice: (fallbackNotice) => set({ fallbackNotice }),
   setProviderHealth: (provider, health) =>
