@@ -204,6 +204,7 @@ describe("AppShell Navigation", () => {
       expect(shell).not.toMatch(/\{!isStudio && \(\s*<nav/);
       // Same canonical items as desktop, labels rendered as text.
       expect(shell).toContain("{item.label}");
+      expect(shell).toContain('item.label !== "Studio"');
       expect(getVisibleMainNav().map((i) => i.label)).toEqual([
         "Studio",
         "Discover",

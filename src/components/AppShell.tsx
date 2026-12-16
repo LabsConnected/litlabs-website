@@ -540,7 +540,12 @@ function TopBar() {
           }}
           aria-label="Main menu"
         >
-          {mainItems.map((item) => (
+          {/* Inside Studio, Studio itself stays out — it is the current
+              workspace; every other main destination stays in. */}
+          {(isStudio
+            ? mainItems.filter((item) => item.label !== "Studio")
+            : mainItems
+          ).map((item) => (
             <TopNavItem
               key={item.label}
               item={item}
