@@ -40,6 +40,7 @@ import type {
   FirstMissionFact,
   FirstMissionLaunchpadState,
 } from "../lib/first-mission-launchpad";
+import RestoreContextLine from "./RestoreContextLine";
 
 /**
  * The welcome line shown over the composer before the first run
@@ -218,6 +219,7 @@ export default function LiTEmptyState({
 
             {launchpadState.key === "no_project" && (
               <div data-testid="studio-first-entry-options">
+                <RestoreContextLine />
                 <p className="mb-2 text-[11px] font-bold uppercase tracking-[0.12em]" style={{ color: "var(--text-muted)" }}>
                   Or pick a start — describing it below works too
                 </p>

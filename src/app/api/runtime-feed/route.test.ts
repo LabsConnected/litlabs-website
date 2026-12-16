@@ -62,6 +62,18 @@ describe("GET /api/runtime-feed", () => {
     expect(JSON.stringify(body)).not.toContain("INTERNAL_SERVICE_KEY");
   });
 
+  it("returns plain slept-service 503 without infra details", async () => {
+    const error = new Error("Live status service is asleep right now.");
+    (error as { code?: string }).code = "TERMINAL_SERVICE_SLEEPING";
+    mocks.snapshotError = error;
+    const res = await GET(makeRequest());
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.code).toBe("TERMINAL_SERVICE_SLEEPING");
+    expect(body.message).toMatch(/asleep right now/);
+    expect(JSON.stringify(body)).not.toContain("Application not found");
+  });
+
   it("returns honest 503 TERMINAL_NOT_CONFIGURED when the internal key is missing", async () => {
     mocks.snapshotError = new Error("TERMINAL_INTERNAL_SERVICE_KEY not configured");
     const res = await GET(makeRequest());

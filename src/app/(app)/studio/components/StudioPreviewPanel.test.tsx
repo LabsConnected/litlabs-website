@@ -200,6 +200,42 @@ describe("StudioPreviewPanel", () => {
     }, { timeout: 5000 });
   });
 
+  it("stops at plain asleep state when the preview probe returns slept 503", async () => {
+    let probeCalls = 0;
+    mockFetch((input) => {
+      const url = String(input);
+      if (url.includes("/api/preview/project-1/index.html")) {
+        probeCalls++;
+        return jsonResponse(
+          {
+            error: "Preview service is asleep right now. Your files are safe. Tap Retry to check again.",
+            code: "PREVIEW_SERVICE_SLEEPING",
+          },
+          503,
+        );
+      }
+      return jsonResponse({
+        runtimeStatus: "ready",
+        previewUrl: "/api/preview/project-1/index.html",
+        runtimeError: null,
+      });
+    });
+    render(<StudioPreviewPanel projectId="project-1" projectName="Demo" repositoryName={null} branch="main" workspaceStatus="ready" />);
+    await waitFor(() => {
+      expect(screen.getByText("Preview service is asleep")).toBeTruthy();
+    });
+    expect(screen.queryByTitle("Demo preview")).toBeNull();
+    expect(probeCalls).toBe(1);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(probeCalls).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(probeCalls).toBe(2));
+    await waitFor(() => {
+      expect(screen.getByText("Preview service is asleep")).toBeTruthy();
+    });
+  });
+
   it("reports unreachable runtime honestly (not generic 'Preview unavailable')", async () => {
     mockFetch(() => jsonResponse({ runtimeStatus: "unreachable", previewUrl: null, runtimeError: "Terminal server connection refused" }));
 
