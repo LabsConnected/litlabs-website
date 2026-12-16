@@ -117,7 +117,7 @@ describe("generateText — bounded same-provider retry", () => {
         providerRetries: 1,
         providerRetryDelayMs: 1,
       }),
-    ).rejects.toThrow(/All LLM providers failed\. Tried: groq/);
+    ).rejects.toThrow(/All LLM providers failed\. groq 503:/);
 
     // 1 initial attempt + 1 retry — bounded, not a storm.
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -246,7 +246,7 @@ describe("generateText — Gemini SDK error classification + timeout", () => {
         providerRetries: 3,
         providerRetryDelayMs: 1,
       }),
-    ).rejects.toThrow(/All LLM providers failed\. Tried: gemini/);
+    ).rejects.toThrow(/All LLM providers failed\. gemini 400:/);
 
     // 400 on primary → fallback model once (ProviderError catch) → no retries.
     expect(geminiGenerateMock).toHaveBeenCalledTimes(2);
