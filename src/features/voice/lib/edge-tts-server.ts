@@ -14,6 +14,7 @@ const TRUSTED_CLIENT_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
 const CHROMIUM_FULL_VERSION = "155.0.4283.45";
 const CHROMIUM_MAJOR = "155";
 const WSS_URL = "wss://api.msedgeservices.com/tts/cognitiveservices/websocket/v1";
+/** Spoken replies are chunked client-side well under this cap. */
 export const EDGE_TTS_MAX_CHARS = 1200;
 
 export function edgeVoiceForPreset(id: string | null | undefined): string | null {
