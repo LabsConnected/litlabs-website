@@ -29,7 +29,7 @@ async function handler(req: NextRequest) {
   }
   try {
     const audio = await synthesizeEdgeNeural(text.slice(0, EDGE_TTS_MAX_CHARS), preset);
-    return new NextResponse(new Uint8Array(audio), {
+    return new NextResponse(new Uint8Array(audio) as unknown as BodyInit, {
       headers: {
         "Content-Type": "audio/mpeg",
         "Cache-Control": "private, no-store",
