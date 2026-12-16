@@ -1454,13 +1454,6 @@ export function VoiceSessionProvider({
       }
       const voices = await loadBrowserVoices();
       const voice = pickBrowserVoice(voices, agentId, voiceNameRef.current);
-      if (!voice) {
-        const msg = "No quality voice is available in this browser — the reply is on screen instead.";
-        setErrorMessage(msg);
-        setMicStatus(msg);
-        finishSpeaking(false);
-        return;
-      }
       chunks.forEach((chunk, index) => {
         const utterance = new SpeechSynthesisUtterance(chunk);
         if (voice) utterance.voice = voice;
