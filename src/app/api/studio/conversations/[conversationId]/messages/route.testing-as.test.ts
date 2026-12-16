@@ -337,7 +337,7 @@ describe("POST messages — owner test-mode simulation honesty", () => {
     expect(findKeyDeep(opts, "allowLittPaidProviders")).toBe(false);
   });
 
-  it("OWNER with no simulation: premium models allowed, exactly as before", async () => {
+  it("OWNER with no simulation: free-only, premium models NOT allowed", async () => {
     setEntitlements({ simulation: null });
 
     const res = await POST(makeRequest({}), { params: Promise.resolve({ conversationId: "conv-123" }) });
@@ -345,7 +345,7 @@ describe("POST messages — owner test-mode simulation honesty", () => {
     await drainSSE(res);
 
     const opts = vi.mocked(runLaunchFlow).mock.calls[0][0];
-    expect(findKeyDeep(opts, "allowLittPaidProviders")).toBe(true);
+    expect(findKeyDeep(opts, "allowLittPaidProviders")).toBe(false);
   });
 
   it("Zero-LiTTBits simulation: the simulation reaches reserveCredits so billing engages", async () => {

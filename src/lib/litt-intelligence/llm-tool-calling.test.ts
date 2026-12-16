@@ -701,17 +701,19 @@ describe("callLLMWithTools — failure classification and failover", () => {
   });
 
   it("401 marks the credential invalid and moves to another provider", async () => {
-    vi.stubEnv("GEMINI_API_KEY", "bad-gemini-key");
-    vi.stubEnv("GROQ_API_KEY", "test-groq-key");
+    // Groq is the first free lane now: its 401 disables Groq and the
+    // chain moves on to Gemini.
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    vi.stubEnv("GROQ_API_KEY", "bad-groq-key");
     mockFetch
-      .mockResolvedValueOnce(makeGeminiErrorResponse(401, "Invalid API key"))
-      .mockResolvedValueOnce(makeSuccessResponse("llama-3.3-70b-versatile", "Groq took over."));
+      .mockResolvedValueOnce(makeErrorResponse(401, "Invalid API key"))
+      .mockResolvedValueOnce(makeGeminiSuccessResponse("Gemini took over."));
 
     const result = await callLLMWithTools("sys", [{ role: "user", content: "hi" }], []);
 
-    expect(result.provider).toBe("groq");
-    expect(callsTo("generativelanguage")).toHaveLength(1);
-    expect(getProviderHealth("gemini").state).toBe("disabled");
+    expect(result.provider).toBe("gemini");
+    expect(callsTo("api.groq.com")).toHaveLength(1);
+    expect(getProviderHealth("groq").state).toBe("disabled");
   });
 
   it("provider-level 403 disables the provider; model-level 403 tries the next model", async () => {
@@ -1053,7 +1055,7 @@ describe("callLLMWithTools — empty provider payloads", () => {
     expect(err).toBeInstanceOf(AllRoutesFailedError);
     expect(err.failures.length).toBeGreaterThan(0);
     expect(err.failures.every((f: { class: string }) => f.class === "bad_response")).toBe(true);
-    expect(err.userMessage).toMatch(/free reached limits|free model lanes/i);
+    expect(err.userMessage).toMatch(/free: \w+/i);
     // Nothing reported success — no fake text.
     expect(err.failures.every((f: { message: string }) => /empty completion/.test(f.message))).toBe(true);
   });
@@ -1110,7 +1112,7 @@ describe("callLLMWithTools — text-format tool-call markup (P0-B)", () => {
     expect(err.failures.every((f: { class: string }) => f.class === "tool_call_parse_failed")).toBe(true);
     // No tool executed and no markup was returned as text — the error is
     // the truthful terminal state, not a fake completion.
-    expect(err.userMessage).toMatch(/free reached limits|free model lanes/i);
+    expect(err.userMessage).toMatch(/free: \w+/i);
   });
 
   it("classifies markup on the Gemini adapter the same way", async () => {
@@ -1202,7 +1204,7 @@ describe("callLLMWithTools — intent-free envelope markup (P0-C)", () => {
     expect(err.failures.every((f: { class: string }) => f.class === "tool_call_parse_failed")).toBe(true);
     // The error is the truthful terminal state — not a fake completion
     // with "nothing was executed".
-    expect(err.userMessage).toMatch(/free reached limits|free model lanes/i);
+    expect(err.userMessage).toMatch(/free: \w+/i);
   });
 
   it("does not fail over when native structured calls accompany an intent-free envelope", async () => {
@@ -1861,7 +1863,7 @@ describe("callLLMWithTools — exhaustion and privacy", () => {
     } catch (err) {
       expect(err).toBeInstanceOf(AllRoutesFailedError);
       const e = err as AllRoutesFailedError;
-      expect(e.message).toMatch(/LiTT hit a snag reaching its models/);
+      expect(e.message).toMatch(/All model routes failed\./);
       expect(e.failures.length).toBeGreaterThanOrEqual(2);
       expect(e.failures.map((f) => f.provider)).toContain("gemini");
       expect(e.failures.map((f) => f.provider)).toContain("openrouter");
@@ -2236,7 +2238,9 @@ describe("callLLMWithTools — per-model rate limits", () => {
       callLLMWithTools("You are LiTT.", [{ role: "user", content: "Hello" }], []),
     ).rejects.toThrow(AllRoutesFailedError);
 
-    expect(callsTo("generativelanguage")).toHaveLength(3);
+    // 3 model rungs + one bounded in-place 429 retry on the last model
+    // (no Retry-After header still gets a backoff retry), then cooldown.
+    expect(callsTo("generativelanguage")).toHaveLength(4);
     expect(getProviderHealth("gemini").state).toBe("cooldown");
   });
 });

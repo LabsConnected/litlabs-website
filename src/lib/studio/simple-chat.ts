@@ -27,6 +27,25 @@ const SIMPLE_CHAT_PATTERNS: RegExp[] = [
   /^(ok|okay|cool|nice|great|perfect|sounds good)[!. ]*$/i,
 ];
 
+/**
+ * Eligibility for the fast lane. The Studio client always sends a model
+ * field (the Auto Best default included), so "model is a string" must not
+ * defeat the lane — only an explicit non-auto provider/model pin, or a
+ * local/BYOK category, keeps the normal path.
+ */
+export function isSimpleChatEligible(
+  message: string,
+  body: { category?: unknown; provider?: unknown; model?: unknown },
+): boolean {
+  if (!isSimpleChatMessage(message)) return false;
+  if (body.category === "local" || body.category === "byok") return false;
+  const provider = typeof body.provider === "string" ? body.provider : undefined;
+  const model = typeof body.model === "string" ? body.model : undefined;
+  if (provider && provider !== "auto") return false;
+  if (model && model !== "auto" && body.category !== "auto") return false;
+  return true;
+}
+
 /** True only for a bare greeting / status check with no task attached. */
 export function isSimpleChatMessage(message: string): boolean {
   const trimmed = message.trim();
@@ -55,6 +74,13 @@ export function simpleChatPrompt(message: string): string {
  * lanes and the last provider error, sanitized to one bounded line.
  */
 export function namedFreeLaneFailure(err: unknown): string {
+  const failures = (err as { failures?: Array<{ provider: string; status: number | null; message: string }> } | null)?.failures;
+  if (Array.isArray(failures) && failures.length > 0) {
+    const named = failures
+      .map((f) => `${f.provider}${f.status ? ` ${f.status}` : ""}: ${f.message.replace(/\s+/g, " ").trim().slice(0, 120)}`)
+      .join("; ");
+    return `Free chat lanes could not answer (Groq → Gemini → OpenRouter free, no paid lane used). ${named}`.slice(0, 640);
+  }
   const raw = err instanceof Error ? err.message : String(err);
   const clean = raw.replace(/\s+/g, " ").trim().slice(0, 320);
   return `Free chat lanes could not answer (Groq → Gemini → OpenRouter free, no paid lane used). ${clean}`;

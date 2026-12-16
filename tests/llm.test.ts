@@ -199,10 +199,13 @@ describe("LLM Client & Studio Models Test Suite", () => {
     });
 
     it("marks provider as cooldown on 404 (model not found) and skips it", async () => {
-      // Category code default chain: ["openrouter-qwen", "gemini", "openrouter-free"]
-      // URL+body-aware mock: OpenAI fails with 404 (triggers cooldown),
-      // openrouter-qwen returns 404 (triggers cooldown),
-      // openrouter-free returns 200. OPENAI_API_KEY may be set in the env.
+      // Entitled category-code chain: ["openrouter-qwen", "gemini",
+      // "openrouter-free"] (OPENAI_API_KEY is deleted above). Paid-denied
+      // chains now sort the generic free lanes ahead of openrouter-qwen,
+      // so this cooldown test explicitly uses the entitled chain to keep
+      // exercising Qwen's 404 → cooldown → skip behavior.
+      // URL+body-aware mock: openrouter-qwen returns 404 (triggers
+      // cooldown), Gemini fails, and openrouter-free returns 200.
       // The model name is in the POST body, not the URL, for OpenRouter.
       mockFetch.mockImplementation(async (url: string, init?: any) => {
         if (url.includes("api.openai.com")) {
@@ -242,12 +245,15 @@ describe("LLM Client & Studio Models Test Suite", () => {
       // Gemini mock to also fail so it skips to openrouter-free
       generateContentMock.mockRejectedValue(new Error("Gemini fails"));
 
-      const res1 = await generateText("Code prompt", { category: "code" });
+      const res1 = await generateText("Code prompt", {
+        category: "code",
+        allowLittPaidProviders: true,
+      });
       expect(res1.provider).toBe("openrouter-free");
       expect(res1.failover).toContain("openrouter-qwen");
 
-      // The next call for "code" should skip openrouter-qwen AND openai
-      // entirely due to cooldown (both got 404 in the first call).
+      // The next entitled "code" call should skip openrouter-qwen
+      // entirely due to cooldown (it got 404 in the first call).
       vi.clearAllMocks();
       generateContentMock.mockResolvedValue({
         response: {
@@ -255,12 +261,15 @@ describe("LLM Client & Studio Models Test Suite", () => {
         },
       });
 
-      const res2 = await generateText("Code prompt 2", { category: "code" });
+      const res2 = await generateText("Code prompt 2", {
+        category: "code",
+        allowLittPaidProviders: true,
+      });
       expect(res2.provider).toBe("gemini");
       // Verify openrouter-qwen was put in failover (cooldown skips it and adds to failover)
       expect(res2.failover).toContain("openrouter-qwen");
-      // And fetch should NOT have been called — both OpenAI and openrouter-qwen
-      // are in cooldown, so Gemini (mocked via generateContentMock) handles it.
+      // And fetch should NOT have been called — openrouter-qwen is in
+      // cooldown, so Gemini (mocked via generateContentMock) handles it.
       expect(mockFetch).not.toHaveBeenCalled();
     });
   });

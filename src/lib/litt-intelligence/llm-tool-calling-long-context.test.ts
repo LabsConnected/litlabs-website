@@ -301,7 +301,7 @@ describe("long-context routing — staging iter-3 reproduction", () => {
         allowTransientPlanRetry: true,
         deadlineMs: Date.now() + 300_000,
       }),
-    ).rejects.toThrow(/LiTT hit a snag reaching its models/);
+    ).rejects.toThrow(/All model routes failed/);
 
     // auth_invalid must not burn a second pass.
     expect(callsTo("generativelanguage")).toHaveLength(1);
@@ -331,7 +331,7 @@ describe("long-context routing — staging iter-3 reproduction", () => {
         allowTransientPlanRetry: true,
         deadlineMs: Date.now() + 300_000,
       }),
-    ).rejects.toThrow(/LiTT hit a snag reaching its models/);
+    ).rejects.toThrow(/All model routes failed/);
 
     // Two CF models × one attempt each — no second pass without a transient.
     expect(callsTo("api.cloudflare.com")).toHaveLength(2);

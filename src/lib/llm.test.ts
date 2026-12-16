@@ -427,7 +427,7 @@ describe("streamText — local Ollama failover tail", () => {
     // output, zero tool calls) — the non-thinking hermes build wins.
     expect(result.model).toBe("litt-hermes:16k");
     // Cloud attempts are recorded in failover order; the tail stayed LAST.
-    expect(result.failover).toEqual(["gemini", "groq", "openrouter-free"]);
+    expect(result.failover).toEqual(["groq", "gemini", "openrouter-free"]);
     const urls = fetchMock.mock.calls.map((c) => String(c[0]));
     expect(urls.some((u) => u.includes("/api/tags"))).toBe(true);
     expect(urls.some((u) => u.includes("/v1/chat/completions"))).toBe(true);
@@ -526,5 +526,66 @@ describe("streamText — local Ollama failover tail", () => {
     });
     expect(chatBody!.model).toBe("litt-hermes:16k");
     expect(result.model).toBe("litt-hermes:16k");
+  });
+});
+
+describe("streamText — free-only order, 429 retry, named lane failures", () => {
+  const contentSse = (text: string) =>
+    new Response(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+    );
+
+  it("paid-denied auto chain tries Groq first, never OpenAI", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown) => {
+      urls.push(String(url));
+      return contentSse("hey");
+    }));
+    const result = await streamText("hi", () => {}, {
+      task: "chat", category: "auto", allowLittPaidProviders: false,
+    });
+    expect(result.provider).toBe("groq");
+    expect(urls[0]).toContain("api.groq.com");
+    expect(urls.join(" ")).not.toContain("api.openai.com");
+  });
+
+  it("retries the same lane once after a 429 with backoff, then succeeds", async () => {
+    let groqCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown) => {
+      if (String(url).includes("api.groq.com")) {
+        groqCalls++;
+        if (groqCalls === 1) return new Response("rate limited", { status: 429 });
+        return contentSse("back");
+      }
+      return contentSse("other lane");
+    }));
+    const chunks: string[] = [];
+    const result = await streamText("hi", (c) => chunks.push(c), {
+      task: "chat", category: "free", preferFree: true,
+      allowLittPaidProviders: false, providerRetries: 1, providerRetryDelayMs: 1,
+    });
+    expect(result.provider).toBe("groq");
+    expect(groqCalls).toBe(2);
+    expect(chunks.join("")).toBe("back");
+  });
+
+  it("all free lanes failing names each lane and status", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown) => {
+      const u = String(url);
+      if (u.includes("api.groq.com")) return new Response("groq cap", { status: 429 });
+      if (u.includes("generativelanguage")) return new Response("gemini down", { status: 503 });
+      return new Response("openrouter cap", { status: 429 });
+    }));
+    const err = await streamText("hi", () => {}, {
+      task: "chat", category: "free", preferFree: true, allowLittPaidProviders: false,
+    }).catch((e) => e);
+    expect(err.name).toBe("AllProvidersFailedError");
+    // Ollama local tail is attempted last and named too — never hidden.
+    expect(err.failures.map((f: { provider: string }) => f.provider)).toEqual([
+      "groq", "gemini", "openrouter-free", "ollama",
+    ]);
+    expect(err.message).toContain("groq 429");
+    expect(err.message).toContain("gemini 503");
+    expect(err.message).toContain("openrouter-free 429");
   });
 });

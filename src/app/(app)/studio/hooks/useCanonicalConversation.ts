@@ -1525,7 +1525,7 @@ export function useCanonicalConversation({
               confirmedProjectId: projectResume?.confirmedProjectId,
               provider: isAutoBest ? undefined : selectedModel.apiProvider || selectedModel.provider,
               category: isAutoBest ? "auto" : selectedModel.category,
-              model: selectedModel.model,
+              model: isAutoBest ? undefined : selectedModel.model,
               images: attachments,
               runtimeContext,
               previewSelection: previewSelectionRef.current ?? undefined,

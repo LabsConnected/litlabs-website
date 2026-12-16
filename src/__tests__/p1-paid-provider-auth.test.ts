@@ -2,7 +2,7 @@
  * P1: Paid-provider authorization tests.
  *
  * allowLittPaidProviders must be derived from server-side entitlement
- * (owner or premiumModels), NEVER from client request input.
+ * (premiumModels, OWNER free-only), NEVER from client request input.
  *
  * These tests verify:
  * 1. Authorized owner/paid context → OpenAI eligible
@@ -11,7 +11,7 @@
  * 4. GEMINI_DISABLED=true → Gemini never appears
  * 5. Authorized route order → OpenAI before OpenRouter
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -33,11 +33,11 @@ describe("P1: paid-provider authorization", () => {
   });
 
   describe("server-side entitlement wiring", () => {
-    it("1. authorized owner/paid context → OpenAI eligible", () => {
+    it("1. OWNER free-only; premium customer → OpenAI eligible", () => {
       // The route must derive allowLittPaidProviders from entitlements,
-      // not from request input. Owner or premiumModels enables it.
+      // not from request input. OWNER never enables it (Larry 2026-12-15);
       expect(ROUTE_SOURCE).toContain("getOwnerAwareEntitlements");
-      expect(ROUTE_SOURCE).toMatch(/allowLittPaidProviders\s*=\s*entitlements\.isOwner\s*\|\|\s*entitlements\.premiumModels/);
+      expect(ROUTE_SOURCE).toMatch(/!entitlements\.isOwner && entitlements\.premiumModels/);
     });
 
     it("2. normal free user → OpenAI excluded", () => {
