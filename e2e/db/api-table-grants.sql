@@ -39,6 +39,7 @@ GRANT SELECT, INSERT ON TABLE public.credit_ledger TO service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.credit_reservations TO service_role;
 GRANT SELECT, INSERT ON TABLE public.billing_reconciliations TO service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.project_checkpoints TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.project_check_runs TO service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.user_project_deployments TO service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.user_project_deployment_files TO service_role;
 
@@ -59,7 +60,7 @@ BEGIN
     ('studio_tasks'), ('agent_paused_runs'), ('action_runs'), ('action_events'), ('agent_runs'), ('github_installations'), ('memories'),
     ('users'), ('subscriptions'),
     ('wallets'), ('credit_ledger'), ('credit_reservations'),
-    ('billing_reconciliations'), ('project_checkpoints'),
+    ('billing_reconciliations'), ('project_checkpoints'), ('project_check_runs'),
     ('user_project_deployments'), ('user_project_deployment_files')
   ) AS v(t)
   WHERE NOT has_table_privilege('service_role', format('public.%I', v.t), 'SELECT');

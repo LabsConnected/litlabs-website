@@ -179,7 +179,7 @@ test.describe("Studio conversational website build + edit (real agent loop, mock
       const served1 = await context.request.get(`${BASE}${preview1.previewUrl}`, {
         headers: await freshAuthHeader(page),
       });
-      expect(served1.status, "functional preview should serve the generated site").toBe(200);
+      expect(served1.status(), "functional preview should serve the generated site").toBe(200);
       expect(served1.headers()["content-type"]).toContain("text/html");
       expect(await served1.text()).toContain("Spring Lake Dog Grooming");
 
@@ -236,7 +236,7 @@ test.describe("Studio conversational website build + edit (real agent loop, mock
         `${BASE}${preview2.previewUrl ?? preview1.previewUrl}`,
         { headers: await freshAuthHeader(page) },
       );
-      expect(served2.status, "preview should serve the updated site after edit").toBe(200);
+      expect(served2.status(), "preview should serve the updated site after edit").toBe(200);
       const served2Text = await served2.text();
       expect(served2Text).toContain("Spring Lake Dog Grooming Deluxe");
     } finally {
