@@ -232,7 +232,7 @@ export function voiceGender(name: string): "man" | "woman" | null {
 }
 
 export type VoicePresetId = "woman" | "aria" | "jenny" | "guy" | "sonia" | "natasha";
-export interface VoicePreset { id: VoicePresetId; label: string; match: RegExp; pitch: number; rate: number; }
+export interface VoicePreset { id: VoicePresetId; label: string; match: RegExp; locale: string; pitch: number; rate: number; }
 /**
  * Larry, 2026-12-16: keep the Woman voice that actually changed
  * (Google US English), remove the generic Man duplicates, and offer
@@ -241,12 +241,12 @@ export interface VoicePreset { id: VoicePresetId; label: string; match: RegExp; 
  * every choice still sounds different at $0 (browser fallback).
  */
 export const VOICE_PRESETS: ReadonlyArray<VoicePreset> = [
-  { id: "woman", label: "Woman", match: /google us english/i, pitch: 1.08, rate: 1.02 },
-  { id: "aria", label: "Aria", match: /\baria\b/i, pitch: 1.12, rate: 1.0 },
-  { id: "jenny", label: "Jenny", match: /\bjenny\b/i, pitch: 1.04, rate: 1.06 },
-  { id: "guy", label: "Guy", match: /\bguy\b/i, pitch: 0.92, rate: 0.96 },
-  { id: "sonia", label: "Sonia", match: /\bsonia\b/i, pitch: 1.0, rate: 0.94 },
-  { id: "natasha", label: "Natasha", match: /\bnatasha\b/i, pitch: 1.16, rate: 1.08 },
+  { id: "woman", label: "Woman", match: /google us english/i, locale: "en-US", pitch: 1.08, rate: 1.02 },
+  { id: "aria", label: "Aria", match: /\baria\b/i, locale: "en-US", pitch: 1.12, rate: 1.0 },
+  { id: "jenny", label: "Jenny", match: /\bjenny\b/i, locale: "en-US", pitch: 1.04, rate: 1.06 },
+  { id: "guy", label: "Guy", match: /\bguy\b/i, locale: "en-US", pitch: 0.92, rate: 0.96 },
+  { id: "sonia", label: "Sonia", match: /\bsonia\b/i, locale: "en-GB", pitch: 1.0, rate: 0.94 },
+  { id: "natasha", label: "Natasha", match: /\bnatasha\b/i, locale: "en-AU", pitch: 1.16, rate: 1.08 },
 ];
 export function voicePresetById(id?: string | null): VoicePreset {
   return VOICE_PRESETS.find((p) => p.id === id) ?? VOICE_PRESETS[0];
@@ -271,7 +271,15 @@ export function resolveVoicePreset(voices: SpeechSynthesisVoice[], id?: string |
   const distinct = dedupeBrowserVoices(voices);
   const exactVoice = distinct.find((v) => preset.match.test(v.name));
   if (exactVoice) return { preset, voice: exactVoice, exact: true };
-  const fallback = distinct.find((v) => /google us english/i.test(v.name)) ?? rankBrowserVoices(distinct, "woman")[0] ?? null;
+  // Locale is part of the preset identity: Sonia is en-GB and Natasha
+  // is en-AU. A missing named voice must fall back inside its own
+  // locale first — never Sonia speaking through English Australia.
+  const sameLocale = distinct.filter((v) => normalizedLang(v.lang) === preset.locale);
+  const fallback =
+    rankBrowserVoices(sameLocale, preset.id === "guy" ? "man" : "woman")[0] ??
+    distinct.find((v) => /google us english/i.test(v.name)) ??
+    rankBrowserVoices(distinct, "woman")[0] ??
+    null;
   return { preset, voice: fallback, exact: false };
 }
 

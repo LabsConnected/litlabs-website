@@ -175,6 +175,18 @@ describe("voice selection — chosen, never arbitrary default", () => {
     expect(VOICE_PRESETS.map((p) => p.label)).toEqual(["Woman", "Aria", "Jenny", "Guy", "Sonia", "Natasha"]);
   });
 
+  it("Sonia falls back to en-GB, never English Australia; Natasha to en-AU", () => {
+    const voices = [
+      voice("English United States", "en_US", true),
+      voice("English Australia", "en_AU"),
+      voice("English United Kingdom", "en_GB"),
+    ];
+    expect(resolveVoicePreset(voices, "sonia").voice?.name).toBe("English United Kingdom");
+    expect(resolveVoicePreset(voices, "natasha").voice?.name).toBe("English Australia");
+    expect(VOICE_PRESETS.find((x) => x.id === "sonia")?.locale).toBe("en-GB");
+    expect(VOICE_PRESETS.find((x) => x.id === "natasha")?.locale).toBe("en-AU");
+  });
+
   it("Android locale voices (en_US) rank US first", () => {
     const voices = [
       voice("English United Kingdom", "en_GB"),
