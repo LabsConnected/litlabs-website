@@ -146,3 +146,64 @@ describe("CodeWorkspace — studio:open-file linking (B3)", () => {
     expect(countReadCalls(fetchMock)).toBe(readsBefore);
   });
 });
+
+describe("CodeWorkspace — actual-file auto-open preference", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    cleanup();
+  });
+
+  it("opens src/app/page.tsx for a Next.js repo instead of .env.example", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/files?path=.")) {
+        return new Response(
+          JSON.stringify({
+            entries: [
+              { name: ".env.example", type: "file", size: 10 },
+              { name: "src", type: "folder" },
+            ],
+            source: "github-fallback",
+            readOnly: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/files?path=src%2Fapp")) {
+        return new Response(
+          JSON.stringify({
+            entries: [{ name: "page.tsx", type: "file", size: 20 }],
+            source: "github-fallback",
+            readOnly: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/files") && init?.method === "POST") {
+        return new Response(JSON.stringify({ content: "export default function Page() {}" }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(
+      <CodeWorkspace
+        projectId="project-1"
+        repositoryName="LabsConnected/litlabs-website"
+        branch="main"
+        workspaceStatus="ready"
+        writeAccess
+      />,
+    );
+
+    await waitFor(() =>
+      expect(countReadCalls(fetchMock, "src/app/page.tsx")).toBeGreaterThanOrEqual(1),
+    );
+    expect(countReadCalls(fetchMock, ".env.example")).toBe(0);
+    expect(
+      (await screen.findByTestId("code-readonly-fallback-notice")).textContent,
+    ).toContain("showing your actual project files read-only");
+    await waitFor(() => expect(screen.queryByText("No file open")).toBeNull());
+  });
+});
