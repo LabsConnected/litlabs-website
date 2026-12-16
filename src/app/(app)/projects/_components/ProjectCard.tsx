@@ -165,7 +165,7 @@ export default function ProjectCard({
             title={`${name} preview`}
             src={`/api/preview/${encodeURIComponent(project.id)}/index.html?v=${encodeURIComponent(project.updatedAt ?? "")}`}
             loading="lazy"
-            sandbox="allow-same-origin"
+            sandbox="allow-scripts"
             tabIndex={-1}
             className="pointer-events-none absolute left-0 top-0 origin-top-left border-0"
             style={{ width: "400%", height: "400%", transform: "scale(0.25)" }}
