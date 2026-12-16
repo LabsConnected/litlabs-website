@@ -117,12 +117,32 @@ describe("release guard: no retired Clerk auth domains in production code", () =
     }
   });
 
-  it("NEXT_PUBLIC_CLERK_PROXY_URL is not set as a real proxy URL in ClerkProvider", () => {
-    const layoutPath = path.resolve("src/app/layout.tsx");
-    if (!fs.existsSync(layoutPath)) return; // skip if structure changed
-    const content = fs.readFileSync(layoutPath, "utf8");
-    // ClerkProvider should NOT have proxyUrl set to a /__clerk path
-    // (we use direct FAPI via clerk.litlabs.net)
-    expect(content).not.toMatch(/proxyUrl\s*[:=]\s*["'`].*\/__clerk/);
+  // Canonical auth (2026-12-15): ONE story. Browser-facing proxy is www
+  // (explicit proxyUrl in code; __client cookie + OAuth callback land on
+  // www), upstream identity asserted by src/proxy.ts is the registered
+  // apex proxy. Direct FAPI and apex proxyUrl both broke Google sign-in
+  // (authorization_invalid/no_valid_client; blank form via script CORS).
+  it("ClerkProvider proxyUrl is exactly the canonical www proxy, in code", () => {
+    const content = fs.readFileSync(path.resolve("src/app/layout.tsx"), "utf8");
+    expect(content).toContain('proxyUrl="https://www.litlabs.net/__clerk"');
+    expect(content).not.toMatch(/proxyUrl\s*=\s*["'`]https:\/\/litlabs\.net\/__clerk/);
+    expect(content).not.toMatch(/proxyUrl\s*=\s*\{[^}]*NEXT_PUBLIC_CLERK_PROXY_URL/);
+  });
+
+  it("no env/build file can flip the proxy story", () => {
+    const dockerfile = fs.readFileSync(path.resolve("Dockerfile"), "utf8");
+    expect(dockerfile).not.toMatch(/^ARG NEXT_PUBLIC_CLERK_PROXY_URL/m);
+    expect(dockerfile).not.toMatch(/^ENV NEXT_PUBLIC_CLERK_PROXY_URL/m);
+    const envExample = fs.readFileSync(path.resolve(".env.example"), "utf8");
+    expect(envExample).not.toMatch(/^NEXT_PUBLIC_CLERK_PROXY_URL=/m);
+    const railway = fs.readFileSync(path.resolve("RAILWAY.md"), "utf8");
+    expect(railway).toContain("NEXT_PUBLIC_CLERK_PROXY_URL");
+    expect(railway).toContain("MUST NOT be set");
+  });
+
+  it("proxy handler asserts the registered apex identity upstream", () => {
+    const content = fs.readFileSync(path.resolve("src/proxy.ts"), "utf8");
+    expect(content).toContain('const CLERK_PROXY_CANONICAL_HOST = "litlabs.net"');
+    expect(content).toContain('const CLERK_FAPI_URL = "https://clerk.litlabs.net"');
   });
 });
