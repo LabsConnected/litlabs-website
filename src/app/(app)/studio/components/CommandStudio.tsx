@@ -2875,8 +2875,14 @@ function CommandStudioContent() {
 
   const handleFirstMissionAction = useCallback((action: FirstMissionActionId) => {
     switch (action) {
+      case "start_website":
+      case "start_app":
       case "start_blank_project":
         openProjectNameDialog();
+        break;
+      case "open_templates":
+      case "open_existing":
+        router.push("/projects");
         break;
       case "prepare_workspace":
       case "retry_workspace":
@@ -3722,6 +3728,15 @@ function CommandStudioContent() {
     activeProjectId,
     capabilities.projectId,
   ]);
+
+  // Clean entry (Larry 2026-12-16): no project + empty chat = chat
+  // takes the FULL body width with the approved start options.
+  // Never a half panel beside a huge empty black workspace.
+  const cleanEntry =
+    !activeProjectId &&
+    !capabilities.projectId &&
+    conversation.messages.length === 0 &&
+    launchpadState.key === "no_project";
 
   // The LiTT chat content: transcript region + composer bar. Shared by
   // the left panel, the mobile sheet, and the classic panel path via
@@ -4848,7 +4863,6 @@ function CommandStudioContent() {
               // an in-flow docked column when expanded, like the shell
               // docks. Mobile keeps its own full-width sheet.
               overlay={false}
-              collapsed={littCollapsed}
               onCollapse={() => setLittCollapsed(true)}
               onExpand={() => setLittCollapsed(false)}
               hidden={littHidden}
@@ -4870,6 +4884,8 @@ function CommandStudioContent() {
               // settlement home). The mobile sheet keeps its own tabs
               // and contents.
               expandedWidth={littResize.width}
+              fullWidth={cleanEntry}
+              collapsed={cleanEntry ? false : littCollapsed}
             />
           )}
 
@@ -4880,7 +4896,7 @@ function CommandStudioContent() {
               after </main>, where the retired right rail sat. */}
           {viewportTier !== null && !isMobileLitt && !browserDockFree && browserDockSide === "left" && browserSideDockElement}
 
-          <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden">
+          <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden" style={cleanEntry ? { display: "none" } : undefined} data-clean-entry-hidden={cleanEntry || undefined}>
             {/* F1 Worktabs — directly above the workspace. Each tab binds
                 a conversation to a surface + ask-litt selection; the bar
                 scrolls horizontally at narrow widths (390px-safe: the bar

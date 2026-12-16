@@ -178,15 +178,23 @@ export default function StudioEntrySkeleton({
           slot. With chatContent this IS the real chat, already home;
           without it, a panel-shaped placeholder of the same size. */}
       <div
-        className="absolute flex flex-col overflow-hidden rounded-xl border shadow-lg"
-        style={{
-          ...panelStyle,
-          left: "50%",
-          transform: "translateX(-50%)",
-          top: 16,
-          width: "min(404px, calc(100vw - 32px))",
-          height: "calc(100% - 32px)",
-        }}
+        className={
+          chatContent
+          ? "absolute inset-0 flex min-w-0 flex-col overflow-hidden"
+          : "absolute flex flex-col overflow-hidden rounded-xl border shadow-lg"
+        }
+        style={
+          chatContent
+            ? { ...panelStyle, width: "100%", height: "100%" }
+            : {
+                ...panelStyle,
+                left: "50%",
+                transform: "translateX(-50%)",
+                top: 16,
+                width: "min(404px, calc(100vw - 32px))",
+                height: "calc(100% - 32px)",
+              }
+        }
         data-testid="studio-entry-chat-panel"
       >
         {chatContent ?? (
