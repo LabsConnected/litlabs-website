@@ -24,6 +24,11 @@ import { STUDIO_EVENT_OPEN_CODE_VIEW, STUDIO_EVENT_OPEN_FILE } from "@/lib/canva
 import type { ConnectionCapabilities } from "../../hooks/useConnectionSummary";
 import { StudioFilePreview } from "../StudioFilePreview";
 import { attemptWorkspacePrepare } from "@/lib/studio/host-exec-session";
+import {
+  FILE_SERVICE_SLEEPING_MESSAGE,
+  PREVIEW_SERVICE_SLEEPING_CODE,
+  isSleptServiceText,
+} from "@/lib/studio/slept-service-error";
 
 const StudioPlanSurface = dynamic(() => import("../StudioPlanSurface"), { ssr: false });
 
@@ -333,6 +338,7 @@ export function CodeWorkspace({
   }, [lastSaved]);
   const [mutating, setMutating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [readOnlyFallback, setReadOnlyFallback] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>("split");
   // Files panel hideable one tap, remembered (Larry 2026-12-13).
   const [filesHidden, setFilesHidden] = useState(() => {
@@ -403,7 +409,23 @@ export function CodeWorkspace({
       headers: { ...(await authHeaders(Boolean(init?.body))), ...(init?.headers ?? {}) },
     });
     const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
-    if (!response.ok) throw new Error(typeof payload?.error === "string" ? payload.error : `Request failed (${response.status})`);
+    if (!response.ok) {
+      const raw = typeof payload?.error === "string" ? payload.error : "";
+      const code = typeof payload?.code === "string" ? payload.code : "";
+      if (
+        code === "TERMINAL_UNAVAILABLE" ||
+        code === PREVIEW_SERVICE_SLEEPING_CODE ||
+        isSleptServiceText(raw)
+      ) {
+        throw new Error(FILE_SERVICE_SLEEPING_MESSAGE);
+      }
+      const trimmed = raw.trim();
+      throw new Error(
+        raw && !trimmed.startsWith("{") && !trimmed.includes('{"')
+          ? raw
+          : `Request failed (${response.status})`,
+      );
+    }
     return payload;
   }, [authHeaders]);
 
@@ -431,6 +453,9 @@ export function CodeWorkspace({
           };
         })
         .sort((a, b) => a.type === b.type ? a.name.localeCompare(b.name) : a.type === "folder" ? -1 : 1);
+      if (safeDir === ".") {
+        setReadOnlyFallback(payload.readOnly === true || payload.source === "github-fallback");
+      }
       setEntries((prev) => ({ ...prev, [safeDir]: items }));
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to load files";
@@ -449,6 +474,13 @@ export function CodeWorkspace({
   const [reconnecting, setReconnecting] = useState(false);
   const retryWorkspace = useCallback(async () => {
     if (!projectId || reconnecting) return;
+    if (readOnlyFallback || error === FILE_SERVICE_SLEEPING_MESSAGE) {
+      // The file service is asleep and actual repository files are
+      // already the fallback. Retry only re-checks the file list; it
+      // must not prepare/wake the slept service.
+      await loadDirectory(".");
+      return;
+    }
     setReconnecting(true);
     try {
       const outcome = await attemptWorkspacePrepare(projectId, async () =>
@@ -467,7 +499,7 @@ export function CodeWorkspace({
     } finally {
       setReconnecting(false);
     }
-  }, [projectId, reconnecting, authHeaders, loadDirectory]);
+  }, [projectId, reconnecting, readOnlyFallback, error, authHeaders, loadDirectory]);
 
   // Reset state ONLY when the actual project identity changes.
   // Uses a ref to compare — callback identity changes, preparation status
@@ -482,6 +514,7 @@ export function CodeWorkspace({
       setActiveTab(null);
       setConflictPaths(new Set());
       setError(null);
+      setReadOnlyFallback(false);
     }
     if (projectId) {
       void loadDirectory(".");
@@ -553,7 +586,8 @@ export function CodeWorkspace({
   useEffect(() => {
     if (!projectId || activeTab || openTabs.length > 0) return;
     const root = entries["."];
-    if (!root) {
+    if (!root || root.length === 0) {
+      if (root) return; // empty project: nothing to auto-open, no polling
       if (error) return;
       const retries = rootRetryRef.current?.projectId === projectId ? rootRetryRef.current.count : 0;
       if (retries >= 3) return;
@@ -563,9 +597,33 @@ export function CodeWorkspace({
       }, 3000);
       return () => window.clearTimeout(timer);
     }
-    if (root.length === 0) return; // empty project: nothing to auto-open
-    const main = root.find((e) => e.type === "file" && e.name === "index.html")
-      ?? root.find((e) => e.type === "file" && isTextFile(e.path));
+    const preferredNames = ["index.html", "README.md", "package.json"];
+    let main = preferredNames
+      .map((name) => root.find((e) => e.type === "file" && e.name === name))
+      .find(Boolean);
+    if (!main) {
+      // Next.js-style repos have no root index.html. Load the real
+      // src/app directory once and open its page instead of landing on
+      // an arbitrary root text file such as .env.example.
+      const srcFolder = root.find((e) => e.type === "folder" && e.name === "src");
+      const appEntries = entries["src/app"];
+      const page = appEntries?.find(
+        (e) => e.type === "file" && ["page.tsx", "page.jsx", "page.ts", "page.js"].includes(e.name),
+      );
+      if (page) {
+        main = page;
+      } else if (srcFolder && !appEntries) {
+        void loadDirectory("src/app", true);
+        return;
+      }
+    }
+    main ??= root.find(
+      (e) =>
+        e.type === "file" &&
+        isTextFile(e.path) &&
+        !e.name.startsWith(".env") &&
+        e.name !== ".gitignore",
+    );
     if (!main) return;
     const last = autoOpenAttemptRef.current;
     if (last?.projectId === projectId && Date.now() - last.at < 5000) {
@@ -1092,6 +1150,17 @@ export function CodeWorkspace({
             {reconnecting ? "Reconnecting…" : "Retry"}
           </button>
           <button type="button" onClick={() => setError(null)} className="text-[10px] underline">dismiss</button>
+        </div>
+      )}
+
+      {readOnlyFallback && projectId && !error && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-[11px]" style={{ borderColor: "rgba(227,179,65,0.25)", backgroundColor: "rgba(227,179,65,0.07)", color: "var(--text-secondary)" }} role="status" data-testid="code-readonly-fallback-notice">
+          <span className="min-w-0 flex-1">
+            File service is asleep — showing your actual project files read-only. Tap Retry to check again.
+          </span>
+          <button type="button" onClick={() => void retryWorkspace()} disabled={reconnecting} className="rounded px-2 py-0.5 text-[10px] font-bold underline disabled:opacity-40">
+            Retry
+          </button>
         </div>
       )}
 
