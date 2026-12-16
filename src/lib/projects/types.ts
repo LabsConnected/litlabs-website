@@ -294,9 +294,10 @@ export interface ProjectListResult {
   /**
    * Owner's system workspaces (e.g. Global LiTT), listed for history
    * completeness only: not selectable as normal projects, not
-   * auto-opened, and not counted as normal projects.
+   * auto-opened, and not counted as normal projects. listProjects
+   * always populates this; optional only for older payloads/mocks.
    */
-  systemProjects: CanonicalProject[];
+  systemProjects?: CanonicalProject[];
   /** Projects from the legacy table that don't exist in studio_projects yet. */
   legacyOnly: CanonicalProject[];
 }
