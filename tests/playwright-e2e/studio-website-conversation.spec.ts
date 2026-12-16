@@ -143,8 +143,12 @@ test.describe("Studio conversational website build + edit (real agent loop, mock
       expect(pending1?.toolId).toBe("site.compose");
       expect(pending1?.pausedRunId, "approval gate must carry a persisted pausedRunId").toBeTruthy();
 
-      // Approval gate truthfulness: no website file exists before approval.
-      expect(await readFileText(context.request, page, projectId, "index.html")).toBeNull();
+      // Approval gate truthfulness: the blank-static starter scaffold may exist,
+      // but no generated website content is written before approval and the
+      // preview must not report ready.
+      const preApprovalHtml =
+        (await readFileText(context.request, page, projectId, "index.html")) ?? "";
+      expect(preApprovalHtml).not.toContain("Spring Lake Dog Grooming");
       expect((await previewStatus(context.request, page, projectId)).runtimeStatus).not.toBe(
         "ready",
       );
