@@ -54,6 +54,7 @@ import {
   pickBrowserVoice,
   spokenForm,
   voicePitchFor,
+  voiceRateFor,
   VOICE_CHOICE_PREF_KEY,
   type BrowserSpeechRecognition,
 } from "@/features/voice/lib/browser-voice";
@@ -363,7 +364,7 @@ export function VoiceSessionProvider({
         );
         if (voice) utterance.voice = voice;
         utterance.lang = voice?.lang ?? "en-US";
-        utterance.rate = 0.98;
+        utterance.rate = voiceRateFor();
         utterance.pitch = voicePitchFor(voice, null);
         window.speechSynthesis.speak(utterance);
       });
@@ -1433,7 +1434,7 @@ export function VoiceSessionProvider({
         const utterance = new SpeechSynthesisUtterance(chunk);
         if (voice) utterance.voice = voice;
         utterance.lang = voice?.lang ?? "en-US";
-        utterance.rate = agentId === "spark" ? 1.0 : 0.98;
+        utterance.rate = agentId === "spark" ? 1.0 : voiceRateFor();
         utterance.pitch = voicePitchFor(voice, agentId);
         utterance.onend = () => {
           if (index === chunks.length - 1) finishSpeaking();
