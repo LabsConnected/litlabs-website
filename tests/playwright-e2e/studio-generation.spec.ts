@@ -209,16 +209,15 @@ test.describe("Studio conversational generation (mocked LLM)", () => {
       // must still contain both turns after a fresh page load.
       await page.goto(`/studio?project=${projectId}`, { waitUntil: "domcontentloaded" });
       const listResp = await context.request.get(
-        `${BASE}/api/conversations/${conv.id}/messages`,
+        `${BASE}/api/studio/conversations/${conv.id}/messages`,
         { headers: await freshAuthHeader(page) },
-      ).catch(() => null);
-      if (listResp && listResp.ok()) {
-        const list = (await listResp.json()) as { messages?: Array<{ content?: string }> };
-        const hasAssistantReply = (list.messages ?? []).some((m) =>
-          (m.content ?? "").includes(MOCK_MARKER),
-        );
-        expect(hasAssistantReply, "assistant reply should persist after reload").toBe(true);
-      }
+      );
+      expect(listResp.ok(), `message list should load, got ${listResp.status()}`).toBe(true);
+      const list = (await listResp.json()) as { messages?: Array<{ content?: string }> };
+      const hasAssistantReply = (list.messages ?? []).some((m) =>
+        (m.content ?? "").includes(MOCK_MARKER),
+      );
+      expect(hasAssistantReply, "assistant reply should persist after reload").toBe(true);
     } finally {
       await deleteProject(context.request, page, projectId);
     }

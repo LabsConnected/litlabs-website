@@ -24,7 +24,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.studio_projects TO service_
 GRANT SELECT ON TABLE public.projects TO service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.user_active_project TO service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.studio_conversations TO service_role;
-GRANT SELECT, INSERT ON TABLE public.studio_conversation_messages TO service_role;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.studio_conversation_messages TO service_role;
 GRANT SELECT ON TABLE public.studio_tasks TO service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.action_runs TO service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.agent_runs TO service_role;

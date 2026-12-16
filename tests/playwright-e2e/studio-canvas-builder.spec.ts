@@ -117,7 +117,7 @@ async function enableBoardLayout(page: Page) {
   await page.addInitScript(() => {
     window.localStorage.setItem(
       "litt-studio-board-settings-v1",
-      JSON.stringify({ state: { layoutMode: "board" }, version: 0 }),
+      JSON.stringify({ state: { layoutMode: "board" }, version: 1 }),
     );
   });
 }

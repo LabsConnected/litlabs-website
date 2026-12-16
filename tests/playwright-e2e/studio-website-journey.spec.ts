@@ -34,6 +34,13 @@ const MARKER_V2 = "E2E-BAKERY-V2";
 const STYLE_MARKER = "E2E-BAKERY-STYLE";
 const SCRIPT_MARKER = "E2E-BAKERY-JS";
 
+// A publishable fixture: clean single-row header that passes the header
+// standard, enough content for the design contract, and a full-love layout
+// (sticky header, mobile menu, 5 local images, 8 sections, form, footer) so
+// the build-quality publish gate can pass without weakening any safeguard.
+const LOCAL_IMG =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI4MDAiIGhlaWdodD0iNTAwIj48L3N2Zz4=";
+
 function htmlDocument(marker: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -41,13 +48,33 @@ function htmlDocument(marker: string): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Maple Street Bakery</title>
+  <style>.site-header{position:sticky;top:0}</style>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header><h1>Maple Street Bakery</h1></header>
+  <header class="site-header">
+    <div class="mx-auto flex max-w-6xl items-center justify-between px-4">
+      <a href="/" class="logo text-green-600">Maple Street Bakery</a>
+      <nav class="main-nav"><ul class="flex items-center gap-6">
+        <li><a href="#services" class="text-base text-gray-900">Services</a></li>
+        <li><a href="#about" class="text-base text-gray-900">About</a></li>
+        <li><a href="#contact" class="text-base text-gray-900">Contact</a></li>
+      </ul></nav>
+      <a href="#contact" class="btn bg-green-600 text-white">Order Bread</a>
+      <button class="menu-btn md:hidden" aria-label="Open menu">☰</button>
+    </div>
+  </header>
   <main id="site" data-e2e="${marker}">
-    <p>Fresh sourdough in Springfield — ${marker}</p>
+    <section class="hero"><h1>Maple Street Bakery</h1><p>Fresh sourdough in Springfield — ${marker}</p><img src="${LOCAL_IMG}" alt="Fresh bread on a bakery counter"></section>
+    <section id="services"><h2>Services</h2><p>Daily breads, pastries and custom orders made in our neighborhood bakery.</p><img src="${LOCAL_IMG}" alt="Bread loaves on display"></section>
+    <section id="about"><h2>Gallery</h2><p>A look at the breads and baked goods we prepare each morning.</p><img src="${LOCAL_IMG}" alt="Pastries on a tray"></section>
+    <section><h2>How it works</h2><p>Tell us what you need, choose a pickup time, and collect your order fresh.</p><img src="${LOCAL_IMG}" alt="Baker preparing dough"></section>
+    <section><h2>Why choose us</h2><p>Small-batch baking with simple ingredients and friendly counter service.</p><img src="${LOCAL_IMG}" alt="Baker serving a customer"></section>
+    <section><h2>Service area</h2><p>We serve neighbors across Springfield from our local bakery counter.</p></section>
+    <section><h2>FAQ</h2><p>Questions about pickup, custom orders or ingredients? Ask our team any time.</p></section>
+    <section id="contact"><h2>Order request</h2><form><label>Name <input name="name" type="text" /></label><label>What would you like? <input name="order" type="text" /></label><button type="submit">Send request</button></form></section>
   </main>
+  <footer><p>Maple Street Bakery · Springfield</p></footer>
   <script src="app.js"></script>
 </body>
 </html>`;
@@ -231,14 +258,15 @@ test.describe("Studio website journey — static site", () => {
         `/api/projects/${projectId}/publish`,
         { method: "POST" },
       );
+      const publishText = await publishAttempt.text();
 
       if (deployments.body.hosting?.configured !== true) {
         // Honest refusal path when no hosting backend is configured.
         expect(
           publishAttempt.status(),
-          "publish must fail honestly when hosting is not configured",
+          `publish must fail honestly when hosting is not configured, got ${publishAttempt.status()}: ${publishText.slice(0, 400)}`,
         ).toBe(502);
-        const publishBody = (await publishAttempt.json()) as { published?: boolean };
+        const publishBody = JSON.parse(publishText) as { published?: boolean };
         expect(publishBody.published).not.toBe(true);
         const publishStatusAfter = await apiJson<{ published?: boolean }>(
           context.request,
@@ -248,8 +276,11 @@ test.describe("Studio website journey — static site", () => {
         expect(publishStatusAfter.body.published).toBe(false);
       } else {
         // Local-first isolated publish path: must stay loopback-only.
-        expect(publishAttempt.status(), "local isolated publish should succeed").toBe(200);
-        const publishBody = (await publishAttempt.json()) as {
+        expect(
+          publishAttempt.status(),
+          `local isolated publish should succeed, got ${publishAttempt.status()}: ${publishText.slice(0, 600)}`,
+        ).toBe(200);
+        const publishBody = JSON.parse(publishText) as {
           published?: boolean;
           deploymentId?: string;
           publicUrl?: string;
@@ -347,6 +378,20 @@ test.describe("Studio website journey — static site", () => {
         projectId,
         "index.html",
         htmlDocument(MARKER_V1),
+      );
+      await writeFileText(
+        context.request,
+        page,
+        projectId,
+        "styles.css",
+        `body { font-family: system-ui, sans-serif; } /* ${STYLE_MARKER} */`,
+      );
+      await writeFileText(
+        context.request,
+        page,
+        projectId,
+        "app.js",
+        `document.documentElement.dataset.e2e = "${SCRIPT_MARKER}";`,
       );
       const ready = await getPreviewStatus(context.request, page, projectId);
       expect(ready.runtimeStatus).toBe("ready");
