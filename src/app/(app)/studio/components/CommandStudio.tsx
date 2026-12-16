@@ -3897,6 +3897,8 @@ function CommandStudioContent() {
         executionMode={executionMode}
         onExecutionModeChange={setExecutionMode}
         executionHint={executionHint}
+        modelLabel={modelLabel}
+        onOpenSelector={openSelector}
       />
     </>
   );
