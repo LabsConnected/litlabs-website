@@ -48,6 +48,20 @@ function isE2EMockLlmActive(): boolean {
   return process.env.LITT_E2E_MOCK_LLM === "true" && process.env.CI === "true";
 }
 
+/**
+ * Isolate the current user turn from conversation history for E2E failure
+ * injection. The full prompt includes prior turns, so checking the whole
+ * prompt would poison every later turn in the same conversation after an
+ * injected outage message. Current turn starts after the history block and
+ * the last "User:" line (tool results are injected before that line).
+ */
+function e2eCurrentUserTurn(prompt: string): string {
+  const historyEnd = prompt.lastIndexOf("--- End of history ---");
+  const afterHistory = historyEnd >= 0 ? prompt.slice(historyEnd) : prompt;
+  const userMarker = afterHistory.lastIndexOf("\nUser: ");
+  return userMarker >= 0 ? afterHistory.slice(userMarker) : afterHistory;
+}
+
 /** Deterministic, traceable mock completion — not a real model response. */
 function e2eMockCompletion(prompt: string): string {
   const snippet = prompt.replace(/\s+/g, " ").trim().slice(0, 80);
@@ -916,10 +930,12 @@ async function dispatchProvider(
     // E2E-only deterministic failure injection (same guard as the mock itself:
     // requires LITT_E2E_MOCK_LLM=true AND CI=true). Used by the isolated suite
     // to prove real failover/error-recovery paths without weakening the mock
-    // in any non-E2E environment.
+    // in any non-E2E environment. Scoped to the current user turn so a prior
+    // injected failure message in history cannot poison the next turn.
+    const currentTurn = e2eCurrentUserTurn(p.prompt);
     if (
-      p.prompt.includes("[E2E:PROVIDER_FAIL_ALL]") ||
-      (provider === "gemini" && p.prompt.includes("[E2E:PROVIDER_FAIL_ONCE]"))
+      currentTurn.includes("[E2E:PROVIDER_FAIL_ALL]") ||
+      (provider === "gemini" && currentTurn.includes("[E2E:PROVIDER_FAIL_ONCE]"))
     ) {
       throw new ProviderError(provider, 503, "E2E mocked provider outage");
     }
@@ -1282,9 +1298,10 @@ export async function streamText(
       const chunksBefore = _chunks.length;
       let result: { provider: LLMProvider; model: string; latencyMs: number; failover: LLMProvider[]; finishReason?: string };
       if (isE2EMockLlmActive()) {
+        const currentTurn = e2eCurrentUserTurn(prompt);
         if (
-          prompt.includes("[E2E:PROVIDER_FAIL_ALL]") ||
-          (provider === "gemini" && prompt.includes("[E2E:PROVIDER_FAIL_ONCE]"))
+          currentTurn.includes("[E2E:PROVIDER_FAIL_ALL]") ||
+          (provider === "gemini" && currentTurn.includes("[E2E:PROVIDER_FAIL_ONCE]"))
         ) {
           throw new ProviderError(provider, 503, "E2E mocked provider outage");
         }

@@ -291,17 +291,16 @@ test.describe("onboarding gate → canvas builder", () => {
 
   // Current product decision: the first-run onboarding/welcome screen is
   // retired (studio/page.tsx, Larry order 2026-11-25). A zero-project signed-in
-  // user opens Studio directly into the Board Code workspace; with no project
-  // the Code box shows its select-or-create state and never mounts the old
-  // onboarding composer.
-  test("zero-project user opens Board Code workspace directly, not retired onboarding", async ({ page }) => {
+  // user opens the Studio board-shell entry directly: with no project bound the
+  // real chat panel lives in the board skeleton (StudioEntrySkeleton) and the
+  // retired onboarding composer never mounts.
+  test("zero-project user opens Studio board shell directly, not retired onboarding", async ({ page }) => {
     await enableBoardLayout(page);
     await page.goto("/studio?tool=design", { waitUntil: "domcontentloaded" });
-    await expect(page.getByTestId("board-panel-code")).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByTestId("code-box-view-canvas-design")).toBeVisible();
-    await expect(
-      page.getByText("Select or create a project to start coding"),
-    ).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("studio-board-shell")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("studio-board-shell-binding")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("studio-entry-chat-panel")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("studio-command-composer")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByLabel("What do you want to build?")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Start building" })).toHaveCount(0);
   });

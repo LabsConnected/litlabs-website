@@ -25,8 +25,10 @@ GRANT SELECT ON TABLE public.projects TO service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.user_active_project TO service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.studio_conversations TO service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.studio_conversation_messages TO service_role;
-GRANT SELECT ON TABLE public.studio_tasks TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.studio_tasks TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.agent_paused_runs TO service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.action_runs TO service_role;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.action_events TO service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.agent_runs TO service_role;
 GRANT SELECT ON TABLE public.github_installations TO service_role;
 GRANT SELECT ON TABLE public.memories TO service_role;
@@ -54,7 +56,7 @@ BEGIN
   FROM (VALUES
     ('studio_projects'), ('projects'), ('user_active_project'),
     ('studio_conversations'), ('studio_conversation_messages'),
-    ('studio_tasks'), ('action_runs'), ('agent_runs'), ('github_installations'), ('memories'),
+    ('studio_tasks'), ('agent_paused_runs'), ('action_runs'), ('action_events'), ('agent_runs'), ('github_installations'), ('memories'),
     ('users'), ('subscriptions'),
     ('wallets'), ('credit_ledger'), ('credit_reservations'),
     ('billing_reconciliations'), ('project_checkpoints'),
