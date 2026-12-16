@@ -127,11 +127,14 @@ date, result). BLOCKED/FAIL stay visible; nothing is upgraded on intent.
 
 ## 9. Qualification integration candidate (2026-12-15)
 
-One integration branch combines, on `main`/`live`
-`3d4918f874afd3a588a220e91a57d144a4538159` (Railway autodeploy disabled,
-verified before this branch was built):
+One integration branch combines, first built on `main`/`live`
+`3d4918f874afd3a588a220e91a57d144a4538159`, then updated from `main`
+`9645fecf15c203a71ca634069bea630a02cb583e` after PR #1273 merged
+(Railway autodeploy disabled and verified, so that merge did not
+deploy; live remains `3d4918f8` until an approved manual deploy):
 
-- PR #1273 Clerk canonical www proxy — head `d27bcfed`
+- PR #1273 Clerk canonical www proxy — head `d27bcfed`, now in `main`
+  via merge `9645fecf`; identical files, no conflict on update
 - PR #1271 visible phone model changer, plain free-lane failures, clean
   project start — head `8e57d6dd`
 - PR #1272 qualification gate, parity checks, Create grid / FREE ONLY

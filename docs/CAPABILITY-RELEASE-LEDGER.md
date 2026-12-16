@@ -10,8 +10,8 @@ Updated: 2026-12-15 (integration candidate; see UNIFIED-ENVIRONMENT-QUALIFICATIO
 
 | Item | Verdict | Evidence |
 | --- | --- | --- |
-| Deployment approval gate | PASS gate / deploy unapproved | Railway autodeploy disabled, verified 2026-12-15 before the integration branch; main/live `3d4918f8`. Merge no longer deploys; manual deploy still needs Larry approving the exact SHA. |
-| Authoritative release SHA | **BLOCKED** | Integration branch combines #1273 `d27bcfed` + #1271 `8e57d6dd` + #1272 `effe83d1` + #1269 `6ba3d4fb` on main/live `3d4918f8`; candidate SHA exists only when exact-head CI is green and Larry approves that SHA. Local Canonical still differs. |
+| Deployment approval gate | PASS gate / deploy unapproved | Railway autodeploy disabled, verified 2026-12-15 before the integration branch; main `9645fecf` (PR #1273 merged 2026-12-16 02:27 UTC), live still `3d4918f8`. Merge no longer deploys; manual deploy still needs Larry approving the exact SHA. |
+| Authoritative release SHA | **BLOCKED** | Integration branch combines #1273 `d27bcfed` + #1271 `8e57d6dd` + #1272 `effe83d1` + #1269 `6ba3d4fb` on main `9645fecf` / live `3d4918f8`; candidate SHA exists only when exact-head CI is green and Larry approves that SHA. Local Canonical still differs. |
 | Live health | PASS with waiver | env/build/database/storage/auth ok at `2195ac2f`; terminal degraded 404, slept by decision, waived explicitly. |
 | Homepage + wide logo live | PASS | Verified live 2026-12-15 (PR #1263 deploy). |
 | Provider fallback + distinct voices code | PASS code / **BLOCKED live proof** | PR #1264 live at `4015ca0d` 2026-12-15 16:00 ET; Larry phone voice + summary-fallback proof still owed. |
