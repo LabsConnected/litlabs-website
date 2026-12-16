@@ -14,6 +14,8 @@ import { getTerminalServerUrl, resolveTerminalInternalUrl } from "@/lib/terminal
 import {
   isSleptServiceResponse,
   sleptServiceError,
+  TERMINAL_SERVICE_SLEEPING_CODE,
+  TERMINAL_SERVICE_SLEEPING_MESSAGE,
 } from "@/lib/studio/slept-service-error";
 
 const INTERNAL_KEY = () => process.env.TERMINAL_INTERNAL_SERVICE_KEY ?? "";
@@ -578,6 +580,12 @@ export async function getRuntimeSnapshotInternal(): Promise<unknown> {
 
   if (!resp.ok) {
     const text = await resp.text().catch(() => "Unknown error");
+    if (isSleptServiceResponse(resp.status, text)) {
+      throw sleptServiceError(
+        TERMINAL_SERVICE_SLEEPING_MESSAGE,
+        TERMINAL_SERVICE_SLEEPING_CODE,
+      );
+    }
     throw new Error(`Runtime snapshot failed (${resp.status}): ${text}`);
   }
 
