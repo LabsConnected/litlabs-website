@@ -57,6 +57,13 @@ export interface CapabilityPlan {
 
 // ─── Intent detection patterns ────────────────────────────────────
 
+// Casual-chat gate (Larry, 2026-12-16): "fix my sleep schedule" has a task
+// verb with no project target; "a good site to visit" has a target word
+// with no task verb. Neither is a project task. Only a verb AND a target
+// in the SAME message earns required filesystem/project_inspection below.
+const TASK_VERB_PATTERN = /\b(build|create|change|update|fix|edit|write|redesign|generate)\b/i;
+const TASK_TARGET_PATTERN = /\b(file|files|project|repo|code|site|website|webapp|page|homepage|heading|header|footer|hero|section|button|component|text|content|paragraph|copy|title|wording|color|photo|image|gallery|form|menu|background|font|spacing|layout|price|prices)\b/i;
+
 const REFERENCE_MATCH_PATTERNS = [
   /make (mine|it) look like/i,
   /rebuild what i (showed|sent|gave) you/i,
@@ -68,13 +75,13 @@ const REFERENCE_MATCH_PATTERNS = [
   /copy (the|this) (design|layout|style)/i,
 ];
 
+// Each of these used to stand alone (bare "dashboard", "portfolio", "ui",
+// "redesign", "landing page" anywhere in the message), so "I love minimalist
+// dashboards" needed visual verification + required preview/browser the same
+// as a real build request. Folded into one verb+target pattern, same gate
+// principle as TASK_VERB_PATTERN/TASK_TARGET_PATTERN above (Larry, 2026-12-16).
 const VISUAL_BUILD_PATTERNS = [
-  /(build|create|redesign|rebuild).*(website|site|landing page|web app|webapp|page|homepage)/i,
-  /redesign/i,
-  /landing page/i,
-  /\bui\b/i,
-  /dashboard/i,
-  /portfolio/i,
+  /(build|create|design|redesign|rebuild)\b.*(website|site|landing page|web app|webapp|page|homepage|dashboard|portfolio|\bui\b)/i,
 ];
 
 const RESEARCH_PATTERNS = [
@@ -153,20 +160,25 @@ export function planCapabilities(goal: string): CapabilityPlan {
   const needsVisualVerification =
     VISUAL_BUILD_PATTERNS.some((p) => p.test(g)) || isReferenceMatch;
 
+  const hasTaskVerb = TASK_VERB_PATTERN.test(g);
+  const hasTaskTarget = TASK_TARGET_PATTERN.test(g);
+  const isProjectTask = hasTaskVerb && hasTaskTarget;
+
   // Project inspection: required for anything touching a project.
   // We default to useful (not required) since the loop injects
   // auto-inspection results; the planner marks it required when the
-  // goal explicitly names project files or structure.
-  if (/project|file|code|repo|site/i.test(g)) {
+  // goal explicitly names project files/structure AND asks for a
+  // change — not for a verb or a target word alone (see the gate above).
+  if (isProjectTask) {
     add(
       required,
       "project_inspection",
-      "Goal names project files or structure — inspect before acting.",
+      "Goal names project files or structure and asks for a change — inspect before acting.",
     );
   }
 
-  // Filesystem writes: required when building/changing anything.
-  if (/build|create|change|update|fix|edit|write|redesign|generate/i.test(g)) {
+  // Filesystem writes: required when building/changing a named target.
+  if (isProjectTask) {
     add(required, "filesystem", "Goal requires creating or changing files.");
   }
 
@@ -231,9 +243,15 @@ export function planCapabilities(goal: string): CapabilityPlan {
   }
 
   // Simple text/Q&A: keep the plan minimal — files only, no
-  // pointless web/image/browser usage (spec Test 1).
+  // pointless web/image/browser usage (spec Test 1). Gated on
+  // hasTaskTarget too: "What files control the homepage?" is a project
+  // question and gets minimal file access; "How are you?" or "Can you
+  // fix my sleep schedule?" start with the same question words but name
+  // no project target, so they fall through to the empty plan below
+  // instead of being told filesystem access is required.
   if (
     SIMPLE_TEXT_PATTERNS.some((p) => p.test(g)) &&
+    hasTaskTarget &&
     !needsVisualVerification &&
     !isReferenceMatch
   ) {
