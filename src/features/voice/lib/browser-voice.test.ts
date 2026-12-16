@@ -194,6 +194,24 @@ describe("voice selection — chosen, never arbitrary default", () => {
       .toBe("Google US English");
   });
 
+  it("Sonia is en-GB and Natasha en-AU; missing named voice uses its own-locale Edge voice, never English Australia generic", () => {
+    const voices = [
+      voice("English United States", "en_US", true),
+      voice("English Australia", "en_AU"),
+      voice("English United Kingdom", "en_GB"),
+    ];
+    const sonia = resolveVoicePreset(voices, "sonia");
+    expect(sonia.voice).toBeNull();
+    expect(sonia.source).toBe("edge");
+    expect(sonia.preset.edgeVoice).toBe("en-GB-SoniaNeural");
+    const natasha = resolveVoicePreset(voices, "natasha");
+    expect(natasha.voice).toBeNull();
+    expect(natasha.source).toBe("edge");
+    expect(natasha.preset.edgeVoice).toBe("en-AU-NatashaNeural");
+    expect(VOICE_PRESETS.find((x) => x.id === "sonia")?.locale).toBe("en-GB");
+    expect(VOICE_PRESETS.find((x) => x.id === "natasha")?.locale).toBe("en-AU");
+  });
+
   it("generic Android locale duplicates are not offered as quality voices", () => {
     const voices = [
       voice("English United Kingdom", "en_GB"),
