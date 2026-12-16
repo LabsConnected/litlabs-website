@@ -306,13 +306,13 @@ export default function GalleryTool({
   });
 
   useEffect(() => {
-    const handleStorage = () => setMyItems(loadGenerations());
+    const handleStorage = () => setMyItems([]); // unscoped local history never enters project gallery
     window.addEventListener("storage", handleStorage);
     return () => window.removeEventListener("storage", handleStorage);
   }, []);
 
   useEffect(() => {
-    const id = requestAnimationFrame(() => setMyItems(loadGenerations()));
+    const id = requestAnimationFrame(() => setMyItems([]));
     return () => cancelAnimationFrame(id);
   }, [activeTab]);
 

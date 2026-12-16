@@ -854,13 +854,7 @@ export function useCanonicalConversation({
           if (isCurrent() && getStore().selectedConversationId === conversationId) {
             await recoverInterruptedRuns(conversationId);
           }
-        } else if (conversations.length > 0) {
-          s.selectConversation(conversations[0].id);
-          await loadMessages(conversations[0].id);
-          if (isCurrent() && getStore().selectedConversationId === conversations[0].id) {
-            await recoverInterruptedRuns(conversations[0].id);
-          }
-        }
+        } // history listed only; explicit conversation ID restores transcript
       }
       if (isCurrent()) conversationsHydratedRef.current = true;
     } catch {

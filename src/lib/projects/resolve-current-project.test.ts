@@ -63,7 +63,7 @@ describe("resolveCurrentProject", () => {
     ]);
     mockSupabase.__setTableResult("projects", []);
 
-    const result = await resolveCurrentProject({ userId: "user-1" });
+    const result = await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true });
 
     expect(result).not.toBeNull();
     expect(result!.projectId).toBe("studio-1");
@@ -90,7 +90,7 @@ describe("resolveCurrentProject", () => {
       },
     ]);
 
-    const result = await resolveCurrentProject({ userId: "user-1" });
+    const result = await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true });
 
     expect(result).not.toBeNull();
     expect(result!.projectId).toBe("legacy-1");
@@ -118,7 +118,7 @@ describe("resolveCurrentProject", () => {
       },
     ]);
 
-    await resolveCurrentProject({ userId: "user-1" });
+    await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true });
 
     // Find the call to "projects" table
     const projectsCalls = fromSpy.mock.calls.filter((c) => c[0] === "projects");
@@ -184,7 +184,7 @@ describe("resolveCurrentProject", () => {
     mockSupabase.__setTableResult("studio_projects", null);
     mockSupabase.__setTableResult("projects", null);
 
-    const result = await resolveCurrentProject({ userId: "user-1" });
+    const result = await resolveCurrentProject({ userId: "user-1", allowLatestFallback: true });
 
     expect(result).toBeNull();
   });
@@ -207,7 +207,7 @@ describe("resolveCurrentProject", () => {
       },
     ]);
 
-    const result = await resolveCurrentProject({ userId: "user-1" });
+    const result = await resolveCurrentProject({ userId: "user-1", explicitProjectId: "blank-1" });
 
     expect(result).not.toBeNull();
     expect(result!.sourceType).toBe("blank");
@@ -222,7 +222,8 @@ it("excludes a newer system project from latest and explicit normal resolution",
     { id: "normal", user_id: "user-1", name: "Normal", is_system: false, updated_at: "2026-10-01" },
   ]);
   mockSupabase.__setTableResult("projects", []);
-  expect((await resolveCurrentProject({ userId: "user-1" }))?.projectId).toBe("normal");
+  expect(await resolveCurrentProject({ userId: "user-1" })).toBeNull();
+  expect((await resolveCurrentProject({ userId: "user-1", explicitProjectId: "normal" }))?.projectId).toBe("normal");
   expect(await resolveCurrentProject({ userId: "user-1", explicitProjectId: "system" })).toBeNull();
 });
 

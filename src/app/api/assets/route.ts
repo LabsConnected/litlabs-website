@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const projectId = searchParams.get("projectId") || undefined;
   const kindParam = searchParams.get("kind") || undefined;
-  const scopeParam = searchParams.get("scope") || "all";
+  const scopeParam = searchParams.get("scope") || (projectId ? "project" : "all");
   const limitParam = searchParams.get("limit");
 
   // Validate kind — reject invalid explicit values truthfully.

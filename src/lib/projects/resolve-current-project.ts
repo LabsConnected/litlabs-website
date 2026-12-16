@@ -43,7 +43,7 @@ interface ResolveOptions {
 export async function resolveCurrentProject({
   explicitProjectId,
   userId,
-  allowLatestFallback = true,
+  allowLatestFallback = false,
 }: ResolveOptions): Promise<CurrentProject | null> {
   // 1. An explicit project ID is authoritative. Never silently replace an
   // invalid/stale selection with an unrelated project from auto-resolution.

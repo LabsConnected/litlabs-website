@@ -15,7 +15,7 @@ async function checkDatabase(): Promise<{ status: string; detail?: string }> {
     if (!client) return { status: "degraded", detail: "Supabase not configured" };
     const { error } = await client.from("users").select("id").limit(1);
     if (error) return { status: "degraded", detail: `DB query failed: ${error.code}` };
-    const alert = supabaseAuthorityAlert(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NODE_ENV);
+    const alert = supabaseAuthorityAlert(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NODE_ENV, process.env.LITT_ENV || process.env.RAILWAY_ENVIRONMENT_NAME);
     if (alert) return { status: "degraded", detail: alert };
     return { status: "ok", detail: "supabase-sky-candle authoritative" };
   } catch (err) {
