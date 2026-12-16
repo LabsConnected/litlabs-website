@@ -3,9 +3,11 @@
  *
  * Resolution order:
  * 1. Explicit project ID (from URL selection or canonical store)
- * 2. Most recently updated studio_projects row
- * 3. Most recently updated legacy projects row
- * 4. null
+ * 2. Only when the caller explicitly allows a latest fallback:
+ *    newest normal, non-generic studio_projects row, then newest
+ *    legacy projects row. Clean-start surfaces never allow it, so
+ *    history (generic, system, legacy, or real) never auto-opens.
+ * 3. null
  *
  * This is the single source of truth for project identity across
  * /api/capabilities, useConnectionSummary, and useCanonicalConversation.
@@ -13,6 +15,7 @@
 
 import { supabaseAdmin } from "@/lib/supabase";
 import type { StudioProjectRow, LegacyProjectRow } from "./types";
+import { pickLatestFallbackProject } from "./project-visibility";
 
 export interface CurrentProject {
   projectId: string;
@@ -28,10 +31,14 @@ export interface CurrentProject {
 }
 
 interface ResolveOptions {
-  /** Explicit project ID from URL or canonical selection */
   explicitProjectId?: string | null;
-  /** Authenticated user ID */
   userId: string;
+  /**
+   * Defaults to false (clean start): no explicit selection means no
+   * project. Only a caller that deliberately wants history to open
+   * passes true; generic shells and system rows are still skipped.
+   */
+  allowLatestFallback?: boolean;
 }
 
 /**
@@ -42,12 +49,14 @@ interface ResolveOptions {
 export async function resolveCurrentProject({
   explicitProjectId,
   userId,
+  allowLatestFallback = false,
 }: ResolveOptions): Promise<CurrentProject | null> {
   // 1. An explicit project ID is authoritative. Never silently replace an
   // invalid/stale selection with an unrelated project from auto-resolution.
   if (explicitProjectId) {
     return resolveById(explicitProjectId, userId);
   }
+  if (!allowLatestFallback) return null;
 
   // 2. Most recently updated studio_projects row
   const studioProject = await resolveLatestStudioProject(userId);
@@ -119,7 +128,7 @@ async function resolveLatestStudioProject(
     .eq("user_id", userId)
     .eq("is_system", false)
     .order("updated_at", { ascending: false })
-    .limit(1);
+    .limit(100);
 
   if (error) {
     console.error("[resolveCurrentProject] studio_projects latest error:", {
@@ -131,9 +140,10 @@ async function resolveLatestStudioProject(
     return null;
   }
 
-  if (data && data.length > 0) {
-    return normalizeStudioRow(data[0] as StudioProjectRow);
-  }
+  const picked = pickLatestFallbackProject(
+    (data ?? []) as StudioProjectRow[],
+  );
+  if (picked) return normalizeStudioRow(picked);
 
   return null;
 }

@@ -229,8 +229,9 @@ vi.mock("../hooks/useBuilderSessions", () => ({
 }));
 
 vi.mock("../stores/useStudioAgentStore", () => ({
-  useStudioAgentStore: (selector: (s: Record<string, unknown>) => unknown) =>
-    selector({
+  useStudioAgentStore: Object.assign(
+    (selector: (s: Record<string, unknown>) => unknown) =>
+      selector({
       activeAgentId: "litt",
       activeAgentMode: "standard",
       activeAgentInstanceId: null,
@@ -239,7 +240,10 @@ vi.mock("../stores/useStudioAgentStore", () => ({
       setActiveAgentMode: vi.fn(),
       setActiveAgentInstance: vi.fn(),
       setExecutionMode: vi.fn(),
-    }),
+        setScope: vi.fn(),
+      }),
+    { getState: () => ({ setScope: vi.fn(), setActiveAgentInstance: vi.fn() }) },
+  ),
   AGENT_META: {
     litt: { displayName: "LiTT", systemPrompt: "", avatar: "", role: "", tag: "", placeholder: "", minimumPlan: "free", description: "", starterActions: [], color: "#4dff62" },
     spark: { displayName: "Spark", systemPrompt: "", avatar: "", role: "", tag: "", placeholder: "", minimumPlan: "free", description: "", starterActions: [], color: "#9b4dff" },
@@ -321,13 +325,17 @@ vi.mock("../lib/approval-polling", () => ({
 }));
 
 vi.mock("../stores/useStudioModelStore", () => ({
-  useStudioModelStore: (selector: (s: Record<string, unknown>) => unknown) =>
-    selector({
+  useStudioModelStore: Object.assign(
+    (selector: (s: Record<string, unknown>) => unknown) =>
+      selector({
       selectedModel: { id: "auto", label: "Auto", provider: "auto", category: "auto", model: "", apiProvider: "" },
       fallbackNotice: null,
       setFallbackNotice: vi.fn(),
       providerHealth: {},
-    }),
+        setScope: vi.fn(),
+      }),
+    { getState: () => ({ setScope: vi.fn() }) },
+  ),
 }));
 
 vi.mock("../stores/useExecutionStore", () => {

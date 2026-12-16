@@ -47,7 +47,8 @@ const readyRuntime = runtime({
 const renderCases = [
   {
     name: "no project",
-    expected: "Get started",
+    expected: null,
+    firstEntry: true,
     input: { runtime: runtime({ phase: "idle" }), runtimeLoading: false, providerHealth: "available" as const },
   },
   {
@@ -146,6 +147,14 @@ describe("LiTEmptyState truthful launchpad", () => {
       expect(primaryActions).toHaveLength(testCase.expected ? 1 : 0);
       if (testCase.expected) {
         expect(primaryActions[0]).toHaveTextContent(testCase.expected);
+      } else if ("firstEntry" in testCase && testCase.firstEntry) {
+        // Approved first-entry shape: four small starts + blank link,
+        // no duplicate Get started button.
+        expect(screen.getByTestId("studio-first-entry-options")).toBeInTheDocument();
+        for (const id of ["start_website", "start_app", "open_templates", "open_existing"]) {
+          expect(screen.getByTestId(`first-entry-${id}`)).toBeInTheDocument();
+        }
+        expect(screen.getByTestId("first-entry-blank")).toHaveTextContent(/Start completely blank/);
       } else if ("ready" in testCase && testCase.ready) {
         // Ready = silent: no notice, no action, no chips — straight into
         // the conversation (board-only rebuild, Larry 2026-11-14: the
@@ -158,6 +167,24 @@ describe("LiTEmptyState truthful launchpad", () => {
       }
     });
   }
+
+  it("first-entry options fire their real actions", () => {
+    const onPrimaryAction = vi.fn();
+    render(
+      <LiTEmptyState
+        launchpadState={state({ runtime: runtime({ phase: "idle" }), runtimeLoading: false, providerHealth: "available" })}
+        onPrimaryAction={onPrimaryAction}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("first-entry-start_website"));
+    fireEvent.click(screen.getByTestId("first-entry-open_templates"));
+    fireEvent.click(screen.getByTestId("first-entry-blank"));
+    expect(onPrimaryAction.mock.calls.map((c) => c[0])).toEqual([
+      "start_website",
+      "open_templates",
+      "start_blank_project",
+    ]);
+  });
 
   it("does not render unsupported readiness or action claims", () => {
     render(

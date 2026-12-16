@@ -25,6 +25,10 @@ export type FirstMissionLaunchpadKey =
   | "inspection_proven";
 
 export type FirstMissionActionId =
+  | "start_website"
+  | "start_app"
+  | "open_templates"
+  | "open_existing"
   | "start_blank_project"
   | "prepare_workspace"
   | "retry_workspace"

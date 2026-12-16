@@ -18,6 +18,11 @@ import { randomUUID } from "crypto";
 import { callLLMWithTools } from "./llm-tool-calling";
 import { emitUsageEvent, getMeteringContext } from "@/lib/metering";
 import { calculateLlmCost } from "@/lib/llm-cost-engine";
+import {
+  validateRenderedScreenshotChecks,
+  type ImageBlueprintSlot,
+  type RenderedScreenshotCheck,
+} from "../studio/image-blueprint";
 
 // ─── Canonical metering (P0) ─────────────────────────────────────
 //
@@ -266,6 +271,13 @@ export interface ScreenshotEvidence {
   viewport?: ViewportName;
   /** True when the page is wider than the viewport (horizontal scroll). */
   horizontalOverflow?: boolean;
+  /**
+   * Per-slot rendered evidence collected with this capture: each
+   * blueprint slot's visibility / aspect / focal result in this
+   * screenshot. Judged against the blueprint contract when the
+   * caller supplies one (JudgeOptions.imageBlueprint).
+   */
+  blueprintChecks?: RenderedScreenshotCheck[];
 }
 
 // ─── Multi-viewport capture (Design Intelligence Tranche 1) ─────────
@@ -492,6 +504,15 @@ export interface JudgeOptions {
    * settles honestly as unavailable (see runVisualJudge).
    */
   captureTimeoutMs?: number;
+  /**
+   * Image blueprint for the page being judged. When supplied, the
+   * rendered contract applies: every slot needs a passing
+   * screenshot check (desktop + mobile, visible, aspect and focal
+   * intact, this project) in the capture evidence, or the verdict
+   * fails no matter how the scorecard reads. Duplicate/foreign
+   * slots fail the same way.
+   */
+  imageBlueprint?: { projectId: string; slots: ImageBlueprintSlot[] };
 }
 
 /** Default capture bound: page navigation inside the capturer
@@ -513,6 +534,8 @@ export interface JudgeOutcome {
   viewports?: Array<{ viewport: ViewportName; width: number; horizontalOverflow?: boolean }>;
   /** Viewports where the page overflowed horizontally, if any. */
   viewportOverflow?: ViewportName[];
+  /** Image-blueprint rendered-contract failures, when judged. */
+  blueprintErrors?: string[];
   /** Set when status is "unavailable" — why no scorecard exists. */
   reason?: string;
 }
@@ -729,10 +752,36 @@ export async function runVisualJudge(options: JudgeOptions): Promise<JudgeOutcom
     };
   }
 
+  const verdict = judgeScorecard(scorecard);
+  let blueprintErrors: string[] | undefined;
+  if (options.imageBlueprint) {
+    const checks: RenderedScreenshotCheck[] = [
+      ...(captureEvidence?.blueprintChecks ?? []),
+      ...(viewportCaptures ?? []).flatMap(
+        (c) => c.evidence.blueprintChecks ?? [],
+      ),
+    ];
+    // The primary capture is also one of the viewport captures;
+    // identical evidence objects must not read as duplicate checks.
+    const uniqueChecks = [...new Set(checks)];
+    blueprintErrors = validateRenderedScreenshotChecks(
+      options.imageBlueprint.projectId,
+      options.imageBlueprint.slots,
+      uniqueChecks,
+    );
+    if (blueprintErrors.length > 0) {
+      verdict.passed = false;
+      verdict.reason =
+        `Image blueprint rendered check failed: ${blueprintErrors.join("; ")}. ` +
+        `A placed image is not a rendered image until its screenshot check passes.`;
+    }
+  }
+
   return {
     status: "scored",
     scorecard,
-    verdict: judgeScorecard(scorecard),
+    verdict,
+    blueprintErrors,
     browserInspected: captureEvidence?.browserInspected ?? true,
     styleHealthy: captureEvidence?.styleHealthy ?? true,
     consoleClean: captureEvidence?.consoleClean ?? true,

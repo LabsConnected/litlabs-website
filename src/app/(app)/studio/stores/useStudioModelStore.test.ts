@@ -26,12 +26,15 @@ describe("useStudioModelStore", () => {
     expect(state.selectedModel.id).toBe("litt-auto");
   });
 
-  it("restores selected model from localStorage", async () => {
+  it("restores only same user+project model; new project defaults", async () => {
     localStorageMock.setItem("litt-selected-model-v2", "groq-llama-70b");
+    localStorageMock.setItem("litt-selected-model-v3:user-1:project-1", "groq-llama-70b");
     const { useStudioModelStore } = await import("./useStudioModelStore");
-    const state = useStudioModelStore.getState();
-    expect(state.selectedModel.id).toBe("groq-llama-70b");
-    expect(state.selectedModel.label).toBe("GPT-OSS 120B (Groq)");
+    expect(useStudioModelStore.getState().selectedModel.id).toBe("litt-auto");
+    useStudioModelStore.getState().setScope("user-1", "project-1");
+    expect(useStudioModelStore.getState().selectedModel.id).toBe("groq-llama-70b");
+    useStudioModelStore.getState().setScope("user-1", "project-2");
+    expect(useStudioModelStore.getState().selectedModel.id).toBe("litt-auto");
   });
 
   it("falls back to default when localStorage has invalid model ID", async () => {
@@ -46,6 +49,29 @@ describe("useStudioModelStore", () => {
     const geminiModel = MODELS.find((m) => m.id === "gemini-2.5-flash")!;
     useStudioModelStore.getState().selectModel(geminiModel);
     expect(useStudioModelStore.getState().selectedModel.id).toBe("gemini-2.5-flash");
+  });
+
+  it("scope change clears provider health and fallback notice; same scope keeps them", async () => {
+    const { useStudioModelStore } = await import("./useStudioModelStore");
+    const store = useStudioModelStore.getState();
+    store.setScope("user-1", "project-1");
+    store.setProviderHealth("openai", "locked");
+    store.setFallbackNotice("fell back");
+    // Same scope re-entry (effect re-run) keeps provider truth.
+    useStudioModelStore.getState().setScope("user-1", "project-1");
+    expect(useStudioModelStore.getState().providerHealth["openai"]).toBe("locked");
+    // Other project, other user, and clean start inherit nothing.
+    useStudioModelStore.getState().setScope("user-1", "project-2");
+    expect(useStudioModelStore.getState().providerHealth).toEqual({});
+    expect(useStudioModelStore.getState().fallbackNotice).toBeNull();
+    useStudioModelStore.getState().setProviderHealth("groq", "available");
+    useStudioModelStore.getState().setScope("user-2", "project-2");
+    expect(useStudioModelStore.getState().providerHealth).toEqual({});
+    useStudioModelStore.getState().setProviderHealth("groq", "available");
+    useStudioModelStore.getState().setScope("user-2", null);
+    expect(useStudioModelStore.getState().providerHealth).toEqual({});
+    expect(useStudioModelStore.getState().selectedModel.id).toBe("litt-auto");
+    expect(useStudioModelStore.getState().scopeKey).toBeNull();
   });
 
   it("setProviderHealth updates provider health status", async () => {

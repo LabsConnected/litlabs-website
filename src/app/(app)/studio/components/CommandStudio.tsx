@@ -297,6 +297,8 @@ function CommandStudioContent() {
     [runtimeFeedFreshness, runtimeState],
   );
   const selectedModel = useStudioModelStore((s) => s.selectedModel);
+  const setModelScope = useStudioModelStore((s) => s.setScope);
+  const setAgentScope = useStudioAgentStore((s) => s.setScope);
   const selectModel = useStudioModelStore((s) => s.selectModel);
   const providerHealth = useStudioModelStore((s) => s.providerHealth);
   const executionMode = useStudioAgentStore((s) => s.executionMode);
@@ -308,6 +310,7 @@ function CommandStudioContent() {
   // provider picks to that provider's own health.
   const modelHealth = resolveSelectedModelHealth(selectedModel, providerHealth);
   const modelLabel = selectedModel.label;
+  useEffect(() => { const scopeProjectId = activeProjectId ?? capabilities.projectId; setModelScope?.(userId, scopeProjectId); setAgentScope?.(userId, scopeProjectId); }, [userId, activeProjectId, capabilities.projectId, setModelScope, setAgentScope]);
   // Resolve initial destination from legacy ?tool= query.
   // There is no user-facing mode choice: the router always behaves as
   // auto, so ?mode= (if present) is ignored.
@@ -1987,7 +1990,7 @@ function CommandStudioContent() {
   // authoritative the instant it's present (capabilities.projectId can
   // lag a refresh behind), so project-scoped runtime state resets the
   // moment the switch lands, not after the capabilities round-trip.
-  useProjectIsolation(activeProjectId ?? capabilities.projectId);
+  useProjectIsolation(activeProjectId ?? capabilities.projectId, userId);
 
 
   useEffect(() => {
@@ -2872,8 +2875,14 @@ function CommandStudioContent() {
 
   const handleFirstMissionAction = useCallback((action: FirstMissionActionId) => {
     switch (action) {
+      case "start_website":
+      case "start_app":
       case "start_blank_project":
         openProjectNameDialog();
+        break;
+      case "open_templates":
+      case "open_existing":
+        router.push("/projects");
         break;
       case "prepare_workspace":
       case "retry_workspace":
@@ -3720,6 +3729,15 @@ function CommandStudioContent() {
     capabilities.projectId,
   ]);
 
+  // Clean entry (Larry 2026-12-16): no project + empty chat = chat
+  // takes the FULL body width with the approved start options.
+  // Never a half panel beside a huge empty black workspace.
+  const cleanEntry =
+    !activeProjectId &&
+    !capabilities.projectId &&
+    conversation.messages.length === 0 &&
+    launchpadState.key === "no_project";
+
   // The LiTT chat content: transcript region + composer bar. Shared by
   // the left panel, the mobile sheet, and the classic panel path via
   // littChatContent = transcript + composer.
@@ -4157,7 +4175,21 @@ function CommandStudioContent() {
   // other home shows a pointer card. CommandStudio owns the
   // previewRefreshKey state passed into it; CodeWorkspace's save path
   // bumps it via onPreviewRefreshRequest.
-  const previewContent = (
+  // PiP ownership (2026-12-16): while the phone/chat PiP
+  // (LivePreviewWindow in littComposer) is shown it OWNS the one
+  // interactive preview instance; every stage/board/code home gets a
+  // pointer card instead of mounting a second StudioPreviewPanel
+  // (two panels = two iframes, two probes, split selection state).
+  // Closing/dismissing the PiP hands ownership back here.
+  const previewContent = previewShown ? (
+    <div
+      className="flex h-full min-h-0 items-center justify-center px-4 text-center text-[12px] font-medium"
+      style={{ color: "var(--text-muted)" }}
+      data-testid="preview-in-pip-pointer"
+    >
+      Preview is showing in the floating window above chat. Close it to bring the preview here.
+    </div>
+  ) : (
     <StudioPreviewPanel
       projectId={capabilities.projectId}
       projectName={displayProjectName}
@@ -4831,7 +4863,6 @@ function CommandStudioContent() {
               // an in-flow docked column when expanded, like the shell
               // docks. Mobile keeps its own full-width sheet.
               overlay={false}
-              collapsed={littCollapsed}
               onCollapse={() => setLittCollapsed(true)}
               onExpand={() => setLittCollapsed(false)}
               hidden={littHidden}
@@ -4853,6 +4884,8 @@ function CommandStudioContent() {
               // settlement home). The mobile sheet keeps its own tabs
               // and contents.
               expandedWidth={littResize.width}
+              fullWidth={cleanEntry}
+              collapsed={cleanEntry ? false : littCollapsed}
             />
           )}
 
@@ -4863,7 +4896,7 @@ function CommandStudioContent() {
               after </main>, where the retired right rail sat. */}
           {viewportTier !== null && !isMobileLitt && !browserDockFree && browserDockSide === "left" && browserSideDockElement}
 
-          <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden">
+          <main className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden" style={cleanEntry ? { display: "none" } : undefined} data-clean-entry-hidden={cleanEntry || undefined}>
             {/* F1 Worktabs — directly above the workspace. Each tab binds
                 a conversation to a surface + ask-litt selection; the bar
                 scrolls horizontally at narrow widths (390px-safe: the bar
