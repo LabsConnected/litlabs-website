@@ -16,6 +16,9 @@ import {
   listPickableVoices,
   voiceGender,
   voicePitchFor,
+  VOICE_PRESETS,
+  dedupeBrowserVoices,
+  resolveVoicePreset,
   spokenForm,
 } from "./browser-voice";
 
@@ -138,13 +141,10 @@ describe("pickBrowserVoice", () => {
     expect(pickBrowserVoice(voices, "litt")?.name).toBe("Google US English");
   });
 
-  it("prefers a feminine voice for spark, masculine otherwise", () => {
-    const voices = [
-      voice("Microsoft David", "en-US"),
-      voice("Microsoft Zira", "en-US"),
-    ];
-    expect(pickBrowserVoice(voices, "spark")?.name).toBe("Microsoft Zira");
-    expect(pickBrowserVoice(voices, "litt")?.name).toBe("Microsoft David");
+  it("keeps Woman/Google US as default, no generic Man default", () => {
+    const voices = [voice("Microsoft David", "en-US"), voice("Google US English", "en-US")];
+    expect(pickBrowserVoice(voices, "litt")?.name).toBe("Google US English");
+    expect(pickBrowserVoice(voices, "spark")?.name).toBe("Google US English");
   });
 });
 
@@ -152,33 +152,27 @@ describe("voice selection — chosen, never arbitrary default", () => {
   const voice = (name: string, lang: string, isDefault = false) =>
     ({ name, lang, default: isDefault }) as SpeechSynthesisVoice;
 
-  it("male-first: generic en-US default beats female Google US English", () => {
-    // Larry 2026-12-11 22:38 ET: the approved sample was a man;
-    // Google US English is a woman and must not win by default.
-    const voices = [
-      voice("English United States", "en-US", true),
-      voice("Google US English", "en-US"),
-    ];
-    expect(pickBrowserVoice(voices, "litt")?.name).toBe("English United States");
+  it("Woman Google US English beats generic en-US default", () => {
+    const voices = [voice("English United States", "en-US", true), voice("Google US English", "en-US")];
+    expect(pickBrowserVoice(voices, "litt")?.name).toBe("Google US English");
   });
 
-  it("prefers a natural male en-US voice over Google US English", () => {
-    const voices = [
-      voice("Google US English", "en-US"),
-      voice("Microsoft Guy Online (Natural)", "en-US"),
-      voice("Microsoft Aria Online (Natural)", "en-US"),
-    ];
-    expect(pickBrowserVoice(voices, "litt")?.name)
-      .toBe("Microsoft Guy Online (Natural)");
+  it("named presets resolve exact real voices", () => {
+    const voices = [voice("Google US English", "en-US"), voice("Microsoft Guy Online (Natural)", "en-US"), voice("Microsoft Aria Online (Natural)", "en-US"), voice("Microsoft Jenny Online (Natural)", "en-US"), voice("Microsoft Sonia Online (Natural)", "en-GB"), voice("Microsoft Natasha Online (Natural)", "en-AU")];
+    expect(resolveVoicePreset(voices, "guy")).toMatchObject({ exact: true, voice: { name: "Microsoft Guy Online (Natural)" } });
+    expect(resolveVoicePreset(voices, "aria").voice?.name).toContain("Aria");
+    expect(resolveVoicePreset(voices, "jenny").voice?.name).toContain("Jenny");
+    expect(resolveVoicePreset(voices, "sonia").voice?.name).toContain("Sonia");
+    expect(resolveVoicePreset(voices, "natasha").voice?.name).toContain("Natasha");
   });
 
-  it("male with another accent beats female en-US", () => {
-    const voices = [
-      voice("Google US English", "en-US"),
-      voice("Google UK English Female", "en-GB"),
-      voice("Google UK English Male", "en-GB"),
-    ];
-    expect(pickBrowserVoice(voices, "litt")?.name).toBe("Google UK English Male");
+  it("missing named voice falls back to Google US with distinct preset pitch/rate", () => {
+    const voices = [voice("Google US English", "en-US")];
+    const aria = resolveVoicePreset(voices, "aria");
+    expect(aria.exact).toBe(false); expect(aria.voice?.name).toBe("Google US English");
+    const pairs = VOICE_PRESETS.map((p) => `${p.pitch}/${p.rate}`);
+    expect(new Set(pairs).size).toBe(VOICE_PRESETS.length);
+    expect(VOICE_PRESETS.map((p) => p.label)).toEqual(["Woman", "Aria", "Jenny", "Guy", "Sonia", "Natasha"]);
   });
 
   it("Android locale voices (en_US) rank US first", () => {
@@ -228,8 +222,13 @@ describe("voice selection — chosen, never arbitrary default", () => {
       voice("Google US English", "en-US"),
     ];
     const pickable = listPickableVoices(voices);
-    // Male-first ranking: generic en-US ahead of female Google voice.
-    expect(pickable[0].name).toBe("English United States");
+    expect(pickable[0].name).toBe("Google US English");
     expect(pickable.every((v) => v.lang.startsWith("en"))).toBe(true);
+  });
+  it("dedupes by voiceURI and keeps distinct same-language real names", () => {
+    const v = (name: string, voiceURI: string) => ({ name, lang: "en-US", voiceURI }) as SpeechSynthesisVoice;
+    const voices = [v("Microsoft Aria Online (Natural)", "aria"), v("Microsoft Aria Online (Natural)", "aria"), v("Microsoft Jenny Online (Natural)", "jenny"), v("Google US English", "google-us")];
+    expect(dedupeBrowserVoices(voices).map((x) => x.name)).toEqual(["Microsoft Aria Online (Natural)", "Microsoft Jenny Online (Natural)", "Google US English"]);
+    expect(listPickableVoices(voices).map((x) => x.name)).toContain("Microsoft Jenny Online (Natural)");
   });
 });

@@ -195,6 +195,7 @@ export function chunkForSpeech(text: string, maxChunkChars = 220): string[] {
  */
 export const VOICE_CHOICE_PREF_KEY = "litt:voice:voiceName";
 export const VOICE_GENDER_PREF_KEY = "litt:voice:gender";
+export const VOICE_PRESET_PREF_KEY = "litt:voice:preset";
 
 /**
  * Larry, 2026-12-11 22:38 ET: "That guy that you gave me it's a
@@ -219,7 +220,7 @@ const MALE_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
 const FEMALE_VOICE_PATTERNS: ReadonlyArray<RegExp> = [
   /female/i,
   /google us english/i,
-  /\b(aria|jenny|samantha|zira|michelle|ana|emma|joanna|salli|ivy|kendra|kimberly|amy|nicole|hazel|susan|catherine|karen|moira|fiona|veena)\b/i,
+  /\b(aria|jenny|samantha|zira|michelle|ana|emma|joanna|salli|ivy|kendra|kimberly|amy|nicole|hazel|susan|catherine|karen|moira|fiona|veena|sonia|natasha)\b/i,
 ];
 
 /** "man" / "woman" when the voice name says so, else null. */
@@ -228,6 +229,50 @@ export function voiceGender(name: string): "man" | "woman" | null {
   if (FEMALE_VOICE_PATTERNS.some((re) => re.test(name))) return "woman";
   if (MALE_VOICE_PATTERNS.some((re) => re.test(name))) return "man";
   return null;
+}
+
+export type VoicePresetId = "woman" | "aria" | "jenny" | "guy" | "sonia" | "natasha";
+export interface VoicePreset { id: VoicePresetId; label: string; match: RegExp; pitch: number; rate: number; }
+/**
+ * Larry, 2026-12-16: keep the Woman voice that actually changed
+ * (Google US English), remove the generic Man duplicates, and offer
+ * real named voices. When a named voice is not installed, the best
+ * browser voice speaks with that preset's distinct pitch/rate, so
+ * every choice still sounds different at $0 (browser fallback).
+ */
+export const VOICE_PRESETS: ReadonlyArray<VoicePreset> = [
+  { id: "woman", label: "Woman", match: /google us english/i, pitch: 1.08, rate: 1.02 },
+  { id: "aria", label: "Aria", match: /\baria\b/i, pitch: 1.12, rate: 1.0 },
+  { id: "jenny", label: "Jenny", match: /\bjenny\b/i, pitch: 1.04, rate: 1.06 },
+  { id: "guy", label: "Guy", match: /\bguy\b/i, pitch: 0.92, rate: 0.96 },
+  { id: "sonia", label: "Sonia", match: /\bsonia\b/i, pitch: 1.0, rate: 0.94 },
+  { id: "natasha", label: "Natasha", match: /\bnatasha\b/i, pitch: 1.16, rate: 1.08 },
+];
+export function voicePresetById(id?: string | null): VoicePreset {
+  return VOICE_PRESETS.find((p) => p.id === id) ?? VOICE_PRESETS[0];
+}
+export function storedVoicePreset(): VoicePreset {
+  try {
+    if (typeof window !== "undefined") return voicePresetById(window.localStorage.getItem(VOICE_PRESET_PREF_KEY));
+  } catch { /* storage unavailable */ }
+  return VOICE_PRESETS[0];
+}
+/** Dedupe by voiceURI (real identity); same-language distinct voices stay. */
+export function dedupeBrowserVoices(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice[] {
+  const seen = new Set<string>(); const out: SpeechSynthesisVoice[] = [];
+  for (const v of voices) {
+    const key = (v.voiceURI || `${v.name}|${v.lang}`).toLowerCase();
+    if (!seen.has(key)) { seen.add(key); out.push(v); }
+  }
+  return out;
+}
+export function resolveVoicePreset(voices: SpeechSynthesisVoice[], id?: string | null): { preset: VoicePreset; voice: SpeechSynthesisVoice | null; exact: boolean } {
+  const preset = voicePresetById(id);
+  const distinct = dedupeBrowserVoices(voices);
+  const exactVoice = distinct.find((v) => preset.match.test(v.name));
+  if (exactVoice) return { preset, voice: exactVoice, exact: true };
+  const fallback = distinct.find((v) => /google us english/i.test(v.name)) ?? rankBrowserVoices(distinct, "woman")[0] ?? null;
+  return { preset, voice: fallback, exact: false };
 }
 
 /**
@@ -245,15 +290,16 @@ export function voicePitchFor(
   // voices share one engine/default gender, so Man/Woman must differ
   // audibly even when the same underlying voice is returned. Mild
   // separation only — deep lowering sounded robotic (2026-12-13).
-  const want = preferredGender ?? (typeof window !== "undefined" ? (window.localStorage.getItem(VOICE_GENDER_PREF_KEY) as "man"|"woman"|null) : null);
-  if (want === "man") return 0.88;
-  if (want === "woman") return 1.08;
+  if (preferredGender === "man") return 0.92;
+  if (preferredGender === "woman") return VOICE_PRESETS[0].pitch;
   void voice;
-  return agentId === "spark" ? 1.05 : 0.95;
+  if (agentId === "spark") return 1.05;
+  return storedVoicePreset().pitch;
 }
 export function voiceRateFor(preferredGender?: "man" | "woman" | null): number {
-  const want = preferredGender ?? (typeof window !== "undefined" ? (window.localStorage.getItem(VOICE_GENDER_PREF_KEY) as "man"|"woman"|null) : null);
-  return want === "man" ? 0.94 : want === "woman" ? 1.02 : 0.98;
+  if (preferredGender === "man") return 0.96;
+  if (preferredGender === "woman") return VOICE_PRESETS[0].rate;
+  return storedVoicePreset().rate;
 }
 
 function normalizedLang(lang: string): string {
@@ -265,7 +311,7 @@ export function rankBrowserVoices(
   voices: SpeechSynthesisVoice[],
   preferredGender?: "man" | "woman" | null,
 ): SpeechSynthesisVoice[] {
-  const want = preferredGender ?? (typeof window !== "undefined" ? (window.localStorage.getItem(VOICE_GENDER_PREF_KEY) as "man" | "woman" | null) : null);
+  const want = preferredGender === "man" ? "woman" : (preferredGender ?? "woman");
   const score = (v: SpeechSynthesisVoice): number => {
     let s = 0;
     const lang = normalizedLang(v.lang);
@@ -274,14 +320,13 @@ export function rankBrowserVoices(
     const gender = voiceGender(v.name);
     if (want && gender === want) s += 70;
     else if (want && gender && gender !== want) s -= 70;
-    else if (!want && gender === "man") s += 70;
-    else if (!want && gender === "woman") s -= 70;
+    if (/google us english/i.test(v.name)) s += 50;
     if (/natural|neural/i.test(v.name)) s += 30;
     if (/google/i.test(v.name)) s += 10;
     if (v.default) s += 1;
     return s;
   };
-  return [...voices].sort((a, b) => score(b) - score(a));
+  return dedupeBrowserVoices(voices).sort((a, b) => score(b) - score(a));
 }
 
 /** Decent en-US voices worth offering in the picker, best first. */
@@ -291,9 +336,7 @@ export function listPickableVoices(
   const ranked = rankBrowserVoices(voices);
   const english = ranked.filter((v) => normalizedLang(v.lang).startsWith("en"));
   const pool = english.length > 0 ? english : ranked;
-  const seen = new Set<string>(); const distinct: SpeechSynthesisVoice[] = [];
-  for (const v of pool) { const k = normalizedLang(v.lang); if (!seen.has(k)) { seen.add(k); distinct.push(v); } }
-  return distinct.slice(0, 8);
+  return dedupeBrowserVoices(pool).slice(0, 12);
 }
 
 export function pickBrowserVoice(
@@ -306,6 +349,8 @@ export function pickBrowserVoice(
     const chosen = voices.find((v) => v.name === chosenVoiceName);
     if (chosen) return chosen;
   }
+  const presetVoice = resolveVoicePreset(voices, storedVoicePreset().id).voice;
+  if (presetVoice && agentId !== "spark") return presetVoice;
   const ranked = rankBrowserVoices(voices);
   // Spark keeps a feminine-leaning pick among the natural tier when
   // one exists; everyone else takes the top-ranked natural voice.
