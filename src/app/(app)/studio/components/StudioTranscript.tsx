@@ -902,6 +902,22 @@ export default function StudioTranscript({
           const isStreaming = message.status === "streaming";
           const hasContent = Boolean(message.content?.trim());
           const isFailed = !isUser && message.status === "failed";
+          // Stale failures are clutter, not current state (Larry,
+          // 2026-12-16 screenshot: Dec 15 + Dec 16 02:32 snags still
+          // filling the chat after later replies). Only the latest
+          // failed turn stays actionable; an earlier failure, or one
+          // superseded by a later assistant reply, renders nothing.
+          // The user turn and the saved record are untouched.
+          if (isFailed) {
+            const later = messages.slice(index + 1);
+            const superseded = later.some(
+              (m) => m.role === "assistant" && m.status !== "failed",
+            );
+            const newerFailure = later.some(
+              (m) => m.role === "assistant" && m.status === "failed",
+            );
+            if (superseded || newerFailure) return null;
+          }
           if (!isUser && !hasContent && !isStreaming && !isFailed) {
             return null;
           }

@@ -21,7 +21,8 @@ import {
   type VoiceState,
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
-import { loadBrowserVoices, pickBrowserVoice, listPickableVoices, VOICE_PRESETS, resolveVoicePreset, storedVoicePreset, type VoicePresetId } from "@/features/voice/lib/browser-voice";
+import { loadBrowserVoices, listPickableVoices, VOICE_PRESETS, storedVoicePreset, type VoicePresetId } from "@/features/voice/lib/browser-voice";
+import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
 import {
   setWebBrowsingEnabled,
 } from "../lib/web-browsing-preference";
@@ -220,6 +221,13 @@ export default function CommandComposer({
   const [showAttach, setShowAttach] = useState(false);
   const [selectedPlugins, setSelectedPlugins] = useState<string[]>([]);
   const [showSettings, setShowSettings] = useState(false);
+  // Clean New Chat: settings/attach panels from the old conversation
+  // never carry into the fresh one.
+  useEffect(() => {
+    const closePanels = () => { setShowSettings(false); setShowAttach(false); };
+    window.addEventListener("studio:new-chat", closePanels);
+    return () => window.removeEventListener("studio:new-chat", closePanels);
+  }, []);
   const [voiceOptions, setVoiceOptions] = useState<SpeechSynthesisVoice[]>([]);
   const [chosenVoiceName, setChosenVoiceName] = useState<string | null>(() => { try { return window.localStorage.getItem("litt:voice:voiceName"); } catch { return null; } });
   const [voicePreset, setVoicePreset] = useState<VoicePresetId>(() => storedVoicePreset().id);
@@ -872,35 +880,27 @@ export default function CommandComposer({
         {/* Voice replies pill removed (Larry 2026-12-13): bottom icon next to gear only. */}
 
         {showSettings && (
-          <div className="order-first w-full rounded-xl border p-2" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="composer-settings-sheet">
-            <div className="mb-2 text-[12px] font-black" style={{ color: "var(--text-primary)" }}>Settings</div>
-            <div className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] font-semibold" style={{ color: "var(--text-primary)" }} data-testid="settings-status-row"><span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: executionHint ? "#e3b341" : "#177a36" }} />{executionHint ?? "Live status feed connected"}</div>
-            <button type="button" role="switch" aria-checked={liveSiteOn} data-testid="settings-live-site-toggle" onClick={() => { onOpenLiveSite?.(); }} className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[12px] font-semibold hover:bg-black/5" style={{ color: "var(--text-primary)" }}>Live Site <span className="text-[11px] font-black" style={{ color: liveSiteOn ? "#177a36" : "var(--text-muted)" }}>{liveSiteOn ? "On" : "Off"}</span></button>
-            <div className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>Browser <span className="text-[11px] font-black" style={{ color: "#177a36" }}>Always on</span></div>
-            <div className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>
-              Voice
-              <span className="flex items-center gap-1.5">
-                {VOICE_PRESETS.map((preset) => (
-                  <button key={preset.id} type="button" onClick={async () => { setVoicePreset(preset.id); setChosenVoiceName(null); try { window.localStorage.setItem("litt:voice:preset", preset.id); window.localStorage.setItem("litt:voice:gender", "woman"); window.localStorage.removeItem("litt:voice:voiceName"); } catch {} const voices = await loadBrowserVoices(); setVoiceOptions(listPickableVoices(voices)); const { voice } = resolveVoicePreset(voices, preset.id); const u = new SpeechSynthesisUtterance(`Hi Larry, this is LiTT, ${preset.label} voice.`); if (voice) { u.voice = voice; u.lang = voice.lang; } u.rate = preset.rate; u.pitch = preset.pitch; window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); }} className="rounded-full border px-3 py-1 text-[11px] font-black" style={{ borderColor: voicePreset === preset.id ? "#177a36" : "var(--studio-border-strong)", color: voicePreset === preset.id ? "#177a36" : "var(--text-muted)", backgroundColor: voicePreset === preset.id ? "rgba(23,122,54,0.08)" : "transparent" }}>{preset.label}</button>
-                ))}
-                <button type="button" onClick={async () => {
-                  const voices = await loadBrowserVoices();
-                  setVoiceOptions(listPickableVoices(voices)); const voice = pickBrowserVoice(voices, null, chosenVoiceName);
-                  const u = new SpeechSynthesisUtterance("Hi Larry, this is LiTT. How does this voice sound?");
-                  if (voice) { u.voice = voice; u.lang = voice.lang; }
-                  const preset = VOICE_PRESETS.find((x) => x.id === voicePreset) ?? VOICE_PRESETS[0]; u.rate = preset.rate; u.pitch = preset.pitch;
-                  window.speechSynthesis.cancel();
-                  window.speechSynthesis.speak(u);
-                }} className="rounded-full border px-3 py-1 text-[11px] font-black" style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}>Test</button>
-              </span>
+          <div className="order-first w-full rounded-xl border px-2 py-1.5" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="composer-settings-sheet">
+            <div className="flex items-center gap-2 text-[11px] font-semibold" style={{ color: "var(--text-muted)" }} data-testid="settings-status-row">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: executionHint ? "#e3b341" : "#177a36" }} />
+              <span className="min-w-0 flex-1 truncate" title={executionHint ?? "Live status feed connected"}>{executionHint ? "Live feed down — chat still works" : "Live feed connected"}</span>
+              <button type="button" role="switch" aria-checked={liveSiteOn} data-testid="settings-live-site-toggle" onClick={() => { onOpenLiveSite?.(); }} className="shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-black" style={{ borderColor: "var(--studio-border-strong)", color: liveSiteOn ? "#177a36" : "var(--text-muted)" }}>Live Site {liveSiteOn ? "On" : "Off"}</button>
+              <span className="shrink-0 text-[10px] font-black" style={{ color: "#177a36" }}>Browser on</span>
             </div>
-          </div>
-        )}
-        {showSettings && voiceOptions.length > 0 && (
-          <div className="order-first flex w-full flex-wrap gap-1 px-1 pb-1" data-testid="voice-picker-list">
-            {voiceOptions.map((v) => (
-              <button key={v.voiceURI || `${v.name}-${v.lang}`} type="button" onClick={() => { setChosenVoiceName(v.name); try { window.localStorage.setItem("litt:voice:voiceName", v.name); } catch {} const u = new SpeechSynthesisUtterance("Hi Larry, this is LiTT."); u.voice = v; u.lang = v.lang; const preset = VOICE_PRESETS.find((x) => x.id === voicePreset) ?? VOICE_PRESETS[0]; u.rate = preset.rate; u.pitch = preset.pitch; window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); }} className="max-w-full truncate rounded-full border px-2 py-1 text-[10px] font-bold" style={{ borderColor: chosenVoiceName === v.name ? "#177a36" : "var(--studio-border-strong)", color: chosenVoiceName === v.name ? "#177a36" : "var(--text-muted)" }}>{v.name}</button>
-            ))}
+            <div className="mt-1.5 flex flex-wrap items-center gap-1" aria-label="Voice">
+              <span className="pr-1 text-[11px] font-semibold" style={{ color: "var(--text-primary)" }}>Voice</span>
+              {VOICE_PRESETS.map((preset) => (
+                <button key={preset.id} type="button" aria-pressed={voicePreset === preset.id} title={`${preset.label} (${preset.locale})`} onClick={async () => { setVoicePreset(preset.id); setChosenVoiceName(null); try { window.localStorage.setItem("litt:voice:preset", preset.id); window.localStorage.setItem("litt:voice:gender", preset.gender); window.localStorage.removeItem("litt:voice:voiceName"); } catch {} const voices = await loadBrowserVoices(); setVoiceOptions(listPickableVoices(voices)); stopEdgeVoice(); window.speechSynthesis.cancel(); void speakVoicePreset(`Hi Larry, this is LiTT, ${preset.label} voice.`, preset.id).catch(() => {}); }} className="rounded-full border px-2 py-0.5 text-[10px] font-black" style={{ borderColor: voicePreset === preset.id ? "#177a36" : "var(--studio-border-strong)", color: voicePreset === preset.id ? "#177a36" : "var(--text-muted)", backgroundColor: voicePreset === preset.id ? "rgba(23,122,54,0.08)" : "transparent" }}>{preset.label}</button>
+              ))}
+              <button type="button" onClick={async () => { const voices = await loadBrowserVoices(); setVoiceOptions(listPickableVoices(voices)); stopEdgeVoice(); window.speechSynthesis.cancel(); void speakVoicePreset("Hi Larry, this is LiTT. How does this voice sound?", voicePreset).catch(() => {}); }} className="rounded-full border px-2 py-0.5 text-[10px] font-black" style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}>Test</button>
+            </div>
+            {voiceOptions.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap gap-1" data-testid="voice-picker-list">
+                {voiceOptions.map((v) => (
+                  <button key={v.voiceURI || `${v.name}-${v.lang}`} type="button" onClick={() => { setChosenVoiceName(v.name); try { window.localStorage.setItem("litt:voice:voiceName", v.name); } catch {} const u = new SpeechSynthesisUtterance("Hi Larry, this is LiTT."); u.voice = v; u.lang = v.lang; u.rate = 1; u.pitch = 1; stopEdgeVoice(); window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); }} className="max-w-full truncate rounded-full border px-2 py-0.5 text-[10px] font-bold" style={{ borderColor: chosenVoiceName === v.name ? "#177a36" : "var(--studio-border-strong)", color: chosenVoiceName === v.name ? "#177a36" : "var(--text-muted)" }}>{v.name}</button>
+                ))}
+              </div>
+            )}
           </div>
         )}
         {selectedPlugins.length > 0 && (

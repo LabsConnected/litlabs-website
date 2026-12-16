@@ -363,6 +363,9 @@ export function useCanonicalConversation({
   // syncing that empty state too early deletes ?conversation= before the
   // server can restore the selected conversation.
   const conversationsHydratedRef = useRef(false);
+  // While an explicit New Chat is being minted, restore paths must not
+  // reselect the old conversation into the clean view.
+  const creatingNewChatRef = useRef(false);
   // Bumped every time the active project actually changes. Sends capture
   // the generation at start; a send that hasn't dispatched yet is cancelled
   // when the project switches under it, so a message can never land in the
@@ -838,7 +841,8 @@ export function useCanonicalConversation({
       // selected conversation no longer exists.
       const liveSelection = getStore().selectedConversationId;
       const keepSelection =
-        liveSelection !== null && conversations.some((c) => c.id === liveSelection);
+        creatingNewChatRef.current ||
+        (liveSelection !== null && conversations.some((c) => c.id === liveSelection));
       if (!keepSelection) {
         const { conversationId, agentSlug } = parseConversationFromUrl(searchParamsRef.current);
         const agentInstanceFromUrl = searchParamsRef.current?.get("agentInstance") ?? null;
@@ -871,6 +875,23 @@ export function useCanonicalConversation({
     const generation = projectGenerationRef.current;
     const isCurrentProject = () => projectGenerationRef.current === generation;
     let projectId = getActiveProjectId(serverProjectId, userId);
+    // Clean New Chat (Larry, 2026-12-16): the old transcript — stale
+    // failures included — leaves the screen the moment New Chat is
+    // tapped, not when the server answers. Selection clears to the
+    // empty view; failure restores the previous conversation.
+    const previousSelection = options?.forceNew ? getStore().selectedConversationId : null;
+    if (options?.forceNew) {
+      creatingNewChatRef.current = true;
+      getStore().selectConversation(null);
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("studio:new-chat"));
+    }
+    const restorePreviousSelection = () => {
+      if (!options?.forceNew) return;
+      creatingNewChatRef.current = false;
+      if (previousSelection && getStore().selectedConversationId === null) {
+        getStore().selectConversation(previousSelection);
+      }
+    };
 
     try {
       const res = await fetch("/api/studio/conversations", {
@@ -890,6 +911,7 @@ export function useCanonicalConversation({
       });
       if (!res.ok) {
         const errorBody = await res.json().catch(() => null);
+        restorePreviousSelection();
         if (!isCurrentProject()) return null;
         if (res.status === 429) {
           const retryAfter = res.headers.get("Retry-After");
@@ -903,7 +925,8 @@ export function useCanonicalConversation({
         return null;
       }
       const data = await res.json();
-      if (!isCurrentProject()) return null;
+      if (!isCurrentProject()) { restorePreviousSelection(); return null; }
+      creatingNewChatRef.current = false;
       const conversation = data.conversation as Conversation;
       projectId = data.projectId ?? conversation.projectId ?? projectId;
       if (projectId) setActiveProjectId(projectId, userId);
@@ -924,6 +947,7 @@ export function useCanonicalConversation({
       s.setRevision(1);
       return conversation;
     } catch {
+      restorePreviousSelection();
       if (isCurrentProject()) setSendError("Network error while creating conversation.");
       return null;
     }
