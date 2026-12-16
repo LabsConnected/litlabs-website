@@ -80,7 +80,7 @@ const GENERIC_NAMES = new Set([
 ]);
 
 const NEW_BUILD =
-  /\b(build|create|make|start|launch|design)\b[^.?!]*\b(site|website|app|page|store|shop|landing|portfolio|blog|game|tool|dashboard|business)\b|\bnew (site|website|app|project)\b/i;
+  /\b(build|create|make|start|launch|design)\b[^.?!]*\b(site|website|app|page|store|shop|landing|portfolio|blog|game|tool|dashboard|business)\b|\bnew (site|website|app|project|idea)\b|\b(start|begin|make|create|build)\b[^.?!]*\b(something new|fresh|from scratch|over)\b|\bsomething new\b|\bfrom scratch\b/i;
 const EXISTING_WORK =
   /\b(fix|edit|change|update|continue|finish|add|remove|delete|publish|deploy|rename|move|replace|improve|redo)\b/i;
 const NO_PROJECT =
@@ -241,6 +241,23 @@ export function validateRestoreContext(
   const project = owned(projects, lastActive.projectId);
   if (!project || project.isSystem) return null;
   return { ...lastActive, projectName: project.name };
+}
+
+/**
+ * Dismissal for the small remembered-project indicator. Dismissing
+ * hides only the indicator for that remembered project in this
+ * session — it never deletes the project, clears last-active, or
+ * blocks describing something new (which always mints clean).
+ */
+export function restoreIndicatorDismissalKey(projectId: string): string {
+  return `litt:restore-indicator-dismissed:${projectId}`;
+}
+
+export function shouldShowRestoreIndicator(
+  restore: { projectId: string } | null | undefined,
+  dismissedProjectId: string | null | undefined,
+): boolean {
+  return Boolean(restore?.projectId) && restore!.projectId !== dismissedProjectId;
 }
 
 /** Last-writer-wins merge for cross-device sync; drafts stay local. */

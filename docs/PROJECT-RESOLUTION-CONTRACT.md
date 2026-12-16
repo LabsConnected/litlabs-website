@@ -20,7 +20,15 @@ intent class (none/existing/new).
 
 ## Rules
 - Restore last project/workspace/conversation as labeled
-  context only. Nothing executes on restore.
+  context only. Nothing executes on restore. The remembered
+  project shows as a small, dismissible indicator; dismissing
+  hides only the indicator for that session — it never deletes
+  the project or clears last-active.
+- Starting something new is natural language, no menus:
+  "start something new", "from scratch", or describing a new
+  build mints a clean isolated workspace. Remembered context
+  never contaminates it — no files, images, chat, instructions,
+  media, or settings carry over.
 - Wrong-project guard: a request naming a different owned
   project than the resolved one stops and names both.
 - System/generic rows never match by name.

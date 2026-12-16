@@ -3,6 +3,8 @@ import {
   classifyIntent,
   mergeLastActive,
   resolveProject,
+  restoreIndicatorDismissalKey,
+  shouldShowRestoreIndicator,
   validateRestoreContext,
   type ResolvableProject,
 } from "./project-resolution";
@@ -106,6 +108,37 @@ describe("restore context", () => {
     expect(validateRestoreContext({ ...ctx, projectId: "sys" }, projects)).toBeNull();
     expect(validateRestoreContext({ ...ctx, projectId: "gone" }, projects)).toBeNull();
     expect(validateRestoreContext(null, projects)).toBeNull();
+  });
+
+  it("starting something new naturally mints clean, zero contamination", () => {
+    for (const message of [
+      "start something new",
+      "let's start fresh",
+      "build it from scratch",
+      "new idea: a bakery site",
+    ]) {
+      const r = resolveProject({
+        message,
+        projects,
+        conversationProjectId: "p1",
+        onScreenProjectId: "p1",
+        lastActive: { projectId: "p1", conversationId: "c1", workspaceTool: "code", deviceId: "d", updatedAt: "2026-12-16T00:00:00Z" },
+      });
+      expect(r.outcome).toBe("new");
+      expect(r.projectId).toBeNull();
+      expect(r.projectName).toBeNull();
+      expect(r.targetStatement).toBeNull();
+      expect(r.candidates).toEqual([]);
+    }
+  });
+
+  it("remembered indicator is dismissible per project, session only", () => {
+    expect(restoreIndicatorDismissalKey("p1")).toContain("p1");
+    expect(shouldShowRestoreIndicator({ projectId: "p1" }, null)).toBe(true);
+    expect(shouldShowRestoreIndicator({ projectId: "p1" }, "p1")).toBe(false);
+    // A different remembered project still shows after dismissing p1.
+    expect(shouldShowRestoreIndicator({ projectId: "p2" }, "p1")).toBe(true);
+    expect(shouldShowRestoreIndicator(null, null)).toBe(false);
   });
 
   it("merge is last-writer-wins", () => {
