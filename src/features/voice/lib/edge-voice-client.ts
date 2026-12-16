@@ -28,11 +28,12 @@ export async function speakVoicePreset(
   const preset = voicePresetById(presetId);
   const voices = await loadBrowserVoices();
   const resolved = resolveVoicePreset(voices, presetId);
-  if (resolved.source === "browser" && resolved.voice) {
+  const browserVoice = resolved.source === "browser" ? resolved.voice : null;
+  if (browserVoice) {
     await new Promise<void>((resolve, reject) => {
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.voice = resolved.voice;
-      utterance.lang = resolved.voice.lang;
+      utterance.voice = browserVoice;
+      utterance.lang = browserVoice.lang;
       utterance.pitch = preset.pitch;
       utterance.rate = preset.rate;
       utterance.onend = () => resolve();

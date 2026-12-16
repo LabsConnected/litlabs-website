@@ -23,16 +23,17 @@ async function handler(req: NextRequest) {
     | null;
   const text = typeof body?.text === "string" ? body.text.trim() : "";
   if (!text) return NextResponse.json({ error: "Text required" }, { status: 400 });
-  if (!isEdgePresetId(body?.preset)) {
+  const preset = body?.preset;
+  if (!isEdgePresetId(preset)) {
     return NextResponse.json({ error: "Unknown neural voice preset" }, { status: 400 });
   }
   try {
-    const audio = await synthesizeEdgeNeural(text.slice(0, EDGE_TTS_MAX_CHARS), body.preset);
+    const audio = await synthesizeEdgeNeural(text.slice(0, EDGE_TTS_MAX_CHARS), preset);
     return new NextResponse(new Uint8Array(audio), {
       headers: {
         "Content-Type": "audio/mpeg",
         "Cache-Control": "private, no-store",
-        "X-LiTT-Voice-Preset": body.preset,
+        "X-LiTT-Voice-Preset": preset,
       },
     });
   } catch (error) {
