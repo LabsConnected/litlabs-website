@@ -20,7 +20,12 @@ describe("public landing demo truth", () => {
     // one-of-each category preview builds, accurately labeled.
     expect(homePage).not.toContain("e15fb697-03a1-43c5-a4d4-71f163ef2d79");
     expect(homePage).toContain("AAA Roofing LLC");
-    expect(homePage).toContain('label: "Preview build"');
+    expect(homePage).toContain('label: "Sample build"');
+    expect(homePage).toContain("Digital Starter");
+    expect(homePage).toContain("Creator Beta");
+    expect(homePage).toContain("(fictional)");
+    expect(homePage).toContain("not customer work, customer results, or endorsements");
+    expect(homePage).not.toContain("Murphy Construction");
     expect(homePage).toContain("https://litt-preview-aaa-roofing.netlify.app/");
     expect(homePage).not.toContain("Example workspace panel");
     expect(homePage).not.toContain("Recorded preview");
