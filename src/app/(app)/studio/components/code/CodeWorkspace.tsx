@@ -339,6 +339,7 @@ export function CodeWorkspace({
   const [mutating, setMutating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [readOnlyFallback, setReadOnlyFallback] = useState(false);
+  const fileServiceSleepingRef = useRef(false);
   const [viewMode, setViewMode] = useState<ViewMode>("split");
   // Files panel hideable one tap, remembered (Larry 2026-12-13).
   const [filesHidden, setFilesHidden] = useState(() => {
@@ -432,8 +433,10 @@ export function CodeWorkspace({
   // Load directory — does NOT attempt workspace recovery.
   // The server files endpoint is the single recovery authority.
   // Client only displays loading/recovering/failed states.
-  const loadDirectory = useCallback(async (dir: string, silent = false) => {
+  const loadDirectory = useCallback(async (dir: string, silent = false, manual = false) => {
     if (!projectId) return;
+    // Slept file service: one plain message, then silence until Retry.
+    if (fileServiceSleepingRef.current && !manual) return;
     const safeDir = normalizePath(dir);
     if (!silent) setLoading(true);
     setError(null);
@@ -453,12 +456,16 @@ export function CodeWorkspace({
           };
         })
         .sort((a, b) => a.type === b.type ? a.name.localeCompare(b.name) : a.type === "folder" ? -1 : 1);
+      fileServiceSleepingRef.current = false;
       if (safeDir === ".") {
         setReadOnlyFallback(payload.readOnly === true || payload.source === "github-fallback");
       }
       setEntries((prev) => ({ ...prev, [safeDir]: items }));
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to load files";
+      if (msg === FILE_SERVICE_SLEEPING_MESSAGE) {
+        fileServiceSleepingRef.current = true;
+      }
       // Display the server error honestly — do NOT attempt client-side recovery.
       // The server workspace/files layer handles recovery and returns meaningful errors.
       setError(msg);
@@ -478,7 +485,7 @@ export function CodeWorkspace({
       // The file service is asleep and actual repository files are
       // already the fallback. Retry only re-checks the file list; it
       // must not prepare/wake the slept service.
-      await loadDirectory(".");
+      await loadDirectory(".", false, true);
       return;
     }
     setReconnecting(true);
@@ -515,6 +522,7 @@ export function CodeWorkspace({
       setConflictPaths(new Set());
       setError(null);
       setReadOnlyFallback(false);
+      fileServiceSleepingRef.current = false;
     }
     if (projectId) {
       void loadDirectory(".");
@@ -580,6 +588,7 @@ export function CodeWorkspace({
     if (!projectId || activeTab || openTabs.length > 0) return;
     const root = entries["."];
     if (!root || root.length === 0) {
+      if (fileServiceSleepingRef.current) return;
       const timer = window.setTimeout(() => { void loadDirectory(".", true); }, 3000);
       return () => window.clearTimeout(timer);
     }
@@ -1198,7 +1207,7 @@ export function CodeWorkspace({
               </button>
               <button
                 type="button"
-                onClick={() => projectId && void loadDirectory(".")}
+                onClick={() => projectId && void loadDirectory(".", false, true)}
                 className="rounded p-0.5 transition hover:bg-white/8"
                 style={{ color: "var(--text-muted)" }}
                 title="Refresh"

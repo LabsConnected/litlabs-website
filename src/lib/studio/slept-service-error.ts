@@ -17,6 +17,11 @@ export const PREVIEW_SERVICE_SLEEPING_CODE = "PREVIEW_SERVICE_SLEEPING" as const
 export const PREVIEW_SERVICE_SLEEPING_MESSAGE =
   "Preview service is asleep right now. Your files are safe. Tap Retry to check again.";
 
+export const TERMINAL_SERVICE_SLEEPING_CODE = "TERMINAL_SERVICE_SLEEPING" as const;
+
+export const TERMINAL_SERVICE_SLEEPING_MESSAGE =
+  "Live status service is asleep right now. Chat and your files are safe. Tap Retry to check again.";
+
 export const FILE_SERVICE_SLEEPING_MESSAGE =
   "File service is asleep right now. Your project files are safe. Tap Retry to check again.";
 
@@ -70,13 +75,16 @@ export function isSleptServiceResponse(status: number, text: string | null | und
 export function isSleptServiceError(error: unknown): boolean {
   if (!error) return false;
   const code = (error as { code?: unknown }).code;
-  if (code === PREVIEW_SERVICE_SLEEPING_CODE) return true;
+  if (code === PREVIEW_SERVICE_SLEEPING_CODE || code === TERMINAL_SERVICE_SLEEPING_CODE) return true;
   const message = error instanceof Error ? error.message : String(error);
-  return message.includes(PREVIEW_SERVICE_SLEEPING_CODE) || isSleptServiceText(message);
+  return message.includes(PREVIEW_SERVICE_SLEEPING_CODE) || message.includes(TERMINAL_SERVICE_SLEEPING_CODE) || isSleptServiceText(message);
 }
 
-export function sleptServiceError(message = PREVIEW_SERVICE_SLEEPING_MESSAGE): Error {
+export function sleptServiceError(
+  message = PREVIEW_SERVICE_SLEEPING_MESSAGE,
+  code: string = PREVIEW_SERVICE_SLEEPING_CODE,
+): Error {
   const error = new Error(message);
-  (error as { code?: string }).code = PREVIEW_SERVICE_SLEEPING_CODE;
+  (error as { code?: string }).code = code;
   return error;
 }

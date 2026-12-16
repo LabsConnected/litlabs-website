@@ -459,6 +459,9 @@ export default function StudioPreviewPanel({
   // top (each new request supersedes the previous, so a slow API would never
   // get a response applied).
   const statusInFlightRef = useRef(false);
+  // Once the slept service answers, automatic status/probe/iframe loads
+  // stop. Only the visible manual Retry may check again.
+  const previewSleepingRef = useRef(false);
   const MAX_START_POLL_ATTEMPTS = 420; // 420 × 3s ≈ 21 min — with the terminal's async accept (C3/C4), the poll is the start's verdict channel, so its window must cover the terminal's own worst case: sandbox install budget (900s) + start health-probe window (120s) + provision/launch slack. The old 110 (≈330s, matched to the start-POST budget) declared "took too long" over starts that were still legitimately installing.
   // Production-build starts carry one more server phase the dev
   // window never priced: the build itself (≤900s) plus the longer
@@ -672,7 +675,8 @@ export default function StudioPreviewPanel({
     return token ? { Authorization: `Bearer ${token}` } : {};
   }, [getToken]);
 
-  const loadStatus = useCallback(async (stale = false) => {
+  const loadStatus = useCallback(async (stale = false, manual = false) => {
+    if (previewSleepingRef.current && !manual) return;
     if (!projectId) {
       setState("not_started");
       setPreviewUrl(null);
@@ -720,6 +724,8 @@ export default function StudioPreviewPanel({
         }
         return next.state;
       });
+      previewSleepingRef.current =
+        next.errorCode === PREVIEW_SERVICE_SLEEPING_CODE;
       setPreviewUrl(next.url);
       setStatusTick((tick) => tick + 1);
       setError(next.error);
@@ -732,6 +738,8 @@ export default function StudioPreviewPanel({
       setState("unreachable");
       const message = loadError instanceof Error ? loadError.message : "Preview runtime is unreachable";
       if (isSleptServiceText(message) || message.includes(PREVIEW_SERVICE_SLEEPING_CODE)) {
+        previewSleepingRef.current = true;
+        setPreviewUrl(null);
         setError(PREVIEW_SERVICE_SLEEPING_MESSAGE);
         setErrorCode(PREVIEW_SERVICE_SLEEPING_CODE);
       } else {
@@ -986,7 +994,19 @@ export default function StudioPreviewPanel({
         });
         if (cancelled) return;
         const payload = await response.json().catch(() => null) as PreviewPayload | null;
-        if (cancelled || !response.ok || !payload) return;
+        if (cancelled) return;
+        if (!response.ok || !payload) {
+          const code = typeof payload?.runtimeErrorCode === "string" ? payload.runtimeErrorCode : null;
+          const message = typeof payload?.runtimeError === "string" ? payload.runtimeError : "";
+          if (code === PREVIEW_SERVICE_SLEEPING_CODE || isSleptServiceText(message)) {
+            previewSleepingRef.current = true;
+            setState("unreachable");
+            setPreviewUrl(null);
+            setError(PREVIEW_SERVICE_SLEEPING_MESSAGE);
+            setErrorCode(PREVIEW_SERVICE_SLEEPING_CODE);
+          }
+          return;
+        }
         const next = statusFromPayload(payload, workspaceStatus);
         if (next.state !== "ready") {
           // The runtime died post-ready. statusFromPayload maps a stopped
@@ -1078,6 +1098,8 @@ export default function StudioPreviewPanel({
             adopted.state === "ready" ||
             adopted.errorCode === PREVIEW_SERVICE_SLEEPING_CODE
           ) {
+            previewSleepingRef.current =
+              adopted.errorCode === PREVIEW_SERVICE_SLEEPING_CODE;
             setState(adopted.state);
             setPreviewUrl(adopted.url);
             setError(adopted.error);
@@ -1107,10 +1129,16 @@ export default function StudioPreviewPanel({
           setErrorCode(null);
           setFrameKey((value) => value + 1);
         } else {
-          setState("failed");
+          const probeText = probe ? await probe.text().catch(() => "") : "";
+          const sleeping =
+            probe?.status === 503 &&
+            (probeText.includes(PREVIEW_SERVICE_SLEEPING_CODE) ||
+              isSleptServiceText(probeText));
+          previewSleepingRef.current = sleeping;
+          setState(sleeping ? "unreachable" : "failed");
           setPreviewUrl(null);
-          setError(probe?.status === 404 ? "Nothing to preview yet — this project has no index.html built. Build it in chat, then Retry." : probe ? `index.html is not being served for this project (HTTP ${probe.status}).` : "The static preview could not be reached. Retry to check it again.");
-          setErrorCode(null);
+          setError(sleeping ? PREVIEW_SERVICE_SLEEPING_MESSAGE : probe?.status === 404 ? "Nothing to preview yet — this project has no index.html built. Build it in chat, then Retry." : probe ? `index.html is not being served for this project (HTTP ${probe.status}).` : "The static preview could not be reached. Retry to check it again.");
+          setErrorCode(sleeping ? PREVIEW_SERVICE_SLEEPING_CODE : null);
         }
         return;
       }
@@ -1157,6 +1185,8 @@ export default function StudioPreviewPanel({
         const shaped = payload !== null && (typeof payload.runtimeStatus === "string" || typeof payload.runtimeError === "string" || typeof payload.runtimeErrorCode === "string");
         if (!shaped) throw new Error(typeof payload?.runtimeError === "string" ? payload.runtimeError : `Preview preparation failed (${response.status})`);
         const failedNext = statusFromPayload(payload, workspaceStatus);
+        previewSleepingRef.current =
+          failedNext.errorCode === PREVIEW_SERVICE_SLEEPING_CODE;
         setState(failedNext.errorCode === PREVIEW_SERVICE_SLEEPING_CODE ? "unreachable" : "failed");
         setPreviewUrl(null);
         setError(failedNext.error ?? "The preview did not start. Retry, or check that the project has an index.html.");
@@ -1213,6 +1243,7 @@ export default function StudioPreviewPanel({
   // Keyed on the project ID only — never the display name, which is not unique.
   useEffect(() => {
     activeProjectRef.current = projectId;
+    previewSleepingRef.current = false;
     startTokenRef.current++;
     startInFlightRef.current = false;
     setPreviewPreparing(false);
@@ -1505,7 +1536,7 @@ export default function StudioPreviewPanel({
   // not raise onError for HTTP 404/5xx, so the probe is what catches a
   // runtime that reports ready while serving nothing.
   useEffect(() => {
-    if (!isLive || !effectivePreviewUrl) {
+    if (!isLive || !effectivePreviewUrl || previewSleeping) {
       probedUrlRef.current = null;
       return;
     }
@@ -1529,10 +1560,26 @@ export default function StudioPreviewPanel({
           setFrameCheck("ok");
           setFrameError(null);
         } else {
+          const text = await response.text().catch(() => "");
+          const sleeping =
+            response.status === 503 &&
+            (text.includes(PREVIEW_SERVICE_SLEEPING_CODE) ||
+              isSleptServiceText(text));
           setFrameCheck("failed");
-          setFrameError(response.status === 404
-            ? "The preview address returned 404 — index.html was not found for this project."
-            : `The preview address returned HTTP ${response.status}.`);
+          if (sleeping) {
+            // Stop here: unmounting the iframe ends its repeated 503
+            // loads, and the plain asleep state waits for manual Retry.
+            previewSleepingRef.current = true;
+            setState("unreachable");
+            setPreviewUrl(null);
+            setError(PREVIEW_SERVICE_SLEEPING_MESSAGE);
+            setErrorCode(PREVIEW_SERVICE_SLEEPING_CODE);
+            setFrameError(PREVIEW_SERVICE_SLEEPING_MESSAGE);
+          } else {
+            setFrameError(response.status === 404
+              ? "The preview address returned 404 — index.html was not found for this project."
+              : `The preview address returned HTTP ${response.status}.`);
+          }
         }
       } catch {
         if (cancelled) return;
@@ -1557,7 +1604,7 @@ export default function StudioPreviewPanel({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [isLive, effectivePreviewUrl, frameKey]);
+  }, [isLive, effectivePreviewUrl, frameKey, previewSleeping]);
 
   const handleRetry = useCallback(() => {
     setFrameCheck("checking");
@@ -1568,7 +1615,8 @@ export default function StudioPreviewPanel({
       // Retry means "check whether it woke / actual static files are
       // ready now" — never fire a prepare POST into a service Larry
       // intentionally slept.
-      void loadStatus(true);
+      previewSleepingRef.current = false;
+      void loadStatus(true, true);
       return;
     }
     autoStartedForRef.current = projectId;
@@ -1923,7 +1971,7 @@ export default function StudioPreviewPanel({
             {starterStripText}
           </div>
         )}
-        {isLive && displayUrl && !frameFailed ? (
+        {isLive && displayUrl && !frameFailed && !previewSleeping ? (
           <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto rounded-lg border shadow-sm" style={{ borderColor: "var(--studio-border-strong)", backgroundColor: "var(--studio-surface)" }}>
             <iframe
               key={frameKey}
