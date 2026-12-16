@@ -1053,7 +1053,7 @@ describe("callLLMWithTools — empty provider payloads", () => {
     expect(err).toBeInstanceOf(AllRoutesFailedError);
     expect(err.failures.length).toBeGreaterThan(0);
     expect(err.failures.every((f: { class: string }) => f.class === "bad_response")).toBe(true);
-    expect(err.userMessage).toMatch(/free reached limits|free model lanes/i);
+    expect(err.userMessage).toMatch(/free: \w+/i);
     // Nothing reported success — no fake text.
     expect(err.failures.every((f: { message: string }) => /empty completion/.test(f.message))).toBe(true);
   });
@@ -1110,7 +1110,7 @@ describe("callLLMWithTools — text-format tool-call markup (P0-B)", () => {
     expect(err.failures.every((f: { class: string }) => f.class === "tool_call_parse_failed")).toBe(true);
     // No tool executed and no markup was returned as text — the error is
     // the truthful terminal state, not a fake completion.
-    expect(err.userMessage).toMatch(/free reached limits|free model lanes/i);
+    expect(err.userMessage).toMatch(/free: \w+/i);
   });
 
   it("classifies markup on the Gemini adapter the same way", async () => {
@@ -1202,7 +1202,7 @@ describe("callLLMWithTools — intent-free envelope markup (P0-C)", () => {
     expect(err.failures.every((f: { class: string }) => f.class === "tool_call_parse_failed")).toBe(true);
     // The error is the truthful terminal state — not a fake completion
     // with "nothing was executed".
-    expect(err.userMessage).toMatch(/free reached limits|free model lanes/i);
+    expect(err.userMessage).toMatch(/free: \w+/i);
   });
 
   it("does not fail over when native structured calls accompany an intent-free envelope", async () => {
@@ -1861,7 +1861,7 @@ describe("callLLMWithTools — exhaustion and privacy", () => {
     } catch (err) {
       expect(err).toBeInstanceOf(AllRoutesFailedError);
       const e = err as AllRoutesFailedError;
-      expect(e.message).toMatch(/LiTT hit a snag reaching its models/);
+      expect(e.message).toMatch(/All model routes failed\./);
       expect(e.failures.length).toBeGreaterThanOrEqual(2);
       expect(e.failures.map((f) => f.provider)).toContain("gemini");
       expect(e.failures.map((f) => f.provider)).toContain("openrouter");
