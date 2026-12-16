@@ -22,15 +22,18 @@ import path from "path";
 
 const DEPLOYMENT_URL = process.env.E2E_BASE_URL ?? "http://127.0.0.1:3001";
 const userEmail = process.env.CLERK_TEST_USER_E2E_EMAIL;
+const configuredIsolationUserEmail = process.env.CLERK_TEST_USER_B_EMAIL?.trim();
 const userAuthFile = path.join(__dirname, ".clerk", "user-e2e.json");
 const userBAuthFile = path.join(__dirname, ".clerk", "user-e2e-b.json");
 
 /**
  * Dedicated second dev-instance user for cross-account isolation tests.
- * Same email domain as the primary disposable test user; created only if it
- * does not already exist. It is a DEV-instance user (sk_test_ only) and never
- * touches production data. The password is random and unused (sign-in is by
- * Clerk testing ticket).
+ * In CI, CLERK_TEST_USER_B_EMAIL should reference the existing approved
+ * dedicated test identity (the Clerk dev instance has a 100-user quota, so
+ * creating a new user can hit `user_quota_exceeded`). A local fallback creates
+ * a same-domain user only when CLERK_TEST_USER_B_EMAIL is not configured. It is
+ * a DEV-instance user (sk_test_ only) and never touches production data. The
+ * password is random and unused (sign-in is by Clerk testing ticket).
  */
 function isolationUserEmail(): string {
   const base = userEmail ?? "";
@@ -108,7 +111,12 @@ setup("create and authenticate isolation user B (dev instance)", async ({ page, 
     process.env.CLERK_SECRET_KEY,
     "Clerk dev secret key (sk_test_*) must be provided via e2e/env.e2e",
   ).toMatch(/^sk_test_/);
-  const emailB = isolationUserEmail();
+  expect(userEmail, "CLERK_TEST_USER_E2E_EMAIL must be set for isolation tests").toBeDefined();
+  const emailB = configuredIsolationUserEmail || isolationUserEmail();
+  expect(
+    emailB.toLowerCase(),
+    "isolation user B must have a different email from primary test user A",
+  ).not.toBe(userEmail!.toLowerCase());
   const clerkClient = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY });
 
   const existing = await withClerkRetry("clerk users.getUserList (isolation B)", () =>
@@ -116,6 +124,11 @@ setup("create and authenticate isolation user B (dev instance)", async ({ page, 
   );
   let userB = existing.data?.[0];
   if (!userB) {
+    if (configuredIsolationUserEmail) {
+      throw new Error(
+        `CLERK_TEST_USER_B_EMAIL (${emailB}) does not reference an existing Clerk dev user; create/provision the dedicated test identity in the dev instance instead of relying on the 100-user quota`,
+      );
+    }
     const password = `E2e!${randomBytes(18).toString("base64url")}9aA`;
     userB = await withClerkRetry("clerk users.createUser (isolation B)", () =>
       clerkClient.users.createUser({
@@ -145,6 +158,10 @@ setup("create and authenticate isolation user B (dev instance)", async ({ page, 
     () => (window as Window & { Clerk?: { user?: { id?: string } | null } }).Clerk?.user?.id,
   );
   expect(clerkUserIdB, "isolation user B Clerk session should be active").toBeTruthy();
+  expect(
+    clerkUserIdB,
+    "isolation user B sign-in must match the dedicated Clerk user B",
+  ).toBe(userB.id);
   const existingA = await withClerkRetry("clerk users.getUserList (user A)", () =>
     clerkClient.users.getUserList({ emailAddress: [userEmail!], limit: 1 }),
   );
