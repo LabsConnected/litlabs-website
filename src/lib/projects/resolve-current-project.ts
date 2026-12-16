@@ -13,6 +13,7 @@
 
 import { supabaseAdmin } from "@/lib/supabase";
 import type { StudioProjectRow, LegacyProjectRow } from "./types";
+import { pickCleanDefaultProject } from "./project-visibility";
 
 export interface CurrentProject {
   projectId: string;
@@ -119,7 +120,7 @@ async function resolveLatestStudioProject(
     .eq("user_id", userId)
     .eq("is_system", false)
     .order("updated_at", { ascending: false })
-    .limit(1);
+    .limit(20);
 
   if (error) {
     console.error("[resolveCurrentProject] studio_projects latest error:", {
@@ -131,9 +132,8 @@ async function resolveLatestStudioProject(
     return null;
   }
 
-  if (data && data.length > 0) {
-    return normalizeStudioRow(data[0] as StudioProjectRow);
-  }
+  const clean = pickCleanDefaultProject((data ?? []) as StudioProjectRow[]);
+  if (clean) return normalizeStudioRow(clean);
 
   return null;
 }
