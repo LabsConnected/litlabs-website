@@ -26,13 +26,17 @@ describe("MobileToolsSheet", () => {
     renderSheet();
     expect(screen.getByText("Create")).toBeInTheDocument();
     expect(screen.getByText("Build")).toBeInTheDocument();
-    for (const id of ["image", "video", "audio", "music"]) {
+    for (const id of ["website", "slides", "apps", "image", "video", "edit", "audio", "games", "spreadsheet", "research"]) {
       expect(screen.getByTestId(`mobile-tool-${id}`)).toBeInTheDocument();
     }
     expect(screen.getByText("Generate images")).toBeInTheDocument();
     expect(screen.getByText("Generate video")).toBeInTheDocument();
     expect(screen.getByText("Voiceover & speech")).toBeInTheDocument();
-    expect(screen.getByText("Generate music")).toBeInTheDocument();
+    expect(screen.getByText("FREE ONLY")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-provider-auto-free")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-provider-ollama-pair")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-provider-api-connect")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-tool-plugins")).toBeInTheDocument();
   });
 
   it("routes each create tile to its handler", () => {
@@ -43,8 +47,7 @@ describe("MobileToolsSheet", () => {
     expect(handlers.onOpenVideo).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByTestId("mobile-tool-audio"));
     expect(handlers.onOpenAudio).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByTestId("mobile-tool-music"));
-    expect(handlers.onOpenMusic).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("mobile-tool-website"));
   });
 
   it("renders all six build tool rows with descriptions", () => {

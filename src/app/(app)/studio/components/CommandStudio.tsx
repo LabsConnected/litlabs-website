@@ -3897,6 +3897,8 @@ function CommandStudioContent() {
         executionMode={executionMode}
         onExecutionModeChange={setExecutionMode}
         executionHint={executionHint}
+        modelLabel={modelLabel}
+        onOpenSelector={openSelector}
       />
     </>
   );
@@ -5546,6 +5548,9 @@ function CommandStudioContent() {
               onOpenAudio={openMobileTool(() => { setCreateMode("audio"); setDestination("create"); })}
               onOpenMusic={openMobileTool(() => { setCreateMode("music"); setDestination("create"); })}
               onOpenLeads={openMobileTool(() => { setDestination("more"); setMoreMode("leads"); })}
+              modelLabel={modelLabel}
+              onCreatePrompt={(prompt) => { setComposerValue(prompt); setMobileToolsOpen(false); openMobileChat(); }}
+              onOpenPlugins={openMobileTool(() => { setDestination("more"); setMoreMode("plugins"); })}
               tasks={studioTasks.tasks}
               activeTaskId={studioTasks.activeTaskId}
               onSelectTask={(task) => { void activateStudioTask(task); setMobileToolsOpen(false); }}
