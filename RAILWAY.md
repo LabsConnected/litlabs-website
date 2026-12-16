@@ -174,7 +174,7 @@ All production env vars must be set on the Railway web service.
 - `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`
 - `CLERK_SECRET_KEY`
 - `CLERK_WEBHOOK_SECRET`
-- `NEXT_PUBLIC_CLERK_PROXY_URL` — Clerk Frontend API proxy URL (https://www.litlabs.net/__clerk/)
+- `NEXT_PUBLIC_CLERK_PROXY_URL` — MUST NOT be set in production. Canonical auth: ClerkProvider `proxyUrl` is selected in code (`src/lib/clerk-proxy.ts`): production key pair (pk_live/sk_live) → `https://www.litlabs.net/__clerk`; DEV/staging test keys → no proxy, own Clerk instance directly, never production (browser-facing; `__client` cookie + OAuth callback both land on www after Cloudflare apex→www redirect), while `src/proxy.ts` asserts the Dashboard-registered apex proxy identity `https://litlabs.net/__clerk` upstream. Direct-FAPI (no proxy) and apex proxyUrl both broke Google sign-in on 2026-12-15 (`authorization_invalid`/`no_valid_client`, blank form). Google redirect URI stays `https://litlabs.net/__clerk/v1/oauth_callback`.
 - `AUTH_SECRET`
 - `TURNSTILE_SECRET_KEY`
 - `NEXT_PUBLIC_TURNSTILE_SITE_KEY`

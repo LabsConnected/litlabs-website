@@ -2,6 +2,7 @@ import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 import { clerkFrontendApiProxy } from "@clerk/backend/proxy";
 import { NextResponse, NextRequest } from "next/server";
 import { isAnonymousDevAllowed, isClerkConfigured, isDeployed } from "@/lib/env";
+import { shouldProxyClerkFrontendApi } from "@/lib/clerk-proxy";
 
 // ─── Bot detection ────────────────────────────────────────────────
 // Merged from the former src/middleware.ts. Next.js 16 forbids having
@@ -599,6 +600,17 @@ const CLOUDFLARE_HOP_HEADERS: readonly string[] = [
 async function handleClerkProxy(req: NextRequest): Promise<NextResponse | null> {
   if (!req.nextUrl.pathname.startsWith("/__clerk")) return null;
   if (!isDeployed()) return null;
+  // Environment isolation: only the production key pair proxies to the
+  // production Frontend API. DEV/staging (pk_test/sk_test) use their own
+  // Clerk instance directly; mismatched pairs never proxy.
+  if (
+    !shouldProxyClerkFrontendApi(
+      process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY,
+      process.env.CLERK_SECRET_KEY,
+    )
+  ) {
+    return null;
+  }
 
   const requestHeaders = new Headers(req.headers);
 
