@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   decryptCredential,
   deleteCredential,
+  refreshCredentialStatuses,
+  revokeCredential,
   encryptCredential,
   listCredentials,
   mockCredentialTester,
@@ -62,6 +64,8 @@ describe("provider credential vault (BYOK PR B)", () => {
       ...encrypted,
       fingerprint: "x",
       verification: "unverified",
+      lastValidationMode: "none",
+      revokedAt: null,
       lastTestedAt: null,
       createdAt: "2026-12-15T00:00:00.000Z",
       updatedAt: "2026-12-15T00:00:00.000Z",
@@ -242,8 +246,10 @@ describe("provider credential vault (BYOK PR B)", () => {
     expect(store.audits.map((a) => a.action)).toContain("credential_rotated");
 
     expect(await deleteCredential(store, CUSTOMER, "groq")).toEqual({ deleted: true });
-    expect(store.rows.size).toBe(0);
-    expect(store.audits.map((a) => a.action)).toContain("credential_deleted");
+    // Stage 2: delete is revocation — tombstone kept, ciphertext wiped.
+    expect(store.rows.size).toBe(1);
+    expect([...store.rows.values()][0].ciphertext).toBe("");
+    expect(store.audits.map((a) => a.action)).toContain("credential_revoked");
     expect(JSON.stringify(store.audits)).not.toContain(FAKE_KEY);
   });
 
@@ -260,4 +266,62 @@ describe("provider credential vault (BYOK PR B)", () => {
     expect(redactSecret(`a ${FAKE_KEY} b ${FAKE_KEY}`, FAKE_KEY)).toBe("a [redacted] b [redacted]");
     expect(redactSecret("plain", null)).toBe("plain");
   });
+
 });
+
+describe("Stage 2: revocation, status refresh, live vs mocked labels", () => {
+  it("revoke wipes ciphertext, blocks resolve/test plainly, re-save reactivates unverified", async () => {
+    const store = fakeStore();
+    await saveCredential(store, { provider: "groq", apiKey: FAKE_KEY }, CUSTOMER, false, KEY_MATERIAL);
+    const pref = defaultPreference(CUSTOMER, false);
+    const revoked = await revokeCredential(store, CUSTOMER, "groq");
+    expect(revoked.revoked).toBe(true);
+    expect(revoked.metadata.connectionStatus).toBe("revoked");
+    expect(revoked.metadata.configured).toBe(false);
+    expect(revoked.metadata.fingerprint).toBeNull();
+    const resolved = await resolveCredentialForUse(store, {
+      requestingAccountId: CUSTOMER, credentialAccountId: CUSTOMER, provider: "groq", preference: pref,
+    }, KEY_MATERIAL);
+    expect(resolved.ok).toBe(false);
+    if (!resolved.ok) expect(resolved.reason).toContain("revoked");
+    const tested = await testCredential(store, CUSTOMER, "groq", mockCredentialTester(true), KEY_MATERIAL);
+    expect(tested.ok).toBe(false);
+    expect(tested.validationMode).toBe("none");
+    expect(tested.message).toContain("revoked");
+    // Idempotent, and another account cannot revoke or see it.
+    expect((await revokeCredential(store, CUSTOMER, "groq")).revoked).toBe(false);
+    expect((await revokeCredential(store, OTHER, "groq")).revoked).toBe(false);
+    const otherList = await listCredentials(store, OTHER);
+    expect(otherList.find((c) => c.provider === "groq")?.connectionStatus).toBe("not_configured");
+    const resaved = await saveCredential(store, { provider: "groq", apiKey: FAKE_KEY }, CUSTOMER, false, KEY_MATERIAL);
+    if (!resaved.ok) throw new Error(resaved.error);
+    expect(resaved.metadata.connectionStatus).toBe("configured_unverified");
+    expect(resaved.metadata.revokedAt).toBeNull();
+  });
+
+  it("refresh labels mocked vs live and only live verifies; failed live blocks resolve", async () => {
+    const store = fakeStore();
+    await saveCredential(store, { provider: "openai", apiKey: FAKE_KEY }, CUSTOMER, false, KEY_MATERIAL);
+    await saveCredential(store, { provider: "groq", apiKey: FAKE_KEY }, CUSTOMER, false, KEY_MATERIAL);
+    const mockedRefresh = await refreshCredentialStatuses(store, CUSTOMER, mockCredentialTester(true), KEY_MATERIAL);
+    expect(mockedRefresh.tests).toHaveLength(2);
+    expect(mockedRefresh.tests.every((t) => t.validationMode === "mocked" && t.mocked)).toBe(true);
+    expect(mockedRefresh.credentials.find((c) => c.provider === "openai")?.connectionStatus).toBe("configured_unverified");
+    expect(mockedRefresh.credentials.find((c) => c.provider === "openai")?.lastValidationMode).toBe("mocked");
+    expect(mockedRefresh.credentials.find((c) => c.provider === "openai")?.unverified).toBe(true);
+
+    const liveRefresh = await refreshCredentialStatuses(store, CUSTOMER, async (provider) => ({
+      ok: provider === "groq", mocked: false, httpStatus: provider === "groq" ? 200 : 401, message: "live",
+    }), KEY_MATERIAL);
+    expect(liveRefresh.tests.every((t) => t.validationMode === "live" && !t.mocked)).toBe(true);
+    expect(liveRefresh.credentials.find((c) => c.provider === "groq")?.connectionStatus).toBe("verified");
+    expect(liveRefresh.credentials.find((c) => c.provider === "openai")?.connectionStatus).toBe("failed");
+    const pref = { ...defaultPreference(CUSTOMER, false), mode: "AUTO" as const, allowPaid: true, monthlySpendCapCents: 500 };
+    const resolved = await resolveCredentialForUse(store, {
+      requestingAccountId: CUSTOMER, credentialAccountId: CUSTOMER, provider: "openai", preference: pref,
+    }, KEY_MATERIAL);
+    expect(resolved.ok).toBe(false);
+    if (!resolved.ok) expect(resolved.reason).toContain("failed its last live test");
+  });
+});
+

@@ -47,7 +47,9 @@ export const PREMIUM_CREDENTIAL_PROVIDERS: ReadonlySet<CredentialProvider> = new
   "openrouter",
 ]);
 
-export type CredentialVerification = "unverified" | "verified" | "failed";
+export type CredentialVerification = "unverified" | "verified" | "failed" | "revoked";
+/** How the last validation ran. Mocked never proves a live integration. */
+export type CredentialValidationMode = "live" | "mocked" | "none";
 
 export interface CredentialRow {
   accountId: string;
@@ -58,6 +60,8 @@ export interface CredentialRow {
   /** SHA-256 fingerprint prefix. Identifies a key without revealing it. */
   fingerprint: string;
   verification: CredentialVerification;
+  lastValidationMode: CredentialValidationMode;
+  revokedAt: string | null;
   lastTestedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -70,6 +74,10 @@ export interface CredentialMetadata {
   fingerprint: string | null;
   maskedLabel: string | null;
   verification: CredentialVerification | null;
+  /** Plain connection status for Studio display (Stage 4 consumes this). */
+  connectionStatus: "not_configured" | "configured_unverified" | "verified" | "failed" | "revoked";
+  lastValidationMode: CredentialValidationMode;
+  revokedAt: string | null;
   /** True while a premium integration has not been proven by a real test. */
   unverified: boolean;
   pricingLabel: string;
@@ -82,6 +90,7 @@ export type CredentialAuditAction =
   | "credential_rotated"
   | "credential_tested"
   | "credential_deleted"
+  | "credential_revoked"
   | "credential_resolved"
   | "credential_access_denied";
 
@@ -214,9 +223,13 @@ function toMetadata(row: CredentialRow | null, provider: CredentialProvider): Cr
   return {
     provider,
     label: PROVIDER_LABELS[provider],
-    configured: row !== null,
-    fingerprint: row?.fingerprint ?? null,
-    maskedLabel: row ? `Key •••• ${row.fingerprint.slice(0, 4)}` : null,
+    configured: row !== null && verification !== "revoked",
+    connectionStatus:
+      row === null ? "not_configured" : verification === "revoked" ? "revoked" : verification === "verified" ? "verified" : verification === "failed" ? "failed" : "configured_unverified",
+    lastValidationMode: row?.lastValidationMode ?? "none",
+    revokedAt: row?.revokedAt ?? null,
+    fingerprint: verification === "revoked" ? null : (row?.fingerprint ?? null),
+    maskedLabel: row && verification !== "revoked" ? `Key •••• ${row.fingerprint.slice(0, 4)}` : null,
     verification,
     unverified: PREMIUM_CREDENTIAL_PROVIDERS.has(provider) && verification !== "verified",
     pricingLabel: status?.pricingLabel ?? "Your API account pays",
@@ -265,6 +278,8 @@ export async function saveCredential(
     fingerprint: credentialFingerprint(secret),
     // A new or rotated key is unproven until a real test passes.
     verification: "unverified",
+    lastValidationMode: "none",
+    revokedAt: null,
     lastTestedAt: null,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
@@ -294,21 +309,67 @@ export async function listCredentials(
   return CREDENTIAL_PROVIDERS.map((provider) => toMetadata(own.get(provider) ?? null, provider));
 }
 
+/**
+ * Revoke a credential (Stage 2 semantics): the ciphertext is wiped and a
+ * tombstone remains so status reads "revoked", resolve/test fail plainly,
+ * and the audit trail keeps the fingerprint. Revoking is idempotent and
+ * account-scoped: another account's key looks exactly like no key.
+ * Saving a fresh key after revocation reactivates the provider as
+ * unverified. Rotation likewise resets verification (see saveCredential).
+ */
+export async function revokeCredential(
+  store: CredentialStore,
+  accountId: string,
+  provider: CredentialProvider,
+): Promise<{ revoked: boolean; metadata: CredentialMetadata }> {
+  const existing = await store.get(accountId, provider);
+  if (!existing || existing.accountId !== accountId || existing.verification === "revoked") {
+    return { revoked: false, metadata: toMetadata(existing?.accountId === accountId ? existing : null, provider) };
+  }
+  const now = new Date().toISOString();
+  const tombstone: CredentialRow = {
+    ...existing,
+    ciphertext: "",
+    iv: "",
+    tag: "",
+    verification: "revoked",
+    revokedAt: now,
+    updatedAt: now,
+  };
+  await store.upsert(tombstone);
+  await audit(store, accountId, provider, "credential_revoked", "success", existing.fingerprint);
+  return { revoked: true, metadata: toMetadata(tombstone, provider) };
+}
+
+/** Back-compat name: delete now means revoke (tombstone, not silent erase). */
 export async function deleteCredential(
   store: CredentialStore,
   accountId: string,
   provider: CredentialProvider,
 ): Promise<{ deleted: boolean }> {
-  const existing = await store.get(accountId, provider);
-  if (!existing || existing.accountId !== accountId) {
-    // Same answer whether the key is absent or belongs to someone else.
-    return { deleted: false };
+  const { revoked } = await revokeCredential(store, accountId, provider);
+  return { deleted: revoked };
+}
+
+/**
+ * Refresh connection status by re-validating every configured key.
+ * Live validation hits the provider's models/auth endpoint on the user's
+ * own account (no inference, no spend). A mocked tester is labeled
+ * mocked in every result and never marks a key verified.
+ */
+export async function refreshCredentialStatuses(
+  store: CredentialStore,
+  accountId: string,
+  tester: CredentialTester = realCredentialTester,
+  keyMaterial?: string,
+): Promise<{ credentials: CredentialMetadata[]; tests: CredentialTestResult[] }> {
+  const before = await listCredentials(store, accountId);
+  const tests: CredentialTestResult[] = [];
+  for (const meta of before) {
+    if (!meta.configured) continue;
+    tests.push(await testCredential(store, accountId, meta.provider, tester, keyMaterial));
   }
-  const deleted = await store.delete(accountId, provider);
-  if (deleted) {
-    await audit(store, accountId, provider, "credential_deleted", "success", existing.fingerprint);
-  }
-  return { deleted };
+  return { credentials: await listCredentials(store, accountId), tests };
 }
 
 // ─── Credential testing ──────────────────────────────────────────
@@ -318,6 +379,8 @@ export interface CredentialTestResult {
   ok: boolean;
   /** True when the test was mocked; the integration stays unverified. */
   mocked: boolean;
+  /** "live" = real provider response; "mocked" = labeled test double. */
+  validationMode: CredentialValidationMode;
   unverified: boolean;
   message: string;
   httpStatus: number | null;
@@ -406,13 +469,16 @@ export async function testCredential(
   keyMaterial?: string,
 ): Promise<CredentialTestResult> {
   const row = await store.get(accountId, provider);
-  if (!row || row.accountId !== accountId) {
+  if (!row || row.accountId !== accountId || row.verification === "revoked") {
     return {
       provider,
       ok: false,
       mocked: false,
+      validationMode: "none",
       unverified: PREMIUM_CREDENTIAL_PROVIDERS.has(provider),
-      message: `No ${PROVIDER_LABELS[provider]} key saved for this account`,
+      message: row?.verification === "revoked"
+        ? `${PROVIDER_LABELS[provider]} key was revoked for this account; save a new key to reconnect`
+        : `No ${PROVIDER_LABELS[provider]} key saved for this account`,
       httpStatus: null,
     };
   }
@@ -425,6 +491,7 @@ export async function testCredential(
       provider,
       ok: false,
       mocked: false,
+      validationMode: "none",
       unverified: PREMIUM_CREDENTIAL_PROVIDERS.has(provider),
       message: "Saved key could not be decrypted; save it again",
       httpStatus: null,
@@ -440,7 +507,13 @@ export async function testCredential(
     : result.ok
       ? "verified"
       : "failed";
-  await store.upsert({ ...row, verification, lastTestedAt: now, updatedAt: now });
+  await store.upsert({
+    ...row,
+    verification,
+    lastValidationMode: result.mocked ? "mocked" : "live",
+    lastTestedAt: now,
+    updatedAt: now,
+  });
   await audit(
     store,
     accountId,
@@ -453,6 +526,7 @@ export async function testCredential(
     provider,
     ok: result.ok,
     mocked: result.mocked,
+    validationMode: result.mocked ? "mocked" : "live",
     unverified: PREMIUM_CREDENTIAL_PROVIDERS.has(provider) && verification !== "verified",
     message: redactSecret(result.message, secret),
     httpStatus: result.httpStatus,
@@ -514,6 +588,14 @@ export async function resolveCredentialForUse(
   if (!row || row.accountId !== credentialAccountId) {
     return { ok: false, reason: `No ${PROVIDER_LABELS[provider]} key saved for this account` };
   }
+  if (row.verification === "revoked") {
+    await audit(store, requestingAccountId, provider, "credential_access_denied", "denied", row.fingerprint);
+    return { ok: false, reason: `${PROVIDER_LABELS[provider]} key was revoked; save a new key to reconnect` };
+  }
+  if (row.verification === "failed") {
+    await audit(store, requestingAccountId, provider, "credential_access_denied", "denied", row.fingerprint);
+    return { ok: false, reason: `${PROVIDER_LABELS[provider]} key failed its last live test; test or replace it first` };
+  }
   try {
     const secret = decryptCredential(row, keyMaterial);
     await audit(store, requestingAccountId, provider, "credential_resolved", "success", row.fingerprint);
@@ -534,6 +616,8 @@ interface CredentialDbRow {
   encryption_tag: string;
   fingerprint: string;
   verification: CredentialVerification;
+  last_validation_mode: CredentialValidationMode | null;
+  revoked_at: string | null;
   last_tested_at: string | null;
   created_at: string;
   updated_at: string;
@@ -548,6 +632,8 @@ function fromDb(row: CredentialDbRow): CredentialRow {
     tag: row.encryption_tag,
     fingerprint: row.fingerprint,
     verification: row.verification,
+    lastValidationMode: row.last_validation_mode ?? "none",
+    revokedAt: row.revoked_at ?? null,
     lastTestedAt: row.last_tested_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -587,6 +673,8 @@ export function supabaseCredentialStore(): CredentialStore | null {
           encryption_tag: row.tag,
           fingerprint: row.fingerprint,
           verification: row.verification,
+          last_validation_mode: row.lastValidationMode,
+          revoked_at: row.revokedAt,
           last_tested_at: row.lastTestedAt,
           created_at: row.createdAt,
           updated_at: row.updatedAt,

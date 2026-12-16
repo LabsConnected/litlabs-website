@@ -18,7 +18,7 @@
 // captured into the failure annotation so a still-dying sub-shard names its
 // unhandled error instead of another blind cycle. Unhandled errors are never
 // ignored and no test is weakened.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 
 const shard = process.argv[2];
@@ -112,6 +112,40 @@ if (process.env.CI_SHARD_DRY === "1") {
   console.log(`shard ${shard} -> ${plan.join(", ")} heap=3072 workers=2`);
   process.exit(0);
 }
+
+// Shard 3/8 carries tests/preview-static-token-browser.test.ts, which
+// launches real Chromium via @playwright/test. The workflow's
+// `pnpm exec playwright install` step can resolve a different Playwright
+// CLI/revision than the @playwright/test the suite imports (or fail
+// before the always() shards run), leaving the exact executable the
+// suite needs missing. Verify the executable @playwright/test itself
+// resolves, and install that revision through its own CLI when absent.
+// No test is skipped or weakened: a failed install fails the shard.
+async function ensurePlaywrightChromium() {
+  let executable;
+  try {
+    const { chromium } = await import("@playwright/test");
+    executable = chromium.executablePath();
+  } catch (e) {
+    console.log(`::error title=playwright chromium::cannot resolve @playwright/test chromium: ${clean(e.message)}`);
+    return 1;
+  }
+  if (executable && existsSync(executable)) {
+    console.log(`[ci-shard] playwright chromium present: ${executable}`);
+    return 0;
+  }
+  console.log(`[ci-shard] playwright chromium missing (${executable ?? "unknown path"}); installing via @playwright/test CLI`);
+  const cli = "node_modules/@playwright/test/cli.js";
+  const res = spawnSync(process.execPath, [cli, "install", "chromium"], { stdio: "inherit" });
+  if (res.status !== 0 || !executable || !existsSync(executable)) {
+    console.log(`::error title=playwright chromium::install failed (exit ${res.status ?? "unknown"}); executable still missing: ${executable ?? "unknown"}`);
+    return 1;
+  }
+  console.log(`[ci-shard] playwright chromium installed: ${executable}`);
+  return 0;
+}
+const chromiumCode = await ensurePlaywrightChromium();
+if (chromiumCode !== 0) process.exit(chromiumCode);
 let exitCode = 0;
 for (const one of plan) {
   const code = await runShard(one);

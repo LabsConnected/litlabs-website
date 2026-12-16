@@ -154,9 +154,13 @@ function activeProjectKey(userId: string | null): string {
 
 function getActiveProjectId(serverProjectId: string | null | undefined, userId: string | null | undefined): string | null {
   if (typeof window === "undefined") return serverProjectId ?? null;
-  // Server-resolved project ID is authoritative.
-  // localStorage is only a fallback cache, scoped by user.
-  return serverProjectId ?? localStorage.getItem(activeProjectKey(userId ?? null)) ?? null;
+  // Server-resolved project ID is authoritative — including null,
+  // which is the clean-start state (Larry 2026-12-15): a cached old
+  // project must never resurrect itself into a fresh Studio entry.
+  // localStorage is only a fallback when the caller has not resolved
+  // a server project at all (undefined).
+  if (serverProjectId !== undefined) return serverProjectId;
+  return localStorage.getItem(activeProjectKey(userId ?? null)) ?? null;
 }
 
 /**
