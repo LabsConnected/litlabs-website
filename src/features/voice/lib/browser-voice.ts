@@ -236,6 +236,7 @@ export interface VoicePreset {
   id: VoicePresetId;
   label: string;
   match: RegExp;
+  locale: string;
   pitch: number;
   rate: number;
   /** Real Microsoft Edge neural voice used by the free server route. */
@@ -251,12 +252,12 @@ export interface VoicePreset {
  * the picker entirely, and robotic legacy duplicates are not offered.
  */
 export const VOICE_PRESETS: ReadonlyArray<VoicePreset> = [
-  { id: "woman", label: "Woman", match: /google us english/i, pitch: 1.08, rate: 1.02, edgeVoice: null, gender: "woman" },
-  { id: "aria", label: "Aria", match: /\baria\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-AriaNeural", gender: "woman" },
-  { id: "jenny", label: "Jenny", match: /\bjenny\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-JennyNeural", gender: "woman" },
-  { id: "guy", label: "Guy", match: /\bguy\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-GuyNeural", gender: "man" },
-  { id: "sonia", label: "Sonia", match: /\bsonia\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-GB-SoniaNeural", gender: "woman" },
-  { id: "natasha", label: "Natasha", match: /\bnatasha\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-AU-NatashaNeural", gender: "woman" },
+  { id: "woman", locale: "en-US", label: "Woman", match: /google us english/i, pitch: 1.08, rate: 1.02, edgeVoice: null, gender: "woman" },
+  { id: "aria", locale: "en-US", label: "Aria", match: /\baria\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-AriaNeural", gender: "woman" },
+  { id: "jenny", locale: "en-US", label: "Jenny", match: /\bjenny\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-JennyNeural", gender: "woman" },
+  { id: "guy", locale: "en-US", label: "Guy", match: /\bguy\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-US-GuyNeural", gender: "man" },
+  { id: "sonia", locale: "en-GB", label: "Sonia", match: /\bsonia\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-GB-SoniaNeural", gender: "woman" },
+  { id: "natasha", locale: "en-AU", label: "Natasha", match: /\bnatasha\b/i, pitch: 1.0, rate: 1.0, edgeVoice: "en-AU-NatashaNeural", gender: "woman" },
 ];
 
 /** Larry hates this voice; it is never offered or selected. */

@@ -248,6 +248,42 @@ describe("New Chat (board chat panel) — restore-overwrite regression", () => {
     expect(state.messagesByConversationId["conv-fresh"]).toEqual([]);
   });
 
+  it("clears the old transcript immediately on New Chat, before the server answers", async () => {
+    const { result } = renderHook(() =>
+      useCanonicalConversation({ serverProjectId: "proj-1" }),
+    );
+    await settle();
+    expect(useConversationStore.getState().selectedConversationId).toBe("conv-old");
+    expect(result.current.messages.length).toBeGreaterThan(0);
+
+    let resolvePost: ((r: Response) => void) | null = null;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if ((init?.method ?? "GET") === "POST" && url.startsWith("/api/studio/conversations")) {
+        return new Promise<Response>((resolve) => { resolvePost = resolve; });
+      }
+      return jsonResponse({ conversations: [OLD] });
+    }));
+
+    let pending: Promise<unknown> | null = null;
+    act(() => { pending = result.current.createConversation({ forceNew: true }); });
+    // Clean view right away — no stale failures while minting.
+    expect(useConversationStore.getState().selectedConversationId).toBeNull();
+    expect(result.current.messages).toEqual([]);
+    // Old conversation record/messages are preserved, not deleted.
+    expect(useConversationStore.getState().messagesByConversationId["conv-old"]?.length).toBe(2);
+
+    // Let authHeaders settle so the deferred POST is registered.
+    await settle();
+    expect(resolvePost).not.toBeNull();
+    await act(async () => {
+      resolvePost?.(jsonResponse({ conversation: FRESH, projectId: "proj-1" }, 201));
+      await pending;
+    });
+    expect(useConversationStore.getState().selectedConversationId).toBe("conv-fresh");
+    expect(result.current.messages).toEqual([]);
+  });
+
   it("an explicit New Chat asks the server for a fresh conversation (forceNew); an implicit create does not", async () => {
     navState.searchParams = new URLSearchParams();
     const { result } = renderHook(() =>
