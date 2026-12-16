@@ -216,8 +216,8 @@ describe("listProjects — complete owner history (system + legacy)", () => {
 
     const result = await listProjects("user-1");
     expect(result.projects.map((p) => p.id)).toEqual(["chat", "real"]);
-    expect(result.systemProjects.map((p) => p.id)).toEqual(["global"]);
-    expect(result.systemProjects[0].isSystem).toBe(true);
+    expect(result.systemProjects?.map((p) => p.id)).toEqual(["global"]);
+    expect(result.systemProjects?.[0]?.isSystem).toBe(true);
     expect(result.legacyOnly.map((p) => p.id)).toEqual(["legacy-1"]);
   });
 });
