@@ -268,7 +268,7 @@ test.describe("Studio isolation — cross-account ownership", () => {
       );
 
       // B's own conversation list must not include A's conversation.
-      const convListB = await bContext.request.get(`${BASE}/api/conversations`, {
+      const convListB = await bContext.request.get(`${BASE}/api/studio/conversations`, {
         headers: headersB,
       });
       expect(convListB.status()).toBe(200);

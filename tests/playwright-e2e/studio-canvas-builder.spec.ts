@@ -13,22 +13,26 @@ import type { Page, BrowserContext, APIRequestContext } from "@playwright/test";
  *   and a real Clerk dev-instance storage state produced by auth.setup.ts.
  *   No fabricated sessions, no middleware auth bypass.
  *
- * App-behavior notes verified against commit 2321394:
- * - `/studio?tool=design` mounts VisualCanvasBuilder. With NO active project it
- *   renders the project-less builder (CanvasToolbar/CanvasStage). With `?project=<id>`
- *   it renders ProjectDesignSurface instead — the editing UI is not shown.
+ * App-behavior notes verified against current main:
+ * - In the default Regular layout, Plan | Code | Media are the top-level
+ *   stages; Canvas & Design is retired as a standalone stage there.
+ * - In the opt-in Board layout (enabled through the persisted settings store
+ *   below, the same preference the Settings UI writes), `/studio?tool=design`
+ *   summons the Code panel and Canvas & Design is a view inside the Code box
+ *   (`code-box-view-canvas-design` → `code-box-canvas-design-view`). With
+ *   `?project=<id>` it mounts ProjectDesignSurface; with no project the Code
+ *   workspace shows its select-or-create-project state.
  * - The former first-run onboarding/welcome screen is retired (studio/page.tsx,
  *   Larry order 2026-11-25): zero-project signed-in users open Studio directly.
- * - `useCanvasFileSync` is a hook on VisualCanvasBuilder: it runs in BOTH
- *   branches. With a projectId it reads `.litt/canvas.json` (server-wins on
- *   load) and debounce-writes the canvas document (1.2 s) when it differs.
+ * - `useCanvasFileSync` is mounted by VisualCanvasBuilder in project mode: it
+ *   reads `.litt/canvas.json` (server-wins on load) and debounce-writes the
+ *   canvas document (1.2 s) when it differs.
  * - Canvas persistence file: `.litt/canvas.json` via
  *   POST /api/studio-projects/{id}/files {action:"read"|"write"} — that route
  *   proxies to the terminal-server workspace backend, so file-sync coverage
  *   additionally requires an E2E-scoped terminal-server.
- * - The toolbar save-state label ("saved"/"error"/…) is only rendered in the
- *   project-less builder; in project mode save failures are asserted at the
- *   API level (no false persistence) rather than via UI text.
+ * - Save failures are asserted at the API level (no false persistence) rather
+ *   than via retired project-less toolbar text.
  */
 
 const CANVAS_FILE = ".litt/canvas.json";
@@ -100,6 +104,44 @@ async function seedCanvasStorage(page: Page, text: string, updatedAt = Date.now(
     ({ key, doc }) => window.localStorage.setItem(key, JSON.stringify(doc)),
     { key: DOC_STORAGE_KEY, doc: seedCanvasDocument(text, updatedAt) },
   );
+}
+
+/**
+ * Enable the opt-in Board workspace before the next navigation. This is the
+ * same persisted choice the Settings "Enable advanced workspace" toggle
+ * writes; it is needed because the current Regular layout has no top-level
+ * Canvas & Design stage, while the Board Code panel hosts the Canvas & Design
+ * view.
+ */
+async function enableBoardLayout(page: Page) {
+  await page.addInitScript(() => {
+    window.localStorage.setItem(
+      "litt-studio-board-settings-v1",
+      JSON.stringify({ state: { layoutMode: "board" }, version: 0 }),
+    );
+  });
+}
+
+async function activateCanvasView(page: Page, projectId?: string) {
+  await page.goto(
+    projectId ? `/studio?tool=design&project=${projectId}` : "/studio?tool=design",
+    { waitUntil: "domcontentloaded" },
+  );
+  await expect(page.getByTestId("board-panel-code")).toBeVisible({ timeout: 60_000 });
+  const canvasView = page.getByTestId("code-box-canvas-design-view");
+  if (!(await canvasView.isVisible().catch(() => false))) {
+    await page.getByTestId("code-box-view-canvas-design").click();
+  }
+  await expect(canvasView).toBeVisible({ timeout: 30_000 });
+}
+
+async function activateCanvasViewAfterReload(page: Page) {
+  await expect(page.getByTestId("board-panel-code")).toBeVisible({ timeout: 60_000 });
+  const canvasView = page.getByTestId("code-box-canvas-design-view");
+  if (!(await canvasView.isVisible().catch(() => false))) {
+    await page.getByTestId("code-box-view-canvas-design").click();
+  }
+  await expect(canvasView).toBeVisible({ timeout: 30_000 });
 }
 
 /**
@@ -249,35 +291,43 @@ test.describe("onboarding gate → canvas builder", () => {
 
   // Current product decision: the first-run onboarding/welcome screen is
   // retired (studio/page.tsx, Larry order 2026-11-25). A zero-project signed-in
-  // user opens Studio directly into the project-less Canvas Builder; the old
-  // onboarding composer must not mount.
-  test("zero-project user opens project-less Canvas Builder, not retired onboarding", async ({ page }) => {
-    await seedCanvasStorage(page, SEED_TEXT);
+  // user opens Studio directly into the Board Code workspace; with no project
+  // the Code box shows its select-or-create state and never mounts the old
+  // onboarding composer.
+  test("zero-project user opens Board Code workspace directly, not retired onboarding", async ({ page }) => {
+    await enableBoardLayout(page);
     await page.goto("/studio?tool=design", { waitUntil: "domcontentloaded" });
-    await expect(page.getByTitle("Save", { exact: true })).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByText(SEED_TEXT)).toBeVisible();
+    await expect(page.getByTestId("board-panel-code")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("code-box-view-canvas-design")).toBeVisible();
+    await expect(
+      page.getByText("Select or create a project to start coding"),
+    ).toBeVisible({ timeout: 30_000 });
     await expect(page.getByLabel("What do you want to build?")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Start building" })).toHaveCount(0);
   });
 
   test("project creation transitions into the visual Canvas Builder", async ({ page, context }) => {
+    await enableBoardLayout(page);
     await page.goto("/studio", { waitUntil: "domcontentloaded" });
     const projectId = await createDisposableProject(context.request, page);
     try {
-      await page.goto(`/studio?tool=design&project=${projectId}`, {
-        waitUntil: "domcontentloaded",
-      });
+      const writeRequest = waitForCanvasWrite(page, projectId);
+      await seedCanvasStorage(page, SEED_TEXT);
+      await activateCanvasView(page, projectId);
       await expect(page.getByTestId("project-design-surface")).toBeVisible({ timeout: 60_000 });
       // The seeded local doc is debounce-written to the project workspace —
       // proves the builder's file-sync path is active in the design surface.
-      const writeRequest = waitForCanvasWrite(page, projectId);
-      await seedCanvasStorage(page, SEED_TEXT);
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await expect(page.getByTestId("project-design-surface")).toBeVisible({ timeout: 60_000 });
       await writeRequest;
       const file = await readCanvasFile(context.request, page, projectId);
       expect(file.ok).toBe(true);
       expect(file.content).toContain(SEED_TEXT);
+
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await activateCanvasViewAfterReload(page);
+      await expect(page.getByTestId("project-design-surface")).toBeVisible({ timeout: 60_000 });
+      const persisted = await readCanvasFile(context.request, page, projectId);
+      expect(persisted.ok).toBe(true);
+      expect(persisted.content).toContain(SEED_TEXT);
     } finally {
       await deleteProject(context.request, page, projectId);
     }
@@ -285,17 +335,17 @@ test.describe("onboarding gate → canvas builder", () => {
 
   test("canvas content persists across reload inside the created project", async ({ page, context }) => {
     const PERSIST_TEXT = "E2E persisted design text";
+    await enableBoardLayout(page);
     await page.goto("/studio", { waitUntil: "domcontentloaded" });
     const projectId = await createDisposableProject(context.request, page);
     try {
       const writeRequest = waitForCanvasWrite(page, projectId);
       await seedCanvasStorage(page, PERSIST_TEXT);
-      await page.goto(`/studio?tool=design&project=${projectId}`, {
-        waitUntil: "domcontentloaded",
-      });
+      await activateCanvasView(page, projectId);
       await expect(page.getByTestId("project-design-surface")).toBeVisible({ timeout: 60_000 });
       await writeRequest;
       await page.reload({ waitUntil: "domcontentloaded" });
+      await activateCanvasViewAfterReload(page);
       await expect(page.getByTestId("project-design-surface")).toBeVisible({ timeout: 60_000 });
       const file = await readCanvasFile(context.request, page, projectId);
       expect(file.ok).toBe(true);
@@ -323,6 +373,7 @@ test.describe("canvas file sync — disposable project", () => {
   }) => {
     // Load the authed shell first so the live Clerk session can mint the
     // fresh token the fixture API calls require (storage-state goes stale).
+    await enableBoardLayout(page);
     await page.goto("/studio", { waitUntil: "domcontentloaded" });
     const projectId = await createDisposableProject(context.request, page);
     try {
@@ -331,9 +382,7 @@ test.describe("canvas file sync — disposable project", () => {
       // project workspace on load.
       const writeRequest = waitForCanvasWrite(page, projectId);
       await seedCanvasStorage(page, SYNC_TEXT);
-      await page.goto(`/studio?tool=design&project=${projectId}`, {
-        waitUntil: "domcontentloaded",
-      });
+      await activateCanvasView(page, projectId);
       // With a project active the surface is project-first.
       await expect(page.getByTestId("project-design-surface")).toBeVisible({ timeout: 60_000 });
 
@@ -347,6 +396,7 @@ test.describe("canvas file sync — disposable project", () => {
 
       // Save+reload persistence: after reload the file still holds the edit.
       await page.reload({ waitUntil: "domcontentloaded" });
+      await activateCanvasViewAfterReload(page);
       const second = await readCanvasFile(context.request, page, projectId);
       expect(second.ok).toBe(true);
       expect(second.content).toContain(SYNC_TEXT);
@@ -356,6 +406,7 @@ test.describe("canvas file sync — disposable project", () => {
   });
 
   test("save-failure is truthful and recovers on retry", async ({ page, context }) => {
+    await enableBoardLayout(page);
     await page.goto("/studio", { waitUntil: "domcontentloaded" });
     const projectId = await createDisposableProject(context.request, page);
     const FAILED_TEXT = "E2E failed-write text";
@@ -374,9 +425,7 @@ test.describe("canvas file sync — disposable project", () => {
 
       const failedWrite = waitForCanvasWrite(page, projectId);
       await seedCanvasStorage(page, FAILED_TEXT);
-      await page.goto(`/studio?tool=design&project=${projectId}`, {
-        waitUntil: "domcontentloaded",
-      });
+      await activateCanvasView(page, projectId);
       await expect(page.getByTestId("project-design-surface")).toBeVisible({ timeout: 60_000 });
       await failedWrite;
 
@@ -390,6 +439,7 @@ test.describe("canvas file sync — disposable project", () => {
       // waitForRequest, so assert on the persisted result instead.
       await page.unroute(`**/api/studio-projects/${projectId}/files`);
       await page.reload({ waitUntil: "domcontentloaded" });
+      await activateCanvasViewAfterReload(page);
       await expect(page.getByTestId("project-design-surface")).toBeVisible({ timeout: 60_000 });
       await expect
         .poll(
@@ -407,6 +457,7 @@ test.describe("canvas file sync — disposable project", () => {
       const recoveredWrite = waitForCanvasWrite(page, projectId);
       await seedCanvasStorage(page, RECOVERED_TEXT);
       await page.reload({ waitUntil: "domcontentloaded" });
+      await activateCanvasViewAfterReload(page);
       await recoveredWrite;
 
       const afterRecovery = await readCanvasFile(context.request, page, projectId);

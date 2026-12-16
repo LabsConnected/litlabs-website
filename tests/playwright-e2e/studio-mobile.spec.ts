@@ -108,6 +108,15 @@ test.describe("Studio mobile usability — phone viewport", () => {
       }
       await page.setViewportSize({ width: 390, height: 844 });
 
+      // On a project-surface entry the chat sheet starts closed (the persisted
+      // preference from the first nav is respected and the slim top bar offers
+      // Back to chat). Return to the chat sheet before opening the tools menu.
+      const backToChat = page.getByTestId("mobile-back-to-chat");
+      if (await backToChat.isVisible().catch(() => false)) {
+        await backToChat.click();
+      }
+      await expect(page.getByTestId("litt-mobile-sheet")).toBeVisible({ timeout: 30_000 });
+
       // Preview is reachable from the mobile tools sheet and returns to chat.
       await page.getByTestId("litt-mobile-tools-button").click();
       await expect(page.getByTestId("mobile-tools-dialog")).toBeVisible();

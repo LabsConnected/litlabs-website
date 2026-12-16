@@ -435,7 +435,7 @@ test.describe("Studio conversational generation (mocked LLM)", () => {
         .poll(
           async () => {
             const listResp = await context.request.get(
-              `${BASE}/api/conversations/${conv.id}/messages`,
+              `${BASE}/api/studio/conversations/${conv.id}/messages`,
               { headers: await freshAuthHeader(page) },
             );
             if (!listResp.ok()) return null;

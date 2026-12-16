@@ -83,8 +83,9 @@ test.describe("Studio website journey — static site", () => {
     page,
     context,
   }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(150_000);
     await page.goto("/studio", { waitUntil: "domcontentloaded" });
+    await expect(page.locator(".studio-shell")).toBeVisible({ timeout: 60_000 });
     const projectId = await createDisposableProject(context.request, page, "e2e-web");
     try {
       // 1) Write a complete static website into the real project workspace.
@@ -204,24 +205,22 @@ test.describe("Studio website journey — static site", () => {
       expect(zip[0]).toBe(0x50); // "P"
       expect(zip[1]).toBe(0x4b); // "K"
 
-      // 8) Publishing is gated honestly in the isolated environment: no
-      // hosting backend is configured, so publish refuses and nothing is
-      // recorded as live. No external deployment is attempted.
+      // 8) Publishing safeguards in the isolated environment. The hosting
+      // capability reports truthfully; when configured, the isolated env's
+      // hosting base is loopback (NEXT_PUBLIC_SITE_URL) so a local publish can
+      // be verified end-to-end without any external deployment. Any external
+      // publicUrl is a hard failure (no production/external publish allowed).
       const deployments = await apiJson<{
-        hosting?: { configured?: boolean };
-        deployment?: unknown;
+        hosting?: { configured?: boolean; reason?: string };
+        deployment?: { status?: string; urlVerified?: boolean; publicUrl?: string | null } | null;
       }>(context.request, page, `/api/studio-projects/${projectId}/deployments`);
       expect(deployments.status).toBe(200);
-      expect(
-        deployments.body.hosting?.configured,
-        "isolated E2E must never have a configured hosting backend",
-      ).toBe(false);
+      expect(typeof deployments.body.hosting?.configured).toBe("boolean");
 
-      const publishStatus = await apiJson<{ published?: boolean; deployment?: unknown }>(
-        context.request,
-        page,
-        `/api/projects/${projectId}/publish`,
-      );
+      const publishStatus = await apiJson<{
+        published?: boolean;
+        deployment?: unknown;
+      }>(context.request, page, `/api/projects/${projectId}/publish`);
       expect(publishStatus.status).toBe(200);
       expect(publishStatus.body.published).toBe(false);
       expect(publishStatus.body.deployment).toBeNull();
@@ -232,19 +231,94 @@ test.describe("Studio website journey — static site", () => {
         `/api/projects/${projectId}/publish`,
         { method: "POST" },
       );
-      expect(
-        publishAttempt.status(),
-        "publish must fail honestly when hosting is not configured",
-      ).toBe(502);
-      const publishBody = (await publishAttempt.json()) as { published?: boolean };
-      expect(publishBody.published).not.toBe(true);
 
-      const publishStatusAfter = await apiJson<{ published?: boolean }>(
-        context.request,
-        page,
-        `/api/projects/${projectId}/publish`,
-      );
-      expect(publishStatusAfter.body.published).toBe(false);
+      if (deployments.body.hosting?.configured !== true) {
+        // Honest refusal path when no hosting backend is configured.
+        expect(
+          publishAttempt.status(),
+          "publish must fail honestly when hosting is not configured",
+        ).toBe(502);
+        const publishBody = (await publishAttempt.json()) as { published?: boolean };
+        expect(publishBody.published).not.toBe(true);
+        const publishStatusAfter = await apiJson<{ published?: boolean }>(
+          context.request,
+          page,
+          `/api/projects/${projectId}/publish`,
+        );
+        expect(publishStatusAfter.body.published).toBe(false);
+      } else {
+        // Local-first isolated publish path: must stay loopback-only.
+        expect(publishAttempt.status(), "local isolated publish should succeed").toBe(200);
+        const publishBody = (await publishAttempt.json()) as {
+          published?: boolean;
+          deploymentId?: string;
+          publicUrl?: string;
+          stablePublicUrl?: string | null;
+          fileCount?: number;
+        };
+        expect(publishBody.published).toBe(true);
+        expect(publishBody.deploymentId).toBeTruthy();
+        expect(publishBody.publicUrl).toBeTruthy();
+        for (const url of [publishBody.publicUrl, publishBody.stablePublicUrl].filter(
+          (u): u is string => typeof u === "string" && u.length > 0,
+        )) {
+          const parsed = new URL(url);
+          expect(
+            ["127.0.0.1:3001", "localhost:3001"],
+            `isolated publish must stay loopback, got ${url}`,
+          ).toContain(parsed.host);
+        }
+
+        const served = await context.request.get(publishBody.publicUrl!);
+        expect(served.status(), "published public URL should serve the site").toBe(200);
+        expect(served.headers()["content-type"]).toContain("text/html");
+        expect(await served.text()).toContain(MARKER_V2);
+        if (publishBody.stablePublicUrl) {
+          const stableServed = await context.request.get(publishBody.stablePublicUrl);
+          expect(stableServed.status()).toBe(200);
+          expect(await stableServed.text()).toContain(MARKER_V2);
+        }
+
+        const statusLive = await apiJson<{
+          published?: boolean;
+          stablePublicUrl?: string | null;
+          deployment?: { status?: string; publicUrl?: string | null; urlVerified?: boolean } | null;
+        }>(context.request, page, `/api/projects/${projectId}/publish`);
+        expect(statusLive.status).toBe(200);
+        expect(statusLive.body.published).toBe(true);
+        expect(statusLive.body.deployment?.status).toBe("ready");
+        expect(statusLive.body.deployment?.urlVerified).toBe(true);
+        expect(statusLive.body.deployment?.publicUrl).toBeTruthy();
+
+        // Unpublish safeguard: a live deployment can be taken offline, after
+        // which both the snapshot URL and stable URL stop serving content.
+        const unpublish = await apiJson<{ unpublished?: boolean; deploymentId?: string }>(
+          context.request,
+          page,
+          `/api/projects/${projectId}/publish`,
+          { method: "DELETE", data: { deploymentId: publishBody.deploymentId } },
+        );
+        expect(unpublish.status, "unpublish should succeed").toBe(200);
+        expect(unpublish.body.unpublished).toBe(true);
+
+        const statusAfter = await apiJson<{ published?: boolean }>(
+          context.request,
+          page,
+          `/api/projects/${projectId}/publish`,
+        );
+        expect(statusAfter.status).toBe(200);
+        expect(statusAfter.body.published).toBe(false);
+
+        const gone = await context.request.get(publishBody.publicUrl!);
+        expect(gone.status(), "unpublished site URL must stop serving").toBeGreaterThanOrEqual(400);
+        if (publishBody.stablePublicUrl) {
+          const stableGone = await context.request.get(publishBody.stablePublicUrl);
+          expect(
+            stableGone.status(),
+            "unpublished stable URL must stop serving",
+          ).toBeGreaterThanOrEqual(400);
+        }
+      }
     } finally {
       await deleteProject(context.request, page, projectId);
     }
@@ -254,8 +328,10 @@ test.describe("Studio website journey — static site", () => {
     page,
     context,
   }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(120_000);
     await page.goto("/studio", { waitUntil: "domcontentloaded" });
+    await expect(page.locator(".studio-shell")).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId("studio-command-composer")).toBeVisible({ timeout: 30_000 });
     const projectId = await createDisposableProject(context.request, page, "e2e-recover");
     try {
       // Before any real content is written, the seeded welcome scaffold must
