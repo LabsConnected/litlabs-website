@@ -408,7 +408,11 @@ function CapabilitiesSection() {
   );
 }
 
-/* ── 5. Project showcase — verified live builds only ─────── */
+/* ── 5. Project showcase — hidden until new LiTT-built proof ──
+   Larry 2026-12-16: hide the sample showcase for now. The code
+   and data below are preserved, not deleted; flip this back on
+   only when new LiTT-built proof replaces the samples. */
+const SHOW_SAMPLE_SHOWCASE = false;
 
 type ShowcaseBuild = {
   name: string;
@@ -755,7 +759,7 @@ function LandingPage() {
       <PlatformPreviewSection />
       <BusinessServicesSection />
       <CapabilitiesSection />
-      <ShowcaseSection />
+      {SHOW_SAMPLE_SHOWCASE ? <ShowcaseSection /> : null}
       <CliSection />
       <PricingSection />
       <FaqAndCtaSection />

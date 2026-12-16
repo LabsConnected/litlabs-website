@@ -27,6 +27,10 @@ describe("public landing demo truth", () => {
     );
     expect(homePage).not.toContain("Serving Grand Haven");
     expect(homePage).not.toContain("for Grand Haven-area businesses");
+    // Sample showcase hidden until new LiTT-built proof; code/data preserved.
+    expect(homePage).toContain("const SHOW_SAMPLE_SHOWCASE = false;");
+    expect(homePage).toContain("{SHOW_SAMPLE_SHOWCASE ? <ShowcaseSection /> : null}");
+    expect(homePage).toContain("const SHOWCASE_CATEGORIES");
     expect(homePage).toContain("Digital Starter");
     expect(homePage).toContain("Creator Beta");
     expect(homePage).toContain("(fictional)");
