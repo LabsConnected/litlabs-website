@@ -27,9 +27,9 @@ export function isEdgePresetId(id: unknown): id is VoicePresetId {
 
 /** Sec-MS-GEC: SHA-256 of 5-minute-floored Windows ticks + token. */
 export function generateSecMsGec(nowMs: number = Date.now()): string {
-  let ticks = BigInt(Math.floor(nowMs / 1000)) + 11644473600n;
-  ticks -= ticks % 300n;
-  ticks *= 10000000n;
+  let ticks = BigInt(Math.floor(nowMs / 1000)) + BigInt(11644473600);
+  ticks -= ticks % BigInt(300);
+  ticks *= BigInt(10000000);
   return createHash("sha256")
     .update(`${ticks.toString()}${TRUSTED_CLIENT_TOKEN}`, "ascii")
     .digest("hex")
