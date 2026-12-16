@@ -16,6 +16,12 @@ import { extractEmbeddedErrorCode } from "@/lib/host-execution-guard";
 import { isManagedSourceType, isStaticTemplateId } from "@/lib/projects/project-source";
 import type { CanonicalProject } from "@/lib/projects/types";
 import { restoreWorkspaceFromLatestDeployment } from "./workspace-rehydration";
+import {
+  FILE_SERVICE_SLEEPING_MESSAGE,
+  PREVIEW_SERVICE_SLEEPING_CODE,
+  isSleptServiceError,
+  isSleptServiceText,
+} from "./slept-service-error";
 
 /**
  * Shared workspace recovery logic.
@@ -113,6 +119,7 @@ function workspaceProvisioningError(project: CanonicalProject): Error {
 }
 
 function sanitizeProvisioningError(error: unknown): string {
+  if (isSleptServiceError(error)) return FILE_SERVICE_SLEEPING_MESSAGE;
   const raw = error instanceof Error ? error.message : String(error || "Workspace provisioning failed");
   return raw
     .replace(/https?:\/\/[^\s]+/gi, "[redacted endpoint]")
@@ -205,7 +212,12 @@ export async function ensureWorkspaceAlive(
   // re-prepare path as a missing one. (ready is only ever false when
   // the terminal explicitly says so; an absent flag keeps the old
   // exists-means-alive reading.)
-  const ws = await getWorkspaceInternal(currentWorkspaceId, userId).catch(() => null);
+  const ws = await getWorkspaceInternal(currentWorkspaceId, userId).catch((error) => {
+    // A slept terminal service is not a lost workspace. Re-preparing
+    // would call the same asleep service and surface its raw edge 404.
+    if (isSleptServiceError(error)) throw error;
+    return null;
+  });
   if (ws && ws.ready !== false) {
     return { workspaceId: currentWorkspaceId, reprepared: false };
   }
@@ -220,7 +232,10 @@ export async function ensureWorkspaceAlive(
   // Verify the re-prepare actually restored a live workspace before
   // claiming it did (see the contract note above). A descriptor that
   // resolves but is still not-ready is not a restoration either.
-  const verified = await getWorkspaceInternal(project.workspaceId, userId).catch(() => null);
+  const verified = await getWorkspaceInternal(project.workspaceId, userId).catch((error) => {
+    if (isSleptServiceError(error)) throw error;
+    return null;
+  });
   if (!verified || verified.ready === false) {
     return { workspaceId: project.workspaceId, reprepared: false, healFailed: true };
   }
@@ -631,20 +646,33 @@ export async function provisionWorkspaceForProject(
  * Prevents nested JSON like {"error":"Workspace not found"} from reaching the UI.
  */
 export function normalizeFileError(text: string): string {
-  // Try to parse nested JSON error
+  if (isSleptServiceText(text) || text.includes(PREVIEW_SERVICE_SLEEPING_CODE)) {
+    return FILE_SERVICE_SLEEPING_MESSAGE;
+  }
+  // Try to parse nested JSON error. Railway's edge payload uses
+  // `message`, while the terminal application uses `error`; both are
+  // machine payloads and neither should render as raw JSON.
   try {
-    const parsed = JSON.parse(text);
-    if (parsed.error && typeof parsed.error === "string") {
-      if (parsed.error.toLowerCase().includes("workspace not found")) {
+    const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
+    const message =
+      typeof parsed.error === "string" ? parsed.error :
+      typeof parsed.message === "string" ? parsed.message :
+      null;
+    if (message) {
+      if (message.toLowerCase().includes("workspace not found")) {
         return "Workspace is not available. It may have been reset — please refresh.";
       }
-      return parsed.error;
+      if (message.toLowerCase() === "application not found") {
+        return FILE_SERVICE_SLEEPING_MESSAGE;
+      }
+      return message;
     }
   } catch {
     // Not JSON — fall through
   }
 
   const lower = text.toLowerCase();
+  if (lower.includes("application not found")) return FILE_SERVICE_SLEEPING_MESSAGE;
   if (lower.includes("workspace not found")) {
     return "Workspace is not available. It may have been reset — please refresh.";
   }
