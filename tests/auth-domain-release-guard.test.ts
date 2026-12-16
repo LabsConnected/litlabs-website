@@ -122,11 +122,21 @@ describe("release guard: no retired Clerk auth domains in production code", () =
   // www), upstream identity asserted by src/proxy.ts is the registered
   // apex proxy. Direct FAPI and apex proxyUrl both broke Google sign-in
   // (authorization_invalid/no_valid_client; blank form via script CORS).
-  it("ClerkProvider proxyUrl is exactly the canonical www proxy, in code", () => {
+  it("ClerkProvider proxyUrl is env-isolated: prod www proxy, DEV/staging none", () => {
     const content = fs.readFileSync(path.resolve("src/app/layout.tsx"), "utf8");
-    expect(content).toContain('proxyUrl="https://www.litlabs.net/__clerk"');
-    expect(content).not.toMatch(/proxyUrl\s*=\s*["'`]https:\/\/litlabs\.net\/__clerk/);
+    // No unconditional production proxy: DEV/staging must never route
+    // through production Clerk.
+    expect(content).not.toContain('proxyUrl="https://www.litlabs.net/__clerk"');
+    expect(content).toContain("proxyUrl={resolveClerkProxyUrl(resolvedClerkKey)}");
     expect(content).not.toMatch(/proxyUrl\s*=\s*\{[^}]*NEXT_PUBLIC_CLERK_PROXY_URL/);
+    const helper = fs.readFileSync(
+      path.resolve("src/lib/clerk-proxy.ts"),
+      "utf8",
+    );
+    expect(helper).toContain(
+      'CLERK_PRODUCTION_PROXY_URL = "https://www.litlabs.net/__clerk"',
+    );
+    expect(helper).toContain("pk_live_");
   });
 
   it("no env/build file can flip the proxy story", () => {
@@ -144,5 +154,7 @@ describe("release guard: no retired Clerk auth domains in production code", () =
     const content = fs.readFileSync(path.resolve("src/proxy.ts"), "utf8");
     expect(content).toContain('const CLERK_PROXY_CANONICAL_HOST = "litlabs.net"');
     expect(content).toContain('const CLERK_FAPI_URL = "https://clerk.litlabs.net"');
+    // Server gate agrees with the client: production key pair only.
+    expect(content).toContain("shouldProxyClerkFrontendApi(");
   });
 });

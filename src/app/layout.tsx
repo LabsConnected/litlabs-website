@@ -20,6 +20,7 @@ import {
 } from "@/lib/seo";
 import "./globals.css";
 import "./landing-upgrade.css";
+import { resolveClerkProxyUrl } from "@/lib/clerk-proxy";
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -151,7 +152,7 @@ export default function RootLayout({
 
   return (
     <html lang="en">
-      <head>{/* Clerk JS loads through the same-origin www proxy below. */}</head>
+      <head>{/* Clerk JS: production via www proxy, DEV/staging direct to own instance. */}</head>
       <body
         className={`antialiased min-h-dvh ${fontUi.variable} ${fontDisplay.variable} ${fontCode.variable} ${fontRetro.variable}`}
         style={{ backgroundColor: "#03050b" }}
@@ -168,16 +169,13 @@ export default function RootLayout({
         </a>
         <ClerkProvider
           publishableKey={resolvedClerkKey}
-          // CANONICAL AUTH (2026-12-15): browser-facing proxy is www.
-          // Explicit in code — never NEXT_PUBLIC_CLERK_PROXY_URL env, whose
-          // apex value blanked the sign-in form (script CORS via apex→www
-          // redirect) and whose absence left direct-FAPI initiation against
-          // a proxy-registered Clerk instance (oauth_callback
-          // authorization_invalid / no_valid_client: __client cookie and
-          // callback must both land on www; Google returns to the
-          // registered apex proxy callback, Cloudflare 301s it to www).
-          // src/proxy.ts asserts the registered apex identity upstream.
-          proxyUrl="https://www.litlabs.net/__clerk"
+          // CANONICAL AUTH (2026-12-15): production instance (pk_live)
+          // uses the www proxy so __client cookie + OAuth callback land
+          // on www; DEV/staging (pk_test) get NO proxyUrl and talk to
+          // their own Clerk instance directly — never production.
+          // Explicit in code — never NEXT_PUBLIC_CLERK_PROXY_URL env.
+          // src/proxy.ts gates the server proxy on the same key pair.
+          proxyUrl={resolveClerkProxyUrl(resolvedClerkKey)}
           // Hardcoded URLs because Dockerfile ENV sets NEXT_PUBLIC_* vars to
           // empty string when build args are not provided.
           signInUrl="/sign-in"
