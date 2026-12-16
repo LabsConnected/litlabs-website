@@ -6233,7 +6233,14 @@ function StudioWorkSurface({
           board chat panel (BoardChatPanel). */}
       {conversationId && <ChatBrowserLiveView conversationId={conversationId} />}
       {isEmpty ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        // Larry, 2026-12-16: the entry card used to sit top-aligned inside
+        // this flex-1 column, leaving a large empty area below it on any
+        // tall viewport ("big empty black below Website/App/Template/
+        // Existing/blank choices"). Centering it in the available space
+        // removes that dead zone without changing the card's own content
+        // or styling — a plain question still opens straight into
+        // conversation elsewhere (isEmpty only covers the no-messages case).
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto">
           <LiTEmptyState
             launchpadState={launchpadState}
             onPrimaryAction={onFirstMissionAction}
