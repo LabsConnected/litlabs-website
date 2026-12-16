@@ -254,8 +254,8 @@ describe("New Chat (board chat panel) — restore-overwrite regression", () => {
       useCanonicalConversation({ serverProjectId: "proj-1" }),
     );
     await settle();
-    // Bare load restores the most recent conversation (designed resume).
-    expect(useConversationStore.getState().selectedConversationId).toBe("conv-old");
+    // Clean start: bare load lists history without auto-selecting it.
+    expect(useConversationStore.getState().selectedConversationId).toBeNull();
 
     await act(async () => {
       await result.current.createConversation({ forceNew: true });
