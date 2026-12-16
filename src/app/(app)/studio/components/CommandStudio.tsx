@@ -297,6 +297,8 @@ function CommandStudioContent() {
     [runtimeFeedFreshness, runtimeState],
   );
   const selectedModel = useStudioModelStore((s) => s.selectedModel);
+  const setModelScope = useStudioModelStore((s) => s.setScope);
+  const setAgentScope = useStudioAgentStore((s) => s.setScope);
   const selectModel = useStudioModelStore((s) => s.selectModel);
   const providerHealth = useStudioModelStore((s) => s.providerHealth);
   const executionMode = useStudioAgentStore((s) => s.executionMode);
@@ -308,6 +310,7 @@ function CommandStudioContent() {
   // provider picks to that provider's own health.
   const modelHealth = resolveSelectedModelHealth(selectedModel, providerHealth);
   const modelLabel = selectedModel.label;
+  useEffect(() => { const scopeProjectId = activeProjectId ?? capabilities.projectId; setModelScope?.(userId, scopeProjectId); setAgentScope?.(userId, scopeProjectId); }, [userId, activeProjectId, capabilities.projectId, setModelScope, setAgentScope]);
   // Resolve initial destination from legacy ?tool= query.
   // There is no user-facing mode choice: the router always behaves as
   // auto, so ?mode= (if present) is ignored.
@@ -1987,7 +1990,7 @@ function CommandStudioContent() {
   // authoritative the instant it's present (capabilities.projectId can
   // lag a refresh behind), so project-scoped runtime state resets the
   // moment the switch lands, not after the capabilities round-trip.
-  useProjectIsolation(activeProjectId ?? capabilities.projectId);
+  useProjectIsolation(activeProjectId ?? capabilities.projectId, userId);
 
 
   useEffect(() => {
@@ -4157,7 +4160,21 @@ function CommandStudioContent() {
   // other home shows a pointer card. CommandStudio owns the
   // previewRefreshKey state passed into it; CodeWorkspace's save path
   // bumps it via onPreviewRefreshRequest.
-  const previewContent = (
+  // PiP ownership (2026-12-16): while the phone/chat PiP
+  // (LivePreviewWindow in littComposer) is shown it OWNS the one
+  // interactive preview instance; every stage/board/code home gets a
+  // pointer card instead of mounting a second StudioPreviewPanel
+  // (two panels = two iframes, two probes, split selection state).
+  // Closing/dismissing the PiP hands ownership back here.
+  const previewContent = previewShown ? (
+    <div
+      className="flex h-full min-h-0 items-center justify-center px-4 text-center text-[12px] font-medium"
+      style={{ color: "var(--text-muted)" }}
+      data-testid="preview-in-pip-pointer"
+    >
+      Preview is showing in the floating window above chat. Close it to bring the preview here.
+    </div>
+  ) : (
     <StudioPreviewPanel
       projectId={capabilities.projectId}
       projectName={displayProjectName}

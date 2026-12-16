@@ -43,14 +43,10 @@ async function postHandler(req: NextRequest) {
     // An explicit unavailable target is not permission to bind another project.
     return NextResponse.json({ error: "Project unavailable" }, { status: 404 });
   }
-  if (!projectId) {
-    const existing = await listProjects(userId);
-    projectId = existing.projects[0]?.id ?? existing.legacyOnly[0]?.id ?? "";
-  }
-  if (!projectId) {
+  if (!projectId) { // clean start: first send mints fresh, never binds history
     const chatProject = await createBlankProject({
       userId,
-      name: "LiTT Chat",
+      name: "New Project",
       templateId: "blank-static",
       accessMode: "private",
     });

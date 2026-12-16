@@ -7,6 +7,8 @@ import {
 } from "../stores/useExecutionStore";
 import { useTerminalStore } from "@/stores/useTerminalStore";
 import { useSettingsStore } from "@/stores/useSettingsStore";
+import { useStudioAgentStore } from "../stores/useStudioAgentStore";
+import { useStudioModelStore } from "../stores/useStudioModelStore";
 
 /**
  * Phase 4 regression — project isolation.
@@ -19,6 +21,8 @@ describe("useProjectIsolation", () => {
   beforeEach(() => {
     useExecutionStore.getState().reset();
     useTerminalStore.getState().reset();
+    useStudioAgentStore.getState().setScope(null, null);
+    useStudioModelStore.getState().setScope(null, null);
     useSettingsStore.getState().setActiveSection("overview");
   });
 
@@ -109,5 +113,41 @@ describe("useProjectIsolation", () => {
     expect(exec.eventsForTask("task-b").map((e) => e.summary)).toEqual(["project b work"]);
     expect(exec.eventsForTask("task-a")).toHaveLength(0);
     expect(exec.phaseForTask("task-a")).toBe("idle");
+  });
+it("scope switch resets agent + model/provider state, clean start included", () => {
+    const { rerender } = renderHook(
+      ({ projectId, userId }) => useProjectIsolation(projectId, userId),
+      { initialProps: { projectId: "proj-a" as string | null, userId: "user-1" as string | null } },
+    );
+    const agent = useStudioAgentStore.getState();
+    agent.setActiveAgent("coder");
+    agent.setExecutionMode("auto");
+    useStudioModelStore.getState().setProviderHealth("openai", "locked");
+    useStudioModelStore.getState().setFallbackNotice("fell back");
+
+    act(() => {
+      rerender({ projectId: "proj-b", userId: "user-1" });
+    });
+    expect(useStudioAgentStore.getState().activeAgentId).toBe("litt");
+    expect(useStudioAgentStore.getState().executionMode).toBe("act");
+    expect(useStudioModelStore.getState().providerHealth).toEqual({});
+    expect(useStudioModelStore.getState().fallbackNotice).toBeNull();
+
+    // Same project, different user: execution state resets too.
+    useExecutionStore.getState().setActiveTaskId("task-b");
+    act(() => {
+      rerender({ projectId: "proj-b", userId: "user-2" });
+    });
+    expect(useExecutionStore.getState().activeTaskId).toBeNull();
+
+    // Back to clean start: no inherited approval mode or provider truth.
+    useStudioAgentStore.getState().setExecutionMode("auto");
+    useStudioModelStore.getState().setProviderHealth("groq", "available");
+    act(() => {
+      rerender({ projectId: null, userId: "user-2" });
+    });
+    expect(useStudioAgentStore.getState().executionMode).toBe("act");
+    expect(useStudioModelStore.getState().providerHealth).toEqual({});
+    expect(useStudioModelStore.getState().selectedModel.id).toBe("litt-auto");
   });
 });

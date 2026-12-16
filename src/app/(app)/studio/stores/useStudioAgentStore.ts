@@ -134,32 +134,83 @@ export const STUDIO_AGENTS: AgentMeta[] = AGENT_DEFINITIONS.filter(
   (d) => d.studioVisible,
 ).map(definitionToMeta);
 
+export type ExecutionMode = "plan" | "act" | "auto";
+
+/**
+ * Execution mode is approval policy, so it is scoped user+project:
+ * an "auto" granted in one project (or by another user on a shared
+ * browser) must never carry into a clean start or another project.
+ * The legacy unscoped `litt:executionMode` key is deliberately not
+ * migrated — inheriting it would inherit the leak.
+ */
+export function studioExecutionModeStorageKey(
+  userId?: string | null,
+  projectId?: string | null,
+): string | null {
+  return userId && projectId
+    ? `litt:executionMode:v2:${userId}:${projectId}`
+    : null;
+}
+
+let agentScopeKey: string | null = null;
+
+function scopedExecutionMode(scopeKey: string | null): ExecutionMode {
+  if (!scopeKey || typeof window === "undefined") return "act";
+  try {
+    const stored = localStorage.getItem(scopeKey);
+    return stored === "plan" || stored === "act" || stored === "auto"
+      ? stored
+      : "act";
+  } catch {
+    return "act";
+  }
+}
+
 interface StudioAgentStore {
+  /** Current user+project scope key, or null on clean start. */
+  scopeKey: string | null;
   activeAgentId: AgentId;
   /** Active agent mode — the operational profile within LiTT. */
   activeAgentMode: AgentMode;
   /** Private agent instance ID (user_agents.id) when a marketplace agent is selected. */
   activeAgentInstanceId: string | null;
   /** Execution mode: "plan" read-only, "act" mutations require approval, "auto" auto-approves safe ops. */
-  executionMode: "plan" | "act" | "auto";
+  executionMode: ExecutionMode;
+  /**
+   * Bind agent + execution state to a user+project scope. A scope
+   * change resets agent selection and restores only that scope's
+   * execution mode (default "act"); clean start resets all of it.
+   */
+  setScope: (userId?: string | null, projectId?: string | null) => void;
   setActiveAgent: (id: AgentId) => void;
   /** Set the active agent mode — only affects future messages. */
   setActiveAgentMode: (mode: AgentMode) => void;
   /** Select a marketplace agent instance by its private user_agents.id. */
   setActiveAgentInstance: (instanceId: string | null, fallbackSlug?: AgentId) => void;
-  /** Set the execution mode (plan/act/auto). */
-  setExecutionMode: (mode: "plan" | "act" | "auto") => void;
+  /** Set the execution mode (plan/act/auto) for the current scope. */
+  setExecutionMode: (mode: ExecutionMode) => void;
 }
 
 export const useStudioAgentStore = create<StudioAgentStore>((set) => ({
+  scopeKey: null,
   activeAgentId: "litt",
   activeAgentMode: "standard",
   activeAgentInstanceId: null,
-  executionMode: (() => {
-    if (typeof window === "undefined") return "act";
-    const stored = localStorage.getItem("litt:executionMode");
-    return stored === "plan" || stored === "act" || stored === "auto" ? stored : "act";
-  })(),
+  // No unscoped restore: until a scope is set this is clean start.
+  executionMode: "act",
+
+  setScope: (userId, projectId) => {
+    const nextScopeKey = studioExecutionModeStorageKey(userId, projectId);
+    if (nextScopeKey === agentScopeKey) return;
+    agentScopeKey = nextScopeKey;
+    set({
+      scopeKey: agentScopeKey,
+      activeAgentId: "litt",
+      activeAgentMode: "standard",
+      activeAgentInstanceId: null,
+      executionMode: scopedExecutionMode(agentScopeKey),
+    });
+  },
 
   setActiveAgent: (activeAgentId) => set({
     activeAgentId,
@@ -184,8 +235,8 @@ export const useStudioAgentStore = create<StudioAgentStore>((set) => ({
     }),
 
   setExecutionMode: (executionMode) => {
-    if (typeof window !== "undefined") {
-      try { localStorage.setItem("litt:executionMode", executionMode); } catch {}
+    if (agentScopeKey && typeof window !== "undefined") {
+      try { localStorage.setItem(agentScopeKey, executionMode); } catch {}
     }
     set({ executionMode });
   },

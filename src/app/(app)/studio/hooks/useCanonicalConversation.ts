@@ -154,9 +154,9 @@ function activeProjectKey(userId: string | null): string {
 
 function getActiveProjectId(serverProjectId: string | null | undefined, userId: string | null | undefined): string | null {
   if (typeof window === "undefined") return serverProjectId ?? null;
-  // Server-resolved project ID is authoritative.
-  // localStorage is only a fallback cache, scoped by user.
-  return serverProjectId ?? localStorage.getItem(activeProjectKey(userId ?? null)) ?? null;
+  // Server null is authoritative clean start; cache only if unresolved.
+  if (serverProjectId !== undefined) return serverProjectId;
+  return localStorage.getItem(activeProjectKey(userId ?? null)) ?? null;
 }
 
 /**
@@ -858,13 +858,7 @@ export function useCanonicalConversation({
           if (isCurrent() && getStore().selectedConversationId === conversationId) {
             await recoverInterruptedRuns(conversationId);
           }
-        } else if (conversations.length > 0) {
-          s.selectConversation(conversations[0].id);
-          await loadMessages(conversations[0].id);
-          if (isCurrent() && getStore().selectedConversationId === conversations[0].id) {
-            await recoverInterruptedRuns(conversations[0].id);
-          }
-        }
+        } // history listed only; explicit conversation ID restores transcript
       }
       if (isCurrent()) conversationsHydratedRef.current = true;
     } catch {
@@ -1549,7 +1543,7 @@ export function useCanonicalConversation({
               confirmedProjectId: projectResume?.confirmedProjectId,
               provider: isAutoBest ? undefined : selectedModel.apiProvider || selectedModel.provider,
               category: isAutoBest ? "auto" : selectedModel.category,
-              model: isAutoBest ? undefined : selectedModel.model,
+              model: selectedModel.model,
               images: attachments,
               runtimeContext,
               previewSelection: previewSelectionRef.current ?? undefined,

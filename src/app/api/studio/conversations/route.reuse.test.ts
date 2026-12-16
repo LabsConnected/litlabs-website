@@ -239,7 +239,7 @@ describe("POST /api/studio/conversations — zero-project provisioning", () => {
   // starter project and bind the conversation to it — the client
   // never has to create or choose a project just to speak to LiTT.
   it("creates a starter project and binds the conversation when the user has no projects", async () => {
-    vi.mocked(listProjects).mockResolvedValueOnce({ projects: [], legacyOnly: [] });
+    vi.mocked(listProjects).mockResolvedValueOnce({ projects: [], systemProjects: [], legacyOnly: [] });
     vi.mocked(createBlankProject).mockClear();
 
     const res = await POST(postRequest({}) as never);

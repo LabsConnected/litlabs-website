@@ -1809,10 +1809,12 @@ it("does not apply a previous project's conversation list after project switch",
     });
     await waitFor(() => expect(aJson).toHaveBeenCalled());
     rerender({ id: "project-b" });
-    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-b"));
+    // Clean start: history is listed, never auto-selected.
+    await waitFor(() => expect(useConversationStore.getState().conversations.map(({ id }) => id)).toEqual(["conv-b"]));
+    expect(useConversationStore.getState().selectedConversationId).toBeNull();
     await act(async () => resolveA({ conversations: [{ id: "conv-a", projectId: "project-a", title: "A" }] }));
     expect(useConversationStore.getState().conversations.map(({ id }) => id)).toEqual(["conv-b"]);
-    expect(useConversationStore.getState().selectedConversationId).toBe("conv-b");
+    expect(useConversationStore.getState().selectedConversationId).toBeNull();
   } finally {
     fetchSpy.mockRestore();
     useConversationStore.getState().resetForProject();
@@ -1858,7 +1860,8 @@ it.each(["direct reply", "persisted reconciliation", "cancel acknowledgement", "
   });
   try {
     const { result, rerender } = renderHook(({ id }) => useCanonicalConversation({ serverProjectId: id }), { initialProps: { id: "project-a" } });
-    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-a"));
+    await waitFor(() => expect(useConversationStore.getState().conversations.map(({ id }) => id)).toEqual(["conv-a"]));
+    act(() => useConversationStore.getState().selectConversation("conv-a"));
     let oldSend!: Promise<SendResult | void>;
     if (mode === "regeneration") {
       act(() => useConversationStore.getState().setMessages("conv-a", [
@@ -1876,7 +1879,8 @@ it.each(["direct reply", "persisted reconciliation", "cancel acknowledgement", "
     }
     if (mode === "persisted reconciliation") await waitFor(() => expect(getOldSnapshot).toHaveBeenCalledOnce());
     rerender({ id: "project-b" });
-    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-b"));
+    await waitFor(() => expect(useConversationStore.getState().conversations.map(({ id }) => id)).toEqual(["conv-b"]));
+    act(() => useConversationStore.getState().selectConversation("conv-b"));
     expect(useExecutionStore.getState().isRunning).toBe(false);
     let newSend!: Promise<SendResult>;
     act(() => { newSend = result.current.send("New request"); });
@@ -1927,14 +1931,15 @@ it("does not dispatch an old-project send when auth resolves after switching pro
   });
   try {
     const { result, rerender } = renderHook(({ id }) => useCanonicalConversation({ serverProjectId: id }), { initialProps: { id: "project-a" } });
-    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-a"));
+    await waitFor(() => expect(useConversationStore.getState().conversations.map(({ id }) => id)).toEqual(["conv-a"]));
+    act(() => useConversationStore.getState().selectConversation("conv-a"));
     await act(async () => {});
     holdNextToken = true;
     let sending!: Promise<SendResult>;
     act(() => { sending = result.current.send("Old request"); });
     await waitFor(() => expect(delayed).toHaveBeenCalledOnce());
     rerender({ id: "project-b" });
-    await waitFor(() => expect(useConversationStore.getState().selectedConversationId).toBe("conv-b"));
+    await waitFor(() => expect(useConversationStore.getState().conversations.map(({ id }) => id)).toEqual(["conv-b"]));
     let outcome: SendResult | undefined;
     await act(async () => { finishAuth(null); outcome = await sending; });
     expect(outcome?.detached).toBe(true);

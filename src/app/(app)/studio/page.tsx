@@ -146,7 +146,6 @@ function StudioHub() {
           // Repeat entries focus the still-untouched blank from the
           // last entry instead of piling up identical empty projects;
           // the server only reuses a provably untouched one.
-          reuseUntouchedBlank: true,
         }),
       });
       if (!res.ok) {

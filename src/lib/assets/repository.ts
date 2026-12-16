@@ -309,21 +309,7 @@ export async function listStudioAssets(
         const jobAssets = await fetchGenerationJobs(internalUserId, limit, opts.projectId);
         results.push(...jobAssets);
 
-        // Chat uploads persist ONLY as user_media rows: /api/upload
-        // stores the file and registers the row (registerUploadInMedia,
-        // purpose "studio-attachment"), and user_media carries no
-        // project binding (the adapter maps projectId: null). When
-        // this source was consulted only under user/all, the project
-        // Media panels could never display an uploaded photo even
-        // though the upload and its registration both succeeded —
-        // the upload-side counterpart of the Q3a defect above.
-        // fetchUserMedia scopes to the caller's own rows, and
-        // scope=all already returns them alongside a projectId, so
-        // project scope now matches. Project-bound sources
-        // (project_assets, generation_jobs, music_tracks) keep their
-        // strict binding; user_media stays account-owned.
-        const userAssets = await fetchUserMedia(internalUserId, limit);
-        results.push(...userAssets);
+        // Unbound user_media is account Library only; never project media.
       }
     } catch {
       // If the generation_jobs fetch fails, continue with what we have.

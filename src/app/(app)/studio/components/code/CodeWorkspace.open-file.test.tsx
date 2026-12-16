@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { STUDIO_EVENT_OPEN_FILE } from "@/lib/canvas/panel-actions";
 import { CodeWorkspace } from "./CodeWorkspace";
 
@@ -114,6 +114,45 @@ describe("CodeWorkspace — studio:open-file linking (B3)", () => {
 
     // The Files-panel event issues a fresh read through openFile.
     await waitFor(() => expect(countReadCalls(fetchMock, "notes.txt")).toBeGreaterThanOrEqual(1));
+  });
+
+  it("empty clean-start project: no phantom index auto-open and no 3s files polling loop", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes("/files?path=")) {
+          return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      });
+      render(
+        <CodeWorkspace
+          projectId="empty-project"
+          repositoryName={null}
+          branch={null}
+          workspaceStatus="ready"
+          writeAccess
+        />,
+      );
+      // Flush the initial directory load (microtasks only).
+      await act(async () => {});
+      await act(async () => {});
+      const listCalls = () =>
+        fetchMock.mock.calls.filter(([url]) => String(url).includes("/files?path=")).length;
+      const settled = listCalls();
+      expect(settled).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText("No file open")).toBeTruthy();
+      // 30s of timers: a settled empty root must not re-poll.
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      await act(async () => {});
+      expect(listCalls()).toBe(settled);
+      expect(countReadCalls(fetchMock as never)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("ignores open-file events for other projects", async () => {

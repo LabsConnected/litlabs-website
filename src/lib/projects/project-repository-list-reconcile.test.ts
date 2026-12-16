@@ -174,3 +174,50 @@ describe("listProjects — stale provisioning reconciliation", () => {
     expect(db.state.updateCalls).toHaveLength(0);
   });
 });
+
+describe("listProjects — complete owner history (system + legacy)", () => {
+  beforeEach(() => {
+    db.state.studio = [];
+    db.state.legacy = [];
+    db.state.updateCalls = [];
+  });
+
+  it("partitions system rows, keeps generic + legacy, dedupes migrated legacy once", async () => {
+    db.state.studio = [
+      studioRow({ id: "global", name: "Global LiTT", is_system: true, workspace_status: "ready", github_repository_id: 42 }),
+      studioRow({ id: "chat", name: "LiTT Chat", workspace_status: "ready" }),
+      studioRow({ id: "real", name: "Roofing", workspace_status: "ready", github_repository_id: 7 }),
+      studioRow({ id: "other-user", user_id: "user-2", name: "Not mine", workspace_status: "ready" }),
+    ];
+    const legacy = (overrides: Record<string, unknown>) => ({
+      id: "legacy-1",
+      user_id: "user-1",
+      repository_full_name: "owner/legacy",
+      repository: "legacy",
+      github_installation_id: 1,
+      repository_id: 99,
+      owner: "owner",
+      default_branch: "main",
+      working_branch: "main",
+      workspace_id: null,
+      created_at: "2026-01-01",
+      updated_at: "2026-01-01",
+      ...overrides,
+    });
+    db.state.legacy = [
+      legacy({}),
+      // Migrated into studio under the same id: represented once.
+      legacy({ id: "real", repository_id: 123 }),
+      // Repo already represented by the system row: represented once,
+      // in the system bucket, not dropped and not duplicated.
+      legacy({ id: "legacy-global", repository_id: 42 }),
+      legacy({ id: "legacy-other", user_id: "user-2", repository_id: 100 }),
+    ];
+
+    const result = await listProjects("user-1");
+    expect(result.projects.map((p) => p.id)).toEqual(["chat", "real"]);
+    expect(result.systemProjects?.map((p) => p.id)).toEqual(["global"]);
+    expect(result.systemProjects?.[0]?.isSystem).toBe(true);
+    expect(result.legacyOnly.map((p) => p.id)).toEqual(["legacy-1"]);
+  });
+});
