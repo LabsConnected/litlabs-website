@@ -15,13 +15,14 @@ import {
   X,
   Volume2,
   VolumeX,
+  Check,
 } from "lucide-react";
 import {
   useVoiceSession,
   type VoiceState,
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
-import { loadBrowserVoices, listPickableVoices, VOICE_PRESETS, storedVoicePreset, type VoicePresetId } from "@/features/voice/lib/browser-voice";
+import { VOICE_PRESETS, storedVoicePreset, type VoicePresetId } from "@/features/voice/lib/browser-voice";
 import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
 import {
   setWebBrowsingEnabled,
@@ -220,16 +221,14 @@ export default function CommandComposer({
   const [snapshots, setSnapshots] = useState<string[]>([]);
   const [showAttach, setShowAttach] = useState(false);
   const [selectedPlugins, setSelectedPlugins] = useState<string[]>([]);
-  const [showSettings, setShowSettings] = useState(false);
-  // Clean New Chat: settings/attach panels from the old conversation
+  const [ttsPopoverOpen, setTtsPopoverOpen] = useState(false);
+  // Clean New Chat: voice/attach panels from the old conversation
   // never carry into the fresh one.
   useEffect(() => {
-    const closePanels = () => { setShowSettings(false); setShowAttach(false); };
+    const closePanels = () => { setTtsPopoverOpen(false); setShowAttach(false); };
     window.addEventListener("studio:new-chat", closePanels);
     return () => window.removeEventListener("studio:new-chat", closePanels);
   }, []);
-  const [voiceOptions, setVoiceOptions] = useState<SpeechSynthesisVoice[]>([]);
-  const [chosenVoiceName, setChosenVoiceName] = useState<string | null>(() => { try { return window.localStorage.getItem("litt:voice:voiceName"); } catch { return null; } });
   const [voicePreset, setVoicePreset] = useState<VoicePresetId>(() => storedVoicePreset().id);
   const [showProjectPicker, setShowProjectPicker] = useState(false);
   const [recorderMode, setRecorderMode] = useState<"audio" | "video" | "screen" | null>(null);
@@ -237,7 +236,6 @@ export default function CommandComposer({
   const [dragOver, setDragOver] = useState(false);
   const [cameraPreviewOpen, setCameraPreviewOpen] = useState(false);
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
-  const [ttsPopoverOpen, setTtsPopoverOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pendingVoiceReplyRef = useRef(false);
@@ -298,9 +296,7 @@ export default function CommandComposer({
     exitConversation,
     resumeConversation,
     pauseConversation,
-    voiceName = null,
-    availableVoices = [],
-    selectVoice,
+    clearVoiceSelection,
   } = useVoiceSession();
   const conversationModeRef = useRef(false);
   useEffect(() => {
@@ -309,6 +305,23 @@ export default function CommandComposer({
   const startConversation = useCallback(() => {
     void startVoice({ conversation: true });
   }, [startVoice]);
+
+  // One voice door: the Reply Speech sheet. Tapping a named preset
+  // makes it authoritative immediately (any older raw browser-voice
+  // pick is cleared in-session, not just from storage) and previews it.
+  const chooseVoicePreset = useCallback((presetId: VoicePresetId) => {
+    const preset = VOICE_PRESETS.find((p) => p.id === presetId) ?? VOICE_PRESETS[0];
+    setVoicePreset(preset.id);
+    clearVoiceSelection?.();
+    try {
+      window.localStorage.setItem("litt:voice:preset", preset.id);
+      window.localStorage.setItem("litt:voice:gender", preset.gender);
+      window.localStorage.removeItem("litt:voice:voiceName");
+    } catch {}
+    stopEdgeVoice();
+    window.speechSynthesis?.cancel();
+    void speakVoicePreset(`Hi Larry, this is LiTT, ${preset.label} voice.`, preset.id).catch(() => {});
+  }, [clearVoiceSelection]);
 
   // Canonical voice pipeline: final transcript -> onSend -> speakText.
   // The handler RETURNS its promise (B-02): VoiceSessionContext releases
@@ -800,7 +813,7 @@ export default function CommandComposer({
             </span>
           )}
         </button>
-        <button type="button" onClick={() => setShowSettings((v) => !v)} className="relative grid h-11 w-11 shrink-0 place-items-center rounded-xl border transition" style={{ color: showSettings ? "#177a36" : "var(--text-muted)", borderColor: showSettings ? "var(--studio-border-strong)" : "transparent", backgroundColor: showSettings ? "rgba(23,122,54,0.08)" : "transparent" }} aria-label="Chat settings" title="Settings" aria-expanded={showSettings} data-testid="composer-settings-button">
+        <button type="button" onClick={() => setTtsPopoverOpen((v) => !v)} className="relative grid h-11 w-11 shrink-0 place-items-center rounded-xl border transition" style={{ color: ttsPopoverOpen ? "#177a36" : "var(--text-muted)", borderColor: ttsPopoverOpen ? "var(--studio-border-strong)" : "transparent", backgroundColor: ttsPopoverOpen ? "rgba(23,122,54,0.08)" : "transparent" }} aria-label="Chat settings" title="Settings" aria-expanded={ttsPopoverOpen} data-testid="composer-settings-button">
           <Settings size={18} className="pointer-events-none shrink-0" />{executionHint ? <span data-testid="settings-status-dot" className="absolute right-1 top-1 h-2 w-2 rounded-full" style={{ backgroundColor: "#e3b341" }} /> : null}
         </button>
         {/* AttachmentMenu stays mounted once the attach button has been
@@ -879,30 +892,6 @@ export default function CommandComposer({
             choice persists and rides every send as `webBrowsing`. */}
         {/* Voice replies pill removed (Larry 2026-12-13): bottom icon next to gear only. */}
 
-        {showSettings && (
-          <div className="order-first w-full rounded-xl border px-2 py-1.5" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-card)" }} data-testid="composer-settings-sheet">
-            <div className="flex items-center gap-2 text-[11px] font-semibold" style={{ color: "var(--text-muted)" }} data-testid="settings-status-row">
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: executionHint ? "#e3b341" : "#177a36" }} />
-              <span className="min-w-0 flex-1 truncate" title={executionHint ?? "Live status feed connected"}>{executionHint ? "Live feed down — chat still works" : "Live feed connected"}</span>
-              <button type="button" role="switch" aria-checked={liveSiteOn} data-testid="settings-live-site-toggle" onClick={() => { onOpenLiveSite?.(); }} className="shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-black" style={{ borderColor: "var(--studio-border-strong)", color: liveSiteOn ? "#177a36" : "var(--text-muted)" }}>Live Site {liveSiteOn ? "On" : "Off"}</button>
-              <span className="shrink-0 text-[10px] font-black" style={{ color: "#177a36" }}>Browser on</span>
-            </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-1" aria-label="Voice">
-              <span className="pr-1 text-[11px] font-semibold" style={{ color: "var(--text-primary)" }}>Voice</span>
-              {VOICE_PRESETS.map((preset) => (
-                <button key={preset.id} type="button" aria-pressed={voicePreset === preset.id} title={`${preset.label} (${preset.locale})`} onClick={async () => { setVoicePreset(preset.id); setChosenVoiceName(null); try { window.localStorage.setItem("litt:voice:preset", preset.id); window.localStorage.setItem("litt:voice:gender", preset.gender); window.localStorage.removeItem("litt:voice:voiceName"); } catch {} const voices = await loadBrowserVoices(); setVoiceOptions(listPickableVoices(voices)); stopEdgeVoice(); window.speechSynthesis.cancel(); void speakVoicePreset(`Hi Larry, this is LiTT, ${preset.label} voice.`, preset.id).catch(() => {}); }} className="rounded-full border px-2 py-0.5 text-[10px] font-black" style={{ borderColor: voicePreset === preset.id ? "#177a36" : "var(--studio-border-strong)", color: voicePreset === preset.id ? "#177a36" : "var(--text-muted)", backgroundColor: voicePreset === preset.id ? "rgba(23,122,54,0.08)" : "transparent" }}>{preset.label}</button>
-              ))}
-              <button type="button" onClick={async () => { const voices = await loadBrowserVoices(); setVoiceOptions(listPickableVoices(voices)); stopEdgeVoice(); window.speechSynthesis.cancel(); void speakVoicePreset("Hi Larry, this is LiTT. How does this voice sound?", voicePreset).catch(() => {}); }} className="rounded-full border px-2 py-0.5 text-[10px] font-black" style={{ borderColor: "var(--studio-border-strong)", color: "var(--text-primary)" }}>Test</button>
-            </div>
-            {voiceOptions.length > 0 && (
-              <div className="mt-1.5 flex flex-wrap gap-1" data-testid="voice-picker-list">
-                {voiceOptions.map((v) => (
-                  <button key={v.voiceURI || `${v.name}-${v.lang}`} type="button" onClick={() => { setChosenVoiceName(v.name); try { window.localStorage.setItem("litt:voice:voiceName", v.name); } catch {} const u = new SpeechSynthesisUtterance("Hi Larry, this is LiTT."); u.voice = v; u.lang = v.lang; u.rate = 1; u.pitch = 1; stopEdgeVoice(); window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); }} className="max-w-full truncate rounded-full border px-2 py-0.5 text-[10px] font-bold" style={{ borderColor: chosenVoiceName === v.name ? "#177a36" : "var(--studio-border-strong)", color: chosenVoiceName === v.name ? "#177a36" : "var(--text-muted)" }}>{v.name}</button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
         {selectedPlugins.length > 0 && (
           <div className="order-first flex w-full flex-wrap items-center gap-1.5 px-1 pb-1" data-testid="selected-plugin-chips">
             {selectedPlugins.map((label) => (
@@ -991,9 +980,11 @@ export default function CommandComposer({
             isSpeaking={voiceOutputState === "speaking"}
             autoSendEnabled={autoSendEnabled}
             toggleAutoSend={toggleAutoSend}
-            voiceName={voiceName}
-            availableVoices={availableVoices}
-            selectVoice={selectVoice}
+            voicePreset={voicePreset}
+            onSelectVoicePreset={chooseVoicePreset}
+            executionHint={executionHint}
+            liveSiteOn={liveSiteOn}
+            onOpenLiveSite={onOpenLiveSite}
             onClose={() => setTtsPopoverOpen(false)}
           />
         )}
@@ -1299,7 +1290,11 @@ export default function CommandComposer({
   );
 }
 
-/* ── TTS settings popover — separate from mic controls ─────────── */
+/* ── Reply Speech sheet — the one voice door (Larry 2026-12-16).
+   The old gear settings panel (status row + preset chips + raw
+   Google voice list) is gone; gear and speaker both open this sheet.
+   Named presets only: Woman / Aria / Jenny / Guy / Sonia / Natasha,
+   tap to hear, selected state explicit. No raw browser voice names. */
 function TtsPopover({
   ttsEnabled,
   toggleTts,
@@ -1307,9 +1302,11 @@ function TtsPopover({
   isSpeaking,
   autoSendEnabled,
   toggleAutoSend,
-  voiceName,
-  availableVoices,
-  selectVoice,
+  voicePreset,
+  onSelectVoicePreset,
+  executionHint = null,
+  liveSiteOn = false,
+  onOpenLiveSite,
   onClose,
 }: {
   ttsEnabled: boolean;
@@ -1318,14 +1315,20 @@ function TtsPopover({
   isSpeaking: boolean;
   autoSendEnabled: boolean;
   toggleAutoSend: () => void;
-  voiceName?: string | null;
-  availableVoices?: SpeechSynthesisVoice[];
-  selectVoice?: (name: string) => void;
+  voicePreset: VoicePresetId;
+  onSelectVoicePreset: (presetId: VoicePresetId) => void;
+  executionHint?: string | null;
+  liveSiteOn?: boolean;
+  onOpenLiveSite?: () => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const onDown = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && onClose();
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Element;
+      if (target.closest('[data-testid="composer-settings-button"], [data-testid="composer-tts-settings"]')) return;
+      if (ref.current && !ref.current.contains(target)) onClose();
+    };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
@@ -1335,43 +1338,71 @@ function TtsPopover({
     };
   }, [onClose]);
 
+  const selectedPreset = VOICE_PRESETS.find((p) => p.id === voicePreset) ?? VOICE_PRESETS[0];
+
+  const toggleRow = (
+    label: string,
+    enabled: boolean,
+    onToggle: () => void,
+    testId: string,
+  ) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={enabled}
+      data-testid={testId}
+      onClick={onToggle}
+      className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-[12px] font-bold transition hover:bg-black/5"
+      style={{ color: "var(--text-primary)" }}
+    >
+      <span>{label}</span>
+      <span className="flex shrink-0 items-center gap-1.5">
+        <span className="text-[10px] font-black uppercase tracking-wide" style={{ color: enabled ? "#177a36" : "var(--text-muted)" }}>
+          {enabled ? "On" : "Off"}
+        </span>
+        <span
+          aria-hidden="true"
+          className="relative inline-block h-5 w-9 rounded-full transition"
+          style={{ backgroundColor: enabled ? "#177a36" : "rgba(255,255,255,0.18)" }}
+        >
+          <span
+            className="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all"
+            style={{ left: enabled ? "18px" : "2px" }}
+          />
+        </span>
+      </span>
+    </button>
+  );
+
   return (
     <div
       ref={ref}
       role="dialog"
       aria-label="Reply speech settings"
-      className="fixed bottom-20 z-[10016] w-56 rounded-xl border shadow-2xl backdrop-blur-md studio-anim-dropdown"
+      className="fixed bottom-20 right-3 z-[10016] w-64 max-w-[calc(100vw-1.5rem)] rounded-2xl border shadow-2xl backdrop-blur-md studio-anim-dropdown sm:right-20"
       style={{
-        right: "5rem",
         backgroundColor: "var(--studio-elevated)",
         borderColor: "var(--studio-border-strong)",
       }}
       data-testid="tts-popover"
     >
-      <div className="sticky top-0 px-3 py-2 text-[10px] font-black uppercase tracking-[0.18em] border-b" style={{ color: "var(--text-secondary)", borderBottom: "1px solid var(--studio-border)" }}>
-        Reply Speech
+      <div className="flex items-center justify-between gap-2 border-b px-3 py-2" style={{ borderBottom: "1px solid var(--studio-border)" }}>
+        <span className="text-[10px] font-black uppercase tracking-[0.18em]" style={{ color: "var(--text-secondary)" }}>
+          Reply Speech
+        </span>
+        <span className="truncate text-[11px] font-black" style={{ color: "#177a36" }} data-testid="voice-preset-selected-label">
+          {selectedPreset.label}
+        </span>
       </div>
-      <div className="p-2 space-y-1">
-        {/* TTS on/off */}
-        <button
-          type="button"
-          onClick={toggleTts}
-          className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[11px] font-bold transition hover:bg-black/5"
-          style={{ color: "var(--text-primary)" }}
-        >
-          <span>Read replies aloud</span>
-          <span
-            className="inline-block h-2.5 w-2.5 rounded-full"
-            style={{ backgroundColor: ttsEnabled ? "var(--color-accent)" : "rgba(255,255,255,0.2)" }}
-          />
-        </button>
+      <div className="space-y-1 p-2">
+        {toggleRow("Read replies aloud", ttsEnabled, toggleTts, "tts-read-replies-toggle")}
+        {toggleRow("Auto-send voice", autoSendEnabled, toggleAutoSend, "tts-auto-send-toggle")}
 
-        {/* Stop speaking (only while speaking) */}
         {isSpeaking && (
           <button
             type="button"
             onClick={stopSpeaking}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] font-bold transition hover:bg-black/5"
+            className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] font-bold transition hover:bg-black/5"
             style={{ color: "#e3b341" }}
           >
             <Square size={12} className="pointer-events-none" />
@@ -1380,71 +1411,64 @@ function TtsPopover({
         )}
 
         <div className="my-1 h-px" style={{ backgroundColor: "var(--studio-border)" }} />
+        <div className="px-2.5 pb-1 pt-1 text-[10px] font-black uppercase tracking-[0.14em]" style={{ color: "var(--text-secondary)" }}>
+          LiTT voice — tap to hear
+        </div>
+        <div className="grid grid-cols-2 gap-1.5" data-testid="voice-preset-grid">
+          {VOICE_PRESETS.map((preset) => {
+            const selected = voicePreset === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                aria-pressed={selected}
+                data-testid="voice-preset-option"
+                data-preset={preset.id}
+                title={`${preset.label} (${preset.locale})`}
+                onClick={() => onSelectVoicePreset(preset.id)}
+                className="flex min-h-11 items-center justify-between gap-1.5 rounded-xl border px-2.5 py-2 text-left transition"
+                style={{
+                  borderColor: selected ? "#177a36" : "var(--studio-border-strong)",
+                  backgroundColor: selected ? "rgba(23,122,54,0.12)" : "transparent",
+                  color: "var(--text-primary)",
+                }}
+              >
+                <span className="min-w-0">
+                  <span className="block truncate text-[12px] font-black leading-tight">{preset.label}</span>
+                  <span className="block text-[10px] font-semibold leading-tight" style={{ color: "var(--text-muted)" }}>
+                    {preset.locale}
+                  </span>
+                </span>
+                {selected ? (
+                  <span className="flex shrink-0 items-center gap-0.5 text-[9px] font-black uppercase" style={{ color: "#177a36" }}>
+                    <Check size={13} aria-hidden="true" />
+                    Selected
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
 
-        {/* Auto-send toggle */}
-        <button
-          type="button"
-          onClick={toggleAutoSend}
-          className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-[11px] font-bold transition hover:bg-black/5"
-          style={{ color: "var(--text-primary)" }}
-        >
-          <span>Auto-send voice</span>
-          <span
-            className="inline-block h-2.5 w-2.5 rounded-full"
-            style={{ backgroundColor: autoSendEnabled ? "var(--color-accent)" : "rgba(255,255,255,0.2)" }}
-          />
-        </button>
-
-        {/* Voice picker — choose by ear (Larry: "not the correct
-            voice"). Tap a voice to hear a preview line in it; the
-            pick persists. Best natural voice is first and is the
-            automatic choice until he picks. */}
-        {selectVoice && availableVoices && availableVoices.length > 1 && (
-          <>
-            <div className="my-1 h-px" style={{ backgroundColor: "var(--studio-border)" }} />
-            <div
-              className="px-2.5 pb-1 pt-1 text-[10px] font-black uppercase tracking-[0.14em]"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              LiTT voice — tap to hear
-            </div>
-            <div className="max-h-44 overflow-y-auto" data-testid="voice-picker">
-              {availableVoices.map((voice) => {
-                const selected =
-                  voiceName === voice.name ||
-                  (!voiceName && voice === availableVoices[0]);
-                return (
-                  <button
-                    key={voice.voiceURI || `${voice.name}-${voice.lang}`}
-                    type="button"
-                    onClick={() => selectVoice(voice.name)}
-                    className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[11px] font-bold transition hover:bg-black/5"
-                    style={{ color: "var(--text-primary)" }}
-                    aria-pressed={selected}
-                    data-testid="voice-picker-option"
-                  >
-                    <span className="min-w-0 truncate">
-                      {voice.name.replace(/ - English.*$/, "")}
-                      <span className="ml-1 font-semibold" style={{ color: "var(--text-muted)" }}>
-                        {voice.lang.replace(/_/g, "-")}
-                      </span>
-                    </span>
-                    <span
-                      className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: selected
-                          ? "var(--color-accent)"
-                          : "rgba(255,255,255,0.2)",
-                      }}
-                    />
-                  </button>
-                );
-              })}
-            </div>
-          </>
-        )}
+        <div className="my-1 h-px" style={{ backgroundColor: "var(--studio-border)" }} />
+        <div className="flex min-h-9 items-center gap-2 px-2.5 py-1 text-[11px] font-semibold" style={{ color: "var(--text-muted)" }} data-testid="settings-status-row">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: executionHint ? "#e3b341" : "#177a36" }} />
+          <span className="min-w-0 flex-1 truncate" title={executionHint ?? "Live status feed connected"}>
+            {executionHint ? "Live feed down — chat still works" : "Live feed connected"}
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={liveSiteOn}
+            data-testid="settings-live-site-toggle"
+            onClick={() => { onOpenLiveSite?.(); }}
+            className="shrink-0 rounded-full border px-2 py-1 text-[10px] font-black"
+            style={{ borderColor: "var(--studio-border-strong)", color: liveSiteOn ? "#177a36" : "var(--text-muted)" }}
+          >
+            Live Site {liveSiteOn ? "On" : "Off"}
+          </button>
+        </div>
       </div>
     </div>
   );
 }
-
