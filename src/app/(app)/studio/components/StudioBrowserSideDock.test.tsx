@@ -103,6 +103,39 @@ describe("StudioBrowserSideDock", () => {
     expect(dock.style.left).toBe("12px");
   });
 
+  it("peek button shrinks to one floating thumbnail with the live panel still mounted", () => {
+    renderDock();
+    fireEvent.click(screen.getByTestId("browser-dock-peek"));
+    const peek = screen.getByTestId("studio-browser-peek");
+    expect(peek).toHaveAttribute("data-mode", "peek");
+    expect(peek.style.width).toBe("208px");
+    // The panel itself stays mounted inside the thumbnail — live,
+    // not a screenshot — and the dock chrome is gone (one instance).
+    expect(screen.getByTestId("browser-panel-slot")).toBeInTheDocument();
+    expect(screen.queryByTestId("studio-browser-side-dock")).toBeNull();
+    // Label chip: real domain/status for the active tab (a fresh
+    // tab has no page yet, so it reads "New tab" / "Live").
+    const label = screen.getByTestId("browser-peek-label");
+    expect(label.textContent).toContain("New tab");
+    expect(label.textContent).toContain("Live");
+  });
+
+  it("tapping the peek thumbnail expands back to the dock with the panel intact", () => {
+    renderDock();
+    fireEvent.click(screen.getByTestId("browser-dock-peek"));
+    fireEvent.click(screen.getByTestId("browser-peek-expand"));
+    expect(screen.getByTestId("studio-browser-side-dock")).toHaveAttribute("data-mode", "docked");
+    expect(screen.getByTestId("browser-panel-slot")).toBeInTheDocument();
+    expect(screen.queryByTestId("studio-browser-peek")).toBeNull();
+  });
+
+  it("the peek X dismisses the thumbnail through the dock close (session kept in the store)", () => {
+    const { props } = renderDock();
+    fireEvent.click(screen.getByTestId("browser-dock-peek"));
+    fireEvent.click(screen.getByTestId("browser-peek-close"));
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("clampBrowserDockWidth enforces the min and max bounds", () => {
     expect(clampBrowserDockWidth(120)).toBe(300);
     expect(clampBrowserDockWidth(5000)).toBeLessThanOrEqual(720);
