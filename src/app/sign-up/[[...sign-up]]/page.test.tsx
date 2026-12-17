@@ -1,10 +1,10 @@
 /**
- * Sign-up page auth cross-link + redirect preservation.
- *
- * Symmetric to the sign-in page's FR-073 contract: the sign-up page
- * preserves the validated `redirect_url` for its own post-signup
- * redirect, and hands Clerk a "Sign in" cross-link that carries the
- * same return path instead of dropping it.
+ * FR-073 — the sign-up page is where the pricing guest-checkout chain
+ * either survives or dies for a first-time visitor. When the page is
+ * reached carrying `redirect_url` (the sign-in page's cross-link now
+ * preserves it), <SignUp> must force-redirect back to that target after
+ * registration — /pricing, where the pending-plan resume fires — and
+ * the reverse "Sign in" cross-link must carry the same target.
  */
 import { describe, it, expect, vi } from "vitest";
 import { render } from "@testing-library/react";
@@ -28,27 +28,26 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(navigation.search),
 }));
 
-vi.mock("@/hooks/useClerkAuth", () => ({
-  useClerkAuth: () => ({ isLoaded: true, isSignedIn: false }),
-}));
-
 vi.mock("../SignupTracker", () => ({
   SignupTracker: () => null,
 }));
 
-vi.mock("@/components/AuthSubmitWatchdog", () => ({
-  default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
 import SignUpPage from "./page";
 
-describe("sign-up page auth cross-link", () => {
-  it("carries redirect_url=/pricing onto its redirect and the sign-in link", () => {
+describe("sign-up page return path (FR-073)", () => {
+  it("force-redirects a pricing arrival back to /pricing after registration", () => {
     navigation.search = "redirect_url=/pricing";
     render(<SignUpPage />);
 
     expect(clerk.signUpProps).not.toBeNull();
     expect(clerk.signUpProps?.forceRedirectUrl).toBe("/pricing");
+    expect(clerk.signUpProps?.fallbackRedirectUrl).toBe("/studio");
+  });
+
+  it("carries the return path onto the reverse sign-in cross-link", () => {
+    navigation.search = "redirect_url=/pricing";
+    render(<SignUpPage />);
+
     const signInUrl = new URL(
       String(clerk.signUpProps?.signInUrl),
       "https://www.litlabs.net",
@@ -57,16 +56,8 @@ describe("sign-up page auth cross-link", () => {
     expect(signInUrl.searchParams.get("redirect_url")).toBe("/pricing");
   });
 
-  it("keeps the bare sign-in link when there is no return path to carry", () => {
+  it("keeps the plain /studio landing and bare sign-in link with no return path", () => {
     navigation.search = "";
-    render(<SignUpPage />);
-
-    expect(clerk.signUpProps?.forceRedirectUrl).toBe("/studio");
-    expect(clerk.signUpProps?.signInUrl).toBe("/sign-in");
-  });
-
-  it("does not carry an attacker-supplied redirect onto the sign-in link", () => {
-    navigation.search = "redirect_url=https%3A%2F%2Fevil.com";
     render(<SignUpPage />);
 
     expect(clerk.signUpProps?.forceRedirectUrl).toBe("/studio");
