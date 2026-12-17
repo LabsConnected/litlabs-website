@@ -258,7 +258,6 @@ function StreamingProgress() {
   useEffect(() => { if (!isRunning) return; const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, [isRunning]);
   if (!isRunning) return null;
   const elapsedS = runStartedAt ? Math.max(0, Math.floor((now - runStartedAt) / 1000)) : 0;
-  const rotating = ["Reading your project", "Planning the build", "Writing the page", "Checking photos and sections", "Verifying the preview"][Math.floor(elapsedS / 3) % 5];
 
   const lastPreview = [...events].reverse().find((e) => e.type === "preview");
   const lastDeploy = [...events].reverse().find((e) => e.type === "deploy");
@@ -279,6 +278,15 @@ function StreamingProgress() {
     .filter((e) => !e.lowLevel && !PROGRESS_HIDDEN_TYPES.has(e.type) && e.summary?.trim())
     .slice(-4);
 
+  // Activity truth (Larry, 2026-12-16): the trailing detail is the most
+  // recent REAL step, never a canned clock-based phrase. This used to
+  // rotate through ["Reading your project", "Planning the build",
+  // "Checking photos and sections", ...] purely on elapsed seconds, so a
+  // plain question showed "Thinking — Checking photos and sections…" with
+  // no photos and no sections involved. A turn with no real step yet now
+  // shows only the headline.
+  const latestStepSummary = steps[steps.length - 1]?.summary;
+
   // The full raw event firehose — tool calls, step ticks, retries, internal
   // status transitions — stays behind the collapsed Details expander. These
   // are factual records of what happened; they never claim to be the result.
@@ -290,7 +298,7 @@ function StreamingProgress() {
     <div data-testid="studio-live-progress" className="mb-2 border-b pb-2" style={{ borderColor: "color-mix(in srgb, var(--color-accent) 18%, transparent)" }} aria-live="polite">
       <div className="flex items-center gap-2 text-[12px] font-bold" style={{ color: "var(--text-main)" }}>
         <span className="flex gap-1" aria-hidden><span className="litt-loading-dot" /><span className="litt-loading-dot" style={{ animationDelay: "0.18s" }} /><span className="litt-loading-dot" style={{ animationDelay: "0.36s" }} /></span>
-        <span>{headline} — {rotating}…</span>
+        <span>{headline}{latestStepSummary ? ` — ${latestStepSummary}` : ""}…</span>
         <span className="ml-auto tabular-nums" data-testid="loading-timer">{elapsedS}s</span>
       </div>
       <div className="mt-2 h-1.5 overflow-hidden rounded-full" style={{ backgroundColor: "color-mix(in srgb, var(--color-accent) 18%, transparent)" }} role="progressbar" aria-label="LiTT working"><div className="litt-loading-bar h-full rounded-full" style={{ backgroundColor: "var(--litt-primary)" }} /></div>

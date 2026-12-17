@@ -289,6 +289,9 @@ export const VoiceSessionContext = createContext<VoiceSessionCtx>(defaultCtx);
 const DEVICE_STORAGE_KEY = "litt:voice:deviceId";
 const TTS_PREF_KEY = "litt:voice:ttsEnabled";
 const AUTO_SEND_PREF_KEY = "litt:voice:autoSendEnabled";
+/** Consecutive silent endings the conversation loop tolerates before
+ *  giving up — bounds the retry so an empty room doesn't listen forever. */
+const MAX_CONVERSATION_SILENT_RETRIES = 2;
 
 export function VoiceSessionProvider({
   children,
@@ -425,6 +428,19 @@ export function VoiceSessionProvider({
   /** Silence endpoint: done talking stops recognition without another tap. */
   const dictationSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const conversationModeRef = useRef(false);
+  /** Consecutive silent (no-speech) endings while conversation mode is
+   *  open — bounds the graceful retry so a session with no one talking
+   *  to it eventually ends instead of listening forever. Reset on any
+   *  heard transcript. */
+  const silentRetryCountRef = useRef(0);
+  /** requestMicrophoneStart's onend handler (below) needs to call
+   *  startVoice for the conversation-retry case, but startVoice is
+   *  declared later in this component and wraps requestMicrophoneStart
+   *  itself — a ref sidesteps the forward reference instead of reading
+   *  the textually-later binding directly (flagged by both eslint's
+   *  react-hooks rules and the React Compiler as an unsafe forward
+   *  access, since it cannot verify the closure sees updates). */
+  const startVoiceRef = useRef<((options?: { conversation?: boolean }) => void) | null>(null);
   const dictationInterimRef = useRef("");
   const dictationErrorRef = useRef<string | null>(null);
   const speechCancelledRef = useRef(false);
@@ -1074,9 +1090,29 @@ export function VoiceSessionProvider({
           }
           if (!finalText) {
             setTranscript("");
+            // Conversation loop (Larry, 2026-12-17): a silence gap is not
+            // a failure while the session is still open — only an
+            // explicit Stop/exit (handled above via dictationCancelledRef)
+            // ends the loop. Retry gracefully, bounded, instead of
+            // dead-ending with the harsh single-tap error.
+            if (
+              conversationModeRef.current &&
+              silentRetryCountRef.current < MAX_CONVERSATION_SILENT_RETRIES
+            ) {
+              silentRetryCountRef.current += 1;
+              setErrorMessage(null);
+              setMicStatus("Still here — go ahead whenever you're ready.");
+              setVoiceState("idle");
+              voiceStateRef.current = "idle";
+              updateDiagnostics({ micActive: false });
+              startVoiceRef.current?.({ conversation: true });
+              return;
+            }
+            const wasConversation = conversationModeRef.current;
             setConversation(false);
-            const msg =
-              endError === "aborted"
+            const msg = wasConversation
+              ? "It's quiet, so I've stopped listening for now — tap the mic when you're ready to talk again."
+              : endError === "aborted"
                 ? "The microphone stopped before I heard you — tap the mic and try again."
                 : "I didn't hear anything — check that the right microphone is selected and not muted, then tap the mic and try again.";
             setMicStatus(`Stopped — ${msg}`);
@@ -1086,6 +1122,7 @@ export function VoiceSessionProvider({
             updateDiagnostics({ micActive: false });
             return;
           }
+          silentRetryCountRef.current = 0;
           // Successful dictation: the error banner must not outlive
           // the turn it failed on (Larry, 2026-12-12: dictated turn
           // landed and LiTT replied, banner still showing).
@@ -1177,6 +1214,7 @@ export function VoiceSessionProvider({
     },
     [requestMicrophoneStart],
   );
+  useEffect(() => { startVoiceRef.current = startVoice; }, [startVoice]);
 
   // ---------------------------------------------------------------------------
   // stopVoice

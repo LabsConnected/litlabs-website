@@ -195,10 +195,67 @@ async function sendAndDrive(page: Page, request: APIRequestContext, prompt: stri
     await input.press("Enter").catch(() => {});
   }
   console.log(`[send] ${prompt.slice(0, 60)}…`);
+
+  // Fail fast on a synchronous server refusal (e.g. 409
+  // TOOL_EXECUTION_UNAVAILABLE when the workspace never provisioned) —
+  // the client surfaces this within a couple seconds via setSendError
+  // (see useCanonicalConversation.ts's 409 handling), which renders in
+  // TWO different places depending on call site: CommandStudio.tsx's
+  // `chatErrorBanner` (data-testid="chat-error-banner", added for this
+  // check — this is the one that actually renders for a conversation-level
+  // send refusal like TOOL_EXECUTION_UNAVAILABLE) and CommandComposer.tsx's
+  // own local `composer-send-error` (a narrower, composer-internal error
+  // surface — kept here too in case a future refusal path uses it
+  // instead). Previously this function went straight into driveRun's
+  // run-status polling loop, which had nothing to poll (no run was ever
+  // created) and spun for the full `maxMinutes` budget before timing out —
+  // turning an under-a-minute server refusal into a 14-minute false
+  // "timeout". Checking both DOM error surfaces first reports the REAL
+  // reason immediately instead.
+  // Both checks run concurrently (each already swallows its own timeout
+  // via .catch), then whichever actually found text wins — a bare
+  // Promise.race would wrongly resolve to null if the OTHER selector was
+  // still the one carrying the real error when the race settled first.
+  const [bannerError, composerError] = await Promise.all([
+    page.getByTestId("chat-error-banner").textContent({ timeout: 6_000 }).catch(() => null),
+    page.getByTestId("composer-send-error").textContent({ timeout: 6_000 }).catch(() => null),
+  ]);
+  const earlyError = bannerError || composerError;
+  if (earlyError) {
+    console.log(`[send:rejected] ${earlyError}`);
+    return { status: "rejected", approvals: 0, failure: { code: "SEND_REJECTED", message: earlyError } };
+  }
+
   return driveRun(page, request, maxMinutes);
 }
 
 /** Poll the active run to a terminal state, approving every gate that surfaces. */
+/**
+ * Fail-fast tracker for persistent internal-service 401s (workspace
+ * prepare/get calls to the terminal-server's /internal/* routes). A
+ * same-cause 401 repeating here means the workspace will NEVER become
+ * ready — this previously burned a full 14-minute driveRun poll before
+ * timing out (2026-12-16: root cause was a port-4001 collision with a
+ * different worktree's terminal-server instance). Tracked via the actual
+ * HTTP response, not console text — exact match, no secrets involved.
+ */
+const internal401Tracker = { count: 0, firstAt: 0, lastUrl: "" };
+
+function trackInternal401Responses(page: Page) {
+  page.on("response", (res) => {
+    if (res.status() !== 401) return;
+    const url = res.url();
+    if (!/\/api\/studio-projects\/.*\/workspace|\/internal\//.test(url)) return;
+    internal401Tracker.count += 1;
+    internal401Tracker.lastUrl = url;
+    if (internal401Tracker.firstAt === 0) internal401Tracker.firstAt = Date.now();
+    console.log(`[internal401] #${internal401Tracker.count} ${url}`);
+  });
+}
+
+const PERSISTENT_401_THRESHOLD = 3;
+const PERSISTENT_401_MIN_WINDOW_MS = 20_000;
+
 async function driveRun(page: Page, request: APIRequestContext, maxMinutes = 14) {
 
   const deadline = Date.now() + maxMinutes * 60_000;
@@ -217,6 +274,24 @@ async function driveRun(page: Page, request: APIRequestContext, maxMinutes = 14)
   });
 
   while (Date.now() < deadline) {
+    if (
+      internal401Tracker.count >= PERSISTENT_401_THRESHOLD &&
+      Date.now() - internal401Tracker.firstAt >= PERSISTENT_401_MIN_WINDOW_MS
+    ) {
+      console.log(
+        `[fail-fast] ${internal401Tracker.count} internal 401s since ` +
+          `${new Date(internal401Tracker.firstAt).toISOString()} (last: ${internal401Tracker.lastUrl}) — ` +
+          `the workspace will never become ready under this config. Aborting instead of polling to ${maxMinutes}m.`,
+      );
+      return {
+        status: "blocked",
+        approvals,
+        failure: {
+          code: "PERSISTENT_INTERNAL_401",
+          message: `${internal401Tracker.count} repeated internal-service 401s — workspace provisioning is structurally blocked (terminal-server auth/ownership mismatch), not slow`,
+        },
+      };
+    }
     // The approval card lives inside the LiTT transcript — the panel can
     // auto-collapse to another surface, so expand it before checking.
     await ensureComposer(page);
@@ -299,6 +374,7 @@ test.describe.configure({ mode: "serial" });
 test("Studio live acceptance — full generate/modify/persist flow", async ({ page, request, context }) => {
   test.setTimeout(30 * 60_000);
   const evidence: Record<string, unknown> = {};
+  trackInternal401Responses(page);
   page.on("console", (m) => {
     if (m.type() === "error") console.log(`[console.error] ${m.text().slice(0, 200)}`);
     if (m.text().includes("conv.cancel")) {
@@ -322,8 +398,10 @@ test("Studio live acceptance — full generate/modify/persist flow", async ({ pa
     undefined,
     { timeout: 60_000 },
   );
-  const email = process.env.CLERK_TEST_USER_A_EMAIL;
-  expect(email, "CLERK_TEST_USER_A_EMAIL must be set").toBeTruthy();
+  // LIVE_SIGNIN_EMAIL overrides the default (customer) identity for an
+  // owner-qualification pass, without changing default behavior when unset.
+  const email = process.env.LIVE_SIGNIN_EMAIL || process.env.CLERK_TEST_USER_A_EMAIL;
+  expect(email, "CLERK_TEST_USER_A_EMAIL or LIVE_SIGNIN_EMAIL must be set").toBeTruthy();
   await clerk.signIn({ page, emailAddress: email! });
   const clerkUserId = await page.evaluate(
     () => (window as Window & { Clerk?: { user?: { id?: string } | null } }).Clerk?.user?.id,

@@ -31,6 +31,7 @@ import {
 import { slugToMode } from "@/lib/litt-intelligence/agent-identity";
 import { runAgentLoop } from "@/lib/litt-intelligence/agent-loop";
 import { runAgentLoopV2, type AgentLoopConfig } from "@/lib/litt-intelligence/agent-loop-v2";
+import { fetchBrainPrefix, applyBrainPrefix } from "@/lib/litt-brain/brain-caller";
 import { findToolCallMarkup, stripToolCallMarkupText } from "@/lib/litt-intelligence/tool-call-markup";
 import { detectProseToolIntent } from "@/lib/litt-intelligence/prose-tool-intent";
 import {
@@ -1246,6 +1247,18 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     agentSlug,
     agentInstanceId: runtimeAgent?.agentInstanceId ?? undefined,
   }, runtimeAgent);
+
+  // Brain caller (Larry, 2026-12-17): every chat turn — typed or voice,
+  // same call site — asks the shared LiTT Brain for its systemPromptPrefix
+  // before the downstream model call. A Brain failure (key missing,
+  // Forbidden, unreachable) never blocks or fakes success — the turn
+  // proceeds on the prompt exactly as built, and the failure is logged
+  // (reason only, never the key) for evidence.
+  const brainResult = await fetchBrainPrefix();
+  applyBrainPrefix(built, brainResult);
+  if (!brainResult.ok) {
+    studioLog("message:brain_prefix_unavailable", { errorClass: brainResult.reason });
+  }
 
   // Media-show resolution (FR-056 follow-on, 2026-12-05): a plain
   // "show me <file>" request for an image that already exists in this

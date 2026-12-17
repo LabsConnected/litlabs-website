@@ -70,15 +70,16 @@ export function simpleChatPrompt(message: string): string {
 
 /**
  * Named free-lane failure for the transcript. The generic
- * "We hit a snag" bubble hid which lane died; this keeps the tried
- * lanes and the last provider error, sanitized to one bounded line.
+ * "We hit a snag" bubble hid which lane died; this names the one lane
+ * that actually ended the attempt, not a stacked list of every lane
+ * tried (Larry, 2026-12-16: "no redundant stacked provider messages" —
+ * supersedes the 2026-12-15 "name every lane" version of this function).
  */
 export function namedFreeLaneFailure(err: unknown): string {
   const failures = (err as { failures?: Array<{ provider: string; status: number | null; message: string }> } | null)?.failures;
   if (Array.isArray(failures) && failures.length > 0) {
-    const named = failures
-      .map((f) => `${f.provider}${f.status ? ` ${f.status}` : ""}: ${f.message.replace(/\s+/g, " ").trim().slice(0, 120)}`)
-      .join("; ");
+    const last = failures[failures.length - 1];
+    const named = `${last.provider}${last.status ? ` ${last.status}` : ""}: ${last.message.replace(/\s+/g, " ").trim().slice(0, 120)}`;
     return `Free chat lanes could not answer (Groq → Gemini → OpenRouter free, no paid lane used). ${named}`.slice(0, 640);
   }
   const raw = err instanceof Error ? err.message : String(err);

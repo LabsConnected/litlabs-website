@@ -1681,7 +1681,7 @@ describe("Launch Flow: exec-only runs", () => {
 
     await runLaunchFlow(options);
 
-    expect(runAgentLoop.mock.calls[0][2].buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 3 });
+    expect(runAgentLoop.mock.calls[0][2].buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 4 });
   });
 });
 

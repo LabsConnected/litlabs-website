@@ -15,6 +15,7 @@ import type { ActionExecutionContext } from "@/lib/action-runtime";
 // Shared realtime capability from @litt/agent-core — the ONE implementation.
 // The web registry delegates to it so CLI and Studio have the same capability.
 import { webSearch as coreWebSearch, safeFetch as coreSafeFetch, weatherForecast as coreWeatherForecast } from "@litt/agent-core";
+import type { ForecastPeriod } from "@litt/agent-core";
 
 export interface ToolExecutionContext {
   actionRunId?: string;
@@ -735,14 +736,50 @@ const lazyHandlers: Record<string, () => Promise<ToolHandler>> = {
     return (async (inputs: Record<string, unknown>) => {
       const zip = typeof inputs.zip === "string" ? inputs.zip : "";
       if (!zip) return { ok: false, error: "Missing required field: zip" };
+      const day = typeof inputs.day === "string" ? inputs.day : "today";
+      const dayOffset = WEATHER_DAY_OFFSETS[day] ?? 0;
       try {
-        return { ok: true, result: await coreWeatherForecast(zip) };
+        const forecast = await coreWeatherForecast(zip);
+        const periods = selectForecastDay(forecast.periods, dayOffset);
+        // Narrowing to the asked-about day, and echoing which day was asked
+        // and which NWS period names matched, removes the model's chance to
+        // report "today" while reading a "Tomorrow" period or vice versa
+        // (Larry, 2026-12-16: "never substitute one for the other").
+        return {
+          ok: true,
+          result: {
+            ...forecast,
+            requestedDay: day,
+            periods: periods.length > 0 ? periods : forecast.periods.slice(0, 2),
+            matchedAllPeriods: periods.length === 0,
+          },
+        };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     }) as ToolHandler;
   },
 };
+
+/** "today" | "tomorrow" | "day_after_tomorrow" → whole-day offset from now, same vocabulary as the CLI/legacy weather path's extractWeatherDayOffset. */
+const WEATHER_DAY_OFFSETS: Record<string, number> = {
+  today: 0,
+  tomorrow: 1,
+  day_after_tomorrow: 2,
+};
+
+/** The calendar-day offset of an NWS period's startTime from the FIRST period's day (periods[0] is always "now"). NWS encodes local time with its own UTC offset in startTime, so the date substring before "T" is already the correct local calendar date — no timezone math needed. */
+export function periodDayIndex(period: ForecastPeriod): number {
+  const [y, m, d] = period.startTime.slice(0, 10).split("-").map(Number);
+  return Date.UTC(y, (m ?? 1) - 1, d ?? 1) / 86_400_000;
+}
+
+/** The day + night periods (if present) for one requested day offset — never a mix of days. */
+export function selectForecastDay(periods: ForecastPeriod[], dayOffset: number): ForecastPeriod[] {
+  if (periods.length === 0) return [];
+  const baseDay = periodDayIndex(periods[0]);
+  return periods.filter((p) => periodDayIndex(p) - baseDay === dayOffset);
+}
 
 // ─── Registry ───────────────────────────────────────────────────
 
@@ -1343,10 +1380,17 @@ export function registerInternalTools(): void {
       tool: {
         id: "weather.forecast",
         name: "Weather Forecast",
-        description: "Get a real current U.S. weather forecast for a 5-digit ZIP code from the National Weather Service. Returns structured periods with temperature, conditions, wind, and precipitation probability.",
+        description: "Get a real U.S. weather forecast for a 5-digit ZIP code from the National Weather Service. Pass `day` to match what the user actually asked about — \"today\" (default) for current conditions, \"tomorrow\" or \"day_after_tomorrow\" for a future day. The response's `requestedDay` and each returned period's `name` (e.g. \"Today\", \"Tonight\", \"Tomorrow\") are the ONLY day labels to use in your reply — never say \"today\"/\"current\" while reporting a Tomorrow period, or the reverse.",
         source: "internal",
         version: "1.0.0",
-        inputSchema: { type: "object", properties: { zip: { type: "string" } }, required: ["zip"] },
+        inputSchema: {
+          type: "object",
+          properties: {
+            zip: { type: "string" },
+            day: { type: "string", enum: ["today", "tomorrow", "day_after_tomorrow"], description: "Which day the user asked about. Defaults to today/current conditions." },
+          },
+          required: ["zip"],
+        },
         outputSchema: { type: "object" },
         requiredCapabilities: ["web_search"],
         requiredPermissions: ["web:fetch"],

@@ -45,7 +45,7 @@ import {
 } from "./destructive-action";
 import { extractLocalAssetRefs } from "@/lib/deployments/user-deployment";
 import { checkTextContrast, textContrastDiagnostics, textContrastFailureMessage, textContrastRepairPrompt, textContrastUnverifiableNote } from "./text-contrast";
-import { checkHeaderNav, checkRenderedLayout, headerNavDiagnostics, headerNavFailureMessage, renderedLayoutDiagnostics, renderedLayoutFailureMessage, renderedLayoutRepairPrompt } from "./rendered-layout";
+import { checkHeaderNav, checkRenderedLayout, headerNavDiagnostics, headerNavFailureMessage, headerNavRepairPrompt, renderedLayoutDiagnostics, renderedLayoutFailureMessage, renderedLayoutRepairPrompt } from "./rendered-layout";
 import { checkSiteQuality, siteQualityDiagnostics, siteQualityFailureMessage } from "./site-quality";
 import { checkDesignContract, designContractDiagnostics, designContractFailureMessage } from "./design-contract";
 import { checkImageTopics, imageTopicDiagnostics, imageTopicFailureMessage } from "./image-topic-check";
@@ -244,6 +244,18 @@ export interface AgentLoopConfig {
   evalMetadata?: LLMCallMetadata;
   /** Upstream/client AbortSignal propagated to all provider calls. */
   signal?: AbortSignal;
+  /**
+   * Absolute timestamp (Date.now()-based) of the route handler's own
+   * execution deadline (messages/route.ts's executionAbort timer) —
+   * 2026-12-16: previously only `cfg.maxRuntimeMs` (30 min) fed
+   * callLLMWithTools's deadlineMs, while the route's much shorter
+   * per-message deadline (90s, provider-aware up to 300s for local-only
+   * builds) fired independently via `signal` with no budget awareness —
+   * two conflicting, unsynchronized deadlines. Every deadlineMs
+   * computation below now takes the min of both, so a whole-plan retry
+   * is only attempted when it can actually fit before EITHER deadline.
+   */
+  executionDeadlineAt?: number;
   /**
    * The authenticated user's ID. Injected server-side into user-scoped
    * tools (browser.*) at execution time — the model must never supply
@@ -1879,16 +1891,17 @@ const LOCAL_SITE_QUALITY_CONTRACT =
 export const LOCAL_SMALL_LANE_PROMPT =
   "## Local coding mode\n" +
   "You are LiTT, a website-building agent. You act by emitting tool calls.\n" +
-  "This model has no native tool channel — emit EACH call as a fenced block:\n\n" +
-  "```tool_call\n" +
-  '{"name":"site.compose","arguments":{"title":"Ember Roast","theme":"warm","sections":[{"kind":"features","heading":"Why us","items":[{"title":"Fresh","text":"Roasted daily"}]},{"kind":"footer","text":"Open daily"}]}}\n' +
-  "```\n\n" +
+  "This model has no native tool channel — emit EACH call as a fenced block tagged tool_call, " +
+  'containing exactly one JSON object: {"name": <tool id>, "arguments": <object matching that ' +
+  "tool's schema>}. Go straight from the schema to the real values THIS request needs — never " +
+  "write out a worked example first, and never reuse wording from these instructions as content.\n\n" +
   "Rules:\n" +
   "- To CREATE a new website page, emit ONE site.compose call — never write raw HTML for a new page.\n" +
-  "  title MUST be the site or brand name the user asked for, verbatim — never a generic label. " +
-  "Give it: title, theme (light/dark/warm/forest/ocean/mono), accentHue 0-360, a hero " +
+  "  Its arguments: title (the site/brand name the user asked for, verbatim — never a generic " +
+  "label; if the request names no business/site at all, invent one plausible, distinct real name " +
+  "that fits what was asked), theme (light/dark/warm/forest/ocean/mono), accentHue 0-360, a hero " +
   "{heading,subheading,cta,image keywords}, and 4-8 sections using the section kinds in the tool " +
-  "schema. Write real copy for the user's request — never lorem ipsum or 'text here'. " +
+  "schema. Write real copy specific to the request in every field — never lorem ipsum or 'text here'. " +
   "Photos come from the plan's image keywords automatically — no image tools exist.\n" +
   "- If site.compose returns a validation error, fix the plan and emit it again corrected.\n" +
   "- site.compose REPLACES THE WHOLE PAGE — it is for new pages (or an explicit full redesign) " +
@@ -1904,6 +1917,10 @@ export const LOCAL_SMALL_LANE_PROMPT =
   "copy the search text verbatim from it and emit apply_patch again; do not stop.\n" +
   "- files.write still exists for full manual control (new non-page files, or when the user " +
   "explicitly wants hand-written HTML) — but for a new site page, site.compose is the default.\n" +
+  '  If you do use files.write for a site page, its "path" MUST be exactly "index.html" at the ' +
+  "project root — never a nested or framework-style path like src/pages/index.html, " +
+  "public/index.html, or pages/index.html. Anything other than the bare root path is not the " +
+  "site's real page, even if the write succeeds.\n" +
   "- Do EVERY part of a multi-part request: if asked to change the heading AND the theme, " +
   "emit one apply_patch for EACH change in the SAME response. A request is not done until " +
   "every requested change is applied.\n" +
@@ -3578,6 +3595,37 @@ export const WRITE_RECOVERY_ATTEMPT_LIMIT = 2;
 export const WRITE_RECOVERY_BOUNCE_BUDGET = 8;
 
 /**
+ * Bounded recovery for malformed tool-call JSON (2026-12-17, live
+ * qualification): a tool_call_parse_failed failure means the model's
+ * intent was a tool call, just syntactically broken JSON — the same
+ * recoverable shape every other validation failure in this file already
+ * gets fed back for a retry (placeholder leaks, overwrite-safety,
+ * invalid patches). Previously this fell straight through to
+ * AllRoutesFailedError and ended the run — fatal on the local-only lane,
+ * which has no other route to fail over to. Scoped to failures where
+ * EVERY attempt is this exact class: a mixed failure (e.g. also
+ * rate-limited) is not a pure JSON-formatting problem and must not
+ * retry here — it keeps the existing all-routes-failed handling.
+ */
+function isPureToolCallParseFailure(err: unknown): err is AllRoutesFailedError {
+  return (
+    err instanceof AllRoutesFailedError &&
+    err.failures.length > 0 &&
+    err.failures.every((f) => f.class === "tool_call_parse_failed")
+  );
+}
+
+function toolCallParseRecoveryMessage(err: AllRoutesFailedError, attempt: number): string {
+  const detail = err.failures[err.failures.length - 1]?.message ?? "the tool call could not be parsed";
+  return (
+    `Your last reply's tool call could not be parsed as valid JSON (${detail}). ` +
+    `RECOVERY ATTEMPT ${attempt}: re-emit the SAME intended tool call now as ONE syntactically valid ` +
+    "tool_call block — valid JSON only, every string properly quoted and escaped, no trailing commas, " +
+    "no prose before or after it. No mutation was executed from the broken reply."
+  );
+}
+
+/**
  * Plain-language closing note appended whenever a cancelled run could
  * not confirm that a mutation already in flight actually stopped
  * (AgentLoopResult.cleanupPending). Never claim a clean stop the
@@ -3812,6 +3860,36 @@ async function runPreApprovalWriteValidation(
       packId: topicPackCtx.pack.id,
       checklistOnly: topicPackCtx.checklistOnly,
     });
+  }
+  // Canonical entry-path gate (2026-12-17): WEBSITE_ENTRY_FILES in
+  // launch-flow.ts only recognizes a bare root "index.html" as the
+  // static-site home page (additional named pages — about.html,
+  // menu.html — are a supported, tested multi-page pattern and are NOT
+  // restricted here). Twice live, litt-coder:32k bypassed site.compose
+  // for a vague request and hand-wrote the HOME page to a hallucinated
+  // nested path ("public/index.html", "src/pages/index.html") instead —
+  // the write SUCCEEDS, but the build then settles "blank starter
+  // screen" because the real entry path was never touched. Scoped
+  // narrowly to that exact pattern: a full-page write whose basename IS
+  // index.html/.htm but which is nested under a directory.
+  if (
+    !writeError &&
+    toolCall.toolId === "files.write" &&
+    typeof toolCall.inputs.content === "string"
+  ) {
+    const rawPath = typeof toolCall.inputs.path === "string" ? toolCall.inputs.path.trim() : "";
+    const normalized = rawPath.replace(/^\.?\/+/, "").toLowerCase();
+    const basename = normalized.split("/").pop() ?? "";
+    const isNestedIndex =
+      normalized !== basename && (basename === "index.html" || basename === "index.htm");
+    if (isNestedIndex) {
+      const { assessArchetypeHtml } = await import("./archetype-gate");
+      if (assessArchetypeHtml(toolCall.inputs.content).isFullPage) {
+        writeError =
+          `files.write refused: the site's home page must be "index.html" at the project root, not ` +
+          `"${rawPath}" — re-emit files.write with "path": "index.html".`;
+      }
+    }
   }
   markPackComposeOverwrite(toolCall, topicPackCtx);
   // Full-overwrite gate (all lanes since ACC-01 F2): a files.write
@@ -4785,6 +4863,15 @@ async function runAgentLoopV2Inner(
   // ACC-08 Defect 2b: same one-shot discipline for the desktop-layout
   // (rendered-layout) repair feedback.
   let layoutRepairFeedbackGiven = false;
+  // 2026-12-17: the header/nav judge got its tail verdict wired in
+  // ("Design Intelligence Tranche 1... wired here for the first time")
+  // but never the mid-loop repair pass its sibling layout judge already
+  // had — headerNavRepairPrompt existed, unused. Same one-shot
+  // discipline as the others, so a genuine header defect (a live run
+  // measured: wrong main-button count) gets ONE real chance to self-
+  // correct before the tail check has the final word — the tail check
+  // itself is untouched, so the quality bar is not weakened.
+  let headerRepairFeedbackGiven = false;
   // True once the model has emitted at least one tool call this run. An
   // execution-required run (requireToolCallOnFirstStep) holds the
   // "required" tool choice until this flips — a provider that drops the
@@ -4825,6 +4912,10 @@ async function runAgentLoopV2Inner(
   const recordRoutePlan = makeRoutePlanRecorder(localProgress);
   let shellProbeAt = 0;
   let shellMutationVerified = false;
+  // Bounded recovery for malformed tool-call JSON (see
+  // isPureToolCallParseFailure) — shares WRITE_RECOVERY_ATTEMPT_LIMIT's
+  // bound rather than its own counter.
+  let toolCallParseRetries = 0;
 
   while (stepsUsed < cfg.maxSteps) {
     if (cfg.buildCapabilityGuard && !shellMutationVerified) {
@@ -4878,7 +4969,10 @@ async function runAgentLoopV2Inner(
           toolChoice: (cfg.buildCapabilityGuard && !hasLandedBuildWrite(toolCallLog) && !shellMutationVerified) ||
             (cfg.requireToolCallOnFirstStep && !emittedToolCalls) ? "required" : "auto",
           evalMetadata: cfg.evalMetadata,
-          deadlineMs: startTime + cfg.maxRuntimeMs,
+          // Merged deadline (2026-12-16): whichever fires first, the 30min
+          // run budget or the route handler's own per-message execution
+          // deadline — see AgentLoopConfig.executionDeadlineAt.
+          deadlineMs: Math.min(startTime + cfg.maxRuntimeMs, cfg.executionDeadlineAt ?? Infinity),
           signal: cfg.signal,
           // Preventive BUILD guard: when the run is capability-guarded, the
           // initial routing starts on a proven file writer instead of a
@@ -4998,6 +5092,19 @@ async function runAgentLoopV2Inner(
           ? "Stopped — you cancelled this run. Everything completed earlier in this run is preserved."
           : "Stopped — this run hit the turn time limit before finishing. Everything completed earlier in this run is preserved.";
         break;
+      }
+      if (isPureToolCallParseFailure(err) && toolCallParseRetries < WRITE_RECOVERY_ATTEMPT_LIMIT) {
+        toolCallParseRetries++;
+        llmMessages.push({
+          role: "user",
+          origin: "internal",
+          content: toolCallParseRecoveryMessage(err, toolCallParseRetries),
+        });
+        localProgress.emit({
+          type: "status",
+          summary: "The last reply's tool call was not valid JSON — asking the model to re-emit it.",
+        });
+        continue;
       }
       // Emit model failure event with sanitized error (no secrets)
       // NOTE: Use "all-routes" not cfg.model — cfg.model is the user's hint
@@ -5149,8 +5256,14 @@ async function runAgentLoopV2Inner(
         continue;
       }
       if (resolution.action === "stall") {
-        cancelled = true;
-        cancelReason =
+        // 2026-12-17: honest failure, not a cancellation — same reasoning
+        // as the "fail" branch just below. A live qualification run (no
+        // genuine user Stop) settled "cancelled" from exactly this path;
+        // the model stalling after exhausting its nudge budget is a
+        // genuine failure to produce the next step, not a user-initiated
+        // stop. See agent-loop-v2.ts's isGenuineUserCancel for the
+        // broader fix this generalizes.
+        failedHonestly =
           "The model announced further work but produced no tool calls after retrying; stopping instead of claiming the build is complete.";
         finalText =
           "I stopped mid-build: I announced more work but could not produce the next actions. " +
@@ -5276,8 +5389,9 @@ async function runAgentLoopV2Inner(
         );
         readLoopNudges = bounce.readLoopNudges;
         if (bounce.kind === "stop") {
-          cancelled = true;
-          cancelReason = bounce.cancelReason;
+          // 2026-12-16: a repeated-invalid-call stop is an exhausted
+          // correction attempt, never a user cancellation.
+          failedHonestly = bounce.cancelReason;
           finalText = bounce.finalText;
           break;
         }
@@ -5318,8 +5432,9 @@ async function runAgentLoopV2Inner(
         );
         readLoopNudges = bounce.readLoopNudges;
         if (bounce.kind === "stop") {
-          cancelled = true;
-          cancelReason = bounce.cancelReason;
+          // 2026-12-16: a repeated-invalid-call stop is an exhausted
+          // correction attempt, never a user cancellation.
+          failedHonestly = bounce.cancelReason;
           finalText = bounce.finalText;
           break;
         }
@@ -5525,8 +5640,15 @@ async function runAgentLoopV2Inner(
         );
         if (writeOutcome.kind === "bounced") continue;
         if (writeOutcome.kind === "stop") {
-          cancelled = true;
-          cancelReason = writeOutcome.cancelReason;
+          // 2026-12-16: this is exhausted write-recovery retries or an
+          // unsafe-patch refusal — a genuine failure, never a user
+          // cancellation. `cancelled` takes unconditional priority over
+          // `failedHonestly` in settleRunOutcome (run-settlement.ts), so
+          // setting it here previously reported every exhausted-retry
+          // stop as "cancelled" — misleading both the UI and this exact
+          // qualification harness's own ghost-cancel diagnostics, which
+          // found no real cancel request because there wasn't one.
+          failedHonestly = writeOutcome.cancelReason;
           finalText = writeOutcome.finalText;
           break;
         }
@@ -6274,6 +6396,37 @@ async function runAgentLoopV2Inner(
         localProgress.emit({
           type: "status",
           summary: "The page layout would collapse into a narrow column on desktop — asking for a fix before this can be called done.",
+        });
+      }
+    }
+
+    // 2026-12-17: same one-shot repair pass as the layout judge above,
+    // extended to the header/nav judge (wired to a tail verdict only —
+    // see headerRepairFeedbackGiven's declaration). The tail checkHeaderNav
+    // call and its strictness are unchanged; this only gives the model
+    // one real chance to fix a genuine defect (e.g. a wrong main-button
+    // count) before that unchanged tail check has the final word.
+    if (
+      batchHasMutation &&
+      !headerRepairFeedbackGiven &&
+      !cancelled &&
+      !modelFailed &&
+      !failedHonestly
+    ) {
+      const headerMidCheck = await checkHeaderNav({
+        candidatePaths: successfulMutationPaths(toolCallLog),
+        readFile: (path) => readFileFresh(transport, path, writtenHashes),
+      });
+      if (headerMidCheck.applies && headerMidCheck.violations.length > 0) {
+        headerRepairFeedbackGiven = true;
+        llmMessages.push({
+          role: "user",
+          origin: "internal",
+          content: headerNavRepairPrompt(headerMidCheck.violations),
+        });
+        localProgress.emit({
+          type: "status",
+          summary: "The top bar needs a fix before this can be called done.",
         });
       }
     }
@@ -7037,7 +7190,7 @@ async function attemptForcedClosingSummary(opts: {
       maxTokens: 1024,
       toolChoice: "none",
       evalMetadata: opts.cfg.evalMetadata,
-      deadlineMs: opts.startTime + opts.cfg.maxRuntimeMs,
+      deadlineMs: Math.min(opts.startTime + opts.cfg.maxRuntimeMs, opts.cfg.executionDeadlineAt ?? Infinity),
       signal: opts.cfg.signal,
       allowLittPaidProviders: opts.cfg.allowLittPaidProviders,
     });
@@ -7261,7 +7414,7 @@ async function attemptEvidenceAnswer(opts: {
       maxTokens: 1024,
       toolChoice: "none",
       evalMetadata: opts.cfg.evalMetadata,
-      deadlineMs: opts.startTime + opts.cfg.maxRuntimeMs,
+      deadlineMs: Math.min(opts.startTime + opts.cfg.maxRuntimeMs, opts.cfg.executionDeadlineAt ?? Infinity),
       signal: opts.cfg.signal,
       allowLittPaidProviders: opts.cfg.allowLittPaidProviders,
     });
@@ -7774,8 +7927,8 @@ export async function executeDeferredToolCalls(
       );
       state.readLoopNudges = bounce.readLoopNudges;
       if (bounce.kind === "stop") {
-        state.cancelled = true;
-        state.cancelReason = bounce.cancelReason;
+        // 2026-12-16: exhausted correction attempt, never a cancellation.
+        state.failedHonestly = bounce.cancelReason;
         break;
       }
       continue;
@@ -7791,8 +7944,8 @@ export async function executeDeferredToolCalls(
       );
       state.readLoopNudges = bounce.readLoopNudges;
       if (bounce.kind === "stop") {
-        state.cancelled = true;
-        state.cancelReason = bounce.cancelReason;
+        // 2026-12-16: exhausted correction attempt, never a cancellation.
+        state.failedHonestly = bounce.cancelReason;
         break;
       }
       continue;
@@ -7966,8 +8119,10 @@ export async function executeDeferredToolCalls(
     );
     if (writeOutcome.kind === "bounced") continue;
     if (writeOutcome.kind === "stop") {
-      state.cancelled = true;
-      state.cancelReason = writeOutcome.cancelReason;
+      // 2026-12-16: exhausted write-recovery/unsafe-patch stop — a
+      // genuine failure, never a user cancellation. See the matching
+      // fix at the primary runPreApprovalWriteValidation call site.
+      state.failedHonestly = writeOutcome.cancelReason;
       break;
     }
 
@@ -8616,6 +8771,10 @@ async function resumeAgentLoopV2Inner(
   );
   let shellProbeAt = 0;
   let shellMutationVerified = false;
+  // Bounded recovery for malformed tool-call JSON (see
+  // isPureToolCallParseFailure) — shares WRITE_RECOVERY_ATTEMPT_LIMIT's
+  // bound rather than its own counter.
+  let toolCallParseRetries = 0;
   let completedDeployment: CompletedDeployment | null = null;
   // Round 14: images generated during this run (the approved call,
   // deferred batch, and main loop all collect), rendered inline in
@@ -8653,6 +8812,9 @@ async function resumeAgentLoopV2Inner(
   // ACC-08 Defect 2b: same one-shot discipline for the desktop-layout
   // (rendered-layout) repair feedback.
   let layoutRepairFeedbackGiven = false;
+  // 2026-12-17: same one-shot header/nav repair pass as the main loop —
+  // see the other declaration's comment for the full rationale.
+  let headerRepairFeedbackGiven = false;
   // A paused run exists BECAUSE the model emitted an approval-gated tool
   // call — the required-first-call contract was satisfied pre-pause, so
   // the resumed loop runs under "auto" tool choice throughout.
@@ -9152,6 +9314,33 @@ async function resumeAgentLoopV2Inner(
     }
   }
 
+  // 2026-12-17: same up-front repair offer, extended to the header/nav
+  // judge (see headerRepairFeedbackGiven's declaration for the gap this
+  // closes).
+  if (
+    resume.decision === "approved" &&
+    !headerRepairFeedbackGiven &&
+    !cancelled &&
+    !failedHonestly
+  ) {
+    const headerMidCheck = await checkHeaderNav({
+      candidatePaths: successfulMutationPaths(toolCallLog),
+      readFile: (path) => readFileFresh(transport, path, writtenHashes),
+    });
+    if (headerMidCheck.applies && headerMidCheck.violations.length > 0) {
+      headerRepairFeedbackGiven = true;
+      llmMessages.push({
+        role: "user",
+        origin: "internal",
+        content: headerNavRepairPrompt(headerMidCheck.violations),
+      });
+      localProgress.emit({
+        type: "status",
+        summary: "The top bar needs a fix before this can be called done.",
+      });
+    }
+  }
+
   // Resumed-build continuation nudge: an approved build resume can leave
   // a small model re-gathering assets (image.stock / web.search) instead
   // of returning to the page, so the zero-write guard stops the run
@@ -9203,6 +9392,10 @@ async function resumeAgentLoopV2Inner(
     !literalRepairFeedbackGiven &&
     !contrastRepairFeedbackGiven &&
     !layoutRepairFeedbackGiven &&
+    // 2026-12-17: without this, a header-only repair prompt injected
+    // above would be pointless — this early "Done" shortcut would still
+    // fire and skip the turn that lets the model respond to it.
+    !headerRepairFeedbackGiven &&
     !instructionRequestsDeploy(resumeUserMessage);
   if (composeBuildComplete) {
     finalText =
@@ -9266,7 +9459,7 @@ async function resumeAgentLoopV2Inner(
           toolChoice: (cfg.buildCapabilityGuard && !hasLandedBuildWrite(toolCallLog) && !shellMutationVerified) ||
             (cfg.requireToolCallOnFirstStep && !emittedToolCalls) ? "required" : "auto",
           evalMetadata: cfg.evalMetadata,
-          deadlineMs: startTime + cfg.maxRuntimeMs,
+          deadlineMs: Math.min(startTime + cfg.maxRuntimeMs, cfg.executionDeadlineAt ?? Infinity),
           signal: cfg.signal,
           // Same preventive BUILD guard as the main loop: a resumed BUILD
           // run starts on a proven file writer.
@@ -9367,9 +9560,10 @@ async function resumeAgentLoopV2Inner(
         status: "failed",
         error: errMsg.slice(0, 500),
       });
-      // Cancellation during the in-flight model call — same
-      // treatment as the initial loop: a user stop settles
-      // cancelled, never as a model failure.
+      // Cancellation that lands DURING the in-flight model call —
+      // same treatment as the initial loop: settle cancelled, never a
+      // plain model failure, and never completed-with-warning on a
+      // deliverable check.
       if (cfg.signal?.aborted) {
         cancelled = true;
         cancelReason = abortCancelReason(cfg.signal);
@@ -9377,6 +9571,19 @@ async function resumeAgentLoopV2Inner(
           ? "Stopped — you cancelled this run. Everything completed earlier in this run is preserved."
           : "Stopped — this run hit the turn time limit before finishing. Everything completed earlier in this run is preserved.";
         break;
+      }
+      if (isPureToolCallParseFailure(err) && toolCallParseRetries < WRITE_RECOVERY_ATTEMPT_LIMIT) {
+        toolCallParseRetries++;
+        llmMessages.push({
+          role: "user",
+          origin: "internal",
+          content: toolCallParseRecoveryMessage(err, toolCallParseRetries),
+        });
+        localProgress.emit({
+          type: "status",
+          summary: "The last reply's tool call was not valid JSON — asking the model to re-emit it.",
+        });
+        continue;
       }
       localProgress.emit({
         type: "model_failed",
@@ -9509,8 +9716,14 @@ async function resumeAgentLoopV2Inner(
         continue;
       }
       if (resolution.action === "stall") {
-        cancelled = true;
-        cancelReason =
+        // 2026-12-17: honest failure, not a cancellation — same reasoning
+        // as the "fail" branch just below. A live qualification run (no
+        // genuine user Stop) settled "cancelled" from exactly this path;
+        // the model stalling after exhausting its nudge budget is a
+        // genuine failure to produce the next step, not a user-initiated
+        // stop. See agent-loop-v2.ts's isGenuineUserCancel for the
+        // broader fix this generalizes.
+        failedHonestly =
           "The model announced further work but produced no tool calls after retrying; stopping instead of claiming the build is complete.";
         finalText =
           "I stopped mid-build: I announced more work but could not produce the next actions. " +
@@ -9570,8 +9783,8 @@ async function resumeAgentLoopV2Inner(
         );
         readLoopNudges = bounce.readLoopNudges;
         if (bounce.kind === "stop") {
-          cancelled = true;
-          cancelReason = bounce.cancelReason;
+          // 2026-12-16: exhausted correction attempt, never a cancellation.
+          failedHonestly = bounce.cancelReason;
           finalText = bounce.finalText;
           break;
         }
@@ -9588,8 +9801,8 @@ async function resumeAgentLoopV2Inner(
         );
         readLoopNudges = bounce.readLoopNudges;
         if (bounce.kind === "stop") {
-          cancelled = true;
-          cancelReason = bounce.cancelReason;
+          // 2026-12-16: exhausted correction attempt, never a cancellation.
+          failedHonestly = bounce.cancelReason;
           finalText = bounce.finalText;
           break;
         }
@@ -9833,8 +10046,10 @@ async function resumeAgentLoopV2Inner(
         );
         if (writeOutcome.kind === "bounced") continue;
         if (writeOutcome.kind === "stop") {
-          cancelled = true;
-          cancelReason = writeOutcome.cancelReason;
+          // 2026-12-16: exhausted write-recovery/unsafe-patch stop — a
+          // genuine failure, never a user cancellation. See the matching
+          // fix at the primary runPreApprovalWriteValidation call site.
+          failedHonestly = writeOutcome.cancelReason;
           finalText = writeOutcome.finalText;
           break;
         }
@@ -10404,6 +10619,31 @@ async function resumeAgentLoopV2Inner(
         localProgress.emit({
           type: "status",
           summary: "The page layout would collapse into a narrow column on desktop — asking for a fix before this can be called done.",
+        });
+      }
+    }
+    // 2026-12-17: same header/nav repair pass as the initial loop.
+    if (
+      batchHasMutation &&
+      !headerRepairFeedbackGiven &&
+      !cancelled &&
+      !modelFailed &&
+      !failedHonestly
+    ) {
+      const headerMidCheck = await checkHeaderNav({
+        candidatePaths: successfulMutationPaths(toolCallLog),
+        readFile: (path) => readFileFresh(transport, path, writtenHashes),
+      });
+      if (headerMidCheck.applies && headerMidCheck.violations.length > 0) {
+        headerRepairFeedbackGiven = true;
+        llmMessages.push({
+          role: "user",
+          origin: "internal",
+          content: headerNavRepairPrompt(headerMidCheck.violations),
+        });
+        localProgress.emit({
+          type: "status",
+          summary: "The top bar needs a fix before this can be called done.",
         });
       }
     }
