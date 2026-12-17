@@ -1,9 +1,44 @@
 # LiTT Studio: Intelligent Plugin Workspace — Contracts & Design
 
-**Status:** DRAFT v2 — design/contracts only, awaiting Larry's approval.
-**Implementation:** NOT STARTED. Nothing in this document is wired, built,
-or merged. Stop at the design approval gate; do not begin implementation
-from this doc without an explicit go-ahead.
+**Status:** APPROVED (architecture v2), 2026-12-16. **Implementation:**
+NOT STARTED — approval of this design is not approval to begin coding.
+Larry's explicit instruction: finish the live builder-qualification run
+and report its actual results/evidence first; implementation needs a
+separate go-ahead after that report.
+
+## Decisions (approved 2026-12-16, resolving the v2 open questions)
+
+1. **Third-party extension:** support the existing connectors first
+   (GitHub/Drive/Gmail via `AttachmentMenu.tsx`, Contract 5, unchanged).
+   Reserve a contract for future third-party *code* plugins — not
+   designed here; stays a named gap (see "Deferred" below), not a thing
+   to build now.
+2. **`CapabilityStatus` gains `unverified`.** The enum in
+   `src/lib/capabilities/types.ts` is extended with this ninth value.
+   Hard rule, stated plainly: **never advertise unavailable or unproven
+   functionality** — `unverified` and `unavailable`/`not_configured`/
+   `error` are all "do not show as selectable," same as the existing
+   `resolvable: false` rule below; only `ready`/`running`/`degraded`
+   capabilities with real coverage behind them are offered.
+3. **Rollout is incremental, not all-or-nothing.** Ship the capability
+   selector now with exactly one capability taken fully end-to-end
+   (selectable → executes → artifact → rendered in Chat → movable to
+   Board), then add the next capability through the same contract once
+   the first is proven live — not five capabilities half-wired at once.
+4. **Muse-style experience, preserved explicitly** (all already
+   consistent with the contracts below — listed here so nothing drifts
+   during implementation): chat-first by default; searchable capability
+   selector; removable capability chips; results render directly in
+   chat; "open in Board" is on-demand, never forced; desktop is chat
+   left / Board right; mobile Board is full-screen with an explicit
+   return-to-chat, not a split view; one shared artifact identity;
+   synchronized edits; no duplicate rendering, no regeneration.
+5. **`window.open` is the internal Workspace Action Layer verb**
+   (Phase A), not the browser's `window.open()` / a new tab or popup.
+   Every "open a window" reference in this document means dispatching
+   that typed action inside Studio's own Board — nothing leaves the app
+   shell. Stated explicitly here to remove any ambiguity the name alone
+   invites.
 
 **Revision note (supersedes v1 in this same file, not a new document):**
 v1 treated Board panels themselves as "plugins." Larry corrected this:
@@ -85,7 +120,7 @@ interface CapabilityManifest {
   id: CapabilityId;
   label: string;              // composer-facing name, e.g. "Generate image"
   searchTerms: string[];      // for the composer's search field
-  status: CapabilityStatus;   // existing enum, reused verbatim — no new states
+  status: CapabilityStatus;   // existing enum + approved "unverified" addition (Decision 2)
   /** True only when resolveAvailableCapabilities() includes this id
    *  for the current deployment/user. Mirrors the existing fail-closed
    *  rule: never advertise what would be rejected at execution. */
@@ -113,14 +148,14 @@ interface CapabilityManifest {
   must not introduce any single switch that turns all capabilities off
   together.
 - No capability is labeled "fully working" anywhere in the UI. The only
-  vocabulary is the existing `CapabilityStatus` enum. A capability with
-  no passing test behind it is `unverified`... **note:** `CapabilityStatus`
-  does not currently have an `unverified` value (it has `unavailable |
-  not_configured | connecting | validating | ready | running | degraded |
-  error`). Adding `unverified` is an **open question for Larry**, not
-  assumed here — until decided, an untested capability must use
-  `not_configured` (closest existing honest value) rather than inventing
-  a ninth status unilaterally.
+  vocabulary is the existing `CapabilityStatus` enum **plus the approved
+  ninth value `unverified`** (Decision 2): `unavailable | not_configured |
+  connecting | validating | ready | running | degraded | error |
+  unverified`. A capability with no passing test behind it is
+  `unverified`, full stop — not `not_configured` (that value stays
+  reserved for its existing meaning: missing config, not missing proof).
+  `unverified` and `unavailable` are both "never shown as selectable,"
+  same as this section's first bullet.
 
 ## Contract 2 — Composer capability selector (presentation of Contract 1)
 
@@ -260,9 +295,10 @@ interface ConnectorPluginManifest {
 - Adding a new connector means adding one `ConnectorPluginManifest` entry
   backed by an **already-authorized** integration (the existing
   connections system) — not standing up a new OAuth app, a new paid API,
-  or a sandboxed third-party code-execution path. True third-party *code*
-  plugins (external code running inside Studio) are explicitly out of
-  scope for this document — see Open Question 1.
+  or a sandboxed third-party code-execution path. Per Decision 1, this is
+  the supported path now; a contract for true third-party *code* plugins
+  (external code running inside Studio) is explicitly reserved, not
+  designed, see "Deferred" below.
 - An unconnected connector shows its existing connect-flow affordance
   (`window.location.href = conn.connectUrl`), not a fake "selected" chip —
   matching the existing code's own behavior at `AttachmentMenu.tsx:472-473`.
@@ -294,9 +330,18 @@ interface ConnectorPluginManifest {
   "Capabilities" row as a full-sheet search view, consistent with how
   "Assistant & model" already opens `UnifiedSelector` from that same
   sheet.
-- Board stays desktop-only (Phase C, unchanged): mobile artifacts render
-  as chat cards with live PiP where applicable (existing phone behavior)
-  — there is no mobile "move to Board," since there is no mobile Board.
+- **Reconciling with Phase C's "Board is desktop only":** Decision 4
+  preserves "mobile full-screen Board with return to chat" as part of the
+  Muse-style experience. This is NOT the desktop windowed, multi-panel
+  Board (movable/resizable windows stay desktop-only, per Phase C,
+  unchanged) — it is a single-artifact full-screen presentation view: the
+  same "open in Board" affordance on an artifact card, on mobile, expands
+  that one artifact to fill the screen with an explicit back-to-chat
+  control, instead of opening Studio's windowed Board environment. Mobile
+  still has no multi-window Board, no PiP-plus-windows layout, and no
+  mode switch — just one artifact, full-screen, on demand. Flagged here
+  as the reconciliation, not re-opened as a question: if this reading is
+  wrong, it needs correcting before implementation, not after.
 
 ## Presentation transitions
 
@@ -336,35 +381,43 @@ interface ConnectorPluginManifest {
 - Execution layer internals (agent loop, Brain) — out of scope; this
   document only contracts against their output (the artifact).
 
-## Open questions for Larry (flagged, not guessed)
+## Rollout (Decision 3 — incremental, not all-or-nothing)
 
-1. **Third-party code plugins:** does "design the extension contract now"
-   mean (a) formalize the existing connector list (GitHub/Drive/Gmail) as
-   above, or (b) also design a contract for loading external, untrusted
-   plugin *code* into Studio? This draft assumes (a) only — (b) is a new
-   trust/sandboxing boundary this document does not attempt, and would
-   need its own security design before any contract is written.
-2. **`CapabilityStatus` enum gap:** should an untested-but-wired capability
-   get a new `unverified` status, or map to the existing `not_configured`?
-   This draft defers to `not_configured` until told otherwise, to avoid
-   unilaterally growing a shared enum other call sites already switch on.
-3. **Capability catalog scope for v1 of this selector:** ship the selector
-   now listing only the three already-resolvable capabilities
-   (`web_search`, `image_generation`, `filesystem`), with video/music/
-   website-build/research appearing the moment each becomes genuinely
-   resolvable — or hold the whole selector until all five named
-   capabilities exist? This draft assumes incremental (ship with what's
-   real today), consistent with "unqualified capabilities must not be
-   advertised" reading naturally as "show what's true now," not "wait for
-   everything."
+First implementation slice, when implementation is separately approved,
+must be exactly one capability taken fully end-to-end through every layer
+of this contract before a second is added:
 
-## Acceptance criteria for this document (design gate, not runtime)
+1. Pick the capability already closest to real today — `image_generation`
+   (already resolvable via the wired no-key free provider path in
+   `resolveAvailableCapabilities`) is the obvious first candidate, not
+   decided here but the natural reading of "start with one fully
+   functional capability."
+2. Wire it through: Capability Manifest entry (`ready`, `resolvable:
+   true`) → composer selector chip → execution → one `mission_artifacts`
+   row → Chat card → "open in Board" → same artifact, no duplication.
+3. Only after that single path is proven live does a second capability
+   (`web_search`, `filesystem`, or a new one) get added through the same
+   contract. No parallel half-built capabilities.
 
-- Larry confirms the three-layer shape and the two-distinct-"plugin"-concepts
-  table above, or redirects it, before any implementation line is written.
+## Deferred (explicitly out of scope, not forgotten)
+
+- **Third-party code plugins** (external, untrusted code executing inside
+  Studio) — Decision 1 reserves this for later; it needs its own
+  trust/sandboxing design before any contract is written, and is not
+  designed here.
+
+## Acceptance criteria before implementation begins
+
+- The live builder-qualification run (Studio truth lane item 6) must be
+  reported — actual status, evidence, pass/fail — before any
+  implementation line against this document starts. Architecture approval
+  (this document) and implementation approval are two separate gates;
+  this records only the first.
 - Every existing composer affordance referenced here (`selectedPlugins`,
   `AttachmentMenu` Plugins section, `UnifiedSelector`, `MobileToolsSheet`)
   is named by its real file and line, not invented — verified against this
-  worktree's code 2026-12-16, not assumed from the earlier v1 draft.
+  worktree's code 2026-12-16.
 - Nothing above requires a second artifact store, a second layout store, or
   a second capability resolver.
+- The first implementation slice is exactly one capability, end-to-end,
+  per the Rollout section — not a scaffold for five.
