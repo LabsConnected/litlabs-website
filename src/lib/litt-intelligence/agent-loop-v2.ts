@@ -3619,6 +3619,37 @@ export const WRITE_RECOVERY_ATTEMPT_LIMIT = 2;
 export const WRITE_RECOVERY_BOUNCE_BUDGET = 8;
 
 /**
+ * Bounded recovery for malformed tool-call JSON (2026-12-17, live
+ * qualification): a tool_call_parse_failed failure means the model's
+ * intent was a tool call, just syntactically broken JSON — the same
+ * recoverable shape every other validation failure in this file already
+ * gets fed back for a retry (placeholder leaks, overwrite-safety,
+ * invalid patches). Previously this fell straight through to
+ * AllRoutesFailedError and ended the run — fatal on the local-only lane,
+ * which has no other route to fail over to. Scoped to failures where
+ * EVERY attempt is this exact class: a mixed failure (e.g. also
+ * rate-limited) is not a pure JSON-formatting problem and must not
+ * retry here — it keeps the existing all-routes-failed handling.
+ */
+function isPureToolCallParseFailure(err: unknown): err is AllRoutesFailedError {
+  return (
+    err instanceof AllRoutesFailedError &&
+    err.failures.length > 0 &&
+    err.failures.every((f) => f.class === "tool_call_parse_failed")
+  );
+}
+
+function toolCallParseRecoveryMessage(err: AllRoutesFailedError, attempt: number): string {
+  const detail = err.failures[err.failures.length - 1]?.message ?? "the tool call could not be parsed";
+  return (
+    `Your last reply's tool call could not be parsed as valid JSON (${detail}). ` +
+    `RECOVERY ATTEMPT ${attempt}: re-emit the SAME intended tool call now as ONE syntactically valid ` +
+    "tool_call block — valid JSON only, every string properly quoted and escaped, no trailing commas, " +
+    "no prose before or after it. No mutation was executed from the broken reply."
+  );
+}
+
+/**
  * Plain-language closing note appended whenever a cancelled run could
  * not confirm that a mutation already in flight actually stopped
  * (AgentLoopResult.cleanupPending). Never claim a clean stop the
@@ -4905,6 +4936,10 @@ async function runAgentLoopV2Inner(
   const recordRoutePlan = makeRoutePlanRecorder(localProgress);
   let shellProbeAt = 0;
   let shellMutationVerified = false;
+  // Bounded recovery for malformed tool-call JSON (see
+  // isPureToolCallParseFailure) — shares WRITE_RECOVERY_ATTEMPT_LIMIT's
+  // bound rather than its own counter.
+  let toolCallParseRetries = 0;
 
   while (stepsUsed < cfg.maxSteps) {
     if (cfg.buildCapabilityGuard && !shellMutationVerified) {
@@ -5093,6 +5128,19 @@ async function runAgentLoopV2Inner(
           finalText = "I stopped: the execution deadline was reached. Everything completed earlier in this run is preserved.";
         }
         break;
+      }
+      if (isPureToolCallParseFailure(err) && toolCallParseRetries < WRITE_RECOVERY_ATTEMPT_LIMIT) {
+        toolCallParseRetries++;
+        llmMessages.push({
+          role: "user",
+          origin: "internal",
+          content: toolCallParseRecoveryMessage(err, toolCallParseRetries),
+        });
+        localProgress.emit({
+          type: "status",
+          summary: "The last reply's tool call was not valid JSON — asking the model to re-emit it.",
+        });
+        continue;
       }
       // Emit model failure event with sanitized error (no secrets)
       // NOTE: Use "all-routes" not cfg.model — cfg.model is the user's hint
@@ -8744,6 +8792,10 @@ async function resumeAgentLoopV2Inner(
   );
   let shellProbeAt = 0;
   let shellMutationVerified = false;
+  // Bounded recovery for malformed tool-call JSON (see
+  // isPureToolCallParseFailure) — shares WRITE_RECOVERY_ATTEMPT_LIMIT's
+  // bound rather than its own counter.
+  let toolCallParseRetries = 0;
   let completedDeployment: CompletedDeployment | null = null;
   // Round 14: images generated during this run (the approved call,
   // deferred batch, and main loop all collect), rendered inline in
@@ -9555,6 +9607,19 @@ async function resumeAgentLoopV2Inner(
           finalText = "I stopped: the execution deadline was reached. Everything completed earlier in this run is preserved.";
         }
         break;
+      }
+      if (isPureToolCallParseFailure(err) && toolCallParseRetries < WRITE_RECOVERY_ATTEMPT_LIMIT) {
+        toolCallParseRetries++;
+        llmMessages.push({
+          role: "user",
+          origin: "internal",
+          content: toolCallParseRecoveryMessage(err, toolCallParseRetries),
+        });
+        localProgress.emit({
+          type: "status",
+          summary: "The last reply's tool call was not valid JSON — asking the model to re-emit it.",
+        });
+        continue;
       }
       localProgress.emit({
         type: "model_failed",

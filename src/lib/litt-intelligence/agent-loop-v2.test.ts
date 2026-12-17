@@ -8,7 +8,7 @@ vi.mock("./llm-tool-calling", async (importOriginal) => ({
 
 import { runAgentLoopV2, resumeAgentLoopV2, announcesMoreWork, resolveZeroToolCalls, buildPatchRecoveryForceMessage, MAX_PATCH_RECOVERY_FORCES, type ResumeInput } from "./agent-loop-v2";
 import type { ProgressEvent } from "./progress-events";
-import { callLLMWithTools, AgentBudgetExhaustedError } from "./llm-tool-calling";
+import { callLLMWithTools, AgentBudgetExhaustedError, AllRoutesFailedError } from "./llm-tool-calling";
 import { toolRegistry } from "./tool-registry";
 
 const fakeTransport = {
@@ -44,6 +44,102 @@ describe("runAgentLoopV2 — provider exhaustion", () => {
     expect(result.events.some((e) => e.type === "status")).toBe(true);
     expect(result.events.some((e) => e.type === "model_failed")).toBe(true);
     expect(result.events.some((e) => e.type === "finished")).toBe(true);
+  });
+});
+
+// 2026-12-17: live qualification hit a case this never fed back — a
+// modify request bounced for using site.compose on an existing page,
+// and the model's corrected reply had a tool call but syntactically
+// broken JSON. That surfaced as AllRoutesFailedError (the local-only
+// lane has no other route to fail over to) and ended the run outright,
+// even though every OTHER validation failure in this file already gets
+// fed back for a bounded retry. These tests cover the fix.
+describe("runAgentLoopV2 — bounded recovery for malformed tool-call JSON", () => {
+  beforeEach(() => {
+    vi.mocked(callLLMWithTools).mockReset();
+  });
+
+  const parseFailure = (message = "model emitted text-format tool markup that could not be safely normalized") =>
+    new AllRoutesFailedError(
+      [{ provider: "ollama", model: "litt-coder:32k", class: "tool_call_parse_failed", latencyMs: 10, message }],
+      [],
+    );
+
+  it("retries once with a corrective message and succeeds when the next reply parses cleanly", async () => {
+    vi.mocked(callLLMWithTools)
+      .mockRejectedValueOnce(parseFailure())
+      .mockResolvedValueOnce({
+        text: "Done.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "litt-coder:32k",
+      });
+
+    const result = await runAgentLoopV2(
+      "change the heading",
+      fakeTransport,
+      {
+        model: "litt-coder:32k",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.modelFailed).toBeFalsy();
+    expect(result.cancelled).toBe(false);
+    expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(2);
+    const secondCallMessages = vi.mocked(callLLMWithTools).mock.calls[1][1];
+    const injected = secondCallMessages[secondCallMessages.length - 1];
+    expect(injected.role).toBe("user");
+    expect(injected.origin).toBe("internal");
+    expect(injected.content).toContain("could not be parsed as valid JSON");
+  });
+
+  it("stops honestly after the bounded retry limit instead of looping forever", async () => {
+    vi.mocked(callLLMWithTools).mockRejectedValue(parseFailure());
+
+    const result = await runAgentLoopV2(
+      "change the heading",
+      fakeTransport,
+      {
+        model: "litt-coder:32k",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.modelFailed).toBeTruthy();
+    expect(result.cancelled).toBe(false);
+    // Initial attempt + WRITE_RECOVERY_ATTEMPT_LIMIT (2) retries = 3 calls.
+    expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry a mixed failure where not every attempt is a parse failure", async () => {
+    vi.mocked(callLLMWithTools).mockRejectedValue(
+      new AllRoutesFailedError(
+        [
+          { provider: "ollama", model: "litt-coder:32k", class: "tool_call_parse_failed", latencyMs: 10, message: "x" },
+          { provider: "ollama", model: "litt-coder:32k", class: "timeout", latencyMs: 45000, message: "timed out" },
+        ],
+        [],
+      ),
+    );
+
+    const result = await runAgentLoopV2(
+      "change the heading",
+      fakeTransport,
+      {
+        model: "litt-coder:32k",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.modelFailed).toBeTruthy();
+    expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -3200,6 +3296,69 @@ describe("runAgentLoopV2 — browser interaction without a live session never re
     expect(click!.success).toBe(false);
     expect(click!.mutating).toBe(false);
     expect(click!.summary).toMatch(/browser session/i);
+  });
+});
+
+// 2026-12-17: the live qualification failure this covers happened on
+// RESUME specifically — a modify request bounced site.compose on an
+// existing page, and the resumed model's corrective reply had broken
+// JSON. The resume loop needs the same bounded recovery as the initial
+// loop (same isPureToolCallParseFailure/toolCallParseRecoveryMessage).
+describe("resumeAgentLoopV2 — bounded recovery for malformed tool-call JSON", () => {
+  beforeEach(() => {
+    vi.mocked(callLLMWithTools).mockReset();
+  });
+
+  const parseFailure = (message = "model emitted text-format tool markup that could not be safely normalized") =>
+    new AllRoutesFailedError(
+      [{ provider: "ollama", model: "litt-coder:32k", class: "tool_call_parse_failed", latencyMs: 10, message }],
+      [],
+    );
+
+  const resumeInput: ResumeInput = {
+    pausedMessages: [{ role: "user", content: "change the heading to purple" }],
+    toolId: "site.compose",
+    toolCallId: "tc-compose-1",
+    inputs: { projectId: "p-test", title: "T", theme: "warm", sections: [{ kind: "footer", text: "x" }] },
+    decision: "approved",
+    stepsUsedBeforePause: 1,
+    hadInterveningMutation: false,
+    config: {
+      systemPrompt: "You are LiTT.",
+      userId: "u-test",
+      executionMode: "act",
+      enableBuildFix: false,
+      isStaticWorkspace: true,
+    },
+  };
+
+  it("retries once with a corrective message and succeeds when the next reply parses cleanly", async () => {
+    vi.mocked(callLLMWithTools)
+      .mockRejectedValueOnce(parseFailure())
+      .mockResolvedValueOnce({ text: "Done.", toolCalls: [], finishReason: "stop", model: "litt-coder:32k" });
+
+    const result = await resumeAgentLoopV2(resumeInput, fakeTransport);
+
+    expect(result.modelFailed).toBeFalsy();
+    expect(result.cancelled).toBe(false);
+    const secondCallMessages = vi.mocked(callLLMWithTools).mock.calls[1][1] as Array<{
+      role: string;
+      origin?: string;
+      content: string;
+    }>;
+    const injected = secondCallMessages[secondCallMessages.length - 1];
+    expect(injected.role).toBe("user");
+    expect(injected.origin).toBe("internal");
+    expect(injected.content).toContain("could not be parsed as valid JSON");
+  });
+
+  it("stops honestly after the bounded retry limit instead of looping forever", async () => {
+    vi.mocked(callLLMWithTools).mockRejectedValue(parseFailure());
+
+    const result = await resumeAgentLoopV2(resumeInput, fakeTransport);
+
+    expect(result.modelFailed).toBeTruthy();
+    expect(result.cancelled).toBe(false);
   });
 });
 
