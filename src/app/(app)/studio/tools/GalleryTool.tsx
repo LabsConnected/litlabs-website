@@ -305,16 +305,18 @@ export default function GalleryTool({
     artist: "",
   });
 
+  // Keep the bucket in sync when another tab changes the generation
+  // history. Reload rather than clear: the bucket is defined as the
+  // localStorage generations merged with the workspace assets (see
+  // mergeBucketItems), so emptying the state on a frame timer or a
+  // storage event made what rendered depend on event timing — the
+  // localStorage entry would vanish and its workspace duplicate would
+  // reappear under the bare filename, defeating the dedupe.
   useEffect(() => {
-    const handleStorage = () => setMyItems([]); // unscoped local history never enters project gallery
+    const handleStorage = () => setMyItems(loadGenerations());
     window.addEventListener("storage", handleStorage);
     return () => window.removeEventListener("storage", handleStorage);
   }, []);
-
-  useEffect(() => {
-    const id = requestAnimationFrame(() => setMyItems([]));
-    return () => cancelAnimationFrame(id);
-  }, [activeTab]);
 
   // Agent-generated media lives in the project workspace, not in
   // localStorage — list it so the bucket can show it. Refreshed when the
