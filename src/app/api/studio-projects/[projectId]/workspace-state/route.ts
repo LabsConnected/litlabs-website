@@ -9,6 +9,11 @@ import {
 import { createTerminalToken } from "@/lib/terminal-auth";
 import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
 import { isSandboxExecutionAvailable } from "@/lib/terminal-internal-client";
+import {
+  isWwwStaticWorkspaceId,
+  listWwwStaticFiles,
+  readWwwStaticText,
+} from "@/lib/studio/www-static-workspace";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -242,6 +247,24 @@ export async function GET(
   const storedRefusalCode = project
     ? deriveWorkspaceRefusalCode(project, sandboxAvailable)
     : null;
+
+  // www-hosted static workspace (Option B): the same three signals,
+  // read from the www file store — the terminal is never consulted
+  // and may be asleep or unconfigured. www workspaces are clean-start
+  // (no starter scaffold is ever seeded), so `scaffolded` is always
+  // false and any file at all means the project was touched. The
+  // marker check stays as a defensive read only: a hand-written file
+  // carrying the welcome marker still reads as starter content,
+  // never as a built page.
+  if (project && isWwwStaticWorkspaceId(project.workspaceId)) {
+    const [entry, listing] = await Promise.all([
+      readWwwStaticText(projectId, ENTRY_FILE_PATH).catch(() => null),
+      listWwwStaticFiles(projectId, ".").catch(() => null),
+    ]);
+    const starterContent = entry !== null && entry.includes(WELCOME_SCREEN_MARKER);
+    const touched = (listing?.entries ?? []).length > 0;
+    return NextResponse.json({ scaffolded: false, touched, starterContent });
+  }
 
   const terminalUnavailable = terminalNotConfiguredResponse();
   if (terminalUnavailable) {

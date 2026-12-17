@@ -20,6 +20,11 @@ import {
   readGitHubProjectText,
 } from "@/lib/projects/github-file-fallback";
 import {
+  isWwwStaticWorkspaceId,
+  readWwwStaticFileForPreview,
+  readWwwStaticText,
+} from "@/lib/studio/www-static-workspace";
+import {
   PREVIEW_SERVICE_SLEEPING_CODE,
   PREVIEW_SERVICE_SLEEPING_MESSAGE,
   isSleptServiceResponse,
@@ -201,6 +206,9 @@ export async function GET(
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
   const githubFallbackAvailable = hasGitHubFileFallback(project);
+  // www-hosted static workspace (Option B): the project's files live
+  // in the www file store, served below with no terminal call.
+  const wwwStatic = isWwwStaticWorkspaceId(project.workspaceId);
   if (!project.workspaceId && !githubFallbackAvailable) {
     return NextResponse.json({ error: "Workspace not provisioned" }, { status: 409 });
   }
@@ -246,7 +254,7 @@ export async function GET(
   try {
     terminalBase = requireTerminalBaseUrl();
   } catch {
-    if (!githubFallbackAvailable) {
+    if (!githubFallbackAvailable && !wwwStatic) {
       return NextResponse.json(
         { error: PREVIEW_SERVICE_SLEEPING_MESSAGE, code: PREVIEW_SERVICE_SLEEPING_CODE },
         { status: 503 },
@@ -272,6 +280,20 @@ export async function GET(
   // this if the terminal lost the project's original workspace.
   let activeWorkspaceId = project.workspaceId ?? "github-fallback";
   let activeToken = token;
+
+  const wwwStoreResponse = async (): Promise<Response | null> => {
+    if (!wwwStatic) return null;
+    const file = await readWwwStaticFileForPreview(
+      projectId,
+      filePath,
+      isBinary ? "base64" : "utf-8",
+    );
+    if (!file) return null;
+    return new Response(JSON.stringify({ content: file.content }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
 
   const githubFallbackResponse = async (): Promise<Response | null> => {
     const file = await Promise.resolve(
@@ -302,7 +324,21 @@ export async function GET(
     });
 
   let resp: Response;
-  if (!terminalBase || !project.workspaceId) {
+  if (wwwStatic) {
+    // The store is the project's file home: a miss there is a genuine
+    // missing file, not a sleeping service — answer a plain 404.
+    const stored = await wwwStoreResponse();
+    if (!stored) {
+      return NextResponse.json(
+        {
+          error: "File not found",
+          ...(filePath === "index.html" ? { code: "index-not-built" } : {}),
+        },
+        { status: 404 },
+      );
+    }
+    resp = stored;
+  } else if (!terminalBase || !project.workspaceId) {
     const fallback = await githubFallbackResponse();
     if (!fallback) {
       return NextResponse.json(
@@ -483,6 +519,9 @@ export async function GET(
   // manifest closure at mint time). Session/token identity was resolved
   // above; the terminal token below carries the same binding server-side.
   const readWorkspaceText = async (path: string): Promise<string | null> => {
+    if (wwwStatic) {
+      return readWwwStaticText(projectId, path);
+    }
     if (!terminalBase || !project.workspaceId) {
       return Promise.resolve(readGitHubProjectText(project, userId, path)).catch(() => null);
     }
@@ -525,6 +564,7 @@ export async function GET(
     if (
       presentedToken === null &&
       project.workspaceId &&
+      !wwwStatic &&
       filePath === "index.html" &&
       body.includes(WELCOME_SCREEN_MARKER)
     ) {
