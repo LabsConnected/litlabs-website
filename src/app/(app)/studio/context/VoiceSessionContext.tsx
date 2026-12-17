@@ -433,6 +433,14 @@ export function VoiceSessionProvider({
    *  to it eventually ends instead of listening forever. Reset on any
    *  heard transcript. */
   const silentRetryCountRef = useRef(0);
+  /** requestMicrophoneStart's onend handler (below) needs to call
+   *  startVoice for the conversation-retry case, but startVoice is
+   *  declared later in this component and wraps requestMicrophoneStart
+   *  itself — a ref sidesteps the forward reference instead of reading
+   *  the textually-later binding directly (flagged by both eslint's
+   *  react-hooks rules and the React Compiler as an unsafe forward
+   *  access, since it cannot verify the closure sees updates). */
+  const startVoiceRef = useRef<((options?: { conversation?: boolean }) => void) | null>(null);
   const dictationInterimRef = useRef("");
   const dictationErrorRef = useRef<string | null>(null);
   const speechCancelledRef = useRef(false);
@@ -1097,7 +1105,7 @@ export function VoiceSessionProvider({
               setVoiceState("idle");
               voiceStateRef.current = "idle";
               updateDiagnostics({ micActive: false });
-              void startVoice({ conversation: true });
+              startVoiceRef.current?.({ conversation: true });
               return;
             }
             const wasConversation = conversationModeRef.current;
@@ -1206,6 +1214,7 @@ export function VoiceSessionProvider({
     },
     [requestMicrophoneStart],
   );
+  useEffect(() => { startVoiceRef.current = startVoice; }, [startVoice]);
 
   // ---------------------------------------------------------------------------
   // stopVoice
