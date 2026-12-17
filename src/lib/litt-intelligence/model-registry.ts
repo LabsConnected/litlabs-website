@@ -692,6 +692,38 @@ function seedRecords(): Map<string, ModelRecord> {
       priority: 27,
       healthState: "unknown",
     },
+    {
+      // litt-opencode:8k (4B qwen3, Q4_K_M, num_ctx 8192) — had NO
+      // registry record at all before 2026-12-17 (the exact gap that
+      // silently dropped litt-builder:16k earlier the same night: set
+      // via OLLAMA_MODEL, the reliableFileWriting filter empties the
+      // ollama route with no visible indication the pick was ignored).
+      // Qualified directly before this entry was added, not promoted
+      // blind: the real local/small-lane system prompt (LOCAL_SMALL_
+      // LANE_PROMPT + LOCAL_SITE_QUALITY_CONTRACT, ~1015 prompt tokens)
+      // sent via /api/chat produced a clean, well-formed ```tool_call```
+      // fenced site.compose JSON block with every section's `kind`
+      // present, in 47.4s/292 output tokens/5 sections — faster AND
+      // more complete than litt-hermes:64k's 60.0s/196 tokens/4 sections
+      // on the identical prompt, same hardware, same cold-start
+      // conditions. Not yet live-proven through the full Studio E2E
+      // pipeline (file write, checkpoint, preview) — that run is next.
+      provider: "ollama",
+      canonicalId: "ollama-litt-opencode-8k",
+      providerModelId: "litt-opencode:8k",
+      enabled: true,
+      capabilities: {
+        text: true,
+        structuredOutput: true,
+        toolCalling: true,
+        reliableFileWriting: true,
+        vision: false,
+        contextWindow: 8_192,
+        deterministicCodegen: true,
+      },
+      priority: 26,
+      healthState: "unknown",
+    },
   ];
 
   const map = new Map<string, ModelRecord>();

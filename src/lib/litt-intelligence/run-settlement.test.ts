@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { primaryFailureReason, settleRunOutcome } from "./run-settlement";
+import { primaryFailureReason, settleRunOutcome, EXECUTION_DEADLINE_EXCEEDED_PREFIX } from "./run-settlement";
 
 /**
  * ACC-05 item 1 — a failed run must carry its real reason to the work
@@ -81,6 +81,59 @@ describe("settleRunOutcome — P0 R3 referenced-asset existence", () => {
     });
     expect(s.outcome).toBe("cancelled");
     expect(s.failureContributors.some((c) => c.kind === "missing_assets")).toBe(true);
+  });
+
+  // 2026-12-16: agent-loop-v2.ts's runPreApprovalWriteValidation exhaustion
+  // path (write-recovery retries exhausted, e.g. a site.compose plan that
+  // never validates) used to set `cancelled = true` here, which this
+  // function's own cancelled-wins priority then reported as "cancelled" —
+  // indistinguishable from the user actually clicking cancel. Fixed at the
+  // 3 agent-loop-v2.ts call sites to set `failedHonestly` instead; this
+  // anchors the settlement half of that fix directly.
+  it("exhausted-retry failure (failedHonestly, cancelled false) settles FAILED, never cancelled", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      cancelled: false,
+      failedHonestly: "The model repeated an invalid site.compose write after recovery feedback; no mutation was executed",
+    });
+    expect(s.outcome).toBe("failed");
+    expect(s.outcome).not.toBe("cancelled");
+  });
+
+  // 2026-12-16: timing-race regression. The route handler's own execution
+  // deadline (90s/300s) can abort moments after a deliverable already
+  // landed (one measured run: 89.878s, 122ms under the wall, real
+  // content written). A verified completion must win over that race —
+  // mirrors the EXISTING modelFailed-upgrade pattern directly above,
+  // scoped ONLY to the execution-deadline failure tag.
+  it("EXECUTION_DEADLINE_EXCEEDED with a landed deliverable settles completed-with-warning, not failed", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      cancelled: false,
+      failedHonestly: `${EXECUTION_DEADLINE_EXCEEDED_PREFIX}hard_timeout_90s`,
+    });
+    expect(s.outcome).toBe("completed");
+    expect(s.completedWithWarning).toBeTruthy();
+  });
+
+  it("EXECUTION_DEADLINE_EXCEEDED with NO landed deliverable still settles failed", () => {
+    const s = settleRunOutcome({
+      cancelled: false,
+      toolCalls: [],
+      qualityVerdictOk: null,
+      workspaceChange: { status: "unchanged" as const },
+      failedHonestly: `${EXECUTION_DEADLINE_EXCEEDED_PREFIX}hard_timeout_90s`,
+    });
+    expect(s.outcome).toBe("failed");
+  });
+
+  it("an exhausted write-recovery failedHonestly is NOT eligible for the deadline upgrade, even with a landed deliverable", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      cancelled: false,
+      failedHonestly: "The model repeated an invalid site.compose write after recovery feedback; no mutation was executed",
+    });
+    expect(s.outcome).toBe("failed");
   });
 });
 

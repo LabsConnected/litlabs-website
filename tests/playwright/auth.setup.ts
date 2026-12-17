@@ -9,9 +9,14 @@ const DEPLOYMENT_URL =
 
 const userAEmail = process.env.CLERK_TEST_USER_A_EMAIL;
 const userBEmail = process.env.CLERK_TEST_USER_B_EMAIL;
+// Dedicated third identity for TERMINAL_OWNER_CLERK_IDS qualification —
+// an existing authorized Clerk test-mode identity, not a new account, and
+// never added to the owner allowlist for user A/B (see terminal-owner.ts).
+const ownerEmail = process.env.CLERK_TEST_USER_OWNER_EMAIL;
 
 const userAAuthFile = path.join(__dirname, ".clerk", "user-a.json");
 const userBAuthFile = path.join(__dirname, ".clerk", "user-b.json");
+const ownerAuthFile = path.join(__dirname, ".clerk", "user-owner.json");
 
 setup.describe.configure({ mode: "serial" });
 
@@ -88,4 +93,19 @@ setup("authenticate User B and save storage state", async ({ page, context }) =>
 
   await context.storageState({ path: userBAuthFile });
   console.log(`[Setup] User B storage state saved to ${userBAuthFile}`);
+});
+
+setup("authenticate Owner and save storage state", async ({ page, context }) => {
+  setup.skip(!ownerEmail, "CLERK_TEST_USER_OWNER_EMAIL not set — owner fixture is optional");
+
+  await setupClerkTestingToken({ page });
+
+  await page.goto(DEPLOYMENT_URL, { waitUntil: "domcontentloaded", timeout: 90_000 });
+  await waitForClerkFrontend(page);
+  await clerk.signIn({ page, emailAddress: ownerEmail! });
+
+  await verifyAuthenticatedSession(page, context, "Owner");
+
+  await context.storageState({ path: ownerAuthFile });
+  console.log(`[Setup] Owner storage state saved to ${ownerAuthFile}`);
 });

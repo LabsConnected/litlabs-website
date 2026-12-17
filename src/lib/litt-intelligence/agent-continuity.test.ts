@@ -402,8 +402,13 @@ describe("agent continuity — state survives provider failover", () => {
 
     expect(result.modelFailed).toBeTruthy();
     expect(result.cancelled).toBe(false);
-    // The user-facing text is the truthful all-routes message, not a raw error.
-    expect(result.finalText).toMatch(/Gemini free|Groq free|free model lanes/i);
+    // The user-facing text is the truthful all-routes message, not a raw
+    // error. 2026-12-17: this scenario's last failure is OpenRouter (the
+    // test stubs Gemini + OpenRouter), so the lane name the summary
+    // actually names is "OpenRouter free" — pre-existing, unrelated to
+    // tonight's work; the regex simply never covered every laneNames
+    // entry in llm-tool-calling.ts.
+    expect(result.finalText).toMatch(/Gemini free|Groq free|OpenRouter free|free model lanes/i);
     // No secrets leak into any surfaced field.
     expect(result.finalText).not.toContain("sk-should-never-leak");
     expect(result.modelFailed).not.toContain("sk-should-never-leak");

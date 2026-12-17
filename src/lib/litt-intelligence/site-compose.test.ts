@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { applySectionEdit, validateSitePlan, composeSiteHtml, type SitePlan } from "./site-compose";
 
 const VALID_PLAN = {
-  title: "Ember Roast",
+  title: "Ember Roast Coffee Co",
   description: "Artisan coffee roastery",
   theme: "warm",
   accentHue: 28,
@@ -27,7 +27,7 @@ describe("validateSitePlan", () => {
   it("accepts a valid plan", () => {
     const v = validateSitePlan(VALID_PLAN);
     expect(v.ok).toBe(true);
-    expect(v.plan?.title).toBe("Ember Roast");
+    expect(v.plan?.title).toBe("Ember Roast Coffee Co");
     expect(v.plan?.sections).toHaveLength(6);
   });
 
@@ -67,6 +67,100 @@ describe("validateSitePlan", () => {
     const v = validateSitePlan({ title: "T", sections: [{ kind: "gallery" }] });
     expect(v.ok).toBe(false);
     expect(v.errors[0]).toMatch(/images/);
+  });
+});
+
+describe("validateSitePlan — example-content contamination (2026-12-17, revised)", () => {
+  // The few-shot example in LOCAL_SMALL_LANE_PROMPT (agent-loop-v2.ts) now
+  // uses bracketed placeholder tokens ([EXAMPLE_BUSINESS_NAME], etc.)
+  // instead of a plausible real name, specifically so a verbatim copy is
+  // catchable with the same generic findPlaceholderToken detector
+  // apply_patch/files.write already use for [PERSON_NAME]-style leaks.
+
+  it("rejects a plan whose title is a bracketed placeholder token", () => {
+    const v = validateSitePlan({ ...VALID_PLAN, title: "[EXAMPLE_BUSINESS_NAME]" });
+    expect(v.ok).toBe(false);
+    expect(v.errors.join(" ")).toMatch(/EXAMPLE_BUSINESS_NAME/);
+    expect(v.errors.join(" ")).toMatch(/not a real answer/);
+  });
+
+  it("rejects a plan with a placeholder token buried in a section, not just the title", () => {
+    const v = validateSitePlan({
+      ...VALID_PLAN,
+      sections: [
+        { kind: "features", heading: "[EXAMPLE_SECTION_HEADING]", items: [{ title: "x", text: "y" }] },
+      ],
+    });
+    expect(v.ok).toBe(false);
+    expect(v.errors.join(" ")).toMatch(/EXAMPLE_SECTION_HEADING/);
+  });
+
+  it("does not false-positive on a title that merely mentions 'example' as a real word", () => {
+    const v = validateSitePlan({ ...VALID_PLAN, title: "Example Business Solutions" });
+    expect(v.ok).toBe(true);
+  });
+
+  it("does not false-positive on the unrelated valid fixture title", () => {
+    const v = validateSitePlan(VALID_PLAN);
+    expect(v.ok).toBe(true);
+  });
+});
+
+describe("validateSitePlan — bounded kind repair (2026-12-16)", () => {
+  it("recovers a missing kind from the section heading", () => {
+    const v = validateSitePlan({
+      title: "T",
+      sections: [{ heading: "Pricing", plans: [{ name: "Basic", price: "$9", features: ["x"] }] }],
+    });
+    expect(v.ok).toBe(true);
+    expect(v.plan?.sections[0].kind).toBe("pricing");
+  });
+
+  it("recovers a missing kind from a synonym heading word", () => {
+    const v = validateSitePlan({
+      title: "T",
+      sections: [{ heading: "Customer Reviews", items: [{ quote: "Great!", author: "A" }] }],
+    });
+    expect(v.ok).toBe(true);
+    expect(v.plan?.sections[0].kind).toBe("testimonials");
+  });
+
+  it("recovers a missing kind from the section's own shape (images array → gallery)", () => {
+    const v = validateSitePlan({
+      title: "T",
+      sections: [{ images: ["storefront", "interior"] }],
+    });
+    expect(v.ok).toBe(true);
+    expect(v.plan?.sections[0].kind).toBe("gallery");
+  });
+
+  it("recovers an alternate declared-kind field (type instead of kind)", () => {
+    const v = validateSitePlan({
+      title: "T",
+      sections: [{ type: "faq", items: [{ question: "Q?", answer: "A." }] }],
+    });
+    expect(v.ok).toBe(true);
+    expect(v.plan?.sections[0].kind).toBe("faq");
+  });
+
+  it("still reports the actionable error for a genuinely unrecoverable section", () => {
+    // No kind, no type/name, no heading/title, no items/images/plans/fields —
+    // nothing for inferKind to recover from. Must still bounce, never fabricate.
+    const v = validateSitePlan({ title: "T", sections: [{ accentColor: "blue" }] });
+    expect(v.ok).toBe(false);
+    expect(v.errors[0]).toMatch(/kind is required/);
+  });
+
+  it("never fabricates content — repair only sets kind, not items/heading/etc.", () => {
+    const v = validateSitePlan({
+      title: "T",
+      sections: [{ heading: "Pricing", plans: [{ name: "Basic", price: "$9", features: ["x"] }] }],
+    });
+    expect(v.ok).toBe(true);
+    const section = v.plan?.sections[0] as unknown as Record<string, unknown>;
+    expect(section.heading).toBe("Pricing");
+    expect(Array.isArray(section.plans)).toBe(true);
+    expect(Object.keys(section).sort()).toEqual(["heading", "kind", "plans"]);
   });
 });
 
@@ -172,7 +266,7 @@ describe("applySectionEdit", () => {
     const r = applySectionEdit(html, "footer", { text: "Hermes local build verified" });
     expect(r.ok).toBe(true);
     expect(r.html).toContain("Hermes local build verified");
-    expect(r.html).toContain("<title>Ember Roast</title>");
+    expect(r.html).toContain("<title>Ember Roast Coffee Co</title>");
     expect(r.html!.slice(0, html.indexOf("<footer"))).toBe(html.slice(0, html.indexOf("<footer")));
   });
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { auth } from "@/lib/auth";
+import { isLocalOnlyEnforced } from "@/lib/litt-intelligence/provider-registry";
 import { withRateLimit } from "@/lib/rate-limiter";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { streamText, isEmptyProviderResponse, type ModelCategory, type LLMProvider } from "@/lib/llm";
@@ -1762,9 +1763,24 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // (POST .../cancel), an intentional execution deadline, or controlled
   // server shutdown may abort it.
   const executionAbort = new AbortController();
-  // Hard timeout (Larry 2026-12-13): no 5-minute thinking. Abort at
-  // 90s; settlement below returns a plain fallback instead of hanging.
-  const executionDeadline = setTimeout(() => executionAbort.abort(new Error("hard_timeout_90s")), 90000);
+  // Hard timeout (Larry 2026-12-13): no 5-minute thinking. Abort at 90s;
+  // settlement below returns a plain fallback instead of hanging.
+  //
+  // Provider-aware (2026-12-16): under LITT_LOCAL_ONLY there is no fast
+  // cloud fallback to settle inside 90s — real local CPU generation
+  // measures ~70-120s per attempt, and the 90s wall was racing a
+  // genuinely-completing build (one measured at 89.878s, 122ms under
+  // the wall, still reported cancelled). Raised to 300s for local-only
+  // builds specifically; cloud-served turns keep the original 90s.
+  // Threaded into the agent loop as executionDeadlineAt so its own
+  // deadlineMs computations and whole-plan retry eligibility respect
+  // this SAME deadline instead of only the much larger 30-minute run
+  // budget — eliminating the two previously-independent, conflicting
+  // timers (see AgentLoopConfig.executionDeadlineAt).
+  const hardTimeoutMs = isLocalOnlyEnforced() ? 300_000 : 90_000;
+  const executionDeadlineAt = Date.now() + hardTimeoutMs;
+  const executionDeadlineReason = isLocalOnlyEnforced() ? "hard_timeout_300s_local" : "hard_timeout_90s";
+  const executionDeadline = setTimeout(() => executionAbort.abort(new Error(executionDeadlineReason)), hardTimeoutMs);
   executionAbort.signal.addEventListener("abort", () => clearTimeout(executionDeadline), { once: true });
   let transportOpen = true;
   const markTransportDetached = (via: string) => {
@@ -2103,6 +2119,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           evalMetadata: cfg.evalMetadata,
           progress: streamProgress,
           signal: executionAbort.signal,
+          executionDeadlineAt,
           actionContext: actionContext ?? undefined,
           conversationId: conversation.id,
           // Item 5a — the loop persists its ProgressEvents to this run's

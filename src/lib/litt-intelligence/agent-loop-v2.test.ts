@@ -118,6 +118,120 @@ describe("runAgentLoopV2 — deadline and abort propagation", () => {
     expect(options!.deadlineMs).toBeLessThanOrEqual(after + 90_000);
     expect(options!.signal).toBe(controller.signal);
   });
+
+  // 2026-12-16: timing-race regression. deadlineMs used to be ONLY
+  // startTime + maxRuntimeMs (the 30-minute run budget) — the route
+  // handler's own much shorter per-message execution deadline (90s/300s)
+  // fired independently via the shared signal with no budget awareness,
+  // so a whole-plan retry could be attempted with far less of THAT
+  // deadline left than it needed. executionDeadlineAt merges both into
+  // one authoritative deadlineMs (whichever is sooner).
+  it("merges cfg.executionDeadlineAt into deadlineMs when it is the sooner deadline", async () => {
+    const controller = new AbortController();
+    const soonerDeadline = Date.now() + 5_000; // far sooner than maxRuntimeMs
+
+    await runAgentLoopV2(
+      "build a tiny landing page",
+      fakeTransport,
+      {
+        model: "gemini-2.5-flash",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+        maxRuntimeMs: 1_800_000, // 30 min — much later than soonerDeadline
+        signal: controller.signal,
+        executionDeadlineAt: soonerDeadline,
+      },
+    );
+
+    const call = vi.mocked(callLLMWithTools).mock.calls[0];
+    const options = call[3] as { deadlineMs: number } | undefined;
+    expect(options).toBeDefined();
+    expect(options!.deadlineMs).toBe(soonerDeadline);
+  });
+
+  it("ignores executionDeadlineAt when maxRuntimeMs would fire sooner", async () => {
+    const controller = new AbortController();
+    const before = Date.now();
+    const laterDeadline = Date.now() + 1_800_000; // far later than maxRuntimeMs
+
+    await runAgentLoopV2(
+      "build a tiny landing page",
+      fakeTransport,
+      {
+        model: "gemini-2.5-flash",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+        maxRuntimeMs: 90_000,
+        signal: controller.signal,
+        executionDeadlineAt: laterDeadline,
+      },
+    );
+
+    const after = Date.now();
+    const call = vi.mocked(callLLMWithTools).mock.calls[0];
+    const options = call[3] as { deadlineMs: number } | undefined;
+    expect(options).toBeDefined();
+    expect(options!.deadlineMs).toBeGreaterThanOrEqual(before + 90_000);
+    expect(options!.deadlineMs).toBeLessThanOrEqual(after + 90_000);
+  });
+});
+
+describe("runAgentLoopV2 — genuine cancellation vs. a deadline/shutdown abort", () => {
+  // 2026-12-16: a real user Stop (execution-registry.ts aborts with
+  // Error("Cancelled by user")) and the route handler's own execution
+  // deadline (aborts with Error("hard_timeout_90s"/"hard_timeout_300s_local"))
+  // share the SAME AbortSignal. Previously any abort was reported
+  // "cancelled" — a deadline exhaustion is a genuine failure and must
+  // report FAILED with a timeout diagnostic instead.
+  it("a genuine user Stop (reason: Cancelled by user) settles cancelled", async () => {
+    const controller = new AbortController();
+    vi.mocked(callLLMWithTools).mockImplementationOnce(async () => {
+      controller.abort(new Error("Cancelled by user"));
+      throw new Error("aborted by upstream signal");
+    });
+
+    const result = await runAgentLoopV2(
+      "build a tiny landing page",
+      fakeTransport,
+      {
+        model: "gemini-2.5-flash",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+        signal: controller.signal,
+      },
+    );
+
+    expect(result.cancelled).toBe(true);
+    expect(result.cancelReason).toBe("Cancelled by user");
+    expect(result.failedHonestly).toBeFalsy();
+  });
+
+  it("a deadline abort (reason: hard_timeout_90s) settles failed with a timeout diagnostic, not cancelled", async () => {
+    const controller = new AbortController();
+    vi.mocked(callLLMWithTools).mockImplementationOnce(async () => {
+      controller.abort(new Error("hard_timeout_90s"));
+      throw new Error("aborted by upstream signal");
+    });
+
+    const result = await runAgentLoopV2(
+      "build a tiny landing page",
+      fakeTransport,
+      {
+        model: "gemini-2.5-flash",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+        signal: controller.signal,
+      },
+    );
+
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toContain("EXECUTION_DEADLINE_EXCEEDED");
+    expect(result.failedHonestly).toContain("hard_timeout_90s");
+  });
 });
 
 describe("runAgentLoopV2 — deterministic failure reasons", () => {
@@ -413,7 +527,11 @@ describe("runAgentLoopV2 — invalid apply_patch never reaches the approval gate
       enableBuildFix: false,
     });
 
-    expect(result.cancelled).toBe(true);
+    // 2026-12-16: exhausted write-recovery is a genuine failure, never a
+    // user cancellation (see the matching agent-loop-v2.ts fix) — this
+    // repeated-invalid-patch stop now reports failedHonestly, cancelled=false.
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     expect(result.finalText).toContain("No mutation was executed");
     expect(result.toolCalls.filter((tool) => tool.toolId === "apply_patch")).toHaveLength(2);
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(2);
@@ -625,7 +743,11 @@ describe("runAgentLoopV2 — patch rejection recovery forcing (acceptance run #3
 
     const result = await runAgentLoopV2("change the footer", transport, { ...GUARDED });
 
-    expect(result.cancelled).toBe(true);
+    // 2026-12-16: exhausted write-recovery is a genuine failure, never a
+    // user cancellation (see the matching agent-loop-v2.ts fix) — this
+    // repeated-invalid-patch stop now reports failedHonestly, cancelled=false.
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     expect(result.finalText).toContain("No mutation was executed");
     expect(result.toolCalls.filter((tool) => tool.toolId === "apply_patch")).toHaveLength(2);
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(2);
@@ -669,8 +791,11 @@ describe("runAgentLoopV2 — patch rejection recovery forcing (acceptance run #3
     // Patch A (attempt 1 for A) bounces, patch B is NOVEL so it gets its
     // own attempt 1 (not inheriting A's strike) and bounces too — the run
     // is still alive after two DIFFERENT bad patches. Only the third call,
-    // repeating patch B identically, burns B's second strike and cancels.
-    expect(result.cancelled).toBe(true);
+    // repeating patch B identically, burns B's second strike and stops.
+    // 2026-12-16: that stop is a genuine failure, never a user
+    // cancellation (see the matching agent-loop-v2.ts fix).
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     expect(result.finalText).toContain("No mutation was executed");
     expect(result.toolCalls.filter((tool) => tool.toolId === "apply_patch")).toHaveLength(3);
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(3);
@@ -894,6 +1019,162 @@ describe("runAgentLoopV2 — files.write placeholder content never reaches the a
 
     expect(result.pendingApproval?.toolId).toBe("files.write");
     expect(result.pendingApproval?.toolCallId).toBe("tc-w2");
+  });
+
+  // 2026-12-17: litt-coder:32k copied the LOCAL_SMALL_LANE_PROMPT's own
+  // few-shot example verbatim when it bypassed site.compose and
+  // hand-wrote a full page via files.write directly (confirmed live,
+  // qualification attempt 3 — the example then used a plausible real
+  // business name, "Ember Roast"). Fixed at the source: the few-shot now
+  // uses bracketed placeholder tokens, which a verbatim copy carries into
+  // the output and which the existing unresolved-placeholder guard
+  // (shared with apply_patch) already rejects — this just confirms the
+  // files.write path is covered by that same generic mechanism.
+  it("a files.write copying the few-shot's placeholder tokens verbatim becomes a tool error, not an approval pause", async () => {
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{
+          toolCallId: "tc-w3",
+          toolId: "files.write",
+          inputs: {
+            projectId: "p-test",
+            path: "index.html",
+            content:
+              "<html><title>[EXAMPLE_BUSINESS_NAME]</title><body><h2>[EXAMPLE_SECTION_HEADING]</h2>" +
+              "<p>[EXAMPLE_ITEM_TEXT]</p><footer>[EXAMPLE_FOOTER_TEXT]</footer></body></html>",
+          },
+        }],
+        finishReason: "tool_calls",
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({
+        text: "Rewrote the file with a real name and copy for this business.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "test-model",
+      });
+
+    const result = await runAgentLoopV2(
+      "build a website for a bakery called Golden Crust",
+      fakeTransport,
+      {
+        model: "test-model",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.pendingApproval).toBeUndefined();
+    expect(result.toolCalls.some((t) => t.toolId === "files.write" && !t.success)).toBe(true);
+  });
+
+  it("a files.write that only contains 'Ember Roast' as a plausible real name still pauses for approval", async () => {
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce({
+      text: "",
+      toolCalls: [{
+        toolCallId: "tc-w4",
+        toolId: "files.write",
+        inputs: {
+          projectId: "p-test",
+          path: "index.html",
+          content: "<html><title>Ember Roast — Premium Coffee Roasters</title></html>",
+        },
+      }],
+      finishReason: "tool_calls",
+      model: "test-model",
+    });
+
+    const result = await runAgentLoopV2(
+      "rewrite index.html for Ember Roast",
+      fakeTransport,
+      {
+        model: "test-model",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.pendingApproval?.toolId).toBe("files.write");
+    expect(result.pendingApproval?.toolCallId).toBe("tc-w4");
+  });
+
+  // 2026-12-17: litt-coder:32k twice bypassed site.compose for a vague
+  // request and hand-wrote the home page to a hallucinated nested path
+  // ("public/index.html", "src/pages/index.html") instead of the
+  // project's actual root index.html. The write SUCCEEDED (so no prior
+  // guard caught it), but the build then settled "blank starter screen"
+  // because the real entry path was never touched — confirmed live,
+  // qualification attempt 8.
+  it("a full-page files.write to a nested index.html becomes a tool error, not an approval pause", async () => {
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{
+          toolCallId: "tc-w5",
+          toolId: "files.write",
+          inputs: {
+            projectId: "p-test",
+            path: "src/pages/index.html",
+            content: "<!doctype html><html><body><h1>Real content for this request</h1></body></html>",
+          },
+        }],
+        finishReason: "tool_calls",
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({
+        text: "Rewrote the file at the project root.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "test-model",
+      });
+
+    const result = await runAgentLoopV2(
+      "Build a modern responsive website.",
+      fakeTransport,
+      {
+        model: "test-model",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.pendingApproval).toBeUndefined();
+    expect(result.toolCalls.some((t) => t.toolId === "files.write" && !t.success)).toBe(true);
+  });
+
+  it("a full-page files.write to a DIFFERENT named root page (multi-page site) still pauses for approval", async () => {
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce({
+      text: "",
+      toolCalls: [{
+        toolCallId: "tc-w6",
+        toolId: "files.write",
+        inputs: {
+          projectId: "p-test",
+          path: "about.html",
+          content: "<!doctype html><html><body><h1>About this business</h1></body></html>",
+        },
+      }],
+      finishReason: "tool_calls",
+      model: "test-model",
+    });
+
+    const result = await runAgentLoopV2(
+      "add an about page",
+      fakeTransport,
+      {
+        model: "test-model",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.pendingApproval?.toolId).toBe("files.write");
+    expect(result.pendingApproval?.toolCallId).toBe("tc-w6");
   });
 
   it("does not report a handler-level write failure as a successful mutation", async () => {
@@ -1206,11 +1487,15 @@ describe("runAgentLoopV2 — mid-build stall recovery", () => {
     );
 
     // Bounded nudges (2), then an honest stop — never a silent "finished".
+    // 2026-12-17: a stall is a genuine failure, never a user cancellation
+    // — see agent-loop-v2.ts's isGenuineUserCancel for the broader fix
+    // this generalizes (a live qualification run with no genuine Stop
+    // settled "cancelled" from exactly this path).
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(3);
-    expect(result.cancelled).toBe(true);
-    expect(result.cancelReason).toContain("no tool calls");
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toContain("no tool calls");
     expect(result.finalText).toContain("stopped mid-build");
-    expect(result.events.some((e) => e.type === "cancelled")).toBe(true);
+    expect(result.events.some((e) => e.type === "finished")).toBe(true);
   });
 
   it("still accepts a plain prose reply as the final answer", async () => {

@@ -1598,6 +1598,61 @@ describe("callLLMWithTools — Ollama local route", () => {
     expect(callsTo("11434/v1/chat/completions")).toHaveLength(1);
   });
 
+  // 2026-12-16: timing-race regression. The shared 45s per-attempt cap
+  // (meant so a cloud fallback settles inside the route handler's 90s
+  // turn) was also silently clamping Ollama's own 150-300s provider-def
+  // timeout — wasting an attempt's entire budget on a doomed timeout
+  // before a retry got a fair shot, then racing the route's deadline.
+  // LITT_LOCAL_ONLY raises the per-attempt cap so real local CPU
+  // generation has room to finish — started at 150s, then raised to
+  // 220s after a live build measured 166.3s and still got cut off.
+  it("LITT_LOCAL_ONLY raises Ollama's per-attempt cap to 220s, not the cloud 45s default", async () => {
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    vi.stubEnv("LITT_LOCAL_ONLY", "1");
+    _setOllamaProbeForTests(async () => ["llama3.1:8b"]);
+    mockFetch
+      .mockResolvedValueOnce(makeOllamaPsResponse(["llama3.1:8b"])) // already resident, no warm call
+      .mockImplementation(() => new Promise(() => {})); // the chat-completion call hangs
+
+    vi.useFakeTimers();
+    try {
+      const promise = callLLMWithTools("sys", [{ role: "user", content: "hi" }], [WRITE_TOOL]);
+      const assertion = expect(promise).rejects.toThrow();
+
+      // Past the old 45s cloud cap AND the measured 166.3s build need:
+      // must NOT have aborted yet under local-only.
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(callsTo("11434/v1/chat/completions")).toHaveLength(1);
+
+      // Past the new 220s local cap: now it aborts.
+      await vi.advanceTimersByTimeAsync(50_000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("without LITT_LOCAL_ONLY, Ollama keeps the shared cloud-speed 45s per-attempt cap", async () => {
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    vi.stubEnv("LITT_LOCAL_ONLY", "");
+    _setOllamaProbeForTests(async () => ["llama3.1:8b"]);
+    mockFetch
+      .mockResolvedValueOnce(makeOllamaPsResponse(["llama3.1:8b"]))
+      .mockImplementation(() => new Promise(() => {}));
+
+    vi.useFakeTimers();
+    try {
+      const promise = callLLMWithTools("sys", [{ role: "user", content: "hi" }], [WRITE_TOOL]);
+      const assertion = expect(promise).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(50_000);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reuses the warm mark across attempts instead of re-loading", async () => {
     vi.stubEnv("LITT_DISABLE_OLLAMA", "");
     vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
@@ -1802,6 +1857,68 @@ describe("callLLMWithTools — Ollama local route", () => {
     expect(callsTo("11434/v1/chat/completions")).toHaveLength(2);
   });
 
+  // 2026-12-17: prompt-budget audit. The local/small lane's system
+  // prompt already teaches tool usage as a fenced ```tool_call``` text
+  // block ("this model has no native tool channel") — sending the full
+  // native `tools` JSON schema array too was pure duplication, and a
+  // real measured contributor to a live build's prompt (8588-17535
+  // tokens) exceeding a small model's context window.
+  it("omits the native tools schema for Ollama under LITT_LOCAL_SMALL (text-taught instead)", async () => {
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    vi.stubEnv("LITT_LOCAL_SMALL", "1");
+    _setOllamaProbeForTests(async () => ["llama3.1:8b"]);
+    mockFetch
+      .mockResolvedValueOnce(makeOllamaPsResponse(["llama3.1:8b"]))
+      .mockResolvedValueOnce(makeSuccessResponse("llama3.1:8b", "ok"));
+
+    await callLLMWithTools("sys", [{ role: "user", content: "hi" }], [WRITE_TOOL]);
+
+    const body = lastBodyFor("11434/v1/chat/completions");
+    expect(body.tools).toBeUndefined();
+  });
+
+  it("still sends the native tools schema for Ollama when LITT_LOCAL_SMALL is off", async () => {
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    vi.stubEnv("LITT_LOCAL_SMALL", "");
+    _setOllamaProbeForTests(async () => ["llama3.1:8b"]);
+    mockFetch
+      .mockResolvedValueOnce(makeOllamaPsResponse(["llama3.1:8b"]))
+      .mockResolvedValueOnce(makeSuccessResponse("llama3.1:8b", "ok"));
+
+    await callLLMWithTools("sys", [{ role: "user", content: "hi" }], [WRITE_TOOL]);
+
+    const body = lastBodyFor("11434/v1/chat/completions");
+    expect(Array.isArray(body.tools)).toBe(true);
+    expect((body.tools as unknown[]).length).toBeGreaterThan(0);
+  });
+
+  // 2026-12-17: model-aware context budgeting, fail-fast half. A prompt
+  // that already exceeds the model's own window is a guaranteed Ollama
+  // 400 — a live run measured 13.4s wasted paying for exactly that round
+  // trip. Known before any network call now.
+  it("fails fast on a context-exceeding prompt without ever calling Ollama", async () => {
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    vi.stubEnv("OLLAMA_MODEL", "litt-test:1k"); // 1024-token context via the :Nk tag
+    _setOllamaProbeForTests(async () => ["litt-test:1k"]);
+    mockFetch.mockResolvedValueOnce(makeOllamaPsResponse(["litt-test:1k"]));
+
+    const hugeSystemPrompt = "x".repeat(6_000); // ~1500 tokens, already over the 1024 window
+    try {
+      await callLLMWithTools(hugeSystemPrompt, [{ role: "user", content: "hi" }], [WRITE_TOOL]);
+      expect.unreachable("should have thrown");
+    } catch (err) {
+      expect(err).toBeInstanceOf(AllRoutesFailedError);
+      const e = err as AllRoutesFailedError;
+      expect(e.failures.some((f) => f.class === "model_unavailable" && f.provider === "ollama")).toBe(true);
+    }
+    // No fetch call reached Ollama at all — the fail-fast check runs
+    // before any network attempt, not after a rejected response.
+    expect(callsTo("11434/v1/chat/completions")).toHaveLength(0);
+  });
+
   it("skips Ollama when no tool-capable local model is loaded", async () => {
     vi.stubEnv("GROQ_API_KEY", "test-groq-key");
     vi.stubEnv("LITT_DISABLE_OLLAMA", "");
@@ -1893,6 +2010,37 @@ describe("callLLMWithTools — exhaustion and privacy", () => {
     expect(inputs.theme).toBe("ocean");
     expect(inputs.sections.length).toBeGreaterThanOrEqual(5);
     expect(JSON.stringify(inputs)).not.toContain("placeholder.svg");
+  });
+
+  // 2026-12-17: remaining-budget regression. The fallback above used to
+  // engage unconditionally — a live run measured it firing with no time
+  // left to actually execute the resulting write, so the run still had
+  // no real deliverable despite a "successful" synthesized plan. It must
+  // now refuse to hand back a plan it knows cannot be carried out.
+  it("skips the deterministic compose fallback when too little execution budget remains", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
+    mockFetch.mockResolvedValue(makeErrorResponse(500, "down"));
+    const composeTool = {
+      id: "site.compose",
+      description: "Compose Site",
+      inputSchema: { type: "object", properties: { title: { type: "string" } }, required: [] },
+    };
+    // A prior tool-role message skips the EARLY "precomputed" shortcut
+    // (instant, no attempts made — a different code path entirely, for
+    // the very first turn's UX) so this actually exercises the LATE,
+    // budget-gated fallback after every real attempt has failed.
+    await expect(
+      callLLMWithTools(
+        "sys",
+        [
+          { role: "user", content: "Please fix the build error and finish this dog grooming site, keep it blue. Do not publish." },
+          { role: "tool", content: "site.compose invalid plan: sections[0].kind is required", tool_call_id: "tc-1" },
+        ],
+        [composeTool],
+        { deadlineMs: Date.now() + 5_000 }, // well under the 20s write-execution reserve
+      ),
+    ).rejects.toThrow(AllRoutesFailedError);
   });
 
   it("throws AllRoutesFailedError without any fetch when no provider is eligible", async () => {

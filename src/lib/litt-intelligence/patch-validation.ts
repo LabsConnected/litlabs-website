@@ -349,6 +349,35 @@ export async function buildFilesWriteRecoveryMessage(
   attempt: number,
 ): Promise<string> {
   const path = typeof inputs.path === "string" ? inputs.path : "the requested file";
+  // Focused correction, not the full recovery dump (2026-12-17): a
+  // placeholder-token leak is not a case where the model needs ground
+  // truth to derive a patch — the fix is one substitution, not a diff
+  // against disk content. Live evidence the same day: after a correctly
+  // caught placeholder bounce, the model answered the ~16KB
+  // CURRENT FILE CONTENT dump below (often just the blank starter
+  // scaffold for a genuinely new page) with three empty, tool-call-free
+  // retries in a row instead of recovering — the dump was noise, not
+  // help, for this failure shape.
+  if (/unresolved placeholder/i.test(validationError)) {
+    const content = typeof inputs.content === "string" ? inputs.content : "";
+    const { assessArchetypeHtml } = await import("./archetype-gate");
+    if (assessArchetypeHtml(content).isFullPage) {
+      // A hand-written full HTML page is exactly what site.compose exists
+      // to avoid generating free-form — reuse the deterministic composer
+      // instead of asking for a third attempt at hand-written HTML.
+      return (
+        `${validationError}\n\n` +
+        "Do not retry files.write for this page. Emit ONE site.compose call instead — give it a real " +
+        "title for this request and real section copy; site.compose builds the styled page " +
+        "deterministically from that small plan, so there is no HTML to hand-write or get wrong."
+      );
+    }
+    return (
+      `${validationError}\n\n` +
+      `Re-emit files.write for ${path} now with the placeholder replaced by real content for this ` +
+      "specific request. Do not re-read the file and do not change anything else."
+    );
+  }
   try {
     const { content } = await transport.readFile(path);
     const bounded = content.length > 16_000

@@ -87,6 +87,16 @@ export interface RunSettlementToolCall {
   bounced?: boolean;
 }
 
+/**
+ * Marks a `failedHonestly` string as specifically an execution-deadline
+ * abort (2026-12-16, messages/route.ts's 90s/300s executionAbort racing
+ * an already-succeeding attempt) — the ONE failedHonestly cause eligible
+ * for the deliverable-upgrade settleRunOutcome applies below. Every other
+ * failedHonestly cause (e.g. exhausted write-recovery) must still settle
+ * failed even with a partial deliverable.
+ */
+export const EXECUTION_DEADLINE_EXCEEDED_PREFIX = "EXECUTION_DEADLINE_EXCEEDED: ";
+
 export interface RunSettlementInput {
   cancelled: boolean;
   /** Sanitized model-failure detail, set when a model call ended the loop. */
@@ -286,6 +296,24 @@ export function settleRunOutcome(input: RunSettlementInput): RunSettlement {
     return { outcome: "failed", failureContributors };
   }
   if (input.modelFailed && !input.failedHonestly && deliverableSucceeded(input)) {
+    return {
+      outcome: "completed",
+      completedWithWarning: COMPLETED_WITH_WARNING_USER_TEXT,
+      failureContributors,
+    };
+  }
+  // 2026-12-16: a run's execution deadline (messages/route.ts, 90s/300s)
+  // racing an already-succeeding attempt must not discard a verified
+  // deliverable — the same upgrade modelFailed already gets above.
+  // Scoped to ONLY the execution-deadline failure tag (see
+  // EXECUTION_DEADLINE_EXCEEDED_PREFIX in agent-loop-v2.ts): an exhausted
+  // write-recovery failedHonestly must still report failed even with a
+  // partial deliverable (R6/R7, item 3's own "never upgrade" rule) —
+  // this does not loosen that.
+  if (
+    input.failedHonestly?.startsWith(EXECUTION_DEADLINE_EXCEEDED_PREFIX) &&
+    deliverableSucceeded(input)
+  ) {
     return {
       outcome: "completed",
       completedWithWarning: COMPLETED_WITH_WARNING_USER_TEXT,

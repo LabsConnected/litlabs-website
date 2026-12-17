@@ -132,7 +132,9 @@ describe("cancellation containment — abort during a mutating tool", () => {
     const controller = new AbortController();
     const runPromise = runAgentLoopV2("add an about page", transport, { ...BASE_CFG, signal: controller.signal });
     await untilCalled(hangingWrite, "transport.writeFile");
-    controller.abort();
+    // 2026-12-17: a genuine cancel is identified by this exact reason —
+    // a bare abort() is treated as a non-cancel deadline/shutdown signal.
+    controller.abort(new Error("Cancelled by user"));
     const result = await runPromise;
 
     expect(result.cancelled).toBe(true);
@@ -160,7 +162,9 @@ describe("cancellation containment — abort during a mutating tool", () => {
     const controller = new AbortController();
     const runPromise = runAgentLoopV2("read the home page", transport, { ...BASE_CFG, signal: controller.signal });
     await untilCalled(hangingRead, "transport.readFile");
-    controller.abort();
+    // 2026-12-17: a genuine cancel is identified by this exact reason —
+    // a bare abort() is treated as a non-cancel deadline/shutdown signal.
+    controller.abort(new Error("Cancelled by user"));
     const result = await runPromise;
 
     expect(result.cancelled).toBe(true);
@@ -198,7 +202,9 @@ describe("cancellation containment — abort during a mutating tool", () => {
     };
     const runPromise = resumeAgentLoopV2(resumeInput, transport);
     await untilCalled(hangingWrite, "transport.writeFile");
-    controller.abort();
+    // 2026-12-17: a genuine cancel is identified by this exact reason —
+    // a bare abort() is treated as a non-cancel deadline/shutdown signal.
+    controller.abort(new Error("Cancelled by user"));
     const result = await runPromise;
 
     expect(vi.mocked(transport.mkdir)).toHaveBeenCalledTimes(1);

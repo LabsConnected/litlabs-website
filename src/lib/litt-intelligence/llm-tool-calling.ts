@@ -44,6 +44,7 @@ import {
   classifyThrownFailure,
   parseRetryAfterMs,
   resolveBasicOllamaEndpoint,
+  isLocalOnlyEnforced,
   ProviderAttemptError,
   type FailureClass,
   type PlannedProvider,
@@ -1582,7 +1583,21 @@ async function attemptOpenAiCompatible(
   ctx: AttemptContext,
   endpoint: { baseUrl: string; headers: Record<string, string>; extraBody?: Record<string, unknown>; dispatcher?: Dispatcher },
 ): Promise<LLMToolCallResponse> {
-  const openAiTools = toOpenRouterTools(req.tools);
+  // 2026-12-17 (prompt-budget audit): the local/small lane's system
+  // prompt ALREADY teaches tool usage as a fenced ```tool_call``` text
+  // block (LOCAL_SMALL_LANE_PROMPT: "This model has no native tool
+  // channel — emit EACH call as a fenced block") — yet the native
+  // OpenAI-style `tools` JSON schema array was still sent on every
+  // request regardless, duplicating the same capability description
+  // twice and burning real context on a context-starved lane. Response-
+  // side validation reads the SERVER's own tool registry, never what was
+  // sent in the request, so omitting it here changes nothing downstream.
+  // Not importing agent-loop-v2.ts's isLocalSmallLane() here — that
+  // module already imports FROM this one, so pulling it the other way
+  // would be a circular import; the env check is the same primary signal.
+  const skipNativeToolsForLocalSmallOllama =
+    route.provider === "ollama" && process.env.LITT_LOCAL_SMALL === "1";
+  const openAiTools = skipNativeToolsForLocalSmallOllama ? [] : toOpenRouterTools(req.tools);
   // Strict-id providers (Cloudflare Workers AI) get per-request normalized
   // tool_call ids — see buildStrictToolCallIdMap. Other routes serialize
   // transcript ids verbatim.
@@ -1954,10 +1969,15 @@ async function attemptOllama(
   // Estimate the request's footprint once — it both context-filters the
   // auto-pick (a model whose window cannot hold the prompt is a
   // guaranteed HTTP 400, not a slow turn) and bounds the output below.
+  // Match the actual request: native tool schemas are omitted for the
+  // local/small lane (see attemptOpenAiCompatible's
+  // skipNativeToolsForLocalSmallOllama) — estimating with them still
+  // included here would over-count and under-budget output room for no
+  // reason, since they were never actually going to be sent.
   const promptEst = estimateOllamaPromptTokens(
     req.systemPrompt,
     req.messages,
-    toOpenRouterTools(req.tools),
+    process.env.LITT_LOCAL_SMALL === "1" ? [] : toOpenRouterTools(req.tools),
   );
   const model = hinted ?? pickOllamaModel(available, req.tools.length > 0, promptEst);
   if (!model) {
@@ -2003,6 +2023,20 @@ async function attemptOllama(
   const ctxTokens = ollamaContextTokens(model);
   if (ctxTokens) {
     const headroom = ctxTokens - promptEst - 256;
+    // Model-aware context budgeting, fail-fast half (2026-12-17): a
+    // prompt that already exceeds (or leaves no output room in) the
+    // model's own window is a guaranteed failure — previously this still
+    // made the full round-trip to Ollama and paid for its own 400
+    // rejection (measured: 13.4s wasted on exactly this, litt-opencode:8k
+    // vs an 8588-token prompt in an 8192-token window) before the error
+    // surfaced. Known before any network call; fail honestly now instead.
+    if (headroom <= 0) {
+      throw new ProviderAttemptError("ollama", model, {
+        class: "model_unavailable",
+        scope: "model",
+        message: `${model}'s context window (${ctxTokens} tokens) cannot hold this request (~${promptEst} prompt tokens + output reserve) — needs a larger-context model.`,
+      });
+    }
     const declared = req.maxTokens ?? 4096;
     // Always bound the generation: an absent max_tokens means Ollama
     // decodes to ctx exhaustion, and on CPU-bound local hardware an
@@ -2651,9 +2685,23 @@ export async function callLLMWithTools(
       }
 
       // Bounded per-attempt timeout from the shared absolute deadline.
-      // No single attempt may eat the 90s turn (150s Ollama did):
+      // Cloud/FREE_MANAGED: no single attempt may eat the 90s turn, so
       // cap at 45s so fallback/deterministic settle inside the turn.
-      const cappedTimeoutMs = Math.min(route.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS, 45_000);
+      // LOCAL under LITT_LOCAL_ONLY (2026-12-16, tuned from measurement):
+      // there is no faster fallback to settle inside, and the 45s cap
+      // here previously fought the provider-def's own 150-300s ollama
+      // timeoutMs, wasting the whole first attempt on a doomed timeout.
+      // Started at 150s; a live build measured 166.3s (litt-hermes:64k,
+      // full build prompt+tools+workspace context — a raw isolated probe
+      // of the same warm model on a simpler prompt alone took 98.6s) and
+      // got cut off still running, then a second attempt got only
+      // ~132s of the 300s total left — not enough to finish either.
+      // Raised to 220s: comfortably covers the measured need with margin,
+      // while the 300s total (messages/route.ts) stays exactly as
+      // instructed — most of the budget now goes to ONE real attempt
+      // finishing instead of splitting it into two that both starve.
+      const localAttemptCapMs = isLocalOnlyEnforced() && route.costClass === "LOCAL" ? 220_000 : 45_000;
+      const cappedTimeoutMs = Math.min(route.timeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS, localAttemptCapMs);
       const attemptTimeoutMs = computeAttemptTimeout(options?.deadlineMs, cappedTimeoutMs);
       if (attemptTimeoutMs === null) {
         const remainingMs = options?.deadlineMs ? options.deadlineMs - Date.now() : 0;
@@ -2989,11 +3037,19 @@ export async function callLLMWithTools(
       (f) => TRANSIENT_WHOLE_PLAN.has(f.class) || NEUTRAL_WHOLE_PLAN.has(f.class),
     );
   const remainingForRetry = options?.deadlineMs ? options.deadlineMs - Date.now() : Number.POSITIVE_INFINITY;
+  // 2026-12-16: under LITT_LOCAL_ONLY the only retryable route is LOCAL,
+  // whose own attempt cap is 220s (see localAttemptCapMs above, tuned
+  // from a measured 166.3s real build) — retrying into a window smaller
+  // than that is a guaranteed-to-time-out retry, not a real second
+  // chance (a live run measured exactly this: a retry given only ~132s
+  // never finished either). Cloud/FREE_MANAGED keeps the original 12s
+  // floor (its attempts are capped at 45s, settle fast).
+  const retryBudgetFloorMs = isLocalOnlyEnforced() ? 220_000 : 12_000;
   if (
     retryableStorm &&
     options?.allowTransientPlanRetry === true &&
     (options?._wholePlanRetryCount ?? 0) < 2 &&
-    remainingForRetry > 12_000
+    remainingForRetry > retryBudgetFloorMs
   ) {
     logRoute("whole_plan_retry", {
       attempts: failures.length,
@@ -3020,10 +3076,31 @@ export async function callLLMWithTools(
   // model route fails on a build request, never dead-end. Synthesize the
   // compose call from the user's own words; the pack repair lane fills
   // completeness, approval still gates the write, photos stay real-only.
-  const fallbackCompose = deterministicComposeResponse(messages, tools);
-  if (fallbackCompose) {
-    logRoute("deterministic_compose_fallback", { attempts: failures.length });
-    return { ...fallbackCompose, text: "The models are having a moment, so I built this directly to keep you moving." };
+  //
+  // Remaining-budget gap, fixed 2026-12-17: this fallback used to engage
+  // unconditionally, however little of the shared deadline was left — a
+  // live run measured it firing with the LLM side of the budget already
+  // exhausted, the synthesized plan itself was always valid (verified by
+  // reading deterministicComposeResponse directly — every section
+  // carries a proper `kind`), but there was no time left to actually
+  // EXECUTE it (file writes + checkpoint + persistence), so the run
+  // still reported no real deliverable. Never fabricate a completion by
+  // returning a plan that cannot be carried out — if less than this
+  // reserve remains, fail honestly via AllRoutesFailedError instead,
+  // exactly like the no-fallback-available path below.
+  const EXECUTION_RESERVE_FOR_WRITE_MS = 20_000;
+  if (remainingForRetry > EXECUTION_RESERVE_FOR_WRITE_MS) {
+    const fallbackCompose = deterministicComposeResponse(messages, tools);
+    if (fallbackCompose) {
+      logRoute("deterministic_compose_fallback", { attempts: failures.length, remainingBudgetMs: Math.max(0, remainingForRetry) });
+      return { ...fallbackCompose, text: "The models are having a moment, so I built this directly to keep you moving." };
+    }
+  } else {
+    logRoute("deterministic_compose_fallback_skipped_insufficient_budget", {
+      attempts: failures.length,
+      remainingBudgetMs: Math.max(0, remainingForRetry),
+      reserveRequiredMs: EXECUTION_RESERVE_FOR_WRITE_MS,
+    });
   }
   throw new AllRoutesFailedError(failures, callExcluded);
 }
