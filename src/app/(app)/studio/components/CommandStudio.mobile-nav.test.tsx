@@ -417,6 +417,7 @@ if (!Element.prototype.scrollTo) {
 }
 
 import CommandStudio from "./CommandStudio";
+import { useBoardSettingsStore } from "../stores/useBoardSettingsStore";
 
 // ── Test viewport: 674x1536, the mobile size specified for this bug ──
 const MOBILE_WIDTH = 674;
@@ -438,7 +439,11 @@ async function renderMobileCommandStudio() {
 // Chat-first mobile layout (2026-11-19 card): the phone shows a slim top
 // bar (project name + New Chat + menu), the chat sheet as home, and every
 // other surface behind the menu with a Back to chat — no bottom dock,
-// no floating switcher/FAB.
+// no floating switcher/FAB. This suite covers the REGULAR layout's
+// phone body, so it pins that choice explicitly: since Larry's
+// 2026-12-17 ruling the hybrid Board is the default landing layout
+// (covered by CommandStudio.shell.test.tsx at phone width), and
+// Regular is what a user lands in only by choosing it.
 describe("MobileStudioTopBar — chat-first surfaces", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -447,6 +452,7 @@ describe("MobileStudioTopBar — chat-first surfaces", () => {
     sendMock.mockResolvedValue({ accepted: true });
     capState.projectId = "project-1";
     capState.projectName = "Test Project";
+    useBoardSettingsStore.getState().setLayoutMode("classic");
 
     globalThis.__TEST_VIEWPORT_WIDTH__ = MOBILE_WIDTH;
     window.innerWidth = MOBILE_WIDTH;

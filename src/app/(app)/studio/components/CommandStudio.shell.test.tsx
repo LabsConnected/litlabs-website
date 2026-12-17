@@ -416,6 +416,18 @@ if (!Element.prototype.scrollTo) {
   Element.prototype.scrollTo = vi.fn();
 }
 
+// jsdom has no PointerEvent constructor; fireEvent falls back to a
+// plain Event without clientY/pointerId, which the pull-up sheet's
+// drag handle reads. Same stub BoardPanel.test.tsx uses.
+class PointerEventStub extends MouseEvent {
+  pointerId: number;
+  constructor(type: string, params: PointerEventInit & MouseEventInit = {}) {
+    super(type, params);
+    this.pointerId = params.pointerId ?? 0;
+  }
+}
+globalThis.PointerEvent = PointerEventStub as typeof PointerEvent;
+
 import CommandStudio from "./CommandStudio";
 import { useBoardLayoutStore } from "../stores/useBoardLayoutStore";
 import { useBoardSettingsStore } from "../stores/useBoardSettingsStore";
@@ -851,5 +863,158 @@ describe("Phase 0 — classic layout: the dock never auto-opens", () => {
     expect(media.style.display).not.toBe("none");
     expect(screen.getByTestId("dock-tab-media")).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("dock-content-activity").style.display).toBe("none");
+  });
+});
+
+// ── Phone width (Larry, 2026-12-17): the hybrid must actually show on a
+// phone. Before this fix the shell was gated off below 1024px (the mobile
+// viewport tier), so phones and small tablets never saw the chat-left /
+// Board-right layout at all — they got the Regular mobile body instead.
+// At 390px the shell now renders chat-first: the chat column is the base
+// layer (the ONE chat surface — the Regular mobile sheet never mounts),
+// and the Board is a pull-up sheet over it with a handle, a Back to chat
+// control, and the board nav's Chat entry as a second way back. No
+// layout choice is made in this suite: landing in the hybrid at phone
+// width is the untouched default (Larry, 2026-12-17).
+const PHONE_WIDTH = 390;
+const PHONE_HEIGHT = 844;
+
+describe("Hybrid shell — phone width (390px)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sendMock.mockResolvedValue({ accepted: true });
+    capState.projectId = "project-1";
+    capState.projectName = "Test Project";
+    window.localStorage.removeItem("litt-studio-board-layout-v1");
+    window.localStorage.removeItem("litt-studio-layout");
+    window.localStorage.removeItem("litt:studio:layout-mode");
+    useBoardLayoutStore.setState({ enabledByUser: {}, scopes: {} });
+    // No layout choice anywhere: the hybrid is the default landing
+    // layout (Larry, 2026-12-17), on the phone too.
+    useBoardSettingsStore.getState().resetBoardSettings();
+
+    globalThis.__TEST_VIEWPORT_WIDTH__ = PHONE_WIDTH;
+    window.innerWidth = PHONE_WIDTH;
+    window.innerHeight = PHONE_HEIGHT;
+    Object.defineProperty(window, "visualViewport", {
+      value: {
+        width: PHONE_WIDTH,
+        height: PHONE_HEIGHT,
+        offsetTop: 0,
+        offsetLeft: 0,
+        scale: 1,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    useBoardSettingsStore.getState().resetBoardSettings();
+    useBoardLayoutStore.setState({ enabledByUser: {}, scopes: {} });
+    window.localStorage.removeItem("litt-studio-board-layout-v1");
+  });
+
+  it("lands in the hybrid: chat column is the base layer, exactly one chat surface, no mobile sheet", async () => {
+    await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
+    // The shell renders at phone width — the Board is NOT turned off.
+    expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
+    const column = screen.getByTestId("studio-hybrid-chat-column");
+    const region = screen.getByTestId("studio-hybrid-board-region");
+    // Chat first: the column holds the one chat surface (transcript
+    // host + composer), full width as the stack's base layer.
+    expect(column.contains(screen.getByTestId("board-chat-panel"))).toBe(true);
+    expect(screen.getAllByTestId("board-chat-panel")).toHaveLength(1);
+    expect(screen.getAllByTestId("studio-command-composer")).toHaveLength(1);
+    expect(column.contains(screen.getByTestId("studio-command-composer"))).toBe(true);
+    // The Regular layout's mobile chat sheet never mounts in the
+    // shell — there is no second chat surface hiding behind it.
+    expect(screen.queryByTestId("litt-mobile-sheet-mount")).toBeNull();
+    expect(screen.queryByTestId("litt-mobile-sheet")).toBeNull();
+    // The slim phone top bar renders in its chat state (project
+    // picker + New Chat + menu).
+    expect(screen.getByTestId("mobile-studio-topbar")).toBeTruthy();
+    expect(screen.getByTestId("mobile-new-chat")).toBeTruthy();
+    // The board is mounted and reachable but starts DOWN: the region
+    // is hidden, the pull-up tab is the board's standing footprint,
+    // and inside the region the board shows its phone stack + nav.
+    expect(region.classList.contains("hidden")).toBe(true);
+    expect(region.contains(screen.getByTestId("studio-board"))).toBe(true);
+    expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
+    expect(screen.getByTestId("board-mobile-nav")).toBeTruthy();
+    expect(screen.queryByTestId("board-panel-chat")).toBeNull();
+  });
+
+  it("the pull-up tab opens the board sheet over the chat; Back to chat and the board nav both return", async () => {
+    const { user } = await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
+    const region = screen.getByTestId("studio-hybrid-board-region");
+
+    await user.click(screen.getByTestId("studio-hybrid-board-pullup"));
+    // The sheet is up: a bottom sheet (not a full-screen cover) with
+    // its handle and Back to chat control; the chat column stays
+    // mounted underneath — still exactly one composer.
+    expect(region.classList.contains("hidden")).toBe(false);
+    expect(region.className).toContain("absolute");
+    expect(region.className).toContain("bottom-0");
+    expect(region.className).toContain("top-10");
+    expect(region.className).toContain("rounded-t-2xl");
+    expect(screen.getByTestId("studio-hybrid-board-sheet-handle")).toBeTruthy();
+    expect(screen.getAllByTestId("studio-command-composer")).toHaveLength(1);
+    expect(screen.getByTestId("studio-hybrid-chat-column")).toBeTruthy();
+    // The top bar flips to its Back to chat state too.
+    expect(screen.getByTestId("mobile-back-to-chat")).toBeTruthy();
+
+    // Back to chat (the sheet handle's control) puts the sheet down.
+    await user.click(screen.getByTestId("studio-hybrid-board-back-to-chat"));
+    expect(region.classList.contains("hidden")).toBe(true);
+    expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
+
+    // Pull it up again and return via the board nav's Chat entry.
+    await user.click(screen.getByTestId("studio-hybrid-board-pullup"));
+    expect(region.classList.contains("hidden")).toBe(false);
+    await user.click(screen.getByTestId("board-mobile-nav-chat"));
+    expect(region.classList.contains("hidden")).toBe(true);
+    expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
+  });
+
+  it("pulling the sheet handle down past the threshold dismisses the sheet", async () => {
+    const { user } = await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
+    const region = screen.getByTestId("studio-hybrid-board-region");
+    await user.click(screen.getByTestId("studio-hybrid-board-pullup"));
+    expect(region.classList.contains("hidden")).toBe(false);
+
+    const handle = screen.getByTestId("studio-hybrid-board-sheet-handle");
+    // A short pull springs back — the sheet stays up.
+    fireEvent.pointerDown(handle, { clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 140, pointerId: 1 });
+    fireEvent.pointerUp(handle, { clientY: 140, pointerId: 1 });
+    expect(region.classList.contains("hidden")).toBe(false);
+    // A real pull down puts the sheet away and returns to chat.
+    fireEvent.pointerDown(handle, { clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 280, pointerId: 1 });
+    fireEvent.pointerUp(handle, { clientY: 280, pointerId: 1 });
+    expect(region.classList.contains("hidden")).toBe(true);
+    expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
+  });
+
+  it("summoning a panel pulls the sheet up with the panel on it", async () => {
+    await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
+    const region = screen.getByTestId("studio-hybrid-board-region");
+    expect(region.classList.contains("hidden")).toBe(true);
+    // The deploy-request path summons "chat" (returns to chat), so use
+    // the Files open intent — CommandStudio routes it to the board's
+    // Files panel, which on the phone stack pulls the sheet up.
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("studio:open-dock", { detail: { tab: "files" } }),
+      );
+    });
+    await waitFor(() => expect(region.classList.contains("hidden")).toBe(false));
+    await waitFor(() => expect(screen.getByTestId("board-panel-files")).toBeTruthy());
   });
 });

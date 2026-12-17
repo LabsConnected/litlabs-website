@@ -4,7 +4,7 @@ import { terminalHealthOf } from "@/lib/studio/terminal-health";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { Image as ImageIcon, LoaderCircle, MessageSquare, Minimize2, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
+import { ChevronLeft, ChevronUp, Image as ImageIcon, LoaderCircle, MessageSquare, Minimize2, Music, RefreshCw, Trash2, Video, X } from "lucide-react";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { useTheme } from "@/context/ThemeContext";
 import { useProfile } from "@/context/ProfileContext";
@@ -538,21 +538,28 @@ function CommandStudioContent() {
   const viewportTier = useViewportTier();
   const isMobileLitt = viewportTier === "mobile";
 
-  // The layout choice (Amendment 8, Larry 2026-11-17; default
-  // superseded by Larry's 2026-11-22 ruling): Studio offers BOTH
-  // layouts — Regular (classic), the default landing layout and also
-  // the mobile/non-studio body, and the Board, opt-in only via
-  // Settings ("Enable advanced workspace") or the Board Settings
-  // menu. The effective mode resolves in useStudioLayoutMode
-  // (explicit persisted choice → the pre-switch escape-hatch key
-  // `litt:studio:layout-mode` → classic) and is reactive: flipping
-  // the choice swaps the body branch in place, so the conversation,
-  // project, and preview session this component owns never unmount.
+  // The layout choice (Amendment 8, Larry 2026-11-17; defaults
+  // superseded by Larry's 2026-11-22 ruling and again by his
+  // 2026-12-17 ruling): Studio offers BOTH layouts — the hybrid
+  // Board (chat fixed left, Board right), now the default landing
+  // layout for everyone, and Regular (classic), which stays
+  // available as an explicit choice (header layout switch, Settings,
+  // Board Settings menu, or the legacy escape hatch). The effective
+  // mode resolves in useStudioLayoutMode (explicit persisted choice
+  // → the pre-switch escape-hatch key `litt:studio:layout-mode` →
+  // board) and is reactive: flipping the choice swaps the body
+  // branch in place, so the conversation, project, and preview
+  // session this component owns never unmount.
   const { layoutMode } = useStudioLayoutMode();
   const classicOverride = layoutMode === "classic";
 
+  // The shell runs at EVERY width (Larry, 2026-12-17): the mobile
+  // tier (<1024px) no longer turns the Board off — inside the shell
+  // the phone presentation takes over instead (chat-first stack,
+  // the board as a pull-up sheet; see boardNarrow below). The
+  // classic body keeps the mobile sheet system for Regular.
   const studioShellActive =
-    destination === "studio" && viewportTier !== null && !isMobileLitt && !classicOverride;
+    destination === "studio" && viewportTier !== null && !classicOverride;
   // Initial station honors an explicit ?tool= deep link (URL, state and
   // the visible station must agree from the first paint).
   const [stageSurface, setStageSurface] = useState<StudioStageSurface>(() =>
@@ -622,17 +629,25 @@ function CommandStudioContent() {
   // (game2d/game3d → the game set with World + Media), read from the
   // project's stored workspaceType — not a hardcoded "website".
   const boardProjectType = useBoardProjectType(boardProjectId);
-  // Hybrid phone stack (Larry, 2026-12-17): below the board's own
-  // narrow breakpoint the shell is a stack, not a row — the chat
-  // column is the base layer and the board opens full-screen over
-  // it, with the board nav's Chat entry returning here. The state
-  // is a plain boolean: layout commits instantly, no animated width
-  // or transform writes are tied to it.
+  // Hybrid phone stack (Larry, 2026-12-17): below the mobile-tier
+  // boundary (1024px — phones and small tablets) the shell is a
+  // stack, not a row: chat first, like a chat app — the chat column
+  // is the base layer and the board is a pull-up sheet over it,
+  // opened by the pull-up tab, a panel summon, or the top bar's
+  // menu, and dismissed by its handle (tap or pull down), its Back
+  // to chat control, or the board nav's Chat entry. The open state
+  // is a plain boolean: layout commits instantly; the only transform
+  // ever written is the sheet's own drag-follow offset while a
+  // finger is on its handle — cosmetic, never layout state.
   const [boardNarrow, setBoardNarrow] = useState(false);
   const [boardNarrowOpen, setBoardNarrowOpen] = useState(false);
+  // Drag-follow offset (px) for the pull-up sheet's handle; null
+  // while no drag is in flight.
+  const [boardSheetDragY, setBoardSheetDragY] = useState<number | null>(null);
+  const boardSheetDragStartRef = useRef<{ pointerId: number; startY: number } | null>(null);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const query = window.matchMedia("(max-width: 767px)");
+    const query = window.matchMedia("(max-width: 1023px)");
     const apply = () => setBoardNarrow(query.matches);
     apply();
     query.addEventListener("change", apply);
@@ -644,11 +659,11 @@ function CommandStudioContent() {
   // holds — this only runs from a user gesture (or LiTT's approved
   // in-chat panel control).
   const summonBoardPanel = useCallback(
-    (id: BoardPanelId) => {
+    (id: BoardPanelId, opts?: { revealOnNarrow?: boolean }) => {
       // Hybrid (2026-12-17): chat is the fixed left column, never a
       // board panel — a chat summon opens nothing. It only focuses
-      // the column, which on the narrow stack means closing the
-      // full-screen board and returning to the chat.
+      // the column, which on the narrow stack means putting the
+      // pull-up board sheet back down and returning to the chat.
       if (id === "chat") {
         setBoardNarrowOpen(false);
         return;
@@ -662,8 +677,11 @@ function CommandStudioContent() {
       else if (panel.minimized) state.restorePanel(scope, id);
       else state.bringToFront(scope, id);
       // On the narrow stack, summoning a panel shows the board that
-      // holds it — the board opens full-screen over the chat.
-      if (boardNarrow) setBoardNarrowOpen(true);
+      // holds it — the board sheet pulls up over the chat. The one
+      // exception is a chat-equivalent entry (see the ?tool= deep
+      // link): the user asked for the chat, so the panel is readied
+      // on the board but the sheet stays down.
+      if (boardNarrow && opts?.revealOnNarrow !== false) setBoardNarrowOpen(true);
     },
     [userId, boardProjectId, boardProjectType, boardNarrow],
   );
@@ -806,7 +824,15 @@ function CommandStudioContent() {
       activity: "activity",
       terminal: "terminal",
     };
-    summonBoardPanel(panelBySurface[surface]);
+    // A chat-equivalent entry (?tool=chat / ?tool=home — both resolve
+    // to the preview station for legacy reasons) asked for the CHAT:
+    // ready the panel on the board, but on the phone stack do not
+    // pull the board sheet up over the chat the link named. A link
+    // that names a real surface (?tool=preview, ?tool=code, …) pulls
+    // the sheet up with that surface on it.
+    summonBoardPanel(panelBySurface[surface], {
+      revealOnNarrow: tool !== "chat" && tool !== "home",
+    });
   }, [studioShellActive, userId, boardProjectId, searchParams, summonBoardPanel]);
 
   // The shell's bottom panel (StudioDock) open state. Classic mode has
@@ -1497,7 +1523,13 @@ function CommandStudioContent() {
   // Files tab is selected; anywhere else the LiTT panel opens on its
   // Files tab as before.
   const handleOpenFilesPanel = useCallback(() => {
-    if (isMobileLitt) {
+    if (studioShellActive) {
+      // Hybrid (2026-12-17): Files is a board panel at every width —
+      // summon it (on the phone stack this pulls the board sheet up
+      // over the chat). The mobile sheet routing below belongs to
+      // the Regular layout only.
+      summonBoardPanel("files");
+    } else if (isMobileLitt) {
       setMobileToolsOpen(false);
       setMobileLittOpen(true);
       setLittActiveTab("files");
@@ -1508,7 +1540,7 @@ function CommandStudioContent() {
       setLittCollapsed(false);
       setLittActiveTab("files");
     }
-  }, [isMobileLitt, studioShellActive, requestCodeView]);
+  }, [isMobileLitt, studioShellActive, requestCodeView, summonBoardPanel]);
 
   // Listen for "Ask LiTT" events from Canvas and other surfaces.
   // Opens LiTT, switches to Chat, and optionally pre-fills the composer
@@ -1526,12 +1558,15 @@ function CommandStudioContent() {
       const detail = (e as CustomEvent).detail as
         | { context?: string; prompt?: string; selection?: StudioSelectionPayload; autoSend?: boolean }
         | undefined;
-      if (isMobileLitt) {
-        setMobileLittOpen(true);
-      } else if (studioShellActive) {
-        // Shell: Ask LiTT reveals the chat — the left dock panel, the
-        // only chat surface since the bottom layer was removed.
+      if (studioShellActive) {
+        // Shell: Ask LiTT reveals the chat — the fixed left column,
+        // the only chat surface. On the phone stack that means
+        // putting the board sheet back down; the column itself is
+        // always mounted.
+        setBoardNarrowOpen(false);
         setLittCollapsed(false);
+      } else if (isMobileLitt) {
+        setMobileLittOpen(true);
       } else {
         setLittCollapsed(false);
       }
@@ -1591,14 +1626,17 @@ function CommandStudioContent() {
     if (!prompt) return;
     setComposerValue((current) => (current.trim() ? current : prompt));
     markFirstRunPromptConsumed();
-    if (isMobileLitt) {
+    if (studioShellActive) {
+      // The prompt lands in the column's composer; on the phone
+      // stack the board sheet stays down so the chat owns the screen.
+      setBoardNarrowOpen(false);
+      setLittCollapsed(false);
+    } else if (isMobileLitt) {
       // ACC-06b: the prompt still lands in the composer, but on a
       // tool-surface entry (?tool=preview&prompt=…) the sheet stays
       // closed — the named surface owns the screen, and Back to chat
       // in the top bar opens the sheet with the prompt waiting in it.
       if (!entryNamesToolSurface) setMobileLittOpen(true);
-    } else if (studioShellActive) {
-      setLittCollapsed(false);
     } else {
       setLittCollapsed(false);
     }
@@ -2011,16 +2049,21 @@ function CommandStudioContent() {
     if (!approvalWaiting || !approvalGateId) return;
     if (scrolledGateRef.current === approvalGateId) return;
     scrolledGateRef.current = approvalGateId;
-    // On mobile the PiP + card live inside the chat sheet — a gate
-    // arriving while a tool surface (preview/code) is open must open
-    // the sheet once, or the cue exists but is not visible.
-    if (isMobileLitt) {
+    // On mobile the PiP + card live inside the chat surface — a gate
+    // arriving while a tool surface (preview/code) is open must
+    // surface the chat once, or the cue exists but is not visible.
+    // In the hybrid the card lives in the fixed chat column: on the
+    // phone stack the board sheet goes back down. In Regular the
+    // mobile chat sheet opens instead.
+    if (studioShellActive) {
+      setBoardNarrowOpen(false);
+    } else if (isMobileLitt) {
       setMobileLittOpen(true);
       setLittActiveTab("chat");
     }
     const timer = setTimeout(scrollApprovalCardIntoView, 80);
     return () => clearTimeout(timer);
-  }, [approvalWaiting, approvalGateId, scrollApprovalCardIntoView, isMobileLitt]);
+  }, [approvalWaiting, approvalGateId, scrollApprovalCardIntoView, isMobileLitt, studioShellActive]);
 
   const activityTask = studioTasks.tasks.find((task) => task.conversationId === conversation.selectedConversationId);
   const activityRunId = activityTask?.activeActionRunId ?? activityTask?.latestActionRunId ?? null;
@@ -3914,11 +3957,14 @@ function CommandStudioContent() {
               if (approvalWaiting) {
                 // Review approval lands ON the card, never the Live tab.
                 setLittActiveTab("chat");
-                if (isMobileLitt) setMobileLittOpen(true);
+                if (studioShellActive) setBoardNarrowOpen(false);
+                else if (isMobileLitt) setMobileLittOpen(true);
                 setTimeout(scrollApprovalCardIntoView, 80);
                 return;
               }
-              if (isMobileLitt) setLittActiveTab("live");
+              // Hybrid: the live view is the board's Activity panel.
+              if (studioShellActive) summonBoardPanel("activity");
+              else if (isMobileLitt) setLittActiveTab("live");
               else setWorkPeekStage("expanded");
             }}
             onClose={() => setWorkPeekStage("dismissed")}
@@ -4690,6 +4736,31 @@ function CommandStudioContent() {
             Back to chat while a tool surface is open (layout card,
             2026-11-19). */}
         {isMobileLitt ? (
+          studioShellActive ? (
+            // Hybrid on the phone (Larry, 2026-12-17): the slim bar
+            // always renders — the chat column has no sheet header of
+            // its own here. Chat up: project picker + New Chat + the
+            // menu, whose tap pulls the board sheet up. Board up: the
+            // bar leads with Back to chat, which puts the sheet down.
+            <MobileStudioTopBar
+              projectId={capabilities.projectId}
+              projectName={displayProjectName}
+              onProjectSelect={handleSelectProject}
+              onCreateProject={openProjectNameDialog}
+              onDeleteProject={handleDeleteProject}
+              onProjectRenamed={(projectId, name) => {
+                if (capabilities.projectId !== projectId) return;
+                refreshCapabilities();
+                window.dispatchEvent(new CustomEvent("studio:project-renamed", { detail: { projectId, name } }));
+              }}
+              chatOpen={!boardNarrowOpen}
+              surfaceLabel={boardNarrowOpen ? "Board" : undefined}
+              onBackToChat={() => setBoardNarrowOpen(false)}
+              onNewChat={startNewMobileChat}
+              onOpenMenu={() => setBoardNarrowOpen(true)}
+              busy={conversation.busy}
+            />
+          ) :
           // One phone header at a time (Larry, 2026-12-10): while the
           // chat sheet is open it owns the header (project picker,
           // Back to Studio, New Chat, one menu); this bar renders
@@ -4839,9 +4910,13 @@ function CommandStudioContent() {
           // chat. The column is plain flex layout — its width is a
           // class, never an animated state write — and layout state
           // commits instantly; any motion is cosmetic only.
-          // On the narrow stack the row becomes layers: the chat
-          // column is the base, the board opens full-screen over
-          // it (boardNarrowOpen) and its nav Chat entry returns.
+          // On the narrow stack (phones and small tablets) the row
+          // becomes layers: chat first, like a chat app — the chat
+          // column is the base layer and stays mounted — and the
+          // board is a pull-up sheet over it: it leaves a strip of
+          // the chat visible at the top, carries its own drag
+          // handle with a Back to chat control, and goes back down
+          // without ever unmounting the chat beneath it.
           <div
             className="relative flex min-h-0 min-w-0 flex-1"
             data-testid="studio-board-shell"
@@ -4853,9 +4928,7 @@ function CommandStudioContent() {
                   aria-label="LiTT chat"
                   className={
                     boardNarrow
-                      ? boardNarrowOpen
-                        ? "hidden"
-                        : "flex min-h-0 min-w-0 flex-1 flex-col"
+                      ? "flex min-h-0 min-w-0 flex-1 flex-col"
                       : "flex min-h-0 w-[404px] max-w-[40vw] shrink-0 flex-col border-r"
                   }
                   style={{
@@ -4863,18 +4936,112 @@ function CommandStudioContent() {
                     backgroundColor: "var(--studio-surface)",
                   }}
                 >
-                  {boardChatContent}
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                    {boardChatContent}
+                  </div>
+                  {boardNarrow && !boardNarrowOpen && (
+                    // The pull-up tab: the board's standing footprint
+                    // on the phone — one tap pulls the sheet up over
+                    // the chat. It sits in the column's flow, under
+                    // the composer, never floating over the chat.
+                    <button
+                      type="button"
+                      data-testid="studio-hybrid-board-pullup"
+                      aria-label="Pull up the board"
+                      onClick={() => setBoardNarrowOpen(true)}
+                      className="flex shrink-0 items-center justify-center gap-1.5 border-t py-2 text-[11px] font-bold"
+                      style={{
+                        borderColor: "var(--studio-border)",
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      <ChevronUp size={14} className="pointer-events-none" aria-hidden />
+                      <span className="pointer-events-none">Board</span>
+                    </button>
+                  )}
                 </aside>
                 <div
                   data-testid="studio-hybrid-board-region"
                   className={
                     boardNarrow
                       ? boardNarrowOpen
-                        ? "absolute inset-0 z-30 flex min-h-0 min-w-0 flex-col"
+                        ? "absolute inset-x-0 bottom-0 top-10 z-30 flex min-h-0 min-w-0 flex-col overflow-hidden rounded-t-2xl border-t shadow-2xl"
                         : "hidden"
                       : "relative flex min-h-0 min-w-0 flex-1 flex-col"
                   }
+                  style={
+                    boardNarrow && boardSheetDragY !== null
+                      ? { transform: `translateY(${boardSheetDragY}px)` }
+                      : undefined
+                  }
                 >
+                  {boardNarrow && (
+                    // The sheet's own chrome: a real drag handle
+                    // (pull down past the threshold to put the sheet
+                    // away) with a labeled Back to chat control. The
+                    // board nav's Chat entry below does the same job.
+                    <div
+                      data-testid="studio-hybrid-board-sheet-handle"
+                      className="flex shrink-0 cursor-grab touch-none items-center gap-2 border-b px-3 py-1.5 active:cursor-grabbing"
+                      style={{
+                        backgroundColor: "var(--studio-surface)",
+                        borderColor: "var(--studio-border)",
+                      }}
+                      onPointerDown={(event) => {
+                        boardSheetDragStartRef.current = {
+                          pointerId: event.pointerId,
+                          startY: event.clientY,
+                        };
+                        try {
+                          event.currentTarget.setPointerCapture(event.pointerId);
+                        } catch {
+                          // Capture is a drag nicety only — the move/up
+                          // handlers still land on the handle itself.
+                        }
+                      }}
+                      onPointerMove={(event) => {
+                        const drag = boardSheetDragStartRef.current;
+                        if (!drag || drag.pointerId !== event.pointerId) return;
+                        setBoardSheetDragY(Math.max(0, event.clientY - drag.startY));
+                      }}
+                      onPointerUp={(event) => {
+                        const drag = boardSheetDragStartRef.current;
+                        boardSheetDragStartRef.current = null;
+                        if (!drag || drag.pointerId !== event.pointerId) return;
+                        const offset = Math.max(0, event.clientY - drag.startY);
+                        setBoardSheetDragY(null);
+                        if (offset > 110) setBoardNarrowOpen(false);
+                      }}
+                      onPointerCancel={() => {
+                        boardSheetDragStartRef.current = null;
+                        setBoardSheetDragY(null);
+                      }}
+                    >
+                      <button
+                        type="button"
+                        data-testid="studio-hybrid-board-back-to-chat"
+                        aria-label="Back to chat"
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={() => setBoardNarrowOpen(false)}
+                        className="flex min-h-9 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[12px] font-bold"
+                        style={{ color: "var(--litt-primary)" }}
+                      >
+                        <ChevronLeft size={16} className="pointer-events-none" aria-hidden />
+                        <span className="pointer-events-none">Back to chat</span>
+                      </button>
+                      <span
+                        className="text-[11px] font-bold"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        Board
+                      </span>
+                      <div className="flex-1" />
+                      <span
+                        aria-hidden
+                        className="h-1 w-10 shrink-0 rounded-full bg-black/20"
+                      />
+                    </div>
+                  )}
                   <StudioBoard
                     userId={userId}
                     projectId={boardProjectId}
@@ -5587,8 +5754,11 @@ function CommandStudioContent() {
             collapse), so SSE connections, scroll position, and unsent
             composer drafts survive Chat <-> Canvas switching. The backdrop
             and sheet are fixed-position, so the display:none wrapper hides
-            the whole overlay without affecting layout. */}
-        {isMobileLitt && (
+            the whole overlay without affecting layout. Regular layout
+            only: in the hybrid shell the chat lives in the fixed left
+            column — mounting this sheet too would put a SECOND chat
+            surface (a second transcript + composer) on the phone. */}
+        {isMobileLitt && !studioShellActive && (
           <div
             style={{ display: mobileLittOpen ? undefined : "none" }}
             data-testid="litt-mobile-sheet-mount"
@@ -5625,7 +5795,7 @@ function CommandStudioContent() {
         {/* Mobile density redesign: Build status sheet — the existing
             MissionCards with the actions card hidden (actions live in the
             Tools sheet; hints render above the mission card). */}
-        {isMobileLitt && mobileLittOpen && mobileBuildOpen && (
+        {isMobileLitt && !studioShellActive && mobileLittOpen && mobileBuildOpen && (
           <MobileBottomSheet
             open={mobileBuildOpen}
             onClose={() => setMobileBuildOpen(false)}
@@ -5637,7 +5807,7 @@ function CommandStudioContent() {
         )}
         {/* Mobile density redesign: Tools sheet — Code, Canvas, Preview,
             Files, Terminal, Activity in one place. */}
-        {isMobileLitt && mobileToolsOpen && (
+        {isMobileLitt && !studioShellActive && mobileToolsOpen && (
           <MobileBottomSheet
             open={mobileToolsOpen}
             onClose={() => setMobileToolsOpen(false)}

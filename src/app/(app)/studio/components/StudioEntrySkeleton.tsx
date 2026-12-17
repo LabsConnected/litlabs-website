@@ -105,9 +105,12 @@ export default function StudioEntrySkeleton({
     >
       {/* Chat column — the hybrid's fixed left column. With
           chatContent this IS the real chat, already home; without
-          it, a column-shaped placeholder of the same width. */}
+          it, a column-shaped placeholder of the same width. On the
+          phone stack the column is the full width (chat first) and
+          the board region waits off-canvas, exactly like the real
+          shell it stands in for. */}
       <aside
-        className="flex min-h-0 w-[404px] max-w-[40vw] shrink-0 flex-col overflow-hidden border-r"
+        className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-r lg:w-[404px] lg:max-w-[40vw]"
         style={panelStyle}
         data-testid="studio-entry-chat-panel"
       >
@@ -137,8 +140,10 @@ export default function StudioEntrySkeleton({
       </aside>
 
       {/* Board region — panel placeholders at the default panels'
-          positions, relative to the region beside the column. */}
-      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+          positions, relative to the region beside the column.
+          Hidden below lg: on the phone stack the board is a pull-up
+          sheet, so there is no beside-the-column region to fill. */}
+      <div className="relative hidden min-h-0 min-w-0 flex-1 overflow-hidden lg:block">
       {/* Preview panel placeholder — center-left default rect. */}
       <div
         className="absolute hidden flex-col overflow-hidden rounded-xl border md:flex"

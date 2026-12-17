@@ -442,7 +442,7 @@ describe("StudioBoard phone layout (Finish Spec)", () => {
   function mockPhoneViewport() {
     const listeners = new Set<(e: MediaQueryListEvent) => void>();
     vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query.includes("max-width: 767px"),
+      matches: query.includes("max-width: 1023px"),
       media: query,
       addEventListener: (_: string, fn: (e: MediaQueryListEvent) => void) => listeners.add(fn),
       removeEventListener: (_: string, fn: (e: MediaQueryListEvent) => void) => listeners.delete(fn),

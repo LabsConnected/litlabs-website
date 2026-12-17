@@ -166,7 +166,9 @@ export default function StudioBoard({
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [presetName, setPresetName] = useState("");
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
-  // Phone layout (Studio Finish Spec, Larry 2026-11-14): below 768px
+  // Phone layout (Studio Finish Spec, Larry 2026-11-14; widened to
+  // the whole mobile tier, Larry 2026-12-17): below 1024px — phones
+  // AND small tablets, the same boundary as the Studio mobile tier —
   // the board is NOT the desktop board shrunk — panels stack full
   // width in one scroll column and a bottom nav (Chat · Preview ·
   // Files · More) jumps between them. Panels stay mounted, so drafts,
@@ -195,7 +197,7 @@ export default function StudioBoard({
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const query = window.matchMedia("(max-width: 767px)");
+    const query = window.matchMedia("(max-width: 1023px)");
     const apply = () => setNarrow(query.matches);
     apply();
     query.addEventListener("change", apply);

@@ -75,19 +75,20 @@ describe("StudioPage hydration", () => {
     container.remove();
   });
 
-  it("first paint is the Regular layout skeleton — no centered spinner or Authenticating screen (entry fix)", () => {
+  it("first paint is the hybrid Board layout skeleton — no centered spinner or Authenticating screen (entry fix)", () => {
     // While Clerk / mounting resolve, StudioHub renders the loading
     // state; its visible content must be the chosen layout's shell
-    // (Regular by default — Board is the Settings opt-in) with the
-    // chat placeholder in its classic column slot — not the retired
-    // centered "Authenticating" spinner.
+    // (the hybrid Board by default since Larry's 2026-12-17 ruling —
+    // Regular is the explicit choice) with the chat placeholder in
+    // its fixed left column slot beside the board area — not the
+    // retired centered "Authenticating" spinner.
     authState.isLoaded = false;
     const html = renderToString(<StudioPage />);
     expect(html).toContain('data-testid="studio-loading"');
-    expect(html).toContain('data-testid="studio-shell-classic"');
+    expect(html).toContain('data-testid="studio-shell-board"');
     expect(html).toContain('data-testid="studio-shell-chat"');
-    expect(html).toContain('data-testid="studio-shell-workspace"');
-    expect(html).not.toContain('data-testid="studio-shell-board"');
+    expect(html).not.toContain('data-testid="studio-shell-classic"');
+    expect(html).not.toContain('data-testid="studio-shell-workspace"');
     expect(html).not.toContain("Authenticating");
   });
 });
