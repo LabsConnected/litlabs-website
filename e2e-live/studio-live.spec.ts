@@ -195,6 +195,37 @@ async function sendAndDrive(page: Page, request: APIRequestContext, prompt: stri
     await input.press("Enter").catch(() => {});
   }
   console.log(`[send] ${prompt.slice(0, 60)}…`);
+
+  // Fail fast on a synchronous server refusal (e.g. 409
+  // TOOL_EXECUTION_UNAVAILABLE when the workspace never provisioned) —
+  // the client surfaces this within a couple seconds via setSendError
+  // (see useCanonicalConversation.ts's 409 handling), which renders in
+  // TWO different places depending on call site: CommandStudio.tsx's
+  // `chatErrorBanner` (data-testid="chat-error-banner", added for this
+  // check — this is the one that actually renders for a conversation-level
+  // send refusal like TOOL_EXECUTION_UNAVAILABLE) and CommandComposer.tsx's
+  // own local `composer-send-error` (a narrower, composer-internal error
+  // surface — kept here too in case a future refusal path uses it
+  // instead). Previously this function went straight into driveRun's
+  // run-status polling loop, which had nothing to poll (no run was ever
+  // created) and spun for the full `maxMinutes` budget before timing out —
+  // turning an under-a-minute server refusal into a 14-minute false
+  // "timeout". Checking both DOM error surfaces first reports the REAL
+  // reason immediately instead.
+  // Both checks run concurrently (each already swallows its own timeout
+  // via .catch), then whichever actually found text wins — a bare
+  // Promise.race would wrongly resolve to null if the OTHER selector was
+  // still the one carrying the real error when the race settled first.
+  const [bannerError, composerError] = await Promise.all([
+    page.getByTestId("chat-error-banner").textContent({ timeout: 6_000 }).catch(() => null),
+    page.getByTestId("composer-send-error").textContent({ timeout: 6_000 }).catch(() => null),
+  ]);
+  const earlyError = bannerError || composerError;
+  if (earlyError) {
+    console.log(`[send:rejected] ${earlyError}`);
+    return { status: "rejected", approvals: 0, failure: { code: "SEND_REJECTED", message: earlyError } };
+  }
+
   return driveRun(page, request, maxMinutes);
 }
 

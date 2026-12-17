@@ -3538,6 +3538,7 @@ function CommandStudioContent() {
   // (and the mobile sheet / classic panel via littChatContent).
   const chatErrorBanner = (conversation.requiresReauth || conversation.sendError || projectCreateError) ? (
     <div
+      data-testid="chat-error-banner"
       className="flex min-w-0 shrink-0 flex-wrap items-center gap-3 border-b px-3 py-2.5 text-[12px]"
       style={{
         borderColor: "rgba(239,68,68,0.3)",
