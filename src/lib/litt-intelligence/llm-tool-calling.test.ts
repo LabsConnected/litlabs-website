@@ -501,6 +501,55 @@ describe("V2 structured execution output limits", () => {
     expect(error.failures.every((attempt: { class: string }) => attempt.class === "tool_call_parse_failed")).toBe(true);
   });
 
+  // 2026-12-17: a malformed/incomplete recovered call (broken JSON, a
+  // missing argument) is the model's own output-formatting mistake, the
+  // same bounded-retry shape bad_response already gets — not evidence
+  // the model can't do this at all. On the local-only lane this failure
+  // class previously cooled the sole eligible model on its FIRST such
+  // slip, guaranteeing the very next agent-loop step zero attemptable
+  // routes (verified live, qualification attempt 10).
+  it("retries a malformed tool call in place on the SAME model before failing over", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-groq-key");
+    mockFetch
+      .mockResolvedValueOnce(makeSuccessResponse("llama-3.3-70b-versatile", "", [
+        { ...oneCall, function: { name: "write_file", arguments: '{"path":' } },
+      ]))
+      .mockResolvedValueOnce(makeSuccessResponse("llama-3.3-70b-versatile", "", [
+        { ...oneCall, id: "good-call" },
+      ]));
+    const result = await callLLMWithTools("sys", [{ role: "user", content: "build" }], [WRITE_TOOL]);
+    expect(result.toolCalls.map((call) => call.toolCallId)).toEqual(["good-call"]);
+    const hits = callsTo("groq");
+    expect(hits).toHaveLength(2);
+    // Same model both times — a fail-over to a DIFFERENT model would
+    // defeat the point (the model never gets the clean second shot).
+    const bodies = hits.map((hit) => JSON.parse((hit[1] as { body: string }).body));
+    expect(bodies[0].model).toBe(bodies[1].model);
+  });
+
+  it("does not retry in place when the parse failure is output-limit/budget-exhausted (handled by its own escalation retry)", async () => {
+    vi.stubEnv("OPENROUTER_API_KEY", "test-or-key");
+    const filesWrite = { ...WRITE_TOOL, id: "files.write" };
+    mockFetch.mockResolvedValueOnce({
+      ...makeSuccessResponse("clipped", ""),
+      json: async () => ({ usage: { completion_tokens: 8192 }, choices: [
+        { finish_reason: "tool_calls", message: { content: "", tool_calls: [
+          { ...oneCall, function: { name: "files_write", arguments: '{"path":"index.html"}' } },
+        ] } },
+      ] }),
+    }).mockResolvedValueOnce(makeSuccessResponse("fallback", "", [
+      { ...oneCall, id: "good-call", function: { ...oneCall.function, name: "files_write" } },
+    ]));
+    const result = await callLLMWithTools("sys", [{ role: "user", content: "build" }],
+      [filesWrite], { maxTokens: 4096, fileGenerationBudget: true });
+    expect(result.toolCalls).toMatchObject([{ toolCallId: "good-call" }]);
+    // The existing escalate-then-reset retry already handles this
+    // sub-case (max_tokens drops 8192 -> 4096) — confirming it still
+    // runs unshadowed by the new in-place retry above.
+    const bodies = callsTo("openrouter").map((hit) => JSON.parse((hit[1] as { body: string }).body));
+    expect(bodies.map((body) => body.max_tokens)).toEqual([8192, 4096]);
+  });
+
   it("gives Gemini generation steps a larger budget, then retries a partial reply once with changed parameters", async () => {
     vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
     mockFetch.mockResolvedValueOnce({

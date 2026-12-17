@@ -3001,6 +3001,36 @@ export async function callLLMWithTools(
           continue;
         }
 
+        // Same bounded doctrine, tool_call_parse_failed (2026-12-17): a
+        // malformed/incomplete recovered call (broken JSON, a missing
+        // argument) is the model's intent landing wrong, the same shape as
+        // bad_response above — not evidence the model can't do this at
+        // all, which the very next model_unavailable-free attempt in the
+        // SAME run disproves. Without this, the generic model-scope cool
+        // below benches the model on the FIRST such slip; on the
+        // local-only lane this is often the sole eligible route, so a
+        // cooldown here guaranteed the next agent-loop step zero
+        // attemptable routes (verified live, qualification attempt 10) —
+        // masking the exact corrective-feedback retry
+        // isPureToolCallParseFailure (agent-loop-v2.ts) exists to run.
+        // Excludes the output-limit/budget-exhausted sub-cases (message
+        // text), which already have their own escalate-then-reset retry
+        // a few lines above this block (the fileGenerationBudget path) —
+        // retrying THOSE in place at the same budget would just repeat
+        // the same truncation, not give the model a cleaner shot.
+        const parseFailureKey = `${route.provider}:${model}:tool_call_parse_failed`;
+        if (
+          failure.class === "tool_call_parse_failed" &&
+          !/output limit|budget exhausted/i.test(failure.message) &&
+          !retriedInPlace429.has(parseFailureKey) &&
+          (!options?.deadlineMs || Date.now() + 5_000 < options.deadlineMs)
+        ) {
+          retriedInPlace429.add(parseFailureKey);
+          logRoute("tool_call_parse_failed_in_place_retry", { provider: route.provider, model });
+          mi--; // re-attempt the same model once — malformed output, not a dead route
+          continue;
+        }
+
         // Model-scope failure — cool the model, try the provider's next model.
         recordModelFailure(route.provider, model);
         recordModelAttemptOutcome(route.provider, model, false, failure.class);

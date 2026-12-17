@@ -88,7 +88,7 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "failed",
-                  "duration": 175155,
+                  "duration": 171127,
                   "error": {
                     "message": "Error: modify run status=failed\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"\u001b[7mcomplet\u001b[27med\"\u001b[39m\nReceived: \u001b[31m\"\u001b[7mfail\u001b[27med\"\u001b[39m",
                     "stack": "Error: modify run status=failed\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"\u001b[7mcomplet\u001b[27med\"\u001b[39m\nReceived: \u001b[31m\"\u001b[7mfail\u001b[27med\"\u001b[39m\n    at C:\\LiTT\\Worktrees\\studio-truth-lane-20261216\\e2e-live\\studio-live.spec.ts:485:55",
@@ -126,7 +126,7 @@
                       "text": "[shot] 01-studio-loaded.png\n"
                     },
                     {
-                      "text": "[project] created 444bdb7c-1fa4-4e06-babc-954e597eda96\n"
+                      "text": "[project] created 02302ef5-8074-4c10-9b12-ab1d3c5b1a79\n"
                     },
                     {
                       "text": "[console.error] Failed to load resource: the server responded with a status of 403 (Forbidden)\n"
@@ -171,10 +171,10 @@
                       "text": "[shot] 03-after-build.png\n"
                     },
                     {
-                      "text": "[preview] 200 runtime=ready url=/api/preview/444bdb7c-1fa4-4e06-babc-954e597eda96/t/eyJzdWIiOiJ1c2VyXzNNQ3lKWENrR05QQWdoUGNqbHdtZDdlZEZZZyIsImF1ZCI6ImxpdHRyZWUtcHJldmlldyIsImlhdCI6MTc5NzUzMTM4NSwiZXhwIjoxNzk3NTMxNjg1LCJwaWQiOiI0NDRiZGI3Yy0xZmE0LTRlMDYtYmFiYy05NTRlNTk3ZWRhOTYiLCJ3aWQiOiJ3cy00NDRiZGI3Yy0xZmE0LTRlMDYtYmFiYy05NTRlNTk3ZWRhOTYiLCJhc3QiOlsiaW5kZXguaHRtbCJdfQ.XETyjnRAc6Z7HeLgnooQrOo3CwpH6Wg1vguVqwUzTq8/index.html\n"
+                      "text": "[preview] 200 runtime=ready url=/api/preview/02302ef5-8074-4c10-9b12-ab1d3c5b1a79/t/eyJzdWIiOiJ1c2VyXzNNQ3lKWENrR05QQWdoUGNqbHdtZDdlZEZZZyIsImF1ZCI6ImxpdHRyZWUtcHJldmlldyIsImlhdCI6MTc5NzUzMzQ1OSwiZXhwIjoxNzk3NTMzNzU5LCJwaWQiOiIwMjMwMmVmNS04MDc0LTRjMTAtOWIxMi1hYjFkM2M1YjFhNzkiLCJ3aWQiOiJ3cy0wMjMwMmVmNS04MDc0LTRjMTAtOWIxMi1hYjFkM2M1YjFhNzkiLCJhc3QiOlsiaW5kZXguaHRtbCJdfQ.ubrN474aA_EuN2xwa7L2F0JQp3ytaDyhJiYTV-3J0To/index.html\n"
                     },
                     {
-                      "text": "[preview] GET /api/preview/444bdb7c-1fa4-4e06-babc-954e597eda96/t/eyJzdWIiOiJ1c2VyXzNNQ3lKWENrR05QQWdoUGNqbHdtZDdlZEZZZyIsImF1ZCI6ImxpdHRyZWUtcHJldmlldyIsImlhdCI6MTc5NzUzMTM4NSwiZXhwIjoxNzk3NTMxNjg1LCJwaWQiOiI0NDRiZGI3Yy0xZmE0LTRlMDYtYmFiYy05NTRlNTk3ZWRhOTYiLCJ3aWQiOiJ3cy00NDRiZGI3Yy0xZmE0LTRlMDYtYmFiYy05NTRlNTk3ZWRhOTYiLCJhc3QiOlsiaW5kZXguaHRtbCJdfQ.XETyjnRAc6Z7HeLgnooQrOo3CwpH6Wg1vguVqwUzTq8/index.html → 200\n"
+                      "text": "[preview] GET /api/preview/02302ef5-8074-4c10-9b12-ab1d3c5b1a79/t/eyJzdWIiOiJ1c2VyXzNNQ3lKWENrR05QQWdoUGNqbHdtZDdlZEZZZyIsImF1ZCI6ImxpdHRyZWUtcHJldmlldyIsImlhdCI6MTc5NzUzMzQ1OSwiZXhwIjoxNzk3NTMzNzU5LCJwaWQiOiIwMjMwMmVmNS04MDc0LTRjMTAtOWIxMi1hYjFkM2M1YjFhNzkiLCJ3aWQiOiJ3cy0wMjMwMmVmNS04MDc0LTRjMTAtOWIxMi1hYjFkM2M1YjFhNzkiLCJhc3QiOlsiaW5kZXguaHRtbCJdfQ.ubrN474aA_EuN2xwa7L2F0JQp3ytaDyhJiYTV-3J0To/index.html → 200\n"
                     },
                     {
                       "text": "[shot] 04-preview-visible.png\n"
@@ -200,7 +200,7 @@
                   ],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-17T18:14:20.327Z",
+                  "startTime": "2026-12-17T18:48:49.418Z",
                   "annotations": [],
                   "attachments": [
                     {
@@ -239,8 +239,8 @@
   ],
   "errors": [],
   "stats": {
-    "startTime": "2026-12-17T18:14:18.571Z",
-    "duration": 185955.428,
+    "startTime": "2026-12-17T18:48:47.713Z",
+    "duration": 179786.984,
     "expected": 0,
     "skipped": 0,
     "unexpected": 1,
