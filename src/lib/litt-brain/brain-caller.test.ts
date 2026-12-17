@@ -96,6 +96,50 @@ describe("fetchBrainPrefix", () => {
       expect.objectContaining({ ok: false, reason: expect.stringContaining("ECONNREFUSED") }),
     );
   });
+
+  it("rejects an oversized response by Content-Length without parsing it", async () => {
+    const fetchImpl = vi.fn(async () => {
+      const huge = JSON.stringify({ systemPromptPrefix: "x".repeat(200_000) });
+      return new Response(huge, {
+        status: 200,
+        headers: { "content-length": String(huge.length) },
+      });
+    });
+
+    const result = await fetchBrainPrefix({ fetchImpl: fetchImpl as unknown as typeof fetch });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toMatch(/too large|size/i);
+    }
+  });
+
+  it("stays bounded by the timeout even when the body never finishes streaming (clears, never hangs)", async () => {
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const signal = init?.signal as AbortSignal;
+      const stream = new ReadableStream<Uint8Array>({
+        start() {
+          // Never enqueues or closes — simulates a stalled body. The
+          // request's own AbortSignal is the only thing that can end this.
+        },
+        cancel() {},
+      });
+      return new Promise<Response>((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("aborted")));
+        resolve(new Response(stream, { status: 200 }));
+      });
+    });
+
+    const start = Date.now();
+    const result = await fetchBrainPrefix({
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      timeoutMs: 50,
+    });
+    const elapsed = Date.now() - start;
+
+    expect(result.ok).toBe(false);
+    expect(elapsed).toBeLessThan(2_000);
+  }, 5_000);
 });
 
 describe("applyBrainPrefix", () => {
