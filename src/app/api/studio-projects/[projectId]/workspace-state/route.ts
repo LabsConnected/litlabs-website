@@ -10,10 +10,9 @@ import { createTerminalToken } from "@/lib/terminal-auth";
 import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
 import { isSandboxExecutionAvailable } from "@/lib/terminal-internal-client";
 import {
-  isWwwStaticWorkspaceId,
-  listWwwStaticFiles,
-  readWwwStaticText,
-} from "@/lib/studio/www-static-workspace";
+  UNFINISHED_DRAFT_MARKER_PATH,
+  parseUnfinishedDraftMarker,
+} from "@/lib/studio/unfinished-draft";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -248,24 +247,6 @@ export async function GET(
     ? deriveWorkspaceRefusalCode(project, sandboxAvailable)
     : null;
 
-  // www-hosted static workspace (Option B): the same three signals,
-  // read from the www file store — the terminal is never consulted
-  // and may be asleep or unconfigured. www workspaces are clean-start
-  // (no starter scaffold is ever seeded), so `scaffolded` is always
-  // false and any file at all means the project was touched. The
-  // marker check stays as a defensive read only: a hand-written file
-  // carrying the welcome marker still reads as starter content,
-  // never as a built page.
-  if (project && isWwwStaticWorkspaceId(project.workspaceId)) {
-    const [entry, listing] = await Promise.all([
-      readWwwStaticText(projectId, ENTRY_FILE_PATH).catch(() => null),
-      listWwwStaticFiles(projectId, ".").catch(() => null),
-    ]);
-    const starterContent = entry !== null && entry.includes(WELCOME_SCREEN_MARKER);
-    const touched = (listing?.entries ?? []).length > 0;
-    return NextResponse.json({ scaffolded: false, touched, starterContent });
-  }
-
   const terminalUnavailable = terminalNotConfiguredResponse();
   if (terminalUnavailable) {
     // No terminal probing is possible — but a derivable refusal is
@@ -291,10 +272,11 @@ export async function GET(
   try {
     const { workspaceId } = await verifyProjectWorkspace(projectId, userId);
 
-    const [manifest, entry, touched] = await Promise.all([
+    const [manifest, entry, touched, draftMarkerRaw] = await Promise.all([
       readWorkspaceFile(workspaceId, userId, SCAFFOLD_MANIFEST_PATH).catch(() => null),
       readWorkspaceFile(workspaceId, userId, ENTRY_FILE_PATH).catch(() => null),
       isTouched(workspaceId, userId).catch(() => false),
+      readWorkspaceFile(workspaceId, userId, UNFINISHED_DRAFT_MARKER_PATH).catch(() => null),
     ]);
 
     // Scaffold manifest presence = brand-new untouched project.
@@ -305,7 +287,19 @@ export async function GET(
     // real project. A missing entry file is not starter content.
     const starterContent = entry !== null && entry.includes(WELCOME_SCREEN_MARKER);
 
-    return NextResponse.json({ scaffolded, touched, starterContent });
+    // Unfinished-draft marker (Duet defect #2): present when the last
+    // build/edit run wrote files and then failed or was stopped, and no
+    // completed run has cleared it since. The preview must label its
+    // content as an unfinished draft, never as the finished site.
+    const unfinishedDraft = parseUnfinishedDraftMarker(draftMarkerRaw);
+
+    return NextResponse.json({
+      scaffolded,
+      touched,
+      starterContent,
+      unfinishedDraft: unfinishedDraft !== null,
+      unfinishedDraftReason: unfinishedDraft?.reason ?? null,
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to get workspace state";
     // "No workspace yet" is an EXPECTED state for a project whose

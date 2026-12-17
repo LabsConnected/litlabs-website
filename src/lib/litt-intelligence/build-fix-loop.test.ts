@@ -129,3 +129,96 @@ describe("runBuildFixLoop transport failure containment", () => {
     expect(result.results).toHaveLength(4);
   });
 });
+
+describe("runBuildFixLoop static workspace exec-unavailable → skipped (Duet fix 2026-12-17)", () => {
+  function staticTransport(overrides: Partial<WorkspaceTransport>): WorkspaceTransport {
+    return stubTransport({ isStaticWorkspace: true, ...overrides } as Partial<WorkspaceTransport>);
+  }
+
+  it("records skipped, not failed, when the sandbox channel is unavailable for a static workspace", async () => {
+    const transport = staticTransport({
+      runCheck: vi.fn(async () => {
+        throw new Error("exec failed (500): Sandbox execution failed");
+      }),
+    });
+
+    const result = await runBuildFixLoop(transport);
+
+    expect(result.finalState).toBe("skipped");
+    expect(result.allPassed).toBe(false);
+    expect(result.results).toHaveLength(4);
+    for (const check of result.results) {
+      expect(check.skipped).toBe(true);
+      expect(check.passed).toBe(false);
+    }
+  });
+
+  it("records skipped when runCheck returns the unavailable error as output", async () => {
+    const transport = staticTransport({
+      runCheck: vi.fn(async () => ({
+        exitCode: 1,
+        stdout: "",
+        stderr: "exec failed (503): HOST_EXECUTION_DISABLED",
+        durationMs: 1,
+      })),
+    });
+
+    const result = await runBuildFixLoop(transport);
+
+    expect(result.finalState).toBe("skipped");
+    expect(result.results.every((r) => r.skipped)).toBe(true);
+  });
+
+  it("records checks with no applicable command as skipped for a static workspace", async () => {
+    const transport = staticTransport({});
+    const noScripts: ProjectPackageInfo = {
+      packageManager: "pnpm",
+      scripts: {},
+      hasPackageJson: false,
+      hasTypecheck: false,
+      hasLint: false,
+      hasBuild: false,
+      hasTest: false,
+    };
+    transport.discoverPackageInfo = vi.fn(async () => noScripts);
+
+    const result = await runBuildFixLoop(transport);
+
+    expect(result.finalState).toBe("skipped");
+    expect(result.results.every((r) => r.skipped)).toBe(true);
+  });
+
+  it("still records a REAL static check failure as failed, not skipped", async () => {
+    const transport = staticTransport({
+      runCheck: vi.fn(async () => ({
+        exitCode: 2,
+        stdout: "",
+        stderr: "tsc: error TS2304: Cannot find name 'foo'",
+        durationMs: 1,
+      })),
+    });
+
+    const result = await runBuildFixLoop(transport, undefined, { onRepair: async () => false });
+
+    expect(result.finalState).toBe("failed");
+    expect(result.results.every((r) => !r.skipped && !r.passed)).toBe(true);
+  });
+
+  it("keeps a passing static check passing alongside skipped siblings", async () => {
+    const transport = staticTransport({
+      runCheck: vi.fn(async (checkId: string) => {
+        if (checkId === "typecheck") {
+          throw new Error("exec failed (500): Sandbox execution failed");
+        }
+        return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+      }),
+    });
+
+    const result = await runBuildFixLoop(transport);
+
+    expect(result.finalState).toBe("skipped");
+    const byCheck = new Map(result.results.map((r) => [r.check, r]));
+    expect(byCheck.get("typecheck")?.skipped).toBe(true);
+    expect(byCheck.get("lint")?.passed).toBe(true);
+  });
+});
