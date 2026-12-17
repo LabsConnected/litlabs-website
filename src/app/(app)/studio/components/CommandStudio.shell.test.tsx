@@ -439,7 +439,7 @@ async function renderStudioShell() {
   return { user, ...view };
 }
 
-describe("Board-only shell — the full-window board", () => {
+describe("Hybrid shell — chat column left, board right", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sendMock.mockResolvedValue({ accepted: true });
@@ -475,7 +475,7 @@ describe("Board-only shell — the full-window board", () => {
     window.localStorage.removeItem("litt-studio-board-layout-v1");
   });
 
-  it("opens on the full-window board — no stage rail, no second nav rail, no Developer bar, no fixed chat column, no board toggle", async () => {
+  it("opens on the hybrid — no stage rail, no second nav rail, no Developer bar, no board toggle; chat column left of the board", async () => {
     await renderStudioShell();
     expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
     expect(screen.getByTestId("studio-board")).toBeTruthy();
@@ -489,19 +489,35 @@ describe("Board-only shell — the full-window board", () => {
     expect(screen.queryByTestId("studio-context-inspector")).toBeNull();
     expect(screen.queryByTestId("dock-board-toggle")).toBeNull();
     expect(screen.queryByTestId("dock-preview-toggle")).toBeNull();
+    // Hybrid geometry (Larry, 2026-12-17): the fixed chat column
+    // comes first, the board region fills the remaining space.
+    const column = screen.getByTestId("studio-hybrid-chat-column");
+    const region = screen.getByTestId("studio-hybrid-board-region");
+    expect(region.contains(screen.getByTestId("studio-board"))).toBe(true);
+    expect(
+      column.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(column.className).toContain("w-[404px]");
+    expect(column.className).toContain("shrink-0");
+    expect(region.className).toContain("flex-1");
   });
 
-  it("the default panels bind the real systems; chat is a movable board panel with New Chat inside it and exactly one composer", async () => {
+  it("the default panels bind the real systems; the chat lives in the left column with New Chat inside it and exactly one composer", async () => {
     await renderStudioShell();
-    await waitFor(() => expect(screen.getByTestId("board-panel-chat")).toBeTruthy());
-    expect(screen.getByTestId("board-binding-chat")).toBeTruthy();
-    expect(screen.getByTestId("board-chat-panel")).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
+    // The chat is the column's content — NOT a board panel: no
+    // board panel element, no board binding for chat, ever.
+    expect(screen.queryByTestId("board-panel-chat")).toBeNull();
+    expect(screen.queryByTestId("board-binding-chat")).toBeNull();
+    expect(document.querySelector('[data-panel-id="chat"]')).toBeNull();
     expect(screen.getByTestId("board-chat-new-chat")).toBeTruthy();
-    // Exactly one composer in the whole Studio, inside the chat panel.
+    // Exactly one chat surface in the whole Studio — one transcript
+    // host, one composer — and both live in the left column.
+    expect(screen.getAllByTestId("board-chat-panel")).toHaveLength(1);
     expect(screen.getAllByTestId("studio-command-composer")).toHaveLength(1);
-    expect(
-      screen.getByTestId("board-panel-chat").contains(screen.getByTestId("studio-command-composer")),
-    ).toBe(true);
+    const column = screen.getByTestId("studio-hybrid-chat-column");
+    expect(column.contains(screen.getByTestId("board-chat-panel"))).toBe(true);
+    expect(column.contains(screen.getByTestId("studio-command-composer"))).toBe(true);
     // The mockup default arrangement, bound to the real systems.
     expect(screen.getByTestId("board-binding-preview")).toBeTruthy();
     expect(await screen.findByTestId("studio-preview-panel")).toBeTruthy();
@@ -519,6 +535,30 @@ describe("Board-only shell — the full-window board", () => {
     fireEvent.click(screen.getByTestId("board-summon-terminal"));
     await waitFor(() => expect(screen.getByTestId("board-binding-terminal")).toBeTruthy());
     expect(await screen.findByTestId("terminal-drawer")).toBeTruthy();
+  });
+
+  it("a chat summon opens no panel — the deploy request lands in the always-visible column", async () => {
+    await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("studio-board")).toBeTruthy());
+    const scope = "test-user-id::project-1";
+    // Close the stored chat panel state: in the hybrid it must stay
+    // closed — a chat summon focuses the column, it never opens a
+    // board panel (the deploy-request path summons "chat" so the
+    // pre-filled request is in front of the user; the column is
+    // always in front of the user already).
+    act(() => {
+      useBoardLayoutStore.getState().closePanel(scope, "chat");
+    });
+    expect(useBoardLayoutStore.getState().scopes[scope].panels.chat.open).toBe(false);
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("studio:request-deploy", { detail: { target: "production" } }),
+      );
+    });
+    expect(useBoardLayoutStore.getState().scopes[scope].panels.chat.open).toBe(false);
+    expect(screen.queryByTestId("board-panel-chat")).toBeNull();
+    // The chat the request landed in is the column's — still mounted.
+    expect(screen.getByTestId("board-chat-panel")).toBeTruthy();
   });
 
   it("Files on the board is the ONLY StudioProjectFiles instance — the single-mount rule holds", async () => {
@@ -602,9 +642,9 @@ describe("Board entry — no project bound yet (Studio entry fix, Larry 2026-11-
     useBoardLayoutStore.setState({ enabledByUser: {}, scopes: {} });
   });
 
-  it("renders the board skeleton with chat in its panel slot — never the centered standalone chat", async () => {
+  it("renders the board skeleton with chat in its left column slot — never the centered standalone chat", async () => {
     await renderStudioShell();
-    // The binding-state board occupies the board geometry…
+    // The binding-state board occupies the hybrid geometry…
     expect(screen.getByTestId("studio-board-shell-binding")).toBeTruthy();
     expect(screen.getByTestId("studio-entry-panel-preview")).toBeTruthy();
     // …the retired centered max-w-xl chat-only column is gone…
@@ -612,8 +652,8 @@ describe("Board entry — no project bound yet (Studio entry fix, Larry 2026-11-
     // …the real StudioBoard has not mounted (no project yet)…
     expect(screen.queryByTestId("studio-board")).toBeNull();
     // …and the one real composer already lives inside the chat
-    // panel's normal board slot, so it does not move or disappear
-    // when the project binds.
+    // column's slot, so it does not move or disappear when the
+    // project binds and the column becomes the hybrid's column.
     const chatPanel = screen.getByTestId("studio-entry-chat-panel");
     expect(screen.getAllByTestId("studio-command-composer")).toHaveLength(1);
     expect(

@@ -16,6 +16,18 @@
  * stranded off-canvas are clamped back within reach (Larry's
  * reachability rule replacing the old right-edge strip defect).
  *
+ * Hybrid composition (Larry, 2026-12-17): the chat is NOT a board
+ * panel anymore. CommandStudio renders it as the fixed left column
+ * beside this board (one transcript, one composer), so the board
+ * never renders, summons, minimizes or lists a "chat" panel — a
+ * saved layout may still carry chat panel state, and it is kept in
+ * the store untouched, but hybrid rendering ignores it. Board
+ * coordinates start at this canvas's own left edge, so no panel can
+ * pile over the chat column. On the phone stack the bottom nav's
+ * Chat entry is the return-to-chat control (`onReturnToChat`): the
+ * board opens full-screen over the chat stack and that entry hands
+ * the screen back to the chat.
+ *
  * Panels render their real systems through `renderPanel`; without it,
  * each panel shows an honest slot stating what binds there. No fake
  * systems are rendered.
@@ -88,12 +100,18 @@ const PANEL_ICONS: Record<BoardPanelId, LucideIcon> = {
 };
 
 /**
- * The pill toolbar: exactly these nine toggles, in this order. The
- * Inspector entry is retired (Amendments 2–3, Larry 2026-11-16): its
- * keepers — approvals, changes, plans — live in the chat panel's Jobs
- * tab, so the toolbar no longer summons an Inspector window.
+ * The pill toolbar toggles, in this order. The Inspector entry is
+ * retired (Amendments 2–3, Larry 2026-11-16): its keepers —
+ * approvals, changes, plans — live in the chat column's Jobs tab,
+ * so the toolbar no longer summons an Inspector window. Chat is
+ * excluded too (hybrid, 2026-12-17): it is the fixed left column,
+ * not a panel, so there is no chat summon on the board. The full
+ * BOARD_TOOLBAR_PANEL_IDS list still drives Board Settings
+ * persistence; only the board's own summon row drops chat.
  */
-const TOOLBAR_PANELS: BoardPanelId[] = BOARD_TOOLBAR_PANEL_IDS;
+const TOOLBAR_PANELS: BoardPanelId[] = BOARD_TOOLBAR_PANEL_IDS.filter(
+  (id) => id !== "chat",
+);
 
 /**
  * Panels that live in the Layout menu rather than the pill itself.
@@ -120,6 +138,12 @@ export interface StudioBoardProps {
   projectType?: BoardProjectType;
   /** Binding hook: render the real system for a panel. */
   renderPanel?: (id: BoardPanelId) => ReactNode;
+  /**
+   * Hybrid phone stack: the bottom nav's Chat entry returns to the
+   * chat column (the board is full-screen over it) instead of
+   * summoning a chat panel — there is no chat panel anymore.
+   */
+  onReturnToChat?: () => void;
 }
 
 export default function StudioBoard({
@@ -127,6 +151,7 @@ export default function StudioBoard({
   projectId,
   projectType = "website",
   renderPanel,
+  onReturnToChat,
 }: StudioBoardProps) {
   const { tokens } = useTheme();
   const scope = boardScopeKey(userId, projectId);
@@ -415,7 +440,20 @@ export default function StudioBoard({
     window.addEventListener("pointercancel", onEnd);
   };
 
+  /** Return to the chat column (hybrid phone stack): the board
+   *  hands the screen back — no panel opens, no layout state moves. */
+  const returnToChat = () => {
+    setMobileSheetOpen(false);
+    onReturnToChat?.();
+  };
+
   const summon = (id: BoardPanelId) => {
+    // Chat is the fixed left column in the hybrid — never a panel.
+    // A chat summon is the return-to-chat path, nothing more.
+    if (id === "chat") {
+      returnToChat();
+      return;
+    }
     const panel = layout.panels[id];
     if (!panel.open) store.getState().openPanel(scope, id);
     else if (panel.minimized) store.getState().restorePanel(scope, id);
@@ -449,8 +487,11 @@ export default function StudioBoard({
     });
   };
 
+  // The minimize tray never lists chat (hybrid): a minimized chat
+  // panel state in a saved layout stays in the store, unrestored —
+  // the chat column is always visible beside the board.
   const minimized = BOARD_PANEL_IDS.map((id) => layout.panels[id]).filter(
-    (p) => p.open && p.minimized,
+    (p) => p.id !== "chat" && p.open && p.minimized,
   );
   // Panel header status dots (Kimi wiring item 2): the store hooks
   // live above the layout early return; here we only derive values.
@@ -460,7 +501,10 @@ export default function StudioBoard({
   const statusForPanel = (id: BoardPanelId): BoardPanelStatus | null =>
     id === "chat" ? chatStatus : panelStatuses[id] ?? null;
   // The frontmost visible panel carries the emphasis ring/shadow.
-  const visibleNow = visiblePanels(layout);
+  // Chat is filtered out of the board's visible set (hybrid): the
+  // layout store may still hold an open chat panel from a saved
+  // layout, but the board never renders it — the chat column does.
+  const visibleNow = visiblePanels(layout).filter((p) => p.id !== "chat");
   const frontPanelId =
     visibleNow.length > 0
       ? visibleNow.reduce((front, p) => (p.z > front.z ? p : front), visibleNow[0]).id
@@ -570,7 +614,7 @@ export default function StudioBoard({
               }
         }
       >
-        {visiblePanels(layout).map((panel) => {
+        {visibleNow.map((panel) => {
           const PanelIcon = PANEL_ICONS[panel.id];
           return (
           <BoardPanel
@@ -932,7 +976,11 @@ export default function StudioBoard({
             >
               Open panel
             </div>
-            {BOARD_PANEL_IDS.filter((id) => !layout.panels[id].open || layout.panels[id].minimized).map(
+            {BOARD_PANEL_IDS.filter(
+              (id) =>
+                id !== "chat" &&
+                (!layout.panels[id].open || layout.panels[id].minimized),
+            ).map(
               (id) => {
                 const def = boardDefinition(id);
                 const Icon = PANEL_ICONS[id];
@@ -955,7 +1003,9 @@ export default function StudioBoard({
                 );
               },
             )}
-            {BOARD_PANEL_IDS.every((id) => layout.panels[id].open && !layout.panels[id].minimized) && (
+            {BOARD_PANEL_IDS.filter((id) => id !== "chat").every(
+              (id) => layout.panels[id].open && !layout.panels[id].minimized,
+            ) && (
               <p className="px-3 py-1.5 text-[11px]" style={{ color: tokens.textMuted }}>
                 All panels are open.
               </p>
@@ -992,7 +1042,7 @@ export default function StudioBoard({
               style={{ backgroundColor: tokens.surface, borderColor: tokens.border }}
             >
               <div className="grid grid-cols-2 gap-1">
-                {BOARD_PANEL_IDS.map((id) => {
+                {BOARD_PANEL_IDS.filter((id) => id !== "chat").map((id) => {
                   const def = boardDefinition(id);
                   const Icon = PANEL_ICONS[id];
                   const open = layout.panels[id].open && !layout.panels[id].minimized;
@@ -1093,7 +1143,7 @@ export default function StudioBoard({
                   data-testid={`board-mobile-nav-${id}`}
                   className="flex flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-bold"
                   style={{ color: tokens.text, minHeight: 56 }}
-                  onClick={() => jumpToPanel(id)}
+                  onClick={() => (id === "chat" ? returnToChat() : jumpToPanel(id))}
                 >
                   <span className="relative flex">
                     <Icon size={20} aria-hidden />

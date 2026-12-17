@@ -609,17 +609,35 @@ function CommandStudioContent() {
   // (previewDockPanel, removed below) was never rendered. The ONE
   // shared preview element (previewContent) is the only preview
   // instance; see CommandStudio.preview-singleton.test.tsx.
-  // Board-only Studio (rebuild 2026-11-14, BOARD-BLUEPRINT.md): the
-  // board is not a mode anymore — it is what Studio opens on, every
-  // time. The per-user board toggle and the stage layout are retired:
-  // whenever a user and a project are in scope, the shell branch renders
-  // the full-window board and every surface lives on it as a panel.
+  // Board Studio (rebuild 2026-11-14, BOARD-BLUEPRINT.md; hybrid
+  // composition 2026-12-17): the board is not a mode anymore — it is
+  // what Studio opens on, every time. The per-user board toggle and
+  // the stage layout are retired: whenever a user and a project are
+  // in scope, the shell branch renders the hybrid — the chat in its
+  // fixed left column, the board canvas beside it, and every other
+  // surface lives on the board as a panel.
   const boardProjectId = activeProjectId ?? capabilities.projectId;
   const boardActive = Boolean(userId) && Boolean(boardProjectId);
   // The board's default panel set follows the project's REAL type
   // (game2d/game3d → the game set with World + Media), read from the
   // project's stored workspaceType — not a hardcoded "website".
   const boardProjectType = useBoardProjectType(boardProjectId);
+  // Hybrid phone stack (Larry, 2026-12-17): below the board's own
+  // narrow breakpoint the shell is a stack, not a row — the chat
+  // column is the base layer and the board opens full-screen over
+  // it, with the board nav's Chat entry returning here. The state
+  // is a plain boolean: layout commits instantly, no animated width
+  // or transform writes are tied to it.
+  const [boardNarrow, setBoardNarrow] = useState(false);
+  const [boardNarrowOpen, setBoardNarrowOpen] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(max-width: 767px)");
+    const apply = () => setBoardNarrow(query.matches);
+    apply();
+    query.addEventListener("change", apply);
+    return () => query.removeEventListener("change", apply);
+  }, []);
   // Summon = open / restore / focus a board panel. The board-only
   // replacement for stage jumps and dock opens: Plan, MissionCards, the
   // operator bar and the chat result card all land here. Movement rule
@@ -627,6 +645,14 @@ function CommandStudioContent() {
   // in-chat panel control).
   const summonBoardPanel = useCallback(
     (id: BoardPanelId) => {
+      // Hybrid (2026-12-17): chat is the fixed left column, never a
+      // board panel — a chat summon opens nothing. It only focuses
+      // the column, which on the narrow stack means closing the
+      // full-screen board and returning to the chat.
+      if (id === "chat") {
+        setBoardNarrowOpen(false);
+        return;
+      }
       if (!userId || !boardProjectId) return;
       const scope = boardScopeKey(userId, boardProjectId);
       const state = useBoardLayoutStore.getState();
@@ -635,8 +661,11 @@ function CommandStudioContent() {
       if (!panel || !panel.open) state.openPanel(scope, id);
       else if (panel.minimized) state.restorePanel(scope, id);
       else state.bringToFront(scope, id);
+      // On the narrow stack, summoning a panel shows the board that
+      // holds it — the board opens full-screen over the chat.
+      if (boardNarrow) setBoardNarrowOpen(true);
     },
-    [userId, boardProjectId, boardProjectType],
+    [userId, boardProjectId, boardProjectType, boardNarrow],
   );
   // Rail consolidation (Larry, 2026-11-25): the Regular layout's
   // permanent right rail is retired. Its surfaces moved — Files into
@@ -1619,11 +1648,12 @@ function CommandStudioContent() {
         }),
       );
       // ACC-01 F8b: in the board shell the ask-litt handler only sets
-      // composer state — the Chat PANEL itself was never summoned, so
-      // the pre-filled deploy request sat in a panel the user wasn't
-      // looking at (or one that wasn't open at all) and the click read
-      // as a silent no-op. Summon the chat panel so the request is
-      // visibly in front of the user, ready to send.
+      // composer state — the chat itself was never brought forward,
+      // so the pre-filled deploy request sat somewhere the user
+      // wasn't looking at and the click read as a silent no-op. In
+      // the hybrid the chat column is always in front of the user;
+      // the chat summon's only job is the narrow stack, where it
+      // returns from the full-screen board to the chat.
       if (studioShellActive) {
         summonBoardPanel("chat");
       }
@@ -4037,10 +4067,13 @@ function CommandStudioContent() {
     />
   );
 
-  // The Command Center chat panel's content (board-only rebuild): the
-  // SAME transcript + composer elements the left dock carried, now
-  // inside the movable board chat panel. New Chat lives in this panel
-  // only (header/menu entries were removed with the header cleanup).
+  // The Command Center chat content: the SAME transcript + composer
+  // elements the left dock carried, inside the BoardChatPanel chrome
+  // (Chat / Jobs tabs, New Chat). In the hybrid shell this renders
+  // in the fixed left column beside the board — it is the ONE chat
+  // surface; the board itself never mounts it as a panel. New Chat
+  // lives in this column only (header/menu entries were removed
+  // with the header cleanup).
   const boardChatContent = (
     <BoardChatPanel
       projectName={displayProjectName}
@@ -4796,36 +4829,70 @@ function CommandStudioContent() {
             <StudioEntrySkeleton />
           )
         ) : studioShellActive ? (
-          // Board-only shell (rebuild 2026-11-14): no stage rail, no
-          // second nav rail, no bottom Developer bar, no rounded pale
-          // container, no expansion step — the board fills ALL the
-          // space under the header, edge to edge, and every surface
-          // (chat included) is a movable panel on it. The retired
-          // StudioShell composition stays in the tree for reference
-          // only; nothing renders it.
+          // Hybrid shell (Larry, 2026-12-17): no stage rail, no
+          // second nav rail, no bottom Developer bar — and no third
+          // mode. The body is a plain flex row: the chat column is
+          // fixed on the left (the ONE chat surface — the same
+          // transcript + composer the board chat panel carried),
+          // and the Board canvas fills ALL the remaining space to
+          // its right, so board panels can never pile over the
+          // chat. The column is plain flex layout — its width is a
+          // class, never an animated state write — and layout state
+          // commits instantly; any motion is cosmetic only.
+          // On the narrow stack the row becomes layers: the chat
+          // column is the base, the board opens full-screen over
+          // it (boardNarrowOpen) and its nav Chat entry returns.
           <div
-            className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+            className="relative flex min-h-0 min-w-0 flex-1"
             data-testid="studio-board-shell"
           >
             {userId && boardProjectId ? (
-              <StudioBoard
-                userId={userId}
-                projectId={boardProjectId}
-                projectType={boardProjectType}
-                renderPanel={renderBoardPanel}
-              />
+              <>
+                <aside
+                  data-testid="studio-hybrid-chat-column"
+                  aria-label="LiTT chat"
+                  className={
+                    boardNarrow
+                      ? boardNarrowOpen
+                        ? "hidden"
+                        : "flex min-h-0 min-w-0 flex-1 flex-col"
+                      : "flex min-h-0 w-[404px] max-w-[40vw] shrink-0 flex-col border-r"
+                  }
+                  style={{
+                    borderColor: "var(--studio-border)",
+                    backgroundColor: "var(--studio-surface)",
+                  }}
+                >
+                  {boardChatContent}
+                </aside>
+                <div
+                  data-testid="studio-hybrid-board-region"
+                  className={
+                    boardNarrow
+                      ? boardNarrowOpen
+                        ? "absolute inset-0 z-30 flex min-h-0 min-w-0 flex-col"
+                        : "hidden"
+                      : "relative flex min-h-0 min-w-0 flex-1 flex-col"
+                  }
+                >
+                  <StudioBoard
+                    userId={userId}
+                    projectId={boardProjectId}
+                    projectType={boardProjectType}
+                    renderPanel={renderBoardPanel}
+                    onReturnToChat={() => setBoardNarrowOpen(false)}
+                  />
+                </div>
+              </>
             ) : (
               // No project bound yet (auth / capabilities still
-              // resolving): the board skeleton occupies the board's
-              // geometry with panel placeholders at the default
-              // panels' positions, and the real conversation already
-              // lives inside the Chat panel's normal board slot —
-              // anchored top-center at its seeded rect. When the
-              // project binds, StudioBoard swaps in panel for panel;
-              // nothing is a lone centered column and nothing
-              // disappears (Studio entry fix, Larry 2026-11-18 —
-              // this replaces the retired centered-chat landing
-              // surface).
+              // resolving): the skeleton occupies the hybrid's
+              // geometry — chat column on the left holding the real
+              // conversation, panel placeholders in the board region
+              // beside it. When the project binds, StudioBoard swaps
+              // in beside the same column; the chat never moves and
+              // nothing disappears (Studio entry fix, Larry
+              // 2026-11-18, carried into the hybrid).
               <StudioEntrySkeleton chatContent={boardChatContent} />
             )}
           </div>

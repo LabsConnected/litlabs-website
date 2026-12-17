@@ -2,22 +2,21 @@ import type { ReactNode } from "react";
 
 /**
  * StudioEntrySkeleton — the in-Studio binding-state board (Studio
- * entry fix, Larry 2026-11-18).
+ * entry fix, Larry 2026-11-18; hybrid geometry, Larry 2026-12-17).
  *
  * Rendered inside CommandStudio's body while the layout is known but
  * a project is not bound yet (auth / capabilities still resolving).
- * It occupies the SAME geometry the real board will: a full-window
- * board area with floating panel placeholders at the default panels'
- * positions, and the Chat panel — anchored top-center at its seeded
- * rect (404px wide, 16px from the top) — holding the real chat
- * content in its normal board panel slot when the caller passes it.
+ * It occupies the SAME geometry the real hybrid shell will: the
+ * chat column fixed on the left — holding the real chat content
+ * when the caller passes it — and the board region beside it with
+ * floating panel placeholders at the default panels' positions.
  *
  * This replaces the retired "studio-board-shell-noproject" branch,
  * which rendered ONLY the chat in a centered max-w-xl column — the
  * "shows chat in the middle, then it disappears" flash Larry ruled
  * out. Here nothing is a lone centered column and nothing disappears:
- * when the project binds, StudioBoard swaps in panel for panel and
- * the chat stays in its panel.
+ * when the project binds, StudioBoard swaps into the board region
+ * beside the same column and the chat stays where it was.
  *
  * Skeleton blocks only in the placeholder panels — no fake text,
  * project names, or tool output.
@@ -90,8 +89,8 @@ export function StudioEntryClassicSkeleton() {
 export default function StudioEntrySkeleton({
   chatContent,
 }: {
-  /** The real board chat content, rendered inside the chat panel
-   *  slot. Omit for a pure placeholder chat panel. */
+  /** The real chat content, rendered inside the left column slot.
+   *  Omit for a pure placeholder chat column. */
   chatContent?: ReactNode;
 }) {
   const panelStyle = {
@@ -101,9 +100,45 @@ export default function StudioEntrySkeleton({
 
   return (
     <div
-      className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
+      className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
       data-testid="studio-board-shell-binding"
     >
+      {/* Chat column — the hybrid's fixed left column. With
+          chatContent this IS the real chat, already home; without
+          it, a column-shaped placeholder of the same width. */}
+      <aside
+        className="flex min-h-0 w-[404px] max-w-[40vw] shrink-0 flex-col overflow-hidden border-r"
+        style={panelStyle}
+        data-testid="studio-entry-chat-panel"
+      >
+        {chatContent ?? (
+          <div className="flex min-h-0 flex-1 flex-col" aria-hidden="true">
+            <div
+              className="flex shrink-0 gap-1 border-b px-3 py-2"
+              style={{ borderColor: "var(--studio-border)" }}
+            >
+              <div className="h-7 w-[72px] animate-pulse rounded-full bg-black/10" />
+              <div className="h-7 w-[72px] animate-pulse rounded-full bg-black/10" />
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3">
+              <div className="h-11 w-[72%] animate-pulse self-start rounded-2xl bg-black/10" />
+              <div className="h-8 w-[58%] animate-pulse self-end rounded-2xl bg-black/10" />
+              <div className="h-14 w-[80%] animate-pulse self-start rounded-2xl bg-black/10" />
+            </div>
+            <div
+              className="flex shrink-0 items-center gap-2 border-t p-3"
+              style={{ borderColor: "var(--studio-border)" }}
+            >
+              <div className="h-12 flex-1 animate-pulse rounded-xl bg-black/10" />
+              <div className="h-10 w-10 animate-pulse rounded-full bg-black/10" />
+            </div>
+          </div>
+        )}
+      </aside>
+
+      {/* Board region — panel placeholders at the default panels'
+          positions, relative to the region beside the column. */}
+      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
       {/* Preview panel placeholder — center-left default rect. */}
       <div
         className="absolute hidden flex-col overflow-hidden rounded-xl border md:flex"
@@ -174,52 +209,6 @@ export default function StudioEntrySkeleton({
         </div>
       </div>
 
-      {/* Chat panel — anchored top-center in its real board panel
-          slot. With chatContent this IS the real chat, already home;
-          without it, a panel-shaped placeholder of the same size. */}
-      <div
-        className={
-          chatContent
-          ? "absolute inset-0 flex min-w-0 flex-col overflow-hidden"
-          : "absolute flex flex-col overflow-hidden rounded-xl border shadow-lg"
-        }
-        style={
-          chatContent
-            ? { ...panelStyle, width: "100%", height: "100%" }
-            : {
-                ...panelStyle,
-                left: "50%",
-                transform: "translateX(-50%)",
-                top: 16,
-                width: "min(404px, calc(100vw - 32px))",
-                height: "calc(100% - 32px)",
-              }
-        }
-        data-testid="studio-entry-chat-panel"
-      >
-        {chatContent ?? (
-          <div className="flex min-h-0 flex-1 flex-col" aria-hidden="true">
-            <div
-              className="flex shrink-0 gap-1 border-b px-3 py-2"
-              style={{ borderColor: "var(--studio-border)" }}
-            >
-              <div className="h-7 w-[72px] animate-pulse rounded-full bg-black/10" />
-              <div className="h-7 w-[72px] animate-pulse rounded-full bg-black/10" />
-            </div>
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3">
-              <div className="h-11 w-[72%] animate-pulse self-start rounded-2xl bg-black/10" />
-              <div className="h-8 w-[58%] animate-pulse self-end rounded-2xl bg-black/10" />
-              <div className="h-14 w-[80%] animate-pulse self-start rounded-2xl bg-black/10" />
-            </div>
-            <div
-              className="flex shrink-0 items-center gap-2 border-t p-3"
-              style={{ borderColor: "var(--studio-border)" }}
-            >
-              <div className="h-12 flex-1 animate-pulse rounded-xl bg-black/10" />
-              <div className="h-10 w-10 animate-pulse rounded-full bg-black/10" />
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );
