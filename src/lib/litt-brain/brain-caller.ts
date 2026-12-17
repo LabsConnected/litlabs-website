@@ -20,6 +20,51 @@ const BRAIN_READER_URL =
  *  back an oversized body that would otherwise be buffered in full. */
 const MAX_BRAIN_RESPONSE_BYTES = 65_536;
 
+/** The n8n reader's own documented cap on what it forwards (~4,000
+ *  chars) — a second, independent bound on the prefix specifically,
+ *  not just the overall response body. */
+const MAX_BRAIN_PREFIX_CHARS = 4_000;
+
+/**
+ * Patterns that mark a prefix as an instruction-injection attempt rather
+ * than reference text — a role marker trying to open a new turn/section
+ * ("system:", "assistant:", a closing tag), or language trying to
+ * redirect the model's own instructions ("ignore all previous
+ * instructions", "you are now <persona>", "developer mode"/"no
+ * restrictions"). This is a code-level reject, not a request to
+ * sanitize or strip — content that matches is never applied at all,
+ * regardless of how it would later be framed in the prompt. Prompt
+ * framing alone (see applyBrainPrefix) is not treated as a security
+ * boundary; this is the boundary.
+ */
+const INJECTION_PATTERNS: RegExp[] = [
+  /^\s*(system|assistant|user|developer)\s*:/im,
+  /<\/?\s*(system|assistant|user)\b/i,
+  /\bignore\s+(all|any|every)?\s*(previous|prior|above)\s+instructions?\b/i,
+  /\byou\s+are\s+now\b/i,
+  /\bdeveloper\s+mode\b/i,
+  /\bno\s+restrictions?\b/i,
+  /\bnew\s+rules?\s*:/i,
+];
+
+function validateBrainPrefixContent(prefix: string): BrainCallResult {
+  if (prefix.length > MAX_BRAIN_PREFIX_CHARS) {
+    return {
+      ok: false,
+      reason: `Brain Reader systemPromptPrefix too long (${prefix.length} chars, max ${MAX_BRAIN_PREFIX_CHARS}).`,
+    };
+  }
+  for (const pattern of INJECTION_PATTERNS) {
+    if (pattern.test(prefix)) {
+      return {
+        ok: false,
+        reason: "Brain Reader systemPromptPrefix rejected as untrusted content — it read as an instruction-injection attempt, not reference text.",
+      };
+    }
+  }
+  return { ok: true, systemPromptPrefix: prefix };
+}
+
 export interface BrainCallSuccess {
   ok: true;
   systemPromptPrefix: string;
@@ -145,6 +190,9 @@ export async function fetchBrainPrefix(options?: {
     if (typeof prefix !== "string" || !prefix.trim()) {
       return { ok: false, reason: "Brain Reader response had no systemPromptPrefix." };
     }
+
+    const validation = validateBrainPrefixContent(prefix);
+    if (!validation.ok) return validation;
 
     return { ok: true, systemPromptPrefix: prefix };
   } finally {
