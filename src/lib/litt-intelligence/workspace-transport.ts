@@ -22,6 +22,17 @@ import { createWorkspaceCheckpoint } from "@/lib/missions/workspace-checkpoint";
 import { requireTerminalBaseUrl } from "@/lib/terminal-config";
 import { unquoteGitPath } from "./workspace-change-producer";
 import { applyPatchesToContent } from "./apply-patch-content";
+import {
+  WwwStaticFileError,
+  deleteWwwStaticPath,
+  isWwwStaticWorkspaceId,
+  listAllWwwStaticPaths,
+  listWwwStaticFiles,
+  mkdirWwwStaticPath,
+  readWwwStaticFile,
+  renameWwwStaticPath,
+  writeWwwStaticFile,
+} from "@/lib/studio/www-static-workspace";
 
 // ─── Types ────────────────────────────────────────────────────────
 
@@ -274,6 +285,21 @@ export async function createWorkspaceTransport(
 
   const verified = await verifyProjectWorkspace(projectId, userId);
   const { workspaceId, workspaceRoot } = verified;
+
+  // www-hosted static workspace (Option B): file operations run
+  // against the www file store in-process — no terminal server is
+  // involved, so the agent can build while the terminal sleeps.
+  if (isWwwStaticWorkspaceId(workspaceId)) {
+    const wwwTransport = new WwwStaticWorkspaceTransport(
+      projectId,
+      userId,
+      workspaceId,
+      workspaceRoot,
+      opts?.operationId,
+    );
+    wwwTransport.fileOpsReachable = await wwwTransport.probeReachable();
+    return wwwTransport;
+  }
 
   const transport = new WorkspaceTransportImpl(
     projectId,
@@ -976,5 +1002,262 @@ class WorkspaceTransportImpl implements WorkspaceTransport {
       this.lastCheckpointError = err instanceof Error ? err.message : String(err);
       return null;
     }
+  }
+}
+
+// ─── www-hosted static transport (Option B) ─────────────────────────
+
+/**
+ * WorkspaceTransport backed by the www file store instead of the
+ * terminal server. Used when a project's workspace is www-hosted
+ * (static-template managed projects): every file operation is served
+ * from project_files by www-static-workspace.ts, so the agent's
+ * build loop works with the terminal service asleep.
+ *
+ * Honest limits, mirroring the gitless static terminal workspace:
+ * there is no Git repository (checkpoints are not applicable and
+ * return null without an error, exactly like the static terminal
+ * path), no command execution (exec reports a failed result with the
+ * reason instead of pretending), and no dev server — the static
+ * preview is served by the www preview routes, so preview start
+ * reports ready against that serving path.
+ */
+class WwwStaticWorkspaceTransport implements WorkspaceTransport {
+  public fileOpsReachable = true;
+  public isStaticWorkspace = true;
+  public lastCheckpointError: string | null = null;
+
+  constructor(
+    public readonly projectId: string,
+    public readonly userId: string,
+    public readonly workspaceId: string,
+    public readonly workspaceRoot: string,
+    public readonly operationId?: string,
+  ) {}
+
+  /** The store answering a root listing is the reachability proof. */
+  async probeReachable(): Promise<boolean> {
+    try {
+      await listWwwStaticFiles(this.projectId, ".");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private rethrow(err: unknown, op: string): never {
+    if (err instanceof WwwStaticFileError) {
+      throw new Error(`${op} failed (${err.status}): ${err.message}`);
+    }
+    throw err;
+  }
+
+  async listFiles(path: string): Promise<{ entries: Array<{ name: string; type: string }> }> {
+    try {
+      const { entries } = await listWwwStaticFiles(this.projectId, path || ".");
+      return { entries };
+    } catch (err) {
+      return this.rethrow(err, "listFiles");
+    }
+  }
+
+  async readFile(path: string): Promise<{ content: string; size: number }> {
+    try {
+      const file = await readWwwStaticFile(this.projectId, path, "utf-8");
+      return { content: file.content, size: file.size };
+    } catch (err) {
+      return this.rethrow(err, "readFile");
+    }
+  }
+
+  async readBinaryFile(path: string): Promise<{ content: string; size: number }> {
+    try {
+      const file = await readWwwStaticFile(this.projectId, path, "base64");
+      return { content: file.content, size: file.size };
+    } catch (err) {
+      return this.rethrow(err, "readBinaryFile");
+    }
+  }
+
+  async writeFile(path: string, content: string): Promise<{ saved: boolean }> {
+    try {
+      const result = await writeWwwStaticFile(this.projectId, path, content, "utf-8");
+      return { saved: result.saved };
+    } catch (err) {
+      return this.rethrow(err, "writeFile");
+    }
+  }
+
+  async writeBinaryFile(path: string, base64Content: string): Promise<{ saved: boolean }> {
+    try {
+      const result = await writeWwwStaticFile(this.projectId, path, base64Content, "base64");
+      return { saved: result.saved };
+    } catch (err) {
+      return this.rethrow(err, "writeBinaryFile");
+    }
+  }
+
+  async deleteFile(path: string): Promise<{ deleted: boolean }> {
+    try {
+      const result = await deleteWwwStaticPath(this.projectId, path);
+      return { deleted: result.deleted };
+    } catch (err) {
+      return this.rethrow(err, "deleteFile");
+    }
+  }
+
+  async mkdir(path: string): Promise<{ created: boolean }> {
+    try {
+      const result = await mkdirWwwStaticPath(this.projectId, path);
+      return { created: result.created };
+    } catch (err) {
+      return this.rethrow(err, "mkdir");
+    }
+  }
+
+  async rename(path: string, newPath: string): Promise<{ renamed: boolean }> {
+    try {
+      const result = await renameWwwStaticPath(this.projectId, path, newPath);
+      return { renamed: result.renamed };
+    } catch (err) {
+      return this.rethrow(err, "rename");
+    }
+  }
+
+  async exec(command: string): Promise<ExecResult> {
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr:
+        `Command execution is not available for www-hosted static workspaces ` +
+        `(no terminal service): ${command.slice(0, 120)}`,
+      durationMs: 0,
+    };
+  }
+
+  async gitStatus(): Promise<GitStatusResult> {
+    // No repository exists — throw so callers fall back to "unknown",
+    // exactly as a failed git status does on the terminal path.
+    throw new Error("git status is not available for www-hosted static workspaces (no repository)");
+  }
+
+  async gitDiff(): Promise<{ diff: string }> {
+    return { diff: "" };
+  }
+
+  async gitLog(): Promise<{ commits: Array<{ sha: string; message: string; author: string; date: string }> }> {
+    return { commits: [] };
+  }
+
+  async gitCommit(): Promise<{ committed: boolean; sha?: string }> {
+    return { committed: false };
+  }
+
+  async searchCode(
+    query: string,
+    options?: { glob?: string; maxResults?: number },
+  ): Promise<SearchResult> {
+    const max = options?.maxResults ?? 50;
+    const results: SearchResult["results"] = [];
+    const paths = await listAllWwwStaticPaths(this.projectId);
+    for (const path of paths) {
+      if (results.length >= max) break;
+      if (path.startsWith(".litt/")) continue;
+      const file = await readWwwStaticFile(this.projectId, path, "utf-8").catch(() => null);
+      if (!file) continue;
+      const lines = file.content.split("\n");
+      for (let i = 0; i < lines.length && results.length < max; i++) {
+        if (lines[i].includes(query)) {
+          results.push({ file: path, line: i + 1, content: lines[i] });
+        }
+      }
+    }
+    return { results };
+  }
+
+  async discoverPackageInfo(): Promise<ProjectPackageInfo> {
+    let scripts: Record<string, string> = {};
+    let hasPackageJson = false;
+    try {
+      const { content } = await this.readFile("package.json");
+      const pkg = JSON.parse(content) as { scripts?: Record<string, string> };
+      scripts = pkg.scripts ?? {};
+      hasPackageJson = true;
+    } catch {
+      // No package.json — a static workspace has no toolchain.
+    }
+    return {
+      packageManager: "npm",
+      scripts,
+      hasPackageJson,
+      hasTypecheck: "typecheck" in scripts || "tsc" in scripts,
+      hasLint: "lint" in scripts,
+      hasBuild: "build" in scripts,
+      hasTest: "test" in scripts || "test:unit" in scripts,
+    };
+  }
+
+  async runCheck(
+    checkId: QualityCheckId,
+    packageInfo?: ProjectPackageInfo,
+  ): Promise<ExecResult> {
+    const info = packageInfo ?? (await this.discoverPackageInfo());
+    const cmd = checkCommandForWorkspace(checkId, info);
+    if (!cmd) {
+      return {
+        exitCode: 0,
+        stdout: `No ${checkId} script found — skipping.`,
+        stderr: "",
+        durationMs: 0,
+      };
+    }
+    return this.exec(cmd);
+  }
+
+  async applyPatch(path: string, patches: PatchOperation[]): Promise<{ applied: boolean }> {
+    const { content } = await this.readFile(path);
+    const { updated } = applyPatchesToContent(path, content, patches);
+    if (updated === content) return { applied: true };
+    await this.writeFile(path, updated);
+    return { applied: true };
+  }
+
+  async createCheckpointBeforeMutation(): Promise<CheckpointInfo | null> {
+    // Gitless by design: not applicable, not a failure — same posture
+    // as the static terminal transport.
+    this.lastCheckpointError = null;
+    return null;
+  }
+
+  async startPreview(): Promise<PreviewStartResult> {
+    // Static previews are served by the www preview routes from the
+    // same store; there is no dev server to start.
+    return {
+      workspaceId: this.workspaceId,
+      status: "ready",
+      port: 0,
+      framework: "static",
+      command: "",
+      startedAt: Date.now(),
+      error: null,
+    };
+  }
+
+  async getPreviewStatus(): Promise<PreviewStatusResult> {
+    return {
+      status: "ready",
+      port: null,
+      framework: "static",
+      command: null,
+      startedAt: null,
+      lastHealthCheck: Date.now(),
+      error: null,
+      errorCode: null,
+      logs: [],
+    };
+  }
+
+  async stopPreview(): Promise<PreviewStopResult> {
+    return { workspaceId: this.workspaceId, status: "stopped" };
   }
 }

@@ -14,6 +14,12 @@ import {
 import { getInstallationTokenForClone } from "@/lib/github-app";
 import { extractEmbeddedErrorCode } from "@/lib/host-execution-guard";
 import { isManagedSourceType, isStaticTemplateId } from "@/lib/projects/project-source";
+import {
+  isWwwStaticProject,
+  isWwwStaticWorkspaceId,
+  listWwwStaticFiles,
+  seedWwwStaticWorkspace,
+} from "@/lib/studio/www-static-workspace";
 import type { CanonicalProject } from "@/lib/projects/types";
 import { restoreWorkspaceFromLatestDeployment } from "./workspace-rehydration";
 import {
@@ -202,6 +208,13 @@ export async function ensureWorkspaceAlive(
   userId: string,
   currentWorkspaceId: string,
 ): Promise<RecoveredWorkspace> {
+  // www-hosted static workspaces live in the project_files store, not
+  // on the terminal server: there is no terminal descriptor to lose.
+  // The workspace is alive exactly when the store answers for it.
+  if (isWwwStaticWorkspaceId(currentWorkspaceId)) {
+    await listWwwStaticFiles(projectId, ".");
+    return { workspaceId: currentWorkspaceId, reprepared: false };
+  }
   // First check if the workspace still exists on the terminal server.
   // A descriptor that resolves but reports ready === false is NOT
   // alive: loadPersisted keeps root-missing descriptors registered as
@@ -398,6 +411,19 @@ export async function provisionWorkspaceForProject(
     project.githubOwner &&
     project.githubRepo;
 
+  // www-hosted static workspace (Option B): a static-template managed
+  // project provisions entirely inside www — its files live in the
+  // project_files store — so it never waits on the terminal service.
+  // A project that already holds a live TERMINAL workspace is left on
+  // the terminal path below: its files are on the terminal volume and
+  // switching stores would strand them.
+  const wwwStatic = isWwwStaticProject(project);
+  if (wwwStatic && project.workspaceStatus === "ready" && isWwwStaticWorkspaceId(project.workspaceId)) {
+    return project.workspaceId!;
+  }
+  const hasTerminalWorkspace =
+    Boolean(project.workspaceId) && !isWwwStaticWorkspaceId(project.workspaceId);
+
   // If the workspace is already ready in DB, verify it still exists on the
   // terminal server. Railway restarts/crashes can lose in-memory workspaces.
   if (project.workspaceId && project.workspaceStatus === "ready" && !isGithubMirror) {
@@ -561,7 +587,16 @@ export async function provisionWorkspaceForProject(
     };
 
     let result;
-    if (isManagedSourceType(provisioningProject.sourceType)) {
+    if (wwwStatic && !hasTerminalWorkspace) {
+      // Seed the scaffold into the www file store and mark ready —
+      // no terminal call, so this succeeds while the terminal sleeps.
+      const seeded = await seedWwwStaticWorkspace(provisioningProject);
+      result = {
+        workspaceId: seeded.workspaceId,
+        root: seeded.root,
+        branch: null as string | null,
+      };
+    } else if (isManagedSourceType(provisioningProject.sourceType)) {
       const templateId = provisioningProject.templateId ?? "blank-static";
       // Static-site templates (no build step) provision via the gitless
       // "static" path — Gate 1 blocks all git operations in production.

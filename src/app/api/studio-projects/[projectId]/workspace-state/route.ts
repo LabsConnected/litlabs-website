@@ -9,6 +9,11 @@ import {
 import { createTerminalToken } from "@/lib/terminal-auth";
 import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
 import { isSandboxExecutionAvailable } from "@/lib/terminal-internal-client";
+import {
+  isWwwStaticWorkspaceId,
+  listWwwStaticFiles,
+  readWwwStaticText,
+} from "@/lib/studio/www-static-workspace";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -242,6 +247,29 @@ export async function GET(
   const storedRefusalCode = project
     ? deriveWorkspaceRefusalCode(project, sandboxAvailable)
     : null;
+
+  // www-hosted static workspace (Option B): the same three signals,
+  // read from the www file store — the terminal is never consulted
+  // and may be asleep or unconfigured.
+  if (project && isWwwStaticWorkspaceId(project.workspaceId)) {
+    const [manifest, entry, listing] = await Promise.all([
+      readWwwStaticText(projectId, SCAFFOLD_MANIFEST_PATH).catch(() => null),
+      readWwwStaticText(projectId, ENTRY_FILE_PATH).catch(() => null),
+      listWwwStaticFiles(projectId, ".").catch(() => null),
+    ]);
+    const scaffolded = manifest !== null;
+    const starterContent = entry !== null && entry.includes(WELCOME_SCREEN_MARKER);
+    const hasExtraFiles = (listing?.entries ?? []).some(
+      (e) => e.name !== ENTRY_FILE_PATH,
+    );
+    // Touched mirrors the terminal fallback (files beyond the seed),
+    // plus a rewritten entry: once the scaffold manifest is consumed
+    // and the entry no longer carries the marker, a build landed even
+    // if it produced only index.html.
+    const touched =
+      hasExtraFiles || (!scaffolded && entry !== null && !starterContent);
+    return NextResponse.json({ scaffolded, touched, starterContent });
+  }
 
   const terminalUnavailable = terminalNotConfiguredResponse();
   if (terminalUnavailable) {

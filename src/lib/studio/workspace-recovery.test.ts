@@ -37,7 +37,28 @@ vi.mock("@/lib/studio/workspace-rehydration", () => ({
   restoreWorkspaceFromLatestDeployment: vi.fn(),
 }));
 
+vi.mock("@/lib/studio/www-static-workspace", () => ({
+  // Default off: the terminal-path tests below keep their meaning.
+  // The www describe block turns eligibility on per test. Eligibility
+  // itself is covered for real in www-static-workspace.test.ts.
+  isWwwStaticProject: vi.fn(() => false),
+  isWwwStaticWorkspaceId: vi.fn(
+    (id: unknown) => typeof id === "string" && id.startsWith("www-static-"),
+  ),
+  listWwwStaticFiles: vi.fn(async () => ({ entries: [], workspaceId: "www-static-proj-1" })),
+  seedWwwStaticWorkspace: vi.fn(async (p: { id: string }) => ({
+    workspaceId: `www-static-${p.id}`,
+    root: `www-static/${p.id}`,
+  })),
+}));
+
 import { ensureWorkspaceAlive, normalizeFileError, provisionWorkspaceForProject, reprepareWorkspace, PROVISIONING_LOCK_DEAD_MS } from "@/lib/studio/workspace-recovery";
+import {
+  isWwwStaticProject,
+  isWwwStaticWorkspaceId,
+  listWwwStaticFiles,
+  seedWwwStaticWorkspace,
+} from "@/lib/studio/www-static-workspace";
 import { getProject, updateProjectWorkspace, claimProvisioningLock, ensureCanonicalStudioProject, recoverStaleProvisioning, touchProvisioningHeartbeat } from "@/lib/projects/project-repository";
 import { getWorkspaceInternal, prepareWorkspaceInternal } from "@/lib/terminal-internal-client";
 import { getInstallationTokenForClone } from "@/lib/github-app";
@@ -663,60 +684,107 @@ describe("workspace-recovery", () => {
     });
 
     it("provisions a blank project workspace from scratch", async () => {
+      // Option B (2026-12-17): a blank-static managed project now
+      // provisions into the www file store — the terminal is never
+      // called, so this succeeds while the terminal service sleeps.
+      vi.mocked(isWwwStaticProject).mockReturnValue(true);
+      vi.mocked(seedWwwStaticWorkspace).mockResolvedValue({ workspaceId: "www-static-proj-1", root: "www-static/proj-1" });
       vi.mocked(getProject).mockResolvedValue(fakeProject({ sourceType: "blank", templateId: "blank-static", workspaceId: null, workspaceStatus: "not_prepared" }));
       vi.mocked(ensureCanonicalStudioProject).mockResolvedValue(fakeProject({ workspaceStatus: "not_prepared" }));
       vi.mocked(claimProvisioningLock).mockResolvedValue(fakeProject());
       vi.mocked(updateProjectWorkspace).mockResolvedValue(fakeProject());
-      vi.mocked(prepareWorkspaceInternal).mockResolvedValue(
-        ({ workspaceId: "ws-blank", root: "/data/ws-blank" }) as unknown as WorkspacePrepareResponse,
-      );
 
       const result = await provisionWorkspaceForProject("proj-blank", "user-1");
 
-      expect(result).toBe("ws-blank");
-      // "blank" is managed source — LiTT owns the files. Static templates
-      // (blank-static) provision via the gitless "static" path because
-      // Gate 1 blocks all git operations in production.
-      expect(prepareWorkspaceInternal).toHaveBeenCalledWith(expect.objectContaining({
-        sourceType: "static",
-        templateId: "blank-static",
-      }));
+      expect(result).toBe("www-static-proj-1");
+      expect(seedWwwStaticWorkspace).toHaveBeenCalled();
+      expect(prepareWorkspaceInternal).not.toHaveBeenCalled();
+      expect(updateProjectWorkspace).toHaveBeenCalledWith(
+        "proj-blank",
+        "user-1",
+        expect.objectContaining({
+          workspaceId: "www-static-proj-1",
+          workspaceStatus: "ready",
+          workspaceRoot: "www-static/proj-1",
+        }),
+      );
     });
 
-    it("provisions an empty-static project via the static path", async () => {
+    it("provisions an empty-static project into the www store", async () => {
+      vi.mocked(isWwwStaticProject).mockReturnValue(true);
+      vi.mocked(seedWwwStaticWorkspace).mockResolvedValue({ workspaceId: "www-static-proj-1", root: "www-static/proj-1" });
       vi.mocked(getProject).mockResolvedValue(fakeProject({ sourceType: "template", templateId: "empty-static", workspaceId: null, workspaceStatus: "not_prepared" }));
       vi.mocked(ensureCanonicalStudioProject).mockResolvedValue(fakeProject({ workspaceStatus: "not_prepared" }));
       vi.mocked(claimProvisioningLock).mockResolvedValue(fakeProject());
       vi.mocked(updateProjectWorkspace).mockResolvedValue(fakeProject());
-      vi.mocked(prepareWorkspaceInternal).mockResolvedValue(
-        ({ workspaceId: "ws-empty", root: "/data/ws-empty" }) as unknown as WorkspacePrepareResponse,
-      );
 
       const result = await provisionWorkspaceForProject("proj-empty", "user-1");
 
-      expect(result).toBe("ws-empty");
-      expect(prepareWorkspaceInternal).toHaveBeenCalledWith(expect.objectContaining({
-        sourceType: "static",
-        templateId: "empty-static",
-      }));
+      expect(result).toBe("www-static-proj-1");
+      expect(seedWwwStaticWorkspace).toHaveBeenCalled();
+      expect(prepareWorkspaceInternal).not.toHaveBeenCalled();
     });
 
-    it("provisions a null-template project via the static path (defaults to blank-static)", async () => {
+    it("provisions a null-template project into the www store (defaults to blank-static)", async () => {
+      vi.mocked(isWwwStaticProject).mockReturnValue(true);
+      vi.mocked(seedWwwStaticWorkspace).mockResolvedValue({ workspaceId: "www-static-proj-1", root: "www-static/proj-1" });
       vi.mocked(getProject).mockResolvedValue(fakeProject({ sourceType: "blank", templateId: null, workspaceId: null, workspaceStatus: "not_prepared" }));
       vi.mocked(ensureCanonicalStudioProject).mockResolvedValue(fakeProject({ workspaceStatus: "not_prepared" }));
       vi.mocked(claimProvisioningLock).mockResolvedValue(fakeProject());
       vi.mocked(updateProjectWorkspace).mockResolvedValue(fakeProject());
-      vi.mocked(prepareWorkspaceInternal).mockResolvedValue(
-        ({ workspaceId: "ws-null", root: "/data/ws-null" }) as unknown as WorkspacePrepareResponse,
-      );
 
       const result = await provisionWorkspaceForProject("proj-null", "user-1");
 
-      expect(result).toBe("ws-null");
-      expect(prepareWorkspaceInternal).toHaveBeenCalledWith(expect.objectContaining({
-        sourceType: "static",
-        templateId: "blank-static",
-      }));
+      expect(result).toBe("www-static-proj-1");
+      expect(seedWwwStaticWorkspace).toHaveBeenCalled();
+      expect(prepareWorkspaceInternal).not.toHaveBeenCalled();
+    });
+
+    it("returns a ready www workspace without touching the terminal or the lock", async () => {
+      vi.mocked(isWwwStaticProject).mockReturnValue(true);
+      vi.mocked(isWwwStaticWorkspaceId).mockImplementation(
+        (id: unknown) => typeof id === "string" && id.startsWith("www-static-"),
+      );
+      vi.mocked(getProject).mockResolvedValue(
+        fakeProject({ workspaceId: "www-static-proj-1", workspaceStatus: "ready" }),
+      );
+
+      const result = await provisionWorkspaceForProject("proj-1", "user-1");
+
+      expect(result).toBe("www-static-proj-1");
+      expect(getWorkspaceInternal).not.toHaveBeenCalled();
+      expect(claimProvisioningLock).not.toHaveBeenCalled();
+      expect(prepareWorkspaceInternal).not.toHaveBeenCalled();
+    });
+
+    it("keeps a static project with a live terminal workspace on the terminal path", async () => {
+      // The project's files live on the terminal volume; the www
+      // branch must not strand them by switching stores.
+      vi.mocked(isWwwStaticProject).mockReturnValue(true);
+      vi.mocked(isWwwStaticWorkspaceId).mockImplementation(
+        (id: unknown) => typeof id === "string" && id.startsWith("www-static-"),
+      );
+      vi.mocked(getProject).mockResolvedValue(
+        fakeProject({ workspaceId: "ws-live", workspaceStatus: "ready" }),
+      );
+      vi.mocked(getWorkspaceInternal).mockResolvedValue(fakeWorkspace({ workspaceId: "ws-live", ready: true }));
+
+      const result = await provisionWorkspaceForProject("proj-1", "user-1");
+
+      expect(result).toBe("ws-live");
+      expect(seedWwwStaticWorkspace).not.toHaveBeenCalled();
+    });
+
+    it("ensureWorkspaceAlive answers for a www workspace from the store, not the terminal", async () => {
+      vi.mocked(isWwwStaticWorkspaceId).mockImplementation(
+        (id: unknown) => typeof id === "string" && id.startsWith("www-static-"),
+      );
+      vi.mocked(listWwwStaticFiles).mockResolvedValue({ entries: [], workspaceId: "www-static-proj-1" });
+
+      const result = await ensureWorkspaceAlive("proj-1", "user-1", "www-static-proj-1");
+
+      expect(result).toEqual({ workspaceId: "www-static-proj-1", reprepared: false });
+      expect(getWorkspaceInternal).not.toHaveBeenCalled();
     });
 
     it("provisions a template project as managed source", async () => {
