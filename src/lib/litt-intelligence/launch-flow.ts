@@ -902,7 +902,11 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
       // passed) with the warning as its final text; the route failure
       // is recorded in r.failureContributors, not the verdict.
 
-      if (r.buildFixResult && !r.buildFixResult.allPassed) {
+      // A "skipped" build-fix result (static workspace, execution
+      // channel unavailable) is not a check failure — the checks never
+      // ran. It must not fail a build whose files and preview stand on
+      // their own evidence (Duet fix, 2026-12-17).
+      if (r.buildFixResult && !r.buildFixResult.allPassed && r.buildFixResult.finalState !== "skipped") {
         return baseResult({
           success: false,
           status: "failed",

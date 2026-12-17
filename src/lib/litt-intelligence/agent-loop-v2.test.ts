@@ -275,12 +275,13 @@ describe("runAgentLoopV2 — deadline and abort propagation", () => {
 });
 
 describe("runAgentLoopV2 — genuine cancellation vs. a deadline/shutdown abort", () => {
-  // 2026-12-16: a real user Stop (execution-registry.ts aborts with
-  // Error("Cancelled by user")) and the route handler's own execution
-  // deadline (aborts with Error("hard_timeout_90s"/"hard_timeout_300s_local"))
-  // share the SAME AbortSignal. Previously any abort was reported
-  // "cancelled" — a deadline exhaustion is a genuine failure and must
-  // report FAILED with a timeout diagnostic instead.
+  // Duet defect #3 (2026-12-17): a real user Stop (execution-registry.ts
+  // aborts with Error("Cancelled by user")) and the route handler's own
+  // turn deadline (aborts with a "hard_timeout_<ms>ms" reason) share the
+  // SAME AbortSignal. Both now settle `cancelled: true` — the distinction
+  // lives only in cancelReason (abortCancelReason), never in a separate
+  // failedHonestly/FAILED path, so a timed-out run is never conflated
+  // with a plain model failure.
   it("a genuine user Stop (reason: Cancelled by user) settles cancelled", async () => {
     const controller = new AbortController();
     vi.mocked(callLLMWithTools).mockImplementationOnce(async () => {
@@ -305,10 +306,10 @@ describe("runAgentLoopV2 — genuine cancellation vs. a deadline/shutdown abort"
     expect(result.failedHonestly).toBeFalsy();
   });
 
-  it("a deadline abort (reason: hard_timeout_90s) settles failed with a timeout diagnostic, not cancelled", async () => {
+  it("a deadline abort (reason: hard_timeout_90000ms) settles cancelled with a timeout cancelReason, never a plain model failure", async () => {
     const controller = new AbortController();
     vi.mocked(callLLMWithTools).mockImplementationOnce(async () => {
-      controller.abort(new Error("hard_timeout_90s"));
+      controller.abort(new Error("hard_timeout_90000ms"));
       throw new Error("aborted by upstream signal");
     });
 
@@ -324,9 +325,9 @@ describe("runAgentLoopV2 — genuine cancellation vs. a deadline/shutdown abort"
       },
     );
 
-    expect(result.cancelled).toBe(false);
-    expect(result.failedHonestly).toContain("EXECUTION_DEADLINE_EXCEEDED");
-    expect(result.failedHonestly).toContain("hard_timeout_90s");
+    expect(result.cancelled).toBe(true);
+    expect(result.cancelReason).toBe("Timed out at the turn limit");
+    expect(result.failedHonestly).toBeFalsy();
   });
 });
 

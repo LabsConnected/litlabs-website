@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { primaryFailureReason, settleRunOutcome, EXECUTION_DEADLINE_EXCEEDED_PREFIX } from "./run-settlement";
+import { primaryFailureReason, settleRunOutcome } from "./run-settlement";
 
 /**
  * ACC-05 item 1 — a failed run must carry its real reason to the work
@@ -100,31 +100,20 @@ describe("settleRunOutcome — P0 R3 referenced-asset existence", () => {
     expect(s.outcome).not.toBe("cancelled");
   });
 
-  // 2026-12-16: timing-race regression. The route handler's own execution
-  // deadline (90s/300s) can abort moments after a deliverable already
-  // landed (one measured run: 89.878s, 122ms under the wall, real
-  // content written). A verified completion must win over that race —
-  // mirrors the EXISTING modelFailed-upgrade pattern directly above,
-  // scoped ONLY to the execution-deadline failure tag.
-  it("EXECUTION_DEADLINE_EXCEEDED with a landed deliverable settles completed-with-warning, not failed", () => {
+  // Duet defect #3 (2026-12-17): a turn-deadline abort now arrives on the
+  // same `cancelled` flag as a genuine user Stop (agent-loop-v2.ts's
+  // abortCancelReason distinguishes them only in the user-facing text,
+  // not in this settlement's classification). The old deliverable-upgrade
+  // carve-out for execution-deadline aborts specifically is gone — a
+  // timed-out run settles cancelled exactly like cancellation-still-wins
+  // above, even with a verified deliverable already landed.
+  it("a turn-deadline abort with a landed deliverable still settles cancelled, not completed", () => {
     const s = settleRunOutcome({
       ...landed,
-      cancelled: false,
-      failedHonestly: `${EXECUTION_DEADLINE_EXCEEDED_PREFIX}hard_timeout_90s`,
+      cancelled: true,
     });
-    expect(s.outcome).toBe("completed");
-    expect(s.completedWithWarning).toBeTruthy();
-  });
-
-  it("EXECUTION_DEADLINE_EXCEEDED with NO landed deliverable still settles failed", () => {
-    const s = settleRunOutcome({
-      cancelled: false,
-      toolCalls: [],
-      qualityVerdictOk: null,
-      workspaceChange: { status: "unchanged" as const },
-      failedHonestly: `${EXECUTION_DEADLINE_EXCEEDED_PREFIX}hard_timeout_90s`,
-    });
-    expect(s.outcome).toBe("failed");
+    expect(s.outcome).toBe("cancelled");
+    expect(s.outcome).not.toBe("completed");
   });
 
   it("an exhausted write-recovery failedHonestly is NOT eligible for the deadline upgrade, even with a landed deliverable", () => {

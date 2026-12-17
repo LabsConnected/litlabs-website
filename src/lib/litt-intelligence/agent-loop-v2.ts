@@ -59,7 +59,7 @@ import {
 import { designSpecPromptForRun, loadProjectDesignSpec } from "./design-spec-flow";
 import { studioLog } from "@/lib/studio/logger";
 import { DEPLOY_ONLY_PROMPT_NOTE, DEPLOY_TOOL_IDS, NO_DEPLOY_PROMPT_NOTE, deployOnlyRefusalError, instructionRequestsDeploy, isBlockedInDeployOnlyRun, isDeployOnlyInstruction, isDeployTool, noDeployRefusalError } from "./deploy-intent";
-import { settleRunOutcome, EXECUTION_DEADLINE_EXCEEDED_PREFIX, type RunFailureContributor } from "./run-settlement";
+import { settleRunOutcome, type RunFailureContributor } from "./run-settlement";
 import { approvalReasonWithTarget } from "./approval-target";
 import { cleanSearchText } from "./search-text";
 import { MAX_MESSAGE_SOURCES } from "./search-sources";
@@ -194,30 +194,6 @@ import { setStationEventSink, summarizeStationEvent } from "@/lib/station-contro
  * so the stabilized registry is never clobbered by the bridge.
  */
 registerAllStationActions();
-
-/**
- * True only for an actual user-initiated Stop (execution-registry.ts's
- * `entry.controller.abort(new Error("Cancelled by user"))`). A deadline
- * timer (messages/route.ts's executionAbort, reason "hard_timeout_90s"/
- * "hard_timeout_300s_local") or a server-shutdown abort share the SAME
- * signal but are not a cancellation — 2026-12-16: every `cfg.signal?.
- * aborted` check below used to treat ANY abort as "Cancelled by user",
- * so a run whose deadline fired (even one that had already produced a
- * real deliverable) was indistinguishable from the user clicking Stop.
- */
-function isGenuineUserCancel(signal: AbortSignal | undefined): boolean {
-  const reason = signal?.reason;
-  return reason instanceof Error && reason.message === "Cancelled by user";
-}
-
-/** failedHonestly text for a non-cancel abort — tagged so settleRunOutcome
- *  can upgrade it to completed when a deliverable already landed (see
- *  EXECUTION_DEADLINE_EXCEEDED_PREFIX in run-settlement.ts). */
-function executionDeadlineFailureMessage(signal: AbortSignal | undefined): string {
-  const reason = signal?.reason;
-  const label = reason instanceof Error ? reason.message : "execution deadline exceeded";
-  return `${EXECUTION_DEADLINE_EXCEEDED_PREFIX}${label}`;
-}
 
 // ─── Types ────────────────────────────────────────────────────────
 
@@ -4960,12 +4936,8 @@ async function runAgentLoopV2Inner(
     // observed here — before any further model call is spent on
     // recovery (the per-call aborted checks only guard execution).
     if (cfg.signal?.aborted) {
-      if (isGenuineUserCancel(cfg.signal)) {
-        cancelled = true;
-        cancelReason = "Cancelled by user";
-      } else {
-        failedHonestly = executionDeadlineFailureMessage(cfg.signal);
-      }
+      cancelled = true;
+      cancelReason = abortCancelReason(cfg.signal);
       break;
     }
 
@@ -5107,26 +5079,18 @@ async function runAgentLoopV2Inner(
         status: "failed",
         error: errMsg.slice(0, 500),
       });
-      // Cancellation OR a deadline abort that lands DURING the in-flight
-      // model call surfaces here as a thrown abort (callLLMWithTools
-      // races the provider fetch against cfg.signal and throws
-      // UpstreamAbortError). 2026-12-16: these are not the same thing —
-      // a genuine user Stop settles cancelled; the route handler's own
-      // execution deadline (90s/300s) settles failed-with-timeout
-      // instead, UNLESS a deliverable already landed earlier in this
-      // run, in which case settleRunOutcome's deliverable-upgrade
-      // (EXECUTION_DEADLINE_EXCEEDED_PREFIX) reports it completed —
-      // a verified success must never be discarded by a timer that
-      // merely raced it.
+      // Cancellation that lands DURING the in-flight model call
+      // surfaces here as a thrown abort (callLLMWithTools races the
+      // provider fetch against cfg.signal and throws
+      // UpstreamAbortError). That is a user stop, not a model
+      // failure: settle cancelled — never failed, and never
+      // completed-with-warning on a deliverable check.
       if (cfg.signal?.aborted) {
-        if (isGenuineUserCancel(cfg.signal)) {
-          cancelled = true;
-          cancelReason = "Cancelled by user";
-          finalText = "Stopped — you cancelled this run. Everything completed earlier in this run is preserved.";
-        } else {
-          failedHonestly = executionDeadlineFailureMessage(cfg.signal);
-          finalText = "I stopped: the execution deadline was reached. Everything completed earlier in this run is preserved.";
-        }
+        cancelled = true;
+        cancelReason = abortCancelReason(cfg.signal);
+        finalText = cancelReason === "Cancelled by user"
+          ? "Stopped — you cancelled this run. Everything completed earlier in this run is preserved."
+          : "Stopped — this run hit the turn time limit before finishing. Everything completed earlier in this run is preserved.";
         break;
       }
       if (isPureToolCallParseFailure(err) && toolCallParseRetries < WRITE_RECOVERY_ATTEMPT_LIMIT) {
@@ -6010,12 +5974,8 @@ async function runAgentLoopV2Inner(
       // Stop must also stop in-flight tool work: never start a tool call
       // once the caller has aborted.
       if (cfg.signal?.aborted) {
-        if (isGenuineUserCancel(cfg.signal)) {
-          cancelled = true;
-          cancelReason = "Cancelled by user";
-        } else {
-          failedHonestly = executionDeadlineFailureMessage(cfg.signal);
-        }
+        cancelled = true;
+        cancelReason = abortCancelReason(cfg.signal);
         break;
       }
 
@@ -6835,7 +6795,7 @@ async function runAgentLoopV2Inner(
   if (
     !finalText &&
     !cancelled &&
-    !(buildFixResult && !buildFixResult.allPassed) &&
+    !(buildFixResult && !buildFixResult.allPassed && buildFixResult.finalState !== "skipped") &&
     toolCallLog.some((t) => t.success && t.mutating)
   ) {
     forcedClosingSummary = await attemptForcedClosingSummary({
@@ -6849,7 +6809,7 @@ async function runAgentLoopV2Inner(
   }
   const effectiveFinalText =
     finalText ||
-    (buildFixResult && !buildFixResult.allPassed
+    (buildFixResult && !buildFixResult.allPassed && buildFixResult.finalState !== "skipped"
       ? `The build checks did not all pass after ${buildFixResult.repairAttempts} repair attempts.`
       : forcedClosingSummary ?? describeSilentOutcome(toolCallLog, cancelled, cancelReason));
 
@@ -7118,6 +7078,29 @@ async function runAgentLoopV2Inner(
     // Observability (Part J): the complete run record.
     runObservability: finishRunObservability(runObs, settlement.outcome),
   };
+}
+
+/**
+ * Why an aborted run stopped, in honest words (Duet defect #3,
+ * 2026-12-17). Every abort used to settle as "Cancelled by user" —
+ * including the route's own turn deadline, which arrives on the same
+ * signal as the Stop button. The deadline abort carries a
+ * `hard_timeout…` reason (see turn-deadline.ts); when the signal's
+ * reason names a timeout/deadline, the run timed out — it was NOT
+ * cancelled by the user, and the record must never say it was.
+ */
+export function abortCancelReason(signal: AbortSignal | null | undefined): string {
+  const reason: unknown = (signal as { reason?: unknown } | null | undefined)?.reason;
+  const text =
+    reason instanceof Error
+      ? reason.message
+      : typeof reason === "string"
+        ? reason
+        : "";
+  if (/hard_timeout|timed?\s?out|deadline/i.test(text)) {
+    return "Timed out at the turn limit";
+  }
+  return "Cancelled by user";
 }
 
 /**
@@ -7927,12 +7910,8 @@ export async function executeDeferredToolCalls(
     // already-aborted resume executes zero remaining tools, and a mid-batch
     // abort prevents every later call from starting.
     if (ctx.signal?.aborted) {
-      if (isGenuineUserCancel(ctx.signal)) {
-        state.cancelled = true;
-        state.cancelReason = "Cancelled by user";
-      } else {
-        state.failedHonestly = executionDeadlineFailureMessage(ctx.signal);
-      }
+      state.cancelled = true;
+      state.cancelReason = abortCancelReason(ctx.signal);
       break;
     }
 
@@ -8849,22 +8828,16 @@ async function resumeAgentLoopV2Inner(
 
     let result: ToolCallResult;
     if (cfg.signal?.aborted) {
-      // The run was stopped (or its deadline fired) while awaiting
-      // approval: the approved tool must not execute. Surface the
-      // correct cause — genuine Stop vs. a deadline — without running it.
-      const genuineCancel = isGenuineUserCancel(cfg.signal);
-      if (genuineCancel) {
-        cancelled = true;
-        cancelReason = "Cancelled by user";
-      } else {
-        failedHonestly = executionDeadlineFailureMessage(cfg.signal);
-      }
+      // The run was stopped while awaiting approval: the approved tool
+      // must not execute. Surface cancelled without running it.
+      cancelled = true;
+      cancelReason = abortCancelReason(cfg.signal);
       result = {
         toolCallId: resume.toolCallId,
         toolId: resume.toolId,
         result: null,
         success: false,
-        error: genuineCancel ? "Cancelled by user" : "Execution deadline exceeded",
+        error: cancelReason,
       };
     } else if (resumeToolHealthMap.get(resume.toolId)?.health === "unavailable") {
       result = { toolCallId: resume.toolCallId, toolId: resume.toolId, result: null, success: false,
@@ -9457,12 +9430,8 @@ async function resumeAgentLoopV2Inner(
     // observed here — before any further model call is spent on
     // recovery (the per-call aborted checks only guard execution).
     if (cfg.signal?.aborted) {
-      if (isGenuineUserCancel(cfg.signal)) {
-        cancelled = true;
-        cancelReason = "Cancelled by user";
-      } else {
-        failedHonestly = executionDeadlineFailureMessage(cfg.signal);
-      }
+      cancelled = true;
+      cancelReason = abortCancelReason(cfg.signal);
       break;
     }
 
@@ -9591,21 +9560,16 @@ async function resumeAgentLoopV2Inner(
         status: "failed",
         error: errMsg.slice(0, 500),
       });
-      // Cancellation OR a deadline abort during the in-flight model
-      // call — same treatment as the initial loop (2026-12-16): a
-      // genuine user stop settles cancelled; a deadline abort settles
-      // failed-with-timeout, upgraded to completed if a deliverable
-      // already landed (settleRunOutcome's EXECUTION_DEADLINE_EXCEEDED
-      // path) — never as a plain model failure either way.
+      // Cancellation that lands DURING the in-flight model call —
+      // same treatment as the initial loop: settle cancelled, never a
+      // plain model failure, and never completed-with-warning on a
+      // deliverable check.
       if (cfg.signal?.aborted) {
-        if (isGenuineUserCancel(cfg.signal)) {
-          cancelled = true;
-          cancelReason = "Cancelled by user";
-          finalText = "Stopped — you cancelled this run. Everything completed earlier in this run is preserved.";
-        } else {
-          failedHonestly = executionDeadlineFailureMessage(cfg.signal);
-          finalText = "I stopped: the execution deadline was reached. Everything completed earlier in this run is preserved.";
-        }
+        cancelled = true;
+        cancelReason = abortCancelReason(cfg.signal);
+        finalText = cancelReason === "Cancelled by user"
+          ? "Stopped — you cancelled this run. Everything completed earlier in this run is preserved."
+          : "Stopped — this run hit the turn time limit before finishing. Everything completed earlier in this run is preserved.";
         break;
       }
       if (isPureToolCallParseFailure(err) && toolCallParseRetries < WRITE_RECOVERY_ATTEMPT_LIMIT) {
@@ -10333,12 +10297,8 @@ async function resumeAgentLoopV2Inner(
       // Stop must also stop in-flight tool work: never start a tool call
       // once the caller has aborted.
       if (cfg.signal?.aborted) {
-        if (isGenuineUserCancel(cfg.signal)) {
-          cancelled = true;
-          cancelReason = "Cancelled by user";
-        } else {
-          failedHonestly = executionDeadlineFailureMessage(cfg.signal);
-        }
+        cancelled = true;
+        cancelReason = abortCancelReason(cfg.signal);
         break;
       }
 
@@ -11008,7 +10968,7 @@ async function resumeAgentLoopV2Inner(
   if (
     !finalText &&
     !cancelled &&
-    !(buildFixResult && !buildFixResult.allPassed) &&
+    !(buildFixResult && !buildFixResult.allPassed && buildFixResult.finalState !== "skipped") &&
     toolCallLog.some((t) => t.success && t.mutating)
   ) {
     forcedClosingSummary = await attemptForcedClosingSummary({
@@ -11022,7 +10982,7 @@ async function resumeAgentLoopV2Inner(
   }
   const effectiveFinalText =
     finalText ||
-    (buildFixResult && !buildFixResult.allPassed
+    (buildFixResult && !buildFixResult.allPassed && buildFixResult.finalState !== "skipped"
       ? `The build checks did not all pass after ${buildFixResult.repairAttempts} repair attempts.`
       : forcedClosingSummary ?? describeSilentOutcome(toolCallLog, cancelled, cancelReason));
 

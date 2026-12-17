@@ -19,6 +19,10 @@ import { createPreviewToken } from "@/lib/projects/preview-token";
 import { extractEmbeddedErrorCode, HOST_EXECUTION_DISABLED_CODE, isHostExecutionPermitted } from "@/lib/host-execution-guard";
 import { studioLog } from "@/lib/studio/logger";
 import { readGitHubProjectText } from "@/lib/projects/github-file-fallback";
+import {
+  isWwwStaticWorkspaceId,
+  readWwwStaticText,
+} from "@/lib/studio/www-static-workspace";
 import type { CanonicalProject } from "@/lib/projects/types";
 import {
   PREVIEW_SERVICE_SLEEPING_CODE,
@@ -97,6 +101,80 @@ async function githubStaticPreviewResponse(
     developmentCommand: null,
     packageManager: null,
     source: "github-fallback",
+    logs: [],
+  });
+}
+
+/**
+ * Static preview for a www-hosted static workspace (Option B): the
+ * project's files live in the www file store, so the entry document
+ * and its asset manifest are read from there and the same
+ * manifest-scoped preview token is minted — no terminal call at all.
+ * Mirrors githubStaticPreviewResponse, with the project's real www
+ * workspace id bound into the token.
+ */
+async function wwwStaticPreviewResponse(
+  project: CanonicalProject,
+  projectId: string,
+): Promise<NextResponse> {
+  const entryHtml = await readWwwStaticText(projectId, "index.html");
+  if (typeof entryHtml !== "string") {
+    return NextResponse.json({
+      runtimeStatus: "not_started",
+      previewUrl: null,
+      runtimeError: null,
+      framework: "static",
+      developmentCommand: null,
+      packageManager: null,
+      logs: [],
+    });
+  }
+  if (entryHtml.includes(WELCOME_SCREEN_MARKER)) {
+    return NextResponse.json({
+      runtimeStatus: "not_started",
+      previewUrl: null,
+      runtimeError: null,
+      starterContent: true,
+      framework: "static",
+      developmentCommand: null,
+      packageManager: null,
+      logs: [],
+    });
+  }
+
+  const manifest = await collectPreviewAssetManifest(
+    "index.html",
+    entryHtml,
+    async (path) => readWwwStaticText(projectId, path),
+  );
+  if (!manifest.complete) {
+    return NextResponse.json({
+      runtimeStatus: "failed",
+      previewUrl: null,
+      runtimeError: "Preview asset manifest could not be verified",
+      framework: "static",
+      developmentCommand: null,
+      packageManager: null,
+      logs: [],
+    });
+  }
+
+  const token = createPreviewToken(project.userId, {
+    projectId,
+    workspaceId: project.workspaceId!,
+    assets: manifest.assets,
+  });
+  return NextResponse.json({
+    runtimeStatus: "ready",
+    previewUrl: `/api/preview/${encodeURIComponent(projectId)}/t/${token.token}/index.html`,
+    previewToken: token.token,
+    previewTokenExpiresAt: token.expiresAt,
+    runtimeError: null,
+    runtimeErrorCode: null,
+    framework: "static",
+    developmentCommand: null,
+    packageManager: null,
+    source: "www-static",
     logs: [],
   });
 }
@@ -215,6 +293,12 @@ export async function GET(
   // only entry file is still the seeded welcome screen reports not_started
   // (never "ready" — the preview must not imply generated content exists).
   if (project.framework === "static") {
+    // www-hosted static workspace: files live in the www store, so
+    // the whole status answer comes from there — the terminal is
+    // never consulted and may be asleep.
+    if (isWwwStaticWorkspaceId(project.workspaceId)) {
+      return wwwStaticPreviewResponse(project, projectId);
+    }
     let terminalBase: string;
     let terminalToken: string;
     let entryHtml: string | null = null;

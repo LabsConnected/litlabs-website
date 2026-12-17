@@ -107,3 +107,26 @@ describe("GamesPage — PR-1 honest build CTAs", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("GamesPage — full arcade first (Larry, 2026-12-16)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+  });
+
+  it("opens the full arcade right away with main games underneath, no picture tap", () => {
+    render(<GamesPage />);
+    const arcade = screen.getByLabelText("Full retro arcade");
+    const mainGames = screen.getByRole("heading", { name: "Main games" });
+    expect(arcade).toBeInTheDocument();
+    // Arcade comes before the main games grid in the page.
+    expect(
+      arcade.compareDocumentPosition(mainGames) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // No cover-picture door and no "open the arcade" detour.
+    expect(screen.queryByRole("link", { name: /open retro arcade/i })).toBeNull();
+    expect(screen.queryByAltText(/litt retro arcade featuring/i)).toBeNull();
+    expect(screen.queryByRole("link", { name: /^full arcade$/i })).toBeNull();
+  });
+});

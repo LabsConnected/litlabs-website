@@ -9,6 +9,10 @@ import {
 import { createTerminalToken } from "@/lib/terminal-auth";
 import { requireTerminalBaseUrl, terminalNotConfiguredResponse } from "@/lib/terminal-config";
 import { isSandboxExecutionAvailable } from "@/lib/terminal-internal-client";
+import {
+  UNFINISHED_DRAFT_MARKER_PATH,
+  parseUnfinishedDraftMarker,
+} from "@/lib/studio/unfinished-draft";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -268,10 +272,11 @@ export async function GET(
   try {
     const { workspaceId } = await verifyProjectWorkspace(projectId, userId);
 
-    const [manifest, entry, touched] = await Promise.all([
+    const [manifest, entry, touched, draftMarkerRaw] = await Promise.all([
       readWorkspaceFile(workspaceId, userId, SCAFFOLD_MANIFEST_PATH).catch(() => null),
       readWorkspaceFile(workspaceId, userId, ENTRY_FILE_PATH).catch(() => null),
       isTouched(workspaceId, userId).catch(() => false),
+      readWorkspaceFile(workspaceId, userId, UNFINISHED_DRAFT_MARKER_PATH).catch(() => null),
     ]);
 
     // Scaffold manifest presence = brand-new untouched project.
@@ -282,7 +287,19 @@ export async function GET(
     // real project. A missing entry file is not starter content.
     const starterContent = entry !== null && entry.includes(WELCOME_SCREEN_MARKER);
 
-    return NextResponse.json({ scaffolded, touched, starterContent });
+    // Unfinished-draft marker (Duet defect #2): present when the last
+    // build/edit run wrote files and then failed or was stopped, and no
+    // completed run has cleared it since. The preview must label its
+    // content as an unfinished draft, never as the finished site.
+    const unfinishedDraft = parseUnfinishedDraftMarker(draftMarkerRaw);
+
+    return NextResponse.json({
+      scaffolded,
+      touched,
+      starterContent,
+      unfinishedDraft: unfinishedDraft !== null,
+      unfinishedDraftReason: unfinishedDraft?.reason ?? null,
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to get workspace state";
     // "No workspace yet" is an EXPECTED state for a project whose

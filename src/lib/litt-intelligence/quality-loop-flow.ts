@@ -1186,18 +1186,33 @@ export function noteStaticVisualAudit(
 /** Record build-fix (typecheck/lint/test) results as TEST evidence. */
 export function noteBuildFix(
   session: QualityLoopSession,
-  result: { allPassed: boolean; results?: Array<{ check: string; passed: boolean }> },
+  result: {
+    allPassed: boolean;
+    finalState?: "passed" | "failed" | "skipped";
+    results?: Array<{ check: string; passed: boolean; skipped?: boolean }>;
+  },
 ): void {
   try {
     const checks = result.results ?? [];
-    const failed = checks.filter((c) => !c.passed).map((c) => c.check);
-    const executedChecks = checks.length > 0;
+    // Skipped checks never ran (static workspace, execution channel
+    // unavailable): they are not failures, and they are not executed
+    // evidence either — the TEST gate must not be satisfied by them,
+    // and a run must not be failed solely because of them.
+    const skipped = checks.filter((c) => c.skipped).map((c) => c.check);
+    const executed = checks.filter((c) => !c.skipped);
+    const failed = executed.filter((c) => !c.passed).map((c) => c.check);
+    const executedChecks = executed.length > 0;
+    const allSkipped = result.finalState === "skipped" || (checks.length > 0 && executed.length === 0);
     const passed = result.allPassed && executedChecks && failed.length === 0;
     fileObservation(session, "test", {
       summary: passed
-        ? `Build/typecheck/test checks all passed (${checks.length} checks).`
-        : `Build-fix loop finished with failing checks after repair attempts.`,
-      artifacts: checks.map((c) => `${c.check}:${c.passed ? "pass" : "fail"}`),
+        ? `Build/typecheck/test checks all passed (${executed.length} checks).`
+        : allSkipped
+          ? `Build checks were skipped — command execution is unavailable for this workspace, so no checks ran.`
+          : `Build-fix loop finished with failing checks after repair attempts.`,
+      artifacts: checks.map((c) =>
+        c.skipped ? `${c.check}:skipped` : `${c.check}:${c.passed ? "pass" : "fail"}`,
+      ),
       by: "system" as EvidenceSource,
       // Failing checks must NOT satisfy the TEST gate — same convention
       // as verifyLiveUrl: detail.passed === false blocks the finalize sweep.
@@ -1208,7 +1223,9 @@ export function noteBuildFix(
             executedChecks,
             reason: failed.length > 0
               ? `Failing checks: ${failed.join(", ")}`
-              : "No checks were executed",
+              : allSkipped
+                ? `Checks skipped (execution unavailable): ${skipped.join(", ")}`
+                : "No checks were executed",
           },
     });
   } catch {
