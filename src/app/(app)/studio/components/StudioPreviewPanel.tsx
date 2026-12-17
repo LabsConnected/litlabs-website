@@ -415,7 +415,7 @@ export default function StudioPreviewPanel({
   // scaffold; `touched` = real activity beyond the seed commit. Null
   // until the lookup resolves — starter labeling waits for the truth
   // rather than guessing.
-  const [workspaceContent, setWorkspaceContent] = useState<{ touched: boolean; starterContent: boolean } | null>(null);
+  const [workspaceContent, setWorkspaceContent] = useState<{ touched: boolean; starterContent: boolean; unfinishedDraft: boolean; unfinishedDraftReason: string | null } | null>(null);
   // ACC-01 F3: bumped on every completed preview-status load. The
   // workspace-state effect keys on it so the starter/content truth is
   // refetched whenever the panel learns anything new about the runtime
@@ -790,7 +790,7 @@ export default function StudioPreviewPanel({
           setWorkspaceRefusalCode(null);
           return;
         }
-        const payload = await res.json().catch(() => null) as { scaffolded?: unknown; touched?: unknown; starterContent?: unknown; workspaceErrorCode?: unknown } | null;
+        const payload = await res.json().catch(() => null) as { scaffolded?: unknown; touched?: unknown; starterContent?: unknown; workspaceErrorCode?: unknown; unfinishedDraft?: unknown; unfinishedDraftReason?: unknown } | null;
         if (cancelled) return;
         if (!payload) {
           setWorkspaceTruth("no_content");
@@ -808,6 +808,11 @@ export default function StudioPreviewPanel({
         setWorkspaceContent({
           touched: payload.touched === true,
           starterContent: payload.starterContent === true,
+          unfinishedDraft: payload.unfinishedDraft === true,
+          unfinishedDraftReason:
+            typeof payload.unfinishedDraftReason === "string" && payload.unfinishedDraftReason
+              ? payload.unfinishedDraftReason
+              : null,
         });
       } catch {
         if (!cancelled) {
@@ -1457,6 +1462,18 @@ export default function StudioPreviewPanel({
   const displayDetail = showStarterNotice ? starterDetail : detail;
   const displayDotColor = showStarterNotice ? STATUS_DOT_COLOR.not_started : dotColor;
 
+  // Unfinished-draft truth (Duet defect #2, 2026-12-17): the last
+  // build/edit run wrote files and then failed or was stopped, and no
+  // completed run has cleared the marker since. The frame may render —
+  // the partial work is real and worth seeing — but it must be labeled
+  // as an unfinished draft, never as the finished site. The starter
+  // notice takes precedence: a project still on the scaffold has its
+  // own, more specific label.
+  const showDraftNotice = isLive && !entryIsStarter && workspaceContent?.unfinishedDraft === true;
+  const draftStripText = workspaceContent?.unfinishedDraftReason
+    ? `Unfinished draft — the last build did not finish: ${workspaceContent.unfinishedDraftReason}`
+    : "Unfinished draft — the last build did not finish. What you see is partial work, not the finished site.";
+
   // ── Kimi wiring item 1: staged-loading timer + curtain reveal ──────
   // Elapsed time is measured from the moment THIS panel entered a start
   // state — a real measurement of the wait, never a simulated progress
@@ -1969,6 +1986,16 @@ export default function StudioPreviewPanel({
             data-testid="preview-starter-notice"
           >
             {starterStripText}
+          </div>
+        )}
+        {showDraftNotice && (
+          <div
+            className="mb-2 shrink-0 rounded-md border px-3 py-1.5 text-[10px] font-bold"
+            style={{ borderColor: "rgba(180,120,20,0.45)", backgroundColor: "#fff7e0", color: "#6b4a00" }}
+            role="status"
+            data-testid="preview-unfinished-draft-notice"
+          >
+            {draftStripText}
           </div>
         )}
         {/* No-404 gate: the iframe mounts only after the probe above

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { latestRunOutcome, latestRunActivity, latestRunSettledAt, projectLastRun, projectLastRunSettledAt, formatRunTimestamp } from "./last-run-outcome";
+import { latestRunOutcome, latestRunActivity, latestRunSettledAt, projectLastRun, projectLastRunSettledAt, formatRunTimestamp, failureSupersededBySave } from "./last-run-outcome";
 import type { ChatMessage } from "../stores/useStudioAgentStore";
 
 function msg(overrides: Partial<ChatMessage>): ChatMessage {
@@ -188,5 +188,24 @@ describe("formatRunTimestamp — FR-076: the shared record dating", () => {
 
   it("renders empty for an unusable timestamp", () => {
     expect(formatRunTimestamp(Number.NaN)).toBe("");
+  });
+});
+
+describe("failureSupersededBySave — Duet #4: a good save clears the stale Failed pill", () => {
+  const failedAt = new Date(2026, 11, 17, 19, 18).getTime();
+
+  it("clears when the save landed after the failure settled", () => {
+    expect(failureSupersededBySave(failedAt, failedAt + 60_000)).toBe(true);
+  });
+
+  it("does not clear when the save came first", () => {
+    expect(failureSupersededBySave(failedAt, failedAt - 60_000)).toBe(false);
+    expect(failureSupersededBySave(failedAt, failedAt)).toBe(false);
+  });
+
+  it("does not clear without usable timestamps", () => {
+    expect(failureSupersededBySave(null, failedAt)).toBe(false);
+    expect(failureSupersededBySave(failedAt, null)).toBe(false);
+    expect(failureSupersededBySave(null, null)).toBe(false);
   });
 });

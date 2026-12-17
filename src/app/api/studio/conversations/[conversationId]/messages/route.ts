@@ -87,6 +87,15 @@ import {
 } from "@/lib/action-runtime";
 import { failureReasonByMessageId } from "@/lib/studio/message-failure-reason";
 import { isSimpleChatEligible, namedFreeLaneFailure, simpleChatPrompt } from "@/lib/studio/simple-chat";
+import {
+  turnDeadlineMs,
+  hardTimeoutError,
+  isTimeoutAbort,
+  cancelledRunActivity,
+} from "@/lib/studio/turn-deadline";
+import { deriveProjectNameFromBrief } from "@/lib/studio/project-name-from-brief";
+import { syncUnfinishedDraftMarker } from "@/lib/studio/unfinished-draft";
+import { getProject, renameProject } from "@/lib/projects/project-repository";
 // Item 5a — deep import on purpose: the barrel is mocked in route tests,
 // and the persistence hook must stay the real one.
 import { makePersistProgressEvent } from "@/lib/action-runtime/progress-event-persistence";
@@ -1762,9 +1771,19 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   // (POST .../cancel), an intentional execution deadline, or controlled
   // server shutdown may abort it.
   const executionAbort = new AbortController();
-  // Hard timeout (Larry 2026-12-13): no 5-minute thinking. Abort at
-  // 90s; settlement below returns a plain fallback instead of hanging.
-  const executionDeadline = setTimeout(() => executionAbort.abort(new Error("hard_timeout_90s")), 90000);
+  // Turn deadline (Larry 2026-12-13, split 2026-12-17): plain chat
+  // keeps the hard 90s cap — no 5-minute thinking. Execution turns
+  // (build/edit runs through the agent loop) get a real budget: a
+  // single plain reply already measures ~37s on the free lane, so a
+  // multi-round build could never fit in 90s and every generate died
+  // at the wall (Duet defect #2). The abort reason names the budget so
+  // settlement can tell a deadline from a user Stop (defect #3).
+  const executionTurn = Boolean(actionContext) || executionRequired;
+  const deadlineMs = turnDeadlineMs(executionTurn);
+  const executionDeadline = setTimeout(
+    () => executionAbort.abort(hardTimeoutError(deadlineMs)),
+    deadlineMs,
+  );
   executionAbort.signal.addEventListener("abort", () => clearTimeout(executionDeadline), { once: true });
   let transportOpen = true;
   const markTransportDetached = (via: string) => {
@@ -1787,6 +1806,31 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
       req.signal.addEventListener("abort", onReqAbort, { once: true });
     }
   }
+  // Name a still-unnamed project from the first build brief (Duet
+  // defect #1): chat-created projects are minted as "New Project" and
+  // nothing ever renamed them, even when the brief named the business.
+  // Only an execution turn renames, only while the project still
+  // carries the minted placeholder name, and only when the brief
+  // confidently names a business — otherwise the placeholder stays.
+  if (executionTurn && runProjectId) {
+    try {
+      const project = await getProject(runProjectId, userId);
+      if (project && project.name === "New Project") {
+        const derivedName = deriveProjectNameFromBrief(message || resolvedMessage);
+        if (derivedName) {
+          await renameProject(runProjectId, userId, derivedName);
+          studioLog("message:project_named_from_brief", {
+            conversationId: conversation.id,
+            projectId: runProjectId,
+            userId,
+          });
+        }
+      }
+    } catch {
+      // Naming is cosmetic — it must never block the send.
+    }
+  }
+
   const stream = new ReadableStream({
     async start(controller) {
       console.error(`[messages-route:${rid}] stream opened`);
@@ -2390,7 +2434,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               currentActivity: finalMessageStatus === "completed"
                 ? "Task completed"
                 : finalMessageStatus === "cancelled"
-                  ? "Task cancelled by user"
+                  ? cancelledRunActivity(executionAbort.signal)
                   : "Task failed",
               approvalReference: null,
               failureCode: finalMessageStatus === "failed" ? "TASK_FAILED" : null,
@@ -2437,6 +2481,27 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
           studioLog(`message:terminal_status_write_failed mid=${assistantMessage.id}`, {
             conversationId: conversation.id,
             status: finalMessageStatus,
+          });
+        }
+        // Unfinished-draft truth (Duet defect #2): a failed/stopped run
+        // that already wrote files must not leave the preview serving
+        // its partial output as the finished site. Static workspaces
+        // have no git checkpoint to restore, so the settlement records
+        // the draft marker in the workspace; a completed run clears
+        // it. Best-effort — the marker must never fail a settlement.
+        if (v2Transport && v2Result) {
+          const runMutated =
+            v2Result.toolCalls.some((c) => c.mutating && c.success) ||
+            v2Result.workspaceChange?.status === "changed";
+          await syncUnfinishedDraftMarker(v2Transport, {
+            status: finalMessageStatus,
+            mutated: runMutated,
+            reason:
+              failureReason ??
+              v2Result.cancelReason ??
+              (finalMessageStatus === "cancelled"
+                ? cancelledRunActivity(executionAbort.signal)
+                : assistantText.slice(0, 300)),
           });
         }
         // FR-079: the confirmed settled charge for this run, carried into
@@ -3074,6 +3139,9 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
         // cancelled run is persisted/reported as "cancelled" and must NOT
         // also emit a generic "error" event for the same Stop.
         const cancelledBySignal = executionAbort.signal.aborted;
+        // A deadline abort is a timeout, not a user cancellation — the
+        // record must say so (Duet defect #3).
+        const timedOutBySignal = cancelledBySignal && isTimeoutAbort(executionAbort.signal);
         if (!cancelledBySignal) {
           console.error(`[messages-route:${rid}] Stream failed:`, errorMsg, err instanceof Error ? err.stack : "");
         }
@@ -3096,7 +3164,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               actionContext.userId,
               cancelledBySignal ? "cancelled" : "failed",
               {
-                currentActivity: cancelledBySignal ? "Task cancelled by user" : "Task failed",
+                currentActivity: cancelledBySignal ? cancelledRunActivity(executionAbort.signal) : "Task failed",
                 failureCode: cancelledBySignal ? null : "TASK_FAILED",
                 failureMessage: cancelledBySignal ? null : errorMsg.slice(0, 500),
               },
@@ -3119,14 +3187,14 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
             ...(cancelledBySignal ? {} : { error: errorMsg }),
           });
         }
-        studioLog(cancelledBySignal ? "message:cancelled" : "message:failed", {
+        studioLog(timedOutBySignal ? "message:timed_out" : cancelledBySignal ? "message:cancelled" : "message:failed", {
           conversationId: conversation.id,
           userId,
           agentSlug,
           errorClass: cancelledBySignal ? undefined : errorMsg,
         });
         if (cancelledBySignal) {
-          safeEvent({ type: "cancelled", reason: "user_stop" });
+          safeEvent({ type: "cancelled", reason: timedOutBySignal ? "timeout" : "user_stop" });
           safeEvent({
             type: "done",
             userMessage,

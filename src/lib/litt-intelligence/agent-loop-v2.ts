@@ -4846,7 +4846,7 @@ async function runAgentLoopV2Inner(
     // recovery (the per-call aborted checks only guard execution).
     if (cfg.signal?.aborted) {
       cancelled = true;
-      cancelReason = "Cancelled by user";
+      cancelReason = abortCancelReason(cfg.signal);
       break;
     }
 
@@ -4993,8 +4993,10 @@ async function runAgentLoopV2Inner(
       // completed-with-warning on a deliverable check.
       if (cfg.signal?.aborted) {
         cancelled = true;
-        cancelReason = "Cancelled by user";
-        finalText = "Stopped — you cancelled this run. Everything completed earlier in this run is preserved.";
+        cancelReason = abortCancelReason(cfg.signal);
+        finalText = cancelReason === "Cancelled by user"
+          ? "Stopped — you cancelled this run. Everything completed earlier in this run is preserved."
+          : "Stopped — this run hit the turn time limit before finishing. Everything completed earlier in this run is preserved.";
         break;
       }
       // Emit model failure event with sanitized error (no secrets)
@@ -5851,7 +5853,7 @@ async function runAgentLoopV2Inner(
       // once the caller has aborted.
       if (cfg.signal?.aborted) {
         cancelled = true;
-        cancelReason = "Cancelled by user";
+        cancelReason = abortCancelReason(cfg.signal);
         break;
       }
 
@@ -6640,7 +6642,7 @@ async function runAgentLoopV2Inner(
   if (
     !finalText &&
     !cancelled &&
-    !(buildFixResult && !buildFixResult.allPassed) &&
+    !(buildFixResult && !buildFixResult.allPassed && buildFixResult.finalState !== "skipped") &&
     toolCallLog.some((t) => t.success && t.mutating)
   ) {
     forcedClosingSummary = await attemptForcedClosingSummary({
@@ -6654,7 +6656,7 @@ async function runAgentLoopV2Inner(
   }
   const effectiveFinalText =
     finalText ||
-    (buildFixResult && !buildFixResult.allPassed
+    (buildFixResult && !buildFixResult.allPassed && buildFixResult.finalState !== "skipped"
       ? `The build checks did not all pass after ${buildFixResult.repairAttempts} repair attempts.`
       : forcedClosingSummary ?? describeSilentOutcome(toolCallLog, cancelled, cancelReason));
 
@@ -6923,6 +6925,29 @@ async function runAgentLoopV2Inner(
     // Observability (Part J): the complete run record.
     runObservability: finishRunObservability(runObs, settlement.outcome),
   };
+}
+
+/**
+ * Why an aborted run stopped, in honest words (Duet defect #3,
+ * 2026-12-17). Every abort used to settle as "Cancelled by user" —
+ * including the route's own turn deadline, which arrives on the same
+ * signal as the Stop button. The deadline abort carries a
+ * `hard_timeout…` reason (see turn-deadline.ts); when the signal's
+ * reason names a timeout/deadline, the run timed out — it was NOT
+ * cancelled by the user, and the record must never say it was.
+ */
+export function abortCancelReason(signal: AbortSignal | null | undefined): string {
+  const reason: unknown = (signal as { reason?: unknown } | null | undefined)?.reason;
+  const text =
+    reason instanceof Error
+      ? reason.message
+      : typeof reason === "string"
+        ? reason
+        : "";
+  if (/hard_timeout|timed?\s?out|deadline/i.test(text)) {
+    return "Timed out at the turn limit";
+  }
+  return "Cancelled by user";
 }
 
 /**
@@ -7733,7 +7758,7 @@ export async function executeDeferredToolCalls(
     // abort prevents every later call from starting.
     if (ctx.signal?.aborted) {
       state.cancelled = true;
-      state.cancelReason = "Cancelled by user";
+      state.cancelReason = abortCancelReason(ctx.signal);
       break;
     }
 
@@ -8644,13 +8669,13 @@ async function resumeAgentLoopV2Inner(
       // The run was stopped while awaiting approval: the approved tool
       // must not execute. Surface cancelled without running it.
       cancelled = true;
-      cancelReason = "Cancelled by user";
+      cancelReason = abortCancelReason(cfg.signal);
       result = {
         toolCallId: resume.toolCallId,
         toolId: resume.toolId,
         result: null,
         success: false,
-        error: "Cancelled by user",
+        error: cancelReason,
       };
     } else if (resumeToolHealthMap.get(resume.toolId)?.health === "unavailable") {
       result = { toolCallId: resume.toolCallId, toolId: resume.toolId, result: null, success: false,
@@ -9213,7 +9238,7 @@ async function resumeAgentLoopV2Inner(
     // recovery (the per-call aborted checks only guard execution).
     if (cfg.signal?.aborted) {
       cancelled = true;
-      cancelReason = "Cancelled by user";
+      cancelReason = abortCancelReason(cfg.signal);
       break;
     }
 
@@ -9347,8 +9372,10 @@ async function resumeAgentLoopV2Inner(
       // cancelled, never as a model failure.
       if (cfg.signal?.aborted) {
         cancelled = true;
-        cancelReason = "Cancelled by user";
-        finalText = "Stopped — you cancelled this run. Everything completed earlier in this run is preserved.";
+        cancelReason = abortCancelReason(cfg.signal);
+        finalText = cancelReason === "Cancelled by user"
+          ? "Stopped — you cancelled this run. Everything completed earlier in this run is preserved."
+          : "Stopped — this run hit the turn time limit before finishing. Everything completed earlier in this run is preserved.";
         break;
       }
       localProgress.emit({
@@ -10056,7 +10083,7 @@ async function resumeAgentLoopV2Inner(
       // once the caller has aborted.
       if (cfg.signal?.aborted) {
         cancelled = true;
-        cancelReason = "Cancelled by user";
+        cancelReason = abortCancelReason(cfg.signal);
         break;
       }
 
@@ -10701,7 +10728,7 @@ async function resumeAgentLoopV2Inner(
   if (
     !finalText &&
     !cancelled &&
-    !(buildFixResult && !buildFixResult.allPassed) &&
+    !(buildFixResult && !buildFixResult.allPassed && buildFixResult.finalState !== "skipped") &&
     toolCallLog.some((t) => t.success && t.mutating)
   ) {
     forcedClosingSummary = await attemptForcedClosingSummary({
@@ -10715,7 +10742,7 @@ async function resumeAgentLoopV2Inner(
   }
   const effectiveFinalText =
     finalText ||
-    (buildFixResult && !buildFixResult.allPassed
+    (buildFixResult && !buildFixResult.allPassed && buildFixResult.finalState !== "skipped"
       ? `The build checks did not all pass after ${buildFixResult.repairAttempts} repair attempts.`
       : forcedClosingSummary ?? describeSilentOutcome(toolCallLog, cancelled, cancelReason));
 

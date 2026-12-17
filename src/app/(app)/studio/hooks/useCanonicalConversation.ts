@@ -446,6 +446,32 @@ export function useCanonicalConversation({
     });
   }, [canonicalMessages, selectedConversationId]);
 
+  // Fetch the conversation's CURRENT revision straight from the server
+  // and adopt it in the store. The 409 retry path needs this as its own
+  // step (Duet defect #9): loadMessages only sets the revision as a side
+  // effect when the conversation is still the selected one, so a retry
+  // that trusted the store could resend the same stale revision and
+  // strand the user's message in the box with "changed elsewhere".
+  const refetchConversationRevision = useCallback(async (conversationId: string): Promise<number | null> => {
+    try {
+      const res = await fetch(`/api/studio/conversations/${conversationId}/messages`, {
+        cache: "no-store",
+        credentials: "include",
+        headers: await authHeaders(),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) return null;
+      const data = await res.json() as { revision?: number };
+      if (typeof data.revision !== "number") return null;
+      if (getStore().selectedConversationId === conversationId) {
+        getStore().setRevision(data.revision);
+      }
+      return data.revision;
+    } catch {
+      return null;
+    }
+  }, [getStore, authHeaders]);
+
   // Load messages for a conversation
   const loadMessages = useCallback(async (conversationId: string) => {
     const generation = projectGenerationRef.current;
@@ -1646,8 +1672,16 @@ export function useCanonicalConversation({
           }
 
           // Revision conflict — reload messages from server and retry once with
-          // the refreshed revision so the user's message still sends.
+          // the refreshed revision so the user's message still sends, with
+          // the typed text intact. The revision for the retry comes from a
+          // dedicated refetch, not from whatever the store happens to hold:
+          // if the reload's side-effecting revision update was skipped
+          // (selection moved, fetch raced a streamed run), the old code
+          // resent the SAME stale revision and the retry 409'd again,
+          // stranding the message (Duet defect #9).
           await loadMessages(activeConversationId);
+          if (!isCurrentProject()) return detachedSend;
+          const freshRevision = await refetchConversationRevision(activeConversationId);
           if (!isCurrentProject()) return detachedSend;
           const s409 = getStore();
           s409.setMessages(
@@ -1655,7 +1689,7 @@ export function useCanonicalConversation({
             s409.getMessages().filter((m) => !m.id.startsWith("optimistic_")),
           );
           seedOptimisticMessages(activeConversationId);
-          response = await makeRequest(s409.revision);
+          response = await makeRequest(freshRevision ?? s409.revision);
           if (!isCurrentProject()) return detachedSend;
           if (response.status === 409) {
             await loadMessages(activeConversationId);
@@ -2141,7 +2175,7 @@ export function useCanonicalConversation({
         // keeps offering Stop and the UI keeps claiming "working".
       }
     },
-    [busy, getStore, createConversation, loadMessages, onRouteToolAction, onRouteInspectorAction, onRunHealthChecks, onOpenProjectNameDialog, onOpenImageStudio, onOpenVideoStudio, onOpenMusicStudio, selectedModel, activeAgentId, activeAgentMode, activeAgentInstanceId, executionMode, setFallbackNotice, authHeaders, isLoaded, requiresReauth, runtimeContext, setSendError, reconcileAndApply, serverProjectId, userId],
+    [busy, getStore, createConversation, loadMessages, refetchConversationRevision, onRouteToolAction, onRouteInspectorAction, onRunHealthChecks, onOpenProjectNameDialog, onOpenImageStudio, onOpenVideoStudio, onOpenMusicStudio, selectedModel, activeAgentId, activeAgentMode, activeAgentInstanceId, executionMode, setFallbackNotice, authHeaders, isLoaded, requiresReauth, runtimeContext, setSendError, reconcileAndApply, serverProjectId, userId],
   );
 
   // Regenerate — calls canonical regenerate API

@@ -15,6 +15,18 @@ import {
   isSleptServiceError,
   isSleptServiceResponse,
 } from "@/lib/studio/slept-service-error";
+import {
+  WwwStaticFileError,
+  deleteWwwStaticPath,
+  isWwwStaticProject,
+  isWwwStaticWorkspaceId,
+  listWwwStaticFiles,
+  mkdirWwwStaticPath,
+  readWwwStaticFile,
+  renameWwwStaticPath,
+  writeWwwStaticFile,
+} from "@/lib/studio/www-static-workspace";
+import type { CanonicalProject } from "@/lib/projects/types";
 
 /**
  * Project-bound file operations.
@@ -132,6 +144,66 @@ async function githubReadFallback(
   ).catch(() => null);
 }
 
+/**
+ * www-hosted static workspace branch (Option B): a static-template
+ * managed project with no terminal workspace is served entirely from
+ * the www file store — listing, reading, and writing never touch the
+ * terminal service, so they work while it sleeps. Returns the project
+ * when it belongs on this path, null when the terminal path applies
+ * (framework/GitHub projects, and projects already holding a terminal
+ * workspace, whose files live on the terminal volume).
+ */
+async function wwwStaticProject(
+  projectId: string,
+  userId: string,
+): Promise<CanonicalProject | null> {
+  let project: CanonicalProject | null = null;
+  try {
+    project = await getProject(projectId, userId);
+  } catch {
+    project = null;
+  }
+  if (!project || !isWwwStaticProject(project)) return null;
+  if (project.workspaceId && !isWwwStaticWorkspaceId(project.workspaceId)) {
+    return null;
+  }
+  return project;
+}
+
+/** Provision the www workspace on first use (idempotent, terminal-free). */
+async function ensureWwwStaticProvisioned(
+  project: CanonicalProject,
+  userId: string,
+): Promise<void> {
+  if (
+    isWwwStaticWorkspaceId(project.workspaceId) &&
+    project.workspaceStatus === "ready"
+  ) {
+    return;
+  }
+  await reprepareWorkspace(project.id, userId);
+}
+
+function wwwStaticErrorResponse(err: unknown, correlationId: string): NextResponse {
+  if (err instanceof WwwStaticFileError) {
+    return NextResponse.json(
+      {
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.currentSha256 ? { currentSha256: err.currentSha256 } : {}),
+        correlationId,
+      },
+      { status: err.status, headers: { "x-correlation-id": correlationId } },
+    );
+  }
+  const message = err instanceof Error ? err.message : "File operation failed";
+  console.error(JSON.stringify({ correlationId, op: "files.www-static", error: message }));
+  return NextResponse.json(
+    { error: message, correlationId },
+    { status: 500, headers: { "x-correlation-id": correlationId } },
+  );
+}
+
 function sleepingFileResponse(correlationId: string): NextResponse {
   return NextResponse.json(
     {
@@ -175,6 +247,23 @@ export async function GET(
 
   const { projectId } = await params;
   const path = request.nextUrl.searchParams.get("path") || ".";
+
+  // www-hosted static workspace: serve the listing from the www file
+  // store. This runs before the terminal-config check on purpose —
+  // these projects do not need the terminal service at all.
+  const wwwProject = await wwwStaticProject(projectId, userId);
+  if (wwwProject) {
+    try {
+      await ensureWwwStaticProvisioned(wwwProject, userId);
+      const listing = await listWwwStaticFiles(projectId, path);
+      return NextResponse.json(listing, {
+        headers: { "x-correlation-id": correlationId },
+      });
+    } catch (err) {
+      return wwwStaticErrorResponse(err, correlationId);
+    }
+  }
+
   const terminalUnavailable = terminalNotConfiguredResponse();
   if (terminalUnavailable) {
     const listing = await githubListFallback(projectId, userId, path);
@@ -443,6 +532,69 @@ export async function POST(
 
   if (!isSafeRelativePath(path) || (action === "rename" && !isSafeRelativePath(newPath))) {
     return NextResponse.json({ error: "Invalid workspace path" }, { status: 400 });
+  }
+
+  // www-hosted static workspace: every action is served from the www
+  // file store, before any terminal-config check — these projects do
+  // not need the terminal service at all.
+  const wwwProject = await wwwStaticProject(projectId, userId);
+  if (wwwProject) {
+    const wwwWorkspaceId = wwwProject.workspaceId ?? "unknown";
+    try {
+      await ensureWwwStaticProvisioned(wwwProject, userId);
+      let result: unknown;
+      if (action === "read") {
+        result = await readWwwStaticFile(
+          projectId,
+          path,
+          body.encoding === "base64" ? "base64" : "utf-8",
+        );
+      } else if (action === "write") {
+        result = await writeWwwStaticFile(
+          projectId,
+          path,
+          body.content ?? "",
+          body.encoding === "base64" ? "base64" : "utf-8",
+          body.expectedSha256,
+        );
+      } else if (action === "delete") {
+        result = await deleteWwwStaticPath(projectId, path);
+      } else if (action === "mkdir") {
+        result = await mkdirWwwStaticPath(projectId, path);
+      } else {
+        result = await renameWwwStaticPath(projectId, path, newPath);
+      }
+      if (action !== "read") {
+        await Promise.resolve(logFileOperation({
+          userId,
+          projectId,
+          workspaceId: wwwWorkspaceId,
+          action: action as "write" | "delete" | "mkdir" | "rename",
+          path: action === "rename" ? `${path} -> ${newPath}` : path,
+          contentLength: action === "write" ? (body.content?.length ?? 0) : undefined,
+          source: "user",
+          ok: true,
+        })).catch(() => {});
+      }
+      return NextResponse.json(result, {
+        headers: { "x-correlation-id": correlationId },
+      });
+    } catch (err) {
+      if (action !== "read") {
+        await Promise.resolve(logFileOperation({
+          userId,
+          projectId,
+          workspaceId: wwwWorkspaceId,
+          action: action as "write" | "delete" | "mkdir" | "rename",
+          path: action === "rename" ? `${path} -> ${newPath}` : path,
+          contentLength: action === "write" ? (body.content?.length ?? 0) : undefined,
+          source: "user",
+          ok: false,
+          error: err instanceof Error ? err.message : "File operation failed",
+        })).catch(() => {});
+      }
+      return wwwStaticErrorResponse(err, correlationId);
+    }
   }
 
   if (terminalNotConfiguredResponse()) {

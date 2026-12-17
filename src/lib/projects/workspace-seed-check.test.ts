@@ -281,3 +281,47 @@ describe("isWorkspaceSeedIdentical — fail-safe plumbing", () => {
     ).resolves.toBe(false);
   });
 });
+
+describe("isWorkspaceSeedIdentical — www-static workspaces (clean start)", () => {
+  // www-hosted static workspaces seed NOTHING (Larry's clean-start
+  // ruling, 2026-12-17): their seed identity is the completely empty
+  // workspace, whatever the template.
+  const wwwProject = (overrides: Partial<SeedCheckProject> = {}) =>
+    project({
+      workspaceId: "www-static-proj-1",
+      workspaceRoot: "www-static/proj-1",
+      ...overrides,
+    });
+
+  it("is true for a completely empty www workspace (blank-static)", async () => {
+    await expect(
+      isWorkspaceSeedIdentical("user-1", wwwProject(), deps(fakeTransport({}))),
+    ).resolves.toBe(true);
+  });
+
+  it("is true for a completely empty www workspace (empty-static)", async () => {
+    await expect(
+      isWorkspaceSeedIdentical(
+        "user-1",
+        wwwProject({ templateId: "empty-static" }),
+        deps(fakeTransport({})),
+      ),
+    ).resolves.toBe(true);
+  });
+
+  it("is false once the build wrote any file", async () => {
+    await expect(
+      isWorkspaceSeedIdentical(
+        "user-1",
+        wwwProject(),
+        deps(fakeTransport({ "index.html": "<h1>Real site</h1>" })),
+      ),
+    ).resolves.toBe(false);
+  });
+
+  it("is false for a www workspace holding the old welcome seed (not the www seed)", async () => {
+    await expect(
+      isWorkspaceSeedIdentical("user-1", wwwProject(), deps(fakeTransport(blankStaticFiles()))),
+    ).resolves.toBe(false);
+  });
+});
