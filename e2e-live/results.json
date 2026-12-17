@@ -88,7 +88,7 @@
                   "workerIndex": 0,
                   "parallelIndex": 0,
                   "status": "failed",
-                  "duration": 251476,
+                  "duration": 255328,
                   "error": {
                     "message": "Error: modify run status=failed\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"\u001b[7mcomplet\u001b[27med\"\u001b[39m\nReceived: \u001b[31m\"\u001b[7mfail\u001b[27med\"\u001b[39m",
                     "stack": "Error: modify run status=failed\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"\u001b[7mcomplet\u001b[27med\"\u001b[39m\nReceived: \u001b[31m\"\u001b[7mfail\u001b[27med\"\u001b[39m\n    at C:\\LiTT\\Worktrees\\studio-truth-lane-20261216\\e2e-live\\studio-live.spec.ts:485:55",
@@ -111,7 +111,7 @@
                   ],
                   "stdout": [
                     {
-                      "text": "[dotenv@17.2.2] injecting env (41) from .env.local,.env -- tip: ⚙️  enable debug logging with { debug: true }\n"
+                      "text": "[dotenv@17.2.2] injecting env (41) from .env.local,.env -- tip: 📡 version env with Radar: https://dotenvx.com/radar\n"
                     },
                     {
                       "text": "[auth] signed in as litt-validation-a@litlabs.net (user_3MCyJXCkGNPAghPcjlwmd7edFYg)\n"
@@ -126,7 +126,7 @@
                       "text": "[shot] 01-studio-loaded.png\n"
                     },
                     {
-                      "text": "[project] created 286f9312-0ae2-437c-9b35-1bebd833bbb6\n"
+                      "text": "[project] created df2bf51d-1ac0-4b60-afcb-e2cba1e46a68\n"
                     },
                     {
                       "text": "[console.error] Failed to load resource: the server responded with a status of 403 (Forbidden)\n"
@@ -180,10 +180,10 @@
                       "text": "[shot] 03-after-build.png\n"
                     },
                     {
-                      "text": "[preview] 200 runtime=ready url=/api/preview/286f9312-0ae2-437c-9b35-1bebd833bbb6/t/eyJzdWIiOiJ1c2VyXzNNQ3lKWENrR05QQWdoUGNqbHdtZDdlZEZZZyIsImF1ZCI6ImxpdHRyZWUtcHJldmlldyIsImlhdCI6MTc5NzUzNTAxMSwiZXhwIjoxNzk3NTM1MzExLCJwaWQiOiIyODZmOTMxMi0wYWUyLTQzN2MtOWIzNS0xYmViZDgzM2JiYjYiLCJ3aWQiOiJ3cy0yODZmOTMxMi0wYWUyLTQzN2MtOWIzNS0xYmViZDgzM2JiYjYiLCJhc3QiOlsiYXNzZXRzL2ltYWdlcy9wcm9mZXNzaW9uYWwtcGhvdG9ncmFwaHktbXhyeHcxbTgucG5nIiwiYXNzZXRzL2ltYWdlcy9wcm9mZXNzaW9uYWwtcGhvdG9ncmFwaHktbXhyeHdlYXouanBlZyIsImluZGV4Lmh0bWwiXX0.FM_EtBpIKGvu6UWOKFes21H5U6192easN3JLUWf-zP0/index.html\n"
+                      "text": "[preview] 200 runtime=ready url=/api/preview/df2bf51d-1ac0-4b60-afcb-e2cba1e46a68/t/eyJzdWIiOiJ1c2VyXzNNQ3lKWENrR05QQWdoUGNqbHdtZDdlZEZZZyIsImF1ZCI6ImxpdHRyZWUtcHJldmlldyIsImlhdCI6MTc5NzUzNzY0MiwiZXhwIjoxNzk3NTM3OTQyLCJwaWQiOiJkZjJiZjUxZC0xYWMwLTRiNjAtYWZjYi1lMmNiYTFlNDZhNjgiLCJ3aWQiOiJ3cy1kZjJiZjUxZC0xYWMwLTRiNjAtYWZjYi1lMmNiYTFlNDZhNjgiLCJhc3QiOlsiYXNzZXRzL2ltYWdlcy9wcm9mZXNzaW9uYWwtcGhvdG9ncmFwaHktbXhyemdhOGouanBlZyIsImFzc2V0cy9pbWFnZXMvcHJvZmVzc2lvbmFsLXBob3RvZ3JhcGh5LW14cnpnZnozLnBuZyIsImFzc2V0cy9pbWFnZXMvcHJvZmVzc2lvbmFsLXBob3RvZ3JhcGh5LW14cnpoMW42LnBuZyIsImluZGV4Lmh0bWwiXX0.UpeMA-5hcxmQNy25xfPyjLr-6PpBXAUWrDFgLemE2vw/index.html\n"
                     },
                     {
-                      "text": "[preview] GET /api/preview/286f9312-0ae2-437c-9b35-1bebd833bbb6/t/eyJzdWIiOiJ1c2VyXzNNQ3lKWENrR05QQWdoUGNqbHdtZDdlZEZZZyIsImF1ZCI6ImxpdHRyZWUtcHJldmlldyIsImlhdCI6MTc5NzUzNTAxMSwiZXhwIjoxNzk3NTM1MzExLCJwaWQiOiIyODZmOTMxMi0wYWUyLTQzN2MtOWIzNS0xYmViZDgzM2JiYjYiLCJ3aWQiOiJ3cy0yODZmOTMxMi0wYWUyLTQzN2MtOWIzNS0xYmViZDgzM2JiYjYiLCJhc3QiOlsiYXNzZXRzL2ltYWdlcy9wcm9mZXNzaW9uYWwtcGhvdG9ncmFwaHktbXhyeHcxbTgucG5nIiwiYXNzZXRzL2ltYWdlcy9wcm9mZXNzaW9uYWwtcGhvdG9ncmFwaHktbXhyeHdlYXouanBlZyIsImluZGV4Lmh0bWwiXX0.FM_EtBpIKGvu6UWOKFes21H5U6192easN3JLUWf-zP0/index.html → 200\n"
+                      "text": "[preview] GET /api/preview/df2bf51d-1ac0-4b60-afcb-e2cba1e46a68/t/eyJzdWIiOiJ1c2VyXzNNQ3lKWENrR05QQWdoUGNqbHdtZDdlZEZZZyIsImF1ZCI6ImxpdHRyZWUtcHJldmlldyIsImlhdCI6MTc5NzUzNzY0MiwiZXhwIjoxNzk3NTM3OTQyLCJwaWQiOiJkZjJiZjUxZC0xYWMwLTRiNjAtYWZjYi1lMmNiYTFlNDZhNjgiLCJ3aWQiOiJ3cy1kZjJiZjUxZC0xYWMwLTRiNjAtYWZjYi1lMmNiYTFlNDZhNjgiLCJhc3QiOlsiYXNzZXRzL2ltYWdlcy9wcm9mZXNzaW9uYWwtcGhvdG9ncmFwaHktbXhyemdhOGouanBlZyIsImFzc2V0cy9pbWFnZXMvcHJvZmVzc2lvbmFsLXBob3RvZ3JhcGh5LW14cnpnZnozLnBuZyIsImFzc2V0cy9pbWFnZXMvcHJvZmVzc2lvbmFsLXBob3RvZ3JhcGh5LW14cnpoMW42LnBuZyIsImluZGV4Lmh0bWwiXX0.UpeMA-5hcxmQNy25xfPyjLr-6PpBXAUWrDFgLemE2vw/index.html → 200\n"
                     },
                     {
                       "text": "[shot] 04-preview-visible.png\n"
@@ -196,20 +196,11 @@
                     },
                     {
                       "text": "[run] status=working activity=LiTT is working on the task\n"
-                    },
-                    {
-                      "text": "[run] status=failed activity=Task failed\n"
-                    },
-                    {
-                      "text": "[run.failure] code=TASK_FAILED message=site.compose: site.compose rejected pre-approval — model retries with corrected inputs\n"
-                    },
-                    {
-                      "text": "[run.tools] started=1 failed=[\"site.compose\"]\n"
                     }
                   ],
                   "stderr": [],
                   "retry": 0,
-                  "startTime": "2026-12-17T19:13:47.267Z",
+                  "startTime": "2026-12-17T19:57:37.676Z",
                   "annotations": [],
                   "attachments": [
                     {
@@ -248,8 +239,8 @@
   ],
   "errors": [],
   "stats": {
-    "startTime": "2026-12-17T19:13:45.643Z",
-    "duration": 263523.254,
+    "startTime": "2026-12-17T19:57:36.228Z",
+    "duration": 266317.447,
     "expected": 0,
     "skipped": 0,
     "unexpected": 1,
