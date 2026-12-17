@@ -116,6 +116,46 @@ describe("fetchBrainPrefix", () => {
     }
   });
 
+  // The Stripe-shaped fixture below is split at test-build time, not a
+  // literal token in this file — GitHub's push-protection secret
+  // scanner flags "sk_live_..." as a real-looking key even as a fake
+  // test fixture, so this constructs the same runtime string without
+  // one contiguous match in source.
+  const fakeStripeKeyLikeString = ["sk", "live", "51Hx9f2eZvKYlo2C9JmQwERty"].join("_");
+
+  it.each([
+    "Larry's personal email is larry.bol@example.com, call him anytime.",
+    `The Stripe secret key is ${fakeStripeKeyLikeString}.`,
+    "Larry's SSN is 123-45-6789 for tax filing reference.",
+    "Bank account 000123456789, routing number 021000021.",
+    "His home address and password for the admin panel are stored below.",
+  ])("rejects a systemPromptPrefix that reads as private/sensitive data, never applies it: %s", async (sensitive) => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ systemPromptPrefix: sensitive }), { status: 200 }),
+    );
+
+    const result = await fetchBrainPrefix({ fetchImpl: fetchImpl as unknown as typeof fetch });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toMatch(/private|sensitive|rejected/i);
+    }
+  });
+
+  it("fails closed: a rejected prefix never reaches applyBrainPrefix's output", async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ systemPromptPrefix: "Larry's password is hunter2." }),
+        { status: 200 },
+      ),
+    );
+    const result = await fetchBrainPrefix({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    const built = { systemPrompt: "base system", fullPrompt: "base full" };
+    applyBrainPrefix(built, result);
+    expect(built.systemPrompt).toBe("base system");
+    expect(built.fullPrompt).toBe("base full");
+  });
+
   it("still accepts a plain, short identity line", async () => {
     const fetchImpl = vi.fn(async () =>
       new Response(

@@ -10,6 +10,23 @@
  * never a result that looks like success. Callers decide what to do
  * without the Brain (proceed without the prefix); this module never
  * fakes one.
+ *
+ * Isolation boundary: this caller takes NO per-request arguments at all
+ * (see fetchBrainPrefix's signature) — no userId, conversationId,
+ * clerkId or project data ever leaves in the request. Every call is
+ * identical regardless of who is asking, which is what makes "shared
+ * product knowledge only" true by construction on this side of the
+ * wire: there is no per-user branch here that could leak one account's
+ * data into another's turn, and no existing "owner-private-memory"
+ * store in this codebase (see src/lib/studio/memory-service.ts, which
+ * this module never imports or touches) that this caller could cross
+ * with. What the n8n "LiTT Brain Reader" workflow itself reads from
+ * (the Google Doc, any access-scoping on the webhook side) is NOT
+ * verifiable from this repo or this session — that is source-side
+ * configuration Larry owns directly; this module can only guarantee
+ * its own request carries no identity, and that whatever comes back is
+ * validated before use (see validateBrainPrefixContent) rather than
+ * trusted as already-safe.
  */
 
 const BRAIN_READER_URL =
@@ -47,6 +64,25 @@ const INJECTION_PATTERNS: RegExp[] = [
   /\bnew\s+rules?\s*:/i,
 ];
 
+/**
+ * The Brain is shared product knowledge ONLY (what LiTT is, who made it) —
+ * never the owner's private memory. Content fed to every user's turn
+ * identically must never carry anything that reads as private/sensitive:
+ * contact details, credentials, financial identifiers. Code cannot judge
+ * "is this appropriate to tell a customer" in general — that is the
+ * Brain doc's own content governance — but it CAN reject the
+ * recognizable shapes of private data outright, fail closed rather than
+ * guess, and leave full semantic review to a human.
+ */
+const SENSITIVE_PATTERNS: RegExp[] = [
+  /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i, // email address
+  /\b(password|passwd|api[_ -]?key|secret|private[_ -]?key|access[_ -]?token)\b/i,
+  /\bsk_(live|test)_[a-z0-9]+/i, // Stripe-style secret key
+  /\b\d{3}-\d{2}-\d{4}\b/, // SSN-shaped
+  /\brouting number\b/i,
+  /\baccount\s*(number|#)?\s*[:#]?\s*\d{6,}/i,
+];
+
 function validateBrainPrefixContent(prefix: string): BrainCallResult {
   if (prefix.length > MAX_BRAIN_PREFIX_CHARS) {
     return {
@@ -59,6 +95,14 @@ function validateBrainPrefixContent(prefix: string): BrainCallResult {
       return {
         ok: false,
         reason: "Brain Reader systemPromptPrefix rejected as untrusted content — it read as an instruction-injection attempt, not reference text.",
+      };
+    }
+  }
+  for (const pattern of SENSITIVE_PATTERNS) {
+    if (pattern.test(prefix)) {
+      return {
+        ok: false,
+        reason: "Brain Reader systemPromptPrefix rejected — it read as private/sensitive data, not shared product knowledge. Failing closed.",
       };
     }
   }
