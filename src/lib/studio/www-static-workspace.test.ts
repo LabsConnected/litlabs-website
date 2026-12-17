@@ -135,38 +135,48 @@ describe("isWwwStaticProject", () => {
   });
 });
 
-describe("seedWwwStaticWorkspace", () => {
-  it("seeds the welcome index.html with the starter marker plus manifest", async () => {
+describe("seedWwwStaticWorkspace (clean start)", () => {
+  it("seeds NOTHING for blank-static — no Welcome scaffold, no manifest", async () => {
     const seeded = await seedWwwStaticWorkspace(project());
     expect(seeded.workspaceId).toBe("www-static-proj-1");
 
-    const index = await readWwwStaticFile("proj-1", "index.html");
-    expect(index.content).toContain("LITT-WELCOME-SCREEN");
-    expect(index.workspaceId).toBe("www-static-proj-1");
-
-    const manifest = await readWwwStaticFile("proj-1", ".litt/scaffold.json");
-    const parsed = JSON.parse(manifest.content) as { scaffoldFiles: string[] };
-    expect(parsed.scaffoldFiles).toEqual(["index.html"]);
+    const listing = await listWwwStaticFiles("proj-1", ".");
+    expect(listing.entries).toEqual([]);
+    await expect(readWwwStaticFile("proj-1", "index.html")).rejects.toMatchObject({
+      status: 404,
+    });
+    await expect(readWwwStaticFile("proj-1", ".litt/scaffold.json")).rejects.toMatchObject({
+      status: 404,
+    });
   });
 
-  it("adopts existing content instead of reseeding", async () => {
+  it("seeds nothing for empty-static either", async () => {
+    await seedWwwStaticWorkspace(project({ templateId: "empty-static" }));
+    const listing = await listWwwStaticFiles("proj-1", ".");
+    expect(listing.entries).toEqual([]);
+  });
+
+  it("never touches existing content on re-provision", async () => {
     await writeWwwStaticFile("proj-1", "index.html", "<h1>Real site</h1>");
     await seedWwwStaticWorkspace(project());
     const index = await readWwwStaticFile("proj-1", "index.html");
     expect(index.content).toBe("<h1>Real site</h1>");
   });
 
-  it("seeds nothing for empty-static", async () => {
-    await seedWwwStaticWorkspace(project({ templateId: "empty-static" }));
+  it("the first build write lands as the project's first file, plain", async () => {
+    await seedWwwStaticWorkspace(project());
+    const result = await writeWwwStaticFile("proj-1", "index.html", "<h1>Bakery</h1>");
+    expect(result).toEqual({ saved: true, workspaceId: "www-static-proj-1" });
     const listing = await listWwwStaticFiles("proj-1", ".");
-    expect(listing.entries).toEqual([]);
+    expect(listing.entries).toEqual([{ name: "index.html", type: "file" }]);
   });
 });
 
 describe("listWwwStaticFiles", () => {
   it("hides the .litt system dir and reports folders", async () => {
-    await seedWwwStaticWorkspace(project());
+    await writeWwwStaticFile("proj-1", "index.html", "<h1>Site</h1>");
     await writeWwwStaticFile("proj-1", "css/site.css", "body{}");
+    await writeWwwStaticFile("proj-1", ".litt/internal.json", "{}");
     const listing = await listWwwStaticFiles("proj-1", ".");
     expect(listing.entries).toEqual(
       expect.arrayContaining([
@@ -188,31 +198,7 @@ describe("listWwwStaticFiles", () => {
   });
 });
 
-describe("writeWwwStaticFile + scaffold replacement", () => {
-  it("replaces untouched scaffolding wholesale on first build write", async () => {
-    await seedWwwStaticWorkspace(project());
-    const result = await writeWwwStaticFile("proj-1", "index.html", "<h1>Bakery</h1>");
-    expect(result.saved).toBe(true);
-    expect(result.scaffold?.acted).toBe(true);
-    // Manifest consumed — the workspace is no longer scaffolding.
-    await expect(readWwwStaticFile("proj-1", ".litt/scaffold.json")).rejects.toMatchObject({
-      status: 404,
-    });
-    const index = await readWwwStaticFile("proj-1", "index.html");
-    expect(index.content).toBe("<h1>Bakery</h1>");
-  });
-
-  it("consumes the scaffold flag without deleting files on a non-scaffold first write", async () => {
-    await seedWwwStaticWorkspace(project());
-    const result = await writeWwwStaticFile("proj-1", "about.html", "<p>About</p>");
-    expect(result.scaffold).toBeUndefined();
-    const index = await readWwwStaticFile("proj-1", "index.html");
-    expect(index.content).toContain("LITT-WELCOME-SCREEN");
-    await expect(readWwwStaticFile("proj-1", ".litt/scaffold.json")).rejects.toMatchObject({
-      status: 404,
-    });
-  });
-
+describe("writeWwwStaticFile", () => {
   it("enforces the CAS revision check with the terminal's conflict shape", async () => {
     await writeWwwStaticFile("proj-1", "a.txt", "one");
     const read = await readWwwStaticFile("proj-1", "a.txt");

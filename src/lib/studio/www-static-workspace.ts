@@ -17,8 +17,11 @@ import type { CanonicalProject } from "@/lib/projects/types";
  * need no server to hold their files, so this module gives
  * static-template, LiTT-managed projects a file layer that lives with
  * www: rows in the existing `project_files` table (content columns
- * added by migration 20261217120000), seeded and served entirely from
- * the web process.
+ * added by migration 20261217120000), served entirely from the web
+ * process. Per Larry's clean-start ruling (2026-12-17), a www
+ * workspace starts COMPLETELY EMPTY — the old "Welcome to LiTT"
+ * starter scaffold is not seeded here; the first file in a new
+ * project is the first file the build actually writes.
  *
  * The terminal stays the workspace host for everything that truly
  * needs execution (framework projects, GitHub mirrors, dev servers,
@@ -36,13 +39,7 @@ import type { CanonicalProject } from "@/lib/projects/types";
 
 export const WWW_STATIC_WORKSPACE_ID_PREFIX = "www-static-";
 
-/** Marker stamped into the seeded welcome index.html (kept in sync with
- * terminal-server/workspace/welcome-screen.ts — the preview routes key
- * starter-content detection off this exact string). */
-export const WELCOME_SCREEN_MARKER = "LITT-WELCOME-SCREEN";
-
 const SCAFFOLD_DIR_NAME = ".litt";
-const SCAFFOLD_MANIFEST_PATH = ".litt/scaffold.json";
 
 /** Same caps the terminal enforces (WorkspaceSecurity.validateWritePayload). */
 const MAX_TEXT_WRITE_BYTES = 1 * 1024 * 1024;
@@ -171,173 +168,31 @@ function assertSafePath(path: string): void {
   }
 }
 
-// ─── Seeding ────────────────────────────────────────────────────────
-
-function buildWwwWelcomeHtml(): string {
-  return `<!-- ${WELCOME_SCREEN_MARKER}: blank-state of the LiTT builder. Not a project, not project content.
-     The agent MUST replace this file with the user's real project files as soon as it starts building. -->
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LiTT Studio &mdash; New Project</title>
-</head>
-<body>
-  <main>
-    <p>Workspace ready</p>
-    <h1>Welcome to LiTT</h1>
-    <p>Your AI workspace is ready. Tell LiTT what you want to build &mdash; a website, business, app, landing page, automation, or something completely new.</p>
-    <p>This is your blank workspace &mdash; not a website yet. As soon as LiTT creates your real files, this screen is replaced by your actual project.</p>
-  </main>
-</body>
-</html>
-`;
-}
-
-interface ScaffoldManifest {
-  version: number;
-  scaffolded: true;
-  marker: string;
-  templateId: string;
-  scaffoldFiles: string[];
-  hashes: Record<string, string>;
-  createdAt: string;
-}
+// ─── Provisioning ───────────────────────────────────────────────────
 
 /**
- * Provision the www static workspace for a project: seed the template
- * scaffold into project_files when the store is empty. Adoption-first,
- * mirroring prepareStaticWorkspace — existing rows are the project's
- * real content and are never overwritten or deleted here.
+ * Provision the www static workspace for a project. CLEAN START
+ * (Larry, 2026-12-17): a new www workspace holds NO files at all —
+ * in particular the terminal path's "Welcome to LiTT" starter
+ * scaffold (terminal-server/workspace/welcome-screen.ts) is NOT
+ * seeded here. Larry hates that screen, and the clean-start rules
+ * say a new project starts completely fresh: empty files, no
+ * inherited content. The first file in the project is the first
+ * file the build writes; until then the preview honestly reports
+ * not-started and the file list is empty.
+ *
+ * Nothing is written here by design — provisioning only names the
+ * workspace (the caller stamps the ID/root on the project row).
+ * Existing rows are never touched: a re-provision of a project that
+ * already has files is a no-op by construction.
  */
 export async function seedWwwStaticWorkspace(
   project: Pick<CanonicalProject, "id" | "templateId">,
 ): Promise<{ workspaceId: string; root: string }> {
-  const workspaceId = wwwStaticWorkspaceId(project.id);
-  const existing = await fetchAllRows(project.id);
-  if (existing.length > 0) {
-    return { workspaceId, root: wwwStaticWorkspaceRoot(project.id) };
-  }
-
-  const templateId = project.templateId ?? "blank-static";
-  if (templateId === "empty-static") {
-    // No seed: the agent creates the first artifact through the tool
-    // gateway, exactly like the terminal's empty-static path.
-    return { workspaceId, root: wwwStaticWorkspaceRoot(project.id) };
-  }
-
-  // Unknown non-framework templates fall back to the blank-static
-  // welcome seed; framework templates never reach this module
-  // (isWwwStaticProject excludes them).
-  const welcome = buildWwwWelcomeHtml();
-  const welcomeBytes = Buffer.from(welcome, "utf-8");
-  const manifest: ScaffoldManifest = {
-    version: 1,
-    scaffolded: true,
-    marker: WELCOME_SCREEN_MARKER,
-    templateId: "blank-static",
-    scaffoldFiles: ["index.html"],
-    hashes: { "index.html": sha256Hex(welcomeBytes) },
-    createdAt: new Date().toISOString(),
+  return {
+    workspaceId: wwwStaticWorkspaceId(project.id),
+    root: wwwStaticWorkspaceRoot(project.id),
   };
-  const now = new Date().toISOString();
-  const { error } = await supabaseAdmin.from("project_files").insert([
-    {
-      project_id: project.id,
-      path: "index.html",
-      file_type: "file",
-      language: "html",
-      size_bytes: welcomeBytes.length,
-      sha: sha256Hex(welcomeBytes),
-      content: welcome,
-      content_encoding: "utf-8",
-      is_generated: true,
-      created_at: now,
-      updated_at: now,
-    },
-    {
-      project_id: project.id,
-      path: SCAFFOLD_MANIFEST_PATH,
-      file_type: "file",
-      language: "json",
-      size_bytes: Buffer.byteLength(JSON.stringify(manifest), "utf-8"),
-      sha: sha256Hex(Buffer.from(JSON.stringify(manifest), "utf-8")),
-      content: JSON.stringify(manifest),
-      content_encoding: "utf-8",
-      is_generated: true,
-      created_at: now,
-      updated_at: now,
-    },
-  ]);
-  if (error) {
-    throw new Error(`Failed to seed www static workspace: ${error.message}`);
-  }
-  return { workspaceId, root: wwwStaticWorkspaceRoot(project.id) };
-}
-
-// ─── Scaffold replacement (mirror of terminal scaffold.ts) ──────────
-
-interface ScaffoldWriteOutcome {
-  acted: boolean;
-  removedFiles: string[];
-}
-
-/**
- * The manifest — never a text match — decides whether the workspace is
- * still on untouched starter scaffolding. A write targeting a scaffold
- * file is a build starting: remove the untouched scaffold files
- * wholesale before the write lands. Any other first write consumes the
- * flag and deletes nothing. Files whose bytes no longer match the
- * seeded hash are user-edited and are never deleted.
- */
-async function replaceScaffoldingForWrite(
-  projectId: string,
-  targetPath: string,
-): Promise<ScaffoldWriteOutcome> {
-  const manifestRow = await fetchRow(projectId, SCAFFOLD_MANIFEST_PATH);
-  if (!manifestRow?.content) return { acted: false, removedFiles: [] };
-
-  let manifest: ScaffoldManifest;
-  try {
-    manifest = JSON.parse(manifestRow.content) as ScaffoldManifest;
-  } catch {
-    return { acted: false, removedFiles: [] };
-  }
-  if (manifest.marker !== WELCOME_SCREEN_MARKER || !manifest.scaffolded) {
-    return { acted: false, removedFiles: [] };
-  }
-
-  const deleteManifest = async () => {
-    await supabaseAdmin
-      .from("project_files")
-      .delete()
-      .eq("project_id", projectId)
-      .eq("path", SCAFFOLD_MANIFEST_PATH);
-  };
-
-  if (!manifest.scaffoldFiles.includes(targetPath)) {
-    // First user-authored write elsewhere: consume the flag only.
-    await deleteManifest();
-    return { acted: false, removedFiles: [] };
-  }
-
-  const removedFiles: string[] = [];
-  for (const scaffoldPath of manifest.scaffoldFiles) {
-    const row = await fetchRow(projectId, scaffoldPath);
-    if (!row) continue;
-    const currentHash = sha256Hex(rowBytes(row));
-    if (currentHash === manifest.hashes[scaffoldPath]) {
-      await supabaseAdmin
-        .from("project_files")
-        .delete()
-        .eq("project_id", projectId)
-        .eq("path", scaffoldPath);
-      removedFiles.push(scaffoldPath);
-    }
-  }
-  await deleteManifest();
-  return { acted: removedFiles.length > 0, removedFiles };
 }
 
 // ─── File operations (terminal /ws-files response shapes) ───────────
@@ -365,7 +220,6 @@ export async function listWwwStaticFiles(
   const entries = new Map<string, { name: string; type: string }>();
   for (const row of rows) {
     if (dir && !row.path.startsWith(`${dir}/`)) continue;
-    if (!dir && row.path === SCAFFOLD_MANIFEST_PATH) continue;
     const rest = dir ? row.path.slice(dir.length + 1) : row.path;
     if (!rest) continue;
     const [head, ...tail] = rest.split("/");
@@ -444,7 +298,7 @@ export async function writeWwwStaticFile(
   content: string,
   encoding: "utf-8" | "base64" = "utf-8",
   expectedSha256?: string,
-): Promise<{ saved: boolean; workspaceId: string; scaffold?: { acted: boolean; removedFiles: string[] } }> {
+): Promise<{ saved: boolean; workspaceId: string }> {
   const normalized = normalizePath(path);
   assertSafePath(normalized);
   const workspaceId = wwwStaticWorkspaceId(projectId);
@@ -497,8 +351,6 @@ export async function writeWwwStaticFile(
     throw new WwwStaticFileError("Not a file", 400);
   }
 
-  const scaffold = await replaceScaffoldingForWrite(projectId, normalized);
-
   const now = new Date().toISOString();
   const { error } = await supabaseAdmin.from("project_files").upsert(
     {
@@ -517,11 +369,7 @@ export async function writeWwwStaticFile(
   if (error) {
     throw new Error(`Failed to write project file: ${error.message}`);
   }
-  return {
-    saved: true,
-    workspaceId,
-    ...(scaffold.acted ? { scaffold } : {}),
-  };
+  return { saved: true, workspaceId };
 }
 
 export async function deleteWwwStaticPath(

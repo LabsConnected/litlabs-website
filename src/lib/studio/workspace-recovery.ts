@@ -588,8 +588,9 @@ export async function provisionWorkspaceForProject(
 
     let result;
     if (wwwStatic && !hasTerminalWorkspace) {
-      // Seed the scaffold into the www file store and mark ready —
-      // no terminal call, so this succeeds while the terminal sleeps.
+      // Name the www workspace and mark ready — clean start, no
+      // files seeded, no terminal call, so this succeeds while the
+      // terminal sleeps.
       const seeded = await seedWwwStaticWorkspace(provisioningProject);
       result = {
         workspaceId: seeded.workspaceId,

@@ -250,25 +250,20 @@ export async function GET(
 
   // www-hosted static workspace (Option B): the same three signals,
   // read from the www file store — the terminal is never consulted
-  // and may be asleep or unconfigured.
+  // and may be asleep or unconfigured. www workspaces are clean-start
+  // (no starter scaffold is ever seeded), so `scaffolded` is always
+  // false and any file at all means the project was touched. The
+  // marker check stays as a defensive read only: a hand-written file
+  // carrying the welcome marker still reads as starter content,
+  // never as a built page.
   if (project && isWwwStaticWorkspaceId(project.workspaceId)) {
-    const [manifest, entry, listing] = await Promise.all([
-      readWwwStaticText(projectId, SCAFFOLD_MANIFEST_PATH).catch(() => null),
+    const [entry, listing] = await Promise.all([
       readWwwStaticText(projectId, ENTRY_FILE_PATH).catch(() => null),
       listWwwStaticFiles(projectId, ".").catch(() => null),
     ]);
-    const scaffolded = manifest !== null;
     const starterContent = entry !== null && entry.includes(WELCOME_SCREEN_MARKER);
-    const hasExtraFiles = (listing?.entries ?? []).some(
-      (e) => e.name !== ENTRY_FILE_PATH,
-    );
-    // Touched mirrors the terminal fallback (files beyond the seed),
-    // plus a rewritten entry: once the scaffold manifest is consumed
-    // and the entry no longer carries the marker, a build landed even
-    // if it produced only index.html.
-    const touched =
-      hasExtraFiles || (!scaffolded && entry !== null && !starterContent);
-    return NextResponse.json({ scaffolded, touched, starterContent });
+    const touched = (listing?.entries ?? []).length > 0;
+    return NextResponse.json({ scaffolded: false, touched, starterContent });
   }
 
   const terminalUnavailable = terminalNotConfiguredResponse();
