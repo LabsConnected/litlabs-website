@@ -55,6 +55,7 @@ import {
 import {
   _resetProviderHealthForTests,
   getProviderHealth,
+  isModelCoolingDown,
   planBasicRoutes,
   recordProviderFailure,
 } from "./provider-registry";
@@ -548,6 +549,30 @@ describe("V2 structured execution output limits", () => {
     // runs unshadowed by the new in-place retry above.
     const bodies = callsTo("openrouter").map((hit) => JSON.parse((hit[1] as { body: string }).body));
     expect(bodies.map((body) => body.max_tokens)).toEqual([8192, 4096]);
+  });
+
+  // 2026-12-17: live qualification attempt 13 — the in-place retry above
+  // used its one free attempt, that retry ALSO failed, and the generic
+  // model-scope cooldown benched the sole local-only route before the
+  // agent loop's own separate, already-bounded corrective-message retry
+  // (isPureToolCallParseFailure, agent-loop-v2.ts) got a turn with a
+  // fresh model call. This failure class must never cool the model down,
+  // not just skip the in-place retry once.
+  it("does not cool the model down even after the in-place retry itself fails", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-groq-key");
+    _resetProviderHealthForTests();
+    mockFetch.mockResolvedValue(makeSuccessResponse("llama-3.3-70b-versatile", "", [
+      { ...oneCall, function: { name: "write_file", arguments: '{"path":' } },
+    ]));
+    const error = await callLLMWithTools("sys", [{ role: "user", content: "build" }], [WRITE_TOOL])
+      .catch((err) => err);
+    expect(error).toBeInstanceOf(AllRoutesFailedError);
+    expect(error.failures.every((attempt: { class: string }) => attempt.class === "tool_call_parse_failed")).toBe(true);
+    // Every groq model this run tried — the route's default candidates,
+    // not just one — must come out of it uncooled.
+    for (const attempt of error.failures as Array<{ model: string }>) {
+      expect(isModelCoolingDown("groq", attempt.model)).toBe(false);
+    }
   });
 
   it("gives Gemini generation steps a larger budget, then retries a partial reply once with changed parameters", async () => {

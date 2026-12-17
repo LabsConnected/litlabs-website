@@ -3006,22 +3006,17 @@ export async function callLLMWithTools(
         // argument) is the model's intent landing wrong, the same shape as
         // bad_response above — not evidence the model can't do this at
         // all, which the very next model_unavailable-free attempt in the
-        // SAME run disproves. Without this, the generic model-scope cool
-        // below benches the model on the FIRST such slip; on the
-        // local-only lane this is often the sole eligible route, so a
-        // cooldown here guaranteed the next agent-loop step zero
-        // attemptable routes (verified live, qualification attempt 10) —
-        // masking the exact corrective-feedback retry
-        // isPureToolCallParseFailure (agent-loop-v2.ts) exists to run.
-        // Excludes the output-limit/budget-exhausted sub-cases (message
-        // text), which already have their own escalate-then-reset retry
-        // a few lines above this block (the fileGenerationBudget path) —
-        // retrying THOSE in place at the same budget would just repeat
-        // the same truncation, not give the model a cleaner shot.
+        // SAME run disproves. Excludes the output-limit/budget-exhausted
+        // sub-cases (message text), which already have their own
+        // escalate-then-reset retry a few lines above this block (the
+        // fileGenerationBudget path) — retrying THOSE in place at the
+        // same budget would just repeat the same truncation, not give
+        // the model a cleaner shot.
+        const recoverableParseFailure =
+          failure.class === "tool_call_parse_failed" && !/output limit|budget exhausted/i.test(failure.message);
         const parseFailureKey = `${route.provider}:${model}:tool_call_parse_failed`;
         if (
-          failure.class === "tool_call_parse_failed" &&
-          !/output limit|budget exhausted/i.test(failure.message) &&
+          recoverableParseFailure &&
           !retriedInPlace429.has(parseFailureKey) &&
           (!options?.deadlineMs || Date.now() + 5_000 < options.deadlineMs)
         ) {
@@ -3031,8 +3026,24 @@ export async function callLLMWithTools(
           continue;
         }
 
-        // Model-scope failure — cool the model, try the provider's next model.
-        recordModelFailure(route.provider, model);
+        // Model-scope failure — cool the model, try the provider's next
+        // model. recoverableParseFailure is exempted from the cooldown
+        // itself, not just the in-place retry above: without this, a
+        // SECOND consecutive malformed reply (the in-place retry above
+        // already spent) still benches the model before the agent loop's
+        // own separate, already-bounded corrective-message retry
+        // (isPureToolCallParseFailure, agent-loop-v2.ts,
+        // WRITE_RECOVERY_ATTEMPT_LIMIT) gets a turn — verified live
+        // (qualification attempt 13): the in-place retry's own failure
+        // triggered this cooldown, and the agent loop's retry then hit
+        // zero attemptable routes instead of a fresh model call. On the
+        // local-only lane this is often the sole eligible route, so this
+        // cooldown adds no fail-over protection for this class — only a
+        // chance to starve the mechanism meant to recover it, which is
+        // already bounded on its own.
+        if (!recoverableParseFailure) {
+          recordModelFailure(route.provider, model);
+        }
         recordModelAttemptOutcome(route.provider, model, false, failure.class);
       }
     }
