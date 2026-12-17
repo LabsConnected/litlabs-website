@@ -1,0 +1,115 @@
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { fetchBrainPrefix, applyBrainPrefix } from "./brain-caller";
+
+/**
+ * Packet (Larry, 2026-12-17) Part 2 — Studio chat does not call the n8n
+ * "LiTT Brain Reader" per turn yet. This module is the authorized
+ * server-side caller: holds the key, calls the reader, and never fails
+ * silently — a missing key, a Forbidden response, or a malformed body
+ * must all come back as a NAMED failure the caller can log/skip on, never
+ * a thrown exception and never a fake success.
+ */
+
+const ORIGINAL_KEY = process.env.LITT_BRAIN_KEY;
+
+beforeEach(() => {
+  process.env.LITT_BRAIN_KEY = "test-key-value";
+});
+
+afterEach(() => {
+  process.env.LITT_BRAIN_KEY = ORIGINAL_KEY;
+  vi.restoreAllMocks();
+});
+
+describe("fetchBrainPrefix", () => {
+  it("sends the key as X-LiTT-Brain-Key and returns the prefix on success", async () => {
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect((init?.headers as Record<string, string>)["X-LiTT-Brain-Key"]).toBe(
+        "test-key-value",
+      );
+      return new Response(JSON.stringify({ systemPromptPrefix: "LiTT was created by LiTTree LabStudios." }), {
+        status: 200,
+      });
+    });
+
+    const result = await fetchBrainPrefix({ fetchImpl: fetchImpl as unknown as typeof fetch });
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.systemPromptPrefix).toBe("LiTT was created by LiTTree LabStudios.");
+    }
+  });
+
+  it("never sends the key in the URL, only in the header", async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      expect(String(url)).not.toContain("test-key-value");
+      return new Response(JSON.stringify({ systemPromptPrefix: "x" }), { status: 200 });
+    });
+    await fetchBrainPrefix({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    expect(fetchImpl).toHaveBeenCalled();
+  });
+
+  it("returns a named failure, not a throw, when no key is configured", async () => {
+    delete process.env.LITT_BRAIN_KEY;
+    const fetchImpl = vi.fn();
+
+    const result = await fetchBrainPrefix({ fetchImpl: fetchImpl as unknown as typeof fetch });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toMatch(/LITT_BRAIN_KEY/);
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("returns a named failure on a Forbidden response, never the key in the reason", async () => {
+    const fetchImpl = vi.fn(async () => new Response("Forbidden", { status: 403 }));
+
+    const result = await fetchBrainPrefix({ fetchImpl: fetchImpl as unknown as typeof fetch });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toMatch(/403/);
+      expect(result.reason).not.toContain("test-key-value");
+    }
+  });
+
+  it("returns a named failure when the response has no systemPromptPrefix", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+    const result = await fetchBrainPrefix({ fetchImpl: fetchImpl as unknown as typeof fetch });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toMatch(/systemPromptPrefix/);
+    }
+  });
+
+  it("returns a named failure on a network error, never throws", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error("fetch failed: ECONNREFUSED");
+    });
+
+    await expect(
+      fetchBrainPrefix({ fetchImpl: fetchImpl as unknown as typeof fetch }),
+    ).resolves.toEqual(
+      expect.objectContaining({ ok: false, reason: expect.stringContaining("ECONNREFUSED") }),
+    );
+  });
+});
+
+describe("applyBrainPrefix", () => {
+  it("prepends the prefix to both systemPrompt and fullPrompt on success", () => {
+    const built = { systemPrompt: "base system", fullPrompt: "base full" };
+    applyBrainPrefix(built, { ok: true, systemPromptPrefix: "Brain says hi." });
+    expect(built.systemPrompt).toBe("Brain says hi.\n\nbase system");
+    expect(built.fullPrompt).toBe("Brain says hi.\n\nbase full");
+  });
+
+  it("leaves systemPrompt and fullPrompt untouched on failure", () => {
+    const built = { systemPrompt: "base system", fullPrompt: "base full" };
+    applyBrainPrefix(built, { ok: false, reason: "Brain Reader responded 403." });
+    expect(built.systemPrompt).toBe("base system");
+    expect(built.fullPrompt).toBe("base full");
+  });
+});
