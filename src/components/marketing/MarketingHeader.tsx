@@ -112,7 +112,9 @@ export default function MarketingHeader() {
           })}
         </nav>
 
-        <div className="flex items-center gap-2">
+        {/* gap-3 (not 2): on phones the Start free button sat right
+            against the menu button (Duet defect #20, 2026-12-17). */}
+        <div className="flex items-center gap-3">
           {!isLoaded ? (
             <span
               aria-hidden="true"
