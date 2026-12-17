@@ -65,6 +65,22 @@ export type ToolActivityRecord = {
 };
 
 /**
+ * Whether a successful file save supersedes a settled run failure
+ * (Duet defect #4, 2026-12-17: after a good hand-edit save, the header
+ * still showed the earlier run's "Failed" as if it were the current
+ * state). A save that landed AFTER the failed run settled is newer
+ * truth about the workspace than the failure record — the pill must
+ * clear. A save from before (or with no usable timestamps) never
+ * clears anything.
+ */
+export function failureSupersededBySave(
+  failedAt: number | null,
+  lastSaveAt: number | null,
+): boolean {
+  return failedAt !== null && lastSaveAt !== null && lastSaveAt > failedAt;
+}
+
+/**
  * The outcome of the most recent SETTLED run in the conversation.
  * Streaming/pending messages are skipped — a run in flight has no
  * outcome yet (live surfaces own that state). Returns null when no

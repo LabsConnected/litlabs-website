@@ -23,7 +23,7 @@ import { useCanonicalConversation } from "../hooks/useCanonicalConversation";
 import { downloadProjectExport } from "../lib/export-project";
 import { isOptimisticConversationId } from "../lib/optimistic-conversation";
 import { useMediaAttachToChat } from "../hooks/useMediaAttachToChat";
-import { latestRunOutcome, latestRunActivity, latestRunSettledAt, projectLastRun, projectLastRunSettledAt } from "../lib/last-run-outcome";
+import { latestRunOutcome, latestRunActivity, latestRunSettledAt, projectLastRun, projectLastRunSettledAt, failureSupersededBySave } from "../lib/last-run-outcome";
 import { approvalAwaitingDecision } from "../lib/approval-awaiting";
 import { useConversationStore } from "../stores/useConversationStore";
 import {
@@ -1711,6 +1711,15 @@ function CommandStudioContent() {
   const handleWorkspaceRevision = useCallback(() => {
     setWorkspaceRevision((value) => value + 1);
   }, []);
+  // When the last successful FILE SAVE landed (hand edits in the code
+  // editor). Distinct from handleWorkspaceRevision, which also fires
+  // for run-driven mutations: only a user save supersedes the settled
+  // failure record in the header pill (Duet defect #4).
+  const [lastFileSaveAt, setLastFileSaveAt] = useState<number | null>(null);
+  const handleFileSaved = useCallback(() => {
+    handleWorkspaceRevision();
+    setLastFileSaveAt(Date.now());
+  }, [handleWorkspaceRevision]);
   const handleWorkspacePrepared = useCallback(() => {
     void refreshCapabilitiesRef.current();
   }, []);
@@ -3676,21 +3685,29 @@ function CommandStudioContent() {
   const loadedConversationIds = useConversationStore((s) =>
     Object.keys(s.messagesByConversationId ?? {}).join(""),
   );
-  const lastRunFailed = (selectedRunOutcome ?? projectRunOutcome) === "failed";
-  // A new run supersedes the old failure record: while work is live the
-  // preview must not keep showing "last build failed" starter copy.
-  const lastRunFailureNote = executionRunning || conversation.busy ? null : projectRunFailureNote;
   // The failed run's finish time, from whichever derivation produced
   // the outcome: the open conversation's own settled run when it has
   // one, otherwise the project fallback's. Null when the record
   // carries no usable timestamp — surfaces then keep the undated label.
-  const lastRunFailedAt = !lastRunFailed
+  const settledFailedAt = (selectedRunOutcome ?? projectRunOutcome) !== "failed"
     ? null
     : selectedRunOutcome === "failed"
       ? selectedRunSettledAt
       : selectedRunOutcome === null
         ? projectRunSettledAt
         : null;
+  // A successful hand-edit save AFTER the failure settled is newer
+  // truth than the failure record (Duet defect #4): the pill clears
+  // instead of showing a stale "Failed" over a workspace the user has
+  // since saved successfully.
+  const failureClearedBySave = failureSupersededBySave(settledFailedAt, lastFileSaveAt);
+  const lastRunFailed =
+    (selectedRunOutcome ?? projectRunOutcome) === "failed" && !failureClearedBySave;
+  // A new run supersedes the old failure record: while work is live the
+  // preview must not keep showing "last build failed" starter copy.
+  const lastRunFailureNote =
+    executionRunning || conversation.busy || failureClearedBySave ? null : projectRunFailureNote;
+  const lastRunFailedAt = !lastRunFailed ? null : settledFailedAt;
 
   // Load the project's other conversations (most recent first, bounded)
   // until a settled run surfaces for the fallback above. Without this,
@@ -4158,7 +4175,7 @@ function CommandStudioContent() {
           branch={capabilities.activeBranch ?? capabilities.defaultBranch}
           workspaceStatus={capabilities.workspaceStatus}
           writeAccess={capabilities.writeAccess}
-          onSaved={handleWorkspaceRevision}
+          onSaved={handleFileSaved}
           onMutation={handleWorkspaceRevision}
           onWorkspacePrepared={handleWorkspacePrepared}
           onOpenMediaFile={handleOpenMediaFile}
@@ -4239,7 +4256,7 @@ function CommandStudioContent() {
     conversationId: conversation.selectedConversationId,
     workspaceRevision,
     healthRunTrigger,
-    onFilesSaved: handleWorkspaceRevision,
+    onFilesSaved: handleFileSaved,
     onWorkspacePrepared: handleWorkspacePrepared,
   };
 
@@ -4454,7 +4471,7 @@ function CommandStudioContent() {
             branch={capabilities.activeBranch ?? capabilities.defaultBranch}
             workspaceStatus={capabilities.workspaceStatus}
             writeAccess={capabilities.writeAccess}
-            onSaved={handleWorkspaceRevision}
+            onSaved={handleFileSaved}
             onMutation={handleWorkspaceRevision}
             onWorkspacePrepared={handleWorkspacePrepared}
             onOpenMediaFile={handleOpenMediaFile}
@@ -5276,7 +5293,7 @@ function CommandStudioContent() {
                     conversationId: conversation.selectedConversationId,
                     workspaceRevision,
                     healthRunTrigger,
-                    onFilesSaved: handleWorkspaceRevision,
+                    onFilesSaved: handleFileSaved,
                     onWorkspacePrepared: handleWorkspacePrepared,
                   }}
                 />
@@ -5474,7 +5491,7 @@ function CommandStudioContent() {
                     conversationId: conversation.selectedConversationId,
                     workspaceRevision,
                     healthRunTrigger,
-                    onFilesSaved: handleWorkspaceRevision,
+                    onFilesSaved: handleFileSaved,
                     onWorkspacePrepared: handleWorkspacePrepared,
                   }}
                 />
