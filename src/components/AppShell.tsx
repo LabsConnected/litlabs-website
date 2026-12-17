@@ -409,9 +409,9 @@ function TopBar() {
   const littHealth = useLittHealth();
   const systemPrefersDark = useSystemPrefersDark();
 
-  // Studio manages its own mobile chrome (header, bottom nav, composer),
-  // so the scrollable nav strip is skipped there — the single-row bar
-  // (logo + status + account) still renders.
+  // Android parity (Larry, 2026-12-16): the plain-label main menu
+  // strip renders on EVERY route, Studio included, so every main
+  // destination is reachable on a phone exactly as in the browser.
   const isStudio = pathname?.startsWith("/studio") ?? false;
   // On Studio routes the bar wears the Studio design (see
   // STUDIO_TOP_BAR_COLORS) while the effective mode is light; in Dark
@@ -529,17 +529,23 @@ function TopBar() {
         <IdentityDock T={T} />
       </div>
 
-      {/* Mobile nav strip — horizontally scrollable, skipped on Studio */}
-      {!isStudio && (
+      {/* Mobile main menu — every main destination, plain labels,
+          horizontally scrollable, on Studio too (Android parity). */}
         <nav
+          data-testid="mobile-main-menu"
           className="flex items-center gap-0.5 overflow-x-auto border-t px-2 py-1.5 md:hidden"
           style={{
             borderColor: `${T.borderColor}15`,
             scrollbarWidth: "none",
           }}
-          aria-label="Primary"
+          aria-label="Main menu"
         >
-          {mainItems.map((item) => (
+          {/* Inside Studio, Studio itself stays out — it is the current
+              workspace; every other main destination stays in. */}
+          {(isStudio
+            ? mainItems.filter((item) => item.label !== "Studio")
+            : mainItems
+          ).map((item) => (
             <TopNavItem
               key={item.label}
               item={item}
@@ -548,7 +554,6 @@ function TopBar() {
             />
           ))}
         </nav>
-      )}
     </header>
   );
 }

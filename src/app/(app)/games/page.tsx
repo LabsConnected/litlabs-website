@@ -27,7 +27,6 @@ import {
   type Game,
 } from "@/lib/games";
 import { listRetroGames, type RetroGameRecord } from "@/lib/retro-arcade";
-import { RetroArcadeHero } from "@/components/games/RetroArcadeHero";
 import { RetroArcadeEmbedded } from "@/components/games/RetroArcadeEmbedded";
 
 export default function GamesPage() {
@@ -165,7 +164,7 @@ export default function GamesPage() {
         {/* === LiTT ARCADE HERO === */}
         <section className="relative overflow-hidden border-b border-white/10">
           <div className="absolute inset-0 bg-[radial-gradient(circle_at_20%_0%,rgba(155,77,255,.15),transparent_40%),radial-gradient(circle_at_80%_10%,rgba(34,211,238,.1),transparent_35%)]" />
-          <div className="relative mx-auto max-w-[1500px] px-4 py-10 sm:px-6 sm:py-14">
+          <div className="relative mx-auto max-w-[1500px] px-4 py-6 sm:px-6 sm:py-8">
             {/* Back to Studio — visible on mobile where top nav is hidden */}
             <Link
               href="/studio"
@@ -177,12 +176,9 @@ export default function GamesPage() {
               <Image src="/logo-littree.svg" alt="LiTTree" width={24} height={24} className="h-6 w-6" />
               <p className="text-xs font-black uppercase tracking-[.3em] text-[#9B4DFF]">LiTT Arcade</p>
             </div>
-            <h1 className="mt-3 text-4xl font-black tracking-tight sm:text-5xl">Play instantly.</h1>
-            <p className="mt-3 max-w-xl text-base text-white/65">Classic browser games. No install. Instant play. Bring games you legally own.</p>
+            <h1 className="mt-3 text-3xl font-black tracking-tight sm:text-4xl">LiTT Arcade</h1>
+            <p className="mt-3 max-w-xl text-base text-white/65">Your full arcade is right here. Main games are underneath it.</p>
             <div className="mt-6 flex flex-wrap gap-3">
-              <Link href="/games/retro" className="inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-3 text-sm font-black text-on-accent transition-colors hover:bg-accent-strong">
-                <Gamepad2 size={16} /> Open Retro Arcade
-              </Link>
               <Link href="/games/dos" className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-5 py-3 text-sm font-black text-white transition-colors hover:bg-white/10">
                 <Play size={16} fill="currentColor" /> DOS Classics
               </Link>
@@ -199,89 +195,19 @@ export default function GamesPage() {
           </div>
         </section>
 
-        {/* === CONTINUE PLAYING === */}
-        {recentRetro && (
-          <section className="mx-auto max-w-[1500px] px-4 pt-8 sm:px-6">
-            <div className="mb-4">
-              <p className="text-[10px] font-black uppercase tracking-[.25em] text-accent">Continue Playing</p>
-              <h2 className="mt-1 text-xl font-black sm:text-2xl">Pick up where you left off</h2>
-            </div>
-            <Link href={`/games/retro/play/${recentRetro.id}`} className="group relative flex min-h-32 items-center overflow-hidden rounded-2xl border border-accent/20 bg-linear-to-r from-accent/10 via-[#15100a] to-transparent p-5 transition-colors hover:border-accent/40">
-              <div className="relative z-10 flex items-center gap-4">
-                <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-accent/20 text-accent">
-                  <Gamepad2 size={24} />
-                </span>
-                <div>
-                  <h3 className="text-lg font-black">{recentRetro.title}</h3>
-                  <p className="text-xs text-white/60">Retro Arcade · Last played on this device</p>
-                </div>
-                <span className="ml-4 flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-black text-black">
-                  <Play size={13} fill="currentColor" /> Resume
-                </span>
-              </div>
-            </Link>
-          </section>
-        )}
-
-        {/* === LiTT RETRO ARCADE — EMBEDDED STANDARD === */}
-        <section className="mx-auto max-w-[1500px] px-4 py-8 sm:px-6">
-          <RetroArcadeHero variant="banner" />
-          <div className="mt-6">
-            <RetroArcadeEmbedded />
-          </div>
+        {/* Full arcade opens right away — no cover picture to tap.
+            Larry, 2026-12-16: main games sit underneath it. */}
+        <section aria-label="Full retro arcade" className="mx-auto max-w-[1500px] px-4 py-6 sm:px-6">
+          <RetroArcadeEmbedded fullArcade />
         </section>
 
-        {/* === PLAY-IN-LITT PROMISE === */}
-        <section className="mx-auto max-w-[1500px] px-4 py-8 sm:px-6">
-          <div className="mb-5">
-            <p className="text-[10px] font-black uppercase tracking-[.25em] text-accent">The LiTT play promise</p>
-            <h2 className="mt-1 text-xl font-black sm:text-2xl">Less link-hopping. More playing.</h2>
-          </div>
-          <div className="grid gap-3 md:grid-cols-3">
-            {[
-              { title: "Curated, not dumped", detail: "Every title earns its place with real gameplay, clear controls, and quality cover art.", color: "#a8ff2f" },
-              { title: "Play inside LiTTree", detail: "Featured games launch in the Game Cloud player whenever the publisher supports secure embedding.", color: "#65f4ff" },
-              { title: "Private retro library", detail: "Your own legal cartridges stay in this browser with local saves and recovery controls.", color: "#a970ff" },
-            ].map((item) => (
-              <div key={item.title} className="relative overflow-hidden rounded-2xl border p-5" style={{ borderColor: `${item.color}28`, background: `linear-gradient(145deg, ${item.color}12, rgba(255,255,255,.02))` }}>
-                <div className="mb-4 h-1.5 w-12 rounded-full" style={{ backgroundColor: item.color, boxShadow: `0 0 18px ${item.color}` }} />
-                <h3 className="text-sm font-black text-white">{item.title}</h3>
-                <p className="mt-2 text-xs leading-5 text-white/60">{item.detail}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        {/* === BUILD A GAME IN STUDIO === */}
-        <section className="mx-auto max-w-[1500px] px-4 py-8 sm:px-6">
-          <div className="flex flex-col items-start gap-4 rounded-3xl border border-white/10 bg-linear-to-br from-violet-500/10 to-transparent p-6 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <p className="text-[10px] font-black uppercase tracking-[.25em] text-violet-400">Build with LiTT</p>
-              <h2 className="mt-2 text-xl font-black sm:text-2xl">Game building is coming to Studio</h2>
-              <p className="mt-2 max-w-md text-sm text-white/65">We&apos;re teaching LiTT&apos;s agents to design, code, and ship original mini-games — no engine setup required. Today, start with game art in the image tool.</p>
-            </div>
-            <Link href="/studio?creator=image" className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-accent px-5 py-3 text-sm font-black text-on-accent transition-colors hover:bg-accent-strong">
-              <Wand2 size={16} /> Open Image Studio
-            </Link>
-          </div>
-        </section>
-
-        {/* === LEGAL / PRIVATE STORAGE NOTE === */}
-        <section className="mx-auto max-w-[1500px] px-4 pb-12 sm:px-6">
-          <div className="flex items-start gap-3 rounded-2xl border border-emerald-400/15 bg-emerald-400/4 p-4">
-            <ShieldCheck size={18} className="mt-0.5 shrink-0 text-emerald-300" />
-            <p className="text-xs leading-5 text-white/60">
-              LiTTree does not provide commercial ROM files. Only import games you own or public-domain homebrew. Your imported files remain in your browser.
-            </p>
-          </div>
-        </section>
 
         {/* === QUICK PLAY === */}
         <section id="quick-play" className="mx-auto max-w-[1500px] px-4 py-8 sm:px-6">
           <div className="mb-5 flex items-end justify-between gap-3">
             <div>
               <p className="text-[10px] font-black uppercase tracking-[.25em] text-[#9B4DFF]">LiTT Arcade</p>
-              <h2 className="mt-1 text-xl font-black sm:text-2xl">Browser games — no install</h2>
+              <h2 className="mt-1 text-xl font-black sm:text-2xl">Main games</h2>
               <p className="mt-1 text-xs text-white/50">Curated classics &amp; originals. Branded, honest, instant-play.</p>
             </div>
             <div className="relative w-full max-w-48">
@@ -407,6 +333,75 @@ export default function GamesPage() {
               <button onClick={() => setSearchQuery("")} className="mt-3 rounded-lg border border-white/10 px-4 py-2 text-sm text-white/60 hover:bg-white/5">Clear search</button>
             </div>
           )}
+        </section>
+
+        {/* === CONTINUE PLAYING === */}
+        {recentRetro && (
+          <section className="mx-auto max-w-[1500px] px-4 pt-8 sm:px-6">
+            <div className="mb-4">
+              <p className="text-[10px] font-black uppercase tracking-[.25em] text-accent">Continue Playing</p>
+              <h2 className="mt-1 text-xl font-black sm:text-2xl">Pick up where you left off</h2>
+            </div>
+            <Link href={`/games/retro/play/${recentRetro.id}`} className="group relative flex min-h-32 items-center overflow-hidden rounded-2xl border border-accent/20 bg-linear-to-r from-accent/10 via-[#15100a] to-transparent p-5 transition-colors hover:border-accent/40">
+              <div className="relative z-10 flex items-center gap-4">
+                <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-accent/20 text-accent">
+                  <Gamepad2 size={24} />
+                </span>
+                <div>
+                  <h3 className="text-lg font-black">{recentRetro.title}</h3>
+                  <p className="text-xs text-white/60">Retro Arcade · Last played on this device</p>
+                </div>
+                <span className="ml-4 flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-black text-black">
+                  <Play size={13} fill="currentColor" /> Resume
+                </span>
+              </div>
+            </Link>
+          </section>
+        )}
+
+        {/* === PLAY-IN-LITT PROMISE === */}
+        <section className="mx-auto max-w-[1500px] px-4 py-8 sm:px-6">
+          <div className="mb-5">
+            <p className="text-[10px] font-black uppercase tracking-[.25em] text-accent">The LiTT play promise</p>
+            <h2 className="mt-1 text-xl font-black sm:text-2xl">Less link-hopping. More playing.</h2>
+          </div>
+          <div className="grid gap-3 md:grid-cols-3">
+            {[
+              { title: "Curated, not dumped", detail: "Every title earns its place with real gameplay, clear controls, and quality cover art.", color: "#a8ff2f" },
+              { title: "Play inside LiTTree", detail: "Featured games launch in the Game Cloud player whenever the publisher supports secure embedding.", color: "#65f4ff" },
+              { title: "Private retro library", detail: "Your own legal cartridges stay in this browser with local saves and recovery controls.", color: "#a970ff" },
+            ].map((item) => (
+              <div key={item.title} className="relative overflow-hidden rounded-2xl border p-5" style={{ borderColor: `${item.color}28`, background: `linear-gradient(145deg, ${item.color}12, rgba(255,255,255,.02))` }}>
+                <div className="mb-4 h-1.5 w-12 rounded-full" style={{ backgroundColor: item.color, boxShadow: `0 0 18px ${item.color}` }} />
+                <h3 className="text-sm font-black text-white">{item.title}</h3>
+                <p className="mt-2 text-xs leading-5 text-white/60">{item.detail}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* === BUILD A GAME IN STUDIO === */}
+        <section className="mx-auto max-w-[1500px] px-4 py-8 sm:px-6">
+          <div className="flex flex-col items-start gap-4 rounded-3xl border border-white/10 bg-linear-to-br from-violet-500/10 to-transparent p-6 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-[.25em] text-violet-400">Build with LiTT</p>
+              <h2 className="mt-2 text-xl font-black sm:text-2xl">Game building is coming to Studio</h2>
+              <p className="mt-2 max-w-md text-sm text-white/65">We&apos;re teaching LiTT&apos;s agents to design, code, and ship original mini-games — no engine setup required. Today, start with game art in the image tool.</p>
+            </div>
+            <Link href="/studio?creator=image" className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-accent px-5 py-3 text-sm font-black text-on-accent transition-colors hover:bg-accent-strong">
+              <Wand2 size={16} /> Open Image Studio
+            </Link>
+          </div>
+        </section>
+
+        {/* === LEGAL / PRIVATE STORAGE NOTE === */}
+        <section className="mx-auto max-w-[1500px] px-4 pb-12 sm:px-6">
+          <div className="flex items-start gap-3 rounded-2xl border border-emerald-400/15 bg-emerald-400/4 p-4">
+            <ShieldCheck size={18} className="mt-0.5 shrink-0 text-emerald-300" />
+            <p className="text-xs leading-5 text-white/60">
+              LiTTree does not provide commercial ROM files. Only import games you own or public-domain homebrew. Your imported files remain in your browser.
+            </p>
+          </div>
         </section>
 
         {/* === GAME PLAYER OVERLAY === */}
