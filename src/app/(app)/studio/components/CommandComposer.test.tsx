@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 
 // Mock the voice session context before importing the composer.
@@ -768,6 +768,25 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
     expect(screen.getByTestId("settings-status-row")).toHaveTextContent("Live feed connected");
     fireEvent.click(screen.getByTestId("settings-live-site-toggle"));
     expect(onOpenLiveSite).toHaveBeenCalledTimes(1);
+  });
+
+  it("selected preset tile stacks name, locale and badge so nothing crushes or wraps mid-token", () => {
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
+    // Every tile stacks its lines full-width, so any preset can be the
+    // selected one: the name never truncates to "W." and the locale
+    // never wraps "en-" / "US" the way the old side-by-side row did.
+    for (const option of screen.getAllByTestId("voice-preset-option")) {
+      expect(option.className).toContain("flex-col");
+    }
+    const woman = screen.getByRole("button", { name: /Woman/ });
+    expect(within(woman).getByText("Woman")).toBeInTheDocument();
+    const locale = within(woman).getByText("en-US");
+    expect(locale.className).toContain("whitespace-nowrap");
+    expect(within(woman).getByText("Selected")).toBeInTheDocument();
+    // The footer status shows in full next to the Live Site switch
+    // instead of ellipsizing to "Live feed conne…".
+    expect(screen.getByText("Live feed connected").className).not.toContain("truncate");
   });
 });
 
