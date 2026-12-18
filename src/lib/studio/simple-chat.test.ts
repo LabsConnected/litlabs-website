@@ -36,6 +36,50 @@ describe("isSimpleChatMessage", () => {
   });
 });
 
+describe("isSimpleChatMessage — voice attention / transport checks (2026-12-18)", () => {
+  it("matches bare mic / attention checks, spoken style included", () => {
+    for (const m of [
+      "can you hear me now",
+      "Can you hear me?",
+      "could you hear me",
+      "can you see me",
+      "could you see me now",
+      "are you listening",
+      "Are you hearing me?",
+      "mic check",
+      "Mike check!",
+      "is this thing on",
+      "is this thing on?",
+    ]) {
+      expect(isSimpleChatMessage(m), m).toBe(true);
+    }
+  });
+
+  it("never steals a polite command or a check-in with a task attached", () => {
+    for (const m of [
+      "can you make the header blue",
+      "can you add a booking form",
+      "can you hear me? now make the header blue",
+      "can you hear me now make the header blue",
+      "can you see my screen",
+      "are you listening to the build logs",
+    ]) {
+      expect(isSimpleChatMessage(m), m).toBe(false);
+    }
+  });
+
+  it("keeps bare affirmations on the continuation path, not the fast lane", () => {
+    for (const m of ["yes", "yeah", "go ahead", "do it", "sounds good, do it"]) {
+      expect(isSimpleChatMessage(m), m).toBe(false);
+    }
+  });
+
+  it("stays eligible through isSimpleChatEligible on the Auto default", () => {
+    expect(isSimpleChatEligible("can you hear me now", { category: "auto", model: "auto" })).toBe(true);
+    expect(isSimpleChatEligible("can you hear me now", { category: "local" })).toBe(false);
+  });
+});
+
 describe("simpleChatPrompt", () => {
   it("stays compact and does not overclaim status", () => {
     const prompt = simpleChatPrompt("are you working yet");

@@ -228,6 +228,48 @@ export function phaseHeadline(phase: ExecutionPhase): string {
   }
 }
 
+/**
+ * Rotating progress suffixes, gated by phase (2026-12-18). The rotation
+ * used to be lane-blind: every running turn cycled build-stage text —
+ * "Checking photos and sections…" — even for a plain chat turn with no
+ * build, no photos, and no sections (the Dec 15 incident documented in
+ * simple-chat.ts). Build-stage labels may only rotate while the run is
+ * in a build/execution phase against the project; every other phase
+ * rotates neutral labels that claim nothing about building. "creating"
+ * (media generation) rotates the neutral set on purpose: the build
+ * labels name page construction, which a media run is not doing.
+ */
+export const BUILD_PROGRESS_SUFFIXES = [
+  "Reading your project",
+  "Planning the build",
+  "Writing the page",
+  "Checking photos and sections",
+  "Verifying the preview",
+] as const;
+
+export const NEUTRAL_PROGRESS_SUFFIXES = [
+  "Thinking",
+  "Working on it",
+  "Checking",
+  "Answering",
+] as const;
+
+const BUILD_EXECUTION_PHASES: ReadonlySet<ExecutionPhase> = new Set([
+  "inspecting",
+  "editing",
+  "running",
+  "testing",
+  "verifying",
+  "deploying",
+]);
+
+export function progressSuffixFor(phase: ExecutionPhase, elapsedS: number): string {
+  const suffixes = BUILD_EXECUTION_PHASES.has(phase)
+    ? BUILD_PROGRESS_SUFFIXES
+    : NEUTRAL_PROGRESS_SUFFIXES;
+  return suffixes[Math.floor(elapsedS / 3) % suffixes.length];
+}
+
 /** Event types too low-level for the compact chat progress list. */
 const PROGRESS_HIDDEN_TYPES = new Set(["reasoning", "status", "model_routing"]);
 
@@ -258,7 +300,7 @@ function StreamingProgress() {
   useEffect(() => { if (!isRunning) return; const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, [isRunning]);
   if (!isRunning) return null;
   const elapsedS = runStartedAt ? Math.max(0, Math.floor((now - runStartedAt) / 1000)) : 0;
-  const rotating = ["Reading your project", "Planning the build", "Writing the page", "Checking photos and sections", "Verifying the preview"][Math.floor(elapsedS / 3) % 5];
+  const rotating = progressSuffixFor(phase, elapsedS);
 
   const lastPreview = [...events].reverse().find((e) => e.type === "preview");
   const lastDeploy = [...events].reverse().find((e) => e.type === "deploy");

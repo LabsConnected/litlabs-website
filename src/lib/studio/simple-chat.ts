@@ -21,6 +21,14 @@ const SIMPLE_CHAT_PATTERNS: RegExp[] = [
   /^what is up[?!. ]*$/i,
   /^(are|r) you (working|there|awake|online|ready|good|ok|okay)( yet| now)?[?!. ]*$/i,
   /^you (there|working|awake|online|ready)[?!. ]*$/i,
+  // Voice attention / transport checks (2026-12-18): a bare mic check is
+  // a status check, not a task. Whole-message anchored like every shape
+  // above, so a check-in with a command attached ("can you hear me? now
+  // make the header blue") still misses and takes the normal path.
+  /^(can|could) you (hear|see) me( now)?[?!. ]*$/i,
+  /^are you (listening|hearing me)[?!. ]*$/i,
+  /^(mic|mike) check[?!. ]*$/i,
+  /^is this thing on[?!. ]*$/i,
   /^(good )?(morning|afternoon|evening)[!. ]*$/i,
   /^how are you( doing)?[?!. ]*$/i,
   /^(thanks|thank you|thx)[!. ]*$/i,
