@@ -29,7 +29,31 @@ export type ProgressEvent =
   | { type: "deploy_status"; status: string; deploymentId?: string }
   | { type: "deploy_result"; success: boolean; productionUrl?: string | null; error?: string }
   | { type: "deploy_verify"; url: string; success: boolean; detail?: string }
-  | { type: "finished"; totalSteps: number; totalDurationMs: number; success?: boolean }
+  | {
+      type: "finished";
+      totalSteps: number;
+      totalDurationMs: number;
+      success?: boolean;
+      /**
+       * The loop's own settlement outcome for this segment (rerun #4
+       * defect, 2026-12-18). `success` above conjoins the settlement
+       * with the loop-local quality verdict — but on orchestrated
+       * paths (launch flow, approval resume) the quality finale is
+       * computed AGAIN by the orchestrator once preview evidence
+       * lands, so a segment can settle "completed" while its local
+       * verdict is still failing on evidence it cannot own yet
+       * (the preview/run stage). The persistence layer needs the two
+       * apart to classify the step truthfully: a completed segment
+       * with a pending verdict is not a failed run.
+       */
+      outcome?: "completed" | "failed";
+      /** The loop-local quality verdict when a gate ran. */
+      qualityPassed?: boolean;
+      /** The loop-local quality verdict's reason when it did not pass. */
+      qualityReason?: string;
+      /** Primary failure reason when the settlement failed. */
+      failureReason?: string;
+    }
   | { type: "cancelled"; reason: string }
   | { type: "model_routing"; model: string; provider: string; fallbackFrom?: string; category?: string; latencyMs?: number; canonicalId?: string; configSource?: "code-default" | "env-override" | "registry"; failover?: SanitizedRouteAttempt[] }
   /**

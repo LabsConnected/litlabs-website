@@ -86,11 +86,34 @@ function isStale(updatedAt: string, nowMs: number): boolean {
   return nowMs - ts > STALE_PROVISIONING_MS;
 }
 
+/**
+ * Internal provisioning diagnostics that are code, not copy. These
+ * strings are thrown/stored by the provisioning layer
+ * (verifyProjectWorkspace's "Workspace not provisioned", the
+ * recovery layer's "Project has no valid source for workspace
+ * provisioning", …) and used to reach the Projects card verbatim —
+ * "Setup failed: Workspace not provisioned" (Studio journey QA,
+ * 2026-12-18). They name an internal state, tell the user nothing
+ * about what happened or what to do, so they are never user-facing
+ * detail: the card falls back to the plain honest sentence and the
+ * Retry setup action is the next step.
+ */
+const INTERNAL_ERROR_PATTERNS: RegExp[] = [
+  /^workspace not provisioned\b/i,
+  /^workspace not ready\b/i,
+  /^workspace root missing\b/i,
+  /^workspace provisioning\b/i,
+  /no valid source for workspace provisioning/i,
+  /^project not found$/i,
+  /^forbidden$/i,
+];
+
 function userFacingErrorDetail(error: string): string | null {
   const trimmed = error.trim();
   // Stored provider payloads are diagnostics, not card copy. In
   // particular, request ids must never reach the Projects page.
   if (trimmed.startsWith("{") || /"request_id"\s*:/.test(trimmed)) return null;
+  if (INTERNAL_ERROR_PATTERNS.some((pattern) => pattern.test(trimmed))) return null;
   return trimmed;
 }
 
