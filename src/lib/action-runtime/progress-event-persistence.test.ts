@@ -134,6 +134,44 @@ describe("mapProgressEventToActionEvent", () => {
     expect(cancelled?.type).toBe("run.cancelled");
   });
 
+  it("classifies a completed segment with a pre-evidence quality verdict as segment_finished, not failed (rerun #4)", () => {
+    // The approval-resume tail: the loop settled COMPLETED but its
+    // quality finale ran before preview evidence existed, so the
+    // wire success flag is false. The persisted step must not read
+    // as a failed run — the reason stays visible on the payload.
+    const mapped = mapProgressEventToActionEvent({
+      type: "finished",
+      totalSteps: 9,
+      totalDurationMs: 4200,
+      success: false,
+      outcome: "completed",
+      qualityPassed: false,
+      qualityReason: "Missing required stage evidence: run",
+    });
+    expect(mapped?.type).toBe("agent.status");
+    expect(mapped?.payload.kind).toBe("segment_finished");
+    expect(mapped?.payload.qualityPassed).toBe(false);
+    expect(mapped?.payload.qualityReason).toBe(
+      "Missing required stage evidence: run",
+    );
+    expect(mapped?.payload.label).toMatch(/Segment finished/);
+  });
+
+  it("keeps a genuinely failed settlement as agent.failed and carries its reason", () => {
+    const mapped = mapProgressEventToActionEvent({
+      type: "finished",
+      totalSteps: 4,
+      totalDurationMs: 900,
+      success: false,
+      outcome: "failed",
+      failureReason: "The model route failed before any work landed.",
+    });
+    expect(mapped?.type).toBe("agent.failed");
+    expect(mapped?.payload.error).toBe(
+      "The model route failed before any work landed.",
+    );
+  });
+
   it("maps approval_required, preview_result, and deploy_result", () => {
     expect(
       mapProgressEventToActionEvent({ type: "approval_required", toolId: "deploy.netlify", reason: "publish" })?.type,

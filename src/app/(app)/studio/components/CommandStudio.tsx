@@ -53,6 +53,7 @@ import {
   shouldClearPendingProjectNavigation,
   takeFirstRunPrompt,
 } from "../lib/first-run-handoff";
+import { conversationBuildProjectId } from "../lib/conversation-project-attach";
 
 import CommandStudioHeader from "./CommandStudioHeader";
 import StudioDock, { type StudioDockTab } from "./StudioDock";
@@ -295,6 +296,17 @@ function CommandStudioContent() {
   const executionHint = useMemo(
     () => deriveExecutionHint(runtimeFeedFreshness, runtimeState),
     [runtimeFeedFreshness, runtimeState],
+  );
+  // Post-build attach (rerun #4 defect #1): once the selected
+  // conversation carries build evidence, its bound project becomes
+  // the URL-pin fallback below — the run's own project, surfaced by
+  // the state→URL effect exactly like a resolved project. Null until
+  // a build lands, so plain chat never attaches the minted project.
+  const conversationAttachProjectId = useConversationStore((s) =>
+    conversationBuildProjectId(s, {
+      urlProjectId: activeProjectId,
+      resolvedProjectId: capabilities.projectId,
+    }),
   );
   const selectedModel = useStudioModelStore((s) => s.selectedModel);
   const setModelScope = useStudioModelStore((s) => s.setScope);
@@ -2251,7 +2263,7 @@ function CommandStudioContent() {
     }
     const projectId = resolveActiveProjectIdForUrl(
       pendingProjectId ?? searchParams.get("project"),
-      pendingProjectId ?? capabilities.projectId,
+      pendingProjectId ?? capabilities.projectId ?? conversationAttachProjectId,
     );
     if (projectId) params.set("project", projectId);
     params.delete("prompt");
@@ -2291,7 +2303,7 @@ function CommandStudioContent() {
     // into the URL as soon as resolution completes, not only on the next
     // destination change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, capabilities.projectId, searchParams]);
+  }, [destination, studioMode, createMode, moreMode, workSurface, pathname, router, studioShellActive, stageSurface, capabilities.projectId, conversationAttachProjectId, searchParams]);
 
   // Handle legacy "studio:switch-tool" events emitted from inside tools.
   useEffect(() => {
