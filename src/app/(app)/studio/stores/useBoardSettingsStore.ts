@@ -89,7 +89,9 @@ export type BoardZoomLevel = (typeof BOARD_ZOOM_LEVELS)[number];
  * has never made the choice — the effective mode then resolves to
  * "board", unless the pre-switch escape-hatch key
  * `litt:studio:layout-mode` holds an explicit "classic". A persisted
- * explicit choice always wins. The resolution lives in
+ * explicit choice wins only when it was saved in the hybrid era
+ * (see `layoutModePrefVersion`): his 2026-12-17 fix ruling treats a
+ * pre-hybrid stored choice as never chosen. The resolution lives in
  * useStudioLayoutMode; this field is only the persisted explicit
  * choice.
  */
@@ -99,10 +101,31 @@ export const STUDIO_LAYOUT_MODE_OPTIONS: { value: StudioLayoutMode; label: strin
   { value: "classic", label: "Regular" },
 ];
 
+/**
+ * Version stamp for the stored layout preference. Version 1 is every
+ * preference saved BEFORE the hybrid Board existed — including
+ * payloads written before this field existed at all (the merge below
+ * reads a missing field as version 1). Version 2 is the hybrid era:
+ * `setLayoutMode` stamps it on every explicit choice made by code
+ * that knows the hybrid exists. Larry's 2026-12-17 fix ruling: a
+ * pre-hybrid stored choice is treated as never chosen, so everyone
+ * lands on the hybrid; a hybrid-era choice persists and wins,
+ * including a deliberate switch back to Regular. The gate itself
+ * lives in useStudioLayoutMode; this field is only the stamp.
+ */
+export const STUDIO_LAYOUT_PREF_VERSION_PRE_HYBRID = 1;
+export const STUDIO_LAYOUT_PREF_VERSION_HYBRID = 2;
+
 export interface BoardSettings {
   /** Explicit layout choice from the crossbreed switch (Amendment 8);
    *  null = never chosen (see StudioLayoutMode). */
   layoutMode: StudioLayoutMode | null;
+  /** Era stamp for `layoutMode` (see STUDIO_LAYOUT_PREF_VERSION_*):
+   *  the preference version under which the choice above was saved.
+   *  A choice stamped below the hybrid era is treated as never
+   *  chosen by useStudioLayoutMode. Defaults to the pre-hybrid
+   *  version — an unversioned stored choice is a pre-hybrid one. */
+  layoutModePrefVersion: number;
   openSize: BoardOpenSizeMode;
   /** Maximize snaps the panel to fill the whole visible board. */
   maximizeSnapFull: boolean;
@@ -120,6 +143,7 @@ export interface BoardSettings {
 
 export const DEFAULT_BOARD_SETTINGS: BoardSettings = {
   layoutMode: null,
+  layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_PRE_HYBRID,
   openSize: "full",
   maximizeSnapFull: true,
   maximizeDoubleClickHeader: true,
@@ -179,6 +203,15 @@ function mergeBoardSettings(persisted: unknown, current: BoardSettingsStore): Bo
       p.layoutMode === "board" || p.layoutMode === "classic" || p.layoutMode === null
         ? p.layoutMode
         : current.layoutMode,
+    // A payload saved before this field existed carries no stamp —
+    // that IS the pre-hybrid version, so it falls back to the
+    // current (pre-hybrid) default instead of being read as new.
+    layoutModePrefVersion:
+      typeof p.layoutModePrefVersion === "number" &&
+      Number.isFinite(p.layoutModePrefVersion) &&
+      p.layoutModePrefVersion >= STUDIO_LAYOUT_PREF_VERSION_HYBRID
+        ? p.layoutModePrefVersion
+        : current.layoutModePrefVersion,
     openSize:
       p.openSize === "remember" || p.openSize === "smart" || p.openSize === "full"
         ? p.openSize
@@ -215,8 +248,14 @@ export const useBoardSettingsStore = create<BoardSettingsStore>()(
       ...DEFAULT_BOARD_SETTINGS,
       toolbarPanels: { ...DEFAULT_BOARD_SETTINGS.toolbarPanels },
 
+      // Every explicit choice is stamped with the hybrid-era
+      // preference version, so a choice made now outlives the
+      // pre-hybrid gate in useStudioLayoutMode.
       setLayoutMode: (mode) =>
-        set({ layoutMode: mode === "classic" ? "classic" : "board" }),
+        set({
+          layoutMode: mode === "classic" ? "classic" : "board",
+          layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+        }),
       setOpenSize: (mode) =>
         set({
           openSize:
@@ -246,6 +285,7 @@ export const useBoardSettingsStore = create<BoardSettingsStore>()(
       merge: mergeBoardSettings,
       partialize: (s) => ({
         layoutMode: s.layoutMode,
+        layoutModePrefVersion: s.layoutModePrefVersion,
         openSize: s.openSize,
         maximizeSnapFull: s.maximizeSnapFull,
         maximizeDoubleClickHeader: s.maximizeDoubleClickHeader,
@@ -290,6 +330,7 @@ export function getBoardSettings(): BoardSettings {
   const s = useBoardSettingsStore.getState();
   return {
     layoutMode: s.layoutMode,
+    layoutModePrefVersion: s.layoutModePrefVersion,
     openSize: s.openSize,
     maximizeSnapFull: s.maximizeSnapFull,
     maximizeDoubleClickHeader: s.maximizeDoubleClickHeader,

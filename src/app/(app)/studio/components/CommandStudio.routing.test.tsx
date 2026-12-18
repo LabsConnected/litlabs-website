@@ -470,6 +470,10 @@ if (!Element.prototype.scrollTo) {
 }
 
 import CommandStudio from "./CommandStudio";
+import {
+  STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+  useBoardSettingsStore,
+} from "../stores/useBoardSettingsStore";
 
 async function renderCommandStudio() {
   const user = userEvent.setup();
@@ -501,6 +505,12 @@ describe("CommandStudio — mounted Work-surface routing", () => {
     // These suites assert the classic shell topology (panel + dock +
     // workspace tabs). The default layout is now the freeform canvas
     // compositor — pin classic so the assertions stay meaningful.
+    // The escape hatch only counts with a hybrid-era pref stamp —
+    // an unversioned pre-hybrid value reads as never chosen
+    // (versioned preference, Larry 2026-12-17).
+    useBoardSettingsStore.setState({
+      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+    });
     localStorage.setItem("litt:studio:layout-mode", "classic");
     window.innerHeight = 844;
     Object.defineProperty(window, "visualViewport", {

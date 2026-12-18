@@ -14,24 +14,38 @@
  * Settings menu, and the legacy escape hatch all still land a user
  * in Regular, and an explicit choice always wins over the default.
  *
- * Resolution order for the effective mode:
+ * The preference is VERSIONED (Larry's 2026-12-17 fix ruling). A
+ * stored choice saved before the hybrid existed — stamped below
+ * STUDIO_LAYOUT_PREF_VERSION_HYBRID in the settings store, which
+ * includes every unversioned payload — is treated as never chosen:
+ * those values are leftovers from when Regular was the default, and
+ * honoring them landed Larry's PC in Regular even after the hybrid
+ * became the default. A choice made in the hybrid era is stamped
+ * current by `setLayoutMode` and persists and wins, including a
+ * deliberate switch back to Regular.
+ *
+ * Resolution order for the effective mode (after the version gate):
  *   1. The explicit choice persisted in useBoardSettingsStore
  *      (`layoutMode`), set by the Settings toggle, the header layout
  *      switch, or the Board Settings menu. Once a user makes the
- *      choice, this always wins.
+ *      choice in the hybrid era, this always wins.
  *   2. The pre-switch escape hatch: localStorage
  *      `litt:studio:layout-mode` === "classic" (PR #988's hidden
  *      pref, read once at mount — the exact read CommandStudio
- *      always did, so an explicit opt-out to Regular survives).
+ *      always did, so an explicit opt-out to Regular survives —
+ *      when it was saved in the hybrid era; an unversioned leftover
+ *      value is gated out with the rest of the pre-hybrid prefs).
  *   3. "board" — the hybrid, the default (Larry, 2026-12-17).
  *
  * Flipping the choice writes BOTH stores: the settings store (the
- * durable explicit choice) and the legacy key (kept in sync so the
- * two can never disagree for any other reader).
+ * durable explicit choice, stamped with the hybrid-era preference
+ * version) and the legacy key (kept in sync so the two can never
+ * disagree for any other reader).
  */
 
 import { useCallback, useState } from "react";
 import {
+  STUDIO_LAYOUT_PREF_VERSION_HYBRID,
   useBoardSettingsStore,
   type StudioLayoutMode,
 } from "./useBoardSettingsStore";
@@ -47,6 +61,14 @@ export function readLegacyClassicOverride(): boolean {
   } catch {
     return false;
   }
+}
+
+/** True when a stored layout preference was saved in the hybrid
+ *  era and therefore counts. Anything stamped below the hybrid
+ *  version — including payloads saved before the stamp existed —
+ *  is a pre-hybrid leftover and is treated as never chosen. */
+export function isHybridEraLayoutPref(prefVersion: number): boolean {
+  return prefVersion >= STUDIO_LAYOUT_PREF_VERSION_HYBRID;
 }
 
 /** Pure resolution, exported for tests and hook-free readers. */
@@ -66,20 +88,32 @@ export function resolveStudioLayoutMode(
 export interface StudioLayoutModeState {
   /** The effective mode to render. */
   layoutMode: StudioLayoutMode;
-  /** The persisted explicit choice (null = the user never made the
-   *  choice; the effective mode is the hybrid Board default). */
+  /** The persisted explicit choice that counts (null = no hybrid-era
+   *  choice; a pre-hybrid stored value reads as never chosen, and
+   *  the effective mode is the hybrid Board default). */
   layoutModeChosen: StudioLayoutMode | null;
-  /** Make the choice: persists it and keeps the legacy key in sync. */
+  /** Make the choice: persists it (stamped hybrid-era) and keeps
+   *  the legacy key in sync. */
   setLayoutMode: (mode: StudioLayoutMode) => void;
 }
 
 export function useStudioLayoutMode(): StudioLayoutModeState {
   const chosen = useBoardSettingsStore((s) => s.layoutMode);
+  const prefVersion = useBoardSettingsStore((s) => s.layoutModePrefVersion);
   const setChosen = useBoardSettingsStore((s) => s.setLayoutMode);
   // Read once at mount, exactly like the escape hatch always was —
   // a mid-session external write to the legacy key does not yank the
   // layout out from under the user.
   const [legacyClassic] = useState(readLegacyClassicOverride);
+
+  // The version gate: pre-hybrid stored values (the settings-store
+  // choice AND the legacy escape hatch) are treated as unset, so a
+  // browser that saved "classic" back when Regular was the default
+  // lands on the hybrid like everyone else. Hybrid-era choices pass
+  // through untouched.
+  const hybridEra = isHybridEraLayoutPref(prefVersion);
+  const effectiveChosen = hybridEra ? chosen : null;
+  const effectiveLegacyClassic = hybridEra && legacyClassic;
 
   const setLayoutMode = useCallback(
     (mode: StudioLayoutMode) => {
@@ -99,8 +133,8 @@ export function useStudioLayoutMode(): StudioLayoutModeState {
   );
 
   return {
-    layoutMode: resolveStudioLayoutMode(chosen, legacyClassic),
-    layoutModeChosen: chosen,
+    layoutMode: resolveStudioLayoutMode(effectiveChosen, effectiveLegacyClassic),
+    layoutModeChosen: effectiveChosen,
     setLayoutMode,
   };
 }

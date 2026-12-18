@@ -2,10 +2,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import {
   BOARD_SETTINGS_STORAGE_KEY,
+  STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+  STUDIO_LAYOUT_PREF_VERSION_PRE_HYBRID,
   useBoardSettingsStore,
 } from "./useBoardSettingsStore";
 import {
   STUDIO_LAYOUT_MODE_LEGACY_KEY,
+  isHybridEraLayoutPref,
   readLegacyClassicOverride,
   resolveStudioLayoutMode,
   useStudioLayoutMode,
@@ -20,7 +23,7 @@ beforeEach(() => {
   // state every test below starts from.
 });
 
-describe("resolveStudioLayoutMode (pure resolution)", () => {
+describe("resolveStudioLayoutMode (pure resolution, post-gate inputs)", () => {
   it("an explicit choice always wins over the legacy key", () => {
     expect(resolveStudioLayoutMode("board", true)).toBe("board");
     expect(resolveStudioLayoutMode("classic", false)).toBe("classic");
@@ -36,6 +39,15 @@ describe("resolveStudioLayoutMode (pure resolution)", () => {
 
   it("an explicit Board choice survives as the saved opt-in", () => {
     expect(resolveStudioLayoutMode("board", false)).toBe("board");
+  });
+});
+
+describe("isHybridEraLayoutPref (the version gate)", () => {
+  it("only hybrid-era stamps count; pre-hybrid and unversioned values do not", () => {
+    expect(isHybridEraLayoutPref(STUDIO_LAYOUT_PREF_VERSION_HYBRID)).toBe(true);
+    expect(isHybridEraLayoutPref(STUDIO_LAYOUT_PREF_VERSION_HYBRID + 1)).toBe(true);
+    expect(isHybridEraLayoutPref(STUDIO_LAYOUT_PREF_VERSION_PRE_HYBRID)).toBe(false);
+    expect(isHybridEraLayoutPref(0)).toBe(false);
   });
 });
 
@@ -56,11 +68,57 @@ describe("useStudioLayoutMode", () => {
     expect(result.current.layoutModeChosen).toBeNull();
   });
 
-  it("honors the legacy escape hatch: classic with no explicit choice", () => {
+  it("honors the legacy escape hatch when it was saved in the hybrid era", () => {
+    // A hybrid-era stored pref (stamped current) with no explicit
+    // settings-store choice: the escape hatch still lands Regular.
+    store.setState({ layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID });
     localStorage.setItem(STUDIO_LAYOUT_MODE_LEGACY_KEY, "classic");
     const { result } = renderHook(() => useStudioLayoutMode());
     expect(result.current.layoutMode).toBe("classic");
     expect(result.current.layoutModeChosen).toBeNull();
+  });
+
+  it("pre-hybrid stored Regular (settings payload + legacy key, no version stamp) lands on Board", async () => {
+    // Larry's PC, 2026-12-17: the browser holds a "classic" choice
+    // saved when Regular was the default — a settings payload with
+    // no pref-version field and the legacy escape-hatch key. Both
+    // are pre-hybrid leftovers and must read as never chosen.
+    localStorage.setItem(
+      BOARD_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ state: { layoutMode: "classic" }, version: 1 }),
+    );
+    await store.persist.rehydrate();
+    expect(store.getState().layoutMode).toBe("classic");
+    expect(store.getState().layoutModePrefVersion).toBe(
+      STUDIO_LAYOUT_PREF_VERSION_PRE_HYBRID,
+    );
+    localStorage.setItem(STUDIO_LAYOUT_MODE_LEGACY_KEY, "classic");
+    const { result } = renderHook(() => useStudioLayoutMode());
+    expect(result.current.layoutMode).toBe("board");
+    expect(result.current.layoutModeChosen).toBeNull();
+    // The gate is non-destructive: the stored value is ignored, not
+    // rewritten — only a fresh explicit choice replaces it.
+    expect(store.getState().layoutMode).toBe("classic");
+  });
+
+  it("a hybrid-era explicit Regular choice stays Regular after a reload", () => {
+    const first = renderHook(() => useStudioLayoutMode());
+    act(() => first.result.current.setLayoutMode("classic"));
+    expect(first.result.current.layoutMode).toBe("classic");
+    // The choice is persisted stamped with the hybrid-era version.
+    const persisted = JSON.parse(
+      localStorage.getItem(BOARD_SETTINGS_STORAGE_KEY) as string,
+    );
+    expect(persisted.state.layoutMode).toBe("classic");
+    expect(persisted.state.layoutModePrefVersion).toBe(
+      STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+    );
+    first.unmount();
+    // Reload: a fresh mount reads the same stored choice — and
+    // because it is hybrid-era, it still wins.
+    const second = renderHook(() => useStudioLayoutMode());
+    expect(second.result.current.layoutMode).toBe("classic");
+    expect(second.result.current.layoutModeChosen).toBe("classic");
   });
 
   it("flipping to Regular persists the choice AND syncs the legacy key", () => {
@@ -77,6 +135,9 @@ describe("useStudioLayoutMode", () => {
   });
 
   it("flipping back to Board clears the legacy key and wins over it", () => {
+    // Hybrid-era escape hatch (stamped current), so it lands
+    // Regular before the flip.
+    store.setState({ layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID });
     localStorage.setItem(STUDIO_LAYOUT_MODE_LEGACY_KEY, "classic");
     const { result } = renderHook(() => useStudioLayoutMode());
     expect(result.current.layoutMode).toBe("classic");

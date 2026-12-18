@@ -4,6 +4,8 @@ import {
   BOARD_TOOLBAR_PANEL_IDS,
   BOARD_ZOOM_LEVELS,
   DEFAULT_BOARD_SETTINGS,
+  STUDIO_LAYOUT_PREF_VERSION_HYBRID,
+  STUDIO_LAYOUT_PREF_VERSION_PRE_HYBRID,
   getBoardOpenBehavior,
   getBoardSettings,
   useBoardSettingsStore,
@@ -176,6 +178,27 @@ describe("layoutMode — the crossbreed switch choice (Amendment 8)", () => {
     expect(store.getState().layoutMode).toBe("classic");
     store.getState().setLayoutMode("board");
     expect(store.getState().layoutMode).toBe("board");
+  });
+
+  it("the preference stamp defaults to pre-hybrid, and setLayoutMode stamps the hybrid era", () => {
+    expect(store.getState().layoutModePrefVersion).toBe(STUDIO_LAYOUT_PREF_VERSION_PRE_HYBRID);
+    expect(DEFAULT_BOARD_SETTINGS.layoutModePrefVersion).toBe(
+      STUDIO_LAYOUT_PREF_VERSION_PRE_HYBRID,
+    );
+    store.getState().setLayoutMode("classic");
+    expect(store.getState().layoutModePrefVersion).toBe(STUDIO_LAYOUT_PREF_VERSION_HYBRID);
+    const parsed = JSON.parse(localStorage.getItem(BOARD_SETTINGS_STORAGE_KEY) as string);
+    expect(parsed.state.layoutModePrefVersion).toBe(STUDIO_LAYOUT_PREF_VERSION_HYBRID);
+  });
+
+  it("a pre-hybrid payload (no pref-version field) rehydrates with the pre-hybrid stamp", async () => {
+    localStorage.setItem(
+      BOARD_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ state: { layoutMode: "classic" }, version: 1 }),
+    );
+    await store.persist.rehydrate();
+    expect(store.getState().layoutMode).toBe("classic");
+    expect(store.getState().layoutModePrefVersion).toBe(STUDIO_LAYOUT_PREF_VERSION_PRE_HYBRID);
   });
 
   it("persists the choice under the board settings key", () => {
