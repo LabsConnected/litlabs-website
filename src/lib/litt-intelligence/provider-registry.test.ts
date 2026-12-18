@@ -35,6 +35,7 @@ const PROVIDER_ENVS = [
   "OLLAMA_MODEL",
   "LITT_DISABLE_OLLAMA",
   "LITT_LOCAL_FIRST",
+  "LITT_LOCAL_ONLY",
   "OPENROUTER_MODEL",
   "GROQ_REQUEST_TOKEN_CEILING",
   "RAILWAY_ENVIRONMENT",
@@ -118,6 +119,61 @@ describe("provider registry — Basic cost policy", () => {
     expect(reasons).toContain("groq:credential_missing");
     expect(reasons).toContain("mistral:credential_missing");
     expect(reasons).toContain("cloudflare:credential_missing");
+  });
+
+  it("includes FREE_MANAGED routes when LITT_LOCAL_ONLY is unset (normal behavior preserved)", () => {
+    vi.stubEnv("GEMINI_API_KEY", "x");
+    vi.stubEnv("OPENROUTER_API_KEY", "x");
+    vi.stubEnv("GROQ_API_KEY", "x");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    const plan = planBasicRoutes(TOOL_REQ);
+    const ids = plan.providers.map((p) => p.provider);
+    expect(ids).toContain("gemini");
+    expect(ids).toContain("openrouter");
+    expect(ids).toContain("groq");
+  });
+
+  it("LITT_LOCAL_ONLY=1 excludes every external provider even with credentials present", () => {
+    // Simulated cloud credentials present for every non-LOCAL provider —
+    // proves the exclusion is unconditional, not merely "no key configured".
+    vi.stubEnv("GEMINI_API_KEY", "fake-gemini-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "fake-openrouter-key");
+    vi.stubEnv("GROQ_API_KEY", "fake-groq-key");
+    vi.stubEnv("MISTRAL_API_KEY", "fake-mistral-key");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "fake-account");
+    vi.stubEnv("CLOUDFLARE_AI_API_TOKEN", "fake-token");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    vi.stubEnv("LITT_LOCAL_ONLY", "1");
+    const plan = planBasicRoutes(TOOL_REQ, { userApiKey: "sk-user-key", byokProvider: "openai", allowLittPaidProviders: true });
+    const ids = plan.providers.map((p) => p.provider);
+    expect(ids).not.toContain("gemini");
+    expect(ids).not.toContain("openrouter");
+    expect(ids).not.toContain("groq");
+    expect(ids).not.toContain("mistral");
+    expect(ids).not.toContain("cloudflare");
+    expect(ids).not.toContain("byok");
+    expect(ids).not.toContain("openai");
+    expect(ids).toContain("ollama");
+    for (const p of plan.providers) expect(p.costClass).toBe("LOCAL");
+    const reasons = plan.excluded.filter((e) => e.provider !== "ollama").map((e) => e.reason);
+    expect(reasons.every((r) => r === "local_only_enforced")).toBe(true);
+  });
+
+  it("LITT_LOCAL_ONLY=1 fails closed (zero eligible routes) when Ollama is unavailable", () => {
+    vi.stubEnv("GEMINI_API_KEY", "fake-gemini-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "fake-openrouter-key");
+    vi.stubEnv("LITT_LOCAL_ONLY", "1");
+    vi.stubEnv("LITT_DISABLE_OLLAMA", "1");
+    const plan = planBasicRoutes(TOOL_REQ);
+    expect(plan.providers).toHaveLength(0);
+  });
+
+  it("LITT_LOCAL_ONLY also blocks a truthy 'true' value, not only '1'", () => {
+    vi.stubEnv("GEMINI_API_KEY", "fake-gemini-key");
+    vi.stubEnv("OLLAMA_BASE_URL", "http://localhost:11434");
+    vi.stubEnv("LITT_LOCAL_ONLY", "true");
+    const plan = planBasicRoutes(TOOL_REQ);
+    expect(plan.providers.map((p) => p.provider)).not.toContain("gemini");
   });
 
   it("includes LOCAL ollama when explicitly configured", () => {

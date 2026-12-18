@@ -15,7 +15,9 @@ describe("resumeAgentLoopV2 — deferred approval abort", () => {
       .mockImplementation(async () => {
         // Simulate the user pressing Stop while the approved call is finishing.
         // The deferred remainder must observe this same signal before starting.
-        controller.abort();
+        // 2026-12-17: a genuine cancel is identified by this exact
+        // reason — a bare abort() is treated as a non-cancel signal.
+        controller.abort(new Error("Cancelled by user"));
         return { ok: true, result: { success: true } };
       });
 

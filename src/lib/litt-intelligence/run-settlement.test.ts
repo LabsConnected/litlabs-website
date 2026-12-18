@@ -82,6 +82,48 @@ describe("settleRunOutcome — P0 R3 referenced-asset existence", () => {
     expect(s.outcome).toBe("cancelled");
     expect(s.failureContributors.some((c) => c.kind === "missing_assets")).toBe(true);
   });
+
+  // 2026-12-16: agent-loop-v2.ts's runPreApprovalWriteValidation exhaustion
+  // path (write-recovery retries exhausted, e.g. a site.compose plan that
+  // never validates) used to set `cancelled = true` here, which this
+  // function's own cancelled-wins priority then reported as "cancelled" —
+  // indistinguishable from the user actually clicking cancel. Fixed at the
+  // 3 agent-loop-v2.ts call sites to set `failedHonestly` instead; this
+  // anchors the settlement half of that fix directly.
+  it("exhausted-retry failure (failedHonestly, cancelled false) settles FAILED, never cancelled", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      cancelled: false,
+      failedHonestly: "The model repeated an invalid site.compose write after recovery feedback; no mutation was executed",
+    });
+    expect(s.outcome).toBe("failed");
+    expect(s.outcome).not.toBe("cancelled");
+  });
+
+  // Duet defect #3 (2026-12-17): a turn-deadline abort now arrives on the
+  // same `cancelled` flag as a genuine user Stop (agent-loop-v2.ts's
+  // abortCancelReason distinguishes them only in the user-facing text,
+  // not in this settlement's classification). The old deliverable-upgrade
+  // carve-out for execution-deadline aborts specifically is gone — a
+  // timed-out run settles cancelled exactly like cancellation-still-wins
+  // above, even with a verified deliverable already landed.
+  it("a turn-deadline abort with a landed deliverable still settles cancelled, not completed", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      cancelled: true,
+    });
+    expect(s.outcome).toBe("cancelled");
+    expect(s.outcome).not.toBe("completed");
+  });
+
+  it("an exhausted write-recovery failedHonestly is NOT eligible for the deadline upgrade, even with a landed deliverable", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      cancelled: false,
+      failedHonestly: "The model repeated an invalid site.compose write after recovery feedback; no mutation was executed",
+    });
+    expect(s.outcome).toBe("failed");
+  });
 });
 
 describe("collectFailureContributors — bounced calls are not failures", () => {
@@ -193,5 +235,32 @@ describe("settleRunOutcome — milestone-aware settlement (coordination fix)", (
     const reason = primaryFailureReason({ modelFailed: long });
     expect(reason).not.toContain("\n");
     expect(reason).toBe(`first line ${"x".repeat(400)} and the final word matters.`);
+  });
+});
+
+describe("settleRunOutcome — unresolved required writes (owner ruling 2026-12-17)", () => {
+  const landed = {
+    cancelled: false,
+    toolCalls: [{ toolId: "files.write", success: true, summary: "index.html written", mutating: true }],
+    qualityVerdictOk: null,
+    workspaceChange: { status: "changed" as const },
+  };
+
+  it("an unresolved required write can never settle COMPLETED, including via completed-with-warning", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      modelFailed: "NO_BUILD_CAPABLE_MODEL",
+      unresolvedRequiredWrites: ["files.write → app.js"],
+    });
+    expect(s.outcome).toBe("failed");
+    expect(s.completedWithWarning).toBeUndefined();
+    expect(s.failureContributors).toContainEqual(
+      expect.objectContaining({ kind: "unresolved_writes" }),
+    );
+  });
+
+  it("an empty unresolved list changes nothing — the landed build still completes", () => {
+    const s = settleRunOutcome({ ...landed, unresolvedRequiredWrites: [] });
+    expect(s.outcome).toBe("completed");
   });
 });

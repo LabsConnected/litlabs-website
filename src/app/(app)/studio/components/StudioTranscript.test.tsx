@@ -695,6 +695,44 @@ describe("StudioTranscript — conversation/execution separation", () => {
     expect(screen.getByText("Considering layout options")).toBeInTheDocument();
   });
 
+  it("the live headline never shows a canned build phrase for a plain question (Larry, 2026-12-16)", () => {
+    // A question turn with no tool steps at all — the old clock-based
+    // rotation ("Reading your project" / "Planning the build" / "Checking
+    // photos and sections" / ...) used to appear here regardless.
+    useExecutionStore.setState({ phase: "answering", isRunning: true, events: [] });
+    renderTranscript(
+      [
+        { role: "user", content: "What's the weather like today?", createdAt: Date.now() },
+        { role: "assistant", content: "", status: "streaming", createdAt: Date.now() },
+      ],
+      true,
+    );
+    const progress = screen.getByTestId("studio-live-progress");
+    expect(progress.textContent).toContain("Answering");
+    for (const canned of ["Reading your project", "Planning the build", "Writing the page", "Checking photos and sections", "Verifying the preview"]) {
+      expect(progress.textContent).not.toContain(canned);
+    }
+  });
+
+  it("the live headline's trailing detail is the real latest step, not a canned phrase", () => {
+    useExecutionStore.setState({
+      phase: "editing",
+      isRunning: true,
+      events: [
+        { id: "e1", seq: 0, ts: Date.now(), type: "tool_result", summary: "Updated the hero section" },
+      ],
+    });
+    renderTranscript(
+      [
+        { role: "user", content: "Change the hero text", createdAt: Date.now() },
+        { role: "assistant", content: "", status: "streaming", createdAt: Date.now() },
+      ],
+      true,
+    );
+    const progress = screen.getByTestId("studio-live-progress");
+    expect(progress.textContent).toContain("Building — Updated the hero section");
+  });
+
   it("derives the success verdict from execution evidence inside the execution lane", () => {
     renderTranscript([successfulBuild()]);
     const lane = screen.getByTestId("studio-execution-block");

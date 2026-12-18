@@ -372,7 +372,7 @@ describe("callLLMWithTools — deadline/budget contract (real Gemini behavior)",
 
   // ─── G. Resume propagation ─────────────────────────────────
 
-  it("G. resumeAgentLoopV2 passes deadlineMs === startTime + cfg.maxRuntimeMs", async () => {
+  it("G. resumeAgentLoopV2 passes deadlineMs === min(startTime + cfg.maxRuntimeMs, cfg.executionDeadlineAt)", async () => {
     // Verify via source inspection that resumeAgentLoopV2 passes the deadline.
     // A full integration test would require mocking the entire workspace/transport
     // stack, which is covered by the agent-loop tests. Here we verify the
@@ -383,17 +383,23 @@ describe("callLLMWithTools — deadline/budget contract (real Gemini behavior)",
       "utf-8",
     );
 
+    // 2026-12-16: deadlineMs now merges in cfg.executionDeadlineAt (the
+    // route handler's execution deadline) via Math.min — startTime +
+    // cfg.maxRuntimeMs alone is no longer the literal expression, but
+    // it is still the left operand of that Math.min.
+    const DEADLINE_EXPR = /deadlineMs:\s*Math\.min\(\s*(?:opts\.)?startTime\s*\+\s*(?:opts\.)?cfg\.maxRuntimeMs,\s*(?:opts\.)?cfg\.executionDeadlineAt\s*\?\?\s*Infinity\)/;
+
     const resumeMatch = source.match(
-      /resumeAgentLoopV2[\s\S]*?deadlineMs:\s*startTime\s*\+\s*cfg\.maxRuntimeMs/,
+      new RegExp(`resumeAgentLoopV2[\\s\\S]*?${DEADLINE_EXPR.source}`),
     );
     expect(resumeMatch).not.toBeNull();
-    expect(resumeMatch![0]).toContain("deadlineMs: startTime + cfg.maxRuntimeMs");
+    expect(resumeMatch![0]).toMatch(DEADLINE_EXPR);
 
     const runMatch = source.match(
-      /runAgentLoopV2[\s\S]*?deadlineMs:\s*startTime\s*\+\s*cfg\.maxRuntimeMs/,
+      new RegExp(`runAgentLoopV2[\\s\\S]*?${DEADLINE_EXPR.source}`),
     );
     expect(runMatch).not.toBeNull();
-    expect(runMatch![0]).toContain("deadlineMs: startTime + cfg.maxRuntimeMs");
+    expect(runMatch![0]).toMatch(DEADLINE_EXPR);
 
     const repairMatch = source.match(
       /createAutonomousRepairCallback[\s\S]*?deadlineMs/,

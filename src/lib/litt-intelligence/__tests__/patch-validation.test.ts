@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi } from "vitest";
 import type { WorkspaceTransport } from "../workspace-transport";
-import { buildPatchRecoveryMessage, findTailwindImportTrap, findTailwindThemeV3Config, validateApplyPatchInputs, validateFilesWriteInputs } from "../patch-validation";
+import { buildFilesWriteRecoveryMessage, buildPatchRecoveryMessage, findTailwindImportTrap, findTailwindThemeV3Config, validateApplyPatchInputs, validateFilesWriteInputs } from "../patch-validation";
 import { normalizeWorkspaceRelativePath } from "../workspace-path";
 
 /**
@@ -221,10 +221,16 @@ describe("mutation handlers — enforcement floor", () => {
   }
 
   function spyTransport(fileContent?: string) {
+    // Stateful like a real transport: a write updates what the next read
+    // sees, so handleFilesWrite's post-write persistence check (verifies
+    // the file actually landed before reporting success) can pass.
+    let current = fileContent ?? "";
     return {
       workspaceId: "ws-1",
-      readFile: vi.fn(async () => ({ content: fileContent ?? "", size: (fileContent ?? "").length })),
-      writeFile: vi.fn(async () => {}),
+      readFile: vi.fn(async () => ({ content: current, size: current.length })),
+      writeFile: vi.fn(async (_path: string, content: string) => {
+        current = content;
+      }),
       applyPatch: vi.fn(async () => {}),
       deleteFile: vi.fn(async () => {}),
       mkdir: vi.fn(async () => {}),
@@ -676,5 +682,55 @@ describe("validateApplyPatchInputs — resulting-file Tailwind check (partial pa
       fakeTransport(STYLED_FILE),
     );
     expect(err).toBeNull();
+  });
+});
+
+describe("buildFilesWriteRecoveryMessage — focused correction (2026-12-17)", () => {
+  // Live evidence the same day: after a correctly caught
+  // placeholder-token bounce on a full new-page HTML write, the model
+  // answered the old ~16KB CURRENT FILE CONTENT recovery dump with three
+  // empty, tool-call-free retries instead of recovering. A placeholder
+  // leak needs one substitution, not a disk-truth diff, so the recovery
+  // message skips the dump for this error shape — and steers to
+  // site.compose when the rejected content was a full page, since that
+  // is exactly the free-form-HTML risk site.compose exists to avoid.
+  const PLACEHOLDER_ERROR =
+    'files.write rejected: content for index.html contains an unresolved placeholder "[EXAMPLE_BUSINESS_NAME]". ' +
+    "Template slots never belong in produced file content — write the literal text for index.html.";
+
+  it("skips the disk-content dump and steers to site.compose for a full-page placeholder leak", async () => {
+    const msg = await buildFilesWriteRecoveryMessage(
+      {
+        path: "index.html",
+        content: "<!doctype html><html><body><h1>[EXAMPLE_BUSINESS_NAME]</h1></body></html>",
+      },
+      fakeTransport(FILE_CONTENT),
+      PLACEHOLDER_ERROR,
+      1,
+    );
+    expect(msg).toContain("site.compose");
+    expect(msg).not.toContain("CURRENT FILE CONTENT");
+  });
+
+  it("skips the disk-content dump for a non-full-page placeholder leak, without steering to site.compose", async () => {
+    const msg = await buildFilesWriteRecoveryMessage(
+      { path: "snippet.html", content: "<footer>[EXAMPLE_FOOTER_TEXT]</footer>" },
+      fakeTransport(FILE_CONTENT),
+      PLACEHOLDER_ERROR,
+      1,
+    );
+    expect(msg).not.toContain("site.compose");
+    expect(msg).not.toContain("CURRENT FILE CONTENT");
+    expect(msg).toContain("Re-emit files.write");
+  });
+
+  it("still dumps CURRENT FILE CONTENT for a non-placeholder rejection (e.g. the overwrite gate)", async () => {
+    const msg = await buildFilesWriteRecoveryMessage(
+      { path: "index.html", content: "<html><body>new</body></html>" },
+      fakeTransport(FILE_CONTENT),
+      "files.write refused: an existing page exists at this path — declare allowOverwrite or patch instead.",
+      1,
+    );
+    expect(msg).toContain("CURRENT FILE CONTENT");
   });
 });

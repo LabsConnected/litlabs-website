@@ -131,7 +131,9 @@ describe("approval-batch: executeDeferredToolCalls", () => {
 
   it("executes zero deferred tools when the resumed batch is already aborted", async () => {
     const controller = new AbortController();
-    controller.abort();
+    // 2026-12-17: a genuine cancel is identified by this exact reason —
+    // a bare abort() is treated as a non-cancel signal.
+    controller.abort(new Error("Cancelled by user"));
 
     const executeSpy = vi
       .spyOn(toolRegistry, "execute")
@@ -157,7 +159,9 @@ describe("approval-batch: executeDeferredToolCalls", () => {
     const executeSpy = vi
       .spyOn(toolRegistry, "execute")
       .mockImplementation(async () => {
-        controller.abort();
+        // 2026-12-17: a genuine cancel is identified by this exact
+        // reason — a bare abort() is treated as a non-cancel signal.
+        controller.abort(new Error("Cancelled by user"));
         return { ok: true, result: { success: true } };
       });
     const ctx = makeCtx({ executionMode: "auto", signal: controller.signal });

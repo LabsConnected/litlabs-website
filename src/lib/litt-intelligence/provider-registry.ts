@@ -538,6 +538,20 @@ function ollamaIncluded(): boolean {
   return ollamaRouteEligible();
 }
 
+/**
+ * LITT_LOCAL_ONLY=1 (or "true") — hard-excludes every non-LOCAL provider
+ * from route planning (2026-12-16). Previously this flag existed but was
+ * only consulted by llm.ts's vision-attachment check; it had no effect on
+ * the actual provider selection a build/chat call uses, so a build could
+ * still reach Gemini/OpenRouter/Groq/Mistral/Cloudflare/BYOK/LITT_PAID
+ * while the flag was set. Checked first in planBasicRoutes's exclusion
+ * loop, so it governs the one list every attempt, retry and fallback
+ * walks — there is no separate retry-time re-planning to bypass it.
+ */
+export function isLocalOnlyEnforced(): boolean {
+  return /^(1|true)$/i.test(process.env.LITT_LOCAL_ONLY ?? "");
+}
+
 // ─── Health store (process-local circuit breaker) ─────────────────
 
 /** Auth/billing/provider-forbidden: long disable with safe re-probe window. */
@@ -936,6 +950,13 @@ export function planBasicRoutes(
   let droppedModelHint: string | undefined;
 
   for (const def of providerDefs(requirements)) {
+    // LITT_LOCAL_ONLY: hard exclusion, checked before every other policy
+    // below — a non-LOCAL route must never be eligible while this is set,
+    // regardless of entitlement/BYOK/credential state.
+    if (isLocalOnlyEnforced() && def.costClass !== "LOCAL") {
+      excluded.push({ provider: def.provider, reason: "local_only_enforced" });
+      continue;
+    }
     // Cost policy — LITT_PAID routes require explicit server-derived
     // entitlement (allowLittPaidProviders). Default: deny.
     // USER_FUNDED routes require the user to supply a key this request.

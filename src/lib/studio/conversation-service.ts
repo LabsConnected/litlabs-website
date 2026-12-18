@@ -442,6 +442,16 @@ export async function updateMessageStatus(
   status: MessageStatus,
   content?: string,
   sources?: MessageSource[] | null,
+  /**
+   * 2026-12-16: a terminal-status write (e.g. a route's outer catch
+   * reporting "cancelled"/"failed" after an execution-deadline abort
+   * raced an already-succeeding run) must never downgrade a verified
+   * completion that landed moments earlier on the SAME row. Optional
+   * and additive — every existing caller is unguarded, unchanged.
+   * When set, the write only applies while the row's current status
+   * still matches (same pattern as touchStreamingMessage's guard).
+   */
+  onlyIfCurrentStatus?: MessageStatus,
 ): Promise<boolean> {
   const updateData: Record<string, unknown> = {
     status,
@@ -450,20 +460,24 @@ export async function updateMessageStatus(
   if (content !== undefined) updateData.content = content;
   if (sources !== undefined) updateData.sources = sources;
 
-  const { error } = await supabaseAdmin
+  let query = supabaseAdmin
     .from("studio_conversation_messages")
     .update(updateData)
     .eq("id", messageId)
     .eq("owner_id", ownerId);
+  if (onlyIfCurrentStatus !== undefined) query = query.eq("status", onlyIfCurrentStatus);
+  const { error } = await query;
 
   if (error && error.code === "42703" && updateData.sources !== undefined) {
     const fallbackData = { ...updateData };
     delete fallbackData.sources;
-    const { error: fallbackError } = await supabaseAdmin
+    let fallbackQuery = supabaseAdmin
       .from("studio_conversation_messages")
       .update(fallbackData)
       .eq("id", messageId)
       .eq("owner_id", ownerId);
+    if (onlyIfCurrentStatus !== undefined) fallbackQuery = fallbackQuery.eq("status", onlyIfCurrentStatus);
+    const { error: fallbackError } = await fallbackQuery;
     return !fallbackError;
   }
 

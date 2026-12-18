@@ -404,3 +404,79 @@ body { font-family: sans-serif; } .wrap { max-width: 800px; }
     expect(readFileSync(join(root, "index.html"), "utf-8")).toBe(BUILT_PAGE);
   });
 });
+
+describe("handleFilesWrite — verifies persisted content before reporting success", () => {
+  /**
+   * P0 fix (2026-12-17 isolated-worktree qualification): a modify run was
+   * observed reporting status=completed while the file's on-disk content
+   * never changed — writeFile() not throwing was being treated as proof
+   * the edit landed. The handler now reads the path back and compares
+   * against what was actually submitted before returning success.
+   */
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "litt-ws-verify-"));
+  });
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("reports failure when the write silently no-ops (unchanged file)", async () => {
+    const transport = makeTestTransport(root);
+    // A transport whose writeFile() resolves but never actually persists
+    // the new bytes — the exact shape of the live false-success bug.
+    transport.writeFile = async () => ({ saved: true }) as never;
+    transport.readFile = async () => ({ content: "<h1>Old content</h1>", size: 20 });
+    const result = await handleFilesWrite(
+      { path: "index.html", content: "<h1>New content</h1>", allowOverwrite: true },
+      transport,
+    );
+    expect(result.success).toBe(false);
+    expect(String(result.error)).toContain("persisted content does not match");
+  });
+
+  it("reports failure when the write cannot be verified (readback fails)", async () => {
+    const transport = makeTestTransport(root);
+    transport.writeFile = async () => ({ saved: true }) as never;
+    transport.readFile = async () => {
+      throw new Error("workspace unreachable");
+    };
+    const result = await handleFilesWrite(
+      { path: "index.html", content: "<h1>New content</h1>" },
+      transport,
+    );
+    expect(result.success).toBe(false);
+    expect(String(result.error)).toContain("Could not verify");
+  });
+
+  it("still reports success when the write genuinely persists (round-trip, real transport)", async () => {
+    const transport = makeTestTransport(root);
+    const result = await handleFilesWrite(
+      { path: "index.html", content: "<h1>New content</h1>" },
+      transport,
+    );
+    expect(result.success).toBe(true);
+    expect(readFileSync(join(root, "index.html"), "utf-8")).toBe("<h1>New content</h1>");
+  });
+
+  it("rejected writes (destructive-rewrite guard) are unaffected by the new verification", async () => {
+    const { writeFileSync } = await import("node:fs");
+    process.env.LITT_LOCAL_SMALL = "1";
+    const styledUserFile = `<!DOCTYPE html><html><head><style>
+:root { --accent: #0af; } body { font-family: sans-serif; }
+@media (max-width: 600px) { .a { display: none; } }
+</style></head><body><main class="a"><section class="b"><h1>Site</h1></section></main></body></html>`;
+    writeFileSync(join(root, "index.html"), styledUserFile);
+    const transport = makeTestTransport(root);
+    const result = await handleFilesWrite(
+      { path: "index.html", content: "<!DOCTYPE html><html><body><h1>My Site</h1><p>hello</p></body></html>" },
+      transport,
+    );
+    delete process.env.LITT_LOCAL_SMALL;
+    expect(result.success).toBe(false);
+    expect(String(result.error)).toContain("full-file rewrite");
+    // The guard's own rejection fires before the write is ever attempted —
+    // the original file survives untouched.
+    expect(readFileSync(join(root, "index.html"), "utf-8")).toBe(styledUserFile);
+  });
+});

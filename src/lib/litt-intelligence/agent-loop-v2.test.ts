@@ -8,7 +8,7 @@ vi.mock("./llm-tool-calling", async (importOriginal) => ({
 
 import { runAgentLoopV2, resumeAgentLoopV2, announcesMoreWork, resolveZeroToolCalls, buildPatchRecoveryForceMessage, MAX_PATCH_RECOVERY_FORCES, type ResumeInput } from "./agent-loop-v2";
 import type { ProgressEvent } from "./progress-events";
-import { callLLMWithTools, AgentBudgetExhaustedError } from "./llm-tool-calling";
+import { callLLMWithTools, AgentBudgetExhaustedError, AllRoutesFailedError } from "./llm-tool-calling";
 import { toolRegistry } from "./tool-registry";
 
 const fakeTransport = {
@@ -44,6 +44,102 @@ describe("runAgentLoopV2 — provider exhaustion", () => {
     expect(result.events.some((e) => e.type === "status")).toBe(true);
     expect(result.events.some((e) => e.type === "model_failed")).toBe(true);
     expect(result.events.some((e) => e.type === "finished")).toBe(true);
+  });
+});
+
+// 2026-12-17: live qualification hit a case this never fed back — a
+// modify request bounced for using site.compose on an existing page,
+// and the model's corrected reply had a tool call but syntactically
+// broken JSON. That surfaced as AllRoutesFailedError (the local-only
+// lane has no other route to fail over to) and ended the run outright,
+// even though every OTHER validation failure in this file already gets
+// fed back for a bounded retry. These tests cover the fix.
+describe("runAgentLoopV2 — bounded recovery for malformed tool-call JSON", () => {
+  beforeEach(() => {
+    vi.mocked(callLLMWithTools).mockReset();
+  });
+
+  const parseFailure = (message = "model emitted text-format tool markup that could not be safely normalized") =>
+    new AllRoutesFailedError(
+      [{ provider: "ollama", model: "litt-coder:32k", class: "tool_call_parse_failed", latencyMs: 10, message }],
+      [],
+    );
+
+  it("retries once with a corrective message and succeeds when the next reply parses cleanly", async () => {
+    vi.mocked(callLLMWithTools)
+      .mockRejectedValueOnce(parseFailure())
+      .mockResolvedValueOnce({
+        text: "Done.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "litt-coder:32k",
+      });
+
+    const result = await runAgentLoopV2(
+      "change the heading",
+      fakeTransport,
+      {
+        model: "litt-coder:32k",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.modelFailed).toBeFalsy();
+    expect(result.cancelled).toBe(false);
+    expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(2);
+    const secondCallMessages = vi.mocked(callLLMWithTools).mock.calls[1][1];
+    const injected = secondCallMessages[secondCallMessages.length - 1];
+    expect(injected.role).toBe("user");
+    expect(injected.origin).toBe("internal");
+    expect(injected.content).toContain("could not be parsed as valid JSON");
+  });
+
+  it("stops honestly after the bounded retry limit instead of looping forever", async () => {
+    vi.mocked(callLLMWithTools).mockRejectedValue(parseFailure());
+
+    const result = await runAgentLoopV2(
+      "change the heading",
+      fakeTransport,
+      {
+        model: "litt-coder:32k",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.modelFailed).toBeTruthy();
+    expect(result.cancelled).toBe(false);
+    // Initial attempt + WRITE_RECOVERY_ATTEMPT_LIMIT (2) retries = 3 calls.
+    expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry a mixed failure where not every attempt is a parse failure", async () => {
+    vi.mocked(callLLMWithTools).mockRejectedValue(
+      new AllRoutesFailedError(
+        [
+          { provider: "ollama", model: "litt-coder:32k", class: "tool_call_parse_failed", latencyMs: 10, message: "x" },
+          { provider: "ollama", model: "litt-coder:32k", class: "timeout", latencyMs: 45000, message: "timed out" },
+        ],
+        [],
+      ),
+    );
+
+    const result = await runAgentLoopV2(
+      "change the heading",
+      fakeTransport,
+      {
+        model: "litt-coder:32k",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.modelFailed).toBeTruthy();
+    expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -117,6 +213,121 @@ describe("runAgentLoopV2 — deadline and abort propagation", () => {
     expect(options!.deadlineMs).toBeGreaterThanOrEqual(before + 90_000);
     expect(options!.deadlineMs).toBeLessThanOrEqual(after + 90_000);
     expect(options!.signal).toBe(controller.signal);
+  });
+
+  // 2026-12-16: timing-race regression. deadlineMs used to be ONLY
+  // startTime + maxRuntimeMs (the 30-minute run budget) — the route
+  // handler's own much shorter per-message execution deadline (90s/300s)
+  // fired independently via the shared signal with no budget awareness,
+  // so a whole-plan retry could be attempted with far less of THAT
+  // deadline left than it needed. executionDeadlineAt merges both into
+  // one authoritative deadlineMs (whichever is sooner).
+  it("merges cfg.executionDeadlineAt into deadlineMs when it is the sooner deadline", async () => {
+    const controller = new AbortController();
+    const soonerDeadline = Date.now() + 5_000; // far sooner than maxRuntimeMs
+
+    await runAgentLoopV2(
+      "build a tiny landing page",
+      fakeTransport,
+      {
+        model: "gemini-2.5-flash",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+        maxRuntimeMs: 1_800_000, // 30 min — much later than soonerDeadline
+        signal: controller.signal,
+        executionDeadlineAt: soonerDeadline,
+      },
+    );
+
+    const call = vi.mocked(callLLMWithTools).mock.calls[0];
+    const options = call[3] as { deadlineMs: number } | undefined;
+    expect(options).toBeDefined();
+    expect(options!.deadlineMs).toBe(soonerDeadline);
+  });
+
+  it("ignores executionDeadlineAt when maxRuntimeMs would fire sooner", async () => {
+    const controller = new AbortController();
+    const before = Date.now();
+    const laterDeadline = Date.now() + 1_800_000; // far later than maxRuntimeMs
+
+    await runAgentLoopV2(
+      "build a tiny landing page",
+      fakeTransport,
+      {
+        model: "gemini-2.5-flash",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+        maxRuntimeMs: 90_000,
+        signal: controller.signal,
+        executionDeadlineAt: laterDeadline,
+      },
+    );
+
+    const after = Date.now();
+    const call = vi.mocked(callLLMWithTools).mock.calls[0];
+    const options = call[3] as { deadlineMs: number } | undefined;
+    expect(options).toBeDefined();
+    expect(options!.deadlineMs).toBeGreaterThanOrEqual(before + 90_000);
+    expect(options!.deadlineMs).toBeLessThanOrEqual(after + 90_000);
+  });
+});
+
+describe("runAgentLoopV2 — genuine cancellation vs. a deadline/shutdown abort", () => {
+  // Duet defect #3 (2026-12-17): a real user Stop (execution-registry.ts
+  // aborts with Error("Cancelled by user")) and the route handler's own
+  // turn deadline (aborts with a "hard_timeout_<ms>ms" reason) share the
+  // SAME AbortSignal. Both now settle `cancelled: true` — the distinction
+  // lives only in cancelReason (abortCancelReason), never in a separate
+  // failedHonestly/FAILED path, so a timed-out run is never conflated
+  // with a plain model failure.
+  it("a genuine user Stop (reason: Cancelled by user) settles cancelled", async () => {
+    const controller = new AbortController();
+    vi.mocked(callLLMWithTools).mockImplementationOnce(async () => {
+      controller.abort(new Error("Cancelled by user"));
+      throw new Error("aborted by upstream signal");
+    });
+
+    const result = await runAgentLoopV2(
+      "build a tiny landing page",
+      fakeTransport,
+      {
+        model: "gemini-2.5-flash",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+        signal: controller.signal,
+      },
+    );
+
+    expect(result.cancelled).toBe(true);
+    expect(result.cancelReason).toBe("Cancelled by user");
+    expect(result.failedHonestly).toBeFalsy();
+  });
+
+  it("a deadline abort (reason: hard_timeout_90000ms) settles cancelled with a timeout cancelReason, never a plain model failure", async () => {
+    const controller = new AbortController();
+    vi.mocked(callLLMWithTools).mockImplementationOnce(async () => {
+      controller.abort(new Error("hard_timeout_90000ms"));
+      throw new Error("aborted by upstream signal");
+    });
+
+    const result = await runAgentLoopV2(
+      "build a tiny landing page",
+      fakeTransport,
+      {
+        model: "gemini-2.5-flash",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+        signal: controller.signal,
+      },
+    );
+
+    expect(result.cancelled).toBe(true);
+    expect(result.cancelReason).toBe("Timed out at the turn limit");
+    expect(result.failedHonestly).toBeFalsy();
   });
 });
 
@@ -340,11 +551,24 @@ describe("runAgentLoopV2 — invalid apply_patch never reaches the approval gate
   });
 
   it("re-reads a rejected patch and safely falls back to files.write", async () => {
-    const writeFile = vi.fn().mockResolvedValue(undefined);
+    const written = new Map<string, string>();
+    const baseReadFile = transportWithFile.readFile;
+    const writeFile = vi.fn(async (path: string, content: string) => {
+      written.set(path, content);
+      return undefined;
+    });
     vi.mocked(transportWithFile.readFile).mockClear();
+    // handleFilesWrite verifies the write by reading the path back — the
+    // mock must round-trip persisted content or the write honestly fails.
+    const readFile = vi.fn(async (path: string) => {
+      const persisted = written.get(path);
+      if (persisted !== undefined) return { content: persisted, size: persisted.length };
+      return baseReadFile(path);
+    });
     const transport = {
       ...transportWithFile,
       writeFile,
+      readFile,
       createCheckpointBeforeMutation: vi.fn().mockResolvedValue(null),
     } as unknown as WorkspaceTransport;
     vi.mocked(callLLMWithTools)
@@ -381,12 +605,14 @@ describe("runAgentLoopV2 — invalid apply_patch never reaches the approval gate
       enableBuildFix: false,
     });
 
-    // Reads: patch validation, recovery re-read, post-write
-    // verification — plus, since ACC-01 F2, the full-overwrite gate's
-    // two probes of the target (the loop's pre-approval check and the
-    // handler's enforcement floor; the gate reads the existing file on
-    // any lane, not just the small lane).
-    expect(transportWithFile.readFile).toHaveBeenCalledTimes(5);
+    // Reads through the transport: patch validation, recovery re-read,
+    // the handler's pre-write enforcement-floor probe, the handler's own
+    // post-write persistence check (added 2026-12-17 — a mismatched or
+    // unreadable read-back now fails the write at the handler), the
+    // loop's pre-approval gate probe, the loop-level post-write
+    // read-back, and the run's settlement/verification reads. Reads of
+    // index.html after the write resolve from `written`.
+    expect(readFile).toHaveBeenCalledTimes(17);
     expect(writeFile).toHaveBeenCalledWith("index.html", "<footer>Ember Roast · Freshly roasted.</footer>");
     expect(result.pendingApproval).toBeUndefined();
     expect(result.finalText).toContain("updated safely");
@@ -413,7 +639,11 @@ describe("runAgentLoopV2 — invalid apply_patch never reaches the approval gate
       enableBuildFix: false,
     });
 
-    expect(result.cancelled).toBe(true);
+    // 2026-12-16: exhausted write-recovery is a genuine failure, never a
+    // user cancellation (see the matching agent-loop-v2.ts fix) — this
+    // repeated-invalid-patch stop now reports failedHonestly, cancelled=false.
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     expect(result.finalText).toContain("No mutation was executed");
     expect(result.toolCalls.filter((tool) => tool.toolId === "apply_patch")).toHaveLength(2);
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(2);
@@ -625,7 +855,11 @@ describe("runAgentLoopV2 — patch rejection recovery forcing (acceptance run #3
 
     const result = await runAgentLoopV2("change the footer", transport, { ...GUARDED });
 
-    expect(result.cancelled).toBe(true);
+    // 2026-12-16: exhausted write-recovery is a genuine failure, never a
+    // user cancellation (see the matching agent-loop-v2.ts fix) — this
+    // repeated-invalid-patch stop now reports failedHonestly, cancelled=false.
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     expect(result.finalText).toContain("No mutation was executed");
     expect(result.toolCalls.filter((tool) => tool.toolId === "apply_patch")).toHaveLength(2);
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(2);
@@ -669,8 +903,11 @@ describe("runAgentLoopV2 — patch rejection recovery forcing (acceptance run #3
     // Patch A (attempt 1 for A) bounces, patch B is NOVEL so it gets its
     // own attempt 1 (not inheriting A's strike) and bounces too — the run
     // is still alive after two DIFFERENT bad patches. Only the third call,
-    // repeating patch B identically, burns B's second strike and cancels.
-    expect(result.cancelled).toBe(true);
+    // repeating patch B identically, burns B's second strike and stops.
+    // 2026-12-16: that stop is a genuine failure, never a user
+    // cancellation (see the matching agent-loop-v2.ts fix).
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     expect(result.finalText).toContain("No mutation was executed");
     expect(result.toolCalls.filter((tool) => tool.toolId === "apply_patch")).toHaveLength(3);
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(3);
@@ -803,11 +1040,19 @@ describe("runAgentLoopV2 — build guard verdict vs workspace evidence (Step 6 p
           inputs: { projectId: "p-test", path: "index.html", content: "new content" } }],
         finishReason: "tool_calls", model: "test-model",
       })
-      .mockResolvedValueOnce(silentReply("Done."));
+      // The failed write feeds the bounded write-recovery path, which can
+      // spend an extra model call before the run settles — keep answering
+      // "Done." for any number of follow-up steps.
+      .mockResolvedValue(silentReply("Done."));
 
     const result = await runAgentLoopV2("Build and save index.html", transport, { ...GUARDED });
 
-    expect(result.toolCalls.some((call) => call.toolId === "files.write" && call.success)).toBe(true);
+    // 2026-12-17: handleFilesWrite now reads the path back before reporting
+    // success, so a write that persists nothing fails at the handler rather
+    // than surfacing as success + persisted:false. The run must still fail
+    // honestly — the build guard sees no verified write either way.
+    const writeCall = result.toolCalls.find((call) => call.toolId === "files.write");
+    expect(writeCall?.success).toBe(false);
     expect(result.workspaceChange?.status).toBe("unchanged");
     expect(result.failedHonestly).toContain("no files were changed");
     expect(result.finalText).toBe(result.failedHonestly);
@@ -894,6 +1139,162 @@ describe("runAgentLoopV2 — files.write placeholder content never reaches the a
 
     expect(result.pendingApproval?.toolId).toBe("files.write");
     expect(result.pendingApproval?.toolCallId).toBe("tc-w2");
+  });
+
+  // 2026-12-17: litt-coder:32k copied the LOCAL_SMALL_LANE_PROMPT's own
+  // few-shot example verbatim when it bypassed site.compose and
+  // hand-wrote a full page via files.write directly (confirmed live,
+  // qualification attempt 3 — the example then used a plausible real
+  // business name, "Ember Roast"). Fixed at the source: the few-shot now
+  // uses bracketed placeholder tokens, which a verbatim copy carries into
+  // the output and which the existing unresolved-placeholder guard
+  // (shared with apply_patch) already rejects — this just confirms the
+  // files.write path is covered by that same generic mechanism.
+  it("a files.write copying the few-shot's placeholder tokens verbatim becomes a tool error, not an approval pause", async () => {
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{
+          toolCallId: "tc-w3",
+          toolId: "files.write",
+          inputs: {
+            projectId: "p-test",
+            path: "index.html",
+            content:
+              "<html><title>[EXAMPLE_BUSINESS_NAME]</title><body><h2>[EXAMPLE_SECTION_HEADING]</h2>" +
+              "<p>[EXAMPLE_ITEM_TEXT]</p><footer>[EXAMPLE_FOOTER_TEXT]</footer></body></html>",
+          },
+        }],
+        finishReason: "tool_calls",
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({
+        text: "Rewrote the file with a real name and copy for this business.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "test-model",
+      });
+
+    const result = await runAgentLoopV2(
+      "build a website for a bakery called Golden Crust",
+      fakeTransport,
+      {
+        model: "test-model",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.pendingApproval).toBeUndefined();
+    expect(result.toolCalls.some((t) => t.toolId === "files.write" && !t.success)).toBe(true);
+  });
+
+  it("a files.write that only contains 'Ember Roast' as a plausible real name still pauses for approval", async () => {
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce({
+      text: "",
+      toolCalls: [{
+        toolCallId: "tc-w4",
+        toolId: "files.write",
+        inputs: {
+          projectId: "p-test",
+          path: "index.html",
+          content: "<html><title>Ember Roast — Premium Coffee Roasters</title></html>",
+        },
+      }],
+      finishReason: "tool_calls",
+      model: "test-model",
+    });
+
+    const result = await runAgentLoopV2(
+      "rewrite index.html for Ember Roast",
+      fakeTransport,
+      {
+        model: "test-model",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.pendingApproval?.toolId).toBe("files.write");
+    expect(result.pendingApproval?.toolCallId).toBe("tc-w4");
+  });
+
+  // 2026-12-17: litt-coder:32k twice bypassed site.compose for a vague
+  // request and hand-wrote the home page to a hallucinated nested path
+  // ("public/index.html", "src/pages/index.html") instead of the
+  // project's actual root index.html. The write SUCCEEDED (so no prior
+  // guard caught it), but the build then settled "blank starter screen"
+  // because the real entry path was never touched — confirmed live,
+  // qualification attempt 8.
+  it("a full-page files.write to a nested index.html becomes a tool error, not an approval pause", async () => {
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce({
+        text: "",
+        toolCalls: [{
+          toolCallId: "tc-w5",
+          toolId: "files.write",
+          inputs: {
+            projectId: "p-test",
+            path: "src/pages/index.html",
+            content: "<!doctype html><html><body><h1>Real content for this request</h1></body></html>",
+          },
+        }],
+        finishReason: "tool_calls",
+        model: "test-model",
+      })
+      .mockResolvedValueOnce({
+        text: "Rewrote the file at the project root.",
+        toolCalls: [],
+        finishReason: "stop",
+        model: "test-model",
+      });
+
+    const result = await runAgentLoopV2(
+      "Build a modern responsive website.",
+      fakeTransport,
+      {
+        model: "test-model",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.pendingApproval).toBeUndefined();
+    expect(result.toolCalls.some((t) => t.toolId === "files.write" && !t.success)).toBe(true);
+  });
+
+  it("a full-page files.write to a DIFFERENT named root page (multi-page site) still pauses for approval", async () => {
+    vi.mocked(callLLMWithTools).mockResolvedValueOnce({
+      text: "",
+      toolCalls: [{
+        toolCallId: "tc-w6",
+        toolId: "files.write",
+        inputs: {
+          projectId: "p-test",
+          path: "about.html",
+          content: "<!doctype html><html><body><h1>About this business</h1></body></html>",
+        },
+      }],
+      finishReason: "tool_calls",
+      model: "test-model",
+    });
+
+    const result = await runAgentLoopV2(
+      "add an about page",
+      fakeTransport,
+      {
+        model: "test-model",
+        systemPrompt: "You are LiTT.",
+        executionMode: "act",
+        enableBuildFix: false,
+      },
+    );
+
+    expect(result.pendingApproval?.toolId).toBe("files.write");
+    expect(result.pendingApproval?.toolCallId).toBe("tc-w6");
   });
 
   it("does not report a handler-level write failure as a successful mutation", async () => {
@@ -1206,11 +1607,15 @@ describe("runAgentLoopV2 — mid-build stall recovery", () => {
     );
 
     // Bounded nudges (2), then an honest stop — never a silent "finished".
+    // 2026-12-17: a stall is a genuine failure, never a user cancellation
+    // — see agent-loop-v2.ts's isGenuineUserCancel for the broader fix
+    // this generalizes (a live qualification run with no genuine Stop
+    // settled "cancelled" from exactly this path).
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(3);
-    expect(result.cancelled).toBe(true);
-    expect(result.cancelReason).toContain("no tool calls");
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toContain("no tool calls");
     expect(result.finalText).toContain("stopped mid-build");
-    expect(result.events.some((e) => e.type === "cancelled")).toBe(true);
+    expect(result.events.some((e) => e.type === "finished")).toBe(true);
   });
 
   it("still accepts a plain prose reply as the final answer", async () => {
@@ -2715,8 +3120,13 @@ describe("runAgentLoopV2 — mutation read-back coverage (gitless/static workspa
     expect(writes).toHaveLength(3);
     expect(writes.find((t) => t.paths?.includes("index.html"))?.persisted).toBe(true);
     expect(writes.find((t) => t.paths?.includes("style.css"))?.persisted).toBe(true);
-    // app.js never landed — the claim must be contradicted, not masked.
-    expect(writes.find((t) => t.paths?.includes("app.js"))?.persisted).toBe(false);
+    // app.js never landed — since 2026-12-17 the handler's own read-back
+    // fails the write outright, so the contradiction surfaces as an honest
+    // tool failure rather than a masked success. It must never record
+    // persisted:true.
+    const dropped = writes.find((t) => t.paths?.includes("app.js"));
+    expect(dropped?.success).toBe(false);
+    expect(dropped?.persisted).not.toBe(true);
   });
 });
 
@@ -2915,6 +3325,69 @@ describe("runAgentLoopV2 — browser interaction without a live session never re
     expect(click!.success).toBe(false);
     expect(click!.mutating).toBe(false);
     expect(click!.summary).toMatch(/browser session/i);
+  });
+});
+
+// 2026-12-17: the live qualification failure this covers happened on
+// RESUME specifically — a modify request bounced site.compose on an
+// existing page, and the resumed model's corrective reply had broken
+// JSON. The resume loop needs the same bounded recovery as the initial
+// loop (same isPureToolCallParseFailure/toolCallParseRecoveryMessage).
+describe("resumeAgentLoopV2 — bounded recovery for malformed tool-call JSON", () => {
+  beforeEach(() => {
+    vi.mocked(callLLMWithTools).mockReset();
+  });
+
+  const parseFailure = (message = "model emitted text-format tool markup that could not be safely normalized") =>
+    new AllRoutesFailedError(
+      [{ provider: "ollama", model: "litt-coder:32k", class: "tool_call_parse_failed", latencyMs: 10, message }],
+      [],
+    );
+
+  const resumeInput: ResumeInput = {
+    pausedMessages: [{ role: "user", content: "change the heading to purple" }],
+    toolId: "site.compose",
+    toolCallId: "tc-compose-1",
+    inputs: { projectId: "p-test", title: "T", theme: "warm", sections: [{ kind: "footer", text: "x" }] },
+    decision: "approved",
+    stepsUsedBeforePause: 1,
+    hadInterveningMutation: false,
+    config: {
+      systemPrompt: "You are LiTT.",
+      userId: "u-test",
+      executionMode: "act",
+      enableBuildFix: false,
+      isStaticWorkspace: true,
+    },
+  };
+
+  it("retries once with a corrective message and succeeds when the next reply parses cleanly", async () => {
+    vi.mocked(callLLMWithTools)
+      .mockRejectedValueOnce(parseFailure())
+      .mockResolvedValueOnce({ text: "Done.", toolCalls: [], finishReason: "stop", model: "litt-coder:32k" });
+
+    const result = await resumeAgentLoopV2(resumeInput, fakeTransport);
+
+    expect(result.modelFailed).toBeFalsy();
+    expect(result.cancelled).toBe(false);
+    const secondCallMessages = vi.mocked(callLLMWithTools).mock.calls[1][1] as Array<{
+      role: string;
+      origin?: string;
+      content: string;
+    }>;
+    const injected = secondCallMessages[secondCallMessages.length - 1];
+    expect(injected.role).toBe("user");
+    expect(injected.origin).toBe("internal");
+    expect(injected.content).toContain("could not be parsed as valid JSON");
+  });
+
+  it("stops honestly after the bounded retry limit instead of looping forever", async () => {
+    vi.mocked(callLLMWithTools).mockRejectedValue(parseFailure());
+
+    const result = await resumeAgentLoopV2(resumeInput, fakeTransport);
+
+    expect(result.modelFailed).toBeTruthy();
+    expect(result.cancelled).toBe(false);
   });
 });
 

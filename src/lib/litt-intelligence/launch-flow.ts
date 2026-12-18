@@ -134,6 +134,10 @@ export interface LaunchFlowOptions {
   maxRuntimeRepairAttempts?: number;
   runtimeRepairBudgetSteps?: number;
   signal?: AbortSignal;
+  /** See AgentLoopConfig.executionDeadlineAt — the route handler's own
+   *  per-message execution deadline, merged into every deadlineMs this
+   *  flow's agent-loop passes compute (2026-12-16). */
+  executionDeadlineAt?: number;
   progress?: ProgressEmitter;
   evalMetadata?: LLMCallMetadata;
   /**
@@ -770,9 +774,20 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
           // command's output, and the guard's end-of-loop verdict
           // failed a successful `pwd && ls` with the build sentence
           // (Step 6 proof, 2026-11-14).
+          // 2026-12-17: raised 3 -> 4. Two live qualification runs on
+          // litt-coder:32k (the retained local-small candidate) both hit
+          // this guard at exactly stepsUsed=3: step 1 a near-empty
+          // response (no tool call at all), step 2 a files.write the
+          // existing-page overwrite gate correctly bounced (asking for
+          // allowOverwrite:true or a patch) — the guard then ended the
+          // run before the ALREADY-CODED bounce-recovery step (see
+          // runPreApprovalWriteValidation's recoveryOverwriteEscalation)
+          // ever got to run. Still bounded, still a real cap on a
+          // genuinely write-incapable model — just one step less tight,
+          // enough for the one extra step this model's pattern needs.
           buildCapabilityGuard:
             options.requiresExecution === true && options.readOnly !== true && options.execOnly !== true && options.mediaOnly !== true
-              ? { maxStepsWithoutFileWrite: 3 }
+              ? { maxStepsWithoutFileWrite: 4 }
               : undefined,
           evalMetadata: options.evalMetadata,
           // The current turn's image attachments ride on the user
@@ -795,6 +810,7 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
           maxSteps: 40,
           maxOutputChars: 200_000,
           signal,
+          executionDeadlineAt: options.executionDeadlineAt,
           userId: options.userId,
           projectName: options.projectName,
           conversationId: actionContext?.conversationId ?? options.conversationId,
@@ -1180,6 +1196,7 @@ export async function runLaunchFlow(options: LaunchFlowOptions): Promise<LaunchF
           maxRuntimeMs: Math.max(0, startTime + DEFAULT_LOOP_CONFIG.maxRuntimeMs - Date.now()),
           maxOutputChars: 200_000,
           signal,
+          executionDeadlineAt: options.executionDeadlineAt,
           userId: options.userId,
           projectName: options.projectName,
           conversationId: actionContext?.conversationId ?? options.conversationId,

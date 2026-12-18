@@ -47,8 +47,9 @@ const PAGE = [
   "</head><body><h1>Harbor Lights Coffee</h1><p>Your daily dose of coastal calm.</p></body></html>",
 ].join("\n");
 
-function diskTransport(initial: Record<string, string> = {}, opts: { cleanGit?: boolean; dropWritePaths?: Set<string> } = {}) {
+function diskTransport(initial: Record<string, string> = {}, opts: { cleanGit?: boolean; dropWritePaths?: Set<string>; dropWritePathsOnce?: Set<string> } = {}) {
   const disk = new Map<string, string>(Object.entries(initial));
+  const droppedOnce = new Set<string>();
   const transport = {
     workspaceId: "ws-test",
     userId: "u-test",
@@ -60,7 +61,12 @@ function diskTransport(initial: Record<string, string> = {}, opts: { cleanGit?: 
       return { content, size: content.length };
     }),
     writeFile: vi.fn(async (path: string, content: string) => {
-      if (!opts.dropWritePaths?.has(path)) disk.set(path, content);
+      if (opts.dropWritePaths?.has(path)) return;
+      if (opts.dropWritePathsOnce?.has(path) && !droppedOnce.has(path)) {
+        droppedOnce.add(path);
+        return;
+      }
+      disk.set(path, content);
     }),
     applyPatch: vi.fn(async (path: string, patches: Array<{ search: string; replace: string }>) => {
       let content = disk.get(path);
@@ -178,7 +184,10 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
     expect(vi.mocked(callLLMWithTools)).toHaveBeenCalledTimes(6);
     const nudged = toolResultFor(result, "tc-4");
     expect(String(nudged?.content)).toContain("refused repeatedly with identical inputs");
-    expect(result.cancelled).toBe(true);
+    // 2026-12-16/17: exhausted bounce correction is a genuine failure,
+    // never a user cancellation — see agent-loop-v2.ts's isGenuineUserCancel.
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     expect(result.finalText).toContain("kept trying to call preview.inspect");
     expect(result.finalText).toContain('Field "selector" expected type "string", got "object"');
   });
@@ -266,7 +275,7 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
     expect(result.cancelled).toBe(false);
   });
 
-  it("still fails closed when any successful file-writing call is contradicted by read-back", async () => {
+  it("a file-writing call contradicted by read-back fails at the handler; an unresolved required write settles FAILED", async () => {
     const { transport } = diskTransport(
       { "app.js": "stale();" },
       { cleanGit: true, dropWritePaths: new Set(["app.js"]) },
@@ -283,8 +292,47 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
 
     const writes = result.toolCalls.filter((c) => c.toolId === "files.write");
     expect(writes.find((c) => c.paths?.includes("index.html"))?.persisted).toBe(true);
-    expect(writes.find((c) => c.paths?.includes("app.js"))?.persisted).toBe(false);
-    expect(result.failedHonestly).toBe("The build is not complete: no files were changed.");
+    // Since 2026-12-17 the handler reads the path back before reporting
+    // success, so the dropped write fails at the handler — contradicted,
+    // never masked as persisted.
+    const dropped = writes.find((c) => c.paths?.includes("app.js"));
+    expect(dropped?.success).toBe(false);
+    expect(dropped?.persisted).not.toBe(true);
+    // Owner ruling (2026-12-17): a recovered write failure may only
+    // settle COMPLETED when every required deliverable is independently
+    // verified. app.js was requested, its write failed, and no later
+    // verified write covered it — the run must settle FAILED, never
+    // COMPLETED on the strength of index.html alone.
+    expect(result.runObservability?.outcome).toBe("failed");
+    expect(result.cancelled).toBe(false);
+    const unresolved = result.failureContributors?.find((c) => c.kind === "unresolved_writes");
+    expect(unresolved).toBeTruthy();
+  });
+
+  it("a failed write resolved by a later verified write on the same path still settles COMPLETED", async () => {
+    const { transport, disk } = diskTransport(
+      { "app.js": "stale();" },
+      { cleanGit: true, dropWritePathsOnce: new Set(["app.js"]) },
+    );
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(toolReply("files.write", { projectId: "p-test", path: "index.html", content: PAGE }, "tc-write-good"))
+      .mockResolvedValueOnce(toolReply("files.write", { projectId: "p-test", path: "app.js", content: "fresh();" }, "tc-write-dropped"))
+      // The model retries the same path; this attempt lands and reads back.
+      .mockResolvedValueOnce(toolReply("files.write", { projectId: "p-test", path: "app.js", content: "fresh();" }, "tc-write-retry"))
+      .mockResolvedValueOnce(textReply("Page built."));
+
+    const result = await runAgentLoopV2("build a page with a script", transport, {
+      ...BASE_CFG,
+      buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+    });
+
+    const writes = result.toolCalls.filter((c) => c.toolId === "files.write");
+    expect(writes.filter((c) => c.paths?.includes("app.js") && c.success)).toHaveLength(1);
+    expect(disk.get("app.js")).toBe("fresh();");
+    // The first app.js attempt failed but the retry verified — every
+    // required deliverable is proven, so the run may complete.
+    expect(result.runObservability?.outcome).toBe("completed");
+    expect(result.failureContributors?.some((c) => c.kind === "unresolved_writes")).toBe(false);
   });
 });
 
@@ -469,8 +517,11 @@ describe("P0 write-recovery hardening — bounded, denial-safe, cancellable (Lar
 
     // One feedback bounce, then the bound stops the run — the model
     // is never called a third time for the same invalid write.
+    // 2026-12-16/17: exhausted write-recovery is a genuine failure,
+    // never a user cancellation — see agent-loop-v2.ts's isGenuineUserCancel.
     expect(calls).toBe(WRITE_RECOVERY_ATTEMPT_LIMIT);
-    expect(result.cancelled).toBe(true);
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     // The closing message names the tool, the path, and the outcome
     // in plain language (no raw validator detail leaks, R7).
     expect(result.finalText).toContain("files.write");
@@ -495,8 +546,11 @@ describe("P0 write-recovery hardening — bounded, denial-safe, cancellable (Lar
 
     const result = await resumeAgentLoopV2(approvedMkdirResume(), transport);
 
+    // 2026-12-16/17: exhausted write-recovery is a genuine failure,
+    // never a user cancellation — see agent-loop-v2.ts's isGenuineUserCancel.
     expect(calls).toBe(WRITE_RECOVERY_ATTEMPT_LIMIT);
-    expect(result.cancelled).toBe(true);
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     expect(result.finalText).toContain("files.write");
     expect(result.finalText).toContain("preserved in the preview");
     expect(result.finalText).toContain("already built");
@@ -560,7 +614,10 @@ describe("P0 write-recovery hardening — bounded, denial-safe, cancellable (Lar
       calls += 1;
       // Rotating paths keep every per-key attempt at 1, so only the
       // cancellation signal — not the attempt bound — can stop this.
-      if (calls === 2) controller.abort();
+      // 2026-12-17: a genuine cancel is identified by this exact reason
+      // (execution-registry.ts's real call) — a bare abort() is treated
+      // as a non-cancel deadline/shutdown signal, not what this test means.
+      if (calls === 2) controller.abort(new Error("Cancelled by user"));
       return toolReply(
         "files.write",
         { projectId: "p-test", path: `page-${calls}.html`, content: INVALID_PAGE },
@@ -596,7 +653,10 @@ describe("P0 write-recovery hardening — bounded, denial-safe, cancellable (Lar
 
     const result = await runAgentLoopV2("Write pages", transport, { ...BASE_CFG, maxSteps: 40 });
 
-    expect(result.cancelled).toBe(true);
+    // 2026-12-16/17: exhausted write-recovery is a genuine failure, never
+    // a user cancellation — see agent-loop-v2.ts's isGenuineUserCancel.
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     // Exactly the budget's worth of bounced responses, plus the one
     // response that trips it — and never a call beyond that.
     expect(calls).toBe(WRITE_RECOVERY_BOUNCE_BUDGET + 1);
@@ -705,8 +765,11 @@ describe("Final merge gate — budgets, denial effects, cancellation, settlement
 
     const result = await runAgentLoopV2("Write pages", transport, { ...BASE_CFG, maxSteps: 40 });
 
+    // 2026-12-16/17: exhausted write-recovery is a genuine failure, never
+    // a user cancellation — see agent-loop-v2.ts's isGenuineUserCancel.
     expect(calls).toBe(WRITE_RECOVERY_BOUNCE_BUDGET + 1);
-    expect(result.cancelled).toBe(true);
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     expect(transport.writeFile).not.toHaveBeenCalled();
   });
 
@@ -727,8 +790,11 @@ describe("Final merge gate — budgets, denial effects, cancellation, settlement
       transport,
     );
 
+    // 2026-12-16/17: exhausted write-recovery is a genuine failure, never
+    // a user cancellation — see agent-loop-v2.ts's isGenuineUserCancel.
     expect(calls).toBe(WRITE_RECOVERY_BOUNCE_BUDGET + 1);
-    expect(result.cancelled).toBe(true);
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     expect(transport.writeFile).not.toHaveBeenCalled();
   });
 
@@ -820,7 +886,9 @@ describe("Final merge gate — budgets, denial effects, cancellation, settlement
       signal: controller.signal,
     });
     await new Promise((r) => setTimeout(r, 25));
-    controller.abort();
+    // 2026-12-17: a genuine cancel is identified by this exact reason —
+    // a bare abort() is treated as a non-cancel deadline/shutdown signal.
+    controller.abort(new Error("Cancelled by user"));
     const result = await run;
 
     expect(result.cancelled).toBe(true);
@@ -849,7 +917,9 @@ describe("Final merge gate — budgets, denial effects, cancellation, settlement
       signal: controller.signal,
     });
     await new Promise((r) => setTimeout(r, 25));
-    controller.abort();
+    // 2026-12-17: a genuine cancel is identified by this exact reason —
+    // a bare abort() is treated as a non-cancel deadline/shutdown signal.
+    controller.abort(new Error("Cancelled by user"));
     releaseRead({ content: PAGE, size: PAGE.length });
     const result = await run;
 
@@ -863,7 +933,7 @@ describe("Final merge gate — budgets, denial effects, cancellation, settlement
     expect(result.cancelReason).toBe("Cancelled by user");
   });
 
-  it("point 4 — a bounce-budget stop settles exactly once as cancelled, charged only for steps actually run", async () => {
+  it("point 4 — a bounce-budget stop settles exactly once as failed, charged only for steps actually run", async () => {
     const { transport } = diskTransport({ "index.html": PAGE });
     let calls = 0;
     vi.mocked(callLLMWithTools).mockImplementation(async () => {
@@ -877,12 +947,15 @@ describe("Final merge gate — budgets, denial effects, cancellation, settlement
 
     const result = await runAgentLoopV2("Write pages", transport, { ...BASE_CFG, maxSteps: 40 });
 
-    expect(result.cancelled).toBe(true);
+    // 2026-12-16/17: exhausted write-recovery is a genuine failure, never
+    // a user cancellation — see agent-loop-v2.ts's isGenuineUserCancel.
+    expect(result.cancelled).toBe(false);
+    expect(result.failedHonestly).toBeTruthy();
     // Settlement (run-settlement.ts, computed once at the loop exit):
-    // a cancelled run settles "cancelled" — the cancelled/failed
-    // semantics under which reservations release and no completion
-    // charge can post.
-    expect(result.runObservability?.outcome).toBe("cancelled");
+    // a non-cancelled, failedHonestly run settles "failed" — the
+    // cancelled/failed semantics under which reservations release and
+    // no completion charge can post.
+    expect(result.runObservability?.outcome).toBe("failed");
     // Steps used == model calls actually made: metering fires per
     // completed step with this step index, so nothing beyond the
     // budget is ever metered or settled.
@@ -891,7 +964,7 @@ describe("Final merge gate — budgets, denial effects, cancellation, settlement
     // Exactly one terminal event — no double settlement signal.
     const terminal = result.events.filter((e) => e.type === "cancelled" || e.type === "finished");
     expect(terminal).toHaveLength(1);
-    expect(terminal[0].type).toBe("cancelled");
+    expect(terminal[0].type).toBe("finished");
   });
 
   it("point 5 — a complex multi-file workflow with bounces and an escalation completes within the limits", { timeout: 20000 }, async () => {

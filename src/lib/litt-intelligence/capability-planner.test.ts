@@ -73,6 +73,58 @@ describe("planCapabilities", () => {
     expect(plan.usefulCapabilities).toContain("web_search");
   });
 
+  it("casual chat with a task verb but no project target requires nothing (Larry, 2026-12-16)", () => {
+    for (const goal of [
+      "Can you fix my sleep schedule?",
+      "I need to build some confidence before the call",
+      "How do I change my mind about this?",
+      "thanks for the update",
+    ]) {
+      const plan = planCapabilities(goal);
+      expect(plan.requiredCapabilities).not.toContain("filesystem");
+      expect(plan.requiredCapabilities).not.toContain("project_inspection");
+    }
+  });
+
+  it("casual chat with a project-sounding noun but no task verb requires nothing", () => {
+    const plan = planCapabilities("What's a good site to visit this weekend?");
+    expect(plan.requiredCapabilities).not.toContain("filesystem");
+    expect(plan.requiredCapabilities).not.toContain("project_inspection");
+  });
+
+  it("a real edit naming both a verb and a project target still requires filesystem", () => {
+    const plan = planCapabilities("Can you fix the homepage heading?");
+    expect(plan.requiredCapabilities).toContain("filesystem");
+    expect(plan.requiredCapabilities).toContain("project_inspection");
+  });
+
+  it("casual mentions of visual-build nouns alone do not force visual verification (Larry, 2026-12-16)", () => {
+    for (const goal of [
+      "I love minimalist dashboards",
+      "check out my portfolio of photos from the trip",
+      "what's a good UI for a coffee shop",
+      "I want to redesign my morning routine",
+    ]) {
+      const plan = planCapabilities(goal);
+      expect(plan.needsVisualVerification).toBe(false);
+      expect(plan.requiredCapabilities).not.toContain("preview");
+      expect(plan.requiredCapabilities).not.toContain("browser");
+    }
+  });
+
+  it("a real visual-build request naming both a verb and a visual target still requires preview/browser", () => {
+    for (const goal of [
+      "Build a dashboard for tracking inventory",
+      "Create a portfolio page for my photography",
+      "Redesign the UI for the pricing page",
+    ]) {
+      const plan = planCapabilities(goal);
+      expect(plan.needsVisualVerification).toBe(true);
+      expect(plan.requiredCapabilities).toContain("preview");
+      expect(plan.requiredCapabilities).toContain("browser");
+    }
+  });
+
   it("media-generation phrasings mark image generation useful", () => {
     // The phrasings the kernel classifier now routes to the tool lane
     // (intent-router media-generation group) must also name

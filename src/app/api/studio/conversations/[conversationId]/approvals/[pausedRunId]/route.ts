@@ -997,12 +997,15 @@ export async function POST(
     // misread it — phase 1 disarms it for media turns the same way.
     // Deploy-gate resumes are the second exclusion (DEPLOY_GATE_TOOL_IDS):
     // their segment is deploy + verify, not file writes.
+    // 2026-12-17: raised 3 -> 4, same reasoning as launch-flow.ts's
+    // buildCapabilityGuard — see its comment. Keeps this resume path's
+    // guard in sync with the initial-launch path.
     buildCapabilityGuard:
       !resumeMediaOnly &&
       !DEPLOY_GATE_TOOL_IDS.has(resolved.toolId) &&
       (isFileWritingTool(resolved.toolId) ||
         shouldEnableQualityLoop(resolved.executionMode, resolved.projectId))
-        ? { maxStepsWithoutFileWrite: 3 }
+        ? { maxStepsWithoutFileWrite: 4 }
         : undefined,
     // Quality loop: resume with a fresh evidence session so the resumed
     // run is gated the same way (agent markers re-harvest from history).

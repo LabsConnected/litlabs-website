@@ -71,7 +71,7 @@ describe("isSimpleChatEligible", () => {
 });
 
 describe("namedFreeLaneFailure — structured lanes", () => {
-  it("names every lane with status, not just the last error", () => {
+  it("names only the final lane's status, not a stack of every lane tried (Larry, 2026-12-16)", () => {
     const err = Object.assign(new Error("all failed"), {
       failures: [
         { provider: "groq", status: 429, message: "rate limited" },
@@ -80,9 +80,9 @@ describe("namedFreeLaneFailure — structured lanes", () => {
       ],
     });
     const text = namedFreeLaneFailure(err);
-    expect(text).toContain("groq 429: rate limited");
-    expect(text).toContain("gemini 503: unavailable");
     expect(text).toContain("openrouter-free 429: free cap");
+    expect(text).not.toContain("groq 429: rate limited");
+    expect(text).not.toContain("gemini 503: unavailable");
     expect(text).toContain("no paid lane used");
   });
 });

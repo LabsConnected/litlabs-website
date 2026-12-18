@@ -1,6 +1,7 @@
 import "server-only";
 
 import { validatePlanAgainstPack } from "./topic-packs/pack-validation";
+import { findPlaceholderToken } from "./patch-validation";
 import {
   parseImageBlueprintSlots,
   stampImageBlueprint,
@@ -831,6 +832,59 @@ function stripPhones(value: unknown): unknown {
   return value;
 }
 
+/**
+ * Kind-inference synonyms, shared by the pack repair path (repairSitePlan)
+ * and the generic (non-pack) validateSitePlan path below. Hoisted out of
+ * repairSitePlan 2026-12-16 so a plain, no-pack build gets the same
+ * recovery a pack build already had — see inferKind's own comment.
+ */
+const KIND_SYNONYMS: Record<string, string> = {
+  service: "services", offerings: "services", packages: "pricing",
+  prices: "pricing", reviews: "testimonials", testimonial: "testimonials",
+  photos: "gallery", images: "gallery", questions: "faq",
+  book: "booking", reservation: "booking", appointment: "booking",
+  story: "about", welcome: "about", location: "contact",
+  "service area": "areas", "service areas": "areas", steps: "process",
+  "how it works": "process", highlights: "features", benefits: "features",
+};
+
+/**
+ * Models regularly emit sections keyed by type/name or heading only, with
+ * no `kind` field (2026-12-12 dog rebuild note; reconfirmed 2026-12-16: a
+ * live Gemini run bounced the identical "sections[0].kind is required"
+ * error on 3/3 consecutive attempts — the tool schema's sections.items is
+ * deliberately shapeless so small local models don't mirror nested schema
+ * keywords into the plan, which leaves nothing structurally forcing `kind`
+ * for ANY model). Infer the kind deterministically from the section's own
+ * shape/heading instead of bouncing a recoverable plan.
+ */
+function inferKind(sec: Record<string, unknown>): string | undefined {
+  const declared = [sec.kind, sec.type, sec.sectionType, sec.name]
+    .map((v) => (typeof v === "string" ? v.trim().toLowerCase() : ""))
+    .find(Boolean);
+  if (declared) {
+    if (KNOWN_KINDS.has(declared)) return declared;
+    if (KIND_SYNONYMS[declared]) return KIND_SYNONYMS[declared];
+  }
+  const heading = String(sec.heading ?? sec.title ?? "").toLowerCase();
+  for (const [word, kind] of Object.entries(KIND_SYNONYMS)) {
+    if (heading.includes(word)) return kind;
+  }
+  for (const kind of KNOWN_KINDS) if (heading.includes(kind)) return kind;
+  const items = Array.isArray(sec.items) ? sec.items.filter(isObj) : [];
+  if (Array.isArray(sec.images) && sec.images.length) return "gallery";
+  if (Array.isArray(sec.plans) && sec.plans.length) return "pricing";
+  if (Array.isArray(sec.fields) && sec.fields.length) return "booking";
+  if (Array.isArray(sec.towns) && sec.towns.length) return "areas";
+  if (items.some((it) => it.quote)) return "testimonials";
+  if (items.some((it) => it.question)) return "faq";
+  if (items.some((it) => it.price)) return "pricing";
+  if (items.some((it) => it.day && it.hours)) return "hours";
+  if (items.length) return "features";
+  if (str(sec.text, 1200)) return "text";
+  return undefined;
+}
+
 export function repairSitePlan(
   raw: Record<string, unknown>,
   pack: import("./topic-packs/types").TopicPack,
@@ -881,48 +935,10 @@ export function repairSitePlan(
     plan.seoTitle = fillPattern(pack.seo.titlePattern);
   }
   const rawSections = (Array.isArray(plan.sections) ? plan.sections.filter(isObj) : []) as Array<Record<string, unknown>>;
-  // Kind inference (2026-12-12 dog rebuild): models regularly emit
-  // sections keyed by type/name or heading only, with no kind field.
-  // Validation then bounces every section and the retry turn is the
-  // one provider failures kill. Infer the kind deterministically
-  // from the section's own shape/heading; a section with no usable
-  // shape is dropped and the pack top-up below synthesizes the
-  // required replacement.
-  const KIND_SYNONYMS: Record<string, string> = {
-    service: "services", offerings: "services", packages: "pricing",
-    prices: "pricing", reviews: "testimonials", testimonial: "testimonials",
-    photos: "gallery", images: "gallery", questions: "faq",
-    book: "booking", reservation: "booking", appointment: "booking",
-    story: "about", welcome: "about", location: "contact",
-    "service area": "areas", "service areas": "areas", steps: "process",
-    "how it works": "process", highlights: "features", benefits: "features",
-  };
-  const inferKind = (sec: Record<string, unknown>): string | undefined => {
-    const declared = [sec.kind, sec.type, sec.sectionType, sec.name]
-      .map((v) => (typeof v === "string" ? v.trim().toLowerCase() : ""))
-      .find(Boolean);
-    if (declared) {
-      if (KNOWN_KINDS.has(declared)) return declared;
-      if (KIND_SYNONYMS[declared]) return KIND_SYNONYMS[declared];
-    }
-    const heading = String(sec.heading ?? sec.title ?? "").toLowerCase();
-    for (const [word, kind] of Object.entries(KIND_SYNONYMS)) {
-      if (heading.includes(word)) return kind;
-    }
-    for (const kind of KNOWN_KINDS) if (heading.includes(kind)) return kind;
-    const items = Array.isArray(sec.items) ? sec.items.filter(isObj) : [];
-    if (Array.isArray(sec.images) && sec.images.length) return "gallery";
-    if (Array.isArray(sec.plans) && sec.plans.length) return "pricing";
-    if (Array.isArray(sec.fields) && sec.fields.length) return "booking";
-    if (Array.isArray(sec.towns) && sec.towns.length) return "areas";
-    if (items.some((it) => it.quote)) return "testimonials";
-    if (items.some((it) => it.question)) return "faq";
-    if (items.some((it) => it.price)) return "pricing";
-    if (items.some((it) => it.day && it.hours)) return "hours";
-    if (items.length) return "features";
-    if (str(sec.text, 1200)) return "text";
-    return undefined;
-  };
+  // Kind inference (2026-12-12 dog rebuild) — inferKind/KIND_SYNONYMS are
+  // now module-level (2026-12-16), shared with the generic validateSitePlan
+  // path below; a section with no usable shape is dropped and the pack
+  // top-up further down synthesizes the required replacement.
   const sections: Array<Record<string, unknown>> = [];
   for (const sec of rawSections) {
     const kind = inferKind(sec);
@@ -1315,12 +1331,45 @@ export function validateSitePlan(raw: unknown, opts?: ValidateSitePlanOptions): 
     return { ok: false, errors: [`plan exceeds ${maxBytes} bytes — simplify it`] };
   }
   const title = str(raw.title, 80);
-  if (!title) errors.push('title is required (the site name, e.g. "Ember Roast")');
+  if (!title) errors.push('title is required (the site name, e.g. "Golden Crust Bakery")');
+  // Example-content contamination (2026-12-17, revised): a live run on
+  // litt-coder:32k copied the LOCAL_SMALL_LANE_PROMPT's few-shot example
+  // verbatim as the real plan for an unrelated request. Fixed at the
+  // source — the few-shot's title/headings/copy are now bracketed
+  // placeholder tokens ([EXAMPLE_BUSINESS_NAME], etc.) instead of a
+  // plausible real name, both because a bracket token is a much weaker
+  // thing for a model to pattern-match into "the answer," and because a
+  // verbatim copy is then generically catchable with the same
+  // findPlaceholderToken detector apply_patch/files.write already use
+  // for [PERSON_NAME]-style leaks — one mechanism instead of a second,
+  // string-specific check tied to whatever the example happens to say.
+  const planToken = findPlaceholderToken(JSON.stringify(raw));
+  if (planToken) {
+    errors.push(
+      `plan contains an unresolved placeholder ${JSON.stringify(planToken)} — that is the tool's own ` +
+      "format example, not a real answer to this request. Replace it with real content that fits what was asked.",
+    );
+  }
   const sections = Array.isArray(raw.sections) ? raw.sections.filter(isObj) : [];
   if (sections.length === 0) errors.push("sections must be a non-empty array — pick at least 2-3 section kinds");
   if (sections.length > maxSections) errors.push(`too many sections (${sections.length} > ${maxSections})`);
   for (const [i, s] of sections.entries()) {
-    const kind = str(s.kind, 24)?.toLowerCase();
+    let kind = str(s.kind, 24)?.toLowerCase();
+    if (!kind || !KNOWN_KINDS.has(kind)) {
+      // Bounded repair (2026-12-16): the model's own content already
+      // carries the kind signal (heading text, an items/images/plans
+      // shape) often enough that bouncing straight to a retry wastes a
+      // whole model turn for data we can recover deterministically. Only
+      // ever resolves to one of KNOWN_KINDS from the section's OWN data —
+      // never fabricates section content, and a genuinely unrecoverable
+      // section still reports the same actionable error as before.
+      const inferred = inferKind(s);
+      if (inferred) {
+        console.warn(`[site-compose] repaired sections[${i}].kind: missing/invalid → "${inferred}" (inferred from heading/shape)`);
+        s.kind = inferred;
+        kind = inferred;
+      }
+    }
     if (!kind) {
       errors.push(`sections[${i}].kind is required`);
     } else if (!KNOWN_KINDS.has(kind)) {

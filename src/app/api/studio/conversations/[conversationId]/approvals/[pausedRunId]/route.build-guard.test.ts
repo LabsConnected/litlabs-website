@@ -180,17 +180,17 @@ describe("build capability guard arming on resume", () => {
 
   it("arms the guard when a build run (act mode + project) paused on image.stock", async () => {
     const config = await postAndCaptureConfig();
-    expect(config.buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 3 });
+    expect(config.buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 4 });
   });
 
   it("arms the guard when an auto-mode build paused on image.generate", async () => {
     const config = await postAndCaptureConfig({ toolId: "image.generate", executionMode: "auto" });
-    expect(config.buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 3 });
+    expect(config.buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 4 });
   });
 
   it("still arms the guard for a file-writing gate (pre-existing behavior)", async () => {
     const config = await postAndCaptureConfig({ toolId: "files.write" });
-    expect(config.buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 3 });
+    expect(config.buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 4 });
   });
 
   it("leaves the guard off for a non-build resume (plan mode, image gate)", async () => {
@@ -270,7 +270,7 @@ describe("media-only resume and explicit task scope (round 8)", () => {
         { toolId: "files.write", success: true, mutating: true },
       ],
     });
-    expect(config.buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 3 });
+    expect(config.buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 4 });
   });
 
   it("a build-scoped run resuming on image.generate keeps its guard and its recorded scope", async () => {
@@ -279,7 +279,7 @@ describe("media-only resume and explicit task scope (round 8)", () => {
       executionMode: "auto",
       qualityLoopState: { taskScope: "full" },
     });
-    expect(config.buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 3 });
+    expect(config.buildCapabilityGuard).toEqual({ maxStepsWithoutFileWrite: 4 });
     const qualityLoop = config.qualityLoop as { taskScope?: string } | undefined;
     expect(qualityLoop?.taskScope).toBe("full");
   });
