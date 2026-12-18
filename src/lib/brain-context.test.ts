@@ -1,0 +1,232 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  __resetBrainContextCacheForTests,
+  getBrainContextText,
+} from "./brain-context";
+
+const WEBHOOK_URL =
+  "https://n8n-production-313dbc71.up.railway.app/webhook/litt-brain-reader";
+
+function okResponse(body: string): Response {
+  return new Response(body, { status: 200 });
+}
+
+type LogSpy = ReturnType<typeof vi.spyOn>;
+
+function parsedLines(spy: LogSpy): Record<string, unknown>[] {
+  return spy.mock.calls.map(
+    (call) => JSON.parse(String(call[0])) as Record<string, unknown>,
+  );
+}
+
+function allLogOutput(infoSpy: LogSpy, warnSpy: LogSpy): string {
+  return [...infoSpy.mock.calls, ...warnSpy.mock.calls]
+    .map((call) => String(call[0]))
+    .join("\n");
+}
+
+describe("getBrainContextText", () => {
+  let infoSpy: LogSpy;
+  let warnSpy: LogSpy;
+
+  beforeEach(() => {
+    __resetBrainContextCacheForTests();
+    delete process.env.LITT_BRAIN_KEY;
+    infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    delete process.env.LITT_BRAIN_KEY;
+    __resetBrainContextCacheForTests();
+  });
+
+  it("returns null and never fetches when LITT_BRAIN_KEY is unset", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText()).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    // Proof signal: one warn line naming the key_unset category.
+    expect(infoSpy).not.toHaveBeenCalled();
+    expect(parsedLines(warnSpy)).toEqual([
+      { event: "brain_context_unavailable", reason: "key_unset" },
+    ]);
+  });
+
+  it("returns the Brain text on success and sends the key as the header", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    const fetchMock = vi.fn(async () => okResponse("Brain says: be kind."));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText(1_000)).resolves.toBe(
+      "Brain says: be kind.",
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toBe(WEBHOOK_URL);
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>)["X-LiTT-Brain-Key"]).toBe(
+      "test-key-value",
+    );
+    // Proof signal: one info line with the char count and cache flag —
+    // and the logs carry neither the Brain text nor the key value.
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(parsedLines(infoSpy)).toEqual([
+      {
+        event: "brain_context_loaded",
+        chars: "Brain says: be kind.".length,
+        cacheHit: false,
+      },
+    ]);
+    const logs = allLogOutput(infoSpy, warnSpy);
+    expect(logs).not.toContain("Brain says: be kind.");
+    expect(logs).not.toContain("test-key-value");
+  });
+
+  it("serves the second call from cache within the window (no refetch)", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    const fetchMock = vi.fn(async () => okResponse("Cached brain text."));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText(1_000)).resolves.toBe(
+      "Cached brain text.",
+    );
+    // Four minutes later: still inside the ~5 minute cache window.
+    await expect(getBrainContextText(1_000 + 4 * 60 * 1000)).resolves.toBe(
+      "Cached brain text.",
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Both calls log the proof signal; the second is marked as a cache hit.
+    expect(parsedLines(infoSpy)).toEqual([
+      {
+        event: "brain_context_loaded",
+        chars: "Cached brain text.".length,
+        cacheHit: false,
+      },
+      {
+        event: "brain_context_loaded",
+        chars: "Cached brain text.".length,
+        cacheHit: true,
+      },
+    ]);
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+
+  it("refetches after the cache window expires", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(okResponse("First brain."))
+      .mockResolvedValueOnce(okResponse("Second brain."));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText(1_000)).resolves.toBe("First brain.");
+    // Six minutes later: past the ~5 minute cache window.
+    await expect(getBrainContextText(1_000 + 6 * 60 * 1000)).resolves.toBe(
+      "Second brain.",
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Both were fresh fetches — no cache-hit lines.
+    expect(parsedLines(infoSpy)).toEqual([
+      {
+        event: "brain_context_loaded",
+        chars: "First brain.".length,
+        cacheHit: false,
+      },
+      {
+        event: "brain_context_loaded",
+        chars: "Second brain.".length,
+        cacheHit: false,
+      },
+    ]);
+  });
+
+  it("unwraps a JSON envelope carrying the Brain text", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    const fetchMock = vi.fn(async () =>
+      okResponse(JSON.stringify({ text: "Envelope brain text." })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText()).resolves.toBe("Envelope brain text.");
+    expect(parsedLines(infoSpy)).toEqual([
+      {
+        event: "brain_context_loaded",
+        chars: "Envelope brain text.".length,
+        cacheHit: false,
+      },
+    ]);
+    expect(allLogOutput(infoSpy, warnSpy)).not.toContain(
+      "Envelope brain text.",
+    );
+  });
+
+  it("returns null (does not throw) when the webhook returns non-200", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    const fetchMock = vi.fn(
+      async () => new Response("Forbidden", { status: 403 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText()).resolves.toBeNull();
+    // Proof signal: http_error category with the status code only —
+    // never the response body, never the key.
+    expect(infoSpy).not.toHaveBeenCalled();
+    expect(parsedLines(warnSpy)).toEqual([
+      { event: "brain_context_unavailable", reason: "http_error", status: 403 },
+    ]);
+    const logs = allLogOutput(infoSpy, warnSpy);
+    expect(logs).not.toContain("Forbidden");
+    expect(logs).not.toContain("test-key-value");
+  });
+
+  it("returns null (does not throw) when the fetch rejects / times out", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    const fetchMock = vi.fn(async () => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText()).resolves.toBeNull();
+    expect(infoSpy).not.toHaveBeenCalled();
+    expect(parsedLines(warnSpy)).toEqual([
+      { event: "brain_context_unavailable", reason: "timeout" },
+    ]);
+    expect(allLogOutput(infoSpy, warnSpy)).not.toContain("test-key-value");
+  });
+
+  it("logs the fetch_error category when the fetch rejects for another reason", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    const fetchMock = vi.fn(async () => {
+      throw new Error("socket hang up");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText()).resolves.toBeNull();
+    expect(infoSpy).not.toHaveBeenCalled();
+    expect(parsedLines(warnSpy)).toEqual([
+      { event: "brain_context_unavailable", reason: "fetch_error" },
+    ]);
+    const logs = allLogOutput(infoSpy, warnSpy);
+    expect(logs).not.toContain("socket hang up");
+    expect(logs).not.toContain("test-key-value");
+  });
+
+  it("returns null when the webhook answers with an empty body", async () => {
+    process.env.LITT_BRAIN_KEY = "test-key-value";
+    const fetchMock = vi.fn(async () => okResponse("   "));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getBrainContextText()).resolves.toBeNull();
+    expect(infoSpy).not.toHaveBeenCalled();
+    expect(parsedLines(warnSpy)).toEqual([
+      { event: "brain_context_unavailable", reason: "empty" },
+    ]);
+  });
+});
