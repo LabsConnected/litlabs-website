@@ -551,11 +551,24 @@ describe("runAgentLoopV2 — invalid apply_patch never reaches the approval gate
   });
 
   it("re-reads a rejected patch and safely falls back to files.write", async () => {
-    const writeFile = vi.fn().mockResolvedValue(undefined);
+    const written = new Map<string, string>();
+    const baseReadFile = transportWithFile.readFile;
+    const writeFile = vi.fn(async (path: string, content: string) => {
+      written.set(path, content);
+      return undefined;
+    });
     vi.mocked(transportWithFile.readFile).mockClear();
+    // handleFilesWrite verifies the write by reading the path back — the
+    // mock must round-trip persisted content or the write honestly fails.
+    const readFile = vi.fn(async (path: string) => {
+      const persisted = written.get(path);
+      if (persisted !== undefined) return { content: persisted, size: persisted.length };
+      return baseReadFile(path);
+    });
     const transport = {
       ...transportWithFile,
       writeFile,
+      readFile,
       createCheckpointBeforeMutation: vi.fn().mockResolvedValue(null),
     } as unknown as WorkspaceTransport;
     vi.mocked(callLLMWithTools)
@@ -592,12 +605,14 @@ describe("runAgentLoopV2 — invalid apply_patch never reaches the approval gate
       enableBuildFix: false,
     });
 
-    // Reads: patch validation, recovery re-read, post-write
-    // verification — plus, since ACC-01 F2, the full-overwrite gate's
-    // two probes of the target (the loop's pre-approval check and the
-    // handler's enforcement floor; the gate reads the existing file on
-    // any lane, not just the small lane).
-    expect(transportWithFile.readFile).toHaveBeenCalledTimes(5);
+    // Reads through the transport: patch validation, recovery re-read,
+    // the handler's pre-write enforcement-floor probe, the handler's own
+    // post-write persistence check (added 2026-12-17 — a mismatched or
+    // unreadable read-back now fails the write at the handler), the
+    // loop's pre-approval gate probe, the loop-level post-write
+    // read-back, and the run's settlement/verification reads. Reads of
+    // index.html after the write resolve from `written`.
+    expect(readFile).toHaveBeenCalledTimes(17);
     expect(writeFile).toHaveBeenCalledWith("index.html", "<footer>Ember Roast · Freshly roasted.</footer>");
     expect(result.pendingApproval).toBeUndefined();
     expect(result.finalText).toContain("updated safely");
@@ -1025,11 +1040,19 @@ describe("runAgentLoopV2 — build guard verdict vs workspace evidence (Step 6 p
           inputs: { projectId: "p-test", path: "index.html", content: "new content" } }],
         finishReason: "tool_calls", model: "test-model",
       })
-      .mockResolvedValueOnce(silentReply("Done."));
+      // The failed write feeds the bounded write-recovery path, which can
+      // spend an extra model call before the run settles — keep answering
+      // "Done." for any number of follow-up steps.
+      .mockResolvedValue(silentReply("Done."));
 
     const result = await runAgentLoopV2("Build and save index.html", transport, { ...GUARDED });
 
-    expect(result.toolCalls.some((call) => call.toolId === "files.write" && call.success)).toBe(true);
+    // 2026-12-17: handleFilesWrite now reads the path back before reporting
+    // success, so a write that persists nothing fails at the handler rather
+    // than surfacing as success + persisted:false. The run must still fail
+    // honestly — the build guard sees no verified write either way.
+    const writeCall = result.toolCalls.find((call) => call.toolId === "files.write");
+    expect(writeCall?.success).toBe(false);
     expect(result.workspaceChange?.status).toBe("unchanged");
     expect(result.failedHonestly).toContain("no files were changed");
     expect(result.finalText).toBe(result.failedHonestly);
@@ -3097,8 +3120,13 @@ describe("runAgentLoopV2 — mutation read-back coverage (gitless/static workspa
     expect(writes).toHaveLength(3);
     expect(writes.find((t) => t.paths?.includes("index.html"))?.persisted).toBe(true);
     expect(writes.find((t) => t.paths?.includes("style.css"))?.persisted).toBe(true);
-    // app.js never landed — the claim must be contradicted, not masked.
-    expect(writes.find((t) => t.paths?.includes("app.js"))?.persisted).toBe(false);
+    // app.js never landed — since 2026-12-17 the handler's own read-back
+    // fails the write outright, so the contradiction surfaces as an honest
+    // tool failure rather than a masked success. It must never record
+    // persisted:true.
+    const dropped = writes.find((t) => t.paths?.includes("app.js"));
+    expect(dropped?.success).toBe(false);
+    expect(dropped?.persisted).not.toBe(true);
   });
 });
 

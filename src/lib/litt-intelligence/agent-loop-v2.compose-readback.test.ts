@@ -130,10 +130,12 @@ describe("runAgentLoopV2 — site.compose / site.patch read-back (ACC-01 F1)", (
     expect(files.get("index.html")).toContain("Harbor Lights Coffee");
   });
 
-  it("site.compose records persisted:false when the write never lands", async () => {
+  it("site.compose fails honestly when the write never lands", async () => {
     const { transport } = memoryTransport();
     // A transport whose writeFile reports success but persists nothing —
-    // the canonical unverifiable-write shape.
+    // the canonical unverifiable-write shape. Since 2026-12-17 the write
+    // rides handleFilesWrite, whose own read-back fails the call instead
+    // of letting it surface as success + persisted:false.
     (transport as unknown as { writeFile: unknown }).writeFile = vi.fn(async () => ({ saved: true }));
     vi.mocked(callLLMWithTools)
       .mockResolvedValueOnce(toolCallReply("tc-compose2", "site.compose", COMPOSE_PLAN))
@@ -148,8 +150,8 @@ describe("runAgentLoopV2 — site.compose / site.patch read-back (ACC-01 F1)", (
     const result = await approveGate(paused, transport);
 
     const call = result.toolCalls.find((t) => t.toolId === "site.compose");
-    expect(call?.success).toBe(true);
-    expect(call?.persisted).toBe(false);
+    expect(call?.success).toBe(false);
+    expect(call?.persisted).not.toBe(true);
   });
 
   it("site.patch records persisted:true when the patched text reads back", async () => {

@@ -27,14 +27,21 @@ import { callLLMWithTools } from "./llm-tool-calling";
 function makeTransport() {
   let n = 0;
   const checkpointLabels: string[] = [];
+  const files = new Map<string, string>();
   const transport = {
     workspaceId: "ws-test",
     userId: "u-test",
     workspaceRoot: "/tmp/test",
     projectId: "p-test",
     mkdir: vi.fn(async () => ({ created: true })),
-    writeFile: vi.fn(async () => ({ written: true })),
-    readFile: vi.fn(async () => ({ content: "hello", size: 5 })),
+    writeFile: vi.fn(async (path: string, content: string) => {
+      files.set(path, content);
+      return { written: true };
+    }),
+    readFile: vi.fn(async (path: string) => {
+      const content = files.get(path) ?? "hello";
+      return { content, size: content.length };
+    }),
     gitStatus: vi.fn(async () => ({
       branch: "main",
       ahead: 0,
