@@ -70,7 +70,10 @@ export interface BoardChatPanelProps {
    * composer rises directly under the entry card and no empty black
    * region opens beneath it. CommandStudio computes the gate
    * (cleanEntry && boardNarrow); every other state keeps the
-   * full-height stretch.
+   * full-height stretch. The hug state is also the phone entry
+   * surface, so the panel's first-action line is not rendered there:
+   * the entry card carries its own first line, and showing both was
+   * a duplicate intro (Larry, 2026-12-18 phone walk).
    */
   hugContent?: boolean;
   /** The real conversation transcript (CommandStudio's littTranscript). */
@@ -240,8 +243,12 @@ export default function BoardChatPanel({
               first run, one plain line over the composer says what to
               do. It disappears the moment a run exists. The wording is
               the single LITT_WELCOME_LINE constant in LiTEmptyState —
-              Larry's final pick changes it in exactly one place. */}
-          {planSteps.length === 0 && !isRunning && (
+              Larry's final pick changes it in exactly one place.
+              Suppressed in the hug state (phone entry): the entry card
+              directly under it opens with its own first line saying
+              the same thing, and two intros stacked read as clutter
+              (Larry, 2026-12-18 phone walk). */}
+          {planSteps.length === 0 && !isRunning && !hugContent && (
             <p
               data-testid="board-chat-first-action"
               className="shrink-0 px-3 pb-1 pt-2 text-[11px] font-medium"
