@@ -1,17 +1,17 @@
 "use client";
 
 /**
- * AdvancedWorkspaceCard — the Board's opt-in home (Larry's Board
- * demotion, 2026-11-22; looks approval 2026-11-25).
+ * AdvancedWorkspaceCard — the layout choice's Settings home (Larry's
+ * Board demotion, 2026-11-22; looks approval 2026-11-25; default
+ * flipped by Larry's 2026-12-17 ruling).
  *
- * Regular is Studio's default layout for everyone. The Board — every
- * surface as a free, movable panel — is an advanced workspace the
- * user turns on here, in Settings, with a short preview of what it
- * looks like. It is deliberately NOT an equal switch on the Studio
- * header or home screen. Turning it on writes the same persisted
- * layout choice the Board Settings menu writes (useStudioLayoutMode),
- * so a user who enabled the Board keeps it across sessions, and
- * turning it off returns them to Regular.
+ * The hybrid Board — chat fixed on the left, every other surface a
+ * movable panel on the Board beside it — is Studio's default layout
+ * for everyone now. This card is where a user chooses Regular
+ * instead (or chooses the Board again), with a short preview of
+ * what each looks like. The toggle writes the same persisted layout
+ * choice the Board Settings menu writes (useStudioLayoutMode), so
+ * the choice holds across sessions and every surface agrees.
  */
 
 import { LayoutGrid } from "lucide-react";
@@ -50,38 +50,41 @@ function RegularPreview() {
   );
 }
 
-/** Miniature Board layout: the same surfaces as free-floating panels. */
+/** Miniature Board layout (the hybrid): chat fixed in the left
+ *  column, the other surfaces as panels on the Board beside it. */
 function BoardPreview() {
   const { tokens } = useTheme();
   return (
     <div
-      className="relative h-20 rounded-lg border p-1.5"
+      className="flex h-20 gap-1 rounded-lg border p-1.5"
       style={{ borderColor: tokens.border, backgroundColor: `${tokens.text}06` }}
       aria-hidden
     >
       <div
-        className="absolute left-2 top-2 rounded-md p-1 text-[8px] font-bold"
+        className="flex w-1/4 items-start rounded-md p-1 text-[8px] font-bold"
         style={{ backgroundColor: `${tokens.text}0D`, color: tokens.textMuted }}
       >
         Chat
       </div>
-      <div
-        className="absolute right-2 top-2 rounded-md p-1 text-[8px] font-bold"
-        style={{ backgroundColor: `${tokens.text}0D`, color: tokens.textMuted }}
-      >
-        Preview
-      </div>
-      <div
-        className="absolute bottom-2 left-8 rounded-md p-1 text-[8px] font-bold"
-        style={{ backgroundColor: `${tokens.text}0D`, color: tokens.textMuted }}
-      >
-        Code
-      </div>
-      <div
-        className="absolute bottom-2 right-8 rounded-md p-1 text-[8px] font-bold"
-        style={{ backgroundColor: `${tokens.text}0D`, color: tokens.textMuted }}
-      >
-        Terminal
+      <div className="relative flex-1 rounded-md" style={{ backgroundColor: `${tokens.text}06` }}>
+        <div
+          className="absolute left-1 top-1 rounded-md p-1 text-[8px] font-bold"
+          style={{ backgroundColor: `${tokens.text}0D`, color: tokens.textMuted }}
+        >
+          Preview
+        </div>
+        <div
+          className="absolute bottom-1 left-1 rounded-md p-1 text-[8px] font-bold"
+          style={{ backgroundColor: `${tokens.text}0D`, color: tokens.textMuted }}
+        >
+          Code
+        </div>
+        <div
+          className="absolute bottom-1 right-1 rounded-md p-1 text-[8px] font-bold"
+          style={{ backgroundColor: `${tokens.text}0D`, color: tokens.textMuted }}
+        >
+          Terminal
+        </div>
       </div>
     </div>
   );
@@ -94,14 +97,14 @@ export function AdvancedWorkspaceCard() {
   return (
     <SettingsCard
       title="Advanced workspace"
-      description="The Board layout — every Studio surface as a movable panel"
+      description="The Board layout — chat fixed left, every other surface a movable panel beside it"
       icon={<LayoutGrid size={16} />}
     >
       <div className="space-y-3" data-testid="advanced-workspace-card">
         <div className="grid gap-2 sm:grid-cols-2">
           <div>
             <p className="mb-1 text-[10px] font-black uppercase tracking-[0.14em] text-zinc-500">
-              Regular — the standard layout
+              Regular — the classic layout
             </p>
             <RegularPreview />
           </div>
@@ -114,15 +117,16 @@ export function AdvancedWorkspaceCard() {
         </div>
         <p className="text-[11px] leading-5 text-zinc-600">
           Regular keeps chat beside your work, with tools opening as pop-ups when you
-          ask for them. The Board spreads every surface out as its own panel that you
-          can drag, resize, and arrange however you like. Your projects, chats, and
-          files are the same in both — only the arrangement changes.
+          ask for them. The Board keeps chat fixed on the left and spreads every other
+          surface out as its own panel beside it, ready to drag, resize, and arrange
+          however you like. Your projects, chats, and files are the same in both —
+          only the arrangement changes.
         </p>
         <ToggleRow
-          title="Enable advanced workspace"
+          title="Use the Board layout"
           description={
             boardEnabled
-              ? "The Board is on. Studio opens in the Board layout."
+              ? "On — Studio opens in the Board layout. This is the default."
               : "Off — Studio opens in the Regular layout."
           }
           checked={boardEnabled}
