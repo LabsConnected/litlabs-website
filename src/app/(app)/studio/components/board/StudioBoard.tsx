@@ -73,9 +73,9 @@ import {
   TERMINAL_LOG_KIND_COLORS,
   useTerminalLogStore,
 } from "../../stores/useTerminalLogStore";
-import BoardPanel from "./BoardPanel";
+import BoardPanel, { beginNoSelectDrag } from "./BoardPanel";
 import BoardSettingsMenu from "./BoardSettingsMenu";
-import { clampRectInsideArea, fitOnOpenViewport, visiblePanels } from "./board-layout";
+import { clampRectInsideArea, readableOpenViewport, visiblePanels } from "./board-layout";
 import {
   BOARD_ACCENT_VIOLET,
   BOARD_PANEL_IDS,
@@ -323,17 +323,19 @@ export default function StudioBoard({
     }
   }, [layout, scope, store]);
 
-  // Fit on open (Larry, 2026-11-22): the saved panel arrangement can
-  // be larger than the window it reopens in — at the stored 100% the
-  // board then looks "zoomed in", with panels past the edges and no
-  // visible way to reach them. Once per scope, after the container
-  // has a real size, frame everything (the zoom control's Fit value)
-  // when — and only when — the open panels overflow the viewport at
-  // the stored camera. Camera only: panel rects are never rewritten
-  // here, and a board whose panels already fit keeps its stored
-  // camera untouched. Runs after the default-zoom seed above, so it
-  // judges the camera the seed left behind. The phone stack has no
-  // pan/zoom world, so it is skipped while narrow.
+  // Frame on open (Larry, 2026-11-22; readable-open rule, Duet
+  // 2026-12-17): the saved panel arrangement can be larger than the
+  // window it reopens in, and a saved camera can sit at a fit zoom
+  // or a stale pan — either way the board must not open with panels
+  // past the edges and no visible way to reach them. Once per scope,
+  // after the container has a real size, readableOpenViewport
+  // decides the opening camera: the stored one when it already shows
+  // everything at a readable zoom, 100% framed on the panels when
+  // 100% can show them all, Fit framing only when it cannot. Camera
+  // only: panel rects are never rewritten here. Runs after the
+  // default-zoom seed above, so it judges the camera the seed left
+  // behind. The phone stack has no pan/zoom world, so it is skipped
+  // while narrow.
   const fitCheckedForScope = useRef<string | null>(null);
   useEffect(() => {
     if (narrow) return;
@@ -361,7 +363,21 @@ export default function StudioBoard({
     if (!current) return;
     fitCheckedForScope.current = scope;
     if (current.overviewReturnViewport) return;
-    const fit = fitOnOpenViewport(current.panels, current.viewport, containerSize);
+    // Readable open (Duet, 2026-12-17) supersedes the fit-only rule:
+    // the board opens at 100% whenever 100% can show the open panels,
+    // and only falls back to Fit framing when it cannot — the old
+    // rule reopened saved fit cameras at 62%/28% and left a stored
+    // 100% camera's stale pan with every window out of view. The
+    // chat panel is marked closed for the framing: in the hybrid it
+    // is the fixed column beside the board, never a board window,
+    // so its saved rect must not drag the camera (it was half of
+    // the shrink-to-62% defect). Panel rects are never rewritten —
+    // camera only, exactly like the fit rule before it.
+    const framablePanels = {
+      ...current.panels,
+      chat: { ...current.panels.chat, open: false },
+    };
+    const fit = readableOpenViewport(framablePanels, current.viewport, containerSize);
     if (fit) store.getState().setViewport(scope, fit);
   }, [layout, scope, store, containerSize, narrow]);
 
@@ -422,6 +438,9 @@ export default function StudioBoard({
       panX: viewport.panX,
       panY: viewport.panY,
     };
+    // A background pan is a drag too — the page must not select text
+    // under it (Duet, 2026-12-17). Released in onEnd below.
+    const releaseNoSelect = beginNoSelectDrag();
     const onMove = (move: PointerEvent) => {
       const session = panSession.current;
       if (!session || move.pointerId !== session.pointerId) return;
@@ -434,6 +453,7 @@ export default function StudioBoard({
     const onEnd = (up: PointerEvent) => {
       if (up.pointerId !== panSession.current?.pointerId) return;
       panSession.current = null;
+      releaseNoSelect();
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onEnd);
       window.removeEventListener("pointercancel", onEnd);

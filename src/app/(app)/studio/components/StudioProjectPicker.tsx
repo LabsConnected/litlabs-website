@@ -271,7 +271,15 @@ export default function StudioProjectPicker({
           title="Switch active project"
         >
           <Folder size={13} className="shrink-0" style={{ color: "var(--litt-primary)" }} />
-          <span className="min-w-0 flex-1 truncate">{projectName ?? "Select project"}</span>
+          {/* No project reads as a labeled empty state, never a bare
+              box (Duet, 2026-12-17): the display name arrives as an
+              EMPTY STRING (not null) when nothing is selected — the
+              name resolver returns "" for the no-project state — so
+              a ?? fallback never fired and the trigger showed only
+              the folder icon. Blank names get the label too. */}
+          <span className="min-w-0 flex-1 truncate">
+            {projectName?.trim() ? projectName : "Select project"}
+          </span>
           <ChevronDown size={11} className="shrink-0" style={{ color: "var(--text-muted)" }} />
         </button>
       )}

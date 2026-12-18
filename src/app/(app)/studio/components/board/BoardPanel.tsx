@@ -60,9 +60,51 @@ export function resizedRect(start: BoardRect, edge: ResizeEdge, dx: number, dy: 
   }
   if (edge.includes("n")) {
     height = Math.max(BOARD_MIN_PANEL_HEIGHT, start.height - dy);
-    y = Math.max(0, start.y + (start.height - height));
+    // No floor at the board origin (Duet, 2026-12-17): the board's
+    // drop clamp bounds the rect to the visible region on commit —
+    // its top edge is the real limit, and it sits above y=0 whenever
+    // the board is panned down. A 0 floor here stopped a north-edge
+    // resize short of the top edge by exactly the pan offset.
+    y = start.y + (start.height - height);
   }
   return { x, y, width, height };
+}
+
+/**
+ * Text-selection guard for board drags (live defect, Duet
+ * 2026-12-17): dragging a window — or panning the board — selected
+ * text across the WHOLE page, chat column included, because nothing
+ * suppressed selection during the gesture. While a drag session is
+ * live, selection is off on the document root; the returned release
+ * restores the exact prior value. Sessions nest safely (a count, not
+ * a boolean), and the release is idempotent.
+ */
+let noSelectDragCount = 0;
+let priorUserSelect: string | null = null;
+let priorWebkitUserSelect: string | null = null;
+
+export function beginNoSelectDrag(): () => void {
+  if (typeof document === "undefined") return () => {};
+  const root = document.documentElement;
+  if (noSelectDragCount === 0) {
+    priorUserSelect = root.style.userSelect;
+    priorWebkitUserSelect = root.style.webkitUserSelect;
+    root.style.userSelect = "none";
+    root.style.webkitUserSelect = "none";
+  }
+  noSelectDragCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    noSelectDragCount = Math.max(0, noSelectDragCount - 1);
+    if (noSelectDragCount === 0) {
+      root.style.userSelect = priorUserSelect ?? "";
+      root.style.webkitUserSelect = priorWebkitUserSelect ?? "";
+      priorUserSelect = null;
+      priorWebkitUserSelect = null;
+    }
+  };
 }
 
 /** One resize handle (edge or corner strip). Its pointer handler is a
@@ -206,6 +248,10 @@ export default function BoardPanel({
       startClientY: event.clientY,
       startRect: rect,
     };
+    // The whole page stops selecting text while this drag runs —
+    // chat included (Duet, 2026-12-17). Released in onEnd, which
+    // every exit path (up, cancel) funnels through.
+    const releaseNoSelect = beginNoSelectDrag();
     const onMove = (move: PointerEvent) => {
       const session = sessionRef.current;
       if (!session || move.pointerId !== session.pointerId) return;
@@ -215,7 +261,12 @@ export default function BoardPanel({
         onRectChange(id, {
           ...session.startRect,
           x: session.startRect.x + dx,
-          y: Math.max(0, session.startRect.y + dy),
+          // No y floor at the board origin (Duet, 2026-12-17): the
+          // parent clamps every commit inside the visible region,
+          // whose top edge is the real bound — it sits above y=0
+          // whenever the board is panned down, and a 0 floor here
+          // stopped the window short of it by the pan offset.
+          y: session.startRect.y + dy,
         });
       } else if (session.edge) {
         onRectChange(id, resizedRect(session.startRect, session.edge, dx, dy));
@@ -225,6 +276,7 @@ export default function BoardPanel({
       const ended = sessionRef.current;
       if (!ended || up.pointerId !== ended.pointerId) return;
       sessionRef.current = null;
+      releaseNoSelect();
       // Settle only when the gesture actually moved the panel — a plain
       // click-to-front must not bounce the panel.
       const endRect = rectRef.current;

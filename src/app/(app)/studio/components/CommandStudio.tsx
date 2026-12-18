@@ -648,10 +648,41 @@ function CommandStudioContent() {
   // finger is on its handle — cosmetic, never layout state.
   const [boardNarrow, setBoardNarrow] = useState(false);
   const [boardNarrowOpen, setBoardNarrowOpen] = useState(false);
+  // The sheet's snap (Board Tools Contract drag/fit addendum): half
+  // leaves a strip of chat visible at the top; full takes the sheet
+  // to the top of the screen and stays there. The handle drag moves
+  // between them, and the choice is remembered across sessions.
+  const [boardSheetFull, setBoardSheetFull] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem("litt:studio:board-sheet-full") === "1";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "litt:studio:board-sheet-full",
+        boardSheetFull ? "1" : "0",
+      );
+    } catch {
+      // Storage unavailable — the snap simply does not persist.
+    }
+  }, [boardSheetFull]);
   // Drag-follow offset (px) for the pull-up sheet's handle; null
   // while no drag is in flight.
   const [boardSheetDragY, setBoardSheetDragY] = useState<number | null>(null);
-  const boardSheetDragStartRef = useRef<{ pointerId: number; startY: number } | null>(null);
+  const boardSheetDragStartRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startFull: boolean;
+  } | null>(null);
+  // Drag-follow offset (px) for the pull-up TAB itself (P1, Duet
+  // 2026-12-17): the tab follows the finger up and lets go into the
+  // open sheet; null while no drag is in flight.
+  const [boardPullupDragY, setBoardPullupDragY] = useState<number | null>(null);
+  const boardPullupDragStartRef = useRef<{ pointerId: number; startY: number } | null>(null);
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const query = window.matchMedia("(max-width: 1023px)");
@@ -4745,10 +4776,18 @@ function CommandStudioContent() {
         {isMobileLitt ? (
           studioShellActive ? (
             // Hybrid on the phone (Larry, 2026-12-17): the slim bar
-            // always renders — the chat column has no sheet header of
-            // its own here. Chat up: project picker + New Chat + the
-            // menu, whose tap pulls the board sheet up. Board up: the
-            // bar leads with Back to chat, which puts the sheet down.
+            // renders while CHAT is up — project picker + the menu,
+            // whose tap pulls the board sheet up. While the board
+            // sheet is up, the bar steps aside entirely (Duet,
+            // 2026-12-17): its Back to chat + "Board" row stacked
+            // directly over the sheet handle's identical row — two
+            // navigation headers, three ways back with the board
+            // nav's Chat entry. The sheet handle is the ONE header
+            // while the board is up. And no New Chat here at any
+            // time: the chat column's own chrome (Chat / Jobs tabs)
+            // carries the one New Chat — the top row's copy was the
+            // duplicate Duet flagged.
+            boardNarrow && boardNarrowOpen ? null : (
             <MobileStudioTopBar
               projectId={capabilities.projectId}
               projectName={displayProjectName}
@@ -4763,10 +4802,10 @@ function CommandStudioContent() {
               chatOpen={!boardNarrowOpen}
               surfaceLabel={boardNarrowOpen ? "Board" : undefined}
               onBackToChat={() => setBoardNarrowOpen(false)}
-              onNewChat={startNewMobileChat}
               onOpenMenu={() => setBoardNarrowOpen(true)}
               busy={conversation.busy}
             />
+            )
           ) :
           // One phone header at a time (Larry, 2026-12-10): while the
           // chat sheet is open it owns the header (project picker,
@@ -4951,15 +4990,54 @@ function CommandStudioContent() {
                     // on the phone — one tap pulls the sheet up over
                     // the chat. It sits in the column's flow, under
                     // the composer, never floating over the chat.
+                    // Drag (P1, Duet 2026-12-17): the tab itself
+                    // follows the finger UP and lets go into the open
+                    // sheet — it used to open on tap only, with no
+                    // drag at all. The follow is a transform on the
+                    // tab (cosmetic); releasing past the threshold —
+                    // or a plain tap — commits the open.
                     <button
                       type="button"
                       data-testid="studio-hybrid-board-pullup"
                       aria-label="Pull up the board"
                       onClick={() => setBoardNarrowOpen(true)}
-                      className="flex shrink-0 items-center justify-center gap-1.5 border-t py-2 text-[11px] font-bold"
+                      onPointerDown={(event) => {
+                        boardPullupDragStartRef.current = {
+                          pointerId: event.pointerId,
+                          startY: event.clientY,
+                        };
+                        try {
+                          event.currentTarget.setPointerCapture(event.pointerId);
+                        } catch {
+                          // Capture is a drag nicety only.
+                        }
+                      }}
+                      onPointerMove={(event) => {
+                        const drag = boardPullupDragStartRef.current;
+                        if (!drag || drag.pointerId !== event.pointerId) return;
+                        const dy = event.clientY - drag.startY;
+                        // Up only — the tab never follows a finger down.
+                        setBoardPullupDragY(dy < 0 ? Math.max(dy, -160) : null);
+                      }}
+                      onPointerUp={(event) => {
+                        const drag = boardPullupDragStartRef.current;
+                        boardPullupDragStartRef.current = null;
+                        setBoardPullupDragY(null);
+                        if (!drag || drag.pointerId !== event.pointerId) return;
+                        if (drag.startY - event.clientY >= 48) setBoardNarrowOpen(true);
+                      }}
+                      onPointerCancel={() => {
+                        boardPullupDragStartRef.current = null;
+                        setBoardPullupDragY(null);
+                      }}
+                      className="flex shrink-0 touch-none items-center justify-center gap-1.5 border-t py-2 text-[11px] font-bold"
                       style={{
                         borderColor: "var(--studio-border)",
                         color: "var(--text-secondary)",
+                        transform:
+                          boardPullupDragY !== null
+                            ? `translateY(${boardPullupDragY}px)`
+                            : undefined,
                       }}
                     >
                       <ChevronUp size={14} className="pointer-events-none" aria-hidden />
@@ -4972,7 +5050,14 @@ function CommandStudioContent() {
                   className={
                     boardNarrow
                       ? boardNarrowOpen
-                        ? "absolute inset-x-0 bottom-0 top-10 z-30 flex min-h-0 min-w-0 flex-col overflow-hidden rounded-t-2xl border-t shadow-2xl"
+                        ? // Snap points (contract drag/fit addendum):
+                          // half (top-10) leaves a strip of chat
+                          // visible above the sheet; full (top-0)
+                          // takes the sheet to the very top — the
+                          // sheet used to be capped at top-10 forever,
+                          // stuck under the (now removed) doubled
+                          // header strip (P2, Duet 2026-12-17).
+                          `absolute inset-x-0 bottom-0 ${boardSheetFull ? "top-0" : "top-10"} z-30 flex min-h-0 min-w-0 flex-col overflow-hidden rounded-t-2xl border-t shadow-2xl`
                         : "hidden"
                       : "relative flex min-h-0 min-w-0 flex-1 flex-col"
                   }
@@ -4983,10 +5068,17 @@ function CommandStudioContent() {
                   }
                 >
                   {boardNarrow && (
-                    // The sheet's own chrome: a real drag handle
-                    // (pull down past the threshold to put the sheet
-                    // away) with a labeled Back to chat control. The
-                    // board nav's Chat entry below does the same job.
+                    // The sheet's own chrome — and, while the sheet
+                    // is up, the ONE navigation header (the phone top
+                    // bar steps aside; see the header branch above):
+                    // a real drag handle with a labeled Back to chat
+                    // control. The drag runs both ways (Duet,
+                    // 2026-12-17): pull UP from half to snap the
+                    // sheet full-height, pull DOWN from full back to
+                    // half, and pull down from half past the same
+                    // ~110px threshold as always to put the sheet
+                    // away — a shorter pull springs back (P3: that
+                    // behavior is kept exactly).
                     <div
                       data-testid="studio-hybrid-board-sheet-handle"
                       className="flex shrink-0 cursor-grab touch-none items-center gap-2 border-b px-3 py-1.5 active:cursor-grabbing"
@@ -4998,6 +5090,7 @@ function CommandStudioContent() {
                         boardSheetDragStartRef.current = {
                           pointerId: event.pointerId,
                           startY: event.clientY,
+                          startFull: boardSheetFull,
                         };
                         try {
                           event.currentTarget.setPointerCapture(event.pointerId);
@@ -5009,15 +5102,26 @@ function CommandStudioContent() {
                       onPointerMove={(event) => {
                         const drag = boardSheetDragStartRef.current;
                         if (!drag || drag.pointerId !== event.pointerId) return;
-                        setBoardSheetDragY(Math.max(0, event.clientY - drag.startY));
+                        const dy = event.clientY - drag.startY;
+                        // From full the sheet can only travel down;
+                        // from half it can travel down freely, or up
+                        // the remaining 40px to the top — never past
+                        // the top edge.
+                        setBoardSheetDragY(drag.startFull ? Math.max(0, dy) : Math.max(-40, dy));
                       }}
                       onPointerUp={(event) => {
                         const drag = boardSheetDragStartRef.current;
                         boardSheetDragStartRef.current = null;
                         if (!drag || drag.pointerId !== event.pointerId) return;
-                        const offset = Math.max(0, event.clientY - drag.startY);
+                        const dy = event.clientY - drag.startY;
                         setBoardSheetDragY(null);
-                        if (offset > 110) setBoardNarrowOpen(false);
+                        if (drag.startFull) {
+                          if (dy > 110) setBoardSheetFull(false);
+                        } else if (dy < -20) {
+                          setBoardSheetFull(true);
+                        } else if (dy > 110) {
+                          setBoardNarrowOpen(false);
+                        }
                       }}
                       onPointerCancel={() => {
                         boardSheetDragStartRef.current = null;

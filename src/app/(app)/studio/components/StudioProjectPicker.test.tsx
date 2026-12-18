@@ -45,6 +45,46 @@ async function openPicker(props?: {
   return { onSelect, onDeleteProject };
 }
 
+describe("StudioProjectPicker no-project label (Duet 2026-12-17)", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    cleanup();
+  });
+
+  // The no-project state used to render an empty box with only the
+  // folder icon: the display-name resolver returns "" (not null) when
+  // nothing is selected, so the picker's ?? fallback never fired.
+  // Blank names — and null — must read "Select project".
+  it.each([
+    ["an empty string", ""],
+    ["whitespace only", "   "],
+    ["null", null],
+  ])("shows 'Select project' when the project name is %s", (_label, name) => {
+    render(
+      <StudioProjectPicker
+        projectId={null}
+        projectName={name}
+        onSelect={vi.fn()}
+        onCreateProject={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Select project")).toBeTruthy();
+  });
+
+  it("still shows the real project name when one is selected", () => {
+    render(
+      <StudioProjectPicker
+        projectId="p1"
+        projectName="Alpha"
+        onSelect={vi.fn()}
+        onCreateProject={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Alpha")).toBeTruthy();
+    expect(screen.queryByText("Select project")).toBeNull();
+  });
+});
+
 describe("StudioProjectPicker project deletion", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
