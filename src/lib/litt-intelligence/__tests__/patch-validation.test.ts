@@ -221,10 +221,16 @@ describe("mutation handlers — enforcement floor", () => {
   }
 
   function spyTransport(fileContent?: string) {
+    // Stateful like a real transport: a write updates what the next read
+    // sees, so handleFilesWrite's post-write persistence check (verifies
+    // the file actually landed before reporting success) can pass.
+    let current = fileContent ?? "";
     return {
       workspaceId: "ws-1",
-      readFile: vi.fn(async () => ({ content: fileContent ?? "", size: (fileContent ?? "").length })),
-      writeFile: vi.fn(async () => {}),
+      readFile: vi.fn(async () => ({ content: current, size: current.length })),
+      writeFile: vi.fn(async (_path: string, content: string) => {
+        current = content;
+      }),
       applyPatch: vi.fn(async () => {}),
       deleteFile: vi.fn(async () => {}),
       mkdir: vi.fn(async () => {}),

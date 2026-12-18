@@ -222,14 +222,37 @@ export const handleFilesWrite: ToolHandler = async (inputs, transport) => {
 
   try {
     await transport.writeFile(path, content);
-    return {
-      success: true,
-      path,
-      bytesWritten: Buffer.byteLength(content, "utf-8"),
-    };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Failed to write file" };
   }
+
+  // Verify before reporting success — writeFile() not throwing is not
+  // proof the edit landed. Confirmed live: a modify run reported
+  // "completed" while the persisted file still held the pre-edit
+  // content. Read the path straight back and compare against what was
+  // actually submitted (post any destructive-rewrite repair above);
+  // anything other than an exact match — a mismatch, or the read itself
+  // failing — is reported as a failure instead of a false success.
+  try {
+    const persisted = await transport.readFile(path);
+    if (persisted.content !== content) {
+      return {
+        success: false,
+        error: `Write to ${path} reported success but the persisted content does not match what was written — retry the edit.`,
+      };
+    }
+  } catch (err) {
+    return {
+      success: false,
+      error: `Could not verify ${path} was persisted after writing: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  return {
+    success: true,
+    path,
+    bytesWritten: Buffer.byteLength(content, "utf-8"),
+  };
 };
 
 export const handleFilesDelete: ToolHandler = async (inputs, transport) => {
