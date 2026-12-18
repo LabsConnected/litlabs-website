@@ -130,6 +130,18 @@ function describeRunEvent(event: ActionEvent): DescribedEvent {
         const passed = p.passed === true;
         return { title: payloadLabel(p, passed ? "Quality gate passed" : "Quality gate failed"), icon: ShieldCheck, tone: passed ? "ok" : "warn" };
       }
+      if (kind === "segment_finished") {
+        // Rerun #4 defect: a segment that settled completed while its
+        // quality verdict predated the preview evidence. Not a
+        // failure — show the verdict's reason as the detail so the
+        // step is explained, not silent.
+        return {
+          title: payloadLabel(p, "Segment finished"),
+          detail: typeof p.qualityReason === "string" ? p.qualityReason : undefined,
+          icon: Info,
+          tone: "muted",
+        };
+      }
       if (kind === "preview_status") return { title: payloadLabel(p, "Preview update"), icon: Eye, tone: "muted" };
       return { title: payloadLabel(p, "Agent update"), icon: Info, tone: "muted" };
     }

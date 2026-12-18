@@ -1510,8 +1510,35 @@ export const handleSiteCompose: ToolHandler = async (inputs, transport) => {
     transport,
   );
   if (!write.success) return write;
+
+  // Name the project from the plan it just built (rerun #4 defect,
+  // 2026-12-18): chat-minted projects start as "New Project" and the
+  // brief-based rename in the messages route only fires when the
+  // brief itself names the business — the standard build brief ("a
+  // dog grooming business in Spring Lake…") names none, so the built
+  // project kept the placeholder even though the approved plan
+  // carried a real title ("Spring Lake Dog Grooming"). The compose is
+  // the one moment the plan's title is in hand: a still-placeholder
+  // project takes it. Best-effort, exactly like the pack lookup
+  // above — naming never blocks or fails a compose, and a project
+  // the user already named is never touched.
+  let composedProjectName: string | undefined;
+  try {
+    const planTitle = validation.plan.title?.trim();
+    if (planTitle) {
+      const { getProject, renameProject } = await import("@/lib/projects/project-repository");
+      const project = await getProject(transport.projectId, transport.userId);
+      if (project && project.name === "New Project") {
+        const renamed = await renameProject(transport.projectId, transport.userId, planTitle);
+        if (renamed) composedProjectName = renamed.name;
+      }
+    }
+  } catch {
+    // Naming is cosmetic — a failure here must never fail the build.
+  }
   return {
     ...write,
+    ...(composedProjectName ? { projectName: composedProjectName } : {}),
     // Just-written bytes proof (2026-12-12 settlement read-back
     // staleness): the loop records this hash so settlement judges
     // can prove their read-back is the page this call wrote, not a
