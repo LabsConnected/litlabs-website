@@ -111,6 +111,50 @@ function factsFor(runtime: ProjectRuntimeState, providerHealth?: ProviderHealth)
   const hasProject = Boolean(runtime.projectId);
   const workspaceReady = runtime.workspaceProvisioned && runtime.workspaceStatus === "ready";
   const providerAvailable = providerHealth === "available" || providerHealth === "degraded";
+  const resolved = runtimeResolved(runtime);
+  const workspaceStatus = runtime.workspaceStatus?.toLowerCase();
+  const workspaceFailed = workspaceStatus === "failed" || workspaceStatus === "error";
+
+  // Workspace fact — entry truth (Larry, 2026-12-18: "workspace …
+  // should always be ready soon as i enter"):
+  // - Runtime not resolved yet: no claim at all, just "Checking".
+  // - No project: a workspace belongs to a project (its id/status live
+  //   on the project row and provisioning is keyed by project), so
+  //   entry cannot prepare one without minting a project — and Studio
+  //   never mints a project behind the user's back (clean start). The
+  //   fact states the one remaining step as the action it is, never
+  //   "Not prepared" / "Unavailable".
+  // - Project, not ready: the runtime poll schedules provisioning
+  //   recovery by itself (not_prepared, stale provisioning, failed
+  //   after backoff), so the honest state is automatic setup, not a
+  //   demand for a tap. A failed setup says so plainly instead of
+  //   dumping the raw status string.
+  const workspaceFact = !resolved
+    ? fact("Workspace", "pending", "Checking")
+    : workspaceReady
+      ? fact("Workspace", "verified", "Verified ready")
+      : !hasProject
+        ? fact("Workspace", "pending", "Sets up by itself — pick a project or tell LiTT what to build")
+        : workspaceFailed
+          ? fact("Workspace", "unavailable", "Setup didn't finish — you can try again below")
+          : fact("Workspace", "pending", "Setting up automatically");
+
+  // Terminal fact — service state and command execution are separate
+  // truths (Larry, 2026-12-18): the terminal SERVICE being up (Logs
+  // and Activity are live) must never read "Unavailable" just because
+  // command execution is off — on the hosted service execution stays
+  // off until the sandbox is proven, by design. "Unavailable" is
+  // reserved for a service that genuinely does not answer, and a
+  // never-resolved runtime claims nothing. (Server-side executability
+  // stays the canonical truth for the verified case — derived from
+  // workspace + terminal-server reachability, NOT PTY attachment.)
+  const terminalFact = !resolved
+    ? fact("Terminal", "pending", "Checking")
+    : runtime.executionAvailable
+      ? fact("Terminal", "verified", "Terminal server reachable — commands can run")
+      : runtime.terminalServerReachable
+        ? fact("Terminal", "pending", "Terminal is on — Logs and Activity are live. Running commands is off until the sandbox is proven.")
+        : fact("Terminal", "unavailable", "Terminal service isn't reachable — Logs and Activity are paused");
 
   return [
     fact(
@@ -118,19 +162,7 @@ function factsFor(runtime: ProjectRuntimeState, providerHealth?: ProviderHealth)
       hasProject ? "verified" : "not_started",
       hasProject ? runtime.projectName ?? "Project selected" : "No project selected",
     ),
-    fact(
-      "Workspace",
-      workspaceReady
-        ? "verified"
-        : runtime.workspaceStatus && runtime.workspaceStatus !== "failed" && runtime.workspaceStatus !== "error"
-          ? "pending"
-          : "unavailable",
-      workspaceReady
-        ? "Verified ready"
-        : runtime.workspaceStatus
-          ? `Status: ${runtime.workspaceStatus}`
-          : "Not prepared",
-    ),
+    workspaceFact,
     fact(
       "AI provider",
       providerHealth === undefined
@@ -144,15 +176,7 @@ function factsFor(runtime: ProjectRuntimeState, providerHealth?: ProviderHealth)
           ? providerHealth === "degraded" ? "Available with limitations" : "Available"
           : "Configuration required",
     ),
-    fact(
-      "Terminal",
-      // Server-side executability — the canonical runtime truth derives this
-      // from workspace + terminal-server reachability, NOT PTY attachment.
-      runtime.executionAvailable ? "verified" : "unavailable",
-      runtime.executionAvailable
-        ? "Terminal server reachable — commands can run"
-        : "Command execution unavailable",
-    ),
+    terminalFact,
     fact("Deployment", "not_started", "Not checked by the first mission"),
   ];
 }
@@ -250,7 +274,7 @@ function deriveLaunchpad(input: FirstMissionLaunchpadInput): LaunchpadStateWitho
       key: "workspace_missing",
       eyebrow: "Almost ready",
       title: "What do you want LiTT to do?",
-      description: "One quick setup step, then tell LiTT what to build.",
+      description: "Your workspace is setting up on its own — no tap needed. You can tell LiTT what to build whenever you're ready.",
       facts,
       primaryAction: action("prepare_workspace", "Set up"),
       ...blocked,

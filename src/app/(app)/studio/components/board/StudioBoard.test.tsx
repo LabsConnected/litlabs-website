@@ -600,6 +600,38 @@ describe("StudioBoard — no project selected (live defect, Larry 2026-12-17)", 
     expect(screen.queryByTestId("board-panel-slot-preview")).toBeNull();
   });
 
+  it("no-project panels offer working Pick / Start buttons when the host provides the actions (contract: no dead ends)", () => {
+    const onPickProject = vi.fn();
+    const onStartProject = vi.fn();
+    render(
+      <ThemeProvider>
+        <StudioBoard
+          userId={USER}
+          projectId={BOARD_NO_PROJECT_ID}
+          projectType="website"
+          noProject
+          onPickProject={onPickProject}
+          onStartProject={onStartProject}
+          renderPanel={() => <div data-testid="bound-system-must-not-render" />}
+        />
+      </ThemeProvider>,
+    );
+    for (const id of ["preview", "files", "media"]) {
+      expect(screen.getByTestId(`board-panel-pick-project-${id}`)).toHaveTextContent("Pick a project");
+      expect(screen.getByTestId(`board-panel-start-project-${id}`)).toHaveTextContent("Start a project");
+    }
+    fireEvent.click(screen.getByTestId("board-panel-pick-project-files"));
+    expect(onPickProject).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("board-panel-start-project-preview"));
+    expect(onStartProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("without host actions the no-project state stays the plain explanation (no fake buttons)", () => {
+    renderNoProjectBoard();
+    expect(screen.queryByTestId("board-panel-pick-project-preview")).toBeNull();
+    expect(screen.queryByTestId("board-panel-start-project-preview")).toBeNull();
+  });
+
   it("a panel drags by its title bar in the no-project state", () => {
     renderNoProjectBoard();
     const before = store.getState().scopes[NP_SCOPE].panels.preview.rect;
