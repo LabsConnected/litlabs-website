@@ -450,12 +450,19 @@ function TopBar() {
           deliberately placed — on the light Studio bar and on dark
           bars alike — at a legible size. */}
       <div className={`flex ${isStudio ? "h-12" : "h-14"} items-center gap-2 px-3 md:gap-3 md:px-4`}>
-        <BrandLogo
-          href="/studio"
-          size={isStudio ? 34 : 30}
-          showText={false}
-          variant="full"
-        />
+        {/* Phone Studio (top-bar slimming, Larry 2026-12-18): the
+            wide brand mark does not render below md on Studio
+            routes — it showed as a clipped sliver stacked over the
+            Studio's own slim top row. The mark stays on desktop
+            Studio and on every other route at every width. */}
+        <div className={isStudio ? "hidden md:block" : undefined}>
+          <BrandLogo
+            href="/studio"
+            size={isStudio ? 34 : 30}
+            showText={false}
+            variant="full"
+          />
+        </div>
 
         {/* Desktop nav — canonical main items, all visible (the More
             overflow menu was emptied and removed, Larry 2026-11-16) */}
@@ -530,7 +537,12 @@ function TopBar() {
       </div>
 
       {/* Mobile main menu — every main destination, plain labels,
-          horizontally scrollable, on Studio too (Android parity). */}
+          horizontally scrollable (Android parity). Studio routes are
+          the one exception (top-bar slimming, Larry 2026-12-18): on
+          the phone the Studio's own slim top row carries a hamburger
+          whose drop-down holds these same destinations, so the row
+          does not stack over the Studio. */}
+      {!isStudio && (
         <nav
           data-testid="mobile-main-menu"
           className="flex items-center gap-0.5 overflow-x-auto border-t px-2 py-1.5 md:hidden"
@@ -540,12 +552,7 @@ function TopBar() {
           }}
           aria-label="Main menu"
         >
-          {/* Inside Studio, Studio itself stays out — it is the current
-              workspace; every other main destination stays in. */}
-          {(isStudio
-            ? mainItems.filter((item) => item.label !== "Studio")
-            : mainItems
-          ).map((item) => (
+          {mainItems.map((item) => (
             <TopNavItem
               key={item.label}
               item={item}
@@ -554,6 +561,7 @@ function TopBar() {
             />
           ))}
         </nav>
+      )}
     </header>
   );
 }

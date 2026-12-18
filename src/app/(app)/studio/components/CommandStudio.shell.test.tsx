@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 
@@ -1009,16 +1009,26 @@ describe("Hybrid shell — phone width (390px)", () => {
     // shell — there is no second chat surface hiding behind it.
     expect(screen.queryByTestId("litt-mobile-sheet-mount")).toBeNull();
     expect(screen.queryByTestId("litt-mobile-sheet")).toBeNull();
-    // The slim phone top bar renders in its chat state (project
-    // picker + menu). UPDATED (Duet, 2026-12-17): the top bar used
-    // to carry its own New Chat next to the chat column's — two
-    // "+ New Chat" buttons on one screen. The top-row copy is gone;
-    // exactly ONE New Chat remains, in the Chat / Jobs row of the
-    // chat column.
+    // The slim phone top bar renders in its chat state as ONE row:
+    // compact project picker, the Chat / Jobs toggle, the one New
+    // Chat, and the hamburger. UPDATED (phone top-bar slimming,
+    // Larry 2026-12-18 — supersedes the 2026-12-17 split): the
+    // controls moved UP into the slim row and the chat panel's own
+    // Chat / Jobs + New Chat row steps aside on the narrow stack,
+    // so the phone no longer stacks them as two rows. The invariant
+    // the 2026-12-17 fix protected is unchanged: exactly ONE New
+    // Chat on the screen.
     expect(screen.getByTestId("mobile-studio-topbar")).toBeTruthy();
-    expect(screen.queryByTestId("mobile-new-chat")).toBeNull();
-    expect(screen.getByTestId("board-chat-new-chat")).toBeTruthy();
+    expect(screen.getByTestId("mobile-new-chat")).toBeTruthy();
+    expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
     expect(screen.getAllByText("New Chat")).toHaveLength(1);
+    // The Chat / Jobs toggle lives in the slim row too — the panel's
+    // own tab row is gone at this width, and the toggle in the row
+    // is the one control.
+    expect(screen.getByTestId("mobile-panel-tab-chat")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("mobile-panel-tab-jobs")).toBeTruthy();
+    expect(screen.queryByTestId("board-chat-tab-chat")).toBeNull();
+    expect(screen.queryByTestId("board-chat-tab-jobs")).toBeNull();
     // The board is mounted and reachable but starts DOWN: the region
     // is hidden, the pull-up tab is the board's standing footprint,
     // and inside the region the board shows its phone stack + nav.
@@ -1027,6 +1037,42 @@ describe("Hybrid shell — phone width (390px)", () => {
     expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
     expect(screen.getByTestId("board-mobile-nav")).toBeTruthy();
     expect(screen.queryByTestId("board-panel-chat")).toBeNull();
+  });
+
+  it("the slim row's Chat / Jobs toggle switches the panel — Jobs stays reachable", async () => {
+    const { user } = await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
+    // Jobs is one tap in the slim row: the panel body swaps to the
+    // Jobs view (the panel's own tab row is not rendered at this
+    // width), and Chat swaps it back.
+    await user.click(screen.getByTestId("mobile-panel-tab-jobs"));
+    expect(screen.getByTestId("mobile-panel-tab-jobs")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("board-chat-jobs")).toBeTruthy();
+    await user.click(screen.getByTestId("mobile-panel-tab-chat"));
+    expect(screen.getByTestId("mobile-panel-tab-chat")).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByTestId("board-chat-jobs")).toBeNull();
+  });
+
+  it("the hamburger opens a drop-down with the site destinations; its Board entry pulls the sheet up", async () => {
+    const { user } = await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
+    // Closed until tapped — the panel is a real drop-down, not a
+    // navigation row stacked over the Studio.
+    expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
+    await user.click(screen.getByTestId("mobile-studio-menu"));
+    const menu = screen.getByTestId("mobile-studio-nav-menu");
+    for (const label of ["Discover", "Projects", "Marketplace", "Games", "CLI", "Deployments", "Docs"]) {
+      expect(within(menu).getByText(label)).toBeTruthy();
+    }
+    // Studio itself stays out — it is the current workspace.
+    expect(within(menu).queryByText("Studio")).toBeNull();
+    // The menu's Board entry keeps the hamburger's previous job:
+    // it closes the panel and pulls the board sheet up.
+    const region = screen.getByTestId("studio-hybrid-board-region");
+    expect(region.classList.contains("hidden")).toBe(true);
+    await user.click(screen.getByTestId("mobile-studio-nav-board"));
+    expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
+    expect(region.classList.contains("hidden")).toBe(false);
   });
 
   it("the pull-up tab opens the board sheet over the chat; Back to chat and the board nav both return", async () => {

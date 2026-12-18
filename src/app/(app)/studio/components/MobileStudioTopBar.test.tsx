@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import "@testing-library/jest-dom";
 import MobileStudioTopBar from "./MobileStudioTopBar";
 
@@ -31,5 +31,85 @@ describe("MobileStudioTopBar stacking (FR-062)", () => {
     expect(bar.classList.contains("z-[10022]")).toBe(false); // one-header architecture (Larry 2026-12-10): no overlay stacking
     // The switcher itself is the control this protects.
     expect(screen.getByTitle("Switch active project")).toBeTruthy();
+  });
+});
+
+describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)", () => {
+  const NAV_ITEMS = [
+    { label: "Discover", href: "/discover" },
+    { label: "Projects", href: "/projects" },
+    { label: "Marketplace", href: "/marketplace" },
+    { label: "Games", href: "/games" },
+    { label: "CLI", href: "/cli" },
+    { label: "Deployments", href: "/deployments" },
+    { label: "Docs", href: "/docs" },
+  ];
+
+  it("renders picker, Chat / Jobs toggle, New Chat and hamburger in the one row", () => {
+    const onPanelTabChange = vi.fn();
+    render(
+      <MobileStudioTopBar
+        projectId="p1"
+        projectName="Alpha"
+        chatOpen
+        onNewChat={vi.fn()}
+        onOpenMenu={vi.fn()}
+        panelTab="chat"
+        onPanelTabChange={onPanelTabChange}
+        navItems={NAV_ITEMS}
+      />,
+    );
+    const bar = screen.getByTestId("mobile-studio-topbar");
+    expect(within(bar).getByTitle("Switch active project")).toBeTruthy();
+    expect(within(bar).getByTestId("mobile-panel-tab-chat")).toHaveAttribute("aria-selected", "true");
+    expect(within(bar).getByTestId("mobile-panel-tab-jobs")).toHaveAttribute("aria-selected", "false");
+    expect(within(bar).getByTestId("mobile-new-chat")).toBeTruthy();
+    expect(within(bar).getByTestId("mobile-studio-menu")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("mobile-panel-tab-jobs"));
+    expect(onPanelTabChange).toHaveBeenCalledWith("jobs");
+  });
+
+  it("the hamburger opens a drop-down panel with the site links; Board stays reachable", () => {
+    const onOpenMenu = vi.fn();
+    render(
+      <MobileStudioTopBar
+        projectId="p1"
+        projectName="Alpha"
+        chatOpen
+        onOpenMenu={onOpenMenu}
+        navItems={NAV_ITEMS}
+      />,
+    );
+    // No panel — and no direct menu action — until the tap.
+    expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
+    fireEvent.click(screen.getByTestId("mobile-studio-menu"));
+    expect(onOpenMenu).not.toHaveBeenCalled();
+    const menu = screen.getByTestId("mobile-studio-nav-menu");
+    for (const item of NAV_ITEMS) {
+      const link = within(menu).getByText(item.label);
+      expect(link.closest("a")).toHaveAttribute("href", item.href);
+    }
+    // The Board entry keeps the menu's previous job: close + fire.
+    fireEvent.click(screen.getByTestId("mobile-studio-nav-board"));
+    expect(onOpenMenu).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
+  });
+
+  it("without navItems the menu button keeps its direct action (tool-surface bar)", () => {
+    const onOpenMenu = vi.fn();
+    render(
+      <MobileStudioTopBar
+        projectId="p1"
+        projectName="Alpha"
+        chatOpen={false}
+        surfaceLabel="Code"
+        onBackToChat={vi.fn()}
+        onOpenMenu={onOpenMenu}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("mobile-studio-menu"));
+    expect(onOpenMenu).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
   });
 });
