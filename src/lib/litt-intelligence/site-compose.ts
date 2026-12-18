@@ -3,6 +3,7 @@ import "server-only";
 import { validatePlanAgainstPack } from "./topic-packs/pack-validation";
 import { designFromBrief } from "./brief-design";
 import { sectionsFromBrief } from "./brief-sections";
+import { formFieldsFromBrief } from "./brief-form-fields";
 import {
   parseImageBlueprintSlots,
   stampImageBlueprint,
@@ -275,6 +276,10 @@ a:hover{text-decoration:underline}
 .quote p{font-family:var(--font-display);font-size:1.12rem;font-style:italic;margin-bottom:16px}
 .quote cite{color:var(--muted);font-style:normal;font-size:.9rem;font-weight:600}
 .quote cite::before{content:"— "}
+.quote figcaption{display:flex;align-items:center;gap:10px}
+.quote-avatar{flex:0 0 auto;width:36px;height:36px;border-radius:50%;background:var(--accent-soft);
+  color:var(--accent);display:inline-flex;align-items:center;justify-content:center;
+  font-family:var(--font-body);font-weight:700;font-size:.78rem;letter-spacing:.02em}
 .plan{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);
   padding:32px;box-shadow:var(--shadow);display:flex;flex-direction:column}
 .plan.featured{border-color:var(--accent);box-shadow:var(--shadow-lg);position:relative}
@@ -464,8 +469,15 @@ function renderTestimonials(sec: SitePlanSection): string {
     const quote = /sample/i.test(rawQuote)
       ? rawQuote
       : `Sample review — replace with a real customer review. ${rawQuote}`.trim();
+    // Avatars render as initials, never an <img> (2026-12-18 live
+    // rerun: testimonial avatar images failed to load on the built
+    // page). An initials disc is deterministic and always loads; a
+    // plan-supplied avatar/photo URL is an external asset nothing
+    // resolved, so it is never emitted here. The initials are the
+    // shown attribution's own — "Sample review" → "SR" — so the disc
+    // can never pretend to be a person the label does not claim.
     return `<figure class="quote"><p>&ldquo;${esc(quote, 320)}&rdquo;</p>` +
-      `<figcaption><cite>Sample review</cite></figcaption></figure>`;
+      `<figcaption><span class="quote-avatar" aria-hidden="true">SR</span><cite>Sample review</cite></figcaption></figure>`;
   }).join("\n");
   return `<div class="grid">${cards}</div>`;
 }
@@ -809,6 +821,44 @@ function objArr(v: unknown, maxItems: number): Array<Record<string, unknown>> | 
 }
 
 /**
+ * Price provenance (2026-12-18): a price on a composed page has
+ * exactly two possible sources, and they are not interchangeable.
+ * PACK prices (a topic pack's demoServices) are template content the
+ * product ships on purpose — they render plainly, as prices. MODEL
+ * prices (anything a model put on a plan item itself) are invented
+ * until the owner confirms them — they keep the honest sample label.
+ * Before this distinction existed, every price wore the sample stamp
+ * (the pack texts carry it, and the deterministic composer copied it
+ * into its service texts), so a brief that asked for "services with
+ * prices" shipped a page where every price was labelled a sample
+ * (Dec 18 live rerun). Plan items carry the distinction as
+ * `priceSource: "pack" | "model"` so every downstream consumer —
+ * renderer, judges, the publish fabrication guard — can tell the two
+ * apart instead of guessing from the copy.
+ */
+export const SAMPLE_PRICE_NOTE = "Sample price — update with your real price.";
+
+/** Remove the sample-price sentence from a pack demo service's text. */
+export function stripSamplePriceNote(text: string): string {
+  return text
+    .replace(/\s*Sample price\s*[—–-]\s*update with your real price\.?/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+/** A pack demo service as a plan item: pack-sourced, stamp-free. */
+export function packDemoServiceItem(
+  demo: { title: string; text: string; price: string },
+): Record<string, unknown> {
+  return {
+    title: demo.title,
+    price: demo.price,
+    text: stripSamplePriceNote(demo.text),
+    priceSource: "pack",
+  };
+}
+
+/**
  * Deterministic pack-plan repair (Larry, 2026-12-12): a pack-attached
  * compose plan must reach the approval card promptly, not bounce
  * through repeated slow model retries for fixable completeness gaps
@@ -870,6 +920,10 @@ export function repairSitePlan(
   // visible as what it is on the approval card. No brief supplied →
   // every behaviour below is unchanged.
   const briefSections = opts?.userBrief ? sectionsFromBrief(opts.userBrief) : undefined;
+  // Fields the brief explicitly named for its form (2026-12-18):
+  // authoritative the same way brief sections and design are — the
+  // form merge below guarantees them under the brief's own labels.
+  const briefFormFields = opts?.userBrief ? formFieldsFromBrief(opts.userBrief) : undefined;
   const theme = str(plan.theme, 16)?.toLowerCase();
   if (briefDesign?.theme === "dark") {
     plan.theme = "dark";
@@ -1027,8 +1081,17 @@ export function repairSitePlan(
     if (req.kind === "gallery") {
       sec.images = allowedSubjects.slice(0, Math.max(n, pack.completeness.galleryMinImages, 4));
     } else if (req.kind === "hours") {
-      sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
-      sec.text = "By appointment — book online for current availability.";
+      // A pack with standard hours ships real day/time rows (the
+      // pack's demoHours); "By appointment" is the note under the
+      // table, never the whole section (2026-12-18 live rerun).
+      // Packs without demoHours keep the by-appointment line.
+      if (pack.demoHours?.length) {
+        sec.items = pack.demoHours.map((d) => ({ ...d }));
+        sec.text = "By appointment — book online for current availability.";
+      } else {
+        sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
+        sec.text = "By appointment — book online for current availability.";
+      }
     } else if (req.kind === "contact") {
       sec.items = [{ title: "Book online", text: "Use the booking form below and we will confirm your visit." }];
     } else if (req.kind === "booking" || req.kind === "form") {
@@ -1056,9 +1119,11 @@ export function repairSitePlan(
       sec.towns = [title.replace(/\s+(dog grooming|grooming|salon|studio|services?)$/i, "").trim() || "Local area"];
     } else if (req.kind === "services" && pack.demoServices?.length) {
       // Content archetype (2026-12-12): a synthesized services
-      // section carries real demo service names + sample prices,
-      // never "Services 1 / Starter wording" placeholders.
-      sec.items = pack.demoServices.slice(0, Math.max(n, 1)).map((d) => ({ ...d }));
+      // section carries real demo service names + prices, never
+      // "Services 1 / Starter wording" placeholders. Demo entries
+      // are pack template content: pack-sourced, prices plain
+      // (price provenance, above).
+      sec.items = pack.demoServices.slice(0, Math.max(n, 1)).map(packDemoServiceItem);
     } else {
       sec.items = genericItems(req.label, n, req.requiredFields?.length ? req.requiredFields : ["title", "text"]);
     }
@@ -1095,7 +1160,15 @@ export function repairSitePlan(
       delete sec.items;
     } else if (req.kind === "hours") {
       // Hours are facts: never present model-invented times as real.
-      sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
+      // The pack's standard hours are the template content that
+      // stands in their place when the pack defines them; without
+      // demoHours the honest fallback stays a lone by-appointment
+      // line. "By appointment" survives either way — as the note.
+      if (pack.demoHours?.length) {
+        sec.items = pack.demoHours.map((d) => ({ ...d }));
+      } else {
+        sec.items = [{ day: "Visit", hours: "By appointment — book online for current hours" }];
+      }
       if (!str(sec.text, 400)) sec.text = "By appointment — book online for current availability.";
     } else if (req.kind === "booking" || req.kind === "form") {
       const block = pack.requiredBlocks.find((b) => b.block === "booking" || b.block === "form");
@@ -1113,11 +1186,12 @@ export function repairSitePlan(
       // Content archetype (2026-12-12 dog proof): the model emitted
       // starter-wording service placeholders with no names/prices and
       // repair topped them up with more of the same. Replace every
-      // placeholder-shaped item with a labeled demo service (real
-      // name, sample price), keep real model items, and top up to
-      // the pack minimum from the demo list. A real item missing a
-      // price gets NO invented price — only demo entries carry one,
-      // and their text labels it a sample.
+      // placeholder-shaped item with a demo service (real name, pack
+      // price), keep real model items, and top up to the pack
+      // minimum from the demo list. A real item missing a price gets
+      // NO invented price — only demo entries carry one, and theirs
+      // is pack template content, rendered plainly (price
+      // provenance, above).
       const isPlaceholderItem = (it: Record<string, unknown>): boolean => {
         const title = String(it.title ?? it.name ?? "");
         const text = String(it.text ?? it.description ?? "");
@@ -1132,12 +1206,12 @@ export function repairSitePlan(
       const items: Array<Record<string, unknown>> = [...existing];
       for (const d of demos) {
         if (items.length >= Math.max(min, existing.length)) break;
-        items.push({ ...d });
+        items.push(packDemoServiceItem(d));
       }
       // A section that was ALL placeholders becomes the full demo set
       // (up to the pack minimum), not a single demo card.
       if (existing.length === 0) {
-        sec.items = pack.demoServices.slice(0, Math.max(min, 1)).map((d) => ({ ...d }));
+        sec.items = pack.demoServices.slice(0, Math.max(min, 1)).map(packDemoServiceItem);
       } else {
         sec.items = items;
       }
@@ -1192,6 +1266,16 @@ export function repairSitePlan(
         it.quote = /sample/i.test(cleanedQuote)
           ? cleanedQuote
           : `Sample review — replace with a real customer review. ${cleanedQuote}`.trim();
+        // Avatars render as initials (renderTestimonials), never an
+        // external image: a plan-supplied avatar URL is an asset
+        // nothing resolved, and the Dec 18 live rerun shipped three
+        // that failed to load. Strip the fields so no downstream
+        // consumer can emit them either.
+        delete it.avatar;
+        delete it.avatarUrl;
+        delete it.avatar_url;
+        delete it.image;
+        delete it.photo;
       }
     }
     if (String(sec.kind).toLowerCase() === "contact" && Array.isArray(sec.items)) {
@@ -1218,7 +1302,13 @@ export function repairSitePlan(
     if (/\b(phone|tel|mobile|cell)\b/.test(raw)) return "phone";
     if (/\b(date|day|when)\b/.test(raw)) return "date";
     if (/\b(time)\b/.test(raw)) return "time";
-    if (/\b(pet|dog|breed)\b/.test(raw)) return "pet";
+    // Breed is its own field, checked BEFORE the pet rule: the old
+    // single (pet|dog|breed) bucket canonicalized "dog breed" to
+    // "pet" and the merge below renamed it pet_name — a brief that
+    // asked for a breed field shipped a form with "Pet name" twice
+    // over and no breed anywhere (2026-12-18 live rerun).
+    if (/\b(breed)\b/.test(raw)) return "breed";
+    if (/\b(pet|dog)\b/.test(raw)) return "pet";
     if (/\b(service|treatment|package)\b/.test(raw)) return "service";
     if (/\b(note|message|detail|comment|request)\b/.test(raw)) return "notes";
     if (/\b(name)\b/.test(raw)) return "name";
@@ -1236,11 +1326,63 @@ export function repairSitePlan(
         seen.add(key);
         // Pack validation requires exact "pet name"; canonicalize TO it,
         // never delete the top-up as duplicate of loose "pet" (bounce loop).
-        merged.push(key === "pet" ? { ...f, name: "pet_name", label: "Pet name" } : { ...f });
+        // Breed canonicalizes to its own field name, distinct from
+        // pet_name — the Dec 18 brief asked for both side by side.
+        merged.push(
+          key === "pet" ? { ...f, name: "pet_name", label: "Pet name" }
+          : key === "breed" ? { ...f, name: "dog_breed", label: /breed/i.test(String(f.label ?? "")) ? f.label : "Dog breed" }
+          : { ...f },
+        );
       }
     }
-    keep.fields = merged;
+    // Brief-named fields are authoritative (2026-12-18): every field
+    // the brief listed must be in the form under the brief's own
+    // label, first, in brief order — whatever the model and the pack
+    // top-up produced. Fields the brief did not name keep their
+    // merged order after them.
+    if (briefFormFields?.length) {
+      const usedFields = new Set<Record<string, unknown>>();
+      const ordered: Array<Record<string, unknown>> = [];
+      for (const bf of briefFormFields) {
+        const key = canonField({ name: bf.name, label: bf.label });
+        const existing = merged.find((f) => !usedFields.has(f) && canonField(f) === key);
+        if (existing) {
+          usedFields.add(existing);
+          ordered.push({ ...existing, label: bf.label });
+        } else {
+          ordered.push({
+            name: bf.name, label: bf.label, type: bf.type,
+            ...(bf.required ? { required: true } : {}),
+          });
+        }
+      }
+      for (const f of merged) if (!usedFields.has(f)) ordered.push(f);
+      keep.fields = ordered;
+    } else {
+      keep.fields = merged;
+    }
     for (const extra of formSections.slice(1)) sections.splice(sections.indexOf(extra), 1);
+  }
+  // Price provenance (2026-12-18): whatever path a services item
+  // arrived by, it leaves repair carrying its source. Pack-sourced
+  // items render plainly (any sample stamp left in their text is
+  // stripped); a model item carrying a price of its own is marked
+  // model-sourced and keeps the honest sample label in its text.
+  for (const sec of sections) {
+    if (String(sec.kind).toLowerCase() !== "services" || !Array.isArray(sec.items)) continue;
+    for (const it of sec.items.filter(isObj)) {
+      if (it.priceSource === "pack") {
+        if (typeof it.text === "string") it.text = stripSamplePriceNote(it.text);
+        if (typeof it.description === "string") it.description = stripSamplePriceNote(it.description);
+      } else if (String(it.price ?? "").trim()) {
+        it.priceSource = "model";
+        const textKey = typeof it.text === "string" && it.text.trim() ? "text" : typeof it.description === "string" ? "description" : "text";
+        const current = String(it[textKey] ?? "");
+        if (!/sample price/i.test(current)) {
+          it[textKey] = `${current} ${SAMPLE_PRICE_NOTE}`.trim();
+        }
+      }
+    }
   }
   // Dedupe gallery subjects + service titles (no repeats).
   for (const sec of sections) {
@@ -1274,7 +1416,7 @@ export function repairSitePlan(
       if ((svc.items as unknown[]).length >= 6) break;
       if (haveTitles.has(d.title.trim().toLowerCase())) continue;
       haveTitles.add(d.title.trim().toLowerCase());
-      (svc.items as unknown[]).push({ ...d });
+      (svc.items as unknown[]).push(packDemoServiceItem(d));
     }
     const extras = ["Consultation", "Maintenance", "Follow-up care", "Custom work"];
     for (const title2 of extras) {

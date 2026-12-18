@@ -31,6 +31,9 @@ import { Agent, fetch as undiciFetch, type Dispatcher } from "undici";
 import { findToolCallMarkup, hasToolCallEnvelope, recoverTextToolCalls, stripEnvelopeMarkup, stripToolCallMarkupText } from "./tool-call-markup";
 import { designFromBrief } from "./brief-design";
 import { sectionsFromBrief } from "./brief-sections";
+import { formFieldsFromBrief } from "./brief-form-fields";
+import { packDemoServiceItem } from "./site-compose";
+import { PETS_ANIMALS_PACK } from "./topic-packs/pets-animals";
 import { validateToolCallArgs } from "@litt/agent-core";
 import { SITE_URL } from "@/lib/siteConfig";
 import { logLLMCall, type LLMCallMetadata } from "@/lib/evals/braintrust";
@@ -2219,14 +2222,18 @@ export function deterministicComposeResponse(
   const forMatch = lastUser.match(/\bfor\s+(?:a\s+|an\s+|the\s+)?([A-Z][A-Za-z0-9&' ]{2,50}?)(?:\s+in\s+|\s+with\b|[.,]|$)/)?.[1]?.trim();
   const title = dog ? "Spring Lake Dog Grooming" : (quoted || forMatch || "Your Website");
   const town = /spring lake/i.test(lastUser) ? "Spring Lake" : null;
-  const services = dog ? [
-    { title: "Bath & brush", text: "Sample price from $45 — warm bath, blow-dry, brush-out, ear check." },
-    { title: "Full groom", text: "Sample price from $75 — bath, haircut to breed or owner style, nails, ears." },
-    { title: "Puppy's first groom", text: "Sample price from $40 — gentle intro visit, short and positive." },
-    { title: "De-shedding treatment", text: "Sample price from $55 — undercoat removal, bath, blow-out." },
-    { title: "Nail trim & grind", text: "Sample price $20 — quick, careful nail care." },
-    { title: "Teeth & breath care", text: "Sample price from $15 — gentle teeth cleaning add-on." },
-  ] : [
+  // Dog services come from the pets pack itself (2026-12-18): the
+  // pack's demo services are the template content, pack-sourced with
+  // plain prices. The hardcoded list this replaces restated the pack
+  // with "Sample price" baked into every text — one of the two
+  // sources of the live rerun's every-price-stamped-a-sample defect
+  // (repair's pack copies were the other). demoServices is optional
+  // on the pack type, so guard it the same way the hours block below
+  // guards demoHours: if the pack ever ships without demo services,
+  // fall back to the generic price-free list — no fabricated prices,
+  // no sample stamps (CI caught the unguarded access, TS18048).
+  const packDogServices = dog ? PETS_ANIMALS_PACK.demoServices : undefined;
+  const services: Array<Record<string, unknown>> = packDogServices?.length ? packDogServices.map(packDemoServiceItem) : [
     { title: "Core service", text: "The main service, done carefully and checked before we call it finished." },
     { title: "Repairs & fixes", text: "Honest diagnosis first, then the fix we agreed together." },
     { title: "Maintenance", text: "Regular upkeep that prevents bigger problems later." },
@@ -2249,6 +2256,46 @@ export function deterministicComposeResponse(
   // including execution-time validation against the project's stored
   // pack, so it is not this composer's call to remove them.)
   const briefSections = sectionsFromBrief(lastUser);
+  // Fields the brief itself named for the form (2026-12-18): they are
+  // authoritative — planned first, under the brief's own labels —
+  // with the standard fields the brief did not name after them. A
+  // brief naming no fields keeps the historical list untouched.
+  // (repairSitePlan's form merge enforces the same rule for model
+  // plans; fieldKey mirrors its canonical field identity.)
+  const briefFormFields = formFieldsFromBrief(lastUser);
+  const standardFields: Array<Record<string, unknown>> = [
+    { name: "name", label: "Name", type: "text", required: true },
+    { name: "phone", label: "Phone", type: "tel", required: true },
+    { name: "email", label: "Email", type: "email" },
+    { name: dog ? "pet_name" : "details", label: dog ? "Pet name" : "Details", type: "text" },
+    ...(dog ? [{ name: "breed", label: "Breed", type: "text" }] : []),
+    { name: "service", label: "Service", type: "text" },
+    { name: "date", label: "Preferred date", type: "date" },
+    { name: "notes", label: "Notes", type: "textarea" },
+  ];
+  const fieldKey = (name: unknown, label: unknown): string => {
+    const raw = `${String(name ?? "")} ${String(label ?? "")}`.toLowerCase();
+    if (/breed/.test(raw)) return "breed";
+    if (/e ?mail/.test(raw)) return "email";
+    if (/phone|tel/.test(raw)) return "phone";
+    if (/pet/.test(raw)) return "pet";
+    if (/date/.test(raw)) return "date";
+    if (/service/.test(raw)) return "service";
+    if (/note|message|detail/.test(raw)) return "notes";
+    if (/name/.test(raw)) return "name";
+    return raw.replace(/[^a-z]+/g, " ").trim().replace(/\s+/g, "_");
+  };
+  const bookingFields: Array<Record<string, unknown>> = briefFormFields
+    ? [
+        ...briefFormFields.map((f) => ({
+          name: f.name, label: f.label, type: f.type,
+          ...(f.required ? { required: true } : {}),
+        })),
+        ...standardFields.filter(
+          (f) => !briefFormFields.some((bf) => fieldKey(bf.name, bf.label) === fieldKey(f.name, f.label)),
+        ),
+      ]
+    : standardFields;
   const planSections: Array<Record<string, unknown>> = [
     { kind: "services", heading: briefSections.menu && !briefSections.services ? "Menu" : "Services", items: services },
     { kind: "gallery", heading: dog && !briefSections.gallery ? "Happy guests" : "Gallery", images: dog
@@ -2268,7 +2315,7 @@ export function deterministicComposeResponse(
     { kind: "areas", heading: "Service area", towns: town ? [town, "Grand Haven", "Ferrysburg", "Fruitport"] : ["Local area"] },
     { kind: "faq", heading: "Frequently asked questions", items: [
       { question: "How do I get started?", answer: "Use the booking form and we will confirm the next step." },
-      { question: "What does it cost?", answer: dog ? "Sample prices are listed with each service; final price depends on size and coat." : "Pricing depends on the job — ask for a quote; no price is promised here." },
+      { question: "What does it cost?", answer: dog ? "Prices are listed with each service; the final price depends on your dog's size and coat." : "Pricing depends on the job — ask for a quote; no price is promised here." },
       { question: "How soon can you help?", answer: "Timing depends on availability; we confirm it with you directly." },
       { question: "What areas do you serve?", answer: "See the service area section; ask if your town is not listed." },
       { question: "What should I prepare?", answer: dog ? "Bring your dog on a leash and tell us about any sensitivities." : "Share photos and details in your request so we can plan properly." },
@@ -2276,16 +2323,7 @@ export function deterministicComposeResponse(
     ...(briefSections.reviews ? [{ kind: "testimonials", heading: "Reviews", items: [
       { quote: "Sample review — friendly, careful, and our dog came home happy.", author: "Sample review" },
     ] }] : []),
-    { kind: "booking", heading: "Book a visit", formKind: "reservation", button: "Request this time", fields: [
-      { name: "name", label: "Name", type: "text", required: true },
-      { name: "phone", label: "Phone", type: "tel", required: true },
-      { name: "email", label: "Email", type: "email" },
-      { name: dog ? "pet_name" : "details", label: dog ? "Pet name" : "Details", type: "text" },
-      ...(dog ? [{ name: "breed", label: "Breed", type: "text" }] : []),
-      { name: "service", label: "Service", type: "text" },
-      { name: "date", label: "Preferred date", type: "date" },
-      { name: "notes", label: "Notes", type: "textarea" },
-    ] },
+    { kind: "booking", heading: "Book a visit", formKind: "reservation", button: "Request this time", fields: bookingFields },
     { kind: "contact", heading: "Contact", items: [
       { label: "Hours", value: "By appointment" },
       { label: "Location", value: town ? `${town}, Michigan` : "Local service area" },
@@ -2306,12 +2344,18 @@ export function deterministicComposeResponse(
     ] });
   }
   if (briefSections.hours) {
-    // Same honest placeholder repairSitePlan synthesizes for packs:
-    // hours are facts, so the plan promises none it was not given.
+    // Hours are facts, so the plan promises none it was not given —
+    // except the pack's own standard hours, which are template
+    // content the pack ships on purpose (2026-12-18: the live rerun
+    // asked for hours and got only "By appointment"). Without pack
+    // hours the honest by-appointment placeholder stands.
+    const packHours = dog ? PETS_ANIMALS_PACK.demoHours : undefined;
     const contactIdx = planSections.findIndex((s) => s.kind === "contact");
     planSections.splice(contactIdx >= 0 ? contactIdx : planSections.length, 0, {
       kind: "hours", heading: "Hours",
-      items: [{ day: "Visit", hours: "By appointment — book online for current hours" }],
+      items: packHours?.length
+        ? packHours.map((d) => ({ ...d }))
+        : [{ day: "Visit", hours: "By appointment — book online for current hours" }],
       text: "By appointment — book online for current availability.",
     });
   }
