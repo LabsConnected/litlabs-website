@@ -1466,21 +1466,19 @@ function TtsPopover({
                 data-preset={preset.id}
                 title={`${preset.label} (${preset.locale})`}
                 onClick={() => onSelectVoicePreset(preset.id)}
-                className="flex min-h-11 items-center justify-between gap-1.5 rounded-xl border px-2.5 py-2 text-left transition"
+                className="flex min-h-11 flex-col items-start justify-center gap-0.5 rounded-xl border px-2.5 py-2 text-left transition"
                 style={{
                   borderColor: selected ? "#177a36" : "var(--studio-border-strong)",
                   backgroundColor: selected ? "rgba(23,122,54,0.12)" : "transparent",
                   color: "var(--text-primary)",
                 }}
               >
-                <span className="min-w-0">
-                  <span className="block truncate text-[12px] font-black leading-tight">{preset.label}</span>
-                  <span className="block text-[10px] font-semibold leading-tight" style={{ color: "var(--text-muted)" }}>
-                    {preset.locale}
-                  </span>
+                <span className="block w-full min-w-0 truncate text-[12px] font-black leading-tight">{preset.label}</span>
+                <span className="block whitespace-nowrap text-[10px] font-semibold leading-tight" style={{ color: "var(--text-muted)" }}>
+                  {preset.locale}
                 </span>
                 {selected ? (
-                  <span className="flex shrink-0 items-center gap-0.5 text-[9px] font-black uppercase" style={{ color: "#177a36" }}>
+                  <span className="flex items-center gap-0.5 text-[9px] font-black uppercase leading-tight" style={{ color: "#177a36" }}>
                     <Check size={13} aria-hidden="true" />
                     Selected
                   </span>
@@ -1495,7 +1493,7 @@ function TtsPopover({
         <div className="my-1 h-px" style={{ backgroundColor: "var(--studio-border)" }} />
         <div className="flex min-h-9 items-center gap-2 px-2.5 py-1 text-[11px] font-semibold" style={{ color: "var(--text-muted)" }} data-testid="settings-status-row">
           <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: executionHint ? "#e3b341" : "#177a36" }} />
-          <span className="min-w-0 flex-1 truncate" title={executionHint ?? "Live status feed connected"}>
+          <span className="min-w-0 flex-1 leading-snug" title={executionHint ?? "Live status feed connected"}>
             {executionHint ? "Live feed down — chat still works" : "Live feed connected"}
           </span>
           <button
