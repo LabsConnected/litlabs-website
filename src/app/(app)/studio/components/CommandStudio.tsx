@@ -3883,32 +3883,24 @@ function CommandStudioContent() {
     conversation.messages.length === 0 &&
     launchpadState.key === "no_project";
 
-  // Entry hug (Larry, 2026-12-18): on the narrow stack the clean-entry
-  // chat column used to stretch to the full screen height — the entry
-  // card sat at the top, the composer docked at the bottom, and the
-  // stretched empty scroll region between them read as a huge empty
-  // black area under the options. In the entry state on narrow widths
-  // the column now HUGS its content instead: the flex-1 chain from the
-  // shell column down to the entry scroll region stops growing, so the
-  // operator bar, composer and Board pull-up tab sit directly under
-  // the card as one group. The gate is this one boolean, so the flip
-  // back to the full-height transcript layout is atomic with
-  // cleanEntry itself — the first message (or binding a project)
-  // restores it. Desktop is untouched: the 404px column beside the
-  // Board is intentionally full height. Every hug-mode wrapper keeps
-  // min-h-0 and shrink, so on a screen shorter than the content the
-  // shrink still propagates to the one overflow-y-auto region, which
-  // scrolls.
-  //
-  // Bottom anchor (Larry, 2026-12-18, phone walk): the hug alone left
-  // the void BELOW the Board pull-up tab — the group hugged the top
-  // and the rest of the screen hung empty under the tab. In the hug
-  // state the chat column now packs its children to the bottom
-  // (justify-end on the column below), so the card, operator bar,
-  // composer and Board tab sit at the bottom of the screen and any
-  // empty space collects above the card instead. Same gate, same
-  // atomic flip.
-  const entryHug = cleanEntry && boardNarrow;
+  // Phone entry state (Larry, 2026-12-18 18:03, superseding the
+  // same-day entry hug + bottom anchor): the hug packed the entry
+  // card, composer and Board pull-up tab into one group, and the
+  // bottom anchor then packed that group to the bottom of the
+  // screen — Larry's phone proof showed the result: the slim top
+  // bar at the top, a large dead stretch of black in the middle,
+  // and everything crammed at the bottom. His ruling from that
+  // proof: the entry card sits up under the slim top bar, and the
+  // composer + Board pull-up tab stay put at the bottom. That is
+  // the ordinary full-height column — card at the top of the
+  // transcript region, composer and tab docked at the column's
+  // end, the region between them is the chat area — so the entry
+  // state no longer changes the layout geometry at all, on phone
+  // or desktop. The one entry-only behavior that stays is the
+  // duplicate-intro suppression: the entry card opens with its own
+  // first line, so the chat panel's welcome line stays off in this
+  // state (BoardChatPanel's entryState).
+  const phoneEntryState = cleanEntry && boardNarrow;
 
   // The LiTT chat content: transcript region + composer bar. Shared by
   // the left panel, the mobile sheet, and the classic panel path via
@@ -3946,7 +3938,6 @@ function CommandStudioContent() {
           });
         }}
         launchpadState={launchpadState}
-        entryHug={entryHug}
         onFirstMissionAction={handleFirstMissionAction}
         completion={completion}
         onDismissCompletion={() => setCompletion(null)}
@@ -4218,7 +4209,7 @@ function CommandStudioContent() {
   const boardChatContent = (
     <BoardChatPanel
       projectName={displayProjectName}
-      hugContent={entryHug}
+      entryState={phoneEntryState}
       tab={phonePanelTab}
       onTabChange={setPhonePanelTab}
       hideTopBar={boardNarrow}
@@ -5053,15 +5044,13 @@ function CommandStudioContent() {
                   aria-label="LiTT chat"
                   className={
                     boardNarrow
-                      ? entryHug
-                        ? // Entry hug bottom anchor: pack the hugged
-                          // group (content wrapper + Board pull-up
-                          // tab) to the bottom of the column so the
-                          // composer and Board tab sit at the bottom
-                          // of the screen; leftover space collects
-                          // above the entry card.
-                          "flex min-h-0 min-w-0 flex-1 flex-col justify-end"
-                        : "flex min-h-0 min-w-0 flex-1 flex-col"
+                      ? // Full-height column in every state (Larry,
+                        // 2026-12-18 18:03): the entry card rides at
+                        // the top of the transcript region under the
+                        // slim top bar; the composer and the Board
+                        // pull-up tab below it stay docked at the
+                        // column's end. No bottom anchor, no hug.
+                        "flex min-h-0 min-w-0 flex-1 flex-col"
                       : "flex min-h-0 w-[404px] max-w-[40vw] shrink-0 flex-col border-r"
                   }
                   style={{
@@ -5069,13 +5058,7 @@ function CommandStudioContent() {
                     backgroundColor: "var(--studio-surface)",
                   }}
                 >
-                  <div
-                    className={
-                      entryHug
-                        ? "flex min-h-0 min-w-0 flex-col"
-                        : "flex min-h-0 min-w-0 flex-1 flex-col"
-                    }
-                  >
+                  <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                     {boardChatContent}
                   </div>
                   {boardNarrow && !boardNarrowOpen && (
@@ -6635,7 +6618,6 @@ function StudioWorkSurface({
   onRouteToolAction,
   onRegenerateAction,
   launchpadState,
-  entryHug = false,
   onFirstMissionAction,
   completion,
   onDismissCompletion,
@@ -6655,12 +6637,6 @@ function StudioWorkSurface({
   onRouteToolAction: (tool: StudioTool, command?: string) => void;
   onRegenerateAction: (assistantMessageId?: string) => void;
   launchpadState: FirstMissionLaunchpadState;
-  /** Entry hug (Larry, 2026-12-18): clean entry on the narrow stack —
-   *  the surface sizes to its content instead of stretching to the
-   *  full column height, so no empty black region opens under the
-   *  entry card. CommandStudio computes the gate (cleanEntry &&
-   *  boardNarrow); every other surface keeps the flex-1 stretch. */
-  entryHug?: boolean;
   onFirstMissionAction: (action: FirstMissionActionId) => void;
   completion?: { changes: MutationSummary; previewUpdated: boolean; repaired: boolean; siteName?: string | null; awaitingPublishApproval?: boolean } | null;
   onDismissCompletion?: () => void;
@@ -6678,11 +6654,7 @@ function StudioWorkSurface({
   const isEmpty = messages.length === 0 && !loading && !suppressEmptyState;
   return (
     <div
-      className={
-        entryHug
-          ? "relative flex min-h-0 min-w-0 flex-col overflow-hidden"
-          : "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-      }
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       style={{
         background: "linear-gradient(180deg, var(--studio-surface) 0%, var(--bg-main) 100%)",
       }}
@@ -6710,11 +6682,7 @@ function StudioWorkSurface({
           board chat panel (BoardChatPanel). */}
       {conversationId && <ChatBrowserLiveView conversationId={conversationId} />}
       {isEmpty ? (
-        <div
-          className={
-            entryHug ? "min-h-0 overflow-y-auto" : "min-h-0 flex-1 overflow-y-auto"
-          }
-        >
+        <div className="min-h-0 flex-1 overflow-y-auto">
           <LiTEmptyState
             launchpadState={launchpadState}
             onPrimaryAction={onFirstMissionAction}

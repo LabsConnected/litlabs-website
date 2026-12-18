@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { ThemeProvider } from "@/context/ThemeContext";
 import StudioBoard from "./StudioBoard";
 import { panelsBoundingBox } from "./board-layout";
@@ -157,7 +157,7 @@ describe("StudioBoard surface (board-only)", () => {
     expect(store.getState().scopes[SCOPE].panels.code.open).toBe(true);
   });
 
-  it("the Layout menu holds Activity and World — Plan and Canvas left with the scroll strip (Amendment 4)", () => {
+  it("the Layout menu holds Activity, Jobs and World — Plan and Canvas left with the scroll strip (Amendment 4)", () => {
     renderBoard();
     openLayoutMenu();
     // Plan / Canvas & Design moved inside the Code box; they are gone
@@ -169,6 +169,24 @@ describe("StudioBoard surface (board-only)", () => {
     openLayoutMenu();
     fireEvent.click(screen.getByTestId("board-summon-world"));
     expect(store.getState().scopes[SCOPE].panels.world.open).toBe(true);
+  });
+
+  it("Jobs is its own Board window (Larry, 2026-12-18): closed by default, summoned from the Layout menu with full window chrome", () => {
+    renderBoard();
+    // Closed until requested — no Jobs window on the board yet.
+    expect(screen.queryByTestId("board-panel-jobs")).toBeNull();
+    expect(store.getState().scopes[SCOPE].panels.jobs.open).toBe(false);
+    openLayoutMenu();
+    fireEvent.click(screen.getByTestId("board-summon-jobs"));
+    expect(store.getState().scopes[SCOPE].panels.jobs.open).toBe(true);
+    const panel = screen.getByTestId("board-panel-jobs");
+    expect(panel).toBeInTheDocument();
+    // The standard name bar: the window is titled Jobs and carries
+    // the minimize / fullscreen / close controls like every window.
+    expect(within(panel).getByText("Jobs")).toBeInTheDocument();
+    expect(within(panel).getByTestId("board-panel-minimize-jobs")).toBeInTheDocument();
+    expect(within(panel).getByTestId("board-panel-maximize-jobs")).toBeInTheDocument();
+    expect(within(panel).getByTestId("board-panel-close-jobs")).toBeInTheDocument();
   });
 
   it("maximize receives the visible REGION in board coordinates — origin follows pan and scale, top inset by the toolbar clearance", () => {

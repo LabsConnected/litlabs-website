@@ -42,6 +42,7 @@ import {
 } from "react";
 import {
   Activity,
+  Briefcase,
   ClipboardCheck,
   Code2,
   FolderOpen,
@@ -96,6 +97,7 @@ const PANEL_ICONS: Record<BoardPanelId, LucideIcon> = {
   media: ImageIcon,
   browser: Globe,
   activity: Activity,
+  jobs: Briefcase,
   world: Gamepad2,
 };
 
@@ -119,9 +121,12 @@ const TOOLBAR_PANELS: BoardPanelId[] = BOARD_TOOLBAR_PANEL_IDS.filter(
  * strip (Amendment 4, Larry 2026-11-16): they move inside the Code
  * box, so they leave this menu. Activity stays (it is its own panel
  * by standing rule) and World stays (Larry has not decided its home
- * yet — do not move or remove it).
+ * yet — do not move or remove it). Jobs joins them (Larry,
+ * 2026-12-18): it is its own Board window, summoned from this menu
+ * on desktop and from the phone's More sheet — never the pill, and
+ * no longer the phone hamburger menu.
  */
-const MENU_PANELS: BoardPanelId[] = ["activity", "world"];
+const MENU_PANELS: BoardPanelId[] = ["activity", "jobs", "world"];
 
 export const BOARD_MIN_SCALE = 0.25;
 export const BOARD_MAX_SCALE = 2;

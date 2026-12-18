@@ -73,7 +73,36 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
     expect(onNewChat).toHaveBeenCalledTimes(1);
   });
 
-  it("the hamburger drop-down leads with Chat, Jobs — then the site links, Board at the foot; no New Chat, no Clear (Amendments 2 + 4)", () => {
+  it("carries the compact full logo in the same one slim row (Larry, 2026-12-18 18:03)", () => {
+    render(
+      <MobileStudioTopBar
+        projectId="p1"
+        projectName="Alpha"
+        chatOpen
+        onNewChat={vi.fn()}
+        onOpenMenu={vi.fn()}
+        panelTab="chat"
+        onPanelTabChange={vi.fn()}
+        navItems={NAV_ITEMS}
+      />,
+    );
+    const bar = screen.getByTestId("mobile-studio-topbar");
+    // The whole wide Tech-Nature logo (BrandLogo full variant),
+    // scaled to the row — its img carries the full artwork with
+    // object-contain, never a cropped sliver.
+    const logo = within(bar).getByRole("link", { name: "LiTTree LabStudios home" });
+    expect(logo).toBeTruthy();
+    const img = within(bar).getByAltText("LiTTree LabStudios");
+    expect(img.getAttribute("src")).toContain("littree-labstudios-logo.png");
+    expect(img.className).toContain("object-contain");
+    // The row stays one slim row: picker, New Chat and hamburger
+    // all still render alongside the logo.
+    expect(within(bar).getByTitle("Switch active project")).toBeTruthy();
+    expect(within(bar).getByTestId("mobile-new-chat")).toBeTruthy();
+    expect(within(bar).getByTestId("mobile-studio-menu")).toBeTruthy();
+  });
+
+  it("the hamburger drop-down leads with Chat alone — Jobs is NOT in the hamburger (Larry, 2026-12-18) — then the site links, Board at the foot; no New Chat, no Clear", () => {
     const onPanelTabChange = vi.fn();
     render(
       <MobileStudioTopBar
@@ -89,27 +118,27 @@ describe("MobileStudioTopBar slim row (phone top-bar slimming, Larry 2026-12-18)
     );
     fireEvent.click(screen.getByTestId("mobile-studio-menu"));
     const menu = screen.getByTestId("mobile-studio-nav-menu");
-    // Order: the two tab entries, the seven destinations, Board.
+    // Order: the Chat entry, the seven destinations, Board. The Jobs
+    // entry is gone — Jobs is its own Board window now.
     const order = within(menu)
       .getAllByRole("menuitem")
       .map((el) => el.getAttribute("data-testid"));
     expect(order).toEqual([
       "mobile-studio-nav-tab-chat",
-      "mobile-studio-nav-tab-jobs",
       ...NAV_ITEMS.map((i) => `mobile-studio-nav-item-${i.label.toLowerCase()}`),
       "mobile-studio-nav-board",
     ]);
+    expect(screen.queryByTestId("mobile-studio-nav-tab-jobs")).toBeNull();
     // Amendment 4 (Larry, 2026-12-18): New Chat stays in the row and
     // Clear is not in this menu — neither renders as a menu entry.
     expect(screen.queryByTestId("mobile-studio-nav-new-chat")).toBeNull();
     expect(screen.queryByTestId("mobile-studio-nav-clear")).toBeNull();
     // The current tab is marked on its entry.
     expect(screen.getByTestId("mobile-studio-nav-tab-chat")).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByTestId("mobile-studio-nav-tab-jobs")).toHaveAttribute("aria-selected", "false");
 
-    // Jobs entry drives the panel tab and closes the menu.
-    fireEvent.click(screen.getByTestId("mobile-studio-nav-tab-jobs"));
-    expect(onPanelTabChange).toHaveBeenCalledWith("jobs");
+    // The Chat entry drives the panel tab and closes the menu.
+    fireEvent.click(screen.getByTestId("mobile-studio-nav-tab-chat"));
+    expect(onPanelTabChange).toHaveBeenCalledWith("chat");
     expect(screen.queryByTestId("mobile-studio-nav-menu")).toBeNull();
   });
 
