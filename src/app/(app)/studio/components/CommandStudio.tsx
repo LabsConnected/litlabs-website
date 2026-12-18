@@ -4064,6 +4064,8 @@ function CommandStudioContent() {
         executionMode={executionMode}
         onExecutionModeChange={setExecutionMode}
         executionHint={executionHint}
+        modelLabel={modelLabel}
+        onOpenSelector={openSelector}
       />
     </>
   );
@@ -5914,6 +5916,8 @@ function CommandStudioContent() {
               projectName={displayProjectName}
               branch={capabilities.activeBranch}
               onOpenTools={() => setMobileToolsOpen(true)}
+              modelLabel={modelLabel}
+              onOpenSelector={openSelector}
               onNewChat={startNewMobileChat}
               projectPicker={
                 <StudioProjectPicker

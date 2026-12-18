@@ -45,6 +45,11 @@ export interface LiTTMobileSheetProps {
    *  Studio, New Chat, one menu — so no second top bar renders over
    *  the chat. Falls back to the plain project name when omitted. */
   projectPicker?: ReactNode;
+  /** Visible current model + one-tap change (Larry 2026-12-15: the
+   *  selector was buried in Menu → Tools, so on the phone he could
+   *  not see or change the model at all). */
+  modelLabel?: string;
+  onOpenSelector?: () => void;
 }
 
 const MOBILE_BOTTOM_NAV_H = 0;
@@ -62,6 +67,8 @@ export default function LiTTMobileSheet({
   onOpenTools,
   onNewChat,
   projectPicker,
+  modelLabel,
+  onOpenSelector,
 }: LiTTMobileSheetProps) {
   const vv = useVisualViewport();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -278,6 +285,13 @@ export default function LiTTMobileSheet({
             </button>
           )}
         </div>
+
+        {activeTab === "chat" && modelLabel && onOpenSelector && (
+          <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1" style={{ borderColor: "var(--studio-border)", backgroundColor: "var(--studio-surface)" }}>
+            <span className="min-w-0 flex-1 truncate text-[11px] font-bold" style={{ color: "var(--text-secondary)" }} data-testid="litt-mobile-model-label">Model: {modelLabel}</span>
+            <button type="button" onClick={onOpenSelector} className="min-h-8 shrink-0 rounded-lg border px-2.5 text-[11px] font-bold transition active:scale-95" style={{ borderColor: "color-mix(in srgb, var(--litt-primary) 40%, transparent)", color: "var(--litt-primary)" }} aria-label="Change model" data-testid="litt-mobile-change-model">Change model</button>
+          </div>
+        )}
 
         {/* The mobile work peek is NOT sheet chrome. Larry ruled
             2026-12-11 that it must be a box window directly above
