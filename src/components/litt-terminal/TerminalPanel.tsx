@@ -18,7 +18,7 @@ import "@xterm/xterm/css/xterm.css";
 import { copyToClipboard } from "@/lib/studio/message-copy";
 import { HostExecutionDisabledError } from "@/lib/host-execution-guard";
 import { markHostExecSettled } from "@/lib/studio/host-exec-session";
-import { HOST_EXECUTION_UNAVAILABLE_MESSAGE } from "@/lib/projects/runtime-state";
+import { HOST_EXECUTION_UNAVAILABLE_MESSAGE, TERMINAL_EXECUTION_OFF_MESSAGE } from "@/lib/projects/runtime-state";
 import { useVisualViewport } from "../../app/(app)/studio/hooks/useVisualViewport";
 import { TerminalFitController } from "./terminal-fit";
 import {
@@ -729,6 +729,27 @@ export const TerminalPanel = forwardRef<
               });
 
           void pollPrepare().catch((prepErr: unknown) => {
+            // Prepare reported the workspace ready, but the retry token
+            // fetch STILL says the terminal server doesn't have it
+            // (WorkspaceNotReadyError out of the retry connect). Running
+            // the same prepare again cannot change that — on the hosted
+            // service this is the standing truth, not a lost workspace:
+            // the service is up (Logs and Activity work) and running
+            // commands waits on the proven sandbox. Settle as
+            // unavailable with that plain explanation — never surface
+            // the server's raw not-ready line as a PTY failure (the old
+            // flow ended on "Workspace was lost…" as this window's
+            // standing state, Larry 2026-12-18). The header Retry stays
+            // as the reconnect action if the server side changes.
+            if (prepErr instanceof WorkspaceNotReadyError && prepErr.detail === "Workspace not found on terminal server") {
+              term.writeln("\x1b[33m⚠ Your workspace is ready in LiTT — the terminal server can't run commands for it yet.\x1b[0m");
+              term.writeln(`\x1b[90m   ${TERMINAL_EXECUTION_OFF_MESSAGE}\x1b[0m`);
+              onLog?.("[WORKSPACE] Still not on the terminal server after prepare — settling as commands-off (sandbox not proven)");
+              terminalStore.setError(TERMINAL_EXECUTION_OFF_MESSAGE);
+              terminalStore.setFailureStage("isolation_disabled");
+              terminalStore.setStatus("unavailable");
+              return;
+            }
             // HOST_EXECUTION_DISABLED from prepare: same policy family —
             // settle as unavailable with the honest explanation, never as
             // a provisioning failure the user could retry.
@@ -945,14 +966,27 @@ export const TerminalPanel = forwardRef<
               <AlertCircle size={10} /> Authentication failed
             </span>
           ) : terminalStore.status === "unavailable" ? (
+            // A standing policy state (commands off / feature disabled),
+            // not a failure: amber, with the plain explanation and the
+            // same Retry reconnect action the other states offer —
+            // never a red dead-end label.
             <div className="flex flex-col gap-1">
-              <span className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded bg-red-500/20 px-2 py-1 text-[10px] font-bold text-red-400">
+              <span className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded bg-amber-500/15 px-2 py-1 text-[10px] font-bold text-amber-300">
                 <AlertCircle size={10} /> Terminal unavailable
-                {terminalStore.failureStage && <span className="ml-1 text-[9px] text-red-300/70">({terminalStore.failureStage.replace(/_/g, " ")})</span>}
+                {terminalStore.failureStage && <span className="ml-1 text-[9px] text-amber-300/70">({terminalStore.failureStage.replace(/_/g, " ")})</span>}
               </span>
               {terminalStore.error && (
-                <span className="text-[9px] text-red-300/60" title={terminalStore.error}>{terminalStore.error.slice(0, 120)}</span>
+                <span className="text-[9px] text-amber-300/60" title={terminalStore.error}>{terminalStore.error.slice(0, 120)}</span>
               )}
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => { clearTerminalTokenCache(); setRetryCount((c) => c + 1); }}
+                  className="rounded bg-amber-500/20 px-2 py-1 text-[9px] font-bold text-amber-300 hover:bg-amber-500/30"
+                  aria-label="Retry PTY connection"
+                >
+                  <RotateCcw size={10} className="mr-1 inline" /> Retry
+                </button>
+              </div>
             </div>
           ) : terminalStore.status === "project_context_missing" ? (
             <span className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded bg-amber-500/15 px-2 py-1 text-[10px] font-bold text-amber-300">

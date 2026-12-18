@@ -148,6 +148,16 @@ export interface StudioBoardProps {
    */
   noProject?: boolean;
   /**
+   * Contract actions for the no-project empty state (Board contract:
+   * every unavailable surface explains why AND offers the next step —
+   * Larry, 2026-12-18: "im fighting the project option again"). When
+   * provided, the empty state renders working Pick / Start buttons
+   * instead of dead-ending at bare text. Optional so standalone board
+   * mounts keep the plain state.
+   */
+  onPickProject?: () => void;
+  onStartProject?: () => void;
+  /**
    * Hybrid phone stack: the bottom nav's Chat entry returns to the
    * chat column (the board is full-screen over it) instead of
    * summoning a chat panel — there is no chat panel anymore.
@@ -161,6 +171,8 @@ export default function StudioBoard({
   projectType = "website",
   renderPanel,
   noProject = false,
+  onPickProject,
+  onStartProject,
   onReturnToChat,
 }: StudioBoardProps) {
   const { tokens } = useTheme();
@@ -702,9 +714,35 @@ export default function StudioBoard({
                   Select or start a project
                 </p>
                 <p className="max-w-[240px] text-[11px] leading-4" style={{ color: tokens.textMuted }}>
-                  This panel works on a project. Pick one from the project
-                  menu, or describe what you want to build in the chat.
+                  This panel works on a project. Pick a project, start a
+                  new one, or describe what you want to build in the chat.
                 </p>
+                {(onPickProject || onStartProject) && (
+                  <div className="pointer-events-auto mt-2 flex flex-wrap items-center justify-center gap-1.5">
+                    {onPickProject && (
+                      <button
+                        type="button"
+                        data-testid={`board-panel-pick-project-${panel.id}`}
+                        className="rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:bg-black/5 max-md:min-h-[44px] max-md:px-3.5"
+                        style={{ borderColor: tokens.border, color: tokens.text }}
+                        onClick={onPickProject}
+                      >
+                        Pick a project
+                      </button>
+                    )}
+                    {onStartProject && (
+                      <button
+                        type="button"
+                        data-testid={`board-panel-start-project-${panel.id}`}
+                        className="rounded-full border px-2.5 py-0.5 text-[11px] font-medium hover:bg-black/5 max-md:min-h-[44px] max-md:px-3.5"
+                        style={{ borderColor: tokens.border, color: tokens.text }}
+                        onClick={onStartProject}
+                      >
+                        Start a project
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             ) : renderPanel ? (
               renderPanel(panel.id)
