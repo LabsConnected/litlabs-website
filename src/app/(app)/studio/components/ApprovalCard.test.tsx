@@ -358,6 +358,43 @@ describe("ApprovalCard — request details: WHAT is being approved (approve-in-c
     expect(screen.getByText(/provider: pollinations/)).toBeTruthy();
   });
 
+  it("renders the compose sections row as a plain row, not a chip (Larry, 2026-12-18)", () => {
+    // The sections value is ~200 chars; rendered as a rounded-full bold
+    // chip it wrapped into a giant multi-line block that read as huge
+    // text. It now renders as a plain wrapped row; scalar params stay
+    // chips at the smaller semibold size.
+    render(
+      <ApprovalCard
+        approval={{
+          toolId: "site.compose",
+          reason: "Build requires approval in ACT mode",
+          inputs: {
+            title: "Spring Lake Dog Grooming",
+            theme: "dark",
+            accentHue: 150,
+            sections: [
+              { kind: "services", heading: "Services" },
+              { kind: "gallery", heading: "Happy guests" },
+              { kind: "booking", heading: "Book a visit" },
+              { kind: "footer", text: "Spring Lake Dog Grooming" },
+            ],
+          },
+        }}
+        onResolve={vi.fn()}
+      />
+    );
+    const row = screen.getByTestId("approval-request-sections");
+    // Same content the #1305 sections row carries — footer excluded.
+    expect(row.textContent).toContain("Services · Happy guests · Book a visit");
+    expect(row.className).toContain("text-[12px]");
+    expect(row.className).not.toContain("rounded-full");
+    expect(row.className).not.toContain("font-bold");
+    const chip = screen.getByText(/theme: dark/);
+    expect(chip.className).toContain("rounded-full");
+    expect(chip.className).toContain("text-[11px]");
+    expect(chip.className).toContain("font-semibold");
+  });
+
   it("does not duplicate a file path already listed as an affected file", () => {
     render(
       <ApprovalCard
