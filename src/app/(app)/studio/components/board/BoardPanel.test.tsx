@@ -14,7 +14,7 @@ class PointerEventStub extends MouseEvent {
 globalThis.PointerEvent = PointerEventStub as typeof PointerEvent;
 import { fireEvent, render, screen } from "@testing-library/react";
 import { ThemeProvider } from "@/context/ThemeContext";
-import BoardPanel from "./BoardPanel";
+import BoardPanel, { beginNoSelectDrag } from "./BoardPanel";
 import type { BoardRect } from "./board-types";
 
 const RECT: BoardRect = { x: 100, y: 80, width: 400, height: 300 };
@@ -234,5 +234,55 @@ describe("BoardPanel chrome", () => {
     renderPanel({ maximized: true });
     expect(screen.queryByTestId("board-panel-resize-preview")).toBeNull();
     expect(screen.getByLabelText("Restore Preview")).toBeInTheDocument();
+  });
+});
+
+describe("BoardPanel drag bounds + selection (Duet 2026-12-17)", () => {
+  it("a header drag can move the panel ABOVE y=0 — no floor at the board origin (D5)", () => {
+    // The board's drop clamp bounds the rect to the visible region;
+    // when the board is panned down that region's top is a negative
+    // board y. The old Math.max(0, …) in the move handler stopped
+    // every window short of the top edge by the pan offset.
+    const handlers = renderPanel();
+    const header = screen.getByTestId("board-panel-header-preview");
+    fireEvent.pointerDown(header, { pointerId: 31, clientX: 150, clientY: 90 });
+    fireEvent.pointerMove(window, { pointerId: 31, clientX: 150, clientY: -100 });
+    expect(handlers.onRectChange).toHaveBeenLastCalledWith("preview", {
+      x: 100,
+      y: -110,
+      width: 400,
+      height: 300,
+    });
+    fireEvent.pointerUp(window, { pointerId: 31 });
+  });
+
+  it("text selection is off page-wide during a drag and restored on release (fix 4)", () => {
+    const handlers = renderPanel();
+    const root = document.documentElement;
+    expect(root.style.userSelect).toBe("");
+    const header = screen.getByTestId("board-panel-header-preview");
+    fireEvent.pointerDown(header, { pointerId: 33, clientX: 150, clientY: 90 });
+    expect(root.style.userSelect).toBe("none");
+    fireEvent.pointerMove(window, { pointerId: 33, clientX: 190, clientY: 125 });
+    expect(handlers.onRectChange).toHaveBeenCalledTimes(1);
+    expect(root.style.userSelect).toBe("none");
+    fireEvent.pointerUp(window, { pointerId: 33 });
+    expect(root.style.userSelect).toBe("");
+  });
+
+  it("beginNoSelectDrag nests by count and restores the prior value exactly", () => {
+    const root = document.documentElement;
+    root.style.userSelect = "text";
+    const releaseOuter = beginNoSelectDrag();
+    const releaseInner = beginNoSelectDrag();
+    expect(root.style.userSelect).toBe("none");
+    releaseInner();
+    expect(root.style.userSelect).toBe("none");
+    releaseOuter();
+    expect(root.style.userSelect).toBe("text");
+    // Idempotent: a second release changes nothing.
+    releaseOuter();
+    expect(root.style.userSelect).toBe("text");
+    root.style.userSelect = "";
   });
 });

@@ -343,7 +343,15 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
             // (moved panel, tray restore, preset) is kept exactly.
             if (rect.x === def.defaultRect.x && rect.y === def.defaultRect.y) {
               const occupied = Object.values(layout.panels)
-                .filter((p) => p.id !== id && p.open && !p.minimized)
+                // Chat is not a board window in the hybrid shell —
+                // it is the fixed column beside the board, and its
+                // saved rect is kept in the store untouched but
+                // never rendered. Counting that ghost rect as
+                // occupied shoved summoned panels off the board's
+                // free left column and onto the visible windows
+                // (Duet, 2026-12-17: Code opened covering Static
+                // View and Media). Every other open panel counts.
+                .filter((p) => p.id !== id && p.id !== "chat" && p.open && !p.minimized)
                 .map((p) => p.rect);
               rect = findOpenPosition(rect, occupied, BOARD_DESIGN_AREA);
             }
@@ -419,7 +427,19 @@ export const useBoardLayoutStore = create<BoardLayoutStore>()(
       setPanelRect: (scope, id, rect) =>
         set((s) =>
           withScope(s, scope, (layout) =>
-            updatePanel(layout, id, { rect: clampRect(rect), maximized: false, restoreRect: null }),
+            updatePanel(layout, id, {
+              // No y floor at the board origin (Duet, 2026-12-17):
+              // this is the drag/resize commit path, and the board
+              // component has already clamped the rect inside the
+              // VISIBLE region — whose top edge is a negative board
+              // y whenever the board is panned down. Flooring here
+              // stacked a second, wrong bound on top of that clamp
+              // and stopped every window ~the pan offset short of
+              // the top edge. Min sizes still apply.
+              rect: clampRect(rect, { floorY: false }),
+              maximized: false,
+              restoreRect: null,
+            }),
           ),
         ),
 

@@ -9,6 +9,7 @@ import {
   fitOnOpenViewport,
   overviewViewport,
   panelsBoundingBox,
+  readableOpenViewport,
   rectsOverlap,
   seedPanelRect,
   tidyPanels,
@@ -85,15 +86,31 @@ describe("panel inventory (2026-11-16 layout spec)", () => {
     expect(layout.panels.world).toBeDefined();
   });
 
-  it("code opens at the one-box size 1120×720", () => {
+  it("code opens in the board's left column, beside the other default windows (Duet 2026-12-17)", () => {
+    // UPDATED: this test used to pin the one-box 1120×720 seed at
+    // Preview's exact rect — the behavior Duet flagged live (Code
+    // opened large and covered Static View and Media). Code now
+    // opens at the left column of the design area, tiling beside
+    // Preview / Files / Media instead of stacking over them.
     expect(boardDefinition("code").defaultRect).toEqual({
-      x: 436,
+      x: 16,
       y: 72,
-      width: 1120,
-      height: 720,
+      width: 404,
+      height: 712,
     });
-    expect(defaultBoardLayout("website").panels.code.rect.width).toBe(1120);
-    expect(defaultBoardLayout("website").panels.code.rect.height).toBe(720);
+    expect(defaultBoardLayout("website").panels.code.rect.width).toBe(404);
+    expect(defaultBoardLayout("website").panels.code.rect.height).toBe(712);
+    // The seed rect overlaps none of the website defaults.
+    const code = boardDefinition("code").defaultRect;
+    for (const other of ["preview", "files", "media"] as const) {
+      const rect = boardDefinition(other).defaultRect;
+      const overlaps =
+        code.x < rect.x + rect.width &&
+        rect.x < code.x + code.width &&
+        code.y < rect.y + rect.height &&
+        rect.y < code.y + code.height;
+      expect(overlaps).toBe(false);
+    }
   });
 
   it("chat's default rect stays the untouched-default signature the v5 migration matches on", () => {
@@ -142,7 +159,9 @@ describe("seedPanelRect", () => {
     seedPanelRect("chat", { width: 1000, height: 800 });
     seedPanelRect("code", { width: 1000, height: 800 });
     expect(boardDefinition("chat").defaultRect).toEqual(BOARD_CHAT_UNTOUCHED_DEFAULT_RECT);
-    expect(boardDefinition("code").defaultRect.width).toBe(1120);
+    // 404: Code's left-column seed width (Duet 2026-12-17 — was the
+    // one-box 1120 before the cover-everything fix).
+    expect(boardDefinition("code").defaultRect.width).toBe(404);
   });
 });
 
@@ -151,6 +170,26 @@ describe("clampRect", () => {
     expect(clampRect({ x: 10.4, y: -5, width: 10, height: 10 })).toEqual({
       x: 10,
       y: 0,
+      width: 240,
+      height: 120,
+    });
+  });
+
+  it("floorY:false keeps a negative y — the drag commit path (Duet 2026-12-17)", () => {
+    // A board panned down has its visible top at a negative board y;
+    // the drop clamp bounds dragged rects to that region, so the
+    // store's commit clamp must not re-floor them at y=0 (windows
+    // stopped ~the pan offset short of the top edge). Minimum sizes
+    // still apply.
+    expect(clampRect({ x: 10, y: -150, width: 300, height: 200 }, { floorY: false })).toEqual({
+      x: 10,
+      y: -150,
+      width: 300,
+      height: 200,
+    });
+    expect(clampRect({ x: 10, y: -150, width: 10, height: 10 }, { floorY: false })).toEqual({
+      x: 10,
+      y: -150,
       width: 240,
       height: 120,
     });
@@ -415,5 +454,81 @@ describe("fitOnOpenViewport", () => {
     const before = JSON.stringify(layout.panels);
     fitOnOpenViewport(layout.panels, { panX: 0, panY: 0, scale: 1 }, { width: 800, height: 600 });
     expect(JSON.stringify(layout.panels)).toBe(before);
+  });
+});
+
+describe("readableOpenViewport (Duet 2026-12-17: readable zoom, windows in view)", () => {
+  // StudioBoard passes the panels with chat marked closed — in the
+  // hybrid the chat is the fixed column beside the board, never a
+  // board window, so its rect must not drag the opening camera.
+  function framablePanels() {
+    const layout = defaultBoardLayout("website");
+    return { ...layout.panels, chat: { ...layout.panels.chat, open: false } };
+  }
+  const DESKTOP = { width: 1920, height: 999 };
+
+  it("reopens a saved fit camera (the 62% open) at 100% when 100% shows everything", () => {
+    const panels = framablePanels();
+    // Everything is technically "in view" at the stored 62% — the
+    // old fit rule kept it, and the board opened tiny.
+    const next = readableOpenViewport(panels, { panX: 0, panY: 0, scale: 0.62 }, DESKTOP);
+    expect(next).toEqual({ panX: -52, panY: 72, scale: 1 });
+    const bbox = panelsBoundingBox(panels)!;
+    expect(bbox.x * next!.scale + next!.panX).toBeGreaterThanOrEqual(0);
+    expect(bbox.y * next!.scale + next!.panY).toBeGreaterThanOrEqual(0);
+    expect((bbox.x + bbox.width) * next!.scale + next!.panX).toBeLessThanOrEqual(DESKTOP.width);
+    expect((bbox.y + bbox.height) * next!.scale + next!.panY).toBeLessThanOrEqual(DESKTOP.height);
+  });
+
+  it("rescues a stored 100% camera panned away from the panels (D6)", () => {
+    const panels = framablePanels();
+    const next = readableOpenViewport(panels, { panX: -4000, panY: 0, scale: 1 }, DESKTOP);
+    expect(next).toEqual({ panX: -52, panY: 72, scale: 1 });
+  });
+
+  it("keeps a stored camera that already shows everything at 100%", () => {
+    expect(
+      readableOpenViewport(framablePanels(), { panX: 0, panY: 0, scale: 1 }, DESKTOP),
+    ).toBeNull();
+  });
+
+  it("keeps a deliberate zoom-in that frames the panels", () => {
+    expect(
+      readableOpenViewport(
+        framablePanels(),
+        { panX: 10, panY: 10, scale: 1.5 },
+        { width: 3840, height: 2160 },
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps a saved Fit camera when the arrangement cannot fit at 100%", () => {
+    const layout = defaultBoardLayout("website");
+    const container = { width: 800, height: 600 };
+    const savedFit = overviewViewport(layout.panels, container);
+    expect(savedFit.scale).toBeLessThan(1);
+    expect(readableOpenViewport(layout.panels, savedFit, container)).toBeNull();
+  });
+
+  it("falls back to Fit framing when a too-big arrangement is out of view", () => {
+    const layout = defaultBoardLayout("website");
+    const container = { width: 800, height: 600 };
+    expect(
+      readableOpenViewport(layout.panels, { panX: 0, panY: 0, scale: 1 }, container),
+    ).toEqual(overviewViewport(layout.panels, container));
+  });
+
+  it("returns null for an unmeasured container and when no panel is open", () => {
+    const panels = framablePanels();
+    expect(readableOpenViewport(panels, { panX: 0, panY: 0, scale: 1 }, { width: 0, height: 0 })).toBeNull();
+    for (const panel of Object.values(panels)) panel.open = false;
+    expect(readableOpenViewport(panels, { panX: 0, panY: 0, scale: 1 }, DESKTOP)).toBeNull();
+  });
+
+  it("never rewrites a panel rect — the decision is camera-only", () => {
+    const panels = framablePanels();
+    const before = JSON.stringify(panels);
+    readableOpenViewport(panels, { panX: 0, panY: 0, scale: 0.28 }, DESKTOP);
+    expect(JSON.stringify(panels)).toBe(before);
   });
 });

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { ThemeProvider } from "@/context/ThemeContext";
 import StudioBoard from "./StudioBoard";
-import { overviewViewport, panelsBoundingBox } from "./board-layout";
+import { panelsBoundingBox } from "./board-layout";
 import { useBoardLayoutStore } from "../../stores/useBoardLayoutStore";
 import { useBoardSettingsStore } from "../../stores/useBoardSettingsStore";
 import { BOARD_NO_PROJECT_ID, boardScopeKey } from "./board-types";
@@ -427,14 +427,26 @@ describe("StudioBoard fit on open (2026-11-22)", () => {
 
       const layout2 = store.getState().scopes[SCOPE2];
       // The default panels fit the measured container at 100% but
-      // overflow at the seeded 150%. The fit must judge the POST-SEED
-      // camera (the store's current scope, after the zoom seed ran),
-      // not the stale pre-seed render — judging the stale camera used
-      // to mark this scope as fitted and leave panels off-screen.
-      const bbox = panelsBoundingBox(layout2.panels)!;
+      // overflow at the seeded 150%. The framing must judge the
+      // POST-SEED camera (the store's current scope, after the zoom
+      // seed ran), not the stale pre-seed render — judging the stale
+      // camera used to mark this scope as fitted and leave panels
+      // off-screen.
+      // UPDATED (Duet, 2026-12-17): the framing rule is now
+      // readable-open. This assertion used to pin the Fit framing
+      // (overviewViewport over ALL panels, chat included) — the
+      // behavior that reopened boards at 62%/28% and framed for the
+      // chat panel the hybrid never renders on the board. At 100%
+      // the rendered panels fit this container, so the board opens
+      // at exactly 100%, framed on the rendered panels only.
+      const framable = {
+        ...layout2.panels,
+        chat: { ...layout2.panels.chat, open: false },
+      };
+      const bbox = panelsBoundingBox(framable)!;
       const { panX, panY, scale } = layout2.viewport;
       expect(scale).toBeLessThan(1.5);
-      expect(layout2.viewport).toEqual(overviewViewport(layout2.panels, CONTAINER));
+      expect(layout2.viewport).toEqual({ panX: -52, panY: 72, scale: 1 });
       expect(bbox.x * scale + panX).toBeGreaterThanOrEqual(0);
       expect(bbox.y * scale + panY).toBeGreaterThanOrEqual(0);
       expect((bbox.x + bbox.width) * scale + panX).toBeLessThanOrEqual(CONTAINER.width + 1);

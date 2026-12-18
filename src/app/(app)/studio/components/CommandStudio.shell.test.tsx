@@ -991,9 +991,15 @@ describe("Hybrid shell — phone width (390px)", () => {
     expect(screen.queryByTestId("litt-mobile-sheet-mount")).toBeNull();
     expect(screen.queryByTestId("litt-mobile-sheet")).toBeNull();
     // The slim phone top bar renders in its chat state (project
-    // picker + New Chat + menu).
+    // picker + menu). UPDATED (Duet, 2026-12-17): the top bar used
+    // to carry its own New Chat next to the chat column's — two
+    // "+ New Chat" buttons on one screen. The top-row copy is gone;
+    // exactly ONE New Chat remains, in the Chat / Jobs row of the
+    // chat column.
     expect(screen.getByTestId("mobile-studio-topbar")).toBeTruthy();
-    expect(screen.getByTestId("mobile-new-chat")).toBeTruthy();
+    expect(screen.queryByTestId("mobile-new-chat")).toBeNull();
+    expect(screen.getByTestId("board-chat-new-chat")).toBeTruthy();
+    expect(screen.getAllByText("New Chat")).toHaveLength(1);
     // The board is mounted and reachable but starts DOWN: the region
     // is hidden, the pull-up tab is the board's standing footprint,
     // and inside the region the board shows its phone stack + nav.
@@ -1021,13 +1027,23 @@ describe("Hybrid shell — phone width (390px)", () => {
     expect(screen.getByTestId("studio-hybrid-board-sheet-handle")).toBeTruthy();
     expect(screen.getAllByTestId("studio-command-composer")).toHaveLength(1);
     expect(screen.getByTestId("studio-hybrid-chat-column")).toBeTruthy();
-    // The top bar flips to its Back to chat state too.
-    expect(screen.getByTestId("mobile-back-to-chat")).toBeTruthy();
+    // UPDATED (Duet, 2026-12-17): the top bar used to flip to its own
+    // Back to chat state ON TOP of the sheet handle's identical row —
+    // the doubled "< Back to chat / Board" header. While the sheet
+    // is up the top bar is gone entirely: the sheet handle is the
+    // ONE header, with exactly one Back to chat on the screen (the
+    // board nav's Chat entry below is the second way back, by
+    // design).
+    expect(screen.queryByTestId("mobile-studio-topbar")).toBeNull();
+    expect(screen.queryByTestId("mobile-back-to-chat")).toBeNull();
+    expect(screen.getAllByText("Back to chat")).toHaveLength(1);
 
-    // Back to chat (the sheet handle's control) puts the sheet down.
+    // Back to chat (the sheet handle's control) puts the sheet down,
+    // and the top bar returns with the chat.
     await user.click(screen.getByTestId("studio-hybrid-board-back-to-chat"));
     expect(region.classList.contains("hidden")).toBe(true);
     expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
+    expect(screen.getByTestId("mobile-studio-topbar")).toBeTruthy();
 
     // Pull it up again and return via the board nav's Chat entry.
     await user.click(screen.getByTestId("studio-hybrid-board-pullup"));
@@ -1056,6 +1072,56 @@ describe("Hybrid shell — phone width (390px)", () => {
     fireEvent.pointerUp(handle, { clientY: 280, pointerId: 1 });
     expect(region.classList.contains("hidden")).toBe(true);
     expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
+  });
+
+  it("the sheet handle drags UP to full height, and back down to half (P1/P2, Duet 2026-12-17)", async () => {
+    window.localStorage.removeItem("litt:studio:board-sheet-full");
+    const { user } = await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
+    const region = screen.getByTestId("studio-hybrid-board-region");
+    await user.click(screen.getByTestId("studio-hybrid-board-pullup"));
+    // Half snap by default: the sheet stops below the top.
+    expect(region.className).toContain("top-10");
+    expect(region.className).not.toContain("top-0");
+
+    const handle = screen.getByTestId("studio-hybrid-board-sheet-handle");
+    // Pull the handle UP — the sheet snaps to the very top and stays.
+    fireEvent.pointerDown(handle, { clientY: 300, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 240, pointerId: 1 });
+    fireEvent.pointerUp(handle, { clientY: 240, pointerId: 1 });
+    expect(region.classList.contains("hidden")).toBe(false);
+    expect(region.className).toContain("top-0");
+    expect(region.className).not.toContain("top-10");
+    // The snap is remembered.
+    expect(window.localStorage.getItem("litt:studio:board-sheet-full")).toBe("1");
+
+    // Pull down past the threshold from full: back to half, still open.
+    fireEvent.pointerDown(handle, { clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientY: 280, pointerId: 1 });
+    fireEvent.pointerUp(handle, { clientY: 280, pointerId: 1 });
+    expect(region.classList.contains("hidden")).toBe(false);
+    expect(region.className).toContain("top-10");
+    expect(window.localStorage.getItem("litt:studio:board-sheet-full")).toBe("0");
+    window.localStorage.removeItem("litt:studio:board-sheet-full");
+  });
+
+  it("the pull-up tab itself drags up into the open sheet (P1, Duet 2026-12-17)", async () => {
+    await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
+    const region = screen.getByTestId("studio-hybrid-board-region");
+    expect(region.classList.contains("hidden")).toBe(true);
+
+    const tab = screen.getByTestId("studio-hybrid-board-pullup");
+    // A short upward tug is not enough — the sheet stays down.
+    fireEvent.pointerDown(tab, { clientY: 700, pointerId: 1 });
+    fireEvent.pointerMove(tab, { clientY: 680, pointerId: 1 });
+    fireEvent.pointerUp(tab, { clientY: 680, pointerId: 1 });
+    expect(region.classList.contains("hidden")).toBe(true);
+    // A real drag up follows through into the open sheet.
+    fireEvent.pointerDown(tab, { clientY: 700, pointerId: 1 });
+    fireEvent.pointerMove(tab, { clientY: 620, pointerId: 1 });
+    fireEvent.pointerUp(tab, { clientY: 620, pointerId: 1 });
+    expect(region.classList.contains("hidden")).toBe(false);
   });
 
   it("summoning a panel pulls the sheet up with the panel on it", async () => {

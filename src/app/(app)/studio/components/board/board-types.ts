@@ -143,9 +143,18 @@ export const BOARD_PANEL_INVENTORY: BoardPanelDefinition[] = [
   {
     id: "code",
     title: "Code",
-    // Grown for the one-box layout (spec §1): file tree + editor +
-    // preview side by side need the wider box (mapping §8 / §1.6).
-    defaultRect: { x: 436, y: 72, width: 1120, height: 720 },
+    // The board's left column (live defect, Duet 2026-12-17): Code
+    // used to seed at Preview's exact rect at 1120×720, so summoning
+    // it landed the largest window on the board directly on top of
+    // Static View and Media — no placement inside the design area
+    // could avoid covering them at that size. In the hybrid shell
+    // the chat lives in its own column OUTSIDE the board, so the
+    // board's left column is the one slot that tiles beside the
+    // other default windows (Preview center, Files/Media right):
+    // Code opens there, beside them, never stacked over them. The
+    // user can still drag it anywhere or maximize it — this is only
+    // the size/position it OPENS with.
+    defaultRect: { x: 16, y: 72, width: 404, height: 712 },
     defaultOpenFor: [],
     bindingNote: "Binds to the Studio Code surface on the shared project store.",
   },

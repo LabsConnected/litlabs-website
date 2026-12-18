@@ -22,10 +22,20 @@ import {
 
 export const DEFAULT_BOARD_VIEWPORT: BoardViewport = { panX: 0, panY: 0, scale: 1 };
 
-export function clampRect(rect: BoardRect): BoardRect {
+export function clampRect(rect: BoardRect, opts?: { floorY?: boolean }): BoardRect {
   return {
     x: Math.round(rect.x),
-    y: Math.max(0, Math.round(rect.y)),
+    // The y floor at the board origin is the default: seeds, tidy and
+    // migrations all live in the design space, which starts at 0,0.
+    // A live drag is different — the visible region's top edge is the
+    // real bound (the board may be panned so the visible top sits at a
+    // negative board y), and the drop clamp in StudioBoard enforces
+    // exactly that region on every commit. Flooring a dragged rect at
+    // y=0 on top of it stranded panels ~the pan offset below the top
+    // edge (live defect, Duet 2026-12-17: windows stopped ~150px
+    // short of the top). Callers committing a user drag pass
+    // floorY:false and let the visible-region clamp rule.
+    y: opts?.floorY === false ? Math.round(rect.y) : Math.max(0, Math.round(rect.y)),
     width: Math.max(BOARD_MIN_PANEL_WIDTH, Math.round(rect.width)),
     height: Math.max(BOARD_MIN_PANEL_HEIGHT, Math.round(rect.height)),
   };
@@ -373,5 +383,79 @@ export function fitOnOpenViewport(
   ) {
     return null;
   }
+  return overviewViewport(panels, container);
+}
+
+/**
+ * Readable open (live defect, Duet 2026-12-17): the fit-on-open rule
+ * above only ever zooms OUT, so a board whose saved camera was a
+ * fit/overview zoom — or whose arrangement simply overflows at the
+ * stored camera — reopened at 62%, then 28%, window text tiny and the
+ * top-left of the board sitting empty; and a stored 100% camera with
+ * a stale pan opened with every window out of view until the user
+ * hit Fit by hand. The board must open READABLE: the open panels in
+ * view, at 100% whenever 100% can show them all.
+ *
+ * The caller passes the panels record with the chat panel marked
+ * closed: in the hybrid shell the chat is the fixed column beside the
+ * board, never a board window, so its saved rect must not drag the
+ * opening camera (framing for the ghost chat column was half of the
+ * shrink-to-62% defect).
+ *
+ * Decision, in order:
+ * 1. The stored camera already shows every open panel AND is at or
+ *    past 100% — a deliberate zoom-in / pan the user saved. Keep it.
+ * 2. The panels fit inside the container at 100% — open at exactly
+ *    100%, framed on the panels (same centering Fit computes). This
+ *    is the case the old rule missed: a saved 62%/28% fit camera, or
+ *    a 100% camera panned away from the panels, both reopen here.
+ * 3. The panels genuinely cannot all fit at 100% — keep a stored
+ *    camera that already frames them all (a saved fit is a real
+ *    arrangement), otherwise fall back to the Fit framing.
+ *
+ * CAMERA ONLY, like fitOnOpenViewport: panel rects are never
+ * rewritten here. Pure.
+ */
+export function readableOpenViewport(
+  panels: Record<BoardPanelId, BoardPanelState>,
+  viewport: BoardViewport,
+  container: { width: number; height: number },
+): BoardViewport | null {
+  if (container.width <= 0 || container.height <= 0) return null;
+  const bbox = panelsBoundingBox(panels);
+  if (!bbox) return null;
+  const scale = viewport.scale || 1;
+  const left = bbox.x * scale + viewport.panX;
+  const top = bbox.y * scale + viewport.panY;
+  const right = (bbox.x + bbox.width) * scale + viewport.panX;
+  const bottom = (bbox.y + bbox.height) * scale + viewport.panY;
+  // 1px of slack, same as fitOnOpenViewport: an exactly-on-the-edge
+  // bounding box counts as in view.
+  const EPSILON = 1;
+  const inView =
+    left >= -EPSILON &&
+    top >= -EPSILON &&
+    right <= container.width + EPSILON &&
+    bottom <= container.height + EPSILON;
+  if (inView && scale >= 1) return null;
+  const margin = 32;
+  const fitsAtFullSize =
+    bbox.width <= container.width - margin * 2 && bbox.height <= container.height - margin * 2;
+  if (fitsAtFullSize) {
+    const target: BoardViewport = {
+      panX: Math.round(margin + (container.width - margin * 2 - bbox.width) / 2 - bbox.x),
+      panY: Math.round(margin + (container.height - margin * 2 - bbox.height) / 2 - bbox.y),
+      scale: 1,
+    };
+    if (
+      target.panX === viewport.panX &&
+      target.panY === viewport.panY &&
+      scale === 1
+    ) {
+      return null;
+    }
+    return target;
+  }
+  if (inView) return null;
   return overviewViewport(panels, container);
 }
