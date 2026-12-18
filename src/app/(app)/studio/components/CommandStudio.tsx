@@ -3873,14 +3873,24 @@ function CommandStudioContent() {
   // black area under the options. In the entry state on narrow widths
   // the column now HUGS its content instead: the flex-1 chain from the
   // shell column down to the entry scroll region stops growing, so the
-  // operator bar, composer and Board pull-up tab rise directly under
-  // the card. The gate is this one boolean, so the flip back to the
-  // full-height transcript layout is atomic with cleanEntry itself —
-  // the first message (or binding a project) restores it. Desktop is
-  // untouched: the 404px column beside the Board is intentionally
-  // full height. Every hug-mode wrapper keeps min-h-0 and shrink, so
-  // on a screen shorter than the content the shrink still propagates
-  // to the one overflow-y-auto region, which scrolls.
+  // operator bar, composer and Board pull-up tab sit directly under
+  // the card as one group. The gate is this one boolean, so the flip
+  // back to the full-height transcript layout is atomic with
+  // cleanEntry itself — the first message (or binding a project)
+  // restores it. Desktop is untouched: the 404px column beside the
+  // Board is intentionally full height. Every hug-mode wrapper keeps
+  // min-h-0 and shrink, so on a screen shorter than the content the
+  // shrink still propagates to the one overflow-y-auto region, which
+  // scrolls.
+  //
+  // Bottom anchor (Larry, 2026-12-18, phone walk): the hug alone left
+  // the void BELOW the Board pull-up tab — the group hugged the top
+  // and the rest of the screen hung empty under the tab. In the hug
+  // state the chat column now packs its children to the bottom
+  // (justify-end on the column below), so the card, operator bar,
+  // composer and Board tab sit at the bottom of the screen and any
+  // empty space collects above the card instead. Same gate, same
+  // atomic flip.
   const entryHug = cleanEntry && boardNarrow;
 
   // The LiTT chat content: transcript region + composer bar. Shared by
@@ -4993,7 +5003,15 @@ function CommandStudioContent() {
                   aria-label="LiTT chat"
                   className={
                     boardNarrow
-                      ? "flex min-h-0 min-w-0 flex-1 flex-col"
+                      ? entryHug
+                        ? // Entry hug bottom anchor: pack the hugged
+                          // group (content wrapper + Board pull-up
+                          // tab) to the bottom of the column so the
+                          // composer and Board tab sit at the bottom
+                          // of the screen; leftover space collects
+                          // above the entry card.
+                          "flex min-h-0 min-w-0 flex-1 flex-col justify-end"
+                        : "flex min-h-0 min-w-0 flex-1 flex-col"
                       : "flex min-h-0 w-[404px] max-w-[40vw] shrink-0 flex-col border-r"
                   }
                   style={{
