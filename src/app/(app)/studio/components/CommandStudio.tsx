@@ -5204,6 +5204,8 @@ function CommandStudioContent() {
                     projectType={boardProjectType}
                     renderPanel={renderBoardPanel}
                     noProject={!boardProjectId}
+                    onPickProject={() => router.push("/projects")}
+                    onStartProject={openProjectNameDialog}
                     onReturnToChat={() => setBoardNarrowOpen(false)}
                   />
                 </div>

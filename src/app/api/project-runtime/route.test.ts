@@ -197,3 +197,50 @@ describe("project-runtime repo gate (B2)", () => {
     expect(body.sourceStatus).toBe("ready");
   });
 });
+
+describe("project-runtime entry preparation idempotency (2026-12-18)", () => {
+  beforeEach(() => {
+    // Pin the managed source: earlier describes leave the source mock
+    // returning a GitHub source, and clearAllMocks does not reset it.
+    mockDescribeSource.mockReturnValue({
+      kind: "managed", label: "LiTT Managed", status: "ready", versionControl: "git",
+      githubConnected: false, githubRepository: null, branch: "main",
+    } as never);
+  });
+
+  // Entry preparation contract: opening Studio with a project whose
+  // workspace is not prepared schedules the lock-guarded provisioning
+  // for THAT project — repeat entries converge on the same workspace
+  // and never create a project (this route only reads via getProject;
+  // there is no create path on entry).
+  it("repeat entry polls target the same existing project — one recovery kick per poll, same ids", async () => {
+    mockGetProject.mockResolvedValue(project("not_prepared"));
+    await get();
+    expect(afterCallbacks).toHaveLength(1);
+
+    await afterCallbacks[0]();
+    expect(mockProvision).toHaveBeenCalledTimes(1);
+    expect(mockProvision).toHaveBeenCalledWith("p1", "u1");
+
+    afterCallbacks.length = 0;
+    mockGetProject.mockResolvedValue(project("not_prepared"));
+    await get();
+    expect(afterCallbacks).toHaveLength(1);
+    await afterCallbacks[0]();
+    expect(mockProvision).toHaveBeenCalledTimes(2);
+    expect(mockProvision).toHaveBeenLastCalledWith("p1", "u1");
+    expect(mockGetProject).toHaveBeenCalledWith("p1", "u1");
+  });
+
+  it("once the workspace is ready, entry polls schedule nothing further", async () => {
+    mockGetProject.mockResolvedValue({
+      id: "p1", userId: "u1", name: "Demo", sourceType: "blank",
+      workspaceId: "ws-1", workspaceRoot: "/data/ws-1", workspaceError: null,
+      workspaceStatus: "ready", updatedAt: new Date().toISOString(), previewUrl: null,
+    } as never);
+    const res = await get();
+    expect((await res.json()).phase).toBe("ready");
+    expect(afterCallbacks).toHaveLength(0);
+    expect(mockProvision).not.toHaveBeenCalled();
+  });
+});

@@ -94,6 +94,12 @@ describe("GET /api/terminal/token", () => {
 
     expect(res.status).toBe(409);
     expect(body.code).toBe("WORKSPACE_NOT_READY");
+    // The user-facing line states the plain fact — the server doesn't
+    // have the workspace yet — never a "workspace was lost" breakage
+    // claim (2026-12-18: that wording reached the Terminal window as
+    // its standing state on the live site).
+    expect(body.error).toContain("doesn't have this workspace yet");
+    expect(body.error).not.toMatch(/lost/i);
     // The #989 posture, aligned with the provisioning path: no
     // "not_prepared" stamp on a liveness miss — a demoted row falls
     // out of reach of the GitHub-mirror heal, which only engages for
