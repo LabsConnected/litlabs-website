@@ -283,22 +283,16 @@ describe("BoardSettingsMenu (Amendment 5)", () => {
     expect(screen.getByTestId("board-settings-ctrl-scroll")).toBeChecked();
   });
 
-  it("carries the layout choice (Amendment 8; default flipped 2026-12-17): Board by default, either pick writes the shared choice", () => {
+  it("carries no layout choice anymore (Larry, 2026-12-18): the Regular/Board pick is gone from the menu", () => {
     renderMenu();
     openMenu();
-    // The hybrid Board is the default (no explicit choice made yet,
-    // Larry 2026-12-17 — superseding the 2026-11-22 Regular
-    // default); Regular is the choice the user makes here or in
-    // Settings.
-    expect(screen.getByTestId("board-settings-layout-board")).toBeChecked();
-    expect(screen.getByTestId("board-settings-layout-classic")).not.toBeChecked();
-    fireEvent.click(screen.getByTestId("board-settings-layout-classic"));
-    expect(useBoardSettingsStore.getState().layoutMode).toBe("classic");
-    expect(screen.getByTestId("board-settings-layout-classic")).toBeChecked();
-    // The legacy escape-hatch key stays in sync with the choice.
-    expect(localStorage.getItem("litt:studio:layout-mode")).toBe("classic");
-    fireEvent.click(screen.getByTestId("board-settings-layout-board"));
-    expect(useBoardSettingsStore.getState().layoutMode).toBe("board");
+    // The "Studio layout" section (Amendment 8) is removed: the
+    // hybrid Board is the only layout, so the menu offers no
+    // Regular/Board radios and opening it writes no layout choice.
+    expect(screen.queryByTestId("board-settings-layout-board")).toBeNull();
+    expect(screen.queryByTestId("board-settings-layout-classic")).toBeNull();
+    expect(screen.queryByText("Studio layout")).toBeNull();
+    expect(useBoardSettingsStore.getState().layoutMode).toBeNull();
     expect(localStorage.getItem("litt:studio:layout-mode")).toBeNull();
   });
 });

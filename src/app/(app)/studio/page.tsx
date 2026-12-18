@@ -7,7 +7,6 @@ import { useTheme } from "@/context/ThemeContext";
 import { track } from "@/lib/analytics";
 import CommandStudio from "./components/CommandStudio";
 import StudioShell from "@/components/page-shells/StudioShell";
-import { useStudioLayoutMode } from "./stores/useStudioLayoutMode";
 
 /**
  * Studio initialization phases.
@@ -18,7 +17,7 @@ import { useStudioLayoutMode } from "./stores/useStudioLayoutMode";
  *  3. terminal-server connection established
  *  4. all signals green, Studio is interactive
  *
- * While they resolve, the visible first paint is the chosen layout's
+ * While they resolve, the visible first paint is the layout's
  * shell skeleton (StudioShell) — phases 2–4 are handled inside
  * CommandStudio once it mounts. INIT_TIMEOUT_MS bounds the wait:
  * past it, the loading state becomes the failure/retry state only.
@@ -27,11 +26,10 @@ const INIT_TIMEOUT_MS = 8_000;
 
 function StudioLoadingState({ onRetry }: { onRetry: () => void }) {
   const { tokens } = useTheme();
-  // The chosen layout's shell is the first paint (Studio entry fix,
-  // Larry 2026-11-18): the hybrid Board by default (Larry,
-  // 2026-12-17), Regular when the user has chosen it — never a
-  // centered spinner / welcome screen.
-  const { layoutMode } = useStudioLayoutMode();
+  // The layout's shell is the first paint (Studio entry fix, Larry
+  // 2026-11-18): the hybrid Board — the only Studio layout since
+  // Larry's 2026-12-18 ruling removed the Regular/Board choice —
+  // never a centered spinner / welcome screen.
   const [elapsed, setElapsed] = useState(false);
 
   useEffect(() => {
@@ -81,7 +79,7 @@ function StudioLoadingState({ onRetry }: { onRetry: () => void }) {
       style={{ backgroundColor: tokens.background }}
       data-testid="studio-loading"
     >
-      <StudioShell layout={layoutMode === "classic" ? "classic" : "board"} />
+      <StudioShell layout="board" />
     </div>
   );
 }
@@ -264,9 +262,8 @@ export default function StudioPage() {
     <Suspense
       fallback={
         // The route's very first paint is already the layout's shell
-        // (board-shaped: the default layout — the persisted choice
-        // is client state and resolves a beat later in StudioHub,
-        // which renders the matching skeleton for Regular users).
+        // (board-shaped: the hybrid Board is the only Studio layout
+        // since Larry's 2026-12-18 ruling removed the choice).
         <StudioShell layout="board" />
       }
     >

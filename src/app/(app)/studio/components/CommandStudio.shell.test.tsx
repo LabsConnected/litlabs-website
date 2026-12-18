@@ -450,10 +450,7 @@ import CommandStudio from "./CommandStudio";
 import { BOARD_NO_PROJECT_ID, boardScopeKey } from "./board/board-types";
 import { INITIAL_RUNTIME_STATE } from "@/lib/projects/runtime-state";
 import { useBoardLayoutStore } from "../stores/useBoardLayoutStore";
-import {
-  STUDIO_LAYOUT_PREF_VERSION_HYBRID,
-  useBoardSettingsStore,
-} from "../stores/useBoardSettingsStore";
+import { useBoardSettingsStore } from "../stores/useBoardSettingsStore";
 
 // ── Test viewport: 1600x900 desktop — the Studio destination renders the
 // operating shell (rail + stage + inspector + LiTT command layer), NOT the
@@ -742,46 +739,16 @@ describe("Board entry — no project selected (live defect fix, Larry 2026-12-17
   });
 });
 
-describe("MissionCards — classic desktop dock", () => {
-  beforeEach(() => {
-    // Force the classic desktop layout (the only layout that renders the
-    // bottom StudioDock); the shell layout is covered above. The
-    // escape hatch needs a hybrid-era pref stamp — an unversioned
-    // pre-hybrid value reads as never chosen (Larry, 2026-12-17).
-    useBoardSettingsStore.getState().resetBoardSettings();
-    useBoardSettingsStore.setState({
-      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
-    });
-    window.localStorage.setItem("litt:studio:layout-mode", "classic");
-  });
-  afterEach(() => {
-    window.localStorage.removeItem("litt:studio:layout-mode");
-  });
+// REMOVED (Larry, 2026-12-18): the "MissionCards — classic desktop dock"
+// and "Phase 0 — classic layout: the dock never auto-opens" describes
+// that stood here asserted Regular-layout-only rendering in the studio
+// destination (the classic bottom StudioDock and its Activity tab).
+// The 2026-12-18 ruling removed the Regular/Board choice — the hybrid
+// Board is the only layout — so that rendering no longer exists to
+// assert. Mission cards in the Board layout live in the chat panel's
+// Jobs view (ChatJobsView tests), and the Board's Phase 0 rule is
+// covered by "Phase 0 — board" above.
 
-  async function renderClassicStudio() {
-    const user = userEvent.setup();
-    render(<CommandStudio />);
-    await waitFor(() => {
-      if (!screen.queryByTestId("studio-dock")) {
-        throw new Error("StudioDock has not mounted");
-      }
-    });
-    return { user };
-  }
-
-  it("dock Activity tab renders the mission cards (classic desktop topology)", async () => {
-    const { user } = await renderClassicStudio();
-    await user.click(screen.getByTestId("dock-collapsed-toggle"));
-    await user.click(screen.getByTestId("dock-tab-activity"));
-    const activityContent = await screen.findByTestId("dock-content-activity");
-    // The dock Activity tab is the mission home in the classic desktop
-    // topology: it renders both the activity feed and the mission cards.
-    expect(
-      activityContent.querySelector('[data-testid="mission-cards"]'),
-    ).toBeTruthy();
-    expect(activityContent.querySelector('[data-testid="studio-activity-panel"]')).toBeTruthy();
-  });
-});
 
 describe("Board-only — ?tool=design deep link", () => {
   beforeEach(() => {
@@ -886,61 +853,6 @@ describe("Phase 0 — board: agent intents never open panels on their own", () =
   });
 });
 
-describe("Phase 0 — classic layout: the dock never auto-opens", () => {
-  beforeEach(() => {
-    // Force the classic layout (the mobile base body and the desktop
-    // escape hatch); the shell layout is covered above. The escape
-    // hatch needs a hybrid-era pref stamp (see MissionCards above).
-    useBoardSettingsStore.getState().resetBoardSettings();
-    useBoardSettingsStore.setState({
-      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
-    });
-    window.localStorage.setItem("litt:studio:layout-mode", "classic");
-    // Classic dockOpen restores sessionStorage "studio-dock-open" — start
-    // from the user-closed state so only this test's actions can open it.
-    window.sessionStorage.removeItem("studio-dock-open");
-    convState.busy = false;
-  });
-  afterEach(() => {
-    window.localStorage.removeItem("litt:studio:layout-mode");
-    window.sessionStorage.removeItem("studio-dock-open");
-    convState.busy = false;
-  });
-
-  async function renderClassicStudio() {
-    const user = userEvent.setup();
-    const view = render(<CommandStudio />);
-    await waitFor(() => {
-      if (!screen.queryByTestId("studio-dock")) {
-        throw new Error("StudioDock has not mounted");
-      }
-    });
-    return { user, ...view };
-  }
-
-  it("a run start (busy edge) leaves a closed dock closed", async () => {
-    const { rerender } = await renderClassicStudio();
-    expect(screen.queryByTestId("dock-content-activity")).toBeNull();
-
-    convState.busy = true;
-    rerender(<CommandStudio />);
-    expect(screen.queryByTestId("dock-content-activity")).toBeNull();
-    expect(screen.getByTestId("dock-collapsed-toggle")).toBeTruthy();
-  });
-
-  it("an agent open-dock event preselects the tab without opening; the user's strip toggle then reveals that tab", async () => {
-    const { user } = await renderClassicStudio();
-    dispatchAgentOpenDock("media");
-    expect(screen.queryByTestId("dock-content-media")).toBeNull();
-    expect(screen.queryByTestId("dock-content-activity")).toBeNull();
-
-    await user.click(screen.getByTestId("dock-collapsed-toggle"));
-    const media = await screen.findByTestId("dock-content-media");
-    expect(media.style.display).not.toBe("none");
-    expect(screen.getByTestId("dock-tab-media")).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByTestId("dock-content-activity").style.display).toBe("none");
-  });
-});
 
 // ── Phone width (Larry, 2026-12-17): the hybrid must actually show on a
 // phone. Before this fix the shell was gated off below 1024px (the mobile

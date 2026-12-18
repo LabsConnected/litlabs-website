@@ -435,10 +435,6 @@ if (!Element.prototype.scrollTo) {
 
 import CommandStudio from "./CommandStudio";
 import { CodeWorkspace } from "./code/CodeWorkspace";
-import {
-  STUDIO_LAYOUT_PREF_VERSION_HYBRID,
-  useBoardSettingsStore,
-} from "../stores/useBoardSettingsStore";
 
 async function renderCommandStudio() {
   const user = userEvent.setup();
@@ -464,21 +460,25 @@ async function settle() {
   });
 }
 
-describe("CommandStudio — canvas-first 2-zone layout", () => {
+describe("CommandStudio — chat send-flow guards (formerly canvas-first 2-zone layout)", () => {
+  // RENAMED + REDUCED (Larry, 2026-12-18): this describe was
+  // "canvas-first 2-zone layout". Six of its tests asserted the
+  // Regular layout's topology — the workspace Preview/Code tabs
+  // owning the single preview, the LiTT panel collapse behavior,
+  // the classic mobile sheet mount, and the panel's Chat-tab state
+  // at an approval gate — and were removed with the layout choice
+  // itself: the hybrid Board is now the only Studio layout, so
+  // that topology no longer renders. The two tests kept below are
+  // shell-agnostic send-flow guards (no Done completion card while
+  // a run waits at an approval gate or asks a clarifying question);
+  // they run unchanged against the Board shell.
   beforeEach(() => {
     vi.clearAllMocks();
     sendMock.mockResolvedValue({ accepted: true });
     window.innerHeight = 844;
     try { localStorage.clear(); } catch { /* jsdom without storage */ }
-    // Classic shell — the default freeform canvas is a compositor without
-    // mounted panels; these assertions target the classic topology.
-    // The escape hatch only counts with a hybrid-era pref stamp —
-    // an unversioned pre-hybrid value reads as never chosen
-    // (versioned preference, Larry 2026-12-17).
-    useBoardSettingsStore.setState({
-      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
-    });
-    localStorage.setItem("litt:studio:layout-mode", "classic");
+    // No layout pin: the hybrid Board is the only Studio layout
+    // (Larry, 2026-12-18).
     Object.defineProperty(window, "visualViewport", {
       value: {
         width: 390,
@@ -491,117 +491,6 @@ describe("CommandStudio — canvas-first 2-zone layout", () => {
       },
       configurable: true,
     });
-  });
-
-  it("has no permanent preview column on desktop — the Preview tab owns the full workspace width", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    // (This test used to also write the legacy key as "board" — a
-    // dead write under the old resolution, which ignored every
-    // legacy value except "classic", so the test always ran in the
-    // classic topology it describes. Since the 2026-12-17 default
-    // flip the write would be live; it is removed so the test keeps
-    // exercising the classic layout the beforeEach pins.)
-    const { user } = await renderCommandStudio();
-    await settle();
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    await settle();
-    // The permanent right-side preview column is gone for good: no column,
-    // no split toggle, no resize handle reserving canvas width.
-    expect(screen.queryByTestId("permanent-preview-column")).toBeNull();
-    expect(screen.queryByTestId("preview-split-toggle")).toBeNull();
-    expect(screen.queryByTestId("preview-resize-handle")).toBeNull();
-    // Exactly one preview, living in the center workspace's Preview tab.
-    expect(previewPanels().length).toBeLessThanOrEqual(1);
-  });
-
-  it("keeps exactly one preview across Preview → Code → Preview navigation", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    await settle();
-    expect(screen.queryByTestId("permanent-preview-column")).toBeNull();
-
-    await user.click(screen.getByTestId("workspace-tab-plan"));
-    await settle();
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    await settle();
-    expect(previewPanels().length).toBeLessThanOrEqual(1);
-    expect(screen.queryByTestId("permanent-preview-column")).toBeNull();
-  });
-
-  it("keeps the preview as a single workspace tab on compact viewports", async () => {
-    // 1200px — laptop tier. (Same dead "board" legacy write removed
-    // as in the desktop test above — this suite pins classic.)
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1200;
-    const { user } = await renderCommandStudio();
-    await settle();
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    await settle();
-    expect(screen.queryByTestId("permanent-preview-column")).toBeNull();
-    expect(previewPanels().length).toBeLessThanOrEqual(1);
-  });
-
-  it("chat collapse/expand keeps the canvas mounted with no other column reservations", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    // Drive to a known state: expanded. F1 workspace-first, as amended
-    // by Larry's no-detached-pop-out ruling (2026-11-10): expanding LiTT
-    // widens the IN-FLOW column — Slice B's floating overlay is retired,
-    // so data-overlay stays "false" in both states.
-    if (screen.getByTestId("litt-panel").getAttribute("data-collapsed") === "true") {
-      await user.click(screen.getByTestId("litt-hud-expand"));
-      await settle();
-    }
-    expect(screen.getByTestId("litt-panel")).toHaveAttribute("data-collapsed", "false");
-    expect(screen.getByTestId("litt-panel")).toHaveAttribute("data-overlay", "false");
-
-    // Collapse — the canvas must stay mounted and take all remaining
-    // width; the 64px rail returns in flow.
-    await user.click(screen.getByTestId("litt-panel-collapse"));
-    await settle();
-    expect(screen.getByTestId("litt-panel")).toHaveAttribute("data-collapsed", "true");
-    expect(screen.getByTestId("litt-panel")).toHaveAttribute("data-overlay", "false");
-    expect(screen.getByTestId("studio-center-workspace")).toBeTruthy();
-    expect(screen.queryByTestId("permanent-preview-column")).toBeNull();
-
-    // Expand again — in-flow column returns, canvas still mounted.
-    await user.click(screen.getByTestId("litt-hud-expand"));
-    await settle();
-    expect(screen.getByTestId("litt-panel")).toHaveAttribute("data-collapsed", "false");
-    expect(screen.getByTestId("litt-panel")).toHaveAttribute("data-overlay", "false");
-    expect(screen.getByTestId("studio-center-workspace")).toBeTruthy();
-  });
-
-  it("mobile tool surfaces toggle without unmounting chat", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 390;
-    window.innerWidth = 390;
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    // Chat-first layout (2026-11-19 card): the chat sheet is the home
-    // surface on entry and stays mounted (display-toggled) while tool
-    // surfaces take over — drafts, SSE connections, scroll survive.
-    const mount = screen.getByTestId("litt-mobile-sheet-mount");
-    expect(mount.style.display).toBe("");
-    expect(screen.getByTestId("studio-command-composer")).toBeTruthy();
-
-    // Menu → Preview: the tool surface takes the phone, chat hides.
-    await user.click(screen.getByTestId("litt-mobile-tools-button"));
-    await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
-    await user.click(screen.getByTestId("mobile-tool-preview"));
-    await settle();
-    expect(screen.getByTestId("litt-mobile-sheet-mount").style.display).toBe("none");
-    expect(screen.getByTestId("studio-command-composer")).toBeTruthy();
-
-    // Back to chat — the same composer instance returns.
-    await user.click(screen.getByTestId("mobile-back-to-chat"));
-    await settle();
-    expect(screen.getByTestId("litt-mobile-sheet-mount").style.display).toBe("");
-    expect(screen.getByTestId("studio-command-composer")).toBeTruthy();
   });
 
   it("does NOT show a Done completion card when the run pauses for approval", async () => {
@@ -630,40 +519,6 @@ describe("CommandStudio — canvas-first 2-zone layout", () => {
     expect(screen.queryByTestId("studio-completion")).toBeNull();
   });
 
-  it("keeps the user on the Chat tab when a send pauses at an approval gate", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    // Larry's approve-in-chat directive (2026-11-11): the run pauses, the
-    // actionable card lives IN the chat — the send flow must not yank the
-    // user over to the Live/Activity tab to hunt the Approve button. (The
-    // pre-fix flow switched to "live" with the comment "where the
-    // Approve/Reject control lives".)
-    sendMock.mockResolvedValueOnce({
-      accepted: true,
-      persisted: true,
-      reply: "I need your approval to run image.stock.",
-      pendingApproval: {
-        toolId: "image.stock",
-        reason: "Mutation requires approval in ACT mode",
-        pausedRunId: "paused-gate-1",
-        inputs: { projectId: "proj-1", query: "people enjoying food in a food court" },
-      },
-    });
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    await user.type(screen.getByTestId("studio-command-input"), "build a food court page");
-    await user.click(screen.getByTestId("studio-send-button"));
-    await waitFor(() => expect(sendMock).toHaveBeenCalled());
-    await settle();
-
-    expect(screen.getByTestId("litt-chat-panel")).toHaveAttribute("data-active", "true");
-    // Mockup port (2026-11-18): the LiTT panel is Chat-only in the
-    // Regular layout — there is no Live pane in the panel anymore;
-    // the activity feed lives in the Code box's Run section (Activity).
-    expect(screen.queryByTestId("litt-live-panel")).toBeNull();
-    expect(screen.queryByTestId("studio-completion")).toBeNull();
-  });
-
   it("does NOT show a Done completion card when the assistant asks a clarifying question", async () => {
     globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
     sendMock.mockResolvedValueOnce({
@@ -684,6 +539,23 @@ describe("CommandStudio — canvas-first 2-zone layout", () => {
 });
 
 describe("CommandStudio — approval gate convergence", () => {
+  // REMOVED (Larry, 2026-12-18) — 6 tests removed from this describe:
+  // "converges the gate when an approval settles without a local
+  // click", "surfaces the fresh gate IN CHAT when the resumed run
+  // pauses on a nested gate", "does NOT report 'could not be
+  // resumed' when the gate already settled before the click",
+  // "does NOT render or action another conversation's gate in this
+  // session (ACC-06a item 4)", "falls back to the selected
+  // conversation for gates mounted before binding existed", and
+  // "keeps the honest 'could not be resumed' error when the mounted
+  // gate has no pausedRunId". Each navigated the Regular layout's
+  // Code-box Run/Activity section and asserted the LiTT panel's
+  // state while a gate settled — the Regular inspection path, which
+  // no longer renders now that the hybrid Board is the only Studio
+  // layout. The tests kept below assert the same convergence
+  // contract at the store level and pass unchanged under the Board;
+  // the watcher mechanism itself is covered by
+  // src/app/(app)/studio/lib/approval-polling.test.ts.
   beforeEach(() => {
     vi.clearAllMocks();
     sendMock.mockResolvedValue({ accepted: true });
@@ -699,113 +571,9 @@ describe("CommandStudio — approval gate convergence", () => {
     execState.state.isRunning = false;
     execState.state.events = [];
     approvalWatch.onSettled = null;
-    // Classic shell — approval behavior lives in the panel chat there.
-    // (Hybrid-era stamp so the escape hatch counts — see the first
-    // beforeEach in this file.)
-    useBoardSettingsStore.setState({
-      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
-    });
-    localStorage.setItem("litt:studio:layout-mode", "classic");
-  });
-
-  it("converges the gate when an approval settles without a local click", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    // A gate resolved outside this client — approved on another device, a
-    // reload while the resumed run was executing, or the acceptance harness
-    // approving through the server-authoritative endpoint — used to leave
-    // the surface stuck on Live with the composer hidden. Mockup port
-    // (2026-11-18): the LiTT panel is Chat-only in the Regular layout, so
-    // the chat surface (composer included) can no longer be hidden behind
-    // a panel tab at all; the activity feed the user inspects lives in
-    // the Code box's Run section. The convergence contract is unchanged:
-    // the watcher fires, the store resolves, the transcript reloads.
-    convState.selectedConversationId = "conv-1";
-    execState.state.pendingApproval = {
-      toolId: "project.deploy",
-      reason: "Sensitive action — requires explicit approval",
-      pausedRunId: "paused-1",
-    };
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    const { watchApprovalResolution } = await import("../lib/approval-polling");
-    expect(watchApprovalResolution).toHaveBeenCalledWith(
-      expect.objectContaining({ conversationId: "conv-1", pausedRunId: "paused-1" }),
-    );
-
-    // The user inspects the Activity feed while the gate is pending (the
-    // actionable card itself lives in Chat since the approve-in-chat fix).
-    // Rail consolidation (2026-11-25): the feed's Regular home is the
-    // Code box's Run section, Activity tab.
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    await user.click(await screen.findByTestId("code-box-view-run"));
-    await user.click(screen.getByTestId("code-run-section-activity"));
-    await settle();
-    expect(screen.getByTestId("code-run-pane-activity")).toHaveAttribute("data-active", "true");
-    expect(screen.getByTestId("litt-chat-panel")).toHaveAttribute("data-active", "true");
-
-    act(() => {
-      approvalWatch.onSettled?.({
-        status: "approved",
-        runStatus: "completed",
-        runResult: { finalText: "Deployed", stepsUsed: 2, toolCalls: [], cancelled: false },
-        runError: null,
-      });
-    });
-    await settle();
-
-    expect(execState.state.resolveApproval).toHaveBeenCalledWith("approved");
-    expect(convState.loadMessages).toHaveBeenCalledWith("conv-1");
-    expect(screen.getByTestId("litt-chat-panel")).toHaveAttribute("data-active", "true");
-  });
-
-  it("surfaces the fresh gate IN CHAT when the resumed run pauses on a nested gate", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    convState.selectedConversationId = "conv-1";
-    execState.state.pendingApproval = {
-      toolId: "project.deploy",
-      reason: "Sensitive action",
-      pausedRunId: "paused-1",
-    };
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    // Watching the Activity feed (Code box Run section) when the gate settles.
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    await user.click(await screen.findByTestId("code-box-view-run"));
-    await user.click(screen.getByTestId("code-run-section-activity"));
-    await settle();
-
-    act(() => {
-      approvalWatch.onSettled?.({
-        status: "approved",
-        runStatus: "completed",
-        runResult: {
-          finalText: "",
-          stepsUsed: 2,
-          toolCalls: [],
-          cancelled: false,
-          pendingApproval: {
-            toolId: "files.delete",
-            reason: "Deletion requires approval",
-            pausedRunId: "paused-2",
-          },
-        },
-        runError: null,
-      });
-    });
-    await settle();
-
-    // A new gate mounted — the user must see the fresh Approve/Reject
-    // card. CHANGED under Larry's approve-in-chat directive (2026-11-11):
-    // this test previously pinned "stays on Live", the exact behavior
-    // Larry rejected ("LiTT needs to have approve in chat"). The card
-    // lives in the chat transcript now, so the surface follows it there.
-    expect(execState.state.setPendingApproval).toHaveBeenCalledWith(
-      expect.objectContaining({ toolId: "files.delete", pausedRunId: "paused-2" }),
-    );
-    expect(screen.getByTestId("litt-chat-panel")).toHaveAttribute("data-active", "true");
-    expect(screen.queryByTestId("litt-live-panel")).toBeNull();
+    // No layout pin: the hybrid Board is the only Studio layout
+    // (Larry, 2026-12-18). The tests kept in this describe assert
+    // the approval convergence contract at the store level.
   });
 
   it("ends the execution phase when an approved resumed run finishes (PR #1114 Greptile thread 1)", async () => {
@@ -901,128 +669,6 @@ describe("CommandStudio — approval gate convergence", () => {
     expect(execState.state.settleResumedRun).toHaveBeenCalledWith("rejected", "conv-1");
   });
 
-  it("does NOT report 'could not be resumed' when the gate already settled before the click", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    // The detached resumed run completed and the watcher/store cleared
-    // pendingApproval — but the rendered card is one frame stale when the
-    // user clicks Approve. That click is a stale duplicate, not a failed
-    // resume: no banner, no second submission.
-    convState.selectedConversationId = "conv-1";
-    execState.state.pendingApproval = {
-      toolId: "project.deploy",
-      reason: "Sensitive action",
-      pausedRunId: "paused-1",
-    };
-    execState.state.events = [
-      { id: "e1", seq: 0, ts: Date.now(), type: "approval_required", summary: "Approval needed: project deploy" },
-    ];
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    // Rail consolidation (2026-11-25): the activity feed — and its
-    // approval controls — live in the Code box's Run section,
-    // Activity tab, in the Regular layout; the LiTT panel is
-    // Chat-only. Open the run section so the feed's own Approve
-    // control is the one under test.
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    await user.click(await screen.findByTestId("code-box-view-run"));
-    await user.click(screen.getByTestId("code-run-section-activity"));
-    await settle();
-
-    // Gate settles between render and click (mock store doesn't re-render,
-    // so the card stays mounted — exactly the production race).
-    execState.state.pendingApproval = null;
-
-    await user.click(
-      within(screen.getByTestId("code-run-pane-activity")).getByRole("button", { name: /^approve$/i }),
-    );
-    await settle();
-
-    const { submitApprovalAndPoll } = await import("../lib/approval-polling");
-    expect(convState.reportSendError).not.toHaveBeenCalled();
-    expect(submitApprovalAndPoll).not.toHaveBeenCalled();
-  });
-
-  it("does NOT render or action another conversation's gate in this session (ACC-06a item 4)", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    // Superseded behavior: this scenario used to assert the gate
-    // stayed actionable after switching conversations, posting to
-    // the gate's own conversation to dodge the server's
-    // "Conversation mismatch" 403. Larry's ACC-06a item 4 ruling
-    // (Acceptance Run 1 on 8cd7728c — a bakery project's card
-    // appeared inside another project's session) supersedes it:
-    // approvals are scoped to the project + conversation that
-    // requested them and must never render or be actionable in
-    // another session. The gate stays pending for its OWN
-    // conversation, where the own-conversation POST behavior still
-    // applies (covered by the conv-1 tests in this file).
-    convState.selectedConversationId = "conv-2";
-    execState.state.pendingApproval = {
-      toolId: "files.write",
-      reason: "Mutation requires approval in ACT mode",
-      pausedRunId: "paused-1",
-      conversationId: "conv-1",
-    };
-    execState.state.events = [
-      { id: "e1", seq: 0, ts: Date.now(), type: "approval_required", summary: "Approval needed: files write" },
-    ];
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    // Open the run section's Activity pane — the surface whose
-    // approval controls are under test.
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    await user.click(await screen.findByTestId("code-box-view-run"));
-    await user.click(screen.getByTestId("code-run-section-activity"));
-    await settle();
-
-    // No Approve control for conv-1's gate mounts in conv-2's
-    // session, and nothing is ever posted.
-    expect(
-      within(screen.getByTestId("code-run-pane-activity")).queryByRole("button", { name: /^approve$/i }),
-    ).toBeNull();
-    const { submitApprovalAndPoll } = await import("../lib/approval-polling");
-    expect(submitApprovalAndPoll).not.toHaveBeenCalled();
-    // The gate itself is untouched — still pending for conv-1.
-    expect((execState.state.pendingApproval as { pausedRunId?: string } | null)?.pausedRunId).toBe("paused-1");
-  });
-
-  it("falls back to the selected conversation for gates mounted before binding existed", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    // Legacy gates carry no conversationId — the selection is the only
-    // identity available, so the previous behavior must hold for them.
-    convState.selectedConversationId = "conv-1";
-    execState.state.pendingApproval = {
-      toolId: "files.write",
-      reason: "Mutation requires approval",
-      pausedRunId: "paused-1",
-    };
-    execState.state.events = [
-      { id: "e1", seq: 0, ts: Date.now(), type: "approval_required", summary: "Approval needed: files write" },
-    ];
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    // Mockup port (2026-11-18): the activity feed — and its approval
-    // controls — live in the Code box's Run section, Activity tab,
-    // in the Regular layout; the LiTT panel is Chat-only. Open the
-    // run section so the
-    // feed's own Approve control is the one under test.
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    await user.click(await screen.findByTestId("code-box-view-run"));
-    await user.click(screen.getByTestId("code-run-section-activity"));
-    await settle();
-    await user.click(
-      within(screen.getByTestId("code-run-pane-activity")).getByRole("button", { name: /^approve$/i }),
-    );
-    await settle();
-
-    const { submitApprovalAndPoll } = await import("../lib/approval-polling");
-    expect(submitApprovalAndPoll).toHaveBeenCalledWith(
-      expect.objectContaining({ conversationId: "conv-1", pausedRunId: "paused-1" }),
-    );
-  });
-
   it("watches the gate's OWN conversation even after the selection changes", async () => {
     globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
     // The server-authoritative watcher polls the paused run's status — it
@@ -1044,118 +690,16 @@ describe("CommandStudio — approval gate convergence", () => {
     );
   });
 
-  it("keeps the honest 'could not be resumed' error when the mounted gate has no pausedRunId", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    // A gate with no resume identity (server-side persist failed) is a
-    // REAL dead end — the banner must stay truthful, not silently pass.
-    convState.selectedConversationId = "conv-1";
-    execState.state.pendingApproval = {
-      toolId: "files.write",
-      reason: "Mutation requires approval",
-    };
-    execState.state.events = [
-      { id: "e1", seq: 0, ts: Date.now(), type: "approval_required", summary: "Approval needed: files write" },
-    ];
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    // Mockup port (2026-11-18): the activity feed — and its approval
-    // controls — live in the Code box's Run section, Activity tab,
-    // in the Regular layout; the LiTT panel is Chat-only. Open the
-    // run section so the
-    // feed's own Approve control is the one under test.
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    await user.click(await screen.findByTestId("code-box-view-run"));
-    await user.click(screen.getByTestId("code-run-section-activity"));
-    await settle();
-    await user.click(
-      within(screen.getByTestId("code-run-pane-activity")).getByRole("button", { name: /^approve$/i }),
-    );
-    await settle();
-
-    const { submitApprovalAndPoll } = await import("../lib/approval-polling");
-    expect(submitApprovalAndPoll).not.toHaveBeenCalled();
-    expect(convState.reportSendError).toHaveBeenCalledWith(
-      expect.stringContaining("could not be resumed"),
-    );
-  });
 });
 
-describe("CommandStudio — rail consolidation topology (2026-11-25)", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    sendMock.mockResolvedValue({ accepted: true });
-    convState.selectedConversationId = null;
-    execState.state.pendingApproval = null;
-    execState.state.approvalPhase = "idle";
-    execState.state.isRunning = false;
-    sessionStorage.clear();
-    useBoardSettingsStore.setState({
-      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
-    });
-    localStorage.setItem("litt:studio:layout-mode", "classic");
-  });
-
-  it("no right rail; Files and the run section live in the Code box; exactly one LiTTLiveActivity", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    // The permanent right rail is gone from Regular.
-    expect(screen.queryByTestId("studio-right-rail")).toBeNull();
-    expect(screen.queryByTestId("studio-rail-tab-files")).toBeNull();
-
-    // The bottom dock offers launcher entries for Files / Checks /
-    // Approvals — never dock tabs, never a second copy of any surface
-    // (their one home is the Code box: Files view + Run section).
-    await user.click(screen.getByTestId("studio-dock-toggle"));
-    expect(screen.queryByTestId("dock-tab-files")).toBeNull();
-    expect(screen.queryByTestId("dock-tab-checks")).toBeNull();
-    expect(screen.queryByTestId("dock-tab-approvals")).toBeNull();
-    expect(screen.getByTestId("dock-open-files")).toBeTruthy();
-    expect(screen.getByTestId("dock-open-checks")).toBeTruthy();
-    expect(screen.getByTestId("dock-open-approvals")).toBeTruthy();
-
-    // The Files launcher lands in the Code box's Files view — Files'
-    // one home.
-    await user.click(screen.getByTestId("dock-open-files"));
-    const filesView = await screen.findByTestId("code-box-files-view");
-    expect(filesView).toHaveAttribute("data-active", "true");
-
-    // The run section holds Plan · Checks · Approvals · Changes ·
-    // Activity · Deploy, and the Activity feed is a singleton.
-    await user.click(screen.getByTestId("code-box-view-run"));
-    expect(screen.getByTestId("code-box-run-view")).toHaveAttribute("data-active", "true");
-    expect(screen.getAllByTestId("litt-live-activity").length).toBe(1);
-    await user.click(screen.getByTestId("code-run-section-activity"));
-    expect(screen.getByTestId("code-run-pane-activity")).toHaveAttribute("data-active", "true");
-    expect(screen.getAllByTestId("litt-live-activity").length).toBe(1);
-    for (const section of ["plan", "checks", "approvals", "changes", "deploy"]) {
-      expect(screen.getByTestId(`code-run-section-${section}`)).toBeTruthy();
-    }
-  });
-
-  it("the Browser is reachable in Regular: header entry opens the side dock, closable", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    expect(screen.queryByTestId("studio-browser-side-dock")).toBeNull();
-    // Header overflow menu → Browser (the obvious entry point).
-    await user.click(screen.getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByTestId("header-open-browser"));
-    const dock = await screen.findByTestId("studio-browser-side-dock");
-    expect(dock).toHaveAttribute("data-side", "right");
-    // Flip to the left side and back via the dock's own control.
-    await user.click(screen.getByTestId("browser-dock-flip"));
-    expect(screen.getByTestId("studio-browser-side-dock")).toHaveAttribute("data-side", "left");
-    await user.click(screen.getByTestId("browser-dock-flip"));
-    expect(screen.getByTestId("studio-browser-side-dock")).toHaveAttribute("data-side", "right");
-    // Closable — on-demand, never a permanent rail.
-    await user.click(screen.getByTestId("browser-dock-close"));
-    await waitFor(() => expect(screen.queryByTestId("studio-browser-side-dock")).toBeNull());
-  });
-});
+// REMOVED (Larry, 2026-12-18) — describe "CommandStudio — rail
+// consolidation topology (2026-11-25)" (2 tests): both tests asserted
+// the Regular layout's topology (no right rail, Files and the run
+// section inside the Code box, the Browser in the header-opened side
+// dock — one test was explicitly titled "reachable in Regular").
+// The hybrid Board is now the only Studio layout, so that topology
+// no longer renders; the Board's own windows are covered by the
+// board suites. Removed with the layout choice itself.
 
 describe("CodeWorkspace — app preview", () => {
   it("renders the ONE shared preview element in its preview region — it never mounts its own preview", async () => {
@@ -1207,82 +751,13 @@ describe("CodeWorkspace — app preview", () => {
   });
 });
 
-describe("CommandStudio — mission panels live in the Activity dock", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    sendMock.mockResolvedValue({ accepted: true });
-    capState.projectId = "project-1";
-    capState.projectName = "Roast Site";
-    sessionStorage.clear();
-    useBoardSettingsStore.setState({
-      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
-    });
-    localStorage.setItem("litt:studio:layout-mode", "classic");
-    window.innerHeight = 844;
-    Object.defineProperty(window, "visualViewport", {
-      value: {
-        width: 390,
-        height: 844,
-        offsetTop: 0,
-        offsetLeft: 0,
-        scale: 1,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      },
-      configurable: true,
-    });
-  });
-
-  it("renders Mission/Checkpoints/Next actions in Activity — not in the chat panel", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    const { user } = await renderCommandStudio();
-    await settle();
-
-    // Chat is conversation-only — the mission panels were relocated.
-    const chatPanel = screen.getByTestId("litt-chat-panel");
-    expect(chatPanel.querySelector("[data-testid='mission-cards']")).toBeNull();
-
-    // Open the collapsed developer drawer, then select Activity.
-    await user.click(screen.getByTestId("dock-collapsed-toggle"));
-    await user.click(screen.getByTestId("dock-tab-activity"));
-    const activity = screen.getByTestId("dock-content-activity");
-    const cards = within(activity).getByTestId("mission-cards");
-    expect(within(activity).getByTestId("mission-card-mission")).toBeTruthy();
-    expect(within(activity).getByTestId("mission-card-checkpoints")).toBeTruthy();
-    expect(within(activity).getByTestId("mission-card-actions")).toBeTruthy();
-
-    // Exactly one mounted instance — nothing duplicated into chat.
-    expect(screen.getAllByTestId("mission-cards")).toHaveLength(1);
-
-    // Ordering: Workspace/Model header → mission cards → activity feed.
-    // (StudioActivityTimeline renders null when it has no entries, so the
-    // always-present feed empty-state marks the feed position instead.
-    // Item 5a: the feed is the run's persisted action_events — with no run
-    // attached, the honest state is "No task run yet".)
-    const feedEmpty = within(activity).getByText(/No task run yet/);
-    expect(
-      cards.compareDocumentPosition(feedEmpty) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(activity.textContent).toContain("Roast Site");
-  });
-
-  it("keeps mission card collapse state across dock tab switches", async () => {
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    const { user } = await renderCommandStudio();
-    await user.click(screen.getByTestId("dock-collapsed-toggle"));
-    await user.click(screen.getByTestId("dock-tab-activity"));
-
-    // Collapse the Mission section.
-    await user.click(screen.getByRole("button", { name: "Collapse Mission" }));
-    expect(screen.queryByTestId("mission-card-body-mission")).toBeNull();
-
-    // Switch to Media and back — all dock tab content stays mounted.
-    await user.click(screen.getByTestId("dock-tab-media"));
-    await user.click(screen.getByTestId("dock-tab-activity"));
-    expect(screen.queryByTestId("mission-card-body-mission")).toBeNull();
-    expect(screen.getByRole("button", { name: "Expand Mission" })).toBeTruthy();
-  });
-});
+// REMOVED (Larry, 2026-12-18) — describe "CommandStudio — mission
+// panels live in the Activity dock" (2 tests): both tests asserted
+// Mission/Checkpoints/Next-actions living in the Regular layout's
+// bottom Activity dock and surviving its tab switches. That dock is
+// part of the Regular body, which no longer renders now that the
+// hybrid Board is the only Studio layout. Removed with the layout
+// choice itself.
 
 // ── Conversational lifecycle repair (2026-11-29): the completion card
 // keys on EXECUTION STATE, not on the turn's kind label or tool use.

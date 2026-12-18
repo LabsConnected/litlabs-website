@@ -545,17 +545,18 @@ describe("CommandStudioHeader — failed run must not sit under a green Ready pi
   });
 });
 
-describe("CommandStudioHeader — layout switch restored (Larry, 2026-11-26; reaffirmed 2026-12-01)", () => {
+describe("CommandStudioHeader — no layout switch (Larry, 2026-12-18)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockProviderHealth = {};
   });
 
-  // The header carries the workspace layout switch: Regular is the
-  // default and Board is opt-in, and the choice is discoverable in
-  // the workspace itself — not only in Settings. This supersedes the
-  // 2026-11-22 Board demotion presentation.
-  it("renders the layout switch in the header", () => {
+  // The header carried the workspace layout switch from 2026-11-26
+  // until Larry's 2026-12-18 ruling removed the choice entirely:
+  // "this needs to be gone since we choose our default now." The
+  // hybrid Board is the only Studio layout, so the header renders
+  // no switcher — no Regular button, no Board button.
+  it("renders no layout switch in the header", () => {
     render(
       <CommandStudioHeader
         onPreviewAction={vi.fn()}
@@ -564,8 +565,8 @@ describe("CommandStudioHeader — layout switch restored (Larry, 2026-11-26; rea
         capabilities={mockCapabilities}
       />,
     );
-    expect(screen.getByTestId("studio-layout-switch")).toBeTruthy();
-    expect(screen.getByTestId("studio-layout-mode-board")).toBeTruthy();
-    expect(screen.getByTestId("studio-layout-mode-classic")).toBeTruthy();
+    expect(screen.queryByTestId("studio-layout-switch")).toBeNull();
+    expect(screen.queryByTestId("studio-layout-mode-board")).toBeNull();
+    expect(screen.queryByTestId("studio-layout-mode-classic")).toBeNull();
   });
 });
