@@ -3886,7 +3886,13 @@ async function runPreApprovalWriteValidation(
     // slow model retries. The repaired plan is written back into the
     // tool inputs so approval freezes exactly what will execute.
     if (composePack && planInput && typeof planInput === "object" && !Array.isArray(planInput)) {
-      planInput = repairSitePlan(planInput as Record<string, unknown>, composePack);
+      // The user's own brief rides along so a design it explicitly
+      // stated (dark, accent color) survives repair instead of being
+      // replaced by the pack's archetype default (2026-12-18).
+      const lastUserContent = [...llmMessages].reverse().find((m) => m.role === "user")?.content;
+      planInput = repairSitePlan(planInput as Record<string, unknown>, composePack, {
+        userBrief: typeof lastUserContent === "string" ? lastUserContent : undefined,
+      });
       if (toolCall.inputs.plan !== undefined) {
         toolCall.inputs = { ...toolCall.inputs, plan: planInput };
       } else {

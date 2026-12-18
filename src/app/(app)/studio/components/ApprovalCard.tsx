@@ -459,6 +459,32 @@ export function deriveApprovalDetailsForTool(
     toolId,
     projectName: opts.projectName,
   });
+  if (toolId === "site.compose" && inputs) {
+    // The generic pass only surfaces scalar params, so a compose plan
+    // showed just title/theme/hue and hid what will actually be built
+    // (2026-12-18: Larry could not see the brief's sections on the
+    // card). The plan already carries them — list the section
+    // headings as one row. The plan may sit flat on the inputs or
+    // nested under `plan` (the repair write-back keeps both shapes).
+    const nested = inputs.plan;
+    const planSource =
+      nested && typeof nested === "object" && !Array.isArray(nested)
+        ? (nested as Record<string, unknown>)
+        : inputs;
+    const sections = Array.isArray(planSource.sections) ? planSource.sections : [];
+    const labels: string[] = [];
+    for (const section of sections) {
+      if (!section || typeof section !== "object" || Array.isArray(section)) continue;
+      const record = section as Record<string, unknown>;
+      const kind = typeof record.kind === "string" ? record.kind : "";
+      if (kind === "footer") continue;
+      const heading = typeof record.heading === "string" ? record.heading.trim() : "";
+      labels.push(heading || kind);
+    }
+    if (labels.length > 0) {
+      details.params.push({ key: "sections", value: labels.join(" · ") });
+    }
+  }
   if (toolId === "project.deploy") {
     if (inputs?.target === "netlify") {
       // An explicitly chosen external target is the salient fact.
