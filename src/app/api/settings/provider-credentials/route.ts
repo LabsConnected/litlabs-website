@@ -4,8 +4,9 @@ import { isOwnerClerkId } from "@/lib/owner-identity";
 import { withRateLimit } from "@/lib/rate-limiter";
 import {
   CREDENTIAL_PROVIDERS,
-  deleteCredential,
   listCredentials,
+  refreshCredentialStatuses,
+  revokeCredential,
   saveCredential,
   supabaseCredentialStore,
   testCredential,
@@ -16,8 +17,8 @@ import {
 // Secrets are write-only here: no response ever contains a key.
 //   GET    list metadata for every provider (configured, fingerprint, status)
 //   POST   { provider, apiKey } save or rotate a key
-//   PUT    { provider } test the saved key on the user's own account
-//   DELETE ?provider= remove the saved key
+//   PUT    { provider } live-test the saved key; { refreshAll: true } refreshes every status
+//   DELETE ?provider= revoke the saved key (ciphertext wiped, tombstone kept)
 
 export const dynamic = "force-dynamic";
 
@@ -83,11 +84,15 @@ async function putHandler(req: NextRequest): Promise<NextResponse> {
   } catch {
     return json({ error: "Request body must be JSON" }, 400);
   }
-  const provider = parseProvider((body as Record<string, unknown>)?.provider);
-  if (!provider) {
-    return json({ error: `provider must be one of ${CREDENTIAL_PROVIDERS.join(", ")}` }, 400);
-  }
   try {
+    if ((body as Record<string, unknown>)?.refreshAll === true) {
+      // Live validation only here; mocked tests never run from the API.
+      return json(await refreshCredentialStatuses(ctx.store, ctx.userId));
+    }
+    const provider = parseProvider((body as Record<string, unknown>)?.provider);
+    if (!provider) {
+      return json({ error: `provider must be one of ${CREDENTIAL_PROVIDERS.join(", ")}` }, 400);
+    }
     const result = await testCredential(ctx.store, ctx.userId, provider);
     return json({ test: result }, result.ok ? 200 : 422);
   } catch {
@@ -103,10 +108,10 @@ async function deleteHandler(req: NextRequest): Promise<NextResponse> {
     return json({ error: `provider must be one of ${CREDENTIAL_PROVIDERS.join(", ")}` }, 400);
   }
   try {
-    const result = await deleteCredential(ctx.store, ctx.userId, provider);
+    const result = await revokeCredential(ctx.store, ctx.userId, provider);
     return json(result);
   } catch {
-    return json({ error: "Failed to delete provider credential" }, 500);
+    return json({ error: "Failed to revoke provider credential" }, 500);
   }
 }
 
