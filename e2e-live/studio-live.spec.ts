@@ -361,6 +361,13 @@ async function driveRun(page: Page, request: APIRequestContext, maxMinutes = 14)
       const md = await msgs.json().catch(() => ({ messages: [] }));
       const last = (md.messages ?? []).filter((m: { role: string }) => m.role === "assistant").pop();
       if (last && ["completed", "failed"].includes(last.status)) {
+        // This fallback path previously returned silently — a run that
+        // resolved here (action-run status already settled/ambiguous by
+        // the time this branch ran) gave zero diagnostic output, making
+        // a real, honestly-reported product failure look like an
+        // unexplained instant timeout. Log it exactly like the action-run
+        // path does, from the one place that actually has the reason.
+        console.log(`[run.messages-fallback] status=${last.status} content=${String(last.content ?? "").slice(0, 300)}`);
         return { status: last.status, approvals, content: last.content };
       }
     }

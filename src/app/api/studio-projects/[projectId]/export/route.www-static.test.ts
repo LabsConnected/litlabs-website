@@ -150,6 +150,29 @@ describe("export route — www static branch", () => {
     expect(res.status).toBe(503);
   });
 
+  it("customer isolation: user B's export request for user A's project serves nothing (deterministic, no live model)", async () => {
+    // getProject's real implementation scopes its own query by userId
+    // (.eq("user_id", userId)) — a project owned by a DIFFERENT user
+    // simply isn't found, exactly like this mock models it. Set up
+    // real content under "user-1" (project owner), then request export
+    // as "user-2" against the SAME projectId.
+    wwwStore.set("index.html", Buffer.from("<h1>User A's private site</h1>"));
+    authMock.mockResolvedValue({ userId: "user-2", clerkId: "user-2" } as never);
+    getProjectMock.mockImplementation(async (_projectId: string, userId: string) => {
+      if (userId !== "user-1") return null; // the real scoped query's behavior for a non-owner
+      return wwwProject();
+    });
+
+    const res = await GET(new NextRequest("https://x.test/api/studio-projects/p1/export"), makeParams());
+
+    // Never a 200 with user A's content — falls through to the (here
+    // unconfigured) terminal path instead of serving anything from the
+    // www store.
+    expect(res.status).not.toBe(200);
+    const body = await res.text();
+    expect(body).not.toContain("User A's private site");
+  });
+
   it("does not use the www branch for a GitHub-backed project", async () => {
     getProjectMock.mockResolvedValue(wwwProject({ githubFullName: "acme/site", workspaceId: null }));
     const res = await GET(new NextRequest("https://x.test/api/studio-projects/p1/export"), makeParams());

@@ -183,7 +183,117 @@ async function runEditAttempt(model: string, request: string): Promise<GradedAtt
     : { model, request, attempts: 2, toolUsed: call.toolId, lastError: null, latencyMs };
 }
 
+// ─── CREATE (build) comparison ─────────────────────────────────────
+// Added 2026-12-17 (isolated-worktree qualification follow-up): the
+// edit-only harness above answers "which model edits best" but not
+// "which model reliably starts a build at all" — live acceptance runs
+// this same session showed litt-coder:32k itself sometimes answering a
+// build request in prose with zero tool calls, or emitting a
+// site.compose plan that the header/top-bar quality gate correctly
+// rejected. Same no-download, real-Ollama-daemon evidence gathering;
+// grades structural validity only (does the model even attempt a real
+// plan), not the full quality-gate pipeline (rendered-layout.ts), which
+// needs a live server and is deliberately out of scope for a model
+// comparison that must stay fast enough to run across several models.
+const BUILD_REQUEST = "Build a modern responsive website for Riverside Dental, a family dentist office.";
+
+/** Grades a build attempt's tool call: null = a real create attempt. */
+function gradeBuildCall(call: { toolId: string; inputs: Record<string, unknown> } | undefined): string | null {
+  if (!call) return "no tool call recovered";
+  if (call.toolId === "site.compose") {
+    const title = call.inputs.title;
+    const sections = call.inputs.sections;
+    if (typeof title !== "string" || !title.trim()) return "site.compose missing title";
+    if (!Array.isArray(sections) || sections.length === 0) return "site.compose has no sections";
+    return null;
+  }
+  if (call.toolId === "files.write") {
+    const content = call.inputs.content;
+    if (typeof content !== "string" || content.length < 200) return "files.write content too short to be a real page";
+    if (!/<html[\s>]/i.test(content) || !/<body[\s>]/i.test(content)) return "files.write content has no html/body structure";
+    return null;
+  }
+  return `used ${call.toolId}, not a create tool (site.compose/files.write)`;
+}
+
+async function runBuildAttempt(model: string): Promise<GradedAttempt> {
+  const start = Date.now();
+  const messages: Array<{ role: string; content: string }> = [
+    { role: "system", content: LOCAL_SMALL_LANE_PROMPT },
+    { role: "user", content: BUILD_REQUEST },
+  ];
+  let reply = await chatOnce(model, messages);
+  if (!reply.ok) return { model, request: BUILD_REQUEST, attempts: 0, toolUsed: null, lastError: "HTTP error", latencyMs: Date.now() - start };
+
+  let recovered = recoverTextToolCalls(reply.text, KNOWN_TOOL_IDS);
+  let call = recovered.calls[0];
+  let error = gradeBuildCall(call);
+  if (!error) return { model, request: BUILD_REQUEST, attempts: 1, toolUsed: call!.toolId, lastError: null, latencyMs: Date.now() - start };
+
+  // Bounded self-correction round — parity with the real loop's own
+  // bounded retry (packRepairAttempts, capped at 3 in production) and
+  // with runEditAttempt's identical 2-attempt convention above. A
+  // single-shot grade (no retry at all) understates every model
+  // relative to how the real system actually runs it.
+  messages.push({ role: "assistant", content: reply.text });
+  messages.push({
+    role: "user",
+    content: call
+      ? `${error} Re-emit the SAME site.compose plan now with the correction applied. Do not research further and do not switch tools.`
+      : "You answered in prose with no tool call. Emit exactly one ```tool_call``` fenced block now — {\"name\":\"site.compose\",\"arguments\":{...}} — no prose, nothing else.",
+  });
+  reply = await chatOnce(model, messages);
+  if (!reply.ok) return { model, request: BUILD_REQUEST, attempts: 0, toolUsed: null, lastError: error, latencyMs: Date.now() - start };
+
+  recovered = recoverTextToolCalls(reply.text, KNOWN_TOOL_IDS);
+  call = recovered.calls[0];
+  error = gradeBuildCall(call);
+  const latencyMs = Date.now() - start;
+  return error
+    ? { model, request: BUILD_REQUEST, attempts: 0, toolUsed: call?.toolId ?? null, lastError: error, latencyMs }
+    : { model, request: BUILD_REQUEST, attempts: 2, toolUsed: call!.toolId, lastError: null, latencyMs };
+}
+
+const BUILD_REPEATS = Number(process.env.LITT_LIVE_BUILD_MODEL_COMPARE_REPEATS ?? 5);
+
 describe.skipIf(!RUN_LIVE)("local/small lane — live EDIT model comparison (2026-12-17)", () => {
+  it("grades every installed candidate's CREATE (build) reliability", async () => {
+    if (!(await ollamaReachable())) {
+      console.warn(`LIVE BUILD MODEL COMPARE BLOCKED: Ollama not reachable at ${OLLAMA_BASE_URL}`);
+      return;
+    }
+    const results: GradedAttempt[] = [];
+    for (const model of CANDIDATES) {
+      for (let i = 0; i < BUILD_REPEATS; i++) {
+        try {
+          results.push(await runBuildAttempt(model));
+        } catch (err) {
+          results.push({ model, request: BUILD_REQUEST, attempts: 0, toolUsed: null, lastError: err instanceof Error ? err.message : String(err), latencyMs: -1 });
+        }
+      }
+    }
+
+    console.log("\n=== local/small lane CREATE (build) model comparison ===");
+    const byModel = new Map<string, GradedAttempt[]>();
+    for (const r of results) byModel.set(r.model, [...(byModel.get(r.model) ?? []), r]);
+    for (const [model, attempts] of byModel) {
+      const immediate = attempts.filter((a) => a.attempts === 1).length;
+      const selfCorrected = attempts.filter((a) => a.attempts === 2).length;
+      const failed = attempts.filter((a) => a.attempts === 0).length;
+      const avgLatency = Math.round(attempts.reduce((s, a) => s + Math.max(a.latencyMs, 0), 0) / attempts.length);
+      console.log(
+        `${model}: ${immediate} immediate, ${selfCorrected} self-corrected, ${failed} failed (of ${attempts.length}), avg ${avgLatency}ms`,
+      );
+      for (const a of attempts) {
+        console.log(
+          `  [${a.model}] attempt -> attempts=${a.attempts} tool=${a.toolUsed ?? "none"}` +
+            `${a.lastError ? ` error=${a.lastError.slice(0, 120)}` : ""} (${a.latencyMs}ms)`,
+        );
+      }
+    }
+    expect(results.length).toBe(CANDIDATES.length * BUILD_REPEATS);
+  }, 25 * 60 * 1000);
+
   it("grades every installed candidate's editing, patch accuracy and self-correction", async () => {
     if (!(await ollamaReachable())) {
       console.warn(`LIVE EDIT MODEL COMPARE BLOCKED: Ollama not reachable at ${OLLAMA_BASE_URL}`);
