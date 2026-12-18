@@ -66,10 +66,8 @@ import {
   BOARD_OPEN_SIZE_OPTIONS,
   BOARD_TOOLBAR_PANEL_IDS,
   BOARD_ZOOM_LEVELS,
-  STUDIO_LAYOUT_MODE_OPTIONS,
   useBoardSettingsStore,
 } from "../../stores/useBoardSettingsStore";
-import { useStudioLayoutMode } from "../../stores/useStudioLayoutMode";
 import { BOARD_ACCENT_VIOLET, boardDefinition } from "./board-types";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -125,7 +123,6 @@ export default function BoardSettingsMenu() {
   const { tokens } = useTheme();
   const [open, setOpen] = useState(false);
   const settings = useBoardSettingsStore();
-  const { layoutMode, setLayoutMode } = useStudioLayoutMode();
   const wrapRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   // Measured viewport fit for the open menu (see the header note):
@@ -233,27 +230,9 @@ export default function BoardSettingsMenu() {
             ...(menuFit ? { maxHeight: menuFit.maxHeight } : {}),
           }}
         >
-          <Section title="Studio layout">
-            {STUDIO_LAYOUT_MODE_OPTIONS.map((option) => (
-              <ChoiceRow
-                key={option.value}
-                kind="radio"
-                name="studio-layout-mode"
-                testId={`board-settings-layout-${option.value}`}
-                label={option.value === "board" ? "Board" : "Regular (classic)"}
-                checked={layoutMode === option.value}
-                onChange={() => setLayoutMode(option.value)}
-              />
-            ))}
-            <p
-              className="px-1 py-1 text-[11px] leading-snug"
-              style={{ color: tokens.textMuted }}
-            >
-              The same switch lives in the Studio header, so you can flip back from either
-              layout.
-            </p>
-          </Section>
-          <div className="my-1 h-px" style={{ backgroundColor: tokens.border }} />
+          {/* No "Studio layout" section anymore (Larry, 2026-12-18):
+              the Regular/Board choice is gone — the hybrid Board is
+              the only layout, so there is nothing to pick here. */}
           <Section title="Panel open size">
             {BOARD_OPEN_SIZE_OPTIONS.map((option) => (
               <ChoiceRow

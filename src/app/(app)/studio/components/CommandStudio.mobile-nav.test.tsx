@@ -1,15 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom";
 
 // ── Mocks ────────────────────────────────────────────────────────────
-// Regression coverage for the mobile work-surface dock. Chat, Preview,
-// Files, and More must switch the existing shared Studio surfaces
-// at a real mobile viewport (674x1536), without creating a second runtime.
-// (Finish Spec, Larry 2026-11-14: the phone dock is Chat · Preview ·
-// Files · More; Activity and Settings live inside More.)
-// Legacy destination routing remains covered by CommandStudio.routing.test.tsx.
+// Phone-viewport coverage at a real mobile size (674x1536). This
+// file used to cover the REGULAR layout's phone body (chat sheet,
+// tools sheet, bottom-dock regressions); that body was retired by
+// Larry's 2026-12-18 ruling — see the REMOVED note at the describe
+// below. What remains pins the phone landing on the hybrid Board.
 //
 // Same mock harness as CommandStudio.preview-singleton.test.tsx: next/dynamic
 // resolves via React.lazy + Suspense so the real mounted-component graph
@@ -417,7 +416,6 @@ if (!Element.prototype.scrollTo) {
 }
 
 import CommandStudio from "./CommandStudio";
-import { useBoardSettingsStore } from "../stores/useBoardSettingsStore";
 
 // ── Test viewport: 674x1536, the mobile size specified for this bug ──
 const MOBILE_WIDTH = 674;
@@ -428,7 +426,7 @@ async function renderMobileCommandStudio() {
   const view = render(<CommandStudio />);
 
   await waitFor(() => {
-    if (!screen.queryByTestId("mobile-studio-topbar") && !screen.queryByTestId("litt-mobile-sheet")) {
+    if (!screen.queryByTestId("studio-board-shell") && !screen.queryByTestId("mobile-studio-topbar")) {
       throw new Error("Mobile Studio surface has not mounted");
     }
   });
@@ -436,15 +434,18 @@ async function renderMobileCommandStudio() {
   return { user, ...view };
 }
 
-// Chat-first mobile layout (2026-11-19 card): the phone shows a slim top
-// bar (project name + New Chat + menu), the chat sheet as home, and every
-// other surface behind the menu with a Back to chat — no bottom dock,
-// no floating switcher/FAB. This suite covers the REGULAR layout's
-// phone body, so it pins that choice explicitly: since Larry's
-// 2026-12-17 ruling the hybrid Board is the default landing layout
-// (covered by CommandStudio.shell.test.tsx at phone width), and
-// Regular is what a user lands in only by choosing it.
-describe("MobileStudioTopBar — chat-first surfaces", () => {
+// REMOVED + REPLACED (Larry, 2026-12-18) — this suite covered the
+// REGULAR layout's phone body: the chat home sheet, the tools sheet
+// behind the menu, Back to chat, and the ACC-06b deep-link sheet
+// behavior, all pinned to the classic layout choice. Larry's ruling
+// ("this needs to be gone since we choose our default now") makes
+// the hybrid Board the only Studio layout, so that phone body no
+// longer renders in the studio destination and its 6 tests were
+// removed with the layout choice itself. The phone Board shell
+// (pull-up sheet, doubled-header fix, slim bar) is covered by
+// CommandStudio.shell.test.tsx; the one test below pins the phone
+// landing itself.
+describe("MobileStudioTopBar — the phone lands on the Board", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionStorage.clear();
@@ -452,7 +453,6 @@ describe("MobileStudioTopBar — chat-first surfaces", () => {
     sendMock.mockResolvedValue({ accepted: true });
     capState.projectId = "project-1";
     capState.projectName = "Test Project";
-    useBoardSettingsStore.getState().setLayoutMode("classic");
 
     globalThis.__TEST_VIEWPORT_WIDTH__ = MOBILE_WIDTH;
     window.innerWidth = MOBILE_WIDTH;
@@ -471,97 +471,17 @@ describe("MobileStudioTopBar — chat-first surfaces", () => {
     });
   });
 
-  it("renders the slim top bar with project name, New Chat, and one menu — no bottom dock", async () => {
+  it("renders the Board shell with the slim top bar — no classic mobile sheet, even with a saved Regular choice", async () => {
+    // A saved Regular choice from before the toggle was removed
+    // must land on the Board, not the classic phone body.
+    localStorage.setItem("litt:studio:layout-mode", "classic");
     await renderMobileCommandStudio();
-    // One phone header (Larry, 2026-12-10): chat home sheet owns it;
-    // the tool-surface bar must NOT also render.
-    expect(screen.queryByTestId("mobile-studio-topbar")).toBeNull();
-    const bar = screen.getByTestId("litt-mobile-topbar");
-    expect(within(bar).getByTestId("litt-mobile-new-chat")).toBeTruthy();
-    expect(within(bar).getByTestId("litt-mobile-tools-button")).toBeTruthy();
-    // The retired bottom dock and floating affordances must not render.
-    expect(screen.queryByRole("navigation", { name: "Studio navigation" })).toBeNull();
-    expect(screen.queryByTestId("mobile-surface-switcher")).toBeNull();
-    expect(screen.queryByTestId("litt-mobile-trigger")).toBeNull();
-  });
-
-  it("opens chat as the home sheet by default", async () => {
-    await renderMobileCommandStudio();
-    await waitFor(() => {
-      expect(screen.getByTestId("litt-mobile-sheet")).toBeTruthy();
-    });
-    expect(screen.getByTestId("litt-mobile-chat-panel")).toHaveAttribute("data-active", "true");
-    // Chat home shows the slim top bar inside the sheet — no tab rows.
-    expect(screen.getByTestId("litt-mobile-topbar")).toBeTruthy();
-    expect(screen.queryByTestId("litt-mobile-tab-live")).toBeNull();
-  });
-
-  it("menu opens the tools sheet with Back to chat and surface entries", async () => {
-    const { user } = await renderMobileCommandStudio();
-    await user.click(screen.getByTestId("litt-mobile-tools-button"));
-    await waitFor(() => {
-      expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy();
-    });
-    const sheet = screen.getByTestId("mobile-tools-sheet");
-    expect(within(sheet).getByTestId("mobile-tool-chat")).toBeTruthy();
-    expect(within(sheet).getByTestId("mobile-tool-preview")).toBeTruthy();
-    expect(within(sheet).getByTestId("mobile-tool-code")).toBeTruthy();
-    expect(within(sheet).getByTestId("mobile-tool-terminal")).toBeTruthy();
-  });
-
-  it("a tool surface closes chat and Back to chat returns", async () => {
-    const { user } = await renderMobileCommandStudio();
-    await waitFor(() => {
-      expect(screen.getByTestId("litt-mobile-sheet-mount")).not.toHaveStyle({ display: "none" });
-    });
-    await user.click(screen.getByTestId("litt-mobile-tools-button"));
-    await waitFor(() => expect(screen.getByTestId("mobile-tools-dialog")).toBeTruthy());
-    await user.click(within(screen.getByTestId("mobile-tools-sheet")).getByTestId("mobile-tool-preview"));
-    await waitFor(() => {
-      expect(screen.getByTestId("litt-mobile-sheet-mount")).toHaveStyle({ display: "none" });
-    });
-    // Tool surface owns the phone: top bar leads with Back to chat.
-    const back = await screen.findByTestId("mobile-back-to-chat");
-    await user.click(back);
-    await waitFor(() => {
-      expect(screen.getByTestId("litt-mobile-sheet-mount")).not.toHaveStyle({ display: "none" });
-    });
-  });
-
-  // ACC-06b (Larry, 2026-11-25): arriving through a ?tool=preview deep
-  // link used to land with the chat sheet open over the Preview
-  // station — a blank-looking page holding only the conversation's
-  // cards — while the top bar hid Back to chat because chatOpen was
-  // true. The named surface must be the visible one from first paint,
-  // with the labeled way back present.
-  it("ACC-06b: a ?tool=preview deep link lands on the Preview surface — sheet closed, Back to chat visible", async () => {
-    searchParamsHolder.value = new URLSearchParams("tool=preview");
-    const { user } = await renderMobileCommandStudio();
-    await waitFor(() => {
-      expect(screen.getByTestId("studio-preview-panel")).toBeTruthy();
-    });
-    expect(screen.getByTestId("litt-mobile-sheet-mount")).toHaveStyle({ display: "none" });
-    expect(screen.getByTestId("mobile-surface-label")).toHaveTextContent("Code");
-    const back = screen.getByTestId("mobile-back-to-chat");
-    expect(back).toHaveAttribute("aria-label", "Back to chat");
-    // The labeled return works: Back to chat opens the sheet.
-    await user.click(back);
-    await waitFor(() => {
-      expect(screen.getByTestId("litt-mobile-sheet-mount")).not.toHaveStyle({ display: "none" });
-    });
-  });
-
-  // ACC-06b: the first-run prompt handoff must not force the sheet
-  // over a named tool surface either — the prompt waits in the
-  // composer behind Back to chat.
-  it("ACC-06b: a ?tool=preview&prompt= deep link keeps the sheet closed", async () => {
-    searchParamsHolder.value = new URLSearchParams("tool=preview&prompt=Build%20a%20bakery%20site");
-    await renderMobileCommandStudio();
-    await waitFor(() => {
-      expect(screen.getByTestId("studio-preview-panel")).toBeTruthy();
-    });
-    expect(screen.getByTestId("litt-mobile-sheet-mount")).toHaveStyle({ display: "none" });
-    expect(screen.getByTestId("mobile-back-to-chat")).toBeTruthy();
+    expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
+    expect(screen.getByTestId("board-chat-panel")).toBeTruthy();
+    expect(screen.getByTestId("mobile-studio-topbar")).toBeTruthy();
+    expect(screen.queryByTestId("litt-mobile-sheet")).toBeNull();
+    expect(screen.queryByTestId("litt-mobile-sheet-mount")).toBeNull();
+    expect(screen.queryByTestId("litt-mobile-topbar")).toBeNull();
+    localStorage.removeItem("litt:studio:layout-mode");
   });
 });
-

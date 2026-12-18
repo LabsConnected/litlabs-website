@@ -551,18 +551,16 @@ function CommandStudioContent() {
   const viewportTier = useViewportTier();
   const isMobileLitt = viewportTier === "mobile";
 
-  // The layout choice (Amendment 8, Larry 2026-11-17; defaults
-  // superseded by Larry's 2026-11-22 ruling and again by his
-  // 2026-12-17 ruling): Studio offers BOTH layouts — the hybrid
-  // Board (chat fixed left, Board right), now the default landing
-  // layout for everyone, and Regular (classic), which stays
-  // available as an explicit choice (header layout switch, Settings,
-  // Board Settings menu, or the legacy escape hatch). The effective
-  // mode resolves in useStudioLayoutMode (explicit persisted choice
-  // → the pre-switch escape-hatch key `litt:studio:layout-mode` →
-  // board) and is reactive: flipping the choice swaps the body
-  // branch in place, so the conversation, project, and preview
-  // session this component owns never unmount.
+  // The layout (Amendment 8, Larry 2026-11-17; defaults superseded
+  // by his 2026-11-22 and 2026-12-17 rulings): as of Larry's
+  // 2026-12-18 ruling the Regular/Board choice is GONE — "this
+  // needs to be gone since we choose our default now." The hybrid
+  // Board (chat fixed left, Board right) is the only Studio layout:
+  // useStudioLayoutMode always resolves "board", whatever layout
+  // preference an older build stored. classicOverride therefore
+  // never engages in the studio destination anymore; the classic
+  // body branch below remains only because non-studio destinations
+  // still render through it.
   const { layoutMode } = useStudioLayoutMode();
   const classicOverride = layoutMode === "classic";
 

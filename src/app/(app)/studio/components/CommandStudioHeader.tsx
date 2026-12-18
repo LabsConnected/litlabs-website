@@ -6,7 +6,6 @@ import { createPortal } from "react-dom";
 import { useWallet } from "@/context/WalletContext";
 import { getWalletDisplay, type WalletDisplay } from "@/lib/wallet-display";
 import StudioProjectPicker from "./StudioProjectPicker";
-import StudioLayoutSwitch from "./StudioLayoutSwitch";
 import {
   useStudioModelStore,
   type ProviderHealth,
@@ -461,14 +460,9 @@ export default function CommandStudioHeader({
 
       <div className="flex-1" />
 
-      {/* Layout switch restored in the workspace header (Larry,
-          2026-11-26, reaffirmed 2026-12-01): the Regular/Board choice
-          is discoverable where the work happens, superseding the
-          2026-11-22 demotion that left it Settings-only. Regular
-          stays the default and Board stays opt-in; the switch writes
-          through useStudioLayoutMode, the same path as the Settings
-          toggle and the Board Settings menu. */}
-      <StudioLayoutSwitch />
+      {/* No layout switch lives here anymore (Larry, 2026-12-18):
+          the Regular/Board toggle is gone — the hybrid Board is
+          the only Studio layout, so there is no choice to offer. */}
 
       {/* Static View quick action — only when the runtime is actually verified. */}
       {mutationActionsAllowed && runtimeReady && (

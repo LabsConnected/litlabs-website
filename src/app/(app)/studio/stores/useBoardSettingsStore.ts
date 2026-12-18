@@ -21,9 +21,9 @@
  *
  * Amendment 8 (Larry, 2026-11-17) added one more field to this store:
  * the crossbreed layout choice (`layoutMode`) — the natural home for
- * a persisted Studio preference. Its effective resolution (explicit
- * choice → legacy escape-hatch key → board) lives in
- * useStudioLayoutMode.
+ * a persisted Studio preference. Larry's 2026-12-18 ruling removed
+ * the choice itself; the field remains as inert persisted data and
+ * useStudioLayoutMode always resolves the hybrid Board.
  */
 
 import { create } from "zustand";
@@ -84,22 +84,18 @@ export type BoardZoomLevel = (typeof BOARD_ZOOM_LEVELS)[number];
  * The Studio layout the user picked. Introduced by spec Amendment 8
  * (the "crossbreed" switch, Larry 2026-11-17); the default changed
  * under Larry's 2026-11-22 ruling (Regular default, Board opt-in)
- * and again under his 2026-12-17 ruling: the hybrid Board layout is
- * the default landing layout for everyone. `null` means the user
- * has never made the choice — the effective mode then resolves to
- * "board", unless the pre-switch escape-hatch key
- * `litt:studio:layout-mode` holds an explicit "classic". A persisted
- * explicit choice wins only when it was saved in the hybrid era
- * (see `layoutModePrefVersion`): his 2026-12-17 fix ruling treats a
- * pre-hybrid stored choice as never chosen. The resolution lives in
- * useStudioLayoutMode; this field is only the persisted explicit
- * choice.
+ * and again under his 2026-12-17 ruling (hybrid Board default,
+ * Regular as an explicit choice).
+ *
+ * Larry's 2026-12-18 ruling ends the choice: the switcher is gone
+ * and the hybrid Board is the only Studio layout. This type and the
+ * `layoutMode` field below survive ONLY as persisted-payload
+ * compatibility — a stored payload from the choice era still
+ * parses exactly as before, and the stored value is simply never
+ * resolved into a layout again (useStudioLayoutMode always
+ * resolves "board"). Nothing in the app writes a new choice.
  */
 export type StudioLayoutMode = "board" | "classic";
-export const STUDIO_LAYOUT_MODE_OPTIONS: { value: StudioLayoutMode; label: string }[] = [
-  { value: "board", label: "Board" },
-  { value: "classic", label: "Regular" },
-];
 
 /**
  * Version stamp for the stored layout preference. Version 1 is every
@@ -117,8 +113,10 @@ export const STUDIO_LAYOUT_PREF_VERSION_PRE_HYBRID = 1;
 export const STUDIO_LAYOUT_PREF_VERSION_HYBRID = 2;
 
 export interface BoardSettings {
-  /** Explicit layout choice from the crossbreed switch (Amendment 8);
-   *  null = never chosen (see StudioLayoutMode). */
+  /** Legacy persisted layout choice from the crossbreed switch
+   *  (Amendment 8). Inert since Larry's 2026-12-18 ruling removed
+   *  the choice — kept so stored payloads keep parsing; never read
+   *  for layout resolution anymore (see StudioLayoutMode). */
   layoutMode: StudioLayoutMode | null;
   /** Era stamp for `layoutMode` (see STUDIO_LAYOUT_PREF_VERSION_*):
    *  the preference version under which the choice above was saved.
@@ -248,9 +246,11 @@ export const useBoardSettingsStore = create<BoardSettingsStore>()(
       ...DEFAULT_BOARD_SETTINGS,
       toolbarPanels: { ...DEFAULT_BOARD_SETTINGS.toolbarPanels },
 
-      // Every explicit choice is stamped with the hybrid-era
-      // preference version, so a choice made now outlives the
-      // pre-hybrid gate in useStudioLayoutMode.
+      // Legacy writer for the crossbreed choice (Amendment 8).
+      // No production caller remains since Larry's 2026-12-18
+      // ruling removed the switcher; kept so the persisted field's
+      // write semantics (hybrid-era stamp) stay exactly as stored
+      // payloads expect.
       setLayoutMode: (mode) =>
         set({
           layoutMode: mode === "classic" ? "classic" : "board",
