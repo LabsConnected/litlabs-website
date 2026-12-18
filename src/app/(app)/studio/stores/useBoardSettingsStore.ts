@@ -83,13 +83,13 @@ export type BoardZoomLevel = (typeof BOARD_ZOOM_LEVELS)[number];
 /**
  * The Studio layout the user picked. Introduced by spec Amendment 8
  * (the "crossbreed" switch, Larry 2026-11-17); the default changed
- * under Larry's 2026-11-22 ruling: Regular (classic) is the default
- * landing layout and the Board is opt-in via Settings ("Enable
- * advanced workspace"). `null` means the user has never made the
- * choice — the effective mode then resolves to "classic" (the
- * pre-switch escape-hatch key `litt:studio:layout-mode` also points
- * at classic). A persisted "board" choice always wins, so users who
- * enabled the Board keep it. The resolution lives in
+ * under Larry's 2026-11-22 ruling (Regular default, Board opt-in)
+ * and again under his 2026-12-17 ruling: the hybrid Board layout is
+ * the default landing layout for everyone. `null` means the user
+ * has never made the choice — the effective mode then resolves to
+ * "board", unless the pre-switch escape-hatch key
+ * `litt:studio:layout-mode` holds an explicit "classic". A persisted
+ * explicit choice always wins. The resolution lives in
  * useStudioLayoutMode; this field is only the persisted explicit
  * choice.
  */

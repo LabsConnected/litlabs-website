@@ -7,11 +7,12 @@ import StudioEntrySkeleton, {
 } from "./StudioEntrySkeleton";
 
 /**
- * Studio entry fix regression coverage (Larry 2026-11-18): while a
- * project is still binding, Studio must already look like the real
- * Studio — the board with its panels, chat inside its normal board
- * panel slot — never the retired centered max-w-xl standalone chat
- * (studio-board-shell-noproject).
+ * Studio entry fix regression coverage (Larry 2026-11-18; hybrid
+ * geometry, Larry 2026-12-17): while a project is still binding,
+ * Studio must already look like the real Studio — the chat inside
+ * its fixed left column slot, panel placeholders in the board
+ * region beside it — never the retired centered max-w-xl
+ * standalone chat (studio-board-shell-noproject).
  */
 describe("StudioEntrySkeleton (board binding state)", () => {
   it("renders the board geometry with panel placeholders and no centered standalone chat", () => {
@@ -31,7 +32,7 @@ describe("StudioEntrySkeleton (board binding state)", () => {
     expect(chat.className).not.toContain("mx-auto");
   });
 
-  it("renders the real chat content inside its normal board panel slot", () => {
+  it("renders the real chat content inside its left column slot, beside the board placeholders", () => {
     render(
       <StudioEntrySkeleton
         chatContent={<div data-testid="entry-chat-content">chat</div>}

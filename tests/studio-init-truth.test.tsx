@@ -89,10 +89,11 @@ describe("Studio initialization labels", () => {
   it("first paint while auth loads is the layout skeleton shell — no phase-label interstitial", async () => {
     // Entry truth (Studio entry fix, Larry 2026-11-18): while Clerk
     // auth is loading, the loading state is the chosen layout's
-    // shell skeleton (StudioShell) — Regular's column geometry by
-    // default (Board is the Settings opt-in, Larry 2026-11-25) with
-    // the chat placeholder in its real column slot. INIT_STEPS and
-    // its "Authenticating" label were retired with the centered
+    // shell skeleton (StudioShell) — the hybrid Board's geometry by
+    // default (Larry 2026-12-17: the hybrid is the landing layout;
+    // Regular is the explicit choice) with the chat placeholder in
+    // its fixed left column slot beside the board area. INIT_STEPS
+    // and its "Authenticating" label were retired with the centered
     // spinner: the skeleton shows no text labels at all, so there is
     // nothing fake to cycle and nothing that disappears. The later
     // initialization phases (workspace, runtime) are driven inside
@@ -104,13 +105,13 @@ describe("Studio initialization labels", () => {
       render(React.createElement(mod.default));
     });
 
-    // The loading state is mounted and shows the Regular shell —
+    // The loading state is mounted and shows the hybrid shell —
     // the real first paint, in the real geometry.
     expect(screen.getByTestId("studio-loading")).toBeTruthy();
-    expect(screen.getByTestId("studio-shell-classic")).toBeTruthy();
-    expect(screen.getByTestId("studio-shell-workspace")).toBeTruthy();
+    expect(screen.getByTestId("studio-shell-board")).toBeTruthy();
     expect(screen.getByTestId("studio-shell-chat")).toBeTruthy();
-    expect(screen.queryByTestId("studio-shell-board")).toBeNull();
+    expect(screen.queryByTestId("studio-shell-classic")).toBeNull();
+    expect(screen.queryByTestId("studio-shell-workspace")).toBeNull();
     // The retired "Authenticating" interstitial must NOT appear.
     expect(screen.queryByText("Authenticating")).toBeNull();
   });
@@ -232,7 +233,7 @@ describe("Studio Retry restarts the failed initialization", () => {
     // proving the initialization restarted, not just the animation.
     expect(screen.queryByTestId("studio-timeout")).toBeNull();
     expect(screen.getByTestId("studio-loading")).toBeTruthy();
-    expect(screen.getByTestId("studio-shell-classic")).toBeTruthy();
+    expect(screen.getByTestId("studio-shell-board")).toBeTruthy();
     expect(screen.queryByText("Authenticating")).toBeNull();
   });
 });

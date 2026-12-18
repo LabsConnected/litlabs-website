@@ -5,23 +5,25 @@
  *
  * History: spec Amendment 8 (Larry 2026-11-17) introduced the
  * crossbreed switch with the board as flagship default. Larry's
- * later ruling (2026-11-22, refined through the 2026-11-25 looks
- * approval) supersedes the default: REGULAR (classic) is the default
- * landing layout for everyone, and the Board is OPT-IN only —
- * presented in Settings as "Enable advanced workspace", never as an
- * equal home-screen switch. A user who explicitly enabled the Board
- * keeps it: their persisted choice always wins.
+ * 2026-11-22 ruling made REGULAR (classic) the default landing
+ * layout with the Board as opt-in. Larry's 2026-12-17 ruling
+ * supersedes that default again: the HYBRID (chat fixed left, Board
+ * right — the board layout) is now the landing layout for everyone,
+ * on desktop and phone alike. Regular stays fully available as a
+ * choice — the header layout switch, the Settings toggle, the Board
+ * Settings menu, and the legacy escape hatch all still land a user
+ * in Regular, and an explicit choice always wins over the default.
  *
  * Resolution order for the effective mode:
  *   1. The explicit choice persisted in useBoardSettingsStore
- *      (`layoutMode`), set by the Settings "Enable advanced
- *      workspace" toggle or the Board Settings menu. Once a user
- *      makes the choice, this always wins.
+ *      (`layoutMode`), set by the Settings toggle, the header layout
+ *      switch, or the Board Settings menu. Once a user makes the
+ *      choice, this always wins.
  *   2. The pre-switch escape hatch: localStorage
- *      `litt:studio:layout-mode` === "classic" (PR #988's hidden pref,
- *      read once at mount — the exact read CommandStudio always did,
- *      so existing users and tests keep their behavior).
- *   3. "classic" — Regular, the default.
+ *      `litt:studio:layout-mode` === "classic" (PR #988's hidden
+ *      pref, read once at mount — the exact read CommandStudio
+ *      always did, so an explicit opt-out to Regular survives).
+ *   3. "board" — the hybrid, the default (Larry, 2026-12-17).
  *
  * Flipping the choice writes BOTH stores: the settings store (the
  * durable explicit choice) and the legacy key (kept in sync so the
@@ -53,19 +55,19 @@ export function resolveStudioLayoutMode(
   legacyClassic: boolean,
 ): StudioLayoutMode {
   if (chosen === "board" || chosen === "classic") return chosen;
-  // No explicit choice: Regular is the default (Larry, 2026-11-22).
-  // The legacy escape hatch pointed at classic too, so it resolves
-  // the same way; it is still read so the stored value stays
-  // meaningful for any other reader.
-  void legacyClassic;
-  return "classic";
+  // The legacy escape hatch is an explicit opt-out to Regular —
+  // it still wins over the default.
+  if (legacyClassic) return "classic";
+  // No explicit choice: the hybrid Board layout is the default
+  // landing layout for everyone (Larry, 2026-12-17).
+  return "board";
 }
 
 export interface StudioLayoutModeState {
   /** The effective mode to render. */
   layoutMode: StudioLayoutMode;
   /** The persisted explicit choice (null = the user never made the
-   *  choice; the effective mode is the Regular default). */
+   *  choice; the effective mode is the hybrid Board default). */
   layoutModeChosen: StudioLayoutMode | null;
   /** Make the choice: persists it and keeps the legacy key in sync. */
   setLayoutMode: (mode: StudioLayoutMode) => void;

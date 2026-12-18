@@ -13,14 +13,14 @@ export type StudioShellLayout = "board" | "classic";
  * The first paint of /studio is the CHOSEN layout's shell, never a
  * centered spinner and never a standalone centered chat:
  *
- *   - board (default): the 52px command header, then the full-window
- *     board area with floating panel placeholders in the default
- *     panels' positions — the Chat panel placeholder anchored
- *     top-center at its seeded geometry (404px wide, 16px from the
- *     top, the BOARD_CHAT anchor), a Preview placeholder center-left,
- *     Files top-right and Media bottom-right. When a project binds,
- *     the real board replaces this skeleton panel for panel, so
- *     nothing visibly jumps or disappears.
+ *   - board (default): the 52px command header, then the HYBRID
+ *     geometry (Larry, 2026-12-17) — the chat placeholder in its
+ *     fixed left column (full width on the phone stack, where chat
+ *     is the base layer) and the board area beside it with floating
+ *     panel placeholders in the default panels' positions (Preview
+ *     center-left, Files top-right, Media bottom-right). When a
+ *     project binds, the real hybrid replaces this skeleton in
+ *     place, so nothing visibly jumps or disappears.
  *   - classic (Regular): the same header, then the classic body —
  *     the LiTT chat column on the left in its real in-flow position
  *     and the workspace main (worktab strip + canvas) beside it.
@@ -120,12 +120,44 @@ export default function StudioShell({
           </main>
         </div>
       ) : (
-        /* Board body: one full-window board area; every surface is a
-           floating panel placeholder at its default position. */
-        <div
-          className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
-          data-testid="studio-shell-board"
-        >
+        /* Board body — the hybrid: the chat placeholder in its fixed
+           left column, the board area beside it carrying the panel
+           placeholders at their default positions. On the phone
+           stack the column is the full width and the board area
+           waits off-canvas (it is a pull-up sheet there). */
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <aside
+            className="flex min-h-0 w-full shrink-0 flex-col border-r lg:w-[404px] lg:max-w-[40vw]"
+            style={{ borderColor: tokens.border, backgroundColor: tokens.surface }}
+            data-testid="studio-shell-chat"
+          >
+            <div
+              className="flex shrink-0 gap-1 border-b px-3 py-2"
+              style={{ borderColor: tokens.border }}
+              aria-hidden="true"
+            >
+              <Shimmer width={72} height={28} rounded="rounded-full" />
+              <Shimmer width={72} height={28} rounded="rounded-full" />
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3" aria-hidden="true">
+              <Shimmer className="self-start" width="72%" height={44} rounded="rounded-2xl" />
+              <Shimmer className="self-end" width="58%" height={32} rounded="rounded-2xl" />
+              <Shimmer className="self-start" width="80%" height={56} rounded="rounded-2xl" />
+              <Shimmer className="self-start" width="48%" height={32} rounded="rounded-2xl" />
+            </div>
+            <div
+              className="flex shrink-0 items-center gap-2 border-t p-3"
+              style={{ borderColor: tokens.border }}
+              aria-hidden="true"
+            >
+              <Shimmer className="flex-1" height={48} rounded="rounded-xl" />
+              <Shimmer className="!rounded-full" width={40} height={40} />
+            </div>
+          </aside>
+          <div
+            className="relative hidden min-h-0 min-w-0 flex-1 overflow-hidden lg:block"
+            data-testid="studio-shell-board"
+          >
           {/* Preview panel placeholder — center-left default rect. */}
           <div
             className="absolute hidden flex-col overflow-hidden rounded-xl border md:flex"
@@ -207,45 +239,6 @@ export default function StudioShell({
             </div>
           </div>
 
-          {/* Chat panel placeholder — anchored top-center in its real
-              board panel slot (seeded rect: centered horizontally,
-              16px from the top, 404px wide). It is one panel among
-              the board's panels, never a lone centered column. */}
-          <div
-            className="absolute flex flex-col overflow-hidden rounded-xl border"
-            style={{
-              left: "50%",
-              transform: "translateX(-50%)",
-              top: 16,
-              width: "min(404px, calc(100vw - 32px))",
-              height: "calc(100% - 32px)",
-              borderColor: tokens.border,
-              backgroundColor: tokens.surface,
-            }}
-            data-testid="studio-shell-chat"
-          >
-            <div
-              className="flex shrink-0 gap-1 border-b px-3 py-2"
-              style={{ borderColor: tokens.border }}
-              aria-hidden="true"
-            >
-              <Shimmer width={72} height={28} rounded="rounded-full" />
-              <Shimmer width={72} height={28} rounded="rounded-full" />
-            </div>
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-3" aria-hidden="true">
-              <Shimmer className="self-start" width="72%" height={44} rounded="rounded-2xl" />
-              <Shimmer className="self-end" width="58%" height={32} rounded="rounded-2xl" />
-              <Shimmer className="self-start" width="80%" height={56} rounded="rounded-2xl" />
-              <Shimmer className="self-start" width="48%" height={32} rounded="rounded-2xl" />
-            </div>
-            <div
-              className="flex shrink-0 items-center gap-2 border-t p-3"
-              style={{ borderColor: tokens.border }}
-              aria-hidden="true"
-            >
-              <Shimmer className="flex-1" height={48} rounded="rounded-xl" />
-              <Shimmer className="!rounded-full" width={40} height={40} />
-            </div>
           </div>
         </div>
       )}
