@@ -54,7 +54,6 @@ import { useLocalSettings } from "@/hooks/useLocalSettings";
 import { WhatLiTTKnowsSection } from "./litt-knows/WhatLiTTKnowsSection";
 import LiTTAppShell from "@/components/app-shell/LiTTAppShell";
 import SettingsSidebar from "./_components/SettingsSidebar";
-import { AdvancedWorkspaceCard } from "./_components/AdvancedWorkspaceCard";
 
 /* ── Main page ─────────────────────────────────────────────────────── */
 
@@ -880,10 +879,9 @@ function WorkspaceSection({ T }: { T: ReturnType<typeof useTheme>["resolvedColor
         </div>
       </SettingsCard>
 
-      {/* The Board's opt-in (Larry's demotion, 2026-11-22): Regular
-          is the default; the advanced workspace is enabled here,
-          with a preview — never as an equal header switch. */}
-      <AdvancedWorkspaceCard />
+      {/* No layout choice lives in Settings anymore (Larry,
+          2026-12-18): the Regular/Board toggle is gone — the
+          hybrid Board is the only Studio layout. */}
 
       <SettingsCard title="Session behavior" description="Autosave and restore">
         <div className="space-y-3">

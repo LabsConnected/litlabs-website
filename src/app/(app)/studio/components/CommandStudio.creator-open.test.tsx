@@ -478,9 +478,11 @@ async function settle() {
 
 describe("CommandStudio — ?tool=images lands on the board's Media panel (board-only)", () => {
   beforeEach(() => {
-    // Board-only contract: Board is the Settings opt-in now (Regular is
-    // the default), so this suite enables the advanced workspace
-    // explicitly instead of relying on the old board-by-default entry.
+    // Board-only contract: the hybrid Board is the only Studio
+    // layout (Larry, 2026-12-18 — the Regular/Board toggle is
+    // gone). The setLayoutMode("board") write below is a legacy
+    // no-op kept so the stored payload shape stays valid; layout
+    // resolution no longer reads it.
     useBoardSettingsStore.getState().setLayoutMode("board");
     vi.clearAllMocks();
     sendMock.mockResolvedValue({ accepted: true });

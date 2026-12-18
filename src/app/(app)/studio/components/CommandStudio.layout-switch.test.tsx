@@ -2,11 +2,13 @@
 // Larry's 2026-11-22 ruling made Regular the default with the Board
 // opt-in; his 2026-12-17 ruling superseded the default again: the
 // hybrid Board layout is the landing layout for everyone, and
-// Regular stays available as an explicit choice (header layout
-// switch, Settings, or the legacy escape hatch). These tests drive
-// the choice through the settings store — the same write the
-// Settings toggle makes — and assert the body branch swaps in
-// place. Same mock harness as
+// Regular stays available as an explicit choice. His 2026-12-18
+// ruling ends the choice: the switcher is gone and the hybrid Board
+// is the only layout. These tests pin that contract — every stored
+// preference from the choice era (settings-store choice of any era,
+// the legacy escape hatch) lands on the Board shell, the header
+// carries no layout switch, and even a mid-session store write of
+// "classic" cannot flip the body. Same mock harness as
 // CommandStudio.preview-singleton.test.tsx, with the preview stub
 // recording its refreshKey prop and the two Jobs feed components
 // stubbed so the wiring assertions stay exact.
@@ -464,10 +466,7 @@ if (!Element.prototype.scrollTo) {
 }
 
 import CommandStudio from "./CommandStudio";
-import {
-  STUDIO_LAYOUT_PREF_VERSION_HYBRID,
-  useBoardSettingsStore,
-} from "../stores/useBoardSettingsStore";
+import { useBoardSettingsStore } from "../stores/useBoardSettingsStore";
 
 async function renderCommandStudio() {
   const user = userEvent.setup();
@@ -482,10 +481,6 @@ async function renderCommandStudio() {
   return { user, ...view };
 }
 
-function previewPanels() {
-  return screen.queryAllByTestId("studio-preview-panel");
-}
-
 // Let lazy (Suspense) boundaries resolve before counting mounts.
 async function settle() {
   await act(async () => {
@@ -493,7 +488,7 @@ async function settle() {
   });
 }
 
-describe("CommandStudio — layout choice (hybrid Board default, Regular by choice)", () => {
+describe("CommandStudio — the hybrid Board is the only layout (Larry, 2026-12-18)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sendMock.mockResolvedValue({ accepted: true });
@@ -528,28 +523,26 @@ describe("CommandStudio — layout choice (hybrid Board default, Regular by choi
     execState.state.isRunning = false;
   });
 
-  it("defaults to the hybrid Board layout, with the layout switch discoverable in the header", async () => {
+  it("defaults to the hybrid Board layout, and the header carries no layout switch", async () => {
     await renderCommandStudio();
     await settle();
     // Hybrid (board) body: the shell with the chat column — no
     // classic dock. (Larry, 2026-12-17: everyone lands in the
-    // hybrid; this supersedes the 2026-11-22 Regular default.)
+    // hybrid; 2026-12-18: it is the only layout.)
     expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
     expect(screen.queryByTestId("studio-dock")).toBeNull();
-    // Layout switch restored in the workspace (Larry, 2026-11-26;
-    // reaffirmed 2026-12-01): the choice is visible in the header,
-    // not only in Settings. Regular remains one tap away, and
-    // landing in the hybrid writes no explicit choice.
-    expect(screen.getByTestId("studio-layout-switch")).toBeTruthy();
-    expect(screen.getByTestId("studio-layout-mode-classic")).toBeTruthy();
-    expect(screen.getByTestId("studio-layout-mode-board")).toBeTruthy();
+    // The Regular/Board switcher is gone from the header — no
+    // switch, no Regular button, no Board button (Larry, 2026-12-18).
+    expect(screen.queryByTestId("studio-layout-switch")).toBeNull();
+    expect(screen.queryByTestId("studio-layout-mode-classic")).toBeNull();
+    expect(screen.queryByTestId("studio-layout-mode-board")).toBeNull();
+    // Landing writes no explicit choice.
     expect(useBoardSettingsStore.getState().layoutMode).toBeNull();
   });
 
-  it("a pre-hybrid escape-hatch value no longer lands in Regular — it reads as never chosen", async () => {
+  it("a pre-hybrid escape-hatch value lands on Board — it reads as never chosen", async () => {
     // Larry's PC, 2026-12-17: the legacy key holds "classic" from
     // before the hybrid existed, with no hybrid-era pref stamp.
-    // The versioned preference treats it as unset → hybrid Board.
     localStorage.setItem("litt:studio:layout-mode", "classic");
     await renderCommandStudio();
     await settle();
@@ -557,179 +550,49 @@ describe("CommandStudio — layout choice (hybrid Board default, Regular by choi
     expect(screen.queryByTestId("studio-dock")).toBeNull();
   });
 
-  it("the legacy escape hatch still lands in the regular layout when saved in the hybrid era", async () => {
-    useBoardSettingsStore.setState({
-      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
-    });
+  it("a hybrid-era saved Regular choice lands on Board, not Regular", async () => {
+    // The strongest stored-Regular case the choice era could
+    // produce: an explicit choice written through the store's own
+    // writer (hybrid-era stamped) PLUS the legacy escape-hatch key.
+    // Under the 2026-12-18 ruling both are ignored — gracefully,
+    // not destructively: the stored values stay as they are.
+    useBoardSettingsStore.getState().setLayoutMode("classic");
     localStorage.setItem("litt:studio:layout-mode", "classic");
     await renderCommandStudio();
     await settle();
-    expect(screen.queryByTestId("studio-board-shell")).toBeNull();
-    expect(screen.getByTestId("studio-dock")).toBeTruthy();
+    expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
+    expect(screen.queryByTestId("studio-dock")).toBeNull();
+    expect(useBoardSettingsStore.getState().layoutMode).toBe("classic");
   });
 
-  it("flips Board → Regular → Board in place; the choice persists and the composer never leaves", async () => {
+  it("writing a Regular choice mid-session does not flip the body — the Board stays", async () => {
     capState.projectId = "project-1";
     capState.projectName = "Test Project";
     await renderCommandStudio();
     await settle();
-    // The untouched default is the hybrid (Larry, 2026-12-17).
     expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
     expect(screen.getByTestId("studio-command-composer")).toBeTruthy();
-    expect(useBoardSettingsStore.getState().layoutMode).toBeNull();
 
-    // The Settings toggle writes the settings store — the same
-    // write path the Board Settings menu uses. Drive the flip
-    // through it: choosing Regular swaps the body in place.
+    // The store write the old Settings toggle made is inert now:
+    // no body swap, and the composer never leaves.
     act(() => {
       useBoardSettingsStore.getState().setLayoutMode("classic");
     });
     await settle();
-    expect(screen.queryByTestId("studio-board-shell")).toBeNull();
-    expect(screen.getByTestId("studio-dock")).toBeTruthy();
-    // The conversation surface (same composer element tree) is still
-    // mounted — CommandStudio never unmounted, so the open
-    // conversation and project survive the flip.
-    expect(screen.getByTestId("studio-command-composer")).toBeTruthy();
-    expect(useBoardSettingsStore.getState().layoutMode).toBe("classic");
-
-    act(() => {
-      useBoardSettingsStore.getState().setLayoutMode("board");
-    });
-    await settle();
     expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
+    expect(screen.queryByTestId("studio-dock")).toBeNull();
     expect(screen.getByTestId("studio-command-composer")).toBeTruthy();
-    expect(useBoardSettingsStore.getState().layoutMode).toBe("board");
-
-    // The restored header switch drives the same flip with a click —
-    // this is the path Larry actually uses in the workspace.
-    await userEvent.click(screen.getByTestId("studio-layout-mode-classic"));
-    await settle();
-    expect(screen.queryByTestId("studio-board-shell")).toBeNull();
-    expect(screen.getByTestId("studio-dock")).toBeTruthy();
-    expect(useBoardSettingsStore.getState().layoutMode).toBe("classic");
-
-    await userEvent.click(screen.getByTestId("studio-layout-mode-board"));
-    await settle();
-    expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
-    expect(useBoardSettingsStore.getState().layoutMode).toBe("board");
   });
 
-  it("a persisted Board choice survives a remount without the legacy key", async () => {
+  it("a persisted Regular choice lands on Board across a remount", async () => {
+    useBoardSettingsStore.getState().setLayoutMode("classic");
     const first = await renderCommandStudio();
     await settle();
-    act(() => {
-      useBoardSettingsStore.getState().setLayoutMode("board");
-    });
-    await settle();
-    expect(useBoardSettingsStore.getState().layoutMode).toBe("board");
-    first.unmount();
-    // Remove the legacy key: the settings store alone must carry it.
-    localStorage.removeItem("litt:studio:layout-mode");
-    await renderCommandStudio();
-    await settle();
-    // Saved Board users keep their Board.
     expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
-  });
-});
-
-describe("CommandStudio — regular layout's smarter right side (Amendment 8)", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    sendMock.mockResolvedValue({ accepted: true });
-    window.innerHeight = 844;
-    try { localStorage.clear(); } catch { /* jsdom without storage */ }
-    useBoardSettingsStore.getState().resetBoardSettings();
-    // The regular (classic) layout, via the surviving escape hatch —
-    // stamped hybrid-era, since an unversioned pre-hybrid value now
-    // reads as never chosen (versioned preference, Larry 2026-12-17).
-    useBoardSettingsStore.setState({
-      layoutModePrefVersion: STUDIO_LAYOUT_PREF_VERSION_HYBRID,
-    });
-    localStorage.setItem("litt:studio:layout-mode", "classic");
-    capState.projectId = "project-1";
-    capState.projectName = "Test Project";
-    convState.selectedConversationId = null;
-    execState.state.isRunning = false;
-    globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    Object.defineProperty(window, "visualViewport", {
-      value: {
-        width: 1600,
-        height: 844,
-        offsetTop: 0,
-        offsetLeft: 0,
-        scale: 1,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      },
-      configurable: true,
-    });
-  });
-
-  afterEach(() => {
-    try { localStorage.clear(); } catch { /* jsdom without storage */ }
-    useBoardSettingsStore.getState().resetBoardSettings();
-    capState.projectId = null;
-    capState.projectName = null;
-    convState.selectedConversationId = null;
-    execState.state.isRunning = false;
-  });
-
-  it("the Preview tab renders the ONE shared preview element (it carries the refresh key)", async () => {
+    first.unmount();
     await renderCommandStudio();
     await settle();
-    const panels = previewPanels();
-    expect(panels).toHaveLength(1);
-    // The shared previewContent element is the only StudioPreviewPanel
-    // that receives CommandStudio's previewRefreshKey; the separate
-    // instance this tab used to mount received none ("none").
-    expect(panels[0].getAttribute("data-refresh-key")).toBe("0");
-    expect(
-      screen.getByTestId("studio-center-workspace").contains(panels[0]),
-    ).toBe(true);
-  });
-
-  it("keeps exactly one preview across Preview → Code → Preview, the shared element in both homes", async () => {
-    const { user } = await renderCommandStudio();
-    await settle();
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    // CodeWorkspace is lazy-loaded; wait for its preview region.
-    await waitFor(() => expect(previewPanels()).toHaveLength(1));
-    expect(previewPanels()[0].getAttribute("data-refresh-key")).toBe("0");
-    await user.click(screen.getByTestId("workspace-tab-plan"));
-    await settle();
-    await user.click(screen.getByTestId("workspace-tab-code"));
-    await settle();
-    expect(previewPanels()).toHaveLength(1);
-    expect(previewPanels()[0].getAttribute("data-refresh-key")).toBe("0");
-  });
-
-  it("shows the run changes on the right side while a run is active — and only then; the runtime strip stays Jobs-only", async () => {
-    convState.selectedConversationId = "conv-1";
-    const { rerender } = await renderCommandStudio();
-    await settle();
-    // Idle: no live region — the right side is the workspace alone.
-    expect(screen.queryByTestId("classic-live-run")).toBeNull();
-
-    execState.state.isRunning = true;
-    rerender(<CommandStudio />);
-    await settle();
-    const region = screen.getByTestId("classic-live-run");
-    expect(region).toBeTruthy();
-    // The changes panel is wired to the open project. The runtime
-    // strip (action-run-status-panel) does NOT render here — Larry
-    // ruled 2026-11-18 that it lives ONLY in the Jobs tab, so the
-    // live region carries the header + file changes and nothing else
-    // from the strip.
-    expect(region.querySelector("[data-testid='action-run-status-panel']")).toBeNull();
-    expect(
-      region.querySelector("[data-testid='run-changes-panel']")?.getAttribute("data-project-id"),
-    ).toBe("project-1");
-
-    execState.state.isRunning = false;
-    rerender(<CommandStudio />);
-    await settle();
-    expect(screen.queryByTestId("classic-live-run")).toBeNull();
+    expect(screen.getByTestId("studio-board-shell")).toBeTruthy();
+    expect(screen.queryByTestId("studio-dock")).toBeNull();
   });
 });
-
