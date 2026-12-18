@@ -155,6 +155,14 @@ function deriveWorkLog(
   return { label, color };
 }
 
+const FREE_LANE_NAMES = ["Gemini", "Groq", "OpenRouter", "Mistral", "Cloudflare", "Ollama"] as const;
+export function plainFailureLanes(reason: string | null | undefined): string {
+  const tried = FREE_LANE_NAMES.filter((n) => new RegExp(`\\b${n}\\b`, "i").test(reason ?? ""));
+  return tried.length
+    ? `We hit a snag. Free lanes tried: ${tried.map((n) => `${n} free`).join(", ")} — limits or unusable replies. Change the model above or tap Retry. No paid lane was used.`
+    : "We hit a snag, try again. Change the model above or tap Retry.";
+}
+
 /**
  * FR-079: the run's cost line for the closing summary, from the settled
  * billing figure on the execution evidence. The number is the ACTUAL
@@ -1095,11 +1103,12 @@ export default function StudioTranscript({
                       <span>LiTT is working…</span>
                     </div>
                   ) : isFailed ? (
-                    // Mobile layout card (2026-11-19): chat errors say
-                    // "We hit a snag, try again" — never raw error text or
-                    // codes anywhere in the chat surface.
+                    // Plain lanes, never raw error text/codes: name the
+                    // free lanes that were tried (whitelisted from the
+                    // recorded reason) so a failure is actionable —
+                    // change model above, or Retry (Larry 2026-12-15).
                     <p className="text-[13px] leading-6" style={{ color: "var(--text-main)" }}>
-                      We hit a snag, try again.
+                      {plainFailureLanes(message.execution?.failureReason)}
                     </p>
                   ) : (
                     <div className="prose prose-sm max-w-none select-text prose-p:my-1 prose-pre:my-1">
