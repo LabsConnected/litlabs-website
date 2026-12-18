@@ -59,3 +59,47 @@ describe("BoardChatPanel — ask-litt lands on the Chat tab (ACC-01 F8b)", () =>
     expect(screen.getByTestId("composer-stub")).toBeInTheDocument();
   });
 });
+
+/**
+ * Entry hug (Larry, 2026-12-18): in the clean-entry state on the
+ * narrow stack the panel must size to its content — a full-height
+ * panel with a growing transcript wrapper is what stretched the
+ * empty entry scroll region into the huge black area under the
+ * first-entry options. hugContent is CommandStudio's gate
+ * (cleanEntry && boardNarrow); the default keeps the stretch.
+ */
+describe("BoardChatPanel — entry hug", () => {
+  const chatProps = {
+    projectName: null,
+    transcript: <div data-testid="transcript-stub" />,
+    composer: <div data-testid="composer-stub" />,
+    onNewChat: vi.fn(),
+    onOpenPreview: vi.fn(),
+    onOpenFiles: vi.fn(),
+  };
+
+  it("hugContent drops the full-height root and the growing transcript wrapper", () => {
+    render(
+      <ThemeProvider>
+        <BoardChatPanel {...chatProps} hugContent />
+      </ThemeProvider>,
+    );
+    const panel = screen.getByTestId("board-chat-panel");
+    expect(panel.classList.contains("h-full")).toBe(false);
+    const wrapper = screen.getByTestId("transcript-stub").parentElement;
+    expect(wrapper?.classList.contains("flex-1")).toBe(false);
+    expect(wrapper?.classList.contains("min-h-0")).toBe(true);
+  });
+
+  it("default keeps the full-height stretch", () => {
+    render(
+      <ThemeProvider>
+        <BoardChatPanel {...chatProps} />
+      </ThemeProvider>,
+    );
+    const panel = screen.getByTestId("board-chat-panel");
+    expect(panel.classList.contains("h-full")).toBe(true);
+    const wrapper = screen.getByTestId("transcript-stub").parentElement;
+    expect(wrapper?.classList.contains("flex-1")).toBe(true);
+  });
+});

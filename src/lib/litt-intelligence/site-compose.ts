@@ -1,6 +1,7 @@
 import "server-only";
 
 import { validatePlanAgainstPack } from "./topic-packs/pack-validation";
+import { designFromBrief } from "./brief-design";
 import {
   parseImageBlueprintSlots,
   stampImageBlueprint,
@@ -834,6 +835,7 @@ function stripPhones(value: unknown): unknown {
 export function repairSitePlan(
   raw: Record<string, unknown>,
   pack: import("./topic-packs/types").TopicPack,
+  opts?: { userBrief?: string },
 ): Record<string, unknown> {
   const plan = stripPhones(JSON.parse(JSON.stringify(raw))) as Record<string, unknown>;
   const GENERIC_TITLE = /^(your business|your website|litt chat|untitled( project)?|business|website|home|index)$/i;
@@ -856,12 +858,21 @@ export function repairSitePlan(
     .replace(/\s*([,|])\s*$/g, "")
     .replace(/\s{2,}/g, " ").trim();
   // Light photo-led archetype default: a model-chosen dark theme on a
-  // pack build becomes the pack's own (light) default.
+  // pack build becomes the pack's own (light) default. A design the
+  // USER's brief explicitly stated is not model-chosen, so it wins
+  // over both the plan and the pack default (2026-12-18 defect:
+  // "dark design with green accents" must not repair into a light
+  // theme with an orange hue). No brief supplied → behavior unchanged.
+  const briefDesign = opts?.userBrief ? designFromBrief(opts.userBrief) : undefined;
   const theme = str(plan.theme, 16)?.toLowerCase();
-  if (!theme || theme === "dark" || !THEMES[theme]) {
+  if (briefDesign?.theme === "dark") {
+    plan.theme = "dark";
+  } else if (!theme || theme === "dark" || !THEMES[theme]) {
     plan.theme = pack.themeDefaults?.theme ?? "light";
   }
-  if (plan.accentHue === undefined && pack.themeDefaults?.accentHue !== undefined) {
+  if (briefDesign?.accentHue !== undefined) {
+    plan.accentHue = briefDesign.accentHue;
+  } else if (plan.accentHue === undefined && pack.themeDefaults?.accentHue !== undefined) {
     plan.accentHue = pack.themeDefaults.accentHue;
   }
   if (!str(plan.description, 200) || String(plan.description).trim().length < 30) {

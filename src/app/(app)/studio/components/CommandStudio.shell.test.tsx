@@ -186,6 +186,23 @@ const capState = vi.hoisted(() => ({
   projectName: null as string | null,
 }));
 
+// The canonical runtime slot of the useConnectionSummary mock.
+// Undefined by default — exactly what every pre-existing suite in
+// this file observed (the launchpad then sits at "checking"). The
+// entry-hug suite below installs a resolved no-project runtime so
+// the launchpad can reach "no_project" and cleanEntry can engage.
+const runtimeMock = vi.hoisted(() => ({
+  current: undefined as unknown,
+}));
+
+// The provider-health map served by the useStudioModelStore mock.
+// Empty by default (health unverified — again what every other suite
+// observed). The entry-hug suite records an "Auto" verdict so the
+// launchpad's health gate opens alongside the resolved runtime.
+const modelHealthMock = vi.hoisted(() => ({
+  current: {} as Record<string, string>,
+}));
+
 vi.mock("../hooks/useConnectionSummary", () => ({
   useConnectionSummary: () => ({
     capabilities: {
@@ -206,6 +223,7 @@ vi.mock("../hooks/useConnectionSummary", () => ({
       voiceMicrophoneOn: false,
       voiceHealth: { configured: false, tokenService: "unknown", available: false },
     },
+    runtime: runtimeMock.current,
     loading: false,
     refresh: vi.fn(),
   }),
@@ -327,7 +345,7 @@ vi.mock("../stores/useStudioModelStore", () => ({
       selectedModel: { id: "auto", label: "Auto", provider: "auto", category: "auto", model: "", apiProvider: "" },
       fallbackNotice: null,
       setFallbackNotice: vi.fn(),
-      providerHealth: {},
+      providerHealth: modelHealthMock.current,
         setScope: vi.fn(),
       }),
     { getState: () => ({ setScope: vi.fn() }) },
@@ -430,6 +448,7 @@ globalThis.PointerEvent = PointerEventStub as typeof PointerEvent;
 
 import CommandStudio from "./CommandStudio";
 import { BOARD_NO_PROJECT_ID, boardScopeKey } from "./board/board-types";
+import { INITIAL_RUNTIME_STATE } from "@/lib/projects/runtime-state";
 import { useBoardLayoutStore } from "../stores/useBoardLayoutStore";
 import {
   STUDIO_LAYOUT_PREF_VERSION_HYBRID,
@@ -1141,3 +1160,124 @@ describe("Hybrid shell — phone width (390px)", () => {
     await waitFor(() => expect(screen.getByTestId("board-panel-files")).toBeTruthy());
   });
 });
+
+// ── Entry hug (Larry, 2026-12-18): on the phone the clean-entry chat
+// column stretched to the full screen height — entry card at the top,
+// composer docked at the bottom, and a huge empty black region in the
+// stretched scroll area under the options. In the entry state on the
+// narrow stack the whole flex chain from the shell column down to the
+// entry scroll region stops growing, so the column hugs the card.
+// Desktop keeps the full-height column (pinned by the control test).
+describe("Entry hug — phone width, no project (390px)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    sendMock.mockResolvedValue({ accepted: true });
+    capState.projectId = null;
+    capState.projectName = null;
+    // Reach the REAL clean-entry state: the launchpad only reports
+    // "no_project" once the canonical runtime has resolved with no
+    // project bound and the selected model's health is known. Every
+    // other suite leaves the runtime unresolved ("checking"), which
+    // never engages cleanEntry — so this suite installs a resolved
+    // no-project runtime and an "Auto" health verdict, and removes
+    // both again in afterEach.
+    runtimeMock.current = {
+      state: {
+        ...INITIAL_RUNTIME_STATE,
+        phase: "idle",
+        projectId: null,
+        lastCheckedAt: new Date().toISOString(),
+      },
+      loading: false,
+      error: undefined,
+      refresh: vi.fn(),
+    };
+    modelHealthMock.current = { Auto: "available" };
+    window.localStorage.removeItem("litt-studio-board-layout-v1");
+    window.localStorage.removeItem("litt-studio-layout");
+    window.localStorage.removeItem("litt:studio:layout-mode");
+    useBoardLayoutStore.setState({ enabledByUser: {}, scopes: {} });
+    useBoardSettingsStore.getState().resetBoardSettings();
+
+    globalThis.__TEST_VIEWPORT_WIDTH__ = PHONE_WIDTH;
+    window.innerWidth = PHONE_WIDTH;
+    window.innerHeight = PHONE_HEIGHT;
+    Object.defineProperty(window, "visualViewport", {
+      value: {
+        width: PHONE_WIDTH,
+        height: PHONE_HEIGHT,
+        offsetTop: 0,
+        offsetLeft: 0,
+        scale: 1,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    runtimeMock.current = undefined;
+    modelHealthMock.current = {};
+    useBoardSettingsStore.getState().resetBoardSettings();
+    useBoardLayoutStore.setState({ enabledByUser: {}, scopes: {} });
+    window.localStorage.removeItem("litt-studio-board-layout-v1");
+  });
+
+  function entryScrollRegion(surface: HTMLElement) {
+    return Array.from(surface.children).find((el) =>
+      el.classList.contains("overflow-y-auto"),
+    ) as HTMLElement | undefined;
+  }
+
+  it("the entry column hugs the card: no flex-1 stretch anywhere in the chat chain", async () => {
+    await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
+    // The clean-entry card itself is what renders in this state.
+    expect(screen.getByTestId("studio-first-entry-options")).toBeTruthy();
+
+    const surfaces = document.querySelectorAll("[data-studio-surface]");
+    expect(surfaces).toHaveLength(1);
+    const surface = surfaces[0] as HTMLElement;
+    // (b) The work surface root does not grow.
+    expect(surface.classList.contains("flex-1")).toBe(false);
+    // (a) The entry scroll region does not grow, but keeps scrolling.
+    const scrollRegion = entryScrollRegion(surface);
+    expect(scrollRegion).toBeTruthy();
+    expect(scrollRegion!.classList.contains("flex-1")).toBe(false);
+    expect(scrollRegion!.classList.contains("overflow-y-auto")).toBe(true);
+    // (c) The board chat panel sizes to content: no h-full root, and
+    // its transcript wrapper does not grow.
+    const panel = screen.getByTestId("board-chat-panel");
+    expect(panel.classList.contains("h-full")).toBe(false);
+    expect(surface.parentElement?.classList.contains("flex-1")).toBe(false);
+    // The shell column's content wrapper does not grow either, so the
+    // pull-up tab rises directly under the composer.
+    const column = screen.getByTestId("studio-hybrid-chat-column");
+    expect(column.firstElementChild?.classList.contains("flex-1")).toBe(false);
+    expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
+    expect(screen.getByTestId("studio-command-composer")).toBeTruthy();
+  });
+
+  it("desktop control: the same entry state keeps the full-height stretch", async () => {
+    useBoardSettingsStore.getState().setLayoutMode("board");
+    globalThis.__TEST_VIEWPORT_WIDTH__ = DESKTOP_WIDTH;
+    window.innerWidth = DESKTOP_WIDTH;
+    window.innerHeight = DESKTOP_HEIGHT;
+    await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("board-chat-panel")).toBeTruthy());
+    expect(screen.getByTestId("studio-first-entry-options")).toBeTruthy();
+
+    const surface = document.querySelector("[data-studio-surface]") as HTMLElement;
+    expect(surface).toBeTruthy();
+    expect(surface.classList.contains("flex-1")).toBe(true);
+    const scrollRegion = entryScrollRegion(surface);
+    expect(scrollRegion!.classList.contains("flex-1")).toBe(true);
+    const panel = screen.getByTestId("board-chat-panel");
+    expect(panel.classList.contains("h-full")).toBe(true);
+    expect(surface.parentElement?.classList.contains("flex-1")).toBe(true);
+    const column = screen.getByTestId("studio-hybrid-chat-column");
+    expect(column.firstElementChild?.classList.contains("flex-1")).toBe(true);
+  });
+});
+
