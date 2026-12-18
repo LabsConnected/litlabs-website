@@ -1841,6 +1841,34 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     }
   }
 
+  // Attach (rerun #4 defects #1 + #4, 2026-12-18): an execution turn
+  // makes this conversation and its run project the remembered active
+  // context. The project-resolution contract names "send" as a
+  // last-active write moment, but nothing in the send path wrote it —
+  // only the explicit project-switch POST did — so after a successful
+  // build the remembered context still pointed at a stale project and
+  // Studio had nothing to attach or restore. The run's own project is
+  // not a project switch: the conversation was already bound to it.
+  // workspaceTool/deviceId are preserved from the previous record so
+  // this write never clobbers the user's surface context. Best-effort:
+  // bookkeeping must never block the send.
+  if (executionTurn && runProjectId) {
+    try {
+      const { readLastActive, writeLastActive } = await import(
+        "@/lib/projects/last-active-context"
+      );
+      const existing = await readLastActive(userId);
+      await writeLastActive(userId, {
+        projectId: runProjectId,
+        conversationId: conversation.id,
+        workspaceTool: existing?.workspaceTool ?? null,
+        deviceId: existing?.deviceId ?? null,
+      });
+    } catch {
+      // Attach bookkeeping — it must never block the send.
+    }
+  }
+
   const stream = new ReadableStream({
     async start(controller) {
       console.error(`[messages-route:${rid}] stream opened`);

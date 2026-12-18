@@ -235,6 +235,34 @@ export function mapProgressEventToActionEvent(
         },
       };
     case "finished":
+      // Rerun #4 defect (2026-12-18): the loop's `success` flag
+      // conjoins the settlement outcome with the loop-local quality
+      // verdict. On orchestrated paths the verdict is computed before
+      // the preview evidence exists (the orchestrator files it after
+      // the loop returns and re-finalizes the gate), so a segment
+      // that settled COMPLETED persisted as "agent.failed" even
+      // though the run ended in success — the Jobs detail showed a
+      // failed step in a successful build. Classify truthfully: a
+      // completed settlement with a not-yet-final verdict is a
+      // segment status (reason visible), never a failure. Events
+      // without the new outcome field keep the legacy mapping.
+      if (event.success === false && event.outcome === "completed") {
+        return {
+          type: "agent.status",
+          payload: {
+            ...basePayload(event),
+            kind: "segment_finished",
+            success: false,
+            qualityPassed: event.qualityPassed ?? false,
+            ...(event.qualityReason ? { qualityReason: event.qualityReason } : {}),
+            totalSteps: event.totalSteps,
+            totalDurationMs: event.totalDurationMs,
+            label:
+              "Segment finished — quality verdict was computed before preview evidence landed; " +
+              "the run's final verdict is the completion record below",
+          },
+        };
+      }
       return {
         type: event.success === false ? "agent.failed" : "agent.completed",
         payload: {
@@ -242,6 +270,9 @@ export function mapProgressEventToActionEvent(
           totalSteps: event.totalSteps,
           totalDurationMs: event.totalDurationMs,
           success: event.success,
+          ...(event.success === false && event.failureReason
+            ? { error: event.failureReason }
+            : {}),
           label: `Run finished (${event.totalSteps} step${event.totalSteps === 1 ? "" : "s"})`,
         },
       };
