@@ -1,7 +1,11 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { STUDIO_TOP_BAR_COLORS, topBarColorsFor } from "./AppShell";
+import {
+  STUDIO_TOP_BAR_COLORS,
+  mobileMenuCanScrollRight,
+  topBarColorsFor,
+} from "./AppShell";
 
 /**
  * Wave-3 Finding 1 — chrome clash (Larry's screenshot, 2026-11-10).
@@ -88,5 +92,63 @@ describe("Studio top-bar palette stays in lockstep with the design tokens", () =
     // The identity dock must receive the same effective colors, or the
     // account menu would keep painting the account theme over Studio.
     expect(source).toContain("<IdentityDock T={T} />");
+  });
+});
+
+/**
+ * Mobile main menu edge fade (Larry, 2026-12-18 phone walk): the
+ * phone nav row clipped its last item mid-word ("Dep…") with
+ * nothing to show the row scrolls. While more items sit off the
+ * right edge, a gradient fade rides that edge; it never blocks
+ * taps, and it disappears when the row fits or is scrolled to its
+ * end. jsdom has no layout, so the fade's decision is pinned as the
+ * pure mobileMenuCanScrollRight check plus the rendered overlay's
+ * contract in source.
+ */
+describe("mobileMenuCanScrollRight", () => {
+  it("is false without an element", () => {
+    expect(mobileMenuCanScrollRight(null)).toBe(false);
+  });
+
+  it("is false when the row fits outright", () => {
+    expect(
+      mobileMenuCanScrollRight({ scrollWidth: 300, clientWidth: 300, scrollLeft: 0 }),
+    ).toBe(false);
+    expect(
+      mobileMenuCanScrollRight({ scrollWidth: 280, clientWidth: 300, scrollLeft: 0 }),
+    ).toBe(false);
+  });
+
+  it("is true while items sit off the right edge", () => {
+    expect(
+      mobileMenuCanScrollRight({ scrollWidth: 600, clientWidth: 300, scrollLeft: 0 }),
+    ).toBe(true);
+    expect(
+      mobileMenuCanScrollRight({ scrollWidth: 600, clientWidth: 300, scrollLeft: 120 }),
+    ).toBe(true);
+  });
+
+  it("is false once the row is scrolled to its end (1px tolerance)", () => {
+    expect(
+      mobileMenuCanScrollRight({ scrollWidth: 600, clientWidth: 300, scrollLeft: 300 }),
+    ).toBe(false);
+    expect(
+      mobileMenuCanScrollRight({ scrollWidth: 600, clientWidth: 300, scrollLeft: 299 }),
+    ).toBe(false);
+  });
+});
+
+describe("Mobile main menu renders the edge fade under its contract", () => {
+  const source = readFileSync(join(__dirname, "AppShell.tsx"), "utf8");
+
+  it("renders the fade overlay only from the scroll state, tap-transparent", () => {
+    expect(source).toContain('data-testid="mobile-main-menu-fade"');
+    // The fade must never block a tap on the item it overlaps.
+    expect(source).toContain(
+      "pointer-events-none absolute inset-y-0 right-0",
+    );
+    // The nav keeps its testid and its scroll container.
+    expect(source).toContain('data-testid="mobile-main-menu"');
+    expect(source).toContain("overflow-x-auto");
   });
 });
