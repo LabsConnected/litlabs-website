@@ -636,7 +636,7 @@ export function ApprovalCard({
         style={{ color: "var(--text-secondary)" }}
       >
         <div className="text-[13px]">
-          <span className="font-bold">{toolLabel}</span>
+          <span className="font-semibold">{toolLabel}</span>
           {affectedCount !== null && (
             <span
               className="ml-1.5 text-[12px] font-medium"
@@ -738,19 +738,37 @@ export function ApprovalCard({
           )}
           {requestDetails.params.length > 0 && (
             <div className="flex flex-wrap gap-1 pt-1">
-              {requestDetails.params.map(({ key, value }) => (
-                <span
-                  key={key}
-                  className="rounded-full border px-1.5 py-0.5 text-[13px] font-bold"
-                  style={{
-                    borderColor: "rgba(255,255,255,0.1)",
-                    backgroundColor: "rgba(255,255,255,0.04)",
-                    color: "var(--text-muted)",
-                  }}
-                >
-                  {key}: {value}
-                </span>
-              ))}
+              {requestDetails.params.map(({ key, value }) =>
+                key === "sections" ? (
+                  // The compose plan's sections value is ~200 chars;
+                  // forced into a rounded-full chip it wrapped into a
+                  // giant multi-line bold block that read as huge text
+                  // (Larry, 2026-12-18). Render it as a plain wrapped
+                  // row at body size instead — same labels, same
+                  // order, just readable.
+                  <div
+                    key={key}
+                    data-testid="approval-request-sections"
+                    className="w-full pt-0.5 text-[12px] leading-snug"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    <span style={{ color: "var(--text-muted)" }}>{key}: </span>
+                    {value}
+                  </div>
+                ) : (
+                  <span
+                    key={key}
+                    className="rounded-full border px-1.5 py-0.5 text-[11px] font-semibold"
+                    style={{
+                      borderColor: "rgba(255,255,255,0.1)",
+                      backgroundColor: "rgba(255,255,255,0.04)",
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    {key}: {value}
+                  </span>
+                ),
+              )}
             </div>
           )}
         </div>
