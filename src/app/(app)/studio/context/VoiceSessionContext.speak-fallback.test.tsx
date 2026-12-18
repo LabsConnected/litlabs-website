@@ -178,3 +178,42 @@ describe("speakText — free browser speech, no cloud path", () => {
     expect(getSession().voiceOutputState).toBe("idle");
   });
 });
+
+describe("speakText — browser with no speechSynthesis (in-app WebView)", () => {
+  beforeEach(() => {
+    // Simulate a Facebook / Instagram in-app browser: no speech voice
+    // at all. The shared beforeEach stubbed both globals; remove them
+    // so isBrowserVoiceOutputSupported() sees the real absence.
+    delete (window as { speechSynthesis?: unknown }).speechSynthesis;
+    delete (window as { SpeechSynthesisUtterance?: unknown })
+      .SpeechSynthesisUtterance;
+    expect(
+      "speechSynthesis" in window &&
+        typeof window.SpeechSynthesisUtterance === "function",
+    ).toBe(false);
+  });
+
+  it("a voice turn completes as text: plain note, no error state", async () => {
+    const getSession = mountSession();
+    await act(async () => {
+      await getSession().speakText("Your site is ready.", { voiceTurn: true });
+    });
+    const session = getSession();
+    expect(session.errorMessage).toBeNull();
+    expect(session.micStatus).toContain("aren't available in this browser");
+    expect(session.micStatus).toContain("try Chrome or the LiTT app");
+    expect(session.voiceState).toBe("idle");
+    expect(session.voiceOutputState).toBe("idle");
+  });
+
+  it("a typed turn with spoken replies on gets the same plain note", async () => {
+    localStorage.setItem("litt:voice:ttsEnabled", "1");
+    const getSession = mountSession();
+    await act(async () => {
+      await getSession().speakText("Hello there");
+    });
+    expect(getSession().errorMessage).toBeNull();
+    expect(getSession().micStatus).toContain("aren't available in this browser");
+    expect(getSession().voiceState).toBe("idle");
+  });
+});
