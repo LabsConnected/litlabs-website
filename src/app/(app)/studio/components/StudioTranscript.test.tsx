@@ -57,10 +57,15 @@ vi.mock("@/components/chat/MessageAvatar", () => ({
   UserMessageAvatar: () => <div data-testid="user-avatar" />,
 }));
 
-import StudioTranscript, { parseQualityChecklist } from "./StudioTranscript";
+import StudioTranscript, {
+  parseQualityChecklist,
+  progressSuffixFor,
+  BUILD_PROGRESS_SUFFIXES,
+  NEUTRAL_PROGRESS_SUFFIXES,
+} from "./StudioTranscript";
 import { formatRunTimestamp } from "../lib/last-run-outcome";
 import type { ChatMessage, AgentId } from "../stores/useStudioAgentStore";
-import { useExecutionStore } from "../stores/useExecutionStore";
+import { useExecutionStore, type ExecutionPhase } from "../stores/useExecutionStore";
 
 describe("StudioTranscript — Phase 1.1 functional tests", () => {
   beforeEach(() => {
@@ -1526,5 +1531,101 @@ describe("StudioTranscript — FR-077 site-ready moment", () => {
 
     expect(screen.getByText("Your site is ready")).toBeTruthy();
     expect(screen.queryByTestId("studio-completion-publish")).toBeNull();
+  });
+});
+
+describe("StudioTranscript — live progress suffix gating (2026-12-18)", () => {
+  beforeEach(() => {
+    useExecutionStore.getState().reset();
+  });
+
+  afterEach(() => {
+    useExecutionStore.getState().reset();
+  });
+
+  function renderLiveRun(phase: ExecutionPhase) {
+    useExecutionStore.setState({
+      phase,
+      isRunning: true,
+      runStartedAt: Date.now(),
+      events: [],
+    });
+    return render(
+      <StudioTranscript
+        messages={[
+          { role: "user", content: "can you hear me now", createdAt: Date.now() },
+          { role: "assistant", content: "", status: "streaming", createdAt: Date.now() },
+        ]}
+        busy
+        activeAgentId={"litt" as AgentId}
+        onRouteToolAction={vi.fn()}
+      />,
+    );
+  }
+
+  it("never rotates build-stage labels for a plain chat turn", () => {
+    for (const phase of ["planning", "researching", "answering"] as const) {
+      const { unmount } = renderLiveRun(phase);
+      const progress = screen.getByTestId("studio-live-progress");
+      expect(progress.textContent).not.toMatch(
+        /Reading your project|Planning the build|Writing the page|Checking photos and sections|Verifying the preview/,
+      );
+      unmount();
+      useExecutionStore.getState().reset();
+    }
+  });
+
+  it("still rotates build-stage labels during a build phase", () => {
+    renderLiveRun("editing");
+    const progress = screen.getByTestId("studio-live-progress");
+    expect(progress.textContent).toContain("Building");
+    expect(progress.textContent).toContain("Reading your project");
+  });
+
+  describe("progressSuffixFor", () => {
+    it("never returns a build-stage label outside build/execution phases", () => {
+      const buildLabels = new Set<string>(BUILD_PROGRESS_SUFFIXES);
+      for (const phase of [
+        "idle",
+        "planning",
+        "researching",
+        "reading",
+        "answering",
+        "browsing",
+        "creating",
+        "awaiting_approval",
+        "awaiting_input",
+        "done",
+        "failed",
+        "cancelled",
+      ] as const) {
+        for (let s = 0; s < 60; s += 3) {
+          expect(buildLabels.has(progressSuffixFor(phase, s)), `${phase} @ ${s}s`).toBe(false);
+        }
+      }
+    });
+
+    it("rotates only build-stage labels during build/execution phases", () => {
+      for (const phase of [
+        "inspecting",
+        "editing",
+        "running",
+        "testing",
+        "verifying",
+        "deploying",
+      ] as const) {
+        for (let s = 0; s < 60; s += 3) {
+          expect(BUILD_PROGRESS_SUFFIXES).toContain(progressSuffixFor(phase, s));
+        }
+      }
+      expect(progressSuffixFor("editing", 0)).toBe("Reading your project");
+      expect(progressSuffixFor("editing", 3)).toBe("Planning the build");
+    });
+
+    it("rotates neutral labels for non-build phases", () => {
+      expect(progressSuffixFor("planning", 0)).toBe("Thinking");
+      expect(NEUTRAL_PROGRESS_SUFFIXES).toContain(progressSuffixFor("answering", 7));
+      expect(NEUTRAL_PROGRESS_SUFFIXES).toContain(progressSuffixFor("researching", 11));
+    });
   });
 });

@@ -92,6 +92,16 @@ export function isBrowserVoiceOutputSupported(): boolean {
   );
 }
 
+/**
+ * Plain note shown wherever spoken replies would be offered but this
+ * browser cannot speak them — e.g. the Facebook / Instagram in-app
+ * WebViews, which ship no speechSynthesis. Nothing broke, so this is
+ * worded and styled as neutral info, never as an error (Larry,
+ * 2026-12-18).
+ */
+export const SPOKEN_REPLIES_UNSUPPORTED_NOTE =
+  "Spoken replies aren't available in this browser — try Chrome or the LiTT app.";
+
 /** True when either half of browser voice is available. */
 export function isBrowserVoiceSupported(): boolean {
   return isBrowserVoiceInputSupported() || isBrowserVoiceOutputSupported();
