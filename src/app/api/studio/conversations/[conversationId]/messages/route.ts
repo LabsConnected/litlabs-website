@@ -16,6 +16,7 @@ import { buildStudioContext } from "@/lib/studio/project-resolver";
 import { resolveCurrentProject } from "@/lib/projects/resolve-current-project";
 import { recallMemories, persistMemory, formatMemoryContext, harvestUserPreferences } from "@/lib/studio/memory-service";
 import { studioLog } from "@/lib/studio/logger";
+import { getBrainContextText } from "@/lib/brain-context";
 import type { AgentSlug, MessageSource, MessageStatus } from "@/lib/studio/types";
 import { parseAgentSelection } from "@/lib/agent-selection";
 import { resolveRuntimeAgent, type RuntimeAgent } from "@/lib/agent-runtime";
@@ -1247,6 +1248,15 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     agentInstanceId: runtimeAgent?.agentInstanceId ?? undefined,
   }, runtimeAgent);
 
+  // LiTT Brain wiring: prepend the shared Brain text to this turn's
+  // system context (both lanes below, and the paused-run record, build
+  // from these same strings). Fail-safe: getBrainContextText returns
+  // null whenever the Brain is unavailable (key unset, fetch failure,
+  // timeout, non-200), and the turn then proceeds exactly as before —
+  // no user-visible error, no paid fallback.
+  const brainText = await getBrainContextText().catch(() => null);
+  const brainBlock = brainText ? brainText + "\n\n" : "";
+
   // Media-show resolution (FR-056 follow-on, 2026-12-05): a plain
   // "show me <file>" request for an image that already exists in this
   // project's Media library is resolved HERE, deterministically,
@@ -1277,7 +1287,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
     }
   }
 
-  const prompt = built.fullPrompt + "\n\n" + runtimeContextBlock +
+  const prompt = brainBlock + built.fullPrompt + "\n\n" + runtimeContextBlock +
     (createdProjectNote ? "\n" + createdProjectNote : "") +
     (mediaShowHit ? "\n\n" + mediaShowPromptHint(mediaShowHit) : "");
   const agentDisplayName = built.agentDisplayName;
@@ -1468,7 +1478,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
   const buildV2Config = (): Partial<AgentLoopConfig> => ({
     webBrowsingEnabled,
     buildScopeApproved: retryBuildScopeApproved || undefined,
-    systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock +
+    systemPrompt: brainBlock + built.systemPrompt + "\n\n" + runtimeContextBlock +
       (createdProjectNote ? "\n" + createdProjectNote : "") +
       (webBrowsingEnabled
         ? ""
@@ -2187,7 +2197,7 @@ async function postHandler(req: NextRequest, routeCtx: RouteParams) {
               reason: v2Result.pendingApproval.reason,
               pausedMessages: v2Result.pendingApproval.pausedMessages,
               executionMode: canonicalCtx.executionMode,
-              systemPrompt: built.systemPrompt + "\n\n" + runtimeContextBlock +
+              systemPrompt: brainBlock + built.systemPrompt + "\n\n" + runtimeContextBlock +
                 (webBrowsingEnabled
                   ? ""
                   : "\n\nWeb browsing is OFF for this turn (the user turned the Web browsing switch off in chat). Do not search the web or claim live information; answer from your own knowledge and say plainly that browsing is off."),
