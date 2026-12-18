@@ -271,6 +271,7 @@ export function buildRuntimeContextBlock(ctx: CanonicalRuntimeContext): string {
     lines.push(`IMPORTANT: When calling project tools (inspect_project_files, read_file, edit_file, etc.), pass project_id="${ctx.projectId}". Do NOT use the repository name as project_id.`);
     lines.push("PATH CONTRACT: file paths are always workspace-relative. Use '.' for the workspace root; never pass an absolute path, drive letter, or '..' parent segment.");
     lines.push("PATCH RECOVERY: before apply_patch, read the target file. If a patch is rejected because its search text does not match, use the returned current file content to regenerate it or use files.write with complete literal content. Never repeat the same rejected patch blindly.");
+    lines.push("EDITING AN EXISTING FILE: read the target file first, then make the change with apply_patch — a small search/replace covering just the requested change. Never rewrite a whole file with files.write for a small change (a heading, a price, a line of text): the patch IS the edit. files.write is for new files or an explicit full rewrite the user asked for.");
     if (ctx.framework === "static") {
       lines.push("STATIC SITE CONTRACT: for a static or empty-static website, the runnable and deployable entry file must be workspace-root index.html. Use path=\"index.html\"; do not put the entry file under public/.");
       lines.push(

@@ -371,6 +371,36 @@ export const DEFAULT_LOOP_CONFIG: AgentLoopConfig = {
 };
 
 /**
+ * Model output produced in the current run segment, in chars: assistant
+ * text plus tool-call arguments in messages appended at or after
+ * `baselineIndex` (the message count when the segment started).
+ *
+ * This is what `maxOutputChars` budgets. The system prompt, the seeded
+ * conversation history and tool results are INPUT to the model, not its
+ * output — the previous accounting summed the content of EVERY message
+ * in the run, so the budget was largely spent before the turn began.
+ * In an existing conversation with a build in its history, one file
+ * read was enough to cross 50,000 and the loop cancelled mid-edit with
+ * "Max output exceeded" — a small targeted edit (apply_patch emits a
+ * few hundred chars) died on context it never generated (live: dog
+ * grooming rerun #4, 2026-12-18, run25aa7e76). Counting only what the
+ * model actually emits keeps the runaway-generation guard honest: a
+ * whole-file files.write still counts its full content as output.
+ */
+export function modelOutputCharsSince(messages: LLMMessage[], baselineIndex: number): number {
+  let total = 0;
+  for (let i = Math.max(0, baselineIndex); i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== "assistant") continue;
+    total += m.content?.length ?? 0;
+    for (const tc of m.tool_calls ?? []) {
+      total += tc.function?.arguments?.length ?? 0;
+    }
+  }
+  return total;
+}
+
+/**
  * A tool call the model emitted in the same batch as a call that paused for
  * approval. It was never validated, never executed, and never logged —
  * without persistence + re-injection on resume, approving one tool silently
@@ -4722,6 +4752,10 @@ async function runAgentLoopV2Inner(
       ? { role: "user", content: userMessage, images: cfg.userImages }
       : { role: "user", content: userMessage },
   ];
+  // Output-budget baseline: maxOutputChars counts only the model output
+  // produced from here on (see modelOutputCharsSince). The seeded
+  // history above is input to this run, not its output.
+  const outputBaselineIndex = llmMessages.length;
 
   let finalText = "";
   let stepsUsed = 0;
@@ -6018,9 +6052,10 @@ async function runAgentLoopV2Inner(
       // Add result to conversation
       llmMessages.push(buildToolResultMessage(result));
 
-      // Check output size limit
-      const totalOutput = llmMessages.map((m) => m.content).join("").length;
-      if (totalOutput > cfg.maxOutputChars) {
+      // Check output size limit — model output produced in THIS run
+      // only (see modelOutputCharsSince); the prompt, history and tool
+      // results are inputs and never count against the output budget.
+      if (modelOutputCharsSince(llmMessages, outputBaselineIndex) > cfg.maxOutputChars) {
         cancelled = true;
         cancelReason = `Max output exceeded (${cfg.maxOutputChars} chars)`;
         break;
@@ -7716,6 +7751,13 @@ export interface DeferredToolBatchContext {
   startTime: number;
   stepsUsed: number;
   maxOutputChars: number;
+  /**
+   * Index into llmMessages where the owning run segment's output
+   * accounting starts (see modelOutputCharsSince). Set by the resume
+   * loop so the deferred batch shares the segment's output budget;
+   * when unset, accounting falls back to the whole array.
+   */
+  outputBaselineIndex?: number;
   /** Upstream/client abort signal. Deferred execution must honor the same stop request as the resumed loop. */
   signal?: AbortSignal;
   /**
@@ -8322,8 +8364,9 @@ export async function executeDeferredToolCalls(
 
     ctx.llmMessages.push(buildToolResultMessage(result));
 
-    const totalOutput = ctx.llmMessages.map((m) => m.content).join("").length;
-    if (totalOutput > ctx.maxOutputChars) {
+    // Output budget: model output in the owning run segment only —
+    // same accounting as the loops (see modelOutputCharsSince).
+    if (modelOutputCharsSince(ctx.llmMessages, ctx.outputBaselineIndex ?? 0) > ctx.maxOutputChars) {
       state.cancelled = true;
       state.cancelReason = `Max output exceeded (${ctx.maxOutputChars} chars)`;
       break;
@@ -8605,6 +8648,14 @@ async function resumeAgentLoopV2Inner(
   const llmMessages: LLMMessage[] = [
     ...resume.pausedMessages,
   ];
+  // Output-budget baseline for this resumed segment: the paused
+  // messages are the pre-pause segment's input AND output — neither
+  // counts against this segment's maxOutputChars (see
+  // modelOutputCharsSince). Without this, any approval resume inside a
+  // conversation with a build in its history cancelled with "Max
+  // output exceeded" on the first post-approval tool result, before
+  // the approved edit could be verified or finished.
+  const outputBaselineIndex = llmMessages.length;
   if (qualitySession) {
     // Re-harvest agent stage markers from before the approval pause.
     harvestStageMarkers(qualitySession, resume.pausedMessages);
@@ -9007,6 +9058,7 @@ async function resumeAgentLoopV2Inner(
       startTime,
       stepsUsed,
       maxOutputChars: cfg.maxOutputChars,
+      outputBaselineIndex,
       signal: cfg.signal,
       state: deferredState,
       userId: cfg.userId,
@@ -10207,8 +10259,10 @@ async function resumeAgentLoopV2Inner(
 
       llmMessages.push(buildToolResultMessage(result));
 
-      const totalOutput = llmMessages.map((m) => m.content).join("").length;
-      if (totalOutput > cfg.maxOutputChars) {
+      // Output budget: model output produced in this resumed segment
+      // only (see modelOutputCharsSince); the pre-pause history the
+      // segment resumed from is input, not output.
+      if (modelOutputCharsSince(llmMessages, outputBaselineIndex) > cfg.maxOutputChars) {
         cancelled = true;
         cancelReason = `Max output exceeded (${cfg.maxOutputChars} chars)`;
         break;
