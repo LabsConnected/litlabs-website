@@ -33,6 +33,40 @@
 import { GoogleGenerativeAI, type Part } from "@google/generative-ai";
 import { geminiGenerationConfig, toGeminiContent } from "./litt-intelligence/llm-tool-calling";
 import { getEligibleModels } from "./litt-intelligence/model-registry";
+
+/**
+ * Isolated-E2E deterministic LLM mock gate. Requires BOTH LITT_E2E_MOCK_LLM
+ * and CI to be the literal string "true" — the isolated E2E harness is the
+ * only place that sets LITT_E2E_MOCK_LLM at all (see
+ * playwright.e2e.config.ts / e2e/env.e2e), so this can never activate
+ * against staging or production, which never set it. No real AI provider
+ * credential exists in that harness; this replaces only the outbound
+ * network call, so every surrounding billing/metering/retry/failover path
+ * in generateText/streamText still runs for real against the mock result.
+ */
+function isE2EMockLlmActive(): boolean {
+  return process.env.LITT_E2E_MOCK_LLM === "true" && process.env.CI === "true";
+}
+
+/**
+ * Isolate the current user turn from conversation history for E2E failure
+ * injection. The full prompt includes prior turns, so checking the whole
+ * prompt would poison every later turn in the same conversation after an
+ * injected outage message. Current turn starts after the history block and
+ * the last "User:" line (tool results are injected before that line).
+ */
+function e2eCurrentUserTurn(prompt: string): string {
+  const historyEnd = prompt.lastIndexOf("--- End of history ---");
+  const afterHistory = historyEnd >= 0 ? prompt.slice(historyEnd) : prompt;
+  const userMarker = afterHistory.lastIndexOf("\nUser: ");
+  return userMarker >= 0 ? afterHistory.slice(userMarker) : afterHistory;
+}
+
+/** Deterministic, traceable mock completion — not a real model response. */
+function e2eMockCompletion(prompt: string): string {
+  const snippet = prompt.replace(/\s+/g, " ").trim().slice(0, 80);
+  return `[E2E-MOCK] Acknowledged: ${snippet}`;
+}
 import { SITE_URL } from "@/lib/siteConfig";
 import { logLLMCall, type LLMCallMetadata } from "@/lib/evals/braintrust";
 import { recordLLMCall } from "@/lib/metrics";
@@ -937,6 +971,22 @@ async function dispatchProvider(
   const modelName =
     p.opts.modelOverride?.[provider] ?? DEFAULT_MODELS[provider];
 
+  if (isE2EMockLlmActive()) {
+    // E2E-only deterministic failure injection (same guard as the mock itself:
+    // requires LITT_E2E_MOCK_LLM=true AND CI=true). Used by the isolated suite
+    // to prove real failover/error-recovery paths without weakening the mock
+    // in any non-E2E environment. Scoped to the current user turn so a prior
+    // injected failure message in history cannot poison the next turn.
+    const currentTurn = e2eCurrentUserTurn(p.prompt);
+    if (
+      currentTurn.includes("[E2E:PROVIDER_FAIL_ALL]") ||
+      (provider === "gemini" && currentTurn.includes("[E2E:PROVIDER_FAIL_ONCE]"))
+    ) {
+      throw new ProviderError(provider, 503, "E2E mocked provider outage");
+    }
+    return { text: e2eMockCompletion(p.prompt), model: "e2e-mock-model" };
+  }
+
   if (provider === "gemini") {
     // Try the configured model first, then fall back within the provider
     try {
@@ -1306,7 +1356,34 @@ export async function streamText(
     try {
       const chunksBefore = _chunks.length;
       let result: { provider: LLMProvider; model: string; latencyMs: number; failover: LLMProvider[]; finishReason?: string };
-      if (provider === "gemini") {
+      if (isE2EMockLlmActive()) {
+        const currentTurn = e2eCurrentUserTurn(prompt);
+        if (
+          currentTurn.includes("[E2E:PROVIDER_FAIL_ALL]") ||
+          (provider === "gemini" && currentTurn.includes("[E2E:PROVIDER_FAIL_ONCE]"))
+        ) {
+          throw new ProviderError(provider, 503, "E2E mocked provider outage");
+        }
+        const text = e2eMockCompletion(prompt);
+        // Stream in small chunks with a short real delay between them —
+        // long enough that a genuine mid-stream cancellation request has a
+        // real window to land and be observed, matching how a real
+        // provider's token stream behaves. sleepWithAbort rejects
+        // immediately once options.signal aborts, so a cancelled E2E run
+        // takes the exact same abort path a real provider cancellation
+        // would, with real partial-chunk evidence already emitted.
+        for (const chunk of text.match(/.{1,12}/g) ?? [text]) {
+          wrappedOnChunk(chunk);
+          await sleepWithAbort(150, options.signal);
+        }
+        result = {
+          provider,
+          model: "e2e-mock-model",
+          latencyMs: Date.now() - t0,
+          failover,
+          finishReason: "stop",
+        };
+      } else if (provider === "gemini") {
         result = await streamViaGemini(
           { prompt, systemPrompt, task, opts: providerOptions },
           wrappedOnChunk,
