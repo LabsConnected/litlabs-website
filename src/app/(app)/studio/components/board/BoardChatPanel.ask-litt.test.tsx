@@ -2,6 +2,7 @@ import "@testing-library/jest-dom";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { ThemeProvider } from "@/context/ThemeContext";
+import { useExecutionStore } from "../../stores/useExecutionStore";
 import BoardChatPanel from "./BoardChatPanel";
 
 // The Jobs tab mounts these feeds; stub them so this suite pins the
@@ -101,5 +102,42 @@ describe("BoardChatPanel — entry hug", () => {
     expect(panel.classList.contains("h-full")).toBe(true);
     const wrapper = screen.getByTestId("transcript-stub").parentElement;
     expect(wrapper?.classList.contains("flex-1")).toBe(true);
+  });
+
+  it("hugContent drops the duplicate first-action line — the entry card carries its own", () => {
+    // Before any run: the state in which the first-action line
+    // would otherwise render.
+    useExecutionStore.setState({
+      phase: "idle",
+      isRunning: false,
+      events: [],
+      checkpoint: null,
+    });
+    render(
+      <ThemeProvider>
+        <BoardChatPanel {...chatProps} hugContent />
+      </ThemeProvider>,
+    );
+    // Larry, 2026-12-18 phone walk: on the phone entry surface the
+    // panel's grey welcome line and the entry card's first line said
+    // the same thing. The grey one goes; the card's line stays (the
+    // card itself is CommandStudio's transcript content, stubbed
+    // here — this suite pins only the panel's line).
+    expect(screen.queryByTestId("board-chat-first-action")).toBeNull();
+  });
+
+  it("default keeps the first-action line", () => {
+    useExecutionStore.setState({
+      phase: "idle",
+      isRunning: false,
+      events: [],
+      checkpoint: null,
+    });
+    render(
+      <ThemeProvider>
+        <BoardChatPanel {...chatProps} />
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId("board-chat-first-action")).toBeTruthy();
   });
 });
