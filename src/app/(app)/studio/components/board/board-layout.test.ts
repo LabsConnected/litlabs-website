@@ -313,6 +313,19 @@ describe("clampRectInsideArea (drop clamp)", () => {
     expect(clamped.y + clamped.height).toBeLessThanOrEqual(750);
   });
 
+  it("a drag past the top of a panned board lands flush on the visible top edge", () => {
+    // The board is panned down (a Fit camera at 48% does this): the
+    // visible top sits at board y=-190, which renders at the board
+    // container's top edge. A window dragged past it must land
+    // EXACTLY there — title bar on the board's top edge, nothing
+    // held back at y=0 (the pre-#1303 floor Larry filmed on
+    // 2026-12-18, and the reach the drop clamp has to preserve).
+    const region = { x: -120, y: -190, width: 1500, height: 900 };
+    const clamped = clampRectInsideArea({ x: 100, y: -900, width: 436, height: 296 }, region);
+    expect(clamped.y).toBe(-190);
+    expect(clamped.x).toBe(100);
+  });
+
   it("leaves a rect already fully inside exactly where it is", () => {
     const rect = { x: 436, y: 72, width: 700, height: 532 };
     expect(clampRectInsideArea(rect, { width: 1640, height: 800 })).toEqual(rect);
@@ -369,6 +382,50 @@ describe("clampPanelsToArea — full-fit rescue", () => {
     expect(clamped.browser.rect.y + clamped.browser.rect.height).toBeLessThanOrEqual(720);
     expect(clamped.browser.rect.x).toBeGreaterThanOrEqual(0);
     expect(clamped.browser.rect.y).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("clampPanelsToArea — visible-region rescue (panned board)", () => {
+  // The board is panned: the visible region's top-left is NOT the
+  // board origin. A window the user dragged flush to the top edge
+  // sits at the region's negative y — the shrink rescue must leave
+  // it exactly there, not snap it back to y=0 by the pan offset
+  // (the drag-to-top gap, Larry 2026-12-18, surviving #1303 through
+  // the rescue path while the drop clamp itself was region-aware).
+  const region = { x: -120, y: -190, width: 1500, height: 900 };
+
+  it("leaves a panel dragged flush to the visible top edge exactly where it is", () => {
+    const layout = defaultBoardLayout("website");
+    layout.panels.preview = {
+      ...layout.panels.preview,
+      open: true,
+      rect: { x: 40, y: -190, width: 700, height: 532 },
+    };
+    const clamped = clampPanelsToArea(layout.panels, region);
+    expect(clamped.preview.rect).toEqual({ x: 40, y: -190, width: 700, height: 532 });
+  });
+
+  it("rescues a panel stranded above the visible region to the region's top, not to y=0", () => {
+    const layout = defaultBoardLayout("website");
+    layout.panels.files = {
+      ...layout.panels.files,
+      open: true,
+      rect: { x: 40, y: -700, width: 436, height: 296 },
+    };
+    const clamped = clampPanelsToArea(layout.panels, region);
+    expect(clamped.files.rect.y).toBe(-190);
+  });
+
+  it("rescues a panel stranded left of the visible region to the region's left edge", () => {
+    const layout = defaultBoardLayout("website");
+    layout.panels.files = {
+      ...layout.panels.files,
+      open: true,
+      rect: { x: -900, y: 100, width: 436, height: 296 },
+    };
+    const clamped = clampPanelsToArea(layout.panels, region);
+    expect(clamped.files.rect.x).toBe(-120);
+    expect(clamped.files.rect.y).toBe(100);
   });
 });
 
