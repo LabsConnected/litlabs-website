@@ -408,12 +408,30 @@ describe.skipIf(!LIVE)("live CDP browser (real Chrome)", () => {
     // exported explicitly to <cwd>/.litt/browser/session.json on close
     // and re-imported on the next browser launch. This exercises the
     // real tool path: handler → getBrowser → closeBrowser → handler.
+    //
+    // Deterministic local fixture (2026-12-04 root cause): this test
+    // navigated to the real https://example.com — under parallel CI load
+    // that external hop intermittently never completed before closeBrowser()
+    // ran, so session.json was never written and existsSync(sf) legitimately
+    // read false. Same flake class, same fix, as the click-through test
+    // above: a local HTTP fixture exercises the identical real
+    // navigate→cookie→close→relaunch→restore mechanics with zero external
+    // network dependency, so no CI-load-dependent timing is involved.
+    const prevAllow = process.env.LITT_BROWSER_ALLOW_PRIVATE;
+    process.env.LITT_BROWSER_ALLOW_PRIVATE = "1";
+    const server = createHttpServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<!doctype html><title>Session Fixture</title><h1>session fixture</h1>");
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
     const { closeBrowser } = await import("../lib/browser/tools.js");
     const workdir = mkdtempSync(join(tmpdir(), "litt-browser-session-"));
     const ctx = { cwd: workdir, projectId: null, userId: null, shell: null as never };
     try {
       // Session 1: navigate, plant a cookie, close (persists session.json).
-      const nav1 = await BROWSER_TOOL_ENTRIES["browser.navigate"].handler(ctx, { url: "https://example.com" });
+      const nav1 = await BROWSER_TOOL_ENTRIES["browser.navigate"].handler(ctx, { url: base });
       expect(nav1.success).toBe(true);
       const plant = await BROWSER_TOOL_ENTRIES["browser.extract"].handler(ctx, {
         expression: `document.cookie = "litt_session_probe=tool123; path=/"`,
@@ -427,7 +445,7 @@ describe.skipIf(!LIVE)("live CDP browser (real Chrome)", () => {
       expect(readFileSync(sf, "utf8")).toContain("litt_session_probe");
 
       // Session 2: a fresh browser launches and restores the cookie.
-      const nav2 = await BROWSER_TOOL_ENTRIES["browser.navigate"].handler(ctx, { url: "https://example.com" });
+      const nav2 = await BROWSER_TOOL_ENTRIES["browser.navigate"].handler(ctx, { url: base });
       expect(nav2.success).toBe(true);
       const read = await BROWSER_TOOL_ENTRIES["browser.extract"].handler(ctx, {
         expression: `document.cookie`,
@@ -437,6 +455,9 @@ describe.skipIf(!LIVE)("live CDP browser (real Chrome)", () => {
       await closeBrowser();
     } finally {
       await closeBrowser().catch(() => {});
+      await new Promise<void>((r) => server.close(() => r()));
+      if (prevAllow === undefined) delete process.env.LITT_BROWSER_ALLOW_PRIVATE;
+      else process.env.LITT_BROWSER_ALLOW_PRIVATE = prevAllow;
       for (let i = 0; i < 10; i++) {
         try { rmSync(workdir, { recursive: true, force: true }); break; }
         catch { await new Promise((r) => setTimeout(r, 500)); }
