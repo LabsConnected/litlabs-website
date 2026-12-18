@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom";
 
@@ -15,6 +15,7 @@ const voiceMock = {
   state: "idle",
   ttsEnabled: false,
   autoSendEnabled: true,
+  errorMessage: null as string | null,
   transcriptCallback: null as ((text: string) => void) | null,
 };
 
@@ -38,7 +39,7 @@ vi.mock("@/app/(app)/studio/context/VoiceSessionContext", () => ({
     micLevel: 0,
     transcript: "",
     recordingSeconds: 0,
-    errorMessage: null,
+    errorMessage: voiceMock.errorMessage,
     setOnTranscriptComplete: (cb: ((text: string) => void) | null) => { voiceMock.transcriptCallback = cb; },
     clearVoiceSelection,
   }),
@@ -68,6 +69,7 @@ describe("CommandComposer — Phase 1.1 functional tests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     voiceMock.state = "idle";
+    voiceMock.errorMessage = null;
     voiceMock.ttsEnabled = false;
     voiceMock.autoSendEnabled = true;
     voiceMock.transcriptCallback = null;
@@ -620,6 +622,7 @@ describe("CommandComposer — Larry phone voice correction (2026-12-11)", () => 
   beforeEach(() => {
     vi.clearAllMocks();
     voiceMock.state = "idle";
+    voiceMock.errorMessage = null;
     voiceMock.ttsEnabled = false;
     voiceMock.autoSendEnabled = true;
     voiceMock.transcriptCallback = null;
@@ -678,9 +681,32 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
     vi.clearAllMocks();
     window.localStorage.clear();
     voiceMock.state = "idle";
+    voiceMock.errorMessage = null;
     voiceMock.ttsEnabled = true;
     voiceMock.autoSendEnabled = true;
     voiceMock.transcriptCallback = null;
+    // These tests exercise the SUPPORTED sheet: jsdom ships no
+    // speechSynthesis, so stub the browser speech voice in.
+    vi.stubGlobal("speechSynthesis", {
+      cancel: vi.fn(),
+      speak: vi.fn(),
+      getVoices: vi.fn(() => []),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal(
+      "SpeechSynthesisUtterance",
+      class {
+        text: string;
+        constructor(text: string) {
+          this.text = text;
+        }
+      },
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("gear opens the Reply Speech sheet, not the old clutter panel", () => {
@@ -742,5 +768,43 @@ describe("CommandComposer — one Reply Speech sheet (Larry 2026-12-16)", () => 
     expect(screen.getByTestId("settings-status-row")).toHaveTextContent("Live feed connected");
     fireEvent.click(screen.getByTestId("settings-live-site-toggle"));
     expect(onOpenLiveSite).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("CommandComposer — browser without voice support (in-app WebView)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.localStorage.clear();
+    voiceMock.state = "idle";
+    voiceMock.errorMessage = null;
+    voiceMock.ttsEnabled = true;
+    voiceMock.autoSendEnabled = true;
+    voiceMock.transcriptCallback = null;
+    // No speechSynthesis stubs here: jsdom has none, which is exactly
+    // the Facebook / Instagram WebView situation under test.
+    expect("speechSynthesis" in window).toBe(false);
+  });
+
+  it("the Reply Speech sheet shows a plain note, not dead spoken-reply controls", () => {
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "Voice reply settings" }));
+    const note = screen.getByTestId("tts-unsupported-note");
+    expect(note).toHaveTextContent("Spoken replies aren't available in this browser");
+    expect(note).toHaveTextContent("try Chrome or the LiTT app");
+    expect(screen.queryByRole("switch", { name: /Read replies aloud/ })).toBeNull();
+    expect(screen.queryAllByTestId("voice-preset-option")).toHaveLength(0);
+    // Input-side controls in the same sheet are unaffected.
+    expect(screen.getByRole("switch", { name: /Auto-send voice/ })).toBeInTheDocument();
+  });
+
+  it("the unsupported mic state renders as a grey note, never the red error", () => {
+    voiceMock.state = "unsupported";
+    voiceMock.errorMessage =
+      "Voice input isn't supported in this browser. Try Chrome or Edge, or type your message instead.";
+    render(<CommandComposer value="" onChange={vi.fn()} onSend={vi.fn()} busy={false} />);
+    const note = screen.getByTestId("mic-unsupported-note");
+    expect(note).toHaveTextContent("Voice input isn't supported in this browser");
+    expect(note.getAttribute("role")).toBe("status");
+    expect(screen.queryByTestId("mic-error-status")).toBeNull();
   });
 });
