@@ -207,7 +207,12 @@ describe("AppShell Navigation", () => {
       // slim top bar's hamburger drop-down instead (behavior pinned
       // by the Studio shell + MobileStudioTopBar suites). Every
       // other route keeps the row.
-      expect(shell).toMatch(/\{!isStudio && \(\s*<nav/);
+      // RECONCILED with #1313 (2026-12-18): the row itself moved
+      // into the MobileMainMenu component (the right-edge fade
+      // change), so the Studio fold now gates that component at
+      // its call site instead of an inline <nav>. The pinned
+      // behavior is unchanged: no app-bar nav row on Studio routes.
+      expect(shell).toMatch(/\{!isStudio && \(\s*<MobileMainMenu/);
       // Same canonical items as desktop, labels rendered as text.
       expect(shell).toContain("{item.label}");
       expect(getVisibleMainNav().map((i) => i.label)).toEqual([

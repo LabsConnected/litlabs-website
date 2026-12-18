@@ -17,7 +17,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   Bell,
   LogOut,
@@ -400,6 +400,94 @@ function NotificationsBell({ T }: { T: ResolvedColors }) {
   );
 }
 
+/* ─── Mobile main menu ─────────────────────────────────────────────
+ * Every main destination, plain labels, horizontally scrollable
+ * (Android parity). The TopBar call site skips this row on Studio
+ * routes (top-bar slimming, Larry 2026-12-18). */
+
+/** Pure scroll-metrics check behind the mobile menu's edge fade. */
+export function mobileMenuCanScrollRight(
+  metrics: { scrollWidth: number; clientWidth: number; scrollLeft: number } | null,
+): boolean {
+  if (!metrics) return false;
+  return metrics.scrollWidth - metrics.clientWidth - metrics.scrollLeft > 1;
+}
+
+function MobileMainMenu({
+  items,
+  checkActive,
+  T,
+}: {
+  items: NavItem[];
+  checkActive: (href?: string) => boolean;
+  T: ResolvedColors;
+}) {
+  const navRef = useRef<HTMLElement | null>(null);
+  // Right-edge fade (Larry, 2026-12-18 phone walk): the row clipped
+  // its last item mid-word ("Dep…") with nothing to show it scrolls.
+  // While more items sit off the right edge, a gradient fade rides
+  // that edge; it is pointer-events-none so it never blocks a tap,
+  // and it disappears the moment the row is scrolled to its end or
+  // fits outright.
+  const [canScrollRight, setCanScrollRight] = useState(false);
+
+  const updateFade = useCallback(() => {
+    const el = navRef.current;
+    setCanScrollRight(
+      mobileMenuCanScrollRight(
+        el
+          ? {
+              scrollWidth: el.scrollWidth,
+              clientWidth: el.clientWidth,
+              scrollLeft: el.scrollLeft,
+            }
+          : null,
+      ),
+    );
+  }, []);
+
+  useEffect(() => {
+    updateFade();
+    window.addEventListener("resize", updateFade);
+    return () => window.removeEventListener("resize", updateFade);
+  }, [updateFade, items]);
+
+  return (
+    <div className="relative md:hidden">
+      <nav
+        ref={navRef}
+        onScroll={updateFade}
+        data-testid="mobile-main-menu"
+        className="flex items-center gap-0.5 overflow-x-auto border-t px-2 py-1.5"
+        style={{
+          borderColor: `${T.borderColor}15`,
+          scrollbarWidth: "none",
+        }}
+        aria-label="Main menu"
+      >
+        {items.map((item) => (
+          <TopNavItem
+            key={item.label}
+            item={item}
+            active={checkActive(item.href)}
+            T={T}
+          />
+        ))}
+      </nav>
+      {canScrollRight && (
+        <div
+          aria-hidden
+          data-testid="mobile-main-menu-fade"
+          className="pointer-events-none absolute inset-y-0 right-0 w-10"
+          style={{
+            background: `linear-gradient(to right, ${T.bgColor}00, ${T.bgColor}e6)`,
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 function TopBar() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -410,8 +498,12 @@ function TopBar() {
   const systemPrefersDark = useSystemPrefersDark();
 
   // Android parity (Larry, 2026-12-16): the plain-label main menu
-  // strip renders on EVERY route, Studio included, so every main
-  // destination is reachable on a phone exactly as in the browser.
+  // strip renders on phone routes so every main destination is
+  // reachable exactly as in the browser. Studio routes are the one
+  // exception since the 2026-12-18 top-bar slimming: the Studio's
+  // own slim top row carries these destinations in its hamburger
+  // drop-down, so the strip folds away there (see the MobileMainMenu
+  // call site below).
   const isStudio = pathname?.startsWith("/studio") ?? false;
   // On Studio routes the bar wears the Studio design (see
   // STUDIO_TOP_BAR_COLORS) while the effective mode is light; in Dark
@@ -536,31 +628,18 @@ function TopBar() {
         <IdentityDock T={T} />
       </div>
 
-      {/* Mobile main menu — every main destination, plain labels,
+      {/* Mobile main menu \u2014 every main destination, plain labels,
           horizontally scrollable (Android parity). Studio routes are
           the one exception (top-bar slimming, Larry 2026-12-18): on
           the phone the Studio's own slim top row carries a hamburger
           whose drop-down holds these same destinations, so the row
           does not stack over the Studio. */}
       {!isStudio && (
-        <nav
-          data-testid="mobile-main-menu"
-          className="flex items-center gap-0.5 overflow-x-auto border-t px-2 py-1.5 md:hidden"
-          style={{
-            borderColor: `${T.borderColor}15`,
-            scrollbarWidth: "none",
-          }}
-          aria-label="Main menu"
-        >
-          {mainItems.map((item) => (
-            <TopNavItem
-              key={item.label}
-              item={item}
-              active={checkActive(item.href)}
-              T={T}
-            />
-          ))}
-        </nav>
+        <MobileMainMenu
+          items={mainItems}
+          checkActive={checkActive}
+          T={T}
+        />
       )}
     </header>
   );
