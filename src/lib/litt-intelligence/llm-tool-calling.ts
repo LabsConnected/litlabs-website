@@ -29,6 +29,7 @@ import "server-only";
 import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { Agent, fetch as undiciFetch, type Dispatcher } from "undici";
 import { findToolCallMarkup, hasToolCallEnvelope, recoverTextToolCalls, stripEnvelopeMarkup, stripToolCallMarkupText } from "./tool-call-markup";
+import { designFromBrief } from "./brief-design";
 import { validateToolCallArgs } from "@litt/agent-core";
 import { SITE_URL } from "@/lib/siteConfig";
 import { logLLMCall, type LLMCallMetadata } from "@/lib/evals/braintrust";
@@ -2207,6 +2208,12 @@ export function deterministicComposeResponse(
   const isBuild = /\b(build|rebuild|make|create|fix|improve|redesign|website|site|page|homepage)\b/i.test(lastUser);
   if (!composeTool || alreadyComposed || !isBuild) return null;
   const dog = /dog|groom/i.test(lastUser);
+  // The brief's own design words govern the plan's theme/accent
+  // (2026-12-18 defect: "dark design with green accents" planned as
+  // ocean/210 because the topic regex below was the only design input
+  // and the accent hue was a hardcoded constant). No design words in
+  // the brief → the historical defaults below apply unchanged.
+  const briefDesign = designFromBrief(lastUser);
   const quoted = lastUser.match(/["“]([^"”]{3,60})["”]/)?.[1]?.trim();
   const forMatch = lastUser.match(/\bfor\s+(?:a\s+|an\s+|the\s+)?([A-Z][A-Za-z0-9&' ]{2,50}?)(?:\s+in\s+|\s+with\b|[.,]|$)/)?.[1]?.trim();
   const title = dog ? "Spring Lake Dog Grooming" : (quoted || forMatch || "Your Website");
@@ -2236,8 +2243,8 @@ export function deterministicComposeResponse(
         allowOverwrite: true,
         seoTitle: dog ? `${title} - Pet Services in Spring Lake, Michigan` : undefined,
         description: dog ? "Gentle grooming and spa care for Spring Lake dogs." : `${title} — quality service, clear communication, easy booking.`,
-        theme: /blue|ocean|dog|groom/i.test(lastUser) ? "ocean" : "light",
-        accentHue: 210,
+        theme: briefDesign.theme ?? (/blue|ocean|dog|groom/i.test(lastUser) ? "ocean" : "light"),
+        accentHue: briefDesign.accentHue ?? 210,
         hero: {
           variant: "split",
           heading: dog ? "Gentle Grooming & Spa for Spring Lake Dogs" : title,
