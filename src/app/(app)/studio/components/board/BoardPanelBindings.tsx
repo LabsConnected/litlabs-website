@@ -246,6 +246,11 @@ export default function BoardPanelBindings(props: BoardPanelBindingsProps) {
 
   switch (id) {
     case "chat":
+      // Hybrid (Larry, 2026-12-17): StudioBoard never renders a
+      // chat panel anymore — the chat content mounts in
+      // CommandStudio's fixed left column. This binding stays so
+      // the panel inventory and any saved-layout tooling keep a
+      // total mapping; it is not mounted by the board.
       return (
         <div className="h-full min-h-0" data-testid="board-binding-chat">
           {props.chatContent}

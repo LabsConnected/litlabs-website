@@ -32,10 +32,14 @@ beforeEach(() => {
 });
 
 describe("StudioBoard surface (board-only)", () => {
-  it("renders the mockup default panels: Chat, Preview, Files, Media — Terminal closed until requested", () => {
+  it("renders the mockup default panels: Preview, Files, Media — Terminal closed until requested, and NO chat panel (hybrid)", () => {
     renderBoard();
     expect(screen.getByTestId("studio-board")).toBeInTheDocument();
-    expect(screen.getByTestId("board-panel-chat")).toBeInTheDocument();
+    // Hybrid (Larry, 2026-12-17): chat is the fixed left column in
+    // CommandStudio, never a board panel — even though the default
+    // layout still seeds chat open in the store, the board ignores it.
+    expect(screen.queryByTestId("board-panel-chat")).toBeNull();
+    expect(document.querySelector('[data-panel-id="chat"]')).toBeNull();
     expect(screen.getByTestId("board-panel-preview")).toBeInTheDocument();
     expect(screen.getByTestId("board-panel-files")).toBeInTheDocument();
     expect(screen.getByTestId("board-panel-media")).toBeInTheDocument();
@@ -53,10 +57,9 @@ describe("StudioBoard surface (board-only)", () => {
     expect(screen.getByTestId("board-panel-slot-preview")).toHaveTextContent("StudioPreviewPanel");
   });
 
-  it("the pill toolbar holds exactly the nine toggles plus Layout, Board settings and zoom — no Inspector", () => {
+  it("the pill toolbar holds exactly the eight panel toggles plus Layout, Board settings and zoom — no Inspector, no Chat summon (hybrid)", () => {
     renderBoard();
     for (const id of [
-      "chat",
       "preview",
       "code",
       "terminal",
@@ -68,6 +71,9 @@ describe("StudioBoard surface (board-only)", () => {
     ]) {
       expect(screen.getByTestId(`board-summon-${id}`)).toBeInTheDocument();
     }
+    // Chat has no summon button in the hybrid — it is the fixed
+    // left column, always visible beside the board.
+    expect(screen.queryByTestId("board-summon-chat")).toBeNull();
     // Inspector is retired as a toolbar entry (Amendments 2–3): its
     // keepers live in the chat panel's Jobs tab.
     expect(screen.queryByTestId("board-summon-inspector")).toBeNull();
@@ -103,7 +109,7 @@ describe("StudioBoard surface (board-only)", () => {
     // Only the summon row scrolls horizontally, and it can shrink.
     expect(scrollRegion.className).toContain("overflow-x-auto");
     expect(scrollRegion.className).toContain("min-w-0");
-    expect(scrollRegion).toContainElement(screen.getByTestId("board-summon-chat"));
+    expect(scrollRegion).toContainElement(screen.getByTestId("board-summon-preview"));
     // Neither menu trigger is inside the scroll region.
     expect(scrollRegion).not.toContainElement(screen.getByTestId("board-layout-menu"));
     expect(scrollRegion).not.toContainElement(screen.getByTestId("board-settings-button"));
@@ -162,8 +168,8 @@ describe("StudioBoard surface (board-only)", () => {
     act(() => {
       store.getState().setViewport(SCOPE, { panX: -200, panY: -80, scale: 2 });
     });
-    fireEvent.click(screen.getByTestId("board-panel-maximize-chat"));
-    expect(toggleMaximize).toHaveBeenCalledWith(SCOPE, "chat", {
+    fireEvent.click(screen.getByTestId("board-panel-maximize-preview"));
+    expect(toggleMaximize).toHaveBeenCalledWith(SCOPE, "preview", {
       x: 100,
       y: 40,
       width: 1,
@@ -255,6 +261,48 @@ describe("StudioBoard surface (board-only)", () => {
   });
 });
 
+describe("StudioBoard hybrid — chat is not a board panel (Larry, 2026-12-17)", () => {
+  it("a saved layout's chat panel state is kept in the store but never rendered or tray-listed", () => {
+    store.getState().ensureScope(USER, PROJECT, "website");
+    store.getState().minimizePanel(SCOPE, "chat");
+    store.getState().minimizePanel(SCOPE, "preview");
+    renderBoard();
+    // No chat panel, and the minimize tray offers Preview back but
+    // never Chat — the chat column beside the board is the chat.
+    expect(screen.queryByTestId("board-panel-chat")).toBeNull();
+    expect(screen.getByTestId("board-tray-restore-preview")).toBeInTheDocument();
+    expect(screen.queryByTestId("board-tray-restore-chat")).toBeNull();
+    // The saved chat state itself is NOT migrated or deleted.
+    const chat = store.getState().scopes[SCOPE].panels.chat;
+    expect(chat.open).toBe(true);
+    expect(chat.minimized).toBe(true);
+  });
+
+  it("the background context menu's open list excludes chat", () => {
+    store.getState().ensureScope(USER, PROJECT, "website");
+    for (const id of [
+      "chat",
+      "preview",
+      "code",
+      "terminal",
+      "files",
+      "health",
+      "deploy",
+      "media",
+      "browser",
+      "activity",
+      "world",
+    ] as const) {
+      store.getState().closePanel(SCOPE, id);
+    }
+    renderBoard();
+    fireEvent.contextMenu(screen.getByTestId("studio-board"));
+    expect(screen.getByTestId("board-context-menu")).toBeInTheDocument();
+    expect(screen.getByTestId("board-context-open-preview")).toBeInTheDocument();
+    expect(screen.queryByTestId("board-context-open-chat")).toBeNull();
+  });
+});
+
 describe("StudioBoard Board Settings wiring (Amendment 5)", () => {
   function openSettingsMenu() {
     fireEvent.click(screen.getByTestId("board-settings-button"));
@@ -287,7 +335,7 @@ describe("StudioBoard Board Settings wiring (Amendment 5)", () => {
     expect(useBoardSettingsStore.getState().toolbarPanels.media).toBe(false);
     expect(screen.queryByTestId("board-summon-media")).toBeNull();
     // Other toolbar buttons are untouched.
-    expect(screen.getByTestId("board-summon-chat")).toBeInTheDocument();
+    expect(screen.getByTestId("board-summon-preview")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("board-settings-toolbar-media"));
     expect(screen.getByTestId("board-summon-media")).toBeInTheDocument();
   });
@@ -394,7 +442,7 @@ describe("StudioBoard phone layout (Finish Spec)", () => {
   function mockPhoneViewport() {
     const listeners = new Set<(e: MediaQueryListEvent) => void>();
     vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query.includes("max-width: 767px"),
+      matches: query.includes("max-width: 1023px"),
       media: query,
       addEventListener: (_: string, fn: (e: MediaQueryListEvent) => void) => listeners.add(fn),
       removeEventListener: (_: string, fn: (e: MediaQueryListEvent) => void) => listeners.delete(fn),
@@ -414,12 +462,15 @@ describe("StudioBoard phone layout (Finish Spec)", () => {
     for (const id of ["chat", "preview", "files", "more"]) {
       expect(screen.getByTestId(`board-mobile-nav-${id}`)).toBeInTheDocument();
     }
-    // Panels render stacked (relative flow), not absolute board geometry.
-    const chat = screen.getByTestId("board-panel-chat");
-    expect(chat.className).toContain("relative");
+    // Panels render stacked (relative flow), not absolute board
+    // geometry — and there is no chat panel in the stack (hybrid):
+    // the nav's Chat entry is the return-to-chat control.
+    const preview = screen.getByTestId("board-panel-preview");
+    expect(preview.className).toContain("relative");
+    expect(screen.queryByTestId("board-panel-chat")).toBeNull();
     // The desktop pill toolbar is not the phone's navigation — it is
     // hidden (display:none via the hidden class) in this layout.
-    expect(screen.getByTestId("board-summon-chat").closest("[data-board-chrome]")?.className).toContain("hidden");
+    expect(screen.getByTestId("board-summon-preview").closest("[data-board-chrome]")?.className).toContain("hidden");
     vi.unstubAllGlobals();
   });
 
@@ -443,6 +494,40 @@ describe("StudioBoard phone layout (Finish Spec)", () => {
     expect(screen.getByTestId("board-offline-banner")).toBeInTheDocument();
     fireEvent(window, new Event("online"));
     expect(screen.queryByTestId("board-offline-banner")).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it("hybrid: the More sheet lists no chat entry — chat is not a panel", () => {
+    mockPhoneViewport();
+    renderBoard();
+    fireEvent.click(screen.getByTestId("board-mobile-nav-more"));
+    expect(screen.getByTestId("board-mobile-more-sheet")).toBeInTheDocument();
+    expect(screen.queryByTestId("board-mobile-more-chat")).toBeNull();
+    expect(screen.getByTestId("board-mobile-more-terminal")).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
+  it("hybrid: the nav Chat entry returns to the chat column and opens no panel", () => {
+    mockPhoneViewport();
+    const onReturnToChat = vi.fn();
+    store.getState().ensureScope(USER, PROJECT, "website");
+    store.getState().closePanel(SCOPE, "chat");
+    render(
+      <ThemeProvider>
+        <StudioBoard
+          userId={USER}
+          projectId={PROJECT}
+          projectType="website"
+          onReturnToChat={onReturnToChat}
+        />
+      </ThemeProvider>,
+    );
+    fireEvent.click(screen.getByTestId("board-mobile-nav-chat"));
+    expect(onReturnToChat).toHaveBeenCalledTimes(1);
+    // The summon opened nothing: the stored chat panel stays closed
+    // and no chat panel mounts.
+    expect(store.getState().scopes[SCOPE].panels.chat.open).toBe(false);
+    expect(screen.queryByTestId("board-panel-chat")).toBeNull();
     vi.unstubAllGlobals();
   });
 });

@@ -485,7 +485,12 @@ describe("CommandStudio — canvas-first 2-zone layout", () => {
 
   it("has no permanent preview column on desktop — the Preview tab owns the full workspace width", async () => {
     globalThis.__TEST_VIEWPORT_WIDTH__ = 1600;
-    localStorage.setItem("litt:studio:layout-mode", "board");
+    // (This test used to also write the legacy key as "board" — a
+    // dead write under the old resolution, which ignored every
+    // legacy value except "classic", so the test always ran in the
+    // classic topology it describes. Since the 2026-12-17 default
+    // flip the write would be live; it is removed so the test keeps
+    // exercising the classic layout the beforeEach pins.)
     const { user } = await renderCommandStudio();
     await settle();
     await user.click(screen.getByTestId("workspace-tab-code"));
@@ -517,9 +522,9 @@ describe("CommandStudio — canvas-first 2-zone layout", () => {
   });
 
   it("keeps the preview as a single workspace tab on compact viewports", async () => {
-    // 1200px — laptop tier.
+    // 1200px — laptop tier. (Same dead "board" legacy write removed
+    // as in the desktop test above — this suite pins classic.)
     globalThis.__TEST_VIEWPORT_WIDTH__ = 1200;
-    localStorage.setItem("litt:studio:layout-mode", "board");
     const { user } = await renderCommandStudio();
     await settle();
     await user.click(screen.getByTestId("workspace-tab-code"));

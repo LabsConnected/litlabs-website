@@ -110,13 +110,18 @@ describe("StudioShell", () => {
       "board",
     );
     expect(screen.getByTestId("studio-shell-header")).toBeInTheDocument();
-    // The board area holds floating panel placeholders; the chat
-    // placeholder is one panel among them (its top-center board
-    // slot), never a lone centered column, and the retired 2-zone
-    // chrome (bottom dock / mobile nav) is gone.
+    // Hybrid geometry (Larry, 2026-12-17): the chat placeholder
+    // sits in its fixed left column, a sibling of the board area —
+    // not a floating panel inside it — and the board area holds the
+    // floating panel placeholders. The retired 2-zone chrome
+    // (bottom dock / mobile nav) is gone.
     const board = screen.getByTestId("studio-shell-board");
     expect(board).toBeInTheDocument();
-    expect(board.contains(screen.getByTestId("studio-shell-chat"))).toBe(true);
+    const chat = screen.getByTestId("studio-shell-chat");
+    expect(board.contains(chat)).toBe(false);
+    expect(
+      chat.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(screen.getByTestId("studio-shell-panel-preview")).toBeInTheDocument();
     expect(screen.getByTestId("studio-shell-panel-files")).toBeInTheDocument();
     expect(screen.getByTestId("studio-shell-panel-media")).toBeInTheDocument();
