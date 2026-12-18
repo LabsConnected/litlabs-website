@@ -30,6 +30,7 @@ import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { Agent, fetch as undiciFetch, type Dispatcher } from "undici";
 import { findToolCallMarkup, hasToolCallEnvelope, recoverTextToolCalls, stripEnvelopeMarkup, stripToolCallMarkupText } from "./tool-call-markup";
 import { designFromBrief } from "./brief-design";
+import { sectionsFromBrief } from "./brief-sections";
 import { validateToolCallArgs } from "@litt/agent-core";
 import { SITE_URL } from "@/lib/siteConfig";
 import { logLLMCall, type LLMCallMetadata } from "@/lib/evals/braintrust";
@@ -2233,6 +2234,87 @@ export function deterministicComposeResponse(
     { title: "Custom work", text: "Tell us what you need — we confirm scope and timing first." },
     { title: "Follow-up care", text: "We check the finished work and stand behind it." },
   ];
+  // Sections the brief itself names (2026-12-18, second live plan
+  // failure): this list used to be fixed, so an asked-for "about
+  // section" and "photo gallery" missed the plan — the gallery wore
+  // the pack's testimonial-flavoured heading "Happy guests" and no
+  // about section existed at all — while an unrequested Reviews
+  // section rode along. Now: requested sections are added or made
+  // visible as what they are (About early, gallery headed "Gallery"),
+  // and the composer's own testimonials section is planned only when
+  // the brief asks for reviews. A brief naming no sections keeps the
+  // historical list otherwise untouched. (Pack-required sections,
+  // testimonials included, still arrive via repairSitePlan for pack
+  // builds — the pack contract is enforced there and at validation,
+  // including execution-time validation against the project's stored
+  // pack, so it is not this composer's call to remove them.)
+  const briefSections = sectionsFromBrief(lastUser);
+  const planSections: Array<Record<string, unknown>> = [
+    { kind: "services", heading: briefSections.menu && !briefSections.services ? "Menu" : "Services", items: services },
+    { kind: "gallery", heading: dog && !briefSections.gallery ? "Happy guests" : "Gallery", images: dog
+      ? ["dog grooming bath", "happy groomed dog", "dog haircut salon", "puppy grooming", "dog nail trim grooming", "dog brush grooming salon"]
+      : ["small business team", "workshop tools", "finished project", "customer service", "local business interior", "craftsman working"] },
+    { kind: "process", heading: "How it works", items: [
+      { title: "Tell us what you need", text: "Share the details in the booking form below." },
+      { title: "We confirm the plan", text: "We reply with timing and next steps to confirm." },
+      { title: dog ? "Groom day" : "We get it done", text: dog ? "Gentle handling, quality products, checked before pickup." : "Quality work, checked before we call it finished." },
+    ] },
+    { kind: "features", heading: "Why choose us", items: [
+      { title: "Local and accountable", text: town ? `Based in ${town} — you talk to the people doing the work.` : "You talk to the people doing the work." },
+      { title: "Clear communication", text: "Straight answers before, during, and after." },
+      { title: "Quality checked", text: "Finished work is checked before it is called done." },
+      { title: "Easy booking", text: "Request a time online in under a minute." },
+    ] },
+    { kind: "areas", heading: "Service area", towns: town ? [town, "Grand Haven", "Ferrysburg", "Fruitport"] : ["Local area"] },
+    { kind: "faq", heading: "Frequently asked questions", items: [
+      { question: "How do I get started?", answer: "Use the booking form and we will confirm the next step." },
+      { question: "What does it cost?", answer: dog ? "Sample prices are listed with each service; final price depends on size and coat." : "Pricing depends on the job — ask for a quote; no price is promised here." },
+      { question: "How soon can you help?", answer: "Timing depends on availability; we confirm it with you directly." },
+      { question: "What areas do you serve?", answer: "See the service area section; ask if your town is not listed." },
+      { question: "What should I prepare?", answer: dog ? "Bring your dog on a leash and tell us about any sensitivities." : "Share photos and details in your request so we can plan properly." },
+    ] },
+    ...(briefSections.reviews ? [{ kind: "testimonials", heading: "Reviews", items: [
+      { quote: "Sample review — friendly, careful, and our dog came home happy.", author: "Sample review" },
+    ] }] : []),
+    { kind: "booking", heading: "Book a visit", formKind: "reservation", button: "Request this time", fields: [
+      { name: "name", label: "Name", type: "text", required: true },
+      { name: "phone", label: "Phone", type: "tel", required: true },
+      { name: "email", label: "Email", type: "email" },
+      { name: dog ? "pet_name" : "details", label: dog ? "Pet name" : "Details", type: "text" },
+      ...(dog ? [{ name: "breed", label: "Breed", type: "text" }] : []),
+      { name: "service", label: "Service", type: "text" },
+      { name: "date", label: "Preferred date", type: "date" },
+      { name: "notes", label: "Notes", type: "textarea" },
+    ] },
+    { kind: "contact", heading: "Contact", items: [
+      { label: "Hours", value: "By appointment" },
+      { label: "Location", value: town ? `${town}, Michigan` : "Local service area" },
+    ] },
+    { kind: "footer", text: `${title}${town ? ` — ${town}, Michigan` : ""}` },
+  ];
+  if (briefSections.about) {
+    planSections.splice(1, 0, { kind: "about", heading: "About", text: dog
+      ? `Welcome to ${title}. Gentle grooming and spa care for ${town ? `${town} dogs` : "dogs"} — every visit starts with a calm hello and a coat check, then a warm bath, careful drying, and a finish matched to your dog's coat and comfort.`
+      : `Welcome to ${title} — quality service, clear communication, and easy booking. Tell us what you need and we will confirm the plan, timing, and price before any work starts.` });
+  }
+  if (briefSections.menu && briefSections.services) {
+    planSections.splice(1, 0, { kind: "menu", heading: "Menu", items: services });
+  }
+  if (briefSections.pricing && !briefSections.services) {
+    planSections.splice(2, 0, { kind: "pricing", heading: "Pricing", plans: [
+      { name: "Sample package", price: "Ask for pricing", features: ["Sample pricing — final quote confirmed before work starts"] },
+    ] });
+  }
+  if (briefSections.hours) {
+    // Same honest placeholder repairSitePlan synthesizes for packs:
+    // hours are facts, so the plan promises none it was not given.
+    const contactIdx = planSections.findIndex((s) => s.kind === "contact");
+    planSections.splice(contactIdx >= 0 ? contactIdx : planSections.length, 0, {
+      kind: "hours", heading: "Hours",
+      items: [{ day: "Visit", hours: "By appointment — book online for current hours" }],
+      text: "By appointment — book online for current availability.",
+    });
+  }
   return {
     text: "Here is the plan — tap Continue and I will build it.",
     toolCalls: [{
@@ -2253,49 +2335,7 @@ export function deterministicComposeResponse(
           href: "#booking",
           image: dog ? "dog grooming salon happy dog" : "small business team working",
         },
-        sections: [
-          { kind: "services", heading: "Services", items: services },
-          { kind: "gallery", heading: dog ? "Happy guests" : "Gallery", images: dog
-            ? ["dog grooming bath", "happy groomed dog", "dog haircut salon", "puppy grooming", "dog nail trim grooming", "dog brush grooming salon"]
-            : ["small business team", "workshop tools", "finished project", "customer service", "local business interior", "craftsman working"] },
-          { kind: "process", heading: "How it works", items: [
-            { title: "Tell us what you need", text: "Share the details in the booking form below." },
-            { title: "We confirm the plan", text: "We reply with timing and next steps to confirm." },
-            { title: dog ? "Groom day" : "We get it done", text: dog ? "Gentle handling, quality products, checked before pickup." : "Quality work, checked before we call it finished." },
-          ] },
-          { kind: "features", heading: "Why choose us", items: [
-            { title: "Local and accountable", text: town ? `Based in ${town} — you talk to the people doing the work.` : "You talk to the people doing the work." },
-            { title: "Clear communication", text: "Straight answers before, during, and after." },
-            { title: "Quality checked", text: "Finished work is checked before it is called done." },
-            { title: "Easy booking", text: "Request a time online in under a minute." },
-          ] },
-          { kind: "areas", heading: "Service area", towns: town ? [town, "Grand Haven", "Ferrysburg", "Fruitport"] : ["Local area"] },
-          { kind: "faq", heading: "Frequently asked questions", items: [
-            { question: "How do I get started?", answer: "Use the booking form and we will confirm the next step." },
-            { question: "What does it cost?", answer: dog ? "Sample prices are listed with each service; final price depends on size and coat." : "Pricing depends on the job — ask for a quote; no price is promised here." },
-            { question: "How soon can you help?", answer: "Timing depends on availability; we confirm it with you directly." },
-            { question: "What areas do you serve?", answer: "See the service area section; ask if your town is not listed." },
-            { question: "What should I prepare?", answer: dog ? "Bring your dog on a leash and tell us about any sensitivities." : "Share photos and details in your request so we can plan properly." },
-          ] },
-          { kind: "testimonials", heading: "Reviews", items: [
-            { quote: "Sample review — friendly, careful, and our dog came home happy.", author: "Sample review" },
-          ] },
-          { kind: "booking", heading: "Book a visit", formKind: "reservation", button: "Request this time", fields: [
-            { name: "name", label: "Name", type: "text", required: true },
-            { name: "phone", label: "Phone", type: "tel", required: true },
-            { name: "email", label: "Email", type: "email" },
-            { name: dog ? "pet_name" : "details", label: dog ? "Pet name" : "Details", type: "text" },
-            ...(dog ? [{ name: "breed", label: "Breed", type: "text" }] : []),
-            { name: "service", label: "Service", type: "text" },
-            { name: "date", label: "Preferred date", type: "date" },
-            { name: "notes", label: "Notes", type: "textarea" },
-          ] },
-          { kind: "contact", heading: "Contact", items: [
-            { label: "Hours", value: "By appointment" },
-            { label: "Location", value: town ? `${town}, Michigan` : "Local service area" },
-          ] },
-          { kind: "footer", text: `${title}${town ? ` — ${town}, Michigan` : ""}` },
-        ],
+        sections: planSections,
       },
     }],
     finishReason: "tool_calls",

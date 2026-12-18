@@ -40,6 +40,85 @@ describe("instant approval plan (Larry 2026-12-13)", () => {
     expect(inputs.theme).toBe("ocean");
     expect(inputs.accentHue).toBe(210);
   });
+  it("plans the brief's own sections: About and Gallery in, Reviews out (2026-12-18 live defect)", () => {
+    const brief =
+      "Build a one-page website for a dog grooming business in Spring Lake, Michigan. " +
+      "Services with prices, about section, photo gallery, hours, and a booking form with " +
+      "name, phone, dog breed, and preferred date. Dark design with green accents.";
+    const res = deterministicComposeResponse([{ role: "user", content: brief }] as never[], tools);
+    const inputs = res?.toolCalls?.[0]?.inputs as { sections: Array<Record<string, unknown>> };
+    const kinds = inputs.sections.map((s) => s.kind);
+    const headings = inputs.sections.map((s) => String(s.heading ?? ""));
+    // Requested sections are present, and visible as what they are.
+    expect(kinds).toContain("services");
+    expect(kinds).toContain("about");
+    expect(kinds).toContain("gallery");
+    expect(kinds).toContain("hours");
+    expect(kinds).toContain("booking");
+    expect(headings).toContain("About");
+    expect(headings).toContain("Gallery");
+    // About sits early, gallery right after it, both after Services.
+    expect(kinds.indexOf("about")).toBe(kinds.indexOf("services") + 1);
+    expect(kinds.indexOf("gallery")).toBe(kinds.indexOf("about") + 1);
+    // Nothing testimonial-shaped the brief did not ask for.
+    expect(kinds).not.toContain("testimonials");
+    expect(headings).not.toContain("Reviews");
+    expect(headings).not.toContain("Happy guests");
+  });
+  it("the live path (composer + brief-aware repair) yields the brief's sections and still pack-validates", () => {
+    const brief =
+      "Build a one-page website for a dog grooming business in Spring Lake, Michigan. " +
+      "Services with prices, about section, photo gallery, hours, and a booking form with " +
+      "name, phone, dog breed, and preferred date. Dark design with green accents.";
+    const res = deterministicComposeResponse([{ role: "user", content: brief }] as never[], tools);
+    const inputs = res?.toolCalls?.[0]?.inputs as Record<string, unknown>;
+    const pack = getPack("pets-animals");
+    expect(pack).toBeTruthy();
+    const repaired = repairSitePlan(inputs, pack!, { userBrief: brief });
+    const sections = repaired.sections as Array<Record<string, unknown>>;
+    const kinds = sections.map((s) => s.kind);
+    // Exactly one about section (the composer's — repair must not
+    // top up a second "How we care" beside it), headed as asked.
+    expect(kinds.filter((k) => k === "about")).toHaveLength(1);
+    expect(sections.find((s) => s.kind === "about")?.heading).toBe("About");
+    expect(sections.find((s) => s.kind === "gallery")?.heading).toBe("Gallery");
+    for (const kind of ["services", "hours", "booking"]) expect(kinds).toContain(kind);
+    const v = validateSitePlan(repaired, { pack: pack! });
+    expect(v.errors).toEqual([]);
+    expect(v.ok).toBe(true);
+  });
+  it("keeps the composer's testimonials section when the brief asks for reviews", () => {
+    const res = deterministicComposeResponse(
+      [{ role: "user", content: "Build a website for a dog grooming business in Spring Lake with services and a reviews section." }] as never[],
+      tools,
+    );
+    const inputs = res?.toolCalls?.[0]?.inputs as { sections: Array<Record<string, unknown>> };
+    expect(inputs.sections.map((s) => s.kind)).toContain("testimonials");
+    expect(inputs.sections.find((s) => s.kind === "testimonials")?.heading).toBe("Reviews");
+  });
+  it("a brief naming no sections keeps the historical plan shape and the pack default", () => {
+    const res = deterministicComposeResponse(
+      [{ role: "user", content: "Build a website for my dog grooming business in Spring Lake, Michigan." }] as never[],
+      tools,
+    );
+    const inputs = res?.toolCalls?.[0]?.inputs as Record<string, unknown> & { sections: Array<Record<string, unknown>> };
+    // Historical composer list, gallery still wearing the pack label —
+    // the only change is the composer's own testimonials section,
+    // which is now brief-gated (see the Reviews test above).
+    expect(inputs.sections.map((s) => s.kind)).toEqual([
+      "services", "gallery", "process", "features", "areas", "faq", "booking", "contact", "footer",
+    ]);
+    expect(inputs.sections.find((s) => s.kind === "gallery")?.heading).toBe("Happy guests");
+    // Through brief-less repair the pack default is restored whole:
+    // pack-required testimonials included, validation green.
+    const pack = getPack("pets-animals");
+    const repaired = repairSitePlan(inputs, pack!);
+    const kinds = (repaired.sections as Array<Record<string, unknown>>).map((s) => s.kind);
+    expect(kinds).toContain("testimonials");
+    const v = validateSitePlan(repaired, { pack: pack! });
+    expect(v.errors).toEqual([]);
+    expect(v.ok).toBe(true);
+  });
   it("repaired plan passes pack validation (pet name bounce regression)", () => {
     const res = deterministicComposeResponse(ask, tools);
     const inputs = res?.toolCalls?.[0]?.inputs as Record<string, unknown>;
