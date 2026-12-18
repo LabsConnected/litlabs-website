@@ -242,10 +242,21 @@ export function defaultBoardLayout(projectType: BoardProjectType): BoardLayoutSt
  * clampRectInsideArea: the whole panel, controls included, lands
  * inside the area; width/height shrink to the area when the area
  * itself is smaller than the panel. Pure.
+ *
+ * The area is a visible REGION (origin + size, BoardSeedArea), the
+ * same region the drop clamp enforces — NOT a bare size. A size-only
+ * area silently assumes origin (0,0), but under pan the visible top
+ * sits at a negative board y: a panel the user dragged flush to the
+ * top edge lives at that negative y, and a (0,0)-origin rescue
+ * snapped it back down by exactly the pan offset on the next window
+ * shrink — the drag-to-top gap (Larry, 2026-12-18) surviving the
+ * #1303 drag fix through the rescue path. Callers that know the
+ * camera pass the region; size-only callers keep the old origin
+ * behavior.
  */
 export function clampPanelsToArea(
   panels: Record<BoardPanelId, BoardPanelState>,
-  area: { width: number; height: number },
+  area: BoardSeedArea,
 ): Record<BoardPanelId, BoardPanelState> {
   const next = {} as Record<BoardPanelId, BoardPanelState>;
   for (const id of BOARD_PANEL_IDS) {

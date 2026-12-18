@@ -27,6 +27,7 @@ import {
   seedPanelRect,
   tidyPanels,
   topZ,
+  type BoardSeedArea,
 } from "../components/board/board-layout";
 import {
   BOARD_CHAT_UNTOUCHED_DEFAULT_RECT,
@@ -247,8 +248,12 @@ interface BoardLayoutStore {
 
   /** Reachability guard: pull panels stranded outside a shrunken board
    *  area back inside it. Never opens, closes or rearranges a panel that
-   *  is already reachable — it only rescues off-canvas ones. */
-  clampPanels: (scope: string, area: { width: number; height: number }) => void;
+   *  is already reachable — it only rescues off-canvas ones. The area is
+   *  the board's visible REGION (origin + size): under pan, a panel
+   *  dragged flush to the top edge sits at a negative board y, and a
+   *  size-only (origin 0,0) rescue would snap it back down by the pan
+   *  offset on the next window shrink (Larry, 2026-12-18). */
+  clampPanels: (scope: string, area: BoardSeedArea) => void;
   /** Tidy addition: snap open panels into a clean grid (user-invoked). */
   tidy: (scope: string, area: { width: number; height: number }) => void;
   /** Zoom-out overview addition: frame all open panels; toggling again
