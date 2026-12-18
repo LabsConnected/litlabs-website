@@ -49,7 +49,7 @@
 import type { WorkspaceChangeEvidence } from "@/lib/studio/completion-evidence";
 
 export interface RunFailureContributor {
-  kind: "model_routes" | "tool_failure" | "verification_unknown" | "honest_failure" | "missing_assets" | "deployment_missing";
+  kind: "model_routes" | "tool_failure" | "verification_unknown" | "honest_failure" | "missing_assets" | "deployment_missing" | "unresolved_writes";
   /** Set for tool_failure contributors. */
   toolId?: string;
   /** Sanitized, user-record-safe detail (tool summaries and loop
@@ -127,12 +127,22 @@ export interface RunSettlementInput {
    * tool success flag alone is not verification.
    */
   deploymentVerified?: boolean;
+  /**
+   * Owner ruling (2026-12-17): a recovered write failure may only ride
+   * to COMPLETED when every required deliverable is independently
+   * verified. The loop computes this list — file-writing calls that
+   * failed and were never resolved by a later verified write covering
+   * the same path. Any entry makes COMPLETED impossible: the run
+   * settles FAILED (or PARTIAL semantics via the recorded contributors)
+   * until the write lands or the run is stopped.
+   */
+  unresolvedRequiredWrites?: readonly string[];
 }
 
 const MAX_TOOL_FAILURE_CONTRIBUTORS = 10;
 
 export function collectFailureContributors(
-  input: Pick<RunSettlementInput, "toolCalls" | "workspaceChange" | "failedHonestly" | "modelFailed" | "missingAssetRefs" | "deploymentRequired" | "deploymentVerified">,
+  input: Pick<RunSettlementInput, "toolCalls" | "workspaceChange" | "failedHonestly" | "modelFailed" | "missingAssetRefs" | "deploymentRequired" | "deploymentVerified" | "unresolvedRequiredWrites">,
 ): RunFailureContributor[] {
   const contributors: RunFailureContributor[] = [];
   for (const call of input.toolCalls) {
@@ -184,6 +194,13 @@ export function collectFailureContributors(
       detail:
         "This run was asked to publish, but no deployment completed with a verified " +
         "live URL, so the publish milestone was not reached.",
+    });
+  }
+  if (input.unresolvedRequiredWrites && input.unresolvedRequiredWrites.length > 0) {
+    contributors.push({
+      kind: "unresolved_writes",
+      detail:
+        `Required file write(s) never landed or could not be verified: ${input.unresolvedRequiredWrites.join(", ")}.`,
     });
   }
   return contributors;
@@ -283,6 +300,13 @@ export function settleRunOutcome(input: RunSettlementInput): RunSettlement {
   // completed-with-warning upgrade below. (Cancellation above
   // still wins, with the missing deployment recorded.)
   if (input.deploymentRequired && !input.deploymentVerified) {
+    return { outcome: "failed", failureContributors };
+  }
+  // Owner ruling (2026-12-17): an unresolved required write can never
+  // settle COMPLETED — not even via the completed-with-warning upgrade.
+  // Every required deliverable must be independently verified; a write
+  // that failed and was never re-landed is an unverified deliverable.
+  if (input.unresolvedRequiredWrites && input.unresolvedRequiredWrites.length > 0) {
     return { outcome: "failed", failureContributors };
   }
   if (input.modelFailed && !input.failedHonestly && deliverableSucceeded(input)) {

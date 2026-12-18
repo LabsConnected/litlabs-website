@@ -47,8 +47,9 @@ const PAGE = [
   "</head><body><h1>Harbor Lights Coffee</h1><p>Your daily dose of coastal calm.</p></body></html>",
 ].join("\n");
 
-function diskTransport(initial: Record<string, string> = {}, opts: { cleanGit?: boolean; dropWritePaths?: Set<string> } = {}) {
+function diskTransport(initial: Record<string, string> = {}, opts: { cleanGit?: boolean; dropWritePaths?: Set<string>; dropWritePathsOnce?: Set<string> } = {}) {
   const disk = new Map<string, string>(Object.entries(initial));
+  const droppedOnce = new Set<string>();
   const transport = {
     workspaceId: "ws-test",
     userId: "u-test",
@@ -60,7 +61,12 @@ function diskTransport(initial: Record<string, string> = {}, opts: { cleanGit?: 
       return { content, size: content.length };
     }),
     writeFile: vi.fn(async (path: string, content: string) => {
-      if (!opts.dropWritePaths?.has(path)) disk.set(path, content);
+      if (opts.dropWritePaths?.has(path)) return;
+      if (opts.dropWritePathsOnce?.has(path) && !droppedOnce.has(path)) {
+        droppedOnce.add(path);
+        return;
+      }
+      disk.set(path, content);
     }),
     applyPatch: vi.fn(async (path: string, patches: Array<{ search: string; replace: string }>) => {
       let content = disk.get(path);
@@ -269,7 +275,7 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
     expect(result.cancelled).toBe(false);
   });
 
-  it("a file-writing call contradicted by read-back fails at the handler; the run settles on verified writes only", async () => {
+  it("a file-writing call contradicted by read-back fails at the handler; an unresolved required write settles FAILED", async () => {
     const { transport } = diskTransport(
       { "app.js": "stale();" },
       { cleanGit: true, dropWritePaths: new Set(["app.js"]) },
@@ -292,17 +298,41 @@ describe("P0 F1 — validation-bounce recovery (production run c2963c68 shape)",
     const dropped = writes.find((c) => c.paths?.includes("app.js"));
     expect(dropped?.success).toBe(false);
     expect(dropped?.persisted).not.toBe(true);
-    // Contract change (2026-12-17, handleFilesWrite read-back): the
-    // contradicted write now fails AT THE HANDLER instead of recording
-    // success + persisted:false, so it no longer counts as a "successful
-    // file-writing call" for the every-write-verified gate. The run
-    // settles on the writes that DID verify — "completed" here means
-    // index.html landed and was proven; app.js's failure is recorded as
-    // an honest tool failure the model was told about. Flagged for owner
-    // review: this relaxes the old "any contradicted write fails the
-    // whole build" invariant to per-call honesty.
-    expect(result.runObservability?.outcome).toBe("completed");
+    // Owner ruling (2026-12-17): a recovered write failure may only
+    // settle COMPLETED when every required deliverable is independently
+    // verified. app.js was requested, its write failed, and no later
+    // verified write covered it — the run must settle FAILED, never
+    // COMPLETED on the strength of index.html alone.
+    expect(result.runObservability?.outcome).toBe("failed");
     expect(result.cancelled).toBe(false);
+    const unresolved = result.failureContributors?.find((c) => c.kind === "unresolved_writes");
+    expect(unresolved).toBeTruthy();
+  });
+
+  it("a failed write resolved by a later verified write on the same path still settles COMPLETED", async () => {
+    const { transport, disk } = diskTransport(
+      { "app.js": "stale();" },
+      { cleanGit: true, dropWritePathsOnce: new Set(["app.js"]) },
+    );
+    vi.mocked(callLLMWithTools)
+      .mockResolvedValueOnce(toolReply("files.write", { projectId: "p-test", path: "index.html", content: PAGE }, "tc-write-good"))
+      .mockResolvedValueOnce(toolReply("files.write", { projectId: "p-test", path: "app.js", content: "fresh();" }, "tc-write-dropped"))
+      // The model retries the same path; this attempt lands and reads back.
+      .mockResolvedValueOnce(toolReply("files.write", { projectId: "p-test", path: "app.js", content: "fresh();" }, "tc-write-retry"))
+      .mockResolvedValueOnce(textReply("Page built."));
+
+    const result = await runAgentLoopV2("build a page with a script", transport, {
+      ...BASE_CFG,
+      buildCapabilityGuard: { maxStepsWithoutFileWrite: 3 },
+    });
+
+    const writes = result.toolCalls.filter((c) => c.toolId === "files.write");
+    expect(writes.filter((c) => c.paths?.includes("app.js") && c.success)).toHaveLength(1);
+    expect(disk.get("app.js")).toBe("fresh();");
+    // The first app.js attempt failed but the retry verified — every
+    // required deliverable is proven, so the run may complete.
+    expect(result.runObservability?.outcome).toBe("completed");
+    expect(result.failureContributors?.some((c) => c.kind === "unresolved_writes")).toBe(false);
   });
 });
 

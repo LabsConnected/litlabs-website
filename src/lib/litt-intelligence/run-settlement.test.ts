@@ -237,3 +237,30 @@ describe("settleRunOutcome — milestone-aware settlement (coordination fix)", (
     expect(reason).toBe(`first line ${"x".repeat(400)} and the final word matters.`);
   });
 });
+
+describe("settleRunOutcome — unresolved required writes (owner ruling 2026-12-17)", () => {
+  const landed = {
+    cancelled: false,
+    toolCalls: [{ toolId: "files.write", success: true, summary: "index.html written", mutating: true }],
+    qualityVerdictOk: null,
+    workspaceChange: { status: "changed" as const },
+  };
+
+  it("an unresolved required write can never settle COMPLETED, including via completed-with-warning", () => {
+    const s = settleRunOutcome({
+      ...landed,
+      modelFailed: "NO_BUILD_CAPABLE_MODEL",
+      unresolvedRequiredWrites: ["files.write → app.js"],
+    });
+    expect(s.outcome).toBe("failed");
+    expect(s.completedWithWarning).toBeUndefined();
+    expect(s.failureContributors).toContainEqual(
+      expect.objectContaining({ kind: "unresolved_writes" }),
+    );
+  });
+
+  it("an empty unresolved list changes nothing — the landed build still completes", () => {
+    const s = settleRunOutcome({ ...landed, unresolvedRequiredWrites: [] });
+    expect(s.outcome).toBe("completed");
+  });
+});

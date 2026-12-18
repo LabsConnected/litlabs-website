@@ -1477,6 +1477,36 @@ function hasOnlyReadBackVerifiedBuildWrites(calls: AgentToolCallLogEntry[]): boo
   return writes.length > 0 && writes.every((call) => call.persisted === true);
 }
 
+/**
+ * Owner ruling (2026-12-17): a recovered write failure may only settle
+ * COMPLETED when every required deliverable is independently verified.
+ * A file-writing call that failed and was never resolved by a LATER
+ * successful file-writing call covering the same declared path is an
+ * unverified required write — settlement must fail the run rather than
+ * let surviving writes mask it. A pathless failure is resolved by any
+ * later successful file write (the deliverable landed through the
+ * run's write path; the failure cannot be attributed to one artifact).
+ * Bounced calls never executed and are not unresolved writes.
+ */
+function unresolvedRequiredWrites(calls: AgentToolCallLogEntry[]): string[] {
+  const unresolved: string[] = [];
+  for (let i = 0; i < calls.length; i++) {
+    const call = calls[i];
+    if (call.success || call.bounced === true || !call.mutating || !isFileWritingTool(call.toolId)) continue;
+    const paths = call.paths ?? [];
+    const resolved = calls.slice(i + 1).some((later) => {
+      if (!later.success || !later.mutating || !isFileWritingTool(later.toolId) || later.persisted === false) return false;
+      if (paths.length === 0) return true;
+      const laterPaths = later.paths ?? [];
+      return paths.some((p) => laterPaths.includes(p));
+    });
+    if (!resolved) {
+      unresolved.push(paths.length > 0 ? `${call.toolId} → ${paths.join(", ")}` : call.toolId);
+    }
+  }
+  return unresolved;
+}
+
 function unverifiedBuildMessage(change: WorkspaceChangeEvidence | undefined): string | undefined {
   if (change?.status === "changed") return undefined;
   return change?.status === "unchanged"
@@ -6944,6 +6974,7 @@ async function runAgentLoopV2Inner(
     missingAssetRefs,
     deploymentRequired,
     deploymentVerified: completedDeployment != null,
+    unresolvedRequiredWrites: unresolvedRequiredWrites(toolCallLog),
   });
   if (settlement.completedWithWarning) {
     localProgress.emit({ type: "status", summary: settlement.completedWithWarning });
@@ -11135,6 +11166,7 @@ async function resumeAgentLoopV2Inner(
     missingAssetRefs,
     deploymentRequired,
     deploymentVerified: completedDeployment != null,
+    unresolvedRequiredWrites: unresolvedRequiredWrites(toolCallLog),
   });
   if (settlement.completedWithWarning) {
     localProgress.emit({ type: "status", summary: settlement.completedWithWarning });
