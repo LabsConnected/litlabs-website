@@ -139,6 +139,15 @@ export interface StudioBoardProps {
   /** Binding hook: render the real system for a panel. */
   renderPanel?: (id: BoardPanelId) => ReactNode;
   /**
+   * No project is selected (live defect, Larry 2026-12-17): panels
+   * keep their real chrome — title bar, drag, minimize, close — but
+   * their content is the plain "Select or start a project" empty
+   * state, never a bound system running on an empty project id and
+   * never a blank shell. The board is summoned under the
+   * BOARD_NO_PROJECT_ID scope in this state.
+   */
+  noProject?: boolean;
+  /**
    * Hybrid phone stack: the bottom nav's Chat entry returns to the
    * chat column (the board is full-screen over it) instead of
    * summoning a chat panel — there is no chat panel anymore.
@@ -151,6 +160,7 @@ export default function StudioBoard({
   projectId,
   projectType = "website",
   renderPanel,
+  noProject = false,
   onReturnToChat,
 }: StudioBoardProps) {
   const { tokens } = useTheme();
@@ -654,7 +664,20 @@ export default function StudioBoard({
             onToggleMaximize={(id) => store.getState().toggleMaximize(scope, id, visibleRegion)}
             onClose={(id) => store.getState().closePanel(scope, id)}
           >
-            {renderPanel ? (
+            {noProject ? (
+              <div
+                data-testid={`board-panel-no-project-${panel.id}`}
+                className="flex h-full flex-col items-center justify-center gap-1 p-4 text-center"
+              >
+                <p className="text-xs font-semibold" style={{ color: tokens.text }}>
+                  Select or start a project
+                </p>
+                <p className="max-w-[240px] text-[11px] leading-4" style={{ color: tokens.textMuted }}>
+                  This panel works on a project. Pick one from the project
+                  menu, or describe what you want to build in the chat.
+                </p>
+              </div>
+            ) : renderPanel ? (
               renderPanel(panel.id)
             ) : (
               <div

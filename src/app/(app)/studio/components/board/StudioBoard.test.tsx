@@ -6,7 +6,21 @@ import StudioBoard from "./StudioBoard";
 import { overviewViewport, panelsBoundingBox } from "./board-layout";
 import { useBoardLayoutStore } from "../../stores/useBoardLayoutStore";
 import { useBoardSettingsStore } from "../../stores/useBoardSettingsStore";
-import { boardScopeKey } from "./board-types";
+import { BOARD_NO_PROJECT_ID, boardScopeKey } from "./board-types";
+import { defaultBoardLayout } from "./board-layout";
+
+// jsdom has no PointerEvent constructor; fireEvent falls back to a
+// generic Event that drops clientX/pointerId, which the panel drag
+// sessions read. A MouseEvent-based stub carries both (test
+// scaffolding only — same stub as BoardPanel.test.tsx).
+class PointerEventStub extends MouseEvent {
+  pointerId: number;
+  constructor(type: string, params: PointerEventInit & MouseEventInit = {}) {
+    super(type, params);
+    this.pointerId = params.pointerId ?? 0;
+  }
+}
+globalThis.PointerEvent = PointerEventStub as typeof PointerEvent;
 
 const USER = "user_1";
 const PROJECT = "project_1";
@@ -529,6 +543,94 @@ describe("StudioBoard phone layout (Finish Spec)", () => {
     expect(store.getState().scopes[SCOPE].panels.chat.open).toBe(false);
     expect(screen.queryByTestId("board-panel-chat")).toBeNull();
     vi.unstubAllGlobals();
+  });
+});
+
+describe("StudioBoard — no project selected (live defect, Larry 2026-12-17)", () => {
+  const NP_SCOPE = boardScopeKey(USER, BOARD_NO_PROJECT_ID);
+
+  function renderNoProjectBoard() {
+    return render(
+      <ThemeProvider>
+        <StudioBoard
+          userId={USER}
+          projectId={BOARD_NO_PROJECT_ID}
+          projectType="website"
+          noProject
+          renderPanel={() => <div data-testid="bound-system-must-not-render" />}
+        />
+      </ThemeProvider>,
+    );
+  }
+
+  it("panels render real chrome: a title bar with the panel name plus minimize and close controls", () => {
+    renderNoProjectBoard();
+    for (const [id, title] of [
+      ["preview", "Static View"],
+      ["files", "Files"],
+      ["media", "Media"],
+    ] as const) {
+      expect(screen.getByTestId(`board-panel-${id}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`board-panel-title-${id}`)).toHaveTextContent(title);
+      expect(screen.getByTestId(`board-panel-minimize-${id}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`board-panel-close-${id}`)).toBeInTheDocument();
+    }
+  });
+
+  it("panel content is the plain 'Select or start a project' empty state — no bound system runs on an empty project", () => {
+    renderNoProjectBoard();
+    for (const id of ["preview", "files", "media"]) {
+      expect(screen.getByTestId(`board-panel-no-project-${id}`)).toHaveTextContent(
+        "Select or start a project",
+      );
+    }
+    expect(screen.queryByTestId("bound-system-must-not-render")).toBeNull();
+    expect(screen.queryByTestId("board-panel-slot-preview")).toBeNull();
+  });
+
+  it("a panel drags by its title bar in the no-project state", () => {
+    renderNoProjectBoard();
+    const before = store.getState().scopes[NP_SCOPE].panels.preview.rect;
+    const header = screen.getByTestId("board-panel-header-preview");
+    fireEvent.pointerDown(header, { pointerId: 7, clientX: 150, clientY: 90 });
+    fireEvent.pointerMove(window, { pointerId: 7, clientX: 190, clientY: 125 });
+    fireEvent.pointerUp(window, { pointerId: 7, clientX: 190, clientY: 125 });
+    const after = store.getState().scopes[NP_SCOPE].panels.preview.rect;
+    expect(after.x).toBe(before.x + 40);
+    expect(after.y).toBe(before.y + 35);
+  });
+
+  it("close and minimize controls work in the no-project state", () => {
+    renderNoProjectBoard();
+    fireEvent.click(screen.getByTestId("board-panel-close-files"));
+    expect(screen.queryByTestId("board-panel-files")).toBeNull();
+    expect(store.getState().scopes[NP_SCOPE].panels.files.open).toBe(false);
+    fireEvent.click(screen.getByTestId("board-panel-minimize-media"));
+    expect(screen.queryByTestId("board-panel-media")).toBeNull();
+    expect(screen.getByTestId("board-tray-restore-media")).toBeInTheDocument();
+  });
+
+  it("a saved layout in the no-project scope restores as real titled panels, never blank shells", () => {
+    // A layout saved while no project was selected — with panels
+    // deliberately stacked on one rect, the worst restore case.
+    const layout = defaultBoardLayout("website");
+    for (const id of ["preview", "files", "media"] as const) {
+      layout.panels[id] = {
+        ...layout.panels[id],
+        open: true,
+        minimized: false,
+        rect: { x: 24, y: 72, width: 500, height: 400 },
+      };
+    }
+    store.setState({ scopes: { [NP_SCOPE]: layout } });
+    renderNoProjectBoard();
+    for (const id of ["preview", "files", "media"]) {
+      expect(screen.getByTestId(`board-panel-title-${id}`)).not.toHaveTextContent("");
+      expect(screen.getByTestId(`board-panel-close-${id}`)).toBeInTheDocument();
+      expect(screen.getByTestId(`board-panel-no-project-${id}`)).toHaveTextContent(
+        "Select or start a project",
+      );
+    }
   });
 });
 
