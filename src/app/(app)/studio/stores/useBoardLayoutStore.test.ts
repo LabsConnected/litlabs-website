@@ -155,6 +155,26 @@ describe("panel window actions", () => {
   });
 });
 
+describe("clampPanels reachability rescue", () => {
+  it("keeps a panel dragged flush to the visible top under pan (region origin, not board origin)", () => {
+    // Panned board: the visible top is at board y=-190. The user
+    // dragged Preview flush to it; a window shrink fires the rescue
+    // with the visible region, and the panel must stay at -190 —
+    // a size-only rescue snapped it to y=0, the pan offset below
+    // the top edge (Larry, 2026-12-18).
+    store.getState().setViewport(SCOPE, { panX: 60, panY: 190, scale: 1 });
+    store.getState().setPanelRect(SCOPE, "preview", { x: 40, y: -190, width: 700, height: 532 });
+    store.getState().clampPanels(SCOPE, { x: -60, y: -190, width: 1500, height: 900 });
+    expect(layout().panels.preview.rect).toEqual({ x: 40, y: -190, width: 700, height: 532 });
+  });
+
+  it("still rescues a panel stranded outside the visible region back inside it", () => {
+    store.getState().setPanelRect(SCOPE, "files", { x: 40, y: -700, width: 436, height: 296 });
+    store.getState().clampPanels(SCOPE, { x: -60, y: -190, width: 1500, height: 900 });
+    expect(layout().panels.files.rect.y).toBe(-190);
+  });
+});
+
 describe("tidy + overview actions", () => {
   it("tidy snaps the open panels into the area grid", () => {
     store.getState().tidy(SCOPE, { width: 1200, height: 800 });
