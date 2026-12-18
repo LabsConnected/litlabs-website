@@ -315,6 +315,7 @@ export default function StudioPreviewPanel({
   inspectorTool = "select",
   snapEnabled = true,
   onBridgeMessage,
+  maximizeScope = "viewport",
 }: {
   projectId: string | null;
   projectName: string | null;
@@ -351,6 +352,18 @@ export default function StudioPreviewPanel({
   snapEnabled?: boolean;
   /** Every recognized bridge message (select/hover/geometry-commit/…). */
   onBridgeMessage?: (type: string, payload: unknown) => void;
+  /**
+   * Where this panel's own Maximize goes (walk fix, 2026-12-18).
+   * "viewport" (default) keeps the original behavior: the panel
+   * escapes to a fixed full-screen layer — right for the floating
+   * PiP home. "container" keeps the maximized panel INSIDE its
+   * positioned ancestor (the Board window): as a Board panel the
+   * viewport layer slid under shell chrome that outranks z-300 and
+   * let the chat column cover the preview's left side, cutting the
+   * headline. The Board instance passes "container"; every other
+   * home is unchanged.
+   */
+  maximizeScope?: "viewport" | "container";
 }) {
   const { getToken } = useClerkAuth();
   const [state, setState] = useState<PreviewState>(projectId ? "loading" : "not_started");
@@ -1672,7 +1685,7 @@ export default function StudioPreviewPanel({
       });
 
   return (
-    <div className={`flex h-full min-h-0 flex-col ${maximized ? "fixed inset-0 z-[300] p-3" : ""}`} data-testid="studio-preview-panel" data-project-id={projectId ?? ""}>
+    <div className={`flex h-full min-h-0 flex-col ${maximized ? (maximizeScope === "container" ? "absolute inset-0 z-[300] p-3" : "fixed inset-0 z-[300] p-3") : ""}`} data-testid="studio-preview-panel" data-project-id={projectId ?? ""}>
       {/* Compact header — optimized for permanent side column.
           Horizontally scrollable: on narrow phones the action buttons
           (refresh/restart/stop/copy/maximize) would otherwise be cut off

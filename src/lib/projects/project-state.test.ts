@@ -193,6 +193,70 @@ describe("describeProjectState — reference derivation (used by /projects)", ()
     }
   });
 
+  it("the walk's raw runtime refusal never renders on the card (walk fix, 2026-12-18)", () => {
+    // Larry's screenshot, 2026-12-18 16:58 ET: the litlabs-website
+    // card printed this stored runtimeError verbatim, JSON and all.
+    const raw =
+      'Preview start failed (503): {"error":"Host execution is disabled in production (preview.start); a verified sandbox is required","code":"HOST_EXECUTION_DISABLED"}';
+    const s = describeProjectState(
+      {
+        workspaceStatus: "ready",
+        runtimeStatus: "failed",
+        updatedAt: iso(1000),
+        runtimeError: raw,
+      },
+      NOW,
+    );
+    expect(s.label).toBe("Repo workspace unavailable");
+    expect(s.detail).not.toContain("HOST_EXECUTION_DISABLED");
+    expect(s.detail).not.toContain("503");
+    expect(s.detail).not.toContain("{");
+    expect(s.detail).not.toContain(raw);
+    expect(s.canRetry).toBe(false);
+  });
+
+  it("a stale runtime HOST_EXECUTION_DISABLED verdict reads as plain Preview failed when the sandbox IS available", () => {
+    const s = describeProjectState(
+      {
+        workspaceStatus: "ready",
+        runtimeStatus: "failed",
+        updatedAt: iso(1000),
+        runtimeError:
+          'Preview start failed (503): {"error":"Host execution is disabled in production","code":"HOST_EXECUTION_DISABLED"}',
+        sandboxAvailable: true,
+      },
+      NOW,
+    );
+    expect(s.label).toBe("Preview failed");
+    expect(s.detail).toBe(
+      "The preview failed to start. Your files are safe — open the project to try again.",
+    );
+  });
+
+  it("any runtime error embedding JSON, a machine code, or a status number falls back to plain words", () => {
+    for (const runtimeError of [
+      'Preview start failed (503): {"error":"boom"}',
+      "Preview start failed: WORKSPACE_NOT_PROVISIONED",
+      "Preview start failed with status 502 from the host",
+      "Preview start failed: Workspace not provisioned",
+    ]) {
+      const s = describeProjectState(
+        {
+          workspaceStatus: "ready",
+          runtimeStatus: "failed",
+          updatedAt: iso(1000),
+          runtimeError,
+        },
+        NOW,
+      );
+      expect(s.label).toBe("Preview failed");
+      expect(s.detail).toBe(
+        "The preview failed to start. Your files are safe — open the project to try again.",
+      );
+      expect(s.detail).not.toContain(runtimeError);
+    }
+  });
+
   it("failed runtime reads as Preview failed", () => {
     const s = describeProjectState(
       { workspaceStatus: "ready", runtimeStatus: "failed", updatedAt: iso(1000) },

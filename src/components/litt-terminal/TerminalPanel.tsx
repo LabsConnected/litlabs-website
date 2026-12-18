@@ -744,7 +744,13 @@ export const TerminalPanel = forwardRef<
             if (prepErr instanceof WorkspaceNotReadyError && prepErr.detail === "Workspace not found on terminal server") {
               term.writeln("\x1b[33m⚠ Your workspace is ready in LiTT — the terminal server can't run commands for it yet.\x1b[0m");
               term.writeln(`\x1b[90m   ${TERMINAL_EXECUTION_OFF_MESSAGE}\x1b[0m`);
-              onLog?.("[WORKSPACE] Still not on the terminal server after prepare — settling as commands-off (sandbox not proven)");
+              // Plain words only (walk fix, 2026-12-18): this log
+              // line renders in the Terminal/Logs panel — Larry saw
+              // the old engineer wording ("Still not on the terminal
+              // server… sandbox not proven") as a yellow banner on
+              // his phone. The Activity log carries the same approved
+              // plain sentence the terminal and the store already use.
+              onLog?.(`[WORKSPACE] ${TERMINAL_EXECUTION_OFF_MESSAGE}`);
               terminalStore.setError(TERMINAL_EXECUTION_OFF_MESSAGE);
               terminalStore.setFailureStage("isolation_disabled");
               terminalStore.setStatus("unavailable");
@@ -755,7 +761,7 @@ export const TerminalPanel = forwardRef<
             // a provisioning failure the user could retry.
             if (prepErr instanceof HostExecutionDisabledError) {
               term.writeln(`\x1b[33m⚠ ${HOST_EXECUTION_UNAVAILABLE_MESSAGE}\x1b[0m`);
-              onLog?.("[WORKSPACE] Host execution disabled — repo workspace unavailable on the hosted service");
+              onLog?.(`[WORKSPACE] ${HOST_EXECUTION_UNAVAILABLE_MESSAGE}`);
               terminalStore.setError(HOST_EXECUTION_UNAVAILABLE_MESSAGE);
               terminalStore.setFailureStage("isolation_disabled");
               terminalStore.setStatus("unavailable");

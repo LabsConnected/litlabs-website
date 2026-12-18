@@ -824,7 +824,14 @@ export default function CommandComposer({
         <button type="button" onClick={() => setTtsPopoverOpen((v) => !v)} className="relative grid h-11 w-11 shrink-0 place-items-center rounded-xl border transition" style={{ color: ttsPopoverOpen ? "#177a36" : "var(--text-muted)", borderColor: ttsPopoverOpen ? "var(--studio-border-strong)" : "transparent", backgroundColor: ttsPopoverOpen ? "rgba(23,122,54,0.08)" : "transparent" }} aria-label="Chat settings" title="Settings" aria-expanded={ttsPopoverOpen} data-testid="composer-settings-button">
           <Settings size={18} className="pointer-events-none shrink-0" />{executionHint ? <span data-testid="settings-status-dot" className="absolute right-1 top-1 h-2 w-2 rounded-full" style={{ backgroundColor: "#e3b341" }} /> : null}
         </button>
-        {compact && modelLabel && onOpenSelector && (
+        {/* Model chip on EVERY form factor (walk fix, 2026-12-18):
+            PR #1316 gated this chip on `compact`, which only the
+            phone layout passes, so desktop Studio showed no model
+            name in or near the composer — only "LiTT Auto" in the
+            Operator status line. The label comes from the same
+            useStudioModelStore object that drives sends, so the
+            chip and the sent model can never drift apart. */}
+        {modelLabel && onOpenSelector && (
           <button type="button" onClick={onOpenSelector} className="flex h-11 min-w-0 shrink items-center rounded-xl border px-2 text-[11px] font-bold transition active:scale-95" style={{ borderColor: "color-mix(in srgb, var(--litt-primary) 40%, transparent)", color: "var(--litt-primary)" }} aria-label={`Change model, current ${modelLabel}`} data-testid="composer-model-chip">
             <span className="max-w-[110px] truncate">{modelLabel}</span>
           </button>

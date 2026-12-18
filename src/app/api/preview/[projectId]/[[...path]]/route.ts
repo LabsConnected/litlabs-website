@@ -139,6 +139,47 @@ function validatePreviewPath(segments: string[]): string | null {
   return null;
 }
 
+/**
+ * Walk fix (2026-12-18): the /projects card renders this route's
+ * index.html in an <iframe> as the card's preview art. When the
+ * workspace isn't set up, the route answered with a JSON body
+ * ({"error":"Workspace not provisioned"}) and the iframe painted
+ * that raw JSON on the card — the QA scan's "Workspace not
+ * provisioned on cards" sighting that desktop text searches could
+ * never find, because the wording lived in the iframe body, not the
+ * card's own text. A DOCUMENT request (the entry page itself) now
+ * gets a plain-words HTML page for the not-ready / not-found /
+ * signed-out states; asset and API requests keep their JSON errors.
+ */
+function isDocumentPath(segments: string[]): boolean {
+  if (segments.length === 0) return true;
+  // Token prefix with no file part → the entry document (index.html).
+  if (segments.length === 2 && segments[0] === "t") return true;
+  const last = segments[segments.length - 1] ?? "";
+  return /\.html?$/i.test(last);
+}
+
+function documentMessageResponse(message: string, status: number): NextResponse {
+  const body = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Preview</title></head>
+<body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#0b0f0c;color:#a7b3a9;font:14px/1.5 system-ui,sans-serif;">
+<p style="max-width:32ch;text-align:center;padding:1rem;">${message}</p>
+</body>
+</html>`;
+  return new NextResponse(body, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+const PREVIEW_NOT_READY_MESSAGE =
+  "This project's preview isn't ready yet. Open the project in Studio to finish setting it up.";
+
 export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ projectId: string; path?: string[] }> },
@@ -197,12 +238,18 @@ export async function GET(
     }
   }
   if (!userId) {
+    if (isDocumentPath(segments)) {
+      return documentMessageResponse("Sign in to see this preview.", 401);
+    }
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   // Ownership enforced here: getProject returns null unless this user owns it.
   const project = await getProject(projectId, userId);
   if (!project) {
+    if (isDocumentPath(segments)) {
+      return documentMessageResponse("This project couldn't be found.", 404);
+    }
     return NextResponse.json({ error: "Project not found" }, { status: 404 });
   }
   const githubFallbackAvailable = hasGitHubFileFallback(project);
@@ -210,6 +257,9 @@ export async function GET(
   // in the www file store, served below with no terminal call.
   const wwwStatic = isWwwStaticWorkspaceId(project.workspaceId);
   if (!project.workspaceId && !githubFallbackAvailable) {
+    if (isDocumentPath(segments)) {
+      return documentMessageResponse(PREVIEW_NOT_READY_MESSAGE, 409);
+    }
     return NextResponse.json({ error: "Workspace not provisioned" }, { status: 409 });
   }
   if (

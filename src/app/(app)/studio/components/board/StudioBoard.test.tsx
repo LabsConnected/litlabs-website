@@ -171,7 +171,7 @@ describe("StudioBoard surface (board-only)", () => {
     expect(store.getState().scopes[SCOPE].panels.world.open).toBe(true);
   });
 
-  it("maximize receives the visible REGION in board coordinates — origin follows pan and scale", () => {
+  it("maximize receives the visible REGION in board coordinates — origin follows pan and scale, top inset by the toolbar clearance", () => {
     const toggleMaximize = vi.fn();
     store.setState({ toggleMaximize });
     renderBoard();
@@ -179,13 +179,17 @@ describe("StudioBoard surface (board-only)", () => {
     // coordinates is (-panX/scale, -panY/scale) = (100, 40), and the
     // visible size is the container divided by scale (jsdom measures
     // 0×0, floored to 1×1 by the board, so 1/2 rounds to 1).
+    // Walk fix (2026-12-18): the maximize region's top is inset by
+    // the floating toolbar's clearance — 56 screen px ÷ scale 2 =
+    // 28 board px — so a maximized panel's title bar never lands
+    // under the pill: y = 40 + 28 = 68, height floored at 1.
     act(() => {
       store.getState().setViewport(SCOPE, { panX: -200, panY: -80, scale: 2 });
     });
     fireEvent.click(screen.getByTestId("board-panel-maximize-preview"));
     expect(toggleMaximize).toHaveBeenCalledWith(SCOPE, "preview", {
       x: 100,
-      y: 40,
+      y: 68,
       width: 1,
       height: 1,
     });
@@ -497,6 +501,27 @@ describe("StudioBoard phone layout (Finish Spec)", () => {
     // The desktop pill toolbar is not the phone's navigation — it is
     // hidden (display:none via the hidden class) in this layout.
     expect(screen.getByTestId("board-summon-preview").closest("[data-board-chrome]")?.className).toContain("hidden");
+    vi.unstubAllGlobals();
+  });
+
+  it("no-project phone stack shows ONE placeholder, not a tower of empty boxes (walk fix, 2026-12-18)", () => {
+    mockPhoneViewport();
+    render(
+      <ThemeProvider>
+        <StudioBoard
+          userId={USER}
+          projectId={BOARD_NO_PROJECT_ID}
+          projectType="website"
+          noProject
+          renderPanel={() => <div data-testid="bound-system-must-not-render" />}
+        />
+      </ThemeProvider>,
+    );
+    // Three panels are open by default (preview, files, media) and
+    // each would render the "Select or start a project" placeholder —
+    // on the phone only the front one renders.
+    const placeholders = screen.getAllByText("Select or start a project");
+    expect(placeholders).toHaveLength(1);
     vi.unstubAllGlobals();
   });
 
