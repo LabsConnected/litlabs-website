@@ -39,6 +39,33 @@ describe("pack plan repair", () => {
     expect(html).toContain("By appointment");
     expect(html).not.toContain("Hours to confirm");
   });
+
+  // 2026-12-18: the archetype stomp above is for MODEL-chosen dark.
+  // When the user's brief itself asked for dark + green, repair must
+  // keep the brief's design — otherwise the approval card (which
+  // freezes the repaired plan) promises the pack default instead.
+  it("keeps a brief-stated dark theme and green accent through repair", () => {
+    const brief =
+      "Build a one-page website for a dog grooming business in Spring Lake, Michigan. " +
+      "Services with prices, about section, photo gallery, hours, and a booking form with " +
+      "name, phone, dog breed, and preferred date. Dark design with green accents.";
+    const repaired = repairSitePlan(thinDogPlan, PETS_ANIMALS_PACK, { userBrief: brief });
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+    expect(v.ok).toBe(true);
+    expect(v.plan?.theme).toBe("dark");
+    expect(v.plan?.accentHue).toBe(150);
+    const html = composeSiteHtml(v.plan!);
+    expect(html).toContain('data-theme="dark"');
+  });
+
+  it("still repairs to the pack default when the brief states no design", () => {
+    const repaired = repairSitePlan(thinDogPlan, PETS_ANIMALS_PACK, {
+      userBrief: "Build a website for my dog grooming shop in Spring Lake.",
+    });
+    expect(repaired.theme).toBe(PETS_ANIMALS_PACK.themeDefaults.theme);
+    expect(repaired.accentHue).toBe(PETS_ANIMALS_PACK.themeDefaults.accentHue);
+  });
 });
 
 describe("formatCoreSearchResults title-only results", () => {

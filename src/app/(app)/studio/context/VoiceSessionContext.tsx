@@ -49,6 +49,7 @@ import {
   getSpeechRecognitionCtor,
   isBrowserVoiceOutputSupported,
   isBrowserVoiceSupported,
+  SPOKEN_REPLIES_UNSUPPORTED_NOTE,
   listPickableVoices,
   loadBrowserVoices,
   pickBrowserVoice,
@@ -1387,10 +1388,12 @@ export function VoiceSessionProvider({
       }
 
       if (!isBrowserVoiceOutputSupported()) {
-        const msg =
-          "Spoken replies aren't supported in this browser — the reply is on screen instead.";
-        setErrorMessage(msg);
-        setMicStatus(msg);
+        // Not an error (Larry, 2026-12-18): in-app WebViews (Facebook /
+        // Instagram) simply have no speech voice — nothing broke. The
+        // reply already landed on screen as text, so the turn completes
+        // quietly and the plain note rides the muted mic-status line.
+        // Never errorMessage: that renders as a red failure.
+        setMicStatus(SPOKEN_REPLIES_UNSUPPORTED_NOTE);
         finishUnspokenTurn(false);
         return;
       }

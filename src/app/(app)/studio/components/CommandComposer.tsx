@@ -22,7 +22,7 @@ import {
   type VoiceState,
 } from "@/app/(app)/studio/context/VoiceSessionContext";
 import { mobileDiag } from "../lib/mobileDiagnostics";
-import { VOICE_PRESETS, storedVoicePreset, type VoicePresetId } from "@/features/voice/lib/browser-voice";
+import { VOICE_PRESETS, isBrowserVoiceOutputSupported, storedVoicePreset, SPOKEN_REPLIES_UNSUPPORTED_NOTE, type VoicePresetId } from "@/features/voice/lib/browser-voice";
 import { speakVoicePreset, stopEdgeVoice } from "@/features/voice/lib/edge-voice-client";
 import {
   setWebBrowsingEnabled,
@@ -573,7 +573,9 @@ export default function CommandComposer({
         title: errorMessage ?? "Microphone permission denied — allow microphone access, then tap to retry.",
       };
       case "unsupported": return {
-        icon: MicOff, color: "#ef4444", disabled: true, onClick: undefined,
+        // Plain grey, not red (Larry, 2026-12-18): an in-app WebView
+        // without voice support is not a failure.
+        icon: MicOff, color: "var(--text-muted)", disabled: true, onClick: undefined,
         ariaLabel: STATUS_LABELS.unsupported, title: STATUS_LABELS.unsupported,
       };
       case "error": return {
@@ -1219,12 +1221,13 @@ export default function CommandComposer({
         </div>
       )}
 
-      {/* Error / permission denied status. For permission_denied and
-          unsupported the errorMessage IS the full plain-language text
-          (the canonical messages already open with the label's words),
-          so render it alone instead of "label — label repeated…". The
-          generic error state keeps label + message. */}
-      {(voiceState === "permission_denied" || voiceState === "unsupported" || voiceState === "error") && (
+      {/* Error / permission denied status. For permission_denied the
+          errorMessage IS the full plain-language text (the canonical
+          messages already open with the label's words), so render it
+          alone instead of "label — label repeated…". The generic error
+          state keeps label + message. The unsupported state is NOT an
+          error and renders separately below in plain grey. */}
+      {(voiceState === "permission_denied" || voiceState === "error") && (
         <div className="px-3 py-1 text-[11px] font-bold leading-snug" style={{ color: "#ef4444" }} role="alert" data-testid="mic-error-status">
           {voiceState === "error" ? (
             <>
@@ -1238,6 +1241,15 @@ export default function CommandComposer({
           ) : (
             STATUS_LABELS[voiceState]
           )}
+        </div>
+      )}
+
+      {/* Unsupported browser (e.g. the Facebook / Instagram in-app
+          WebView): a plain grey note, never a red error — nothing
+          broke, the browser just has no voice (Larry, 2026-12-18). */}
+      {voiceState === "unsupported" && (
+        <div className="px-3 py-1 text-[11px] font-semibold leading-snug" style={{ color: "var(--text-muted)" }} role="status" data-testid="mic-unsupported-note">
+          {errorMessage ?? STATUS_LABELS.unsupported}
         </div>
       )}
 
@@ -1339,6 +1351,10 @@ function TtsPopover({
   }, [onClose]);
 
   const selectedPreset = VOICE_PRESETS.find((p) => p.id === voicePreset) ?? VOICE_PRESETS[0];
+  // In-app WebViews (Facebook / Instagram) have no speechSynthesis:
+  // the spoken-reply controls cannot work there, so the sheet shows a
+  // plain grey note instead of dead controls (Larry, 2026-12-18).
+  const outputSupported = isBrowserVoiceOutputSupported();
 
   const toggleRow = (
     label: string,
@@ -1395,7 +1411,18 @@ function TtsPopover({
         </span>
       </div>
       <div className="space-y-1 p-2">
-        {toggleRow("Read replies aloud", ttsEnabled, toggleTts, "tts-read-replies-toggle")}
+        {outputSupported ? (
+          toggleRow("Read replies aloud", ttsEnabled, toggleTts, "tts-read-replies-toggle")
+        ) : (
+          <div
+            className="px-2.5 py-2 text-[11px] font-semibold leading-snug"
+            style={{ color: "var(--text-muted)" }}
+            role="note"
+            data-testid="tts-unsupported-note"
+          >
+            {SPOKEN_REPLIES_UNSUPPORTED_NOTE}
+          </div>
+        )}
         {toggleRow("Auto-send voice", autoSendEnabled, toggleAutoSend, "tts-auto-send-toggle")}
 
         {isSpeaking && (
@@ -1410,6 +1437,8 @@ function TtsPopover({
           </button>
         )}
 
+        {outputSupported && (
+          <>
         <div className="my-1 h-px" style={{ backgroundColor: "var(--studio-border)" }} />
         <div className="px-2.5 pb-1 pt-1 text-[10px] font-black uppercase tracking-[0.14em]" style={{ color: "var(--text-secondary)" }}>
           LiTT voice — tap to hear
@@ -1449,6 +1478,8 @@ function TtsPopover({
             );
           })}
         </div>
+          </>
+        )}
 
         <div className="my-1 h-px" style={{ backgroundColor: "var(--studio-border)" }} />
         <div className="flex min-h-9 items-center gap-2 px-2.5 py-1 text-[11px] font-semibold" style={{ color: "var(--text-muted)" }} data-testid="settings-status-row">
