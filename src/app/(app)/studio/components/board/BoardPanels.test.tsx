@@ -74,6 +74,29 @@ describe("BoardChatPanel (Command Center)", () => {
     onOpenFiles: vi.fn(),
   };
 
+  it("hideTopBar steps the panel's own tab row aside; the controlled tab still drives the body (phone slim row)", () => {
+    // Phone top-bar slimming (Larry, 2026-12-18): on the narrow
+    // stack the slim top row carries the Chat / Jobs toggle and the
+    // one New Chat, so the panel renders NO top bar of its own —
+    // while the controlled tab keeps driving which body shows.
+    const onTabChange = vi.fn();
+    const { rerender } = wrap(
+      <BoardChatPanel {...chatProps} hideTopBar tab="chat" onTabChange={onTabChange} />,
+    );
+    expect(screen.queryByTestId("board-chat-tab-chat")).toBeNull();
+    expect(screen.queryByTestId("board-chat-tab-jobs")).toBeNull();
+    expect(screen.queryByTestId("board-chat-new-chat")).toBeNull();
+    expect(screen.getByTestId("transcript-stub")).toBeInTheDocument();
+
+    rerender(
+      <ThemeProvider>
+        <BoardChatPanel {...chatProps} hideTopBar tab="jobs" onTabChange={onTabChange} />
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId("board-chat-jobs")).toBeInTheDocument();
+    expect(screen.queryByTestId("transcript-stub")).toBeNull();
+  });
+
   it("lands straight in the conversation with Chat / Jobs tabs and New Chat inside the panel", () => {
     wrap(<BoardChatPanel {...chatProps} />);
     expect(screen.getByTestId("board-chat-panel")).toBeInTheDocument();

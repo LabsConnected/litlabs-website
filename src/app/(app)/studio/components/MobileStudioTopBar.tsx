@@ -4,16 +4,31 @@
  * MobileStudioTopBar — the slim phone top bar (mobile layout card,
  * 2026-11-19).
  *
- * Chat is the home surface: project name on the left, New Chat + one
- * menu button on the right — no rows of icons. When a tool surface is
- * open instead of chat, the bar leads with a prominent Back to chat.
+ * Chat is the home surface: project picker on the left, the one
+ * New Chat and one menu button on the right — no rows of icons, and
+ * (Amendment 2, Larry 2026-12-18) no Chat / Jobs row in the chat
+ * panel: Chat / Jobs switching lives in the hamburger drop-down.
+ * (Amendment 4: New Chat stays in this row for now; its move to the
+ * utility bar above the composer is a separate queued package.)
+ * When a tool surface is open instead of chat, the bar leads with
+ * a prominent Back to chat.
  *
  * Rendered only below the lg breakpoint (the mobile viewport tier is
  * <1024px); the desktop CommandStudioHeader takes over at lg and up.
  */
 
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { ChevronLeft, Menu, Plus } from "lucide-react";
 import StudioProjectPicker from "./StudioProjectPicker";
+import { BOARD_ACCENT_VIOLET } from "./board/board-types";
+
+export type MobilePanelTab = "chat" | "jobs";
+
+export interface MobileNavItem {
+  label: string;
+  href: string;
+}
 
 export interface MobileStudioTopBarProps {
   projectId: string | null;
@@ -31,6 +46,26 @@ export interface MobileStudioTopBarProps {
   onOpenMenu?: () => void;
   /** A run is in flight — surfaced as a small working dot by the menu. */
   busy?: boolean;
+  /**
+   * Chat / Jobs switching (phone top-bar slimming, Larry 2026-12-18;
+   * Amendment 2): when panelTab + onPanelTabChange are provided, the
+   * hamburger drop-down carries Chat / Jobs entries that drive the
+   * chat panel's tab. The segmented toggle row is gone entirely —
+   * the slim row itself stays picker + hamburger only.
+   */
+  panelTab?: MobilePanelTab;
+  onPanelTabChange?: (tab: MobilePanelTab) => void;
+  /**
+   * Site destinations for the hamburger drop-down (phone top-bar
+   * slimming, Larry 2026-12-18): when provided, the menu button opens
+   * a real drop-down panel listing these links instead of firing
+   * onOpenMenu directly. onOpenMenu, when also provided, stays
+   * reachable as the panel's "Board" entry, so the board sheet keeps
+   * its menu path up. The drop-down leads with the Chat / Jobs
+   * entries (Amendment 2) above these links; New Chat stays in the
+   * row and Clear is not in this menu (Amendment 4).
+   */
+  navItems?: MobileNavItem[];
 }
 
 const BAR_STYLE = {
@@ -51,9 +86,36 @@ export default function MobileStudioTopBar({
   onNewChat,
   onOpenMenu,
   busy,
+  panelTab,
+  onPanelTabChange,
+  navItems,
 }: MobileStudioTopBarProps) {
+  const [navOpen, setNavOpen] = useState(false);
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  // The hamburger panel is a real drop-down: it closes on an outside
+  // pointer-down and on Escape, like the header's other popovers.
+  useEffect(() => {
+    if (!navOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (headerRef.current && !headerRef.current.contains(event.target as Node)) {
+        setNavOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setNavOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [navOpen]);
+
   return (
     <header
+      ref={headerRef}
       // One-header architecture (Larry, 2026-12-10): this bar renders
       // only while a tool surface is open. While chat is open the
       // LiTTMobileSheet owns the single phone header (project picker,
@@ -101,6 +163,12 @@ export default function MobileStudioTopBar({
         </div>
       )}
 
+      {/* The one New Chat, in the row (original #1314 shape, kept
+          by Amendment 4, Larry 2026-12-18): what came OUT of the
+          phone layout is the Chat / Jobs / New Chat row the chat
+          panel used to carry — the toggle half of it moved into
+          the hamburger drop-down below as Chat / Jobs entries
+          (Amendment 2). This row is picker + New Chat + hamburger. */}
       {chatOpen && onNewChat && (
         <button
           type="button"
@@ -121,14 +189,22 @@ export default function MobileStudioTopBar({
         </button>
       )}
 
-      {onOpenMenu && (
+      {(onOpenMenu || navItems) && (
         <button
           type="button"
-          onClick={onOpenMenu}
+          onClick={() => {
+            if (navItems) {
+              setNavOpen((v) => !v);
+            } else {
+              onOpenMenu?.();
+            }
+          }}
           className="relative grid min-h-11 min-w-11 shrink-0 place-items-center rounded-lg transition hover:bg-black/5"
           style={{ color: "var(--text-secondary)" }}
           aria-label="Menu"
           title="Menu"
+          aria-haspopup={navItems ? "menu" : undefined}
+          aria-expanded={navItems ? navOpen : undefined}
           data-testid="mobile-studio-menu"
         >
           <Menu size={20} className="pointer-events-none" aria-hidden />
@@ -141,6 +217,97 @@ export default function MobileStudioTopBar({
             />
           )}
         </button>
+      )}
+
+      {/* Hamburger drop-down (phone top-bar slimming, Larry
+          2026-12-18): the site destinations that used to stack as
+          the app bar's own scrollable row live here now, as a real
+          panel — the Board contract's drop-down requirement. The
+          Board entry keeps the menu's previous job (pull the board
+          sheet up) reachable from the same button. Amendment 2
+          (Larry, 2026-12-18): the panel leads with the Chat / Jobs
+          entries, above the site destinations; the Jobs entry is
+          the interim route to the existing Jobs panel view (the
+          Jobs Board window is a separate Board-lane ruling, not
+          built here). Amendment 4: New Chat is NOT in this menu —
+          it stays in the row — and neither is Clear. */}
+      {navItems && navOpen && (
+        <div
+          role="menu"
+          aria-label="Site menu"
+          data-testid="mobile-studio-nav-menu"
+          className="absolute inset-x-2 top-full z-50 mt-1 overflow-hidden rounded-xl border shadow-2xl"
+          style={{
+            backgroundColor: "var(--studio-surface)",
+            borderColor: "var(--studio-border)",
+          }}
+        >
+          {chatOpen && panelTab && onPanelTabChange && (
+            <>
+              {(["chat", "jobs"] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  role="menuitem"
+                  aria-selected={panelTab === t}
+                  data-testid={`mobile-studio-nav-tab-${t}`}
+                  className="flex min-h-11 w-full items-center px-3 text-left text-[13px] font-bold transition hover:bg-black/5"
+                  style={{
+                    color: panelTab === t ? BOARD_ACCENT_VIOLET : "var(--text-primary)",
+                  }}
+                  onClick={() => {
+                    setNavOpen(false);
+                    onPanelTabChange(t);
+                  }}
+                >
+                  {t === "chat" ? "Chat" : "Jobs"}
+                </button>
+              ))}
+            </>
+          )}
+          {chatOpen && panelTab && onPanelTabChange && (
+            <div
+              className="h-px"
+              style={{ backgroundColor: "var(--studio-border)" }}
+              aria-hidden
+            />
+          )}
+          {navItems.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              role="menuitem"
+              data-testid={`mobile-studio-nav-item-${item.label.toLowerCase()}`}
+              className="flex min-h-11 items-center px-3 text-[13px] font-bold transition hover:bg-black/5"
+              style={{ color: "var(--text-primary)" }}
+              onClick={() => setNavOpen(false)}
+            >
+              {item.label}
+            </Link>
+          ))}
+          {onOpenMenu && (
+            <>
+              <div
+                className="h-px"
+                style={{ backgroundColor: "var(--studio-border)" }}
+                aria-hidden
+              />
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="mobile-studio-nav-board"
+                className="flex min-h-11 w-full items-center px-3 text-left text-[13px] font-bold transition hover:bg-black/5"
+                style={{ color: "var(--litt-primary)" }}
+                onClick={() => {
+                  setNavOpen(false);
+                  onOpenMenu();
+                }}
+              >
+                Board
+              </button>
+            </>
+          )}
+        </div>
       )}
     </header>
   );

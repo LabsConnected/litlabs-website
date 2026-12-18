@@ -119,6 +119,24 @@ export interface BoardChatPanelProps {
    * instance (single-home doctrine, mapping §9.4).
    */
   onOpenChecks?: () => void;
+  /**
+   * Controlled Chat / Jobs tab (phone top-bar slimming, Larry
+   * 2026-12-18): when provided, the tab is owned by the parent so
+   * the phone hamburger drop-down can carry the switching
+   * (Amendment 2 — the toggle row itself is gone). Omitted, the
+   * panel keeps its own internal tab state, exactly as before.
+   */
+  tab?: "chat" | "jobs";
+  /** Change notification paired with the controlled `tab` prop. */
+  onTabChange?: (tab: "chat" | "jobs") => void;
+  /**
+   * Hide this panel's own top bar (Chat / Jobs tabs + New Chat).
+   * On the phone the Chat / Jobs switching lives in the slim top
+   * bar's hamburger drop-down and New Chat in the slim row itself
+   * (Amendments 2 + 4), so the phone never stacks them as a second
+   * full row. Desktop never sets it.
+   */
+  hideTopBar?: boolean;
 }
 
 export default function BoardChatPanel({
@@ -136,9 +154,20 @@ export default function BoardChatPanel({
   jobsBusy,
   jobsRefreshKey,
   onOpenChecks,
+  tab: controlledTab,
+  onTabChange,
+  hideTopBar = false,
 }: BoardChatPanelProps) {
   const { tokens } = useTheme();
-  const [tab, setTab] = useState<"chat" | "jobs">("chat");
+  const [internalTab, setInternalTab] = useState<"chat" | "jobs">("chat");
+  // Controlled when the parent passes `tab` (the phone slim row owns
+  // the toggle there); internal state otherwise — same default, same
+  // ask-litt behavior either way.
+  const tab = controlledTab ?? internalTab;
+  const setTab = (next: "chat" | "jobs") => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
 
   // ACC-01 F8b: an ask-litt request (the Deploy surface's deploy
   // request is the proven case) pre-fills this panel's composer — but
@@ -181,7 +210,12 @@ export default function BoardChatPanel({
     >
       {/* Top bar of the fixed chat column (hybrid, 2026-12-17): the
           chat is no longer a draggable board panel, so this bar is
-          plain chrome — no grab cursor, no drag handle. */}
+          plain chrome — no grab cursor, no drag handle. On the phone
+          slim arrangement (hideTopBar) this whole row steps aside:
+          the slim top bar's hamburger drop-down carries the Chat /
+          Jobs switching and the slim row carries the one New Chat
+          (Amendments 2 + 4), so the phone never stacks them twice. */}
+      {!hideTopBar && (
       <div
         className="flex shrink-0 items-center gap-1 border-b px-2 py-1.5"
         style={{ borderColor: tokens.border }}
@@ -227,6 +261,7 @@ export default function BoardChatPanel({
           New Chat
         </button>
       </div>
+      )}
 
       {tab === "jobs" ? (
         <ChatJobsView
