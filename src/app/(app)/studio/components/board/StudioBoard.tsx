@@ -251,12 +251,21 @@ export default function StudioBoard({
       setContainerSize({ width, height });
       // Reachability guard (user rule): when the window shrinks, rescue
       // panels that would strand off-canvas. Growing never moves a panel.
+      // The rescue clamps into the VISIBLE REGION — origin included,
+      // computed from the camera exactly as the render path computes
+      // it — never a size-only box at the board origin: under pan, a
+      // panel dragged flush to the top edge sits at a negative board
+      // y, and an origin-(0,0) rescue snapped it back down by the pan
+      // offset on the next shrink, reopening the drag-to-top gap the
+      // #1303 drag fix closed (Larry, 2026-12-18).
       if (shrank && width > 0 && height > 0) {
         const state = store.getState();
         const current = state.scopes[scope];
         if (current) {
           const scale = current.viewport.scale || 1;
           state.clampPanels(scope, {
+            x: Math.round(-current.viewport.panX / scale),
+            y: Math.round(-current.viewport.panY / scale),
             width: Math.round(width / scale),
             height: Math.round(height / scale),
           });
