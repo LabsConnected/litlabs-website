@@ -13,6 +13,12 @@
  * The key is read only from the LITT_BRAIN_KEY environment variable at
  * runtime. It is never logged, persisted, or sent anywhere except as the
  * X-LiTT-Brain-Key header on this one webhook call.
+ *
+ * Proof signal: because the fallback is silent, each call logs one
+ * structured line so the server logs can prove whether the Brain actually
+ * answered — `brain_context_loaded` (character count + cache flag) on
+ * success, or `brain_context_unavailable` with a reason category on
+ * fallback. The Brain text itself and the key are never logged.
  */
 
 const BRAIN_WEBHOOK_URL =
@@ -28,6 +34,42 @@ let cache: { text: string; fetchedAt: number } | null = null;
 /** Test-only hook: clear the in-memory Brain cache between cases. */
 export function __resetBrainContextCacheForTests(): void {
   cache = null;
+}
+
+type BrainFallbackReason =
+  | "key_unset"
+  | "timeout"
+  | "http_error"
+  | "empty"
+  | "fetch_error";
+
+/** Proof signal: the Brain answered. Metadata only — never the text. */
+function logBrainLoaded(chars: number, cacheHit: boolean): void {
+  console.info(
+    JSON.stringify({ event: "brain_context_loaded", chars, cacheHit }),
+  );
+}
+
+/** Proof signal: the Brain did not answer. Reason category only. */
+function logBrainFallback(
+  reason: BrainFallbackReason,
+  status?: number,
+): void {
+  console.warn(
+    JSON.stringify({
+      event: "brain_context_unavailable",
+      reason,
+      ...(status !== undefined ? { status } : {}),
+    }),
+  );
+}
+
+function isTimeoutError(error: unknown): boolean {
+  // Fetch aborts surface as DOMException, which is not an Error subclass
+  // in every runtime — check the name on any object instead.
+  if (!error || typeof error !== "object") return false;
+  const name = (error as { name?: unknown }).name;
+  return name === "TimeoutError" || name === "AbortError";
 }
 
 function extractBrainText(raw: string): string | null {
@@ -69,9 +111,13 @@ export async function getBrainContextText(
   now: number = Date.now(),
 ): Promise<string | null> {
   const key = process.env.LITT_BRAIN_KEY;
-  if (!key) return null;
+  if (!key) {
+    logBrainFallback("key_unset");
+    return null;
+  }
 
   if (cache && now - cache.fetchedAt < BRAIN_CACHE_TTL_MS) {
+    logBrainLoaded(cache.text.length, true);
     return cache.text;
   }
 
@@ -85,12 +131,20 @@ export async function getBrainContextText(
       body: JSON.stringify({ source: "studio-chat" }),
       signal: AbortSignal.timeout(BRAIN_FETCH_TIMEOUT_MS),
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      logBrainFallback("http_error", response.status);
+      return null;
+    }
     const text = extractBrainText(await response.text());
-    if (!text) return null;
+    if (!text) {
+      logBrainFallback("empty");
+      return null;
+    }
     cache = { text, fetchedAt: now };
+    logBrainLoaded(text.length, false);
     return text;
-  } catch {
+  } catch (error) {
+    logBrainFallback(isTimeoutError(error) ? "timeout" : "fetch_error");
     return null;
   }
 }
