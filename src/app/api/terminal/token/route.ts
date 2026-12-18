@@ -115,7 +115,7 @@ export async function GET(request: NextRequest) {
           return NextResponse.json(
             {
               code: "WORKSPACE_NOT_READY",
-              error: "Workspace was lost on the terminal server. Re-preparing...",
+              error: "The terminal server doesn't have this workspace yet. Re-preparing...",
               detail: "Workspace not found on terminal server",
             },
             { status: 409, headers: { "Cache-Control": "no-store" } },

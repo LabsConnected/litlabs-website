@@ -207,6 +207,19 @@ export const HOST_EXECUTION_UNAVAILABLE_MESSAGE =
   "Opening a GitHub repo as a live workspace needs a secure sandbox, which the hosted service doesn't have yet. Your project's files and builds aren't affected — only the live workspace and preview are paused.";
 
 /**
+ * The terminal service's standing truth on the hosted service
+ * (2026-12-18): the service is up — Logs and Activity work — but
+ * running commands is off until the sandbox is proven. Surfaces use
+ * this copy when a workspace is ready in LiTT yet the terminal
+ * server cannot run commands for it, instead of presenting a
+ * provisioning failure (the old flow ended on the server's
+ * "workspace was lost" line as the Terminal window's standing
+ * state — a broken-part message for a by-design state).
+ */
+export const TERMINAL_EXECUTION_OFF_MESSAGE =
+  "Running commands is off until the sandbox is proven. Logs and Activity still work.";
+
+/**
  * Human-readable label for the socket's heartbeat freshness.
  * The socket is a STATUS FEED, not the execution pipe — tool execution runs
  * server-side over HTTP, so a stale/down feed never blocks chat or builds.

@@ -450,3 +450,147 @@ describe("deriveFirstMissionLaunchpadState", () => {
     expect(withoutProject.projectId).toBeNull();
   });
 });
+
+describe("entry facts — workspace and terminal tell the truth (2026-12-18)", () => {
+  const factFor = (
+    result: ReturnType<typeof deriveFirstMissionLaunchpadState>,
+    label: string,
+  ) => result.facts.find((fact) => fact.label === label);
+
+  it("no project: the workspace fact states the one remaining step as an action — never 'Not prepared' / 'Unavailable'", () => {
+    const result = deriveFirstMissionLaunchpadState({
+      runtime: runtime({ phase: "idle", terminalServerReachable: true }),
+      runtimeLoading: false,
+      providerHealth: "available",
+    });
+
+    expect(result.key).toBe("no_project");
+    const workspace = factFor(result, "Workspace");
+    expect(workspace?.status).toBe("pending");
+    expect(workspace?.detail).toContain("Sets up by itself");
+    expect(workspace?.detail).not.toContain("Not prepared");
+  });
+
+  it("terminal service up but execution off: the terminal fact says the service is on and names the sandbox rule — never bare 'Unavailable'", () => {
+    const result = deriveFirstMissionLaunchpadState({
+      runtime: runtime({
+        phase: "idle",
+        terminalServerReachable: true,
+        executionAvailable: false,
+      }),
+      runtimeLoading: false,
+      providerHealth: "available",
+    });
+
+    const terminal = factFor(result, "Terminal");
+    expect(terminal?.status).toBe("pending");
+    expect(terminal?.status).not.toBe("unavailable");
+    expect(terminal?.detail).toContain("Logs and Activity are live");
+    expect(terminal?.detail).toContain("Running commands is off until the sandbox is proven");
+    expect(terminal?.detail).not.toBe("Command execution unavailable");
+  });
+
+  it("terminal service genuinely unreachable (resolved runtime): the terminal fact is unavailable with a plain reason", () => {
+    const result = deriveFirstMissionLaunchpadState({
+      runtime: runtime({
+        phase: "idle",
+        terminalServerReachable: false,
+        executionAvailable: false,
+      }),
+      runtimeLoading: false,
+      providerHealth: "available",
+    });
+
+    const terminal = factFor(result, "Terminal");
+    expect(terminal?.status).toBe("unavailable");
+    expect(terminal?.detail).toContain("isn't reachable");
+    expect(terminal?.detail).not.toBe("Command execution unavailable");
+  });
+
+  it("project with a not_prepared workspace: the workspace fact reports automatic setup, not a raw status dump", () => {
+    const result = deriveFirstMissionLaunchpadState({
+      runtime: runtime({
+        ...project,
+        phase: "workspace_not_provisioned",
+        workspaceStatus: "not_prepared",
+        workspaceProvisioned: false,
+      }),
+      runtimeLoading: false,
+      providerHealth: "available",
+    });
+
+    const workspace = factFor(result, "Workspace");
+    expect(workspace?.status).toBe("pending");
+    expect(workspace?.detail).toBe("Setting up automatically");
+    expect(workspace?.detail).not.toContain("Status:");
+  });
+
+  it("project with a failed workspace: the workspace fact says setup didn't finish, in plain words", () => {
+    const result = deriveFirstMissionLaunchpadState({
+      runtime: runtime({
+        ...project,
+        phase: "workspace_not_ready",
+        workspaceId: "workspace-1",
+        workspaceStatus: "failed",
+        workspaceProvisioned: false,
+      }),
+      runtimeLoading: false,
+      providerHealth: "available",
+    });
+
+    const workspace = factFor(result, "Workspace");
+    expect(workspace?.status).toBe("unavailable");
+    expect(workspace?.detail).toContain("Setup didn't finish");
+    expect(workspace?.detail).not.toContain("Status:");
+  });
+
+  it("never-resolved runtime: workspace and terminal facts claim nothing — both read Checking", () => {
+    const result = deriveFirstMissionLaunchpadState({
+      runtime: { ...INITIAL_RUNTIME_STATE },
+      runtimeLoading: false,
+      providerHealth: "available",
+    });
+
+    expect(factFor(result, "Workspace")?.status).toBe("pending");
+    expect(factFor(result, "Workspace")?.detail).toBe("Checking");
+    expect(factFor(result, "Terminal")?.status).toBe("pending");
+    expect(factFor(result, "Terminal")?.detail).toBe("Checking");
+  });
+
+  it("ready workspace with execution available: both facts stay verified (unchanged truth)", () => {
+    const result = deriveFirstMissionLaunchpadState({
+      runtime: runtime({
+        ...project,
+        phase: "ready",
+        workspaceId: "workspace-1",
+        workspaceStatus: "ready",
+        workspaceProvisioned: true,
+        terminalServerReachable: true,
+        executionAvailable: true,
+      }),
+      runtimeLoading: false,
+      providerHealth: "available",
+    });
+
+    expect(factFor(result, "Workspace")?.status).toBe("verified");
+    expect(factFor(result, "Terminal")?.status).toBe("verified");
+  });
+
+  it("workspace_missing copy presents setup as automatic, with Set up kept as the manual accelerator", () => {
+    const result = deriveFirstMissionLaunchpadState({
+      runtime: runtime({
+        ...project,
+        phase: "workspace_not_provisioned",
+        workspaceStatus: "not_prepared",
+        workspaceProvisioned: false,
+      }),
+      runtimeLoading: false,
+      providerHealth: "available",
+    });
+
+    expect(result.key).toBe("workspace_missing");
+    expect(result.description).toContain("setting up on its own");
+    expect(result.description).not.toContain("One quick setup step");
+    expect(result.primaryAction?.id).toBe("prepare_workspace");
+  });
+});
