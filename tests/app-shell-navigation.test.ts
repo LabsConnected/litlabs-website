@@ -192,19 +192,24 @@ describe("AppShell Navigation", () => {
     });
   });
 
-  describe("Android parity main menu (Larry, 2026-12-16)", () => {
-    it("mobile main menu renders on every route including Studio, plain labels", () => {
+  describe("Android parity main menu (Larry, 2026-12-16; Studio fold, 2026-12-18)", () => {
+    it("mobile main menu renders on non-Studio routes; on Studio the destinations fold into the top bar's hamburger", () => {
       const shell = readFileSync(
         join(process.cwd(), "src/components/AppShell.tsx"),
         "utf8",
       );
       expect(shell).toContain('data-testid="mobile-main-menu"');
       expect(shell).toContain('aria-label="Main menu"');
-      // Not gated off Studio anymore.
-      expect(shell).not.toMatch(/\{!isStudio && \(\s*<nav/);
+      // UPDATED (phone top-bar slimming, Larry 2026-12-18 —
+      // supersedes the 2026-12-16 "renders on Studio too" pin for
+      // this one route): on Studio the row no longer stacks over
+      // the workspace; the same destinations live in the Studio
+      // slim top bar's hamburger drop-down instead (behavior pinned
+      // by the Studio shell + MobileStudioTopBar suites). Every
+      // other route keeps the row.
+      expect(shell).toMatch(/\{!isStudio && \(\s*<nav/);
       // Same canonical items as desktop, labels rendered as text.
       expect(shell).toContain("{item.label}");
-      expect(shell).toContain('item.label !== "Studio"');
       expect(getVisibleMainNav().map((i) => i.label)).toEqual([
         "Studio",
         "Discover",
