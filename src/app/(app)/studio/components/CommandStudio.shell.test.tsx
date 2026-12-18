@@ -429,6 +429,7 @@ class PointerEventStub extends MouseEvent {
 globalThis.PointerEvent = PointerEventStub as typeof PointerEvent;
 
 import CommandStudio from "./CommandStudio";
+import { BOARD_NO_PROJECT_ID, boardScopeKey } from "./board/board-types";
 import { useBoardLayoutStore } from "../stores/useBoardLayoutStore";
 import { useBoardSettingsStore } from "../stores/useBoardSettingsStore";
 
@@ -632,7 +633,7 @@ describe("Hybrid shell — chat column left, board right", () => {
   });
 });
 
-describe("Board entry — no project bound yet (Studio entry fix, Larry 2026-11-18)", () => {
+describe("Board entry — no project selected (live defect fix, Larry 2026-12-17)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sendMock.mockResolvedValue({ accepted: true });
@@ -654,24 +655,68 @@ describe("Board entry — no project bound yet (Studio entry fix, Larry 2026-11-
     useBoardLayoutStore.setState({ enabledByUser: {}, scopes: {} });
   });
 
-  it("renders the board skeleton with chat in its left column slot — never the centered standalone chat", async () => {
+  it("renders the REAL board with real panel chrome — never the skeleton's blank placeholder windows (live defect, Larry 2026-12-17)", async () => {
     await renderStudioShell();
-    // The binding-state board occupies the hybrid geometry…
-    expect(screen.getByTestId("studio-board-shell-binding")).toBeTruthy();
-    expect(screen.getByTestId("studio-entry-panel-preview")).toBeTruthy();
-    // …the retired centered max-w-xl chat-only column is gone…
-    expect(screen.queryByTestId("studio-board-shell-noproject")).toBeNull();
-    // …the real StudioBoard has not mounted (no project yet)…
-    expect(screen.queryByTestId("studio-board")).toBeNull();
-    // …and the one real composer already lives inside the chat
-    // column's slot, so it does not move or disappear when the
-    // project binds and the column becomes the hybrid's column.
-    const chatPanel = screen.getByTestId("studio-entry-chat-panel");
+    // "No project selected" is a steady state, not a loading
+    // transient: the real StudioBoard mounts under the no-project
+    // scope…
+    await waitFor(() => expect(screen.getByTestId("studio-board")).toBeTruthy());
+    // …the entry skeleton and its three empty placeholder windows
+    // (no titles, no controls, not draggable) are gone…
+    expect(screen.queryByTestId("studio-board-shell-binding")).toBeNull();
+    expect(screen.queryByTestId("studio-entry-panel-preview")).toBeNull();
+    expect(screen.queryByTestId("studio-entry-panel-files")).toBeNull();
+    expect(screen.queryByTestId("studio-entry-panel-media")).toBeNull();
+    // …and the default panels carry their real title bars, with
+    // names and working window controls.
+    for (const [id, title] of [
+      ["preview", "Static View"],
+      ["files", "Files"],
+      ["media", "Media"],
+    ] as const) {
+      expect(screen.getByTestId(`board-panel-title-${id}`)).toHaveTextContent(title);
+      expect(screen.getByTestId(`board-panel-minimize-${id}`)).toBeTruthy();
+      expect(screen.getByTestId(`board-panel-close-${id}`)).toBeTruthy();
+    }
+    // The one real composer lives in the hybrid's chat column, so
+    // it does not move or disappear when a project binds.
+    const chatColumn = screen.getByTestId("studio-hybrid-chat-column");
     expect(screen.getAllByTestId("studio-command-composer")).toHaveLength(1);
     expect(
-      chatPanel.contains(screen.getByTestId("studio-command-composer")),
+      chatColumn.contains(screen.getByTestId("studio-command-composer")),
     ).toBe(true);
-    expect(chatPanel.className).not.toContain("max-w-xl");
+  });
+
+  it("no-project panels show the plain 'Select or start a project' empty state — no bound system renders", async () => {
+    await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("studio-board")).toBeTruthy());
+    for (const id of ["preview", "files", "media"]) {
+      expect(screen.getByTestId(`board-panel-no-project-${id}`)).toHaveTextContent(
+        "Select or start a project",
+      );
+    }
+    // No project-bound system mounts on an empty project id.
+    expect(screen.queryByTestId("board-binding-preview")).toBeNull();
+    expect(screen.queryByTestId("board-binding-files")).toBeNull();
+    expect(screen.queryByTestId("board-binding-media")).toBeNull();
+  });
+
+  it("a no-project panel drags by its title bar and its close control works", async () => {
+    const { user } = await renderStudioShell();
+    await waitFor(() => expect(screen.getByTestId("studio-board")).toBeTruthy());
+    const scope = boardScopeKey("test-user-id", BOARD_NO_PROJECT_ID);
+    const before = useBoardLayoutStore.getState().scopes[scope].panels.preview.rect;
+    const header = screen.getByTestId("board-panel-header-preview");
+    fireEvent.pointerDown(header, { pointerId: 7, clientX: 150, clientY: 90 });
+    fireEvent.pointerMove(window, { pointerId: 7, clientX: 190, clientY: 125 });
+    fireEvent.pointerUp(window, { pointerId: 7, clientX: 190, clientY: 125 });
+    const after = useBoardLayoutStore.getState().scopes[scope].panels.preview.rect;
+    expect(after.x).toBe(before.x + 40);
+    expect(after.y).toBe(before.y + 35);
+    // Close is a real control in this state too, not decoration.
+    await user.click(screen.getByTestId("board-panel-close-files"));
+    expect(screen.queryByTestId("board-panel-files")).toBeNull();
+    expect(useBoardLayoutStore.getState().scopes[scope].panels.files.open).toBe(false);
   });
 });
 

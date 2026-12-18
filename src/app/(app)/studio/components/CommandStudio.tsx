@@ -107,7 +107,7 @@ import BoardPanelBindings from "./board/BoardPanelBindings";
 import BoardChatPanel from "./board/BoardChatPanel";
 import ChatJobsView from "./ChatJobsView";
 import { useBoardProjectType } from "./board/useBoardProjectType";
-import { boardScopeKey, type BoardPanelId } from "./board/board-types";
+import { BOARD_NO_PROJECT_ID, boardScopeKey, type BoardPanelId } from "./board/board-types";
 import { useBoardLayoutStore } from "../stores/useBoardLayoutStore";
 import { useStudioLayoutMode } from "../stores/useStudioLayoutMode";
 import { popupsAllowed, usePopupAreaStore } from "../stores/usePopupAreaStore";
@@ -624,6 +624,13 @@ function CommandStudioContent() {
   // fixed left column, the board canvas beside it, and every other
   // surface lives on the board as a panel.
   const boardProjectId = activeProjectId ?? capabilities.projectId;
+  // The board's scope id: the real project when one is bound, the
+  // no-project sentinel when none is selected. "No project selected"
+  // is a steady state (Larry's live defect, 2026-12-17): the board
+  // mounts either way — real panel chrome, draggable, with the
+  // "Select or start a project" empty state inside — instead of the
+  // entry skeleton's blank placeholder windows sitting there forever.
+  const boardScopeProjectId = boardProjectId ?? BOARD_NO_PROJECT_ID;
   const boardActive = Boolean(userId) && Boolean(boardProjectId);
   // The board's default panel set follows the project's REAL type
   // (game2d/game3d → the game set with World + Media), read from the
@@ -668,10 +675,10 @@ function CommandStudioContent() {
         setBoardNarrowOpen(false);
         return;
       }
-      if (!userId || !boardProjectId) return;
-      const scope = boardScopeKey(userId, boardProjectId);
+      if (!userId) return;
+      const scope = boardScopeKey(userId, boardScopeProjectId);
       const state = useBoardLayoutStore.getState();
-      state.ensureScope(userId, boardProjectId, boardProjectType);
+      state.ensureScope(userId, boardScopeProjectId, boardProjectType);
       const panel = useBoardLayoutStore.getState().scopes[scope]?.panels[id];
       if (!panel || !panel.open) state.openPanel(scope, id);
       else if (panel.minimized) state.restorePanel(scope, id);
@@ -683,7 +690,7 @@ function CommandStudioContent() {
       // on the board but the sheet stays down.
       if (boardNarrow && opts?.revealOnNarrow !== false) setBoardNarrowOpen(true);
     },
-    [userId, boardProjectId, boardProjectType, boardNarrow],
+    [userId, boardScopeProjectId, boardProjectType, boardNarrow],
   );
   // Rail consolidation (Larry, 2026-11-25): the Regular layout's
   // permanent right rail is retired. Its surfaces moved — Files into
@@ -4921,7 +4928,7 @@ function CommandStudioContent() {
             className="relative flex min-h-0 min-w-0 flex-1"
             data-testid="studio-board-shell"
           >
-            {userId && boardProjectId ? (
+            {userId ? (
               <>
                 <aside
                   data-testid="studio-hybrid-chat-column"
@@ -5044,22 +5051,26 @@ function CommandStudioContent() {
                   )}
                   <StudioBoard
                     userId={userId}
-                    projectId={boardProjectId}
+                    projectId={boardScopeProjectId}
                     projectType={boardProjectType}
                     renderPanel={renderBoardPanel}
+                    noProject={!boardProjectId}
                     onReturnToChat={() => setBoardNarrowOpen(false)}
                   />
                 </div>
               </>
             ) : (
-              // No project bound yet (auth / capabilities still
-              // resolving): the skeleton occupies the hybrid's
-              // geometry — chat column on the left holding the real
-              // conversation, panel placeholders in the board region
-              // beside it. When the project binds, StudioBoard swaps
-              // in beside the same column; the chat never moves and
-              // nothing disappears (Studio entry fix, Larry
-              // 2026-11-18, carried into the hybrid).
+              // Auth still resolving (no user yet): the skeleton
+              // occupies the hybrid's geometry — chat column on the
+              // left holding the real conversation, panel
+              // placeholders in the board region beside it. This is
+              // a loading transient only: the moment a user exists,
+              // the real board above mounts — with a project, or
+              // under the no-project scope with the "Select or start
+              // a project" empty state (live defect, Larry
+              // 2026-12-17: the skeleton used to sit there forever
+              // whenever no project was selected, reading as three
+              // empty, undraggable windows).
               <StudioEntrySkeleton chatContent={boardChatContent} />
             )}
           </div>

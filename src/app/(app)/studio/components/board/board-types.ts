@@ -235,3 +235,15 @@ export function boardDefinition(id: BoardPanelId): BoardPanelDefinition {
 export function boardScopeKey(userId: string, projectId: string): string {
   return `${userId}::${projectId}`;
 }
+
+/**
+ * The board scope's project id when NO project is selected (live
+ * defect, Larry 2026-12-17): "No project selected" is a steady state,
+ * not a loading transient, so the board still mounts — under this
+ * sentinel scope, with real panel chrome and a "Select or start a
+ * project" empty state inside each panel instead of the retired
+ * entry skeleton's blank placeholder windows. The sentinel can never
+ * collide with a real project id, and the layout a user arranges in
+ * this scope stays theirs, separate from every project's layout.
+ */
+export const BOARD_NO_PROJECT_ID = "__no-project__";
