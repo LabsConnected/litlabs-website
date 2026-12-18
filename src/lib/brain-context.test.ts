@@ -19,21 +19,17 @@ function parsedLines(spy: LogSpy): Record<string, unknown>[] {
   );
 }
 
-function allLogOutput(infoSpy: LogSpy, warnSpy: LogSpy): string {
-  return [...infoSpy.mock.calls, ...warnSpy.mock.calls]
-    .map((call) => String(call[0]))
-    .join("\n");
+function allLogOutput(errorSpy: LogSpy): string {
+  return errorSpy.mock.calls.map((call) => String(call[0])).join("\n");
 }
 
 describe("getBrainContextText", () => {
-  let infoSpy: LogSpy;
-  let warnSpy: LogSpy;
+  let errorSpy: LogSpy;
 
   beforeEach(() => {
     __resetBrainContextCacheForTests();
     delete process.env.LITT_BRAIN_KEY;
-    infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
-    warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
   afterEach(() => {
@@ -49,10 +45,9 @@ describe("getBrainContextText", () => {
 
     await expect(getBrainContextText()).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
-    // Proof signal: one warn line naming the key_unset category.
-    expect(infoSpy).not.toHaveBeenCalled();
-    expect(parsedLines(warnSpy)).toEqual([
-      { event: "brain_context_unavailable", reason: "key_unset" },
+    // Proof signal: one error line naming the key_unset category.
+    expect(parsedLines(errorSpy)).toEqual([
+      { message: "brain_context_unavailable", event: "brain_context_unavailable", reason: "key_unset" },
     ]);
   });
 
@@ -74,17 +69,17 @@ describe("getBrainContextText", () => {
     expect((init.headers as Record<string, string>)["X-LiTT-Brain-Key"]).toBe(
       "test-key-value",
     );
-    // Proof signal: one info line with the char count and cache flag —
+    // Proof signal: one error line with the char count and cache flag —
     // and the logs carry neither the Brain text nor the key value.
-    expect(warnSpy).not.toHaveBeenCalled();
-    expect(parsedLines(infoSpy)).toEqual([
+    expect(parsedLines(errorSpy)).toEqual([
       {
+        message: "brain_context_loaded",
         event: "brain_context_loaded",
         chars: "Brain says: be kind.".length,
         cacheHit: false,
       },
     ]);
-    const logs = allLogOutput(infoSpy, warnSpy);
+    const logs = allLogOutput(errorSpy);
     expect(logs).not.toContain("Brain says: be kind.");
     expect(logs).not.toContain("test-key-value");
   });
@@ -103,19 +98,20 @@ describe("getBrainContextText", () => {
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
     // Both calls log the proof signal; the second is marked as a cache hit.
-    expect(parsedLines(infoSpy)).toEqual([
+    expect(parsedLines(errorSpy)).toEqual([
       {
+        message: "brain_context_loaded",
         event: "brain_context_loaded",
         chars: "Cached brain text.".length,
         cacheHit: false,
       },
       {
+        message: "brain_context_loaded",
         event: "brain_context_loaded",
         chars: "Cached brain text.".length,
         cacheHit: true,
       },
     ]);
-    expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it("refetches after the cache window expires", async () => {
@@ -133,13 +129,15 @@ describe("getBrainContextText", () => {
     );
     expect(fetchMock).toHaveBeenCalledTimes(2);
     // Both were fresh fetches — no cache-hit lines.
-    expect(parsedLines(infoSpy)).toEqual([
+    expect(parsedLines(errorSpy)).toEqual([
       {
+        message: "brain_context_loaded",
         event: "brain_context_loaded",
         chars: "First brain.".length,
         cacheHit: false,
       },
       {
+        message: "brain_context_loaded",
         event: "brain_context_loaded",
         chars: "Second brain.".length,
         cacheHit: false,
@@ -155,14 +153,15 @@ describe("getBrainContextText", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(getBrainContextText()).resolves.toBe("Envelope brain text.");
-    expect(parsedLines(infoSpy)).toEqual([
+    expect(parsedLines(errorSpy)).toEqual([
       {
+        message: "brain_context_loaded",
         event: "brain_context_loaded",
         chars: "Envelope brain text.".length,
         cacheHit: false,
       },
     ]);
-    expect(allLogOutput(infoSpy, warnSpy)).not.toContain(
+    expect(allLogOutput(errorSpy)).not.toContain(
       "Envelope brain text.",
     );
   });
@@ -177,11 +176,10 @@ describe("getBrainContextText", () => {
     await expect(getBrainContextText()).resolves.toBeNull();
     // Proof signal: http_error category with the status code only —
     // never the response body, never the key.
-    expect(infoSpy).not.toHaveBeenCalled();
-    expect(parsedLines(warnSpy)).toEqual([
-      { event: "brain_context_unavailable", reason: "http_error", status: 403 },
+    expect(parsedLines(errorSpy)).toEqual([
+      { message: "brain_context_unavailable", event: "brain_context_unavailable", reason: "http_error", status: 403 },
     ]);
-    const logs = allLogOutput(infoSpy, warnSpy);
+    const logs = allLogOutput(errorSpy);
     expect(logs).not.toContain("Forbidden");
     expect(logs).not.toContain("test-key-value");
   });
@@ -194,11 +192,10 @@ describe("getBrainContextText", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(getBrainContextText()).resolves.toBeNull();
-    expect(infoSpy).not.toHaveBeenCalled();
-    expect(parsedLines(warnSpy)).toEqual([
-      { event: "brain_context_unavailable", reason: "timeout" },
+    expect(parsedLines(errorSpy)).toEqual([
+      { message: "brain_context_unavailable", event: "brain_context_unavailable", reason: "timeout" },
     ]);
-    expect(allLogOutput(infoSpy, warnSpy)).not.toContain("test-key-value");
+    expect(allLogOutput(errorSpy)).not.toContain("test-key-value");
   });
 
   it("logs the fetch_error category when the fetch rejects for another reason", async () => {
@@ -209,11 +206,10 @@ describe("getBrainContextText", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(getBrainContextText()).resolves.toBeNull();
-    expect(infoSpy).not.toHaveBeenCalled();
-    expect(parsedLines(warnSpy)).toEqual([
-      { event: "brain_context_unavailable", reason: "fetch_error" },
+    expect(parsedLines(errorSpy)).toEqual([
+      { message: "brain_context_unavailable", event: "brain_context_unavailable", reason: "fetch_error" },
     ]);
-    const logs = allLogOutput(infoSpy, warnSpy);
+    const logs = allLogOutput(errorSpy);
     expect(logs).not.toContain("socket hang up");
     expect(logs).not.toContain("test-key-value");
   });
@@ -233,15 +229,15 @@ describe("getBrainContextText", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(getBrainContextText()).resolves.toBe("Brain prefix text.");
-    expect(warnSpy).not.toHaveBeenCalled();
-    expect(parsedLines(infoSpy)).toEqual([
+    expect(parsedLines(errorSpy)).toEqual([
       {
+        message: "brain_context_loaded",
         event: "brain_context_loaded",
         chars: "Brain prefix text.".length,
         cacheHit: false,
       },
     ]);
-    expect(allLogOutput(infoSpy, warnSpy)).not.toContain(
+    expect(allLogOutput(errorSpy)).not.toContain(
       "Brain prefix text.",
     );
   });
@@ -254,8 +250,9 @@ describe("getBrainContextText", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(getBrainContextText()).resolves.toBe("Snake brain.");
-    expect(parsedLines(infoSpy)).toEqual([
+    expect(parsedLines(errorSpy)).toEqual([
       {
+        message: "brain_context_loaded",
         event: "brain_context_loaded",
         chars: "Snake brain.".length,
         cacheHit: false,
@@ -271,8 +268,9 @@ describe("getBrainContextText", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(getBrainContextText()).resolves.toBe("Content-key brain.");
-    expect(parsedLines(infoSpy)).toEqual([
+    expect(parsedLines(errorSpy)).toEqual([
       {
+        message: "brain_context_loaded",
         event: "brain_context_loaded",
         chars: "Content-key brain.".length,
         cacheHit: false,
@@ -288,11 +286,10 @@ describe("getBrainContextText", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(getBrainContextText()).resolves.toBeNull();
-    expect(infoSpy).not.toHaveBeenCalled();
-    expect(parsedLines(warnSpy)).toEqual([
-      { event: "brain_context_unavailable", reason: "empty" },
+    expect(parsedLines(errorSpy)).toEqual([
+      { message: "brain_context_unavailable", event: "brain_context_unavailable", reason: "empty" },
     ]);
-    expect(allLogOutput(infoSpy, warnSpy)).not.toContain("not brain text");
+    expect(allLogOutput(errorSpy)).not.toContain("not brain text");
   });
 
   it("returns null when the webhook answers with an empty body", async () => {
@@ -301,9 +298,8 @@ describe("getBrainContextText", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(getBrainContextText()).resolves.toBeNull();
-    expect(infoSpy).not.toHaveBeenCalled();
-    expect(parsedLines(warnSpy)).toEqual([
-      { event: "brain_context_unavailable", reason: "empty" },
+    expect(parsedLines(errorSpy)).toEqual([
+      { message: "brain_context_unavailable", event: "brain_context_unavailable", reason: "empty" },
     ]);
   });
 });
