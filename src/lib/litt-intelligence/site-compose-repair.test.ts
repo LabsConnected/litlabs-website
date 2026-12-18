@@ -209,7 +209,11 @@ describe("seoTitle repair", () => {
 // 2026-12-12 content archetype: starter-wording services with no
 // names/prices must become labeled demo services; prices render.
 describe("demo services repair", () => {
-  it("replaces starter-wording service placeholders with named demo services + sample prices", () => {
+  // 2026-12-18 behaviour change (stated in the PR body): this test
+  // used to expect the sample-price stamp on demo services. Pack
+  // demo prices are template content and now render PLAINLY — the
+  // stamp remains only on genuinely model-invented prices.
+  it("replaces starter-wording service placeholders with named demo services + plain pack prices", () => {
     const plan = {
       title: "Lakeside Paws",
       hero: { heading: "Dog grooming in Spring Lake" },
@@ -226,7 +230,7 @@ describe("demo services repair", () => {
     const html = composeSiteHtml(v.plan!);
     expect(html).toContain("Bath &amp; brush");
     expect(html).toContain("from $45");
-    expect(html).toContain("Sample price");
+    expect(html).not.toContain("Sample price");
     expect(html).not.toContain("Starter wording — update with your real services");
     expect(html).not.toContain("Services 1");
   });
@@ -342,5 +346,144 @@ describe("full-love compose residuals", () => {
     const html = composeSiteHtml(v.plan!);
     expect(html).not.toContain("placeholder.svg");
     expect((html.match(/>Hours</g) ?? []).length).toBeLessThanOrEqual(2);
+  });
+});
+
+// 2026-12-18 live rerun #4: four build-content defects, one lane.
+// (1) The brief-named dog breed field never reached the form —
+// repair's canonicalization collapsed "breed" into "pet" and renamed
+// it pet_name. (2) A brief-requested Hours section shipped only
+// "By appointment". (3) Testimonial avatars were external images
+// that failed to load. (4) Every price wore the "Sample price" stamp,
+// pack template prices included.
+describe("build-content fixes (2026-12-18 rerun #4)", () => {
+  const RERUN_BRIEF =
+    "Build a one-page website for a dog grooming business in Spring Lake, Michigan. " +
+    "Services with prices, about section, photo gallery, hours, and a booking form with " +
+    "name, phone, dog breed, and preferred date. Dark design with green accents.";
+
+  const bookingFieldsOf = (repaired: Record<string, unknown>) => {
+    const booking = (repaired.sections as Array<Record<string, unknown>>)
+      .find((s) => ["booking", "form"].includes(String(s.kind).toLowerCase()));
+    return (booking?.fields ?? []) as Array<Record<string, unknown>>;
+  };
+
+  it("keeps a model's breed field as its own field, distinct from pet_name", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { kind: "booking", heading: "Book a visit", formKind: "reservation", fields: [
+          { name: "name", label: "Name", type: "text" },
+          { name: "phone", label: "Phone", type: "tel" },
+          { name: "breed", label: "Breed", type: "text" },
+          { name: "date", label: "Preferred date", type: "date" },
+        ] },
+      ],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const fields = bookingFieldsOf(repaired);
+    const names = fields.map((f) => f.name);
+    expect(names).toContain("dog_breed");
+    expect(names).toContain("pet_name");
+    expect(fields.find((f) => f.name === "dog_breed")?.label).toBe("Breed");
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+  });
+
+  it("guarantees the brief-named fields, first and in brief order, when the model omitted one", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { kind: "booking", heading: "Book a visit", formKind: "reservation", fields: [
+          { name: "email", label: "Email", type: "email" },
+          { name: "notes", label: "Notes", type: "textarea" },
+        ] },
+      ],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK, { userBrief: RERUN_BRIEF });
+    const fields = bookingFieldsOf(repaired);
+    expect(fields.slice(0, 4).map((f) => f.name)).toEqual(["name", "phone", "dog_breed", "date"]);
+    expect(fields.slice(0, 4).map((f) => f.label)).toEqual(["Name", "Phone", "Dog breed", "Preferred date"]);
+    // Standard extras the brief did not name still ride along.
+    expect(fields.map((f) => f.name)).toContain("pet_name");
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+  });
+
+  it("renders the pack's standard hours as day/time rows, By appointment only as the note", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { kind: "hours", heading: "Hours", items: [{ day: "Mon-Fri", hours: "8 AM - 6 PM" }] },
+      ],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const hours = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "hours")!;
+    expect(hours.items).toEqual(PETS_ANIMALS_PACK.demoHours);
+    const v = validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK });
+    expect(v.errors).toEqual([]);
+    const html = composeSiteHtml(v.plan!);
+    expect(html).toContain("Monday – Friday");
+    expect(html).toContain("9 AM – 5 PM");
+    expect(html).toContain("Saturday");
+    expect(html).not.toContain("8 AM - 6 PM");
+    // "By appointment" survives only as the section note text, never
+    // as a day's hours value.
+    const hoursBlock = html.slice(html.indexOf('id="hours"'));
+    expect(hoursBlock.slice(0, hoursBlock.indexOf("</section>"))).not.toContain("<span>By appointment");
+  });
+
+  it("marks price provenance: pack prices plain, a model-invented price keeps the sample label", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { kind: "services", heading: "Services", items: [
+          { title: "Mud bath deluxe", text: "A spa soak with mineral mud.", price: "from $99" },
+        ] },
+      ],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const services = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "services")!;
+    const items = services.items as Array<Record<string, unknown>>;
+    const modelItem = items.find((it) => it.title === "Mud bath deluxe")!;
+    expect(modelItem.priceSource).toBe("model");
+    expect(String(modelItem.text)).toContain("Sample price");
+    const packItems = items.filter((it) => it.priceSource === "pack");
+    expect(packItems.length).toBeGreaterThan(0);
+    for (const it of packItems) {
+      expect(String(it.text)).not.toContain("Sample price");
+      expect(String(it.price)).toContain("$");
+    }
+    const html = composeSiteHtml(validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK }).plan!);
+    expect(html).toContain("from $45");
+  });
+
+  it("strips plan-supplied testimonial avatars; cards render initials, never an <img>", () => {
+    const plan = {
+      title: "Lakeside Paws",
+      hero: { heading: "Dog grooming in Spring Lake" },
+      sections: [
+        { kind: "testimonials", heading: "Reviews", items: [
+          { quote: "Great groom!", author: "Jane D.", avatar: "https://example.com/jane.png", image: "https://example.com/jane2.png" },
+        ] },
+      ],
+    };
+    const repaired = repairSitePlan(plan, PETS_ANIMALS_PACK);
+    const testimonials = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "testimonials")!;
+    for (const it of testimonials.items as Array<Record<string, unknown>>) {
+      expect(it.avatar).toBeUndefined();
+      expect(it.image).toBeUndefined();
+    }
+    const html = composeSiteHtml(validateSitePlan(repaired, { pack: PETS_ANIMALS_PACK }).plan!);
+    expect(html).toContain('class="quote-avatar"');
+    expect(html).not.toContain("example.com/jane");
+    const firstCard = html.indexOf('class="quote"');
+    expect(firstCard).toBeGreaterThanOrEqual(0);
+    const testimonialsBlock = html.slice(firstCard, html.indexOf("</section>", firstCard));
+    expect(testimonialsBlock).not.toContain("<img");
   });
 });
