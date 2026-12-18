@@ -59,7 +59,7 @@ import {
 import { designSpecPromptForRun, loadProjectDesignSpec } from "./design-spec-flow";
 import { studioLog } from "@/lib/studio/logger";
 import { DEPLOY_ONLY_PROMPT_NOTE, DEPLOY_TOOL_IDS, NO_DEPLOY_PROMPT_NOTE, deployOnlyRefusalError, instructionRequestsDeploy, isBlockedInDeployOnlyRun, isDeployOnlyInstruction, isDeployTool, noDeployRefusalError } from "./deploy-intent";
-import { settleRunOutcome, type RunFailureContributor } from "./run-settlement";
+import { primaryFailureReason, settleRunOutcome, type RunFailureContributor } from "./run-settlement";
 import { approvalReasonWithTarget } from "./approval-target";
 import { cleanSearchText } from "./search-text";
 import { MAX_MESSAGE_SOURCES } from "./search-sources";
@@ -6855,6 +6855,30 @@ async function runAgentLoopV2Inner(
           success:
             settlement.outcome === "completed" &&
             (qualityFinale ? qualityFinale.verdict.ok : true),
+          // Rerun #4 defect: carry the two inputs separately so the
+          // persisted step can be classified truthfully — a segment
+          // that settled completed whose loop-local quality verdict
+          // predates the orchestrator's preview evidence is not a
+          // failed run (see progress-events.ts).
+          outcome: settlement.outcome === "completed" ? "completed" : "failed",
+          ...(qualityFinale
+            ? {
+                qualityPassed: qualityFinale.verdict.ok,
+                ...(qualityFinale.verdict.ok
+                  ? {}
+                  : { qualityReason: qualityFinale.verdict.reason }),
+              }
+            : {}),
+          ...(settlement.outcome === "failed"
+            ? {
+                failureReason:
+                  primaryFailureReason({
+                    failureContributors: settlement.failureContributors,
+                    modelFailed,
+                    failedHonestly,
+                  }) ?? undefined,
+              }
+            : {}),
         }),
   } as ProgressEvent);
   const afterCheckpoint = await createAfterRunCheckpointBounded(transport, workspaceChange, userMessage, localProgress);
@@ -10956,6 +10980,27 @@ async function resumeAgentLoopV2Inner(
           success:
             settlement.outcome === "completed" &&
             (qualityFinale ? qualityFinale.verdict.ok : true),
+          // Rerun #4 defect: same truthful-classification fields as
+          // the initial loop's tail (see there).
+          outcome: settlement.outcome === "completed" ? "completed" : "failed",
+          ...(qualityFinale
+            ? {
+                qualityPassed: qualityFinale.verdict.ok,
+                ...(qualityFinale.verdict.ok
+                  ? {}
+                  : { qualityReason: qualityFinale.verdict.reason }),
+              }
+            : {}),
+          ...(settlement.outcome === "failed"
+            ? {
+                failureReason:
+                  primaryFailureReason({
+                    failureContributors: settlement.failureContributors,
+                    modelFailed,
+                    failedHonestly,
+                  }) ?? undefined,
+              }
+            : {}),
         }),
   } as ProgressEvent);
   const afterCheckpoint = await createAfterRunCheckpointBounded(

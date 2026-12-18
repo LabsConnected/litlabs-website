@@ -163,6 +163,36 @@ describe("describeProjectState — reference derivation (used by /projects)", ()
     expect(s.canRetry).toBe(true);
   });
 
+  it("internal provisioning diagnostics never render raw on the card", () => {
+    // Studio journey QA (2026-12-18): a card showed the raw internal
+    // error "Workspace not provisioned". The stored workspaceError is
+    // a provisioning-layer diagnostic; the card must show the plain
+    // honest state with Retry setup as the next step instead.
+    for (const workspaceError of [
+      "Workspace not provisioned",
+      "Workspace not ready (current: not_prepared)",
+      "Workspace root missing",
+      "Project has no valid source for workspace provisioning",
+      "Workspace provisioning did not settle",
+    ]) {
+      const s = describeProjectState(
+        {
+          workspaceStatus: "failed",
+          runtimeStatus: "stopped",
+          updatedAt: iso(1000),
+          workspaceError,
+        },
+        NOW,
+      );
+      expect(s.label).toBe("Setup failed");
+      expect(s.detail).toBe(
+        "Workspace setup failed before it finished. Your project is safe.",
+      );
+      expect(s.detail).not.toContain(workspaceError);
+      expect(s.canRetry).toBe(true);
+    }
+  });
+
   it("failed runtime reads as Preview failed", () => {
     const s = describeProjectState(
       { workspaceStatus: "ready", runtimeStatus: "failed", updatedAt: iso(1000) },
