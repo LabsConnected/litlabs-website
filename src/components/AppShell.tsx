@@ -401,8 +401,9 @@ function NotificationsBell({ T }: { T: ResolvedColors }) {
 }
 
 /* ─── Mobile main menu ─────────────────────────────────────────────
- * Every main destination, plain labels, horizontally scrollable, on
- * Studio too (Android parity). */
+ * Every main destination, plain labels, horizontally scrollable
+ * (Android parity). The TopBar call site skips this row on Studio
+ * routes (top-bar slimming, Larry 2026-12-18). */
 
 /** Pure scroll-metrics check behind the mobile menu's edge fade. */
 export function mobileMenuCanScrollRight(
@@ -497,8 +498,12 @@ function TopBar() {
   const systemPrefersDark = useSystemPrefersDark();
 
   // Android parity (Larry, 2026-12-16): the plain-label main menu
-  // strip renders on EVERY route, Studio included, so every main
-  // destination is reachable on a phone exactly as in the browser.
+  // strip renders on phone routes so every main destination is
+  // reachable exactly as in the browser. Studio routes are the one
+  // exception since the 2026-12-18 top-bar slimming: the Studio's
+  // own slim top row carries these destinations in its hamburger
+  // drop-down, so the strip folds away there (see the MobileMainMenu
+  // call site below).
   const isStudio = pathname?.startsWith("/studio") ?? false;
   // On Studio routes the bar wears the Studio design (see
   // STUDIO_TOP_BAR_COLORS) while the effective mode is light; in Dark
@@ -537,12 +542,19 @@ function TopBar() {
           deliberately placed — on the light Studio bar and on dark
           bars alike — at a legible size. */}
       <div className={`flex ${isStudio ? "h-12" : "h-14"} items-center gap-2 px-3 md:gap-3 md:px-4`}>
-        <BrandLogo
-          href="/studio"
-          size={isStudio ? 34 : 30}
-          showText={false}
-          variant="full"
-        />
+        {/* Phone Studio (top-bar slimming, Larry 2026-12-18): the
+            wide brand mark does not render below md on Studio
+            routes — it showed as a clipped sliver stacked over the
+            Studio's own slim top row. The mark stays on desktop
+            Studio and on every other route at every width. */}
+        <div className={isStudio ? "hidden md:block" : undefined}>
+          <BrandLogo
+            href="/studio"
+            size={isStudio ? 34 : 30}
+            showText={false}
+            variant="full"
+          />
+        </div>
 
         {/* Desktop nav — canonical main items, all visible (the More
             overflow menu was emptied and removed, Larry 2026-11-16) */}
@@ -616,19 +628,19 @@ function TopBar() {
         <IdentityDock T={T} />
       </div>
 
-      {/* Mobile main menu — every main destination, plain labels,
-          horizontally scrollable, on Studio too (Android parity).
-          Inside Studio, Studio itself stays out — it is the current
-          workspace; every other main destination stays in. */}
-      <MobileMainMenu
-        items={
-          isStudio
-            ? mainItems.filter((item) => item.label !== "Studio")
-            : mainItems
-        }
-        checkActive={checkActive}
-        T={T}
-      />
+      {/* Mobile main menu \u2014 every main destination, plain labels,
+          horizontally scrollable (Android parity). Studio routes are
+          the one exception (top-bar slimming, Larry 2026-12-18): on
+          the phone the Studio's own slim top row carries a hamburger
+          whose drop-down holds these same destinations, so the row
+          does not stack over the Studio. */}
+      {!isStudio && (
+        <MobileMainMenu
+          items={mainItems}
+          checkActive={checkActive}
+          T={T}
+        />
+      )}
     </header>
   );
 }

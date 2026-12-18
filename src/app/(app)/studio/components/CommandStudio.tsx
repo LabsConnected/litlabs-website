@@ -1,6 +1,7 @@
 "use client";
 
 import { terminalHealthOf } from "@/lib/studio/terminal-health";
+import { getVisibleMainNav } from "@/lib/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
@@ -648,6 +649,12 @@ function CommandStudioContent() {
   // finger is on its handle — cosmetic, never layout state.
   const [boardNarrow, setBoardNarrow] = useState(false);
   const [boardNarrowOpen, setBoardNarrowOpen] = useState(false);
+  // Phone top-bar slimming (Larry, 2026-12-18): on the narrow stack
+  // the chat panel's Chat / Jobs tab is owned here so the slim top
+  // row can carry the toggle — the panel's own tab row steps aside
+  // there (hideTopBar) and the two never stack as separate rows.
+  // Desktop keeps the same state path with the panel's own bar.
+  const [phonePanelTab, setPhonePanelTab] = useState<"chat" | "jobs">("chat");
   // The sheet's snap (Board Tools Contract drag/fit addendum): half
   // leaves a strip of chat visible at the top; full takes the sheet
   // to the top of the screen and stays there. The handle drag moves
@@ -4188,10 +4195,23 @@ function CommandStudioContent() {
   // surface; the board itself never mounts it as a panel. New Chat
   // lives in this column only (header/menu entries were removed
   // with the header cleanup).
+  // The hamburger drop-down's site destinations (phone top-bar
+  // slimming, Larry 2026-12-18): the same visible main nav the app
+  // bar carries, minus Studio itself — the current workspace, which
+  // the app bar's phone row also leaves out.
+  const phoneNavItems = getVisibleMainNav().flatMap((item) =>
+    item.label !== "Studio" && item.href
+      ? [{ label: item.label, href: item.href }]
+      : [],
+  );
+
   const boardChatContent = (
     <BoardChatPanel
       projectName={displayProjectName}
       hugContent={entryHug}
+      tab={phonePanelTab}
+      onTabChange={setPhonePanelTab}
+      hideTopBar={boardNarrow}
       transcript={littTranscript}
       composer={
         <div
@@ -4807,17 +4827,25 @@ function CommandStudioContent() {
         {isMobileLitt ? (
           studioShellActive ? (
             // Hybrid on the phone (Larry, 2026-12-17): the slim bar
-            // renders while CHAT is up — project picker + the menu,
-            // whose tap pulls the board sheet up. While the board
-            // sheet is up, the bar steps aside entirely (Duet,
-            // 2026-12-17): its Back to chat + "Board" row stacked
-            // directly over the sheet handle's identical row — two
-            // navigation headers, three ways back with the board
-            // nav's Chat entry. The sheet handle is the ONE header
-            // while the board is up. And no New Chat here at any
-            // time: the chat column's own chrome (Chat / Jobs tabs)
-            // carries the one New Chat — the top row's copy was the
-            // duplicate Duet flagged.
+            // renders while CHAT is up. While the board sheet is up,
+            // the bar steps aside entirely (Duet, 2026-12-17): its
+            // Back to chat + "Board" row stacked directly over the
+            // sheet handle's identical row — two navigation headers,
+            // three ways back with the board nav's Chat entry. The
+            // sheet handle is the ONE header while the board is up.
+            // Phone top-bar slimming (Larry, 2026-12-18) supersedes
+            // the 2026-12-17 split of the controls: the ONE slim row
+            // carries the compact picker, the one New Chat, and the
+            // hamburger. Amendment 2 (Larry, 2026-12-18) took the
+            // Chat / Jobs toggle out of every row — switching lives
+            // in the hamburger drop-down as Chat / Jobs entries,
+            // above the site destinations (plus a Board entry that
+            // still pulls the sheet up). Amendment 4: New Chat stays
+            // in this row (its utility-bar move is a separate queued
+            // package) and Clear is not in the menu. The chat
+            // panel's own tab row steps aside on the narrow stack
+            // (hideTopBar); the lifted phonePanelTab state stays
+            // here, only its control surface moved into the menu.
             boardNarrow && boardNarrowOpen ? null : (
             <MobileStudioTopBar
               projectId={capabilities.projectId}
@@ -4834,6 +4862,10 @@ function CommandStudioContent() {
               surfaceLabel={boardNarrowOpen ? "Board" : undefined}
               onBackToChat={() => setBoardNarrowOpen(false)}
               onOpenMenu={() => setBoardNarrowOpen(true)}
+              onNewChat={() => { void conversation.createConversation({ forceNew: true }); }}
+              panelTab={phonePanelTab}
+              onPanelTabChange={setPhonePanelTab}
+              navItems={phoneNavItems}
               busy={conversation.busy}
             />
             )
