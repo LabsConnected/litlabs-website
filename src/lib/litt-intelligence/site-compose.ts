@@ -2,6 +2,7 @@ import "server-only";
 
 import { validatePlanAgainstPack } from "./topic-packs/pack-validation";
 import { designFromBrief } from "./brief-design";
+import { sectionsFromBrief } from "./brief-sections";
 import {
   parseImageBlueprintSlots,
   stampImageBlueprint,
@@ -864,6 +865,11 @@ export function repairSitePlan(
   // "dark design with green accents" must not repair into a light
   // theme with an orange hue). No brief supplied → behavior unchanged.
   const briefDesign = opts?.userBrief ? designFromBrief(opts.userBrief) : undefined;
+  // Sections the brief itself named (2026-12-18): repair consults
+  // them for heading choices below, so a brief-requested section is
+  // visible as what it is on the approval card. No brief supplied →
+  // every behaviour below is unchanged.
+  const briefSections = opts?.userBrief ? sectionsFromBrief(opts.userBrief) : undefined;
   const theme = str(plan.theme, 16)?.toLowerCase();
   if (briefDesign?.theme === "dark") {
     plan.theme = "dark";
@@ -1066,6 +1072,15 @@ export function repairSitePlan(
     if (!sec) {
       sec = synthesize(req);
       sections.push(sec);
+      // A brief that asked for an about section gets a heading that
+      // says so when the pack offers one ("About us"), not only the
+      // pack's lead label ("How we care") — the approval card shows
+      // headings, and the user asked for the section by name
+      // (2026-12-18 live plan failure).
+      if (req.kind === "about" && briefSections?.about) {
+        const hint = req.headingHints?.find((h) => /about/i.test(h));
+        if (hint) sec.heading = hint;
+      }
     }
     used.add(sec);
     const min = req.minItems ?? 0;
@@ -1152,6 +1167,16 @@ export function repairSitePlan(
       if (items.length && items.every(placeholder) && demo?.features?.length) {
         sec.items = demo.features.slice(0, Math.max(min, 1)).map((d) => ({ ...d }));
       }
+    }
+  }
+  // A brief that asked for a photo gallery gets a gallery section
+  // that reads as one on the approval card: a testimonial-flavoured
+  // pack heading ("Happy guests") hides it (2026-12-18 live plan
+  // failure). Only the heading changes; the images are untouched.
+  if (briefSections?.gallery) {
+    for (const sec of sections) {
+      if (String(sec.kind).toLowerCase() !== "gallery") continue;
+      if (!/gallery|photo|our work/i.test(String(sec.heading ?? ""))) sec.heading = "Gallery";
     }
   }
   for (const sec of sections) {

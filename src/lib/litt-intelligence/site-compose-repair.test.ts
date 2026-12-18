@@ -68,6 +68,49 @@ describe("pack plan repair", () => {
   });
 });
 
+// 2026-12-18: repair consults the brief for section headings, so a
+// section the user asked for by name is visible as that section on
+// the approval card. Brief-less repair keeps the pack labels.
+describe("brief-aware section headings in repair", () => {
+  const planWithoutAbout = {
+    title: "Lakeside Paws",
+    hero: { heading: "Dog grooming in Spring Lake", image: "groomer brushing fluffy dog" },
+    sections: [
+      { kind: "services", heading: "Services", items: [{ title: "Bath", text: "From $45" }] },
+      { kind: "gallery", heading: "Happy guests", images: ["groomer brushing fluffy dog"] },
+    ],
+  };
+  const brief =
+    "Build a one-page website for a dog grooming business in Spring Lake, Michigan. " +
+    "Services with prices, about section, photo gallery, hours, and a booking form.";
+
+  it("synthesizes the pack about section under an About heading when the brief asked for one", () => {
+    const repaired = repairSitePlan(planWithoutAbout, PETS_ANIMALS_PACK, { userBrief: brief });
+    const about = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "about");
+    expect(about?.heading).toBe("About us");
+  });
+
+  it("keeps the pack's own about heading when no brief is supplied", () => {
+    const repaired = repairSitePlan(planWithoutAbout, PETS_ANIMALS_PACK);
+    const about = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "about");
+    expect(about?.heading).toBe("How we care");
+  });
+
+  it("renames a testimonial-flavoured gallery heading when the brief asked for a photo gallery", () => {
+    const repaired = repairSitePlan(planWithoutAbout, PETS_ANIMALS_PACK, { userBrief: brief });
+    const gallery = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "gallery");
+    expect(gallery?.heading).toBe("Gallery");
+  });
+
+  it("keeps the pack gallery heading when the brief never mentions a gallery", () => {
+    const repaired = repairSitePlan(planWithoutAbout, PETS_ANIMALS_PACK, {
+      userBrief: "Build a website for my dog grooming shop in Spring Lake.",
+    });
+    const gallery = (repaired.sections as Array<Record<string, unknown>>).find((s) => s.kind === "gallery");
+    expect(gallery?.heading).toBe("Happy guests");
+  });
+});
+
 describe("formatCoreSearchResults title-only results", () => {
   it("lists real titles instead of claiming nothing was found", () => {
     const text = formatCoreSearchResults({
