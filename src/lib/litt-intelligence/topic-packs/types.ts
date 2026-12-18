@@ -131,6 +131,21 @@ export interface TopicPack {
   demoServices?: Array<{ title: string; text: string; price: string }>;
 
   /**
+   * The pack's standard opening hours (2026-12-18): template content
+   * with the same standing as demoServices — the schedule a typical
+   * business of this topic keeps, stated as real day/time rows the
+   * repair pass renders when this pack is attached. Before this field
+   * existed, repair replaced every hours section with a lone
+   * "By appointment" line, so a brief that explicitly asked for hours
+   * shipped a page with no hours on it (Dec 18 live rerun). Model-
+   * invented times are still never presented as real: repair renders
+   * THESE rows, not the model's, and "By appointment" survives only
+   * as a note under the table. Packs that omit demoHours keep the
+   * by-appointment behaviour.
+   */
+  demoHours?: Array<{ day: string; hours: string }>;
+
+  /**
    * Real topic copy for About / Good-to-know / footer (2026-12-12
    * archetype polish): starter wording never ships. {Business} is
    * replaced with the plan title. Copy states care/process facts a

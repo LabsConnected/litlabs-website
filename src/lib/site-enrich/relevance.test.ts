@@ -177,3 +177,33 @@ describe("grooming context relevance (2026-12-13 clean flow)", () => {
     expect(scoreRelevance("dog grooming gallery", { title:"woman groomer brushing dog in salon", tags:["dog","grooming","brush"] }).accept).toBe(true);
   });
 });
+
+describe("photograph medium gate (2026-12-18 live rerun)", () => {
+  it("rejects an engraving whose metadata carries the grooming words", () => {
+    // The rerun defect: a grooming slot resolved to an engraving of
+    // a man with a sword — on-topic tags, wrong medium entirely.
+    const verdict = scoreRelevance("groomer brushing fluffy dog", {
+      title: "Man with a sword, engraving",
+      altText: "Dog grooming scene",
+      tags: ["dog", "grooming", "engraving", "illustration"],
+    });
+    expect(verdict.accept).toBe(false);
+    expect(verdict.reasons.join(" ")).toContain("not a photograph");
+  });
+  it("rejects an illustration even with perfect topic coverage", () => {
+    expect(
+      scoreRelevance("dog grooming bath", {
+        title: "Dog grooming bath illustration",
+        tags: ["dog", "grooming", "bath", "illustration"],
+      }).accept,
+    ).toBe(false);
+  });
+  it("still accepts the real photograph of the same subject", () => {
+    expect(
+      scoreRelevance("dog grooming bath", {
+        title: "Dog grooming bath with bubbles",
+        tags: ["dog", "grooming", "bath"],
+      }).accept,
+    ).toBe(true);
+  });
+});

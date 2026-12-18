@@ -111,6 +111,11 @@ export const PETS_ANIMALS_PACK: TopicPack = {
     { title: "Nail trim & grind", price: "$20", text: "Walk-in nail trim with smooth grinding finish. Sample price — update with your real price." },
     { title: "Teeth brushing add-on", price: "$15", text: "Added to any bath or groom for fresher breath. Sample price — update with your real price." },
   ],
+  demoHours: [
+    { day: "Monday – Friday", hours: "9 AM – 5 PM" },
+    { day: "Saturday", hours: "9 AM – 3 PM" },
+    { day: "Sunday", hours: "Closed" },
+  ],
   demoContent: {
     about:
       "Welcome to {Business}. Every visit starts with a calm hello and a coat check, then a gentle bath, careful drying, and a finish matched to your dog's coat and comfort. Nervous and senior dogs get extra time and breaks — book ahead so we can keep the day relaxed, and please keep vaccinations current for every guest.",
