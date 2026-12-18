@@ -10,6 +10,11 @@
  * something new below starts clean — no files, images, chat, or
  * instructions carry over from the remembered project.
  * Renders nothing when there is no validated last-active context.
+ *
+ * Chip only (Larry, 2026-12-18 phone walk): the explainer line
+ * that used to sit under the chip ("Resume it, or just describe
+ * something new below…") is gone — the entry card already says
+ * describing works, and the stacked line cost real card height.
  */
 
 import { useEffect, useState } from "react";
@@ -108,10 +113,6 @@ export default function RestoreContextLine() {
         >
           ×
         </button>
-      </span>
-      <span>
-        Resume it, or just describe something new below — new work starts
-        clean, nothing carries over. Nothing ran while you were away.
       </span>
     </div>
   );
