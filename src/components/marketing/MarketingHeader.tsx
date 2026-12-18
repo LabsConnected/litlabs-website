@@ -8,9 +8,12 @@ import {
   Briefcase,
   ChevronRight,
   CircleDollarSign,
+  LayoutDashboard,
+  LogIn,
   Menu,
   MessageSquare,
   Terminal,
+  UserPlus,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -109,7 +112,9 @@ export default function MarketingHeader() {
           })}
         </nav>
 
-        <div className="flex items-center gap-2">
+        {/* gap-3 (not 2): on phones the Start free button sat right
+            against the menu button (Duet defect #20, 2026-12-17). */}
+        <div className="flex items-center gap-3">
           {!isLoaded ? (
             <span
               aria-hidden="true"
@@ -185,6 +190,48 @@ export default function MarketingHeader() {
                 </Link>
               );
             })}
+            {/* Auth rows (visitor fix, 2026-12-17): the header's
+                "Sign in" link is hidden below the sm breakpoint and
+                the mobile menu carried no auth rows at all, so a
+                signed-out phone visitor had no way to reach sign-in
+                from the menu. The auth section mirrors the header's
+                own states: signed out gets Sign in + Start free,
+                signed in gets the one Studio door, and while Clerk
+                has not loaded nothing renders — the menu never
+                asserts a signed-out state it does not know yet. */}
+            {isLoaded && (
+              <div
+                data-testid="mobile-auth-section"
+                className="mt-1.5 grid gap-1.5 border-t border-white/8 pt-3"
+              >
+                {(signedIn
+                  ? [{ label: "Open Studio", href: "/studio", icon: LayoutDashboard }]
+                  : [
+                      { label: "Sign in", href: "/sign-in", icon: LogIn },
+                      { label: "Start free", href: "/sign-up", icon: UserPlus },
+                    ]
+                ).map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => setMenuOpen(false)}
+                      className="flex min-h-14 items-center gap-3 rounded-2xl border border-white/8 bg-white/[0.03] px-3.5 py-2.5 text-[15px] font-semibold text-white transition hover:border-[#B6FF4A]/35 hover:bg-white/[0.06] active:bg-white/[0.08]"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#B6FF4A]/10 text-[#B6FF4A] ring-1 ring-[#B6FF4A]/20"
+                      >
+                        <Icon size={18} strokeWidth={2} />
+                      </span>
+                      <span className="flex-1 text-white">{item.label}</span>
+                      <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-white/35" />
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </nav>
       )}

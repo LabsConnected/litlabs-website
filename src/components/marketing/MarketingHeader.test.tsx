@@ -59,14 +59,69 @@ describe("MarketingHeader nav order", () => {
     const mobileNav = await screen.findByLabelText("Mobile navigation");
     const links = within(mobileNav).getAllByRole("link");
     // Mobile rows render an icon chip, the label, and a chevron;
-    // only the label carries text.
-    expect(links.map((l) => l.textContent?.trim() ?? "")).toEqual(
+    // only the label carries text. The first five rows are the nav
+    // items in the pinned order; the auth section follows them
+    // (pinned separately below).
+    expect(links.slice(0, EXPECTED_ORDER.length).map((l) => l.textContent?.trim() ?? "")).toEqual(
       EXPECTED_ORDER,
     );
     expect(
       within(mobileNav).getByRole("link", { name: /Docs/ }),
       "Docs must appear in the mobile nav",
     ).toHaveAttribute("href", "/docs");
+  });
+});
+
+// Visitor fix (2026-12-17): the header's "Sign in" link is hidden on
+// phones and the mobile menu carried no auth rows, so a signed-out
+// phone visitor could not reach sign-in from the menu at all. The
+// mobile menu now ends with an auth section mirroring the header's
+// own states.
+describe("MarketingHeader mobile menu auth rows", () => {
+  afterEach(() => {
+    authState.isLoaded = true;
+    authState.isSignedIn = false;
+  });
+
+  async function openMenu() {
+    render(<MarketingHeader />);
+    fireEvent.click(screen.getByRole("button", { name: "Open menu" }));
+    return screen.findByLabelText("Mobile navigation");
+  }
+
+  it("signed-out: mobile menu offers Sign in and Start free rows", async () => {
+    authState.isLoaded = true;
+    authState.isSignedIn = false;
+    const mobileNav = await openMenu();
+    expect(within(mobileNav).getByRole("link", { name: /Sign in/ })).toHaveAttribute("href", "/sign-in");
+    expect(within(mobileNav).getByRole("link", { name: /Start free/ })).toHaveAttribute("href", "/sign-up");
+    expect(within(mobileNav).queryByRole("link", { name: /Open Studio/ })).toBeNull();
+  });
+
+  it("signed-in: mobile menu offers Open Studio and no signed-out rows", async () => {
+    authState.isLoaded = true;
+    authState.isSignedIn = true;
+    const mobileNav = await openMenu();
+    expect(within(mobileNav).getByRole("link", { name: /Open Studio/ })).toHaveAttribute("href", "/studio");
+    expect(within(mobileNav).queryByRole("link", { name: /Sign in/ })).toBeNull();
+    expect(within(mobileNav).queryByRole("link", { name: /Start free/ })).toBeNull();
+  });
+
+  it("loading: mobile menu renders no auth rows at all", async () => {
+    authState.isLoaded = false;
+    authState.isSignedIn = false;
+    const mobileNav = await openMenu();
+    expect(within(mobileNav).queryByTestId("mobile-auth-section")).toBeNull();
+    expect(within(mobileNav).queryByRole("link", { name: /Sign in/ })).toBeNull();
+    expect(within(mobileNav).queryByRole("link", { name: /Open Studio/ })).toBeNull();
+  });
+
+  it("tapping a mobile auth row closes the menu", async () => {
+    authState.isLoaded = true;
+    authState.isSignedIn = false;
+    const mobileNav = await openMenu();
+    fireEvent.click(within(mobileNav).getByRole("link", { name: /Sign in/ }));
+    expect(screen.queryByLabelText("Mobile navigation")).toBeNull();
   });
 });
 

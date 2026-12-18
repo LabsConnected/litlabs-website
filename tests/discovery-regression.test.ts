@@ -393,7 +393,7 @@ describe("Discovery regression — Discover feed visitor copy", () => {
 describe("Discovery regression — Sign-up page", () => {
   it("layout exports buildMetadata with a Sign Up title", () => {
     const src = readFileSync(
-      path.resolve(__dirname, "../src/app/(app)/sign-up/layout.tsx"),
+      path.resolve(__dirname, "../src/app/sign-up/layout.tsx"),
       "utf-8"
     );
     expect(src).toContain("buildMetadata");
@@ -405,7 +405,7 @@ describe("Discovery regression — Sign-up page", () => {
     const src = readFileSync(
       path.resolve(
         __dirname,
-        "../src/app/(app)/sign-up/[[...sign-up]]/page.tsx"
+        "../src/app/sign-up/[[...sign-up]]/page.tsx"
       ),
       "utf-8"
     );
