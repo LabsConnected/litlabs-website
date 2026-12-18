@@ -1080,6 +1080,9 @@ describe("Hybrid shell — phone width (390px)", () => {
 // narrow stack the whole flex chain from the shell column down to the
 // entry scroll region stops growing, so the column hugs the card.
 // Desktop keeps the full-height column (pinned by the control test).
+// The same describe also pins the bottom anchor from Larry's phone
+// walk later that day: the hugged group packs to the bottom of the
+// screen (justify-end on the column), never on desktop.
 describe("Entry hug — phone width, no project (390px)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1169,6 +1172,12 @@ describe("Entry hug — phone width, no project (390px)", () => {
     expect(column.firstElementChild?.classList.contains("flex-1")).toBe(false);
     expect(screen.getByTestId("studio-hybrid-board-pullup")).toBeTruthy();
     expect(screen.getByTestId("studio-command-composer")).toBeTruthy();
+    // Bottom anchor (Larry, 2026-12-18 phone walk): the hug alone
+    // left the void BELOW the Board pull-up tab. The column packs
+    // the hugged group to the bottom of the screen, so the card,
+    // composer and Board tab sit at the bottom and any empty space
+    // collects above the card instead.
+    expect(column.classList.contains("justify-end")).toBe(true);
   });
 
   it("desktop control: the same entry state keeps the full-height stretch", async () => {
@@ -1190,6 +1199,9 @@ describe("Entry hug — phone width, no project (390px)", () => {
     expect(surface.parentElement?.classList.contains("flex-1")).toBe(true);
     const column = screen.getByTestId("studio-hybrid-chat-column");
     expect(column.firstElementChild?.classList.contains("flex-1")).toBe(true);
+    // No bottom anchor on desktop: the full-height column keeps its
+    // natural top-down flow.
+    expect(column.classList.contains("justify-end")).toBe(false);
   });
 });
 

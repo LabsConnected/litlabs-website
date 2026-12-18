@@ -22,11 +22,16 @@ describe("RestoreContextLine remembered-project indicator", () => {
     );
   });
 
-  it("shows a small remembered indicator with resume + clean-start wording", async () => {
+  it("shows the remembered chip only — the explainer line under it is gone", async () => {
     render(<RestoreContextLine />);
     const line = await screen.findByTestId("restore-context-line");
     expect(line).toHaveTextContent(/Remembered:/);
-    expect(line).toHaveTextContent(/nothing carries over/);
+    // Larry, 2026-12-18 phone walk: the long "Resume it, or just
+    // describe something new below…" line stacked under the chip is
+    // removed — the entry card already says describing works, and
+    // the line cost real card height. The chip itself stays.
+    expect(line).not.toHaveTextContent(/Resume it/);
+    expect(line).not.toHaveTextContent(/nothing carries over/);
     expect(screen.getByRole("link", { name: "AAA Roofing" })).toHaveAttribute(
       "href",
       "/studio?project=p1&conversation=c1&tool=code",
